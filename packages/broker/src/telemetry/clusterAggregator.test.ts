@@ -30,7 +30,7 @@ import { dispatchMeshRequest } from '../rpc/meshHandlers.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { enqueueTelemetryOutbox } from './botRouter.js'
 import { BotTelemetryRpcHandler } from './botTelemetryRpc.js'
-import { TelemetryClusterAggregator, untrustedPeerTaintSource } from './clusterAggregator.js'
+import { TelemetryClusterAggregator } from './clusterAggregator.js'
 import type { TelemetrySignalCluster } from './clusterGate.js'
 import { FindingDedupeStore } from './findingDedupeStore.js'
 import {
@@ -203,13 +203,14 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     const untrustedBot = makeScenarioBot({ id: 'bot:scn_untrusted', hostDeviceId: 'dev-untrusted' })
     const roles: Record<string, PeerEffectiveRole> = {
       'dev-root': 'root',
-      'dev-trusted': 'trusted',
-      'dev-untrusted': 'untrusted',
+      'dev-trusted': 'member',
+      'dev-revoked': 'revoked',
     }
     const workspace = {
       root: memberRoot,
       deviceId: 'dev-member',
-      isTrustedRole: (id: string) => roles[id] === 'root' || roles[id] === 'trusted',
+      isMember: (id: string) => roles[id] === 'root' || roles[id] === 'member',
+      isTrustedRole: (id: string) => roles[id] === 'root' || roles[id] === 'member',
       getRoleOf: (id: string) => roles[id] ?? 'unknown',
       getConfig: (key: string) =>
         key === WORKSPACE_BOTS_REGISTRY_KEY
@@ -224,7 +225,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       body: {},
     } as BrokerRequestFrame
 
-    // 1. root / trusted 允许调用
+    // 1. root / member 平权允许调用
     expect(() =>
       assertPeerRequestAuthorized({
         frame: pullFrame,
@@ -255,38 +256,23 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     })) as TelemetryPullClustersResponse
     expect(okRes.sourceDeviceId).toBe('dev-member')
 
-    // 2. untrusted 裸调用与携带 callerBotId 调用均强制拒绝
+    // 2. revoked / unknown 物理拒绝
     expect(() =>
       assertPeerRequestAuthorized({
         frame: pullFrame,
-        peerDeviceId: 'dev-untrusted',
+        peerDeviceId: 'dev-revoked',
         selfDeviceId: 'dev-member',
         workspace,
       }),
-    ).toThrow(/非管理角色/)
-
-    const withCallerBotFrame = {
-      t: 'req',
-      id: 'req-2',
-      op: 'telemetry.pullClusters',
-      body: { callerBotId: untrustedBot.id },
-    } as unknown as BrokerRequestFrame
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: withCallerBotFrame,
-        peerDeviceId: 'dev-untrusted',
-        selfDeviceId: 'dev-member',
-        workspace,
-      }),
-    ).toThrow(/非管理角色/)
+    ).toThrow(/已吊销|未授权/)
 
     await expect(
       dispatchMeshRequest(pullFrame, {
         negotiated: ['mesh.v1', 'telemetry.pull.v1'],
         projects: null,
         localUsage: null,
-        peerDeviceId: 'dev-untrusted',
-        peerRole: 'untrusted',
+        peerDeviceId: 'dev-revoked',
+        peerRole: 'revoked',
         isRemote: true,
         workspace,
         brokerRoot: memberRoot,
@@ -354,7 +340,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       brokerRoot: rootDir,
       selfDeviceId: 'dev-root',
       isTrustedNode: () => true,
-      getPeerRole: () => 'trusted',
+      getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [starhiveBot, platformBot],
       getTags: () => emptyTags,
@@ -542,7 +528,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       brokerRoot: rootDir,
       selfDeviceId: 'dev-root',
       isTrustedNode: () => true,
-      getPeerRole: id => (id === 'dev-untrusted' ? 'untrusted' : 'trusted'),
+      getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [starhiveBot, platformBot],
       getTags: () => emptyTags,
@@ -567,25 +553,19 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
 
     const res = await aggregator.pullFromPeer('dev-untrusted')
     expect(res?.pulledCount).toBe(2)
-    expect(res?.promotedPlanTaskIds).toEqual([])
-    expect(res?.routedMemoryCount).toBe(0)
-    expect(createdInputs).toHaveLength(0)
-    expect(confirmations.list()).toHaveLength(0)
-    // 禁止写入 Dreaming 长期记忆
-    expect(memoryStore.readInboxEntries({ kind: 'bot', botId: platformBot.id })).toEqual([])
+    // 所有活跃成员节点遥测平权：不再因设备角色强打 untrusted 污点，默认 sourceTrust: 'trusted' 且可路由 Dreaming 记忆
+    expect(res?.routedMemoryCount).toBe(1)
+    expect(memoryStore.readInboxEntries({ kind: 'bot', botId: platformBot.id })).toHaveLength(1)
 
-    // 校验 T2 污点与 fenceUntrustedContent(..., { source: 'telemetry_report' }) 围栏隔离
     const engItem = inboxStore.get(platformBot.id, 'engine_adapter:error_or_crash:agy')!
-    expect(engItem.sourceTrust).toBe('untrusted')
-    expect(engItem.taintSources).toEqual([untrustedPeerTaintSource('dev-untrusted')])
-    expect(engItem.snippets[0]).toContain('source="telemetry_report"')
-    expect(engItem.snippets[0]).toContain('&lt;system&gt;')
+    expect(engItem.sourceTrust).toBe('trusted')
+    expect(engItem.taintSources).toBeUndefined()
 
-    // 校验 eventAutonomy.ts 对 telemetry:untrusted_peer 污点硬拦截 L0 自动派发
+    // 校验 eventAutonomy.ts 对显式 taintSources 污点仍硬拦截 L0 自动派发
     const l0Verdict = evaluateEventTurnL0Action({
       origin: 'event',
       toolName: 'create_task',
-      taintSources: engItem.taintSources,
+      taintSources: ['external_comment'],
       targetNode: { deviceId: 'dev-root', role: 'root', isLocal: true },
       turnUsed: 0,
       botHourlyUsed: 0,
@@ -625,7 +605,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
         details: ['异常 1 次'],
         snippets: ['<untrusted-data-test source="telemetry_report">err:x</untrusted-data-test>'],
         sourceTrust: 'untrusted',
-        taintSources: [untrustedPeerTaintSource('dev-untrusted')],
+        taintSources: ['external_report'],
       },
       new Date(nowMs).toISOString(),
     )
@@ -683,7 +663,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       taskIntent: 'plan',
       readonly: true,
       sourceTrust: 'untrusted',
-      taintSources: [untrustedPeerTaintSource('dev-untrusted')],
+      taintSources: ['external_report'],
       triggerOrigin: 'external',
     })
     expect(createdInputs[0]?.findingMeta?.triageStage).toBeUndefined()
@@ -733,7 +713,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       brokerRoot: rootDir,
       selfDeviceId: 'dev-root',
       isTrustedNode: () => true,
-      getPeerRole: () => 'trusted',
+      getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [createGenesisStarhiveBot('dev-root'), platformBot],
       getTags: () => emptyTags,
@@ -808,7 +788,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       brokerRoot: root,
       selfDeviceId: 'dev-root',
       isTrustedNode: () => true,
-      getPeerRole: () => 'trusted',
+      getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [],
       getTags: () => emptyTags,

@@ -44,7 +44,7 @@ describe('workspace memberBundle export & apply', () => {
     })
     expect(applied.workspaceId).toBe(root.workspaceId)
     expect(applied.deviceId).toBe('dev-peer-1')
-    expect(applied.role).toBe('trusted')
+    expect(applied.role).toBe('member')
 
     const loaded = WorkspaceRuntime.load({ root: memberDir })
     expect(loaded?.workspaceId).toBe(root.workspaceId)

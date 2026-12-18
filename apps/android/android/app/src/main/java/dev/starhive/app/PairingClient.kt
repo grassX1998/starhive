@@ -307,7 +307,8 @@ class PairingClient(
                         "approved" -> {
                             val snapshot = json.optJSONObject("snapshot")
                                 ?: throw IllegalStateException("approved response missing snapshot")
-                            val role = json.optString("role", "untrusted")
+                            val rawRole = json.optString("role", "member")
+                            val role = if (rawRole == "root") "root" else "member"
                             val notifyApproved = synchronized(pollLock) {
                                 if (pairSeq.get() != seq) {
                                     selfFutureRef.get()?.cancel(false)

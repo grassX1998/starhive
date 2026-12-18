@@ -1,6 +1,6 @@
 import {
-  areProjectPathsEqual, DELEGATION_GRANT_READONLY_OPS, hasHostAgentRemoteV1, isBotUiWorkspacePath,
-  isDelegationTaskGrantValid, isHostAgentRemoteTrustedOnlyOp, isHostAgentRemoteWriteOp, TASK_CONFIRMATION_CATEGORIES,
+  areProjectPathsEqual, hasHostAgentRemoteV1, isBotUiWorkspacePath,
+  TASK_CONFIRMATION_CATEGORIES,
   type EngineName, type HostAgentRemoteBoardResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse, type HostAgentRemoteTaskOkResponse,
@@ -15,7 +15,6 @@ import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   canAccessRemoteDeviceWorkspace,
-  collectGrantedChatIds,
   matchSafeDeviceWorkspacePath,
   type RemoteDeviceWorkspaceAuthInput,
 } from './deviceWorkspace.js'
@@ -38,8 +37,6 @@ interface RemoteRpcCallerAuth {
   peerDeviceId: string
   peerRole: PeerEffectiveRole
   callerBotId?: string
-  untrustedBotId?: string
-  delegationGrantOnly?: boolean
   op: string
 }
 
@@ -67,9 +64,7 @@ export interface HostRemoteRpcDeps {
 function assertPeerForOp(
   caller: HostAgentRpcCallerContext | undefined,
   op: string,
-  body: Record<string, unknown>,
-  isAuthorizedBotCaller?: HostRemoteRpcDeps['isAuthorizedBotCaller'],
-): { peerDeviceId: string; peerRole: PeerEffectiveRole; untrustedBotId?: string; delegationGrantOnly?: boolean } {
+): { peerDeviceId: string; peerRole: PeerEffectiveRole } {
   const peer = caller?.peer
   if (peer === undefined) {
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
@@ -77,47 +72,7 @@ function assertPeerForOp(
   if (peer.role === 'revoked' || peer.role === 'unknown') {
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
   }
-  if (peer.role === 'root' || peer.role === 'trusted') {
-    return { peerDeviceId: peer.deviceId, peerRole: peer.role }
-  }
-  if (isHostAgentRemoteTrustedOnlyOp(op)) {
-    throw new BrokerRequestError(
-      'UNAUTHORIZED',
-      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起 ${op}（FORBIDDEN_UNTRUSTED_PEER）`,
-    )
-  }
-  const callerBotId =
-    typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
-      ? body.callerBotId.trim()
-      : undefined
-  const projectPath =
-    typeof body.projectPath === 'string' && body.projectPath.trim().length > 0
-      ? body.projectPath.trim()
-      : undefined
-  if (
-    callerBotId !== undefined &&
-    isAuthorizedBotCaller?.({
-      peerDeviceId: peer.deviceId,
-      callerBotId,
-      op,
-      ...(projectPath !== undefined ? { projectPath } : {}),
-    }) === true
-  ) {
-    return { peerDeviceId: peer.deviceId, peerRole: peer.role, untrustedBotId: callerBotId }
-  }
-  if (peer.role === 'untrusted' && callerBotId !== undefined && DELEGATION_GRANT_READONLY_OPS.has(op)) {
-    return { peerDeviceId: peer.deviceId, peerRole: peer.role, delegationGrantOnly: true }
-  }
-  if (isHostAgentRemoteWriteOp(op)) {
-    throw new BrokerRequestError(
-      'UNAUTHORIZED',
-      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点或已授权 Scenario Bot 允许发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
-    )
-  }
-  throw new BrokerRequestError(
-    'UNAUTHORIZED',
-    `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，无 Bot 领地授权禁止调用 ${op}`,
-  )
+  return { peerDeviceId: peer.deviceId, peerRole: peer.role }
 }
 
 /**
@@ -145,10 +100,6 @@ export class HostRemoteRpcHandler {
         ...(auth.callerBotId !== undefined ? { callerBotId: auth.callerBotId } : {}),
         op: auth.op,
         ...(meta?.orchestrator !== undefined ? { taskOrchestrator: meta.orchestrator } : {}),
-        ...(meta?.delegationGrant !== undefined ? { delegationGrant: meta.delegationGrant } : {}),
-        ...(meta?.archived !== undefined ? { taskArchived: meta.archived } : {}),
-        ...(meta?.closedAt !== undefined ? { taskClosedAt: meta.closedAt } : {}),
-        nowMs: this.now().getTime(),
       })
     ) {
       const safeDw = matchSafeDeviceWorkspacePath(this.deps.brokerRoot, projectPath)
@@ -160,27 +111,7 @@ export class HostRemoteRpcHandler {
   private async assertTaskInManagedProject(chatId: string, auth: RemoteRpcCallerAuth): Promise<string> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null) throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
-    const hasValidGrant = isDelegationTaskGrantValid({
-      ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
-      ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
-      ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
-      peerDeviceId: auth.peerDeviceId,
-      ...(auth.callerBotId !== undefined ? { callerBotId: auth.callerBotId } : {}),
-      op: auth.op,
-      nowMs: this.now().getTime(),
-    })
-    if (auth.delegationGrantOnly === true && !hasValidGrant) {
-      throw new BrokerRequestError('UNAUTHORIZED', `权限拒绝：任务 "${chatId}" 无有效委托授权，禁止跨节点访问`)
-    }
-    const managed = this.assertManagedProject(meta.projectPath ?? meta.cwd, auth, meta)
-    if (
-      !hasValidGrant &&
-      auth.untrustedBotId !== undefined &&
-      this.deps.isAuthorizedBotCaller?.({ peerDeviceId: auth.peerDeviceId, callerBotId: auth.untrustedBotId, op: auth.op, projectPath: managed }) !== true
-    ) {
-      throw new BrokerRequestError('UNAUTHORIZED', `受控 Bot "${auth.untrustedBotId}" 无权访问任务 "${chatId}" 所属项目 "${managed}"`)
-    }
-    return managed
+    return this.assertManagedProject(meta.projectPath ?? meta.cwd, auth, meta)
   }
 
   private extraContext(): RemoteExtraHandlerContext {
@@ -204,24 +135,16 @@ export class HostRemoteRpcHandler {
         `${op} requires hostAgent.remote.v1 negotiation`,
       )
     }
-    const { peerDeviceId, peerRole, untrustedBotId, delegationGrantOnly } = assertPeerForOp(
-      caller,
-      op,
-      body,
-      this.deps.isAuthorizedBotCaller,
-    )
-    const bodyCallerBotId =
+    const { peerDeviceId, peerRole } = assertPeerForOp(caller, op)
+    const callerBotId =
       typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
         ? body.callerBotId.trim()
         : undefined
-    const callerBotId = untrustedBotId ?? bodyCallerBotId
     const auth: RemoteRpcCallerAuth = {
       peerDeviceId,
       peerRole,
       op,
       ...(callerBotId !== undefined ? { callerBotId } : {}),
-      ...(untrustedBotId !== undefined ? { untrustedBotId } : {}),
-      ...(delegationGrantOnly === true ? { delegationGrantOnly: true } : {}),
     }
 
     this.deps.ownerGuard.markOwnerSeen(peerDeviceId)
@@ -251,57 +174,20 @@ export class HostRemoteRpcHandler {
 
   private async handleBoard(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteBoardResponse> {
     const chatIds = Array.isArray(body.chatIds) ? new Set(body.chatIds.filter((x): x is string => typeof x === 'string')) : undefined
-    if (auth.delegationGrantOnly === true) {
-      if ((typeof body.projectPath === 'string' && body.projectPath.length > 0) || chatIds === undefined || chatIds.size === 0) {
-        throw new BrokerRequestError('UNAUTHORIZED', '权限拒绝：任务级委托授权仅允许按指定 chatIds 只读查询，禁止枚举节点项目或全量状态板')
-      }
-      const grantedIds = await collectGrantedChatIds({
-        chatIds, readMeta: id => readChatMeta(this.deps.brokerRoot, id), peerDeviceId: auth.peerDeviceId,
-        ...(auth.callerBotId !== undefined ? { callerBotId: auth.callerBotId } : {}), op: auth.op, nowMs: this.now().getTime(),
-      })
-      if (grantedIds.size === 0) throw new BrokerRequestError('UNAUTHORIZED', '权限拒绝：指定任务均无有效委托授权，禁止跨节点读取状态板')
-      const rawBoard = await this.deps.taskBridge.buildStateBoard({ kind: 'device' }, undefined, { includeAllBots: true })
-      const { projectOverviews: _omitted, ...boardBase } = rawBoard
-      const board: HostAgentStateBoard = {
-        ...boardBase,
-        activeTasks: rawBoard.activeTasks.filter(t => grantedIds.has(t.chatId)),
-        pendingDecisions: rawBoard.pendingDecisions.filter(d => grantedIds.has(d.chatId)),
-        ...(rawBoard.pendingTaskConfirmations !== undefined
-          ? { pendingTaskConfirmations: rawBoard.pendingTaskConfirmations.filter(c => grantedIds.has(c.taskRef.chatId)) }
-          : {}),
-      }
-      return { deviceId: this.deps.selfDeviceId, hostname: this.deps.hostname, board, managedProjects: [] }
-    }
     const isProjectAllowed = (p: string): boolean => {
-      if (auth.untrustedBotId === undefined || this.deps.isAuthorizedBotCaller === undefined) return true
-      return this.deps.isAuthorizedBotCaller({ peerDeviceId: auth.peerDeviceId, callerBotId: auth.untrustedBotId, op: auth.op, projectPath: normalizeProjectPath(p) })
+      if (auth.callerBotId === undefined || this.deps.isAuthorizedBotCaller === undefined) return true
+      return this.deps.isAuthorizedBotCaller({ peerDeviceId: auth.peerDeviceId, callerBotId: auth.callerBotId, op: auth.op, projectPath: normalizeProjectPath(p) })
     }
     const projectPath = typeof body.projectPath === 'string' && body.projectPath.length > 0 ? this.assertManagedProject(body.projectPath, auth) : undefined
     if (projectPath !== undefined && !isProjectAllowed(projectPath)) {
-      throw new BrokerRequestError('UNAUTHORIZED', `受控 Bot "${auth.untrustedBotId ?? ''}" 无权访问项目 "${projectPath}" 状态板`)
+      throw new BrokerRequestError('UNAUTHORIZED', `受控 Bot "${auth.callerBotId ?? ''}" 无权访问项目 "${projectPath}" 状态板`)
     }
     const scope: HostAgentScope = projectPath !== undefined ? { kind: 'project', projectPath } : { kind: 'device' }
     const rawBoard = await this.deps.taskBridge.buildStateBoard(scope, undefined, { includeAllBots: true })
-    const isUntrusted = auth.peerRole === 'untrusted'
-    const dwTaskIds = isUntrusted
-      ? new Set([
-          ...(chatIds ?? []),
-          ...rawBoard.activeTasks.filter(t => matchSafeDeviceWorkspacePath(this.deps.brokerRoot, t.projectPath) !== null).map(t => t.chatId),
-          ...rawBoard.pendingDecisions.filter(d => matchSafeDeviceWorkspacePath(this.deps.brokerRoot, d.projectPath) !== null).map(d => d.chatId),
-          ...(rawBoard.pendingTaskConfirmations ?? []).filter(c => matchSafeDeviceWorkspacePath(this.deps.brokerRoot, c.taskRef.projectPath) !== null).map(c => c.taskRef.chatId),
-        ])
-      : new Set<string>()
-    const grantedIds = dwTaskIds.size > 0
-      ? await collectGrantedChatIds({
-          chatIds: dwTaskIds, readMeta: id => readChatMeta(this.deps.brokerRoot, id), peerDeviceId: auth.peerDeviceId,
-          ...(auth.callerBotId !== undefined ? { callerBotId: auth.callerBotId } : {}), op: auth.op, nowMs: this.now().getTime(),
-        })
-      : new Set<string>()
     const isEntryAllowed = (chatId: string, projPath: string): boolean => {
       if (isBotUiWorkspacePath(projPath, this.deps.brokerRoot)) return false
       if (chatIds !== undefined && !chatIds.has(chatId)) return false
-      if (isUntrusted && matchSafeDeviceWorkspacePath(this.deps.brokerRoot, projPath) !== null) return grantedIds.has(chatId)
-      return isProjectAllowed(projPath) || (isUntrusted && grantedIds.has(chatId))
+      return isProjectAllowed(projPath)
     }
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath).filter(isProjectAllowed)
     const board: HostAgentStateBoard = {
@@ -312,7 +198,7 @@ export class HostRemoteRpcHandler {
         ? { pendingTaskConfirmations: rawBoard.pendingTaskConfirmations.filter(c => isEntryAllowed(c.taskRef.chatId, c.taskRef.projectPath)) }
         : {}),
       ...(rawBoard.projectOverviews !== undefined
-        ? { projectOverviews: rawBoard.projectOverviews.filter(p => !isBotUiWorkspacePath(p.projectPath, this.deps.brokerRoot) && !(isUntrusted && matchSafeDeviceWorkspacePath(this.deps.brokerRoot, p.projectPath) !== null) && isProjectAllowed(p.projectPath)) }
+        ? { projectOverviews: rawBoard.projectOverviews.filter(p => !isBotUiWorkspacePath(p.projectPath, this.deps.brokerRoot) && isProjectAllowed(p.projectPath)) }
         : {}),
       ...(rawBoard.recentAutoArchived !== undefined
         ? { recentAutoArchived: rawBoard.recentAutoArchived.filter(item => !isBotUiWorkspacePath(item.projectPath, this.deps.brokerRoot)) }

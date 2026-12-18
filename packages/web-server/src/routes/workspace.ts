@@ -75,15 +75,15 @@ export interface ZeroHubRouteContext {
 }
 
 function assertCanWrite(
-  principal: AuthPrincipal,
+  _principal: AuthPrincipal,
   info: WorkspaceRuntimeInfo | undefined,
   actionLabel: string,
 ): void {
-  if (principal.role === 'untrusted' || info?.canWrite !== true) {
+  if (info?.canWrite !== true) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      `当前会话或节点不具备管理写权限，无权${actionLabel}；请在活跃 Root / Trusted 管理节点执行`,
+      `当前节点不是活跃入域成员，无权${actionLabel}`,
     )
   }
 }
@@ -95,6 +95,7 @@ function mapControllerError(error: unknown): never {
   const message = err?.message ?? String(error)
   if (
     code === 'UNAUTHORIZED' ||
+    code === 'ACTIVE_MEMBER_REQUIRED' ||
     code === 'TRUSTED_DEVICE_REQUIRED' ||
     code === 'ROOT_KEY_REQUIRED'
   ) {
@@ -124,19 +125,13 @@ function mapControllerError(error: unknown): never {
 function assertCanRevokeTarget(
   principal: AuthPrincipal,
   workspaceInfo: WorkspaceRuntimeInfo | undefined,
-  controller: ZeroHubWebController,
-  targetDeviceId: string,
 ): void {
   assertCanWrite(principal, workspaceInfo, '吊销工作区成员')
-  if (workspaceInfo?.role === 'root') return
-  const target = controller
-    .getWorkspaceStatus()
-    .members.find(member => member.deviceId === targetDeviceId)
-  if (target === undefined || target.role !== 'untrusted') {
+  if (workspaceInfo?.role !== 'root') {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      '仅 Root 管理节点有权吊销 Root/Trusted 成员；当前角色只能吊销 untrusted 成员',
+      '仅 Root 管理节点有权吊销工作区成员',
     )
   }
 }
@@ -193,7 +188,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
             }
           : {
               ...raw,
-              role: 'untrusted' as const,
+              role: 'unknown' as const,
               canWrite: false,
               isRoot: false,
             }
@@ -216,14 +211,14 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       assertCanWrite(principal, workspaceInfo, '审批设备入域')
       const requestId = decodeURIComponent(approveMatch[1] as string)
       const body = parsePayload(workspaceApproveJoinRequestSchema, await readJsonBody(req))
-      if (body.role === 'trusted' && workspaceInfo?.role !== 'root') {
+      if (workspaceInfo?.role !== 'root') {
         throw new WebHttpError(
           403,
           'UNAUTHORIZED',
-          '授予 Trusted 管理角色必须由 Root 管理节点执行',
+          '审批新设备入域必须由 Root 管理节点执行',
         )
       }
-      const approved = await controller.approveWorkspaceJoin(requestId, body)
+      const approved = await controller.approveWorkspaceJoin(requestId, { ...body, role: 'member' })
       sendJson(req, res, 200, workspaceApproveJoinResponseSchema.parse(approved))
       return true
     }
@@ -243,7 +238,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     if (revokeMatch !== null) {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const deviceId = decodeURIComponent(revokeMatch[1] as string)
-      assertCanRevokeTarget(principal, workspaceInfo, controller, deviceId)
+      assertCanRevokeTarget(principal, workspaceInfo)
       const body = parsePayload(workspaceRevokeMemberRequestSchema, (await readJsonBody(req)) ?? {})
       const revoked = await controller.revokeWorkspaceMember(deviceId, body.reason)
       uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
@@ -256,7 +251,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
     if (deviceMatch !== null) {
       const deviceId = decodeURIComponent(deviceMatch[1] as string)
       if (method === 'DELETE') {
-        assertCanRevokeTarget(principal, workspaceInfo, controller, deviceId)
+        assertCanRevokeTarget(principal, workspaceInfo)
         await controller.revokeWorkspaceMember(deviceId, 'removed_from_web')
         uiHub.disconnectByDeviceId(deviceId, 'device_revoked')
         sendJson(req, res, 200, removeDeviceResponseSchema.parse({ removed: true }))

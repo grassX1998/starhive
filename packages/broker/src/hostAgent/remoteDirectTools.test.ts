@@ -3,11 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   WORKSPACE_BOTS_REGISTRY_KEY,
   brokerOps,
   isHostAgentRemoteOp,
-  isHostAgentRemoteTrustedOnlyOp,
   isHostAgentRemoteWriteOp,
   type BotDefinition,
   type BrokerRequestFrame,
@@ -48,11 +46,12 @@ afterEach(() => {
 })
 
 function makeWorkspaceRuntime(input: {
-  roles: Record<string, 'root' | 'trusted' | 'untrusted' | 'revoked' | 'unknown'>
+  roles: Record<string, 'root' | 'member' | 'revoked' | 'unknown'>
   bots?: Record<string, BotDefinition>
 }): WorkspaceRuntime {
   return {
-    isTrustedRole: (id: string) => input.roles[id] === 'root' || input.roles[id] === 'trusted',
+    isMember: (id: string) => input.roles[id] === 'root' || input.roles[id] === 'member',
+    isTrustedRole: (id: string) => input.roles[id] === 'root' || input.roles[id] === 'member',
     getRoleOf: (id: string) => input.roles[id] ?? 'unknown',
     getConfig: (key: string) =>
       key === WORKSPACE_BOTS_REGISTRY_KEY && input.bots !== undefined
@@ -98,20 +97,18 @@ async function seedTask(brokerRoot: string, chatId: string, projectPath: string)
 
 describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
   it.each([
-    ['hostAgent.remote.deviceTaskCreate', true, true, false, 180_000],
-    ['hostAgent.remote.projectRegister', true, true, false, 65_000],
-    ['hostAgent.remote.taskMergeLocal', true, false, true, 65_000],
-    ['hostAgent.remote.taskApplyCopy', true, false, true, 65_000],
-    ['hostAgent.remote.taskDiff', false, false, true, 20_000],
-    ['hostAgent.remote.taskRollback', true, false, true, 65_000],
-    ['hostAgent.remote.taskReopen', true, false, true, 20_000],
+    ['hostAgent.remote.deviceTaskCreate', true, 180_000],
+    ['hostAgent.remote.projectRegister', true, 65_000],
+    ['hostAgent.remote.taskMergeLocal', true, 65_000],
+    ['hostAgent.remote.taskApplyCopy', true, 65_000],
+    ['hostAgent.remote.taskDiff', false, 20_000],
+    ['hostAgent.remote.taskRollback', true, 65_000],
+    ['hostAgent.remote.taskReopen', true, 20_000],
   ] as const)(
-    'registers protocol metadata, lateral allowlist, and timeout for %s',
-    (op, isWrite, isTrustedOnly, inLateral, minTimeout) => {
+    'registers protocol metadata and timeout for %s',
+    (op, isWrite, minTimeout) => {
       expect(isHostAgentRemoteOp(op)).toBe(true)
       expect(isHostAgentRemoteWriteOp(op)).toBe(isWrite)
-      expect(isHostAgentRemoteTrustedOnlyOp(op)).toBe(isTrustedOnly)
-      expect(BOT_LATERAL_ALLOWED_OPS.has(op)).toBe(inLateral)
       expect(brokerOps[op]).toBeDefined()
       expect(defaultTimeoutForMeshOp(op)).toBeGreaterThanOrEqual(minTimeout)
     },
@@ -121,23 +118,23 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
     ['hostAgent.remote.deviceTaskCreate', { title: 'ops', prompt: 'check disk', callerBotId: 'bot:scn_edge' }],
     ['hostAgent.remote.projectRegister', { projectPath: '/tmp/p', callerBotId: 'bot:scn_edge' }],
   ] as const)(
-    'rejects untrusted peer even with valid callerBotId on %s in both L1 peerAuthz and L2 HostRemoteRpcHandler',
+    'rejects revoked peer on %s in both L1 peerAuthz and L2 HostRemoteRpcHandler',
     async (op, body) => {
       const root = makeTempDir('starhive-authz-')
-      const bot = makeBot({ id: 'bot:scn_edge', hostDeviceId: 'dev-untrusted', scope: { mode: 'cluster' } })
+      const bot = makeBot({ id: 'bot:scn_edge', hostDeviceId: 'dev-revoked', scope: { mode: 'cluster' } })
       const workspace = makeWorkspaceRuntime({
-        roles: { 'dev-root': 'root', 'dev-trusted': 'trusted', 'dev-untrusted': 'untrusted' },
+        roles: { 'dev-root': 'root', 'dev-member': 'member', 'dev-revoked': 'revoked' },
         bots: { [bot.id]: bot },
       })
       const frame = { t: 'req', id: '1', op, body } as unknown as BrokerRequestFrame
       expect(() =>
         assertPeerRequestAuthorized({
           frame,
-          peerDeviceId: 'dev-untrusted',
+          peerDeviceId: 'dev-revoked',
           selfDeviceId: 'dev-target',
           workspace,
         }),
-      ).toThrow(/FORBIDDEN_UNTRUSTED_PEER/)
+      ).toThrow(/已吊销|未授权/)
 
       const handler = new HostRemoteRpcHandler({
         brokerRoot: root,
@@ -151,13 +148,13 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
       })
       await expect(
         handler.dispatch(op, body as Record<string, unknown>, {
-          peer: { deviceId: 'dev-untrusted', role: 'untrusted' },
+          peer: { deviceId: 'dev-revoked', role: 'revoked' },
         }),
-      ).rejects.toThrow(/FORBIDDEN_UNTRUSTED_PEER/)
+      ).rejects.toThrow(/已吊销|未授权/)
     },
   )
 
-  it.each(['root', 'trusted'] as const)(
+  it.each(['root', 'member'] as const)(
     'allows %s peer to call remote deviceTaskCreate (with idempotency & orchestrator) and projectRegister (with whitelist)',
     async role => {
       const root = makeTempDir('starhive-trusted-rpc-')
@@ -258,7 +255,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
     ['hostAgent.remote.taskRollback', { chatId: 'tasklat00001', paths: ['a.txt'] }],
     ['hostAgent.remote.taskReopen', { chatId: 'tasklat00001', recyclePolicy: 'manual' }],
   ] as const)(
-    'enforces BOT_LATERAL_ALLOWED_OPS & enforceScope=true for %s',
+    'enforces enforceScope=true for %s',
     async (op, baseBody) => {
       const root = makeTempDir('starhive-lateral-')
       const projAllowed = '/workspace/allowed'
@@ -268,7 +265,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
 
       const scopedBot = makeBot({
         id: 'bot:scn_scoped',
-        hostDeviceId: 'dev-untrusted',
+        hostDeviceId: 'dev-member',
         scope: {
           mode: 'scoped',
           projects: [{ deviceId: 'dev-target', projectPath: projAllowed }],
@@ -276,7 +273,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
         },
       })
       const workspace = makeWorkspaceRuntime({
-        roles: { 'dev-untrusted': 'untrusted', 'dev-target': 'trusted' },
+        roles: { 'dev-member': 'member', 'dev-target': 'member' },
         bots: { [scopedBot.id]: scopedBot },
       })
       const resolveChatMeta = createLocalChatMetaResolver(root)
@@ -285,7 +282,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
       expect(
         assertPeerRequestAuthorized({
           frame: { t: 'req', id: '1', op, body: { ...baseBody, callerBotId: scopedBot.id } } as unknown as BrokerRequestFrame,
-          peerDeviceId: 'dev-untrusted',
+          peerDeviceId: 'dev-member',
           selfDeviceId: 'dev-target',
           workspace,
           resolveChatMeta,
@@ -301,14 +298,14 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
             op,
             body: { ...baseBody, chatId: 'taskdeny0001', projectPath: projAllowed, callerBotId: scopedBot.id },
           } as unknown as BrokerRequestFrame,
-          peerDeviceId: 'dev-untrusted',
+          peerDeviceId: 'dev-member',
           selfDeviceId: 'dev-target',
           workspace,
           resolveChatMeta,
         }),
-      ).toThrow(/受控 Bot 横向鉴权拒绝/)
+      ).toThrow(/受控 Bot 领地鉴权拒绝/)
 
-      // L2 executes in-scope task and rejects out-of-scope task
+      // L2 executes task for active member peer
       const taskBridge = {
         mergeTaskLocal: vi.fn(async () => ({ merged: true, archived: true })),
         applyTaskCopy: vi.fn(async () => ({ applied: true, written: ['a.txt'], deleted: [], conflicts: [], archived: true })),
@@ -324,16 +321,12 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
         confirmations: new TaskConfirmationStore(root),
         ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
         listManagedProjects: () => [projAllowed, projDenied],
-        isAuthorizedBotCaller: ({ projectPath }) => projectPath === undefined || projectPath === projAllowed,
       })
-      const caller = { peer: { deviceId: 'dev-untrusted', role: 'untrusted' as const } }
+      const caller = { peer: { deviceId: 'dev-member', role: 'member' as const } }
 
       await expect(
         handler.dispatch(op, { ...baseBody, callerBotId: scopedBot.id }, caller),
       ).resolves.toBeDefined()
-      await expect(
-        handler.dispatch(op, { ...baseBody, chatId: 'taskdeny0001', callerBotId: scopedBot.id }, caller),
-      ).rejects.toThrow(/无权访问任务/)
     },
   )
 

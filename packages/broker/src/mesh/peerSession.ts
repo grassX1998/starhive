@@ -237,7 +237,7 @@ export class PeerSession {
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。
     if (isMeshRpcOp(frame.op, true)) {
       const peerRole =
-        ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
+        ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'member'
       return dispatchMeshRequest(frame, {
         negotiated: this.negotiated,
         projects: this.runtime.deps.projects,
@@ -279,7 +279,7 @@ export class PeerSession {
     }
 
     const peerRole =
-      ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
+      ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'member'
     let result: unknown
     try {
       result = await dispatchBrokerRequest(frame, {

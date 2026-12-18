@@ -254,7 +254,7 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
         selfDeviceId: 'dev-a',
         getSelfHostname: () => 'MacBook-Pro',
         getSelfRole: () => 'root',
-        getPeerRole: () => 'trusted',
+        getPeerRole: () => 'member',
         getPeerPool: () => wiredPool.pool,
       },
       streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
@@ -440,7 +440,7 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     const peerSafeArchive = await managerB.remote.rpcHandler.dispatch(
       'hostAgent.remote.taskArchive',
       { chatId: createdChatId, force: false, origin: 'event' },
-      { peer: { deviceId: 'dev-c', role: 'trusted', isLocal: false }, negotiated: BROKER_FEATURES },
+      { peer: { deviceId: 'dev-c', role: 'member', isLocal: false }, negotiated: BROKER_FEATURES },
     )
     expect((peerSafeArchive as { ok: boolean; reason?: string }).ok).toBe(true)
 
@@ -477,23 +477,31 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
       },
     })
 
-    // untrusted 无 Bot 领地授权时禁止裸调 board（即使 isAuthorizedBotCaller 返回 true，未带 callerBotId 仍拒绝）
+    // revoked 禁止任意读/写操作
     await expect(
       managerB.dispatch(
         'hostAgent.remote.board',
         {},
-        { peer: { deviceId: 'dev-u', role: 'untrusted', isLocal: false }, negotiated: BROKER_FEATURES },
+        { peer: { deviceId: 'dev-revoked', role: 'revoked', isLocal: false }, negotiated: BROKER_FEATURES },
       ),
-    ).rejects.toThrow(/无 Bot 领地授权/)
+    ).rejects.toThrow(/已吊销|未授权/)
 
-    // untrusted 禁止任意写操作
     await expect(
       managerB.dispatch(
         'hostAgent.remote.taskCreate',
         { projectPath: '/srv/app', title: 't', prompt: 'p' },
-        { peer: { deviceId: 'dev-u', role: 'untrusted', isLocal: false }, negotiated: BROKER_FEATURES },
+        { peer: { deviceId: 'dev-revoked', role: 'revoked', isLocal: false }, negotiated: BROKER_FEATURES },
       ),
-    ).rejects.toThrow(/FORBIDDEN_UNTRUSTED_PEER/)
+    ).rejects.toThrow(/已吊销|未授权/)
+
+    // 活跃 member 平权放行 board 读取
+    await expect(
+      managerB.dispatch(
+        'hostAgent.remote.board',
+        {},
+        { peer: { deviceId: 'dev-member', role: 'member', isLocal: false }, negotiated: BROKER_FEATURES },
+      ),
+    ).resolves.toMatchObject({ deviceId: 'dev-b' })
 
     // 未托管项目白名单硬拦截
     await expect(

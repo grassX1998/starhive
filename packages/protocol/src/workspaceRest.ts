@@ -80,7 +80,7 @@ export const workspaceStatusResponseSchema = z
   .object({
     workspaceId: workspaceIdSchema,
     deviceId: nonEmptyStringSchema,
-    role: z.enum(['root', 'trusted', 'untrusted', 'revoked', 'unknown']),
+    role: z.enum(['root', 'member', 'revoked', 'unknown']),
     canWrite: z.boolean(),
     isRoot: z.boolean(),
     configEpoch: z.number().int().positive(),
@@ -161,7 +161,7 @@ export const workspacePairStatusResponseSchema = z.discriminatedUnion('status', 
   z
     .object({
       status: z.literal('approved'),
-      role: z.enum(['trusted', 'untrusted']),
+      role: z.enum(['member', 'trusted', 'untrusted']),
       snapshot: workspaceSnapshotSchema,
       trustKeys: z.array(nonEmptyStringSchema),
     })
@@ -238,7 +238,7 @@ export type DesktopAttachLocalRequest = z.infer<typeof desktopAttachLocalRequest
 /** POST /api/workspace/join-requests/:requestId/approve */
 export const workspaceApproveJoinRequestSchema = z
   .object({
-    role: z.enum(['trusted', 'untrusted']),
+    role: z.enum(['member', 'trusted', 'untrusted']).default('member'),
     label: nonEmptyStringSchema.optional(),
   })
   .strict()
@@ -249,7 +249,7 @@ export const workspaceApproveJoinResponseSchema = z
   .object({
     approved: z.literal(true),
     deviceId: nonEmptyStringSchema,
-    role: z.enum(['trusted', 'untrusted']),
+    role: z.literal('member'),
   })
   .strict()
 

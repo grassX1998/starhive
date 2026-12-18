@@ -11,7 +11,6 @@ import {
   type BotDefinition,
   type BotRegistryRecord,
   type BrokerRequestFrame,
-  type DelegationTaskGrant,
   type HostAgentStreamEvent,
 } from '@starhive/protocol'
 
@@ -28,22 +27,26 @@ import { BotUiWorkspace } from './uiWorkspace.js'
 
 function createFakeWorkspace(input: {
   selfDeviceId: string
-  role: 'root' | 'trusted' | 'untrusted'
+  role: 'root' | 'member'
   bots: Record<string, BotDefinition>
   trustedDeviceIds?: string[]
+  revokedDeviceIds?: string[]
   members?: Array<{ deviceId: string; label?: string }>
 }): WorkspaceRuntime {
   const configs = new Map<string, unknown>([
     [WORKSPACE_BOTS_REGISTRY_KEY, { version: 1, bots: input.bots } satisfies BotRegistryRecord],
   ])
   const trusted = new Set<string>(input.trustedDeviceIds ?? [input.selfDeviceId])
+  const revoked = new Set<string>(input.revokedDeviceIds ?? [])
   const members = input.members ?? [{ deviceId: input.selfDeviceId, label: 'Self Host' }]
   return {
     deviceId: input.selfDeviceId,
     role: input.role,
-    isTrusted: input.role === 'root' || input.role === 'trusted',
-    isTrustedRole: (id: string) => trusted.has(id),
-    getRoleOf: (id: string) => (trusted.has(id) ? 'trusted' : 'untrusted'),
+    canWrite: true,
+    isTrusted: true,
+    isMember: (id: string) => !revoked.has(id) && trusted.has(id),
+    isTrustedRole: (id: string) => !revoked.has(id) && trusted.has(id),
+    getRoleOf: (id: string) => (revoked.has(id) ? 'revoked' : trusted.has(id) ? 'member' : 'unknown'),
     getConfig: <T>(key: string) => configs.get(key) as T | undefined,
     putConfig: async (key: string, val: unknown) => {
       configs.set(key, val)
@@ -233,16 +236,8 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
         [untrustedScenarioBot.id]: untrustedScenarioBot,
       },
       trustedDeviceIds: [selfDeviceId],
+      revokedDeviceIds: [untrustedDeviceId],
     })
-
-    const grant: DelegationTaskGrant = {
-      delegationId: 'del-1',
-      granteeDeviceId: untrustedDeviceId,
-      granteeBotId: untrustedScenarioBot.id,
-      scope: 'readonly',
-      grantedAt: '2026-12-16T00:00:00.000Z',
-      expiresAt: '2026-12-17T00:00:00.000Z',
-    }
 
     const uiActions = [
       'ui.listPages',
@@ -256,7 +251,7 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
     ] as const
 
     for (const action of uiActions) {
-      // 无 callerBotId 的裸调用被拒
+      // 已吊销设备调用 bot.rpc(ui.*) 被物理拒绝
       const bareFrame: BrokerRequestFrame = {
         type: 'req',
         id: '1',
@@ -270,39 +265,15 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
           selfDeviceId,
           workspace: fakeWs,
         }),
-      ).toThrowError(/禁止|拒绝/)
+      ).toThrowError(/已吊销|未授权/)
 
-      // 携带 callerBotId 且附带有效 DelegationTaskGrant 同样被拒
-      const withCallerFrame: BrokerRequestFrame = {
-        type: 'req',
-        id: '2',
-        op: 'bot.rpc',
-        body: {
-          botId: STARHIVE_BOT_ID,
-          action,
-          payload: { callerBotId: untrustedScenarioBot.id, chatId: 'chat-1' },
-        },
-      } as unknown as BrokerRequestFrame
-      expect(() =>
-        assertPeerRequestAuthorized({
-          frame: withCallerFrame,
-          peerDeviceId: untrustedDeviceId,
-          selfDeviceId,
-          workspace: fakeWs,
-          resolveChatMeta: () => ({ delegationGrant: grant }),
-          nowMs: () => Date.parse('2026-12-16T01:00:00.000Z'),
-        }),
-      ).toThrowError(/不允许调用 bot\.rpc/)
-
-      // canAccessRemoteDeviceWorkspace 绝不放行 bot.rpc / ui.*
+      // canAccessRemoteDeviceWorkspace 绝不放行 revoked / unknown
       expect(
         canAccessRemoteDeviceWorkspace({
           peerDeviceId: untrustedDeviceId,
-          peerRole: 'untrusted',
+          peerRole: 'revoked',
           callerBotId: untrustedScenarioBot.id,
           op: action,
-          delegationGrant: grant,
-          nowMs: Date.parse('2026-12-16T01:00:00.000Z'),
         }),
       ).toBe(false)
     }

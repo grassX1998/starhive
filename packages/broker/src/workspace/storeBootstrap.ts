@@ -208,46 +208,25 @@ export function buildRecoveryRootRecords(input: {
   return { delegation, member }
 }
 
-/** 构造审批新成员（可选含 TrustedDelegationCert）的签名记录。 */
+/** 构造审批新成员的签名记录（统一写入 `role: 'member'`）。 */
 export function buildApprovedMemberRecords(input: {
   workspaceId: string
   signerDeviceId: string
   signingKey: string
-  certEpoch: number
   nowIso: string
   deviceId: string
   signPubKey: string
   boxPubKey: string
-  role: 'trusted' | 'untrusted'
   deviceKind?: DeviceKind
   label: string
   tick: () => { pt: number; lc: number; nodeId: string }
 }) {
-  const delegation =
-    input.role === 'trusted'
-      ? (() => {
-          const data = {
-            workspaceId: input.workspaceId,
-            deviceId: input.deviceId,
-            signPubKey: input.signPubKey,
-            certEpoch: input.certEpoch,
-            issuedAt: input.nowIso,
-            hlc: input.tick(),
-          }
-          return {
-            data,
-            signerDeviceId: input.signerDeviceId,
-            signature: signCanonical(WORKSPACE_DOMAIN_SEP.delegation, data, input.signingKey),
-          }
-        })()
-      : undefined
-
   const memberData = {
     workspaceId: input.workspaceId,
     deviceId: input.deviceId,
     signPubKey: input.signPubKey,
     boxPubKey: input.boxPubKey,
-    role: input.role,
+    role: 'member' as const,
     ...(input.deviceKind !== undefined ? { deviceKind: input.deviceKind } : {}),
     label: input.label,
     approvedAt: input.nowIso,
@@ -259,5 +238,5 @@ export function buildApprovedMemberRecords(input: {
     signerDeviceId: input.signerDeviceId,
     signature: signCanonical(WORKSPACE_DOMAIN_SEP.member, memberData, input.signingKey),
   }
-  return { delegation, member }
+  return { member }
 }

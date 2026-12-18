@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID,
   isBotScopeEnforced,
+  sourceTrustSchema,
   type BotDefinition,
   type BotKind,
+  type SourceTrust,
 } from '@starhive/protocol'
 
 import type { HostAgentManager } from '../hostAgent/manager.js'
@@ -410,40 +411,25 @@ export async function handleIncomingBotDelegation(
   const callerDeviceId = callerPeer !== undefined ? callerPeer.deviceId : deps.selfDeviceId
   const isRemote = callerDeviceId !== deps.selfDeviceId
 
-  if (isRemote) {
-    const callerTrusted =
-      callerPeer?.role === 'root' || callerPeer?.role === 'trusted'
-        ? true
-        : callerPeer?.role === 'untrusted' ||
-            callerPeer?.role === 'revoked' ||
-            callerPeer?.role === 'unknown'
-          ? false
-          : deps.registry.isTrustedDevice(callerDeviceId)
-    const targetIsTrusted =
-      targetBot.kind === 'starhive' ||
-      targetBot.id === STARHIVE_BOT_ID ||
-      deps.registry.isTrustedDevice(targetBot.hostDeviceId)
-    if (!callerTrusted && targetIsTrusted) {
-      const forwardRef = targetBot.id.startsWith('bot:') ? targetBot.id : `bot:${targetBot.id}`
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `拒绝跨信任边界委派：untrusted 节点 "${callerDeviceId}" 上的 Bot "${callerBotId}" 无权直接委派给受信任托管 Bot "${targetBot.id}"。如需人工中转，请在回复中输出 \`\`\`forward ${forwardRef} 代码块供用户一键复制或安全预填草稿。`,
-      )
-    }
-    if (!callerTrusted) {
-      const callerBot = deps.registry.getBot(callerBotId)
-      if (
-        callerBot === undefined ||
-        callerBot.archived === true ||
-        callerBot.hostDeviceId !== callerDeviceId
-      ) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `拒绝委派：调用方 Bot "${callerBotId}" 未注册或与 mTLS 对端 "${callerDeviceId}" 不匹配`,
-        )
-      }
-    }
+  if (isRemote && (callerPeer?.role === 'revoked' || callerPeer?.role === 'unknown')) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `拒绝委派：调用方设备 "${callerDeviceId}" 已吊销或未授权`,
+    )
   }
+
+  const parsedSourceTrust =
+    rawPayload.sourceTrust !== undefined
+      ? sourceTrustSchema.safeParse(rawPayload.sourceTrust)
+      : undefined
+  const sourceTrust: SourceTrust | undefined =
+    parsedSourceTrust?.success === true ? parsedSourceTrust.data : undefined
+  const taintSources = Array.isArray(rawPayload.taintSources)
+    ? rawPayload.taintSources
+        .filter((s): s is string => typeof s === 'string')
+        .map(s => s.trim())
+        .filter(s => s.length > 0)
+    : undefined
 
   const context =
     typeof rawPayload.context === 'string' && rawPayload.context.trim().length > 0
@@ -478,7 +464,14 @@ export async function handleIncomingBotDelegation(
   )
   deps.touchInteraction(targetBot.id, deps.now().getTime())
 
-  const delegationContext = { delegationId, callerBotId, callerBotName, callerDeviceId }
+  const delegationContext = {
+    delegationId,
+    callerBotId,
+    callerBotName,
+    callerDeviceId,
+    ...(sourceTrust !== undefined ? { sourceTrust } : {}),
+    ...(taintSources !== undefined && taintSources.length > 0 ? { taintSources } : {}),
+  }
 
   if (mode === 'sync') {
     const res = await runtime.sendUserMessageAndWait(
@@ -580,6 +573,10 @@ export function createBotCollaborationBridge(deps: BotDelegationDeps): HostBotCo
         callerBotId: input.callerBotId,
         callerBotName: input.callerBotName,
         callerDeviceId: deps.selfDeviceId,
+        ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
+        ...(input.taintSources !== undefined && input.taintSources.length > 0
+          ? { taintSources: input.taintSources }
+          : {}),
       }
 
       if (targetBot.hostDeviceId === deps.selfDeviceId) {

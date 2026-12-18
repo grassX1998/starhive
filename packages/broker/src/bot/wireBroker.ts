@@ -551,7 +551,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   const findingInboxStore = new TelemetryFindingInboxStore(input.root)
   const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
     selfDeviceId: input.selfDeviceId,
-    isSelfUntrusted: !input.workspace.isTrusted,
     listBots: () => registry.listBots({ includeArchived: true }),
     getTags: () => registry.readTagsRecord(),
     inboxStore: findingInboxStore,

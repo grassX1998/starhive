@@ -34,7 +34,7 @@ import {
 import { buildApprovedMemberRecords, buildRecoveryRootRecords } from './storeBootstrap.js'
 import { pruneExpiredRequests } from './storeMerge.js'
 import { rewrapSecretsForDevice, rotateSecretExcludingDevice } from './storeSecrets.js'
-import { getActiveTrustedSignPubKey, isSignedByRoot, verifyJoinRequest } from './storeVerify.js'
+import { isSignedByRoot, verifyJoinRequest } from './storeVerify.js'
 
 export class WorkspaceStoreError extends Error {
   readonly code: string
@@ -74,10 +74,7 @@ export function resolveEffectiveRole(ns1: Ns1State, deviceId: string): Effective
   if (ns1.revoked[deviceId] !== undefined) return 'revoked'
   const member = ns1.members[deviceId]
   if (member === undefined) return 'unknown'
-  if (member.data.role === 'root' || member.data.role === 'trusted') {
-    return getActiveTrustedSignPubKey(ns1, deviceId) !== undefined ? member.data.role : 'untrusted'
-  }
-  return 'untrusted'
+  return member.data.role === 'root' ? 'root' : 'member'
 }
 
 export function filterActiveJoinRequests(
@@ -107,7 +104,8 @@ export interface ApproveDeviceInput {
   deviceId: string
   signPubKey: string
   boxPubKey: string
-  role: 'trusted' | 'untrusted'
+  /** 新成员统一写入 `'member'`（3 天滚动窗口内兼容历史 `'trusted' | 'untrusted'` 入参并自动归一化为 `'member'`）。 */
+  role?: 'member' | 'trusted' | 'untrusted'
   deviceKind?: DeviceKind
   label: string
   /** 授权给新设备解密的 secret key 列表（如 ['secret:model']）；缺省授权全部当前未删除 secrets。 */
@@ -138,24 +136,18 @@ export function executeApproveDevice(
 ): { member: SignedMemberRecord; delta: WorkspaceDelta } {
   const nowIso = new Date(Math.floor(ctx.nowMs())).toISOString()
   const ns1Delta: Ns1Delta = {}
-  const { delegation, member } = buildApprovedMemberRecords({
+  const { member } = buildApprovedMemberRecords({
     workspaceId: ctx.workspaceId,
     signerDeviceId: ctx.identity.deviceId,
     signingKey,
-    certEpoch: ctx.ns1.checkpoint.data.epoch,
     nowIso,
     deviceId: input.deviceId,
     signPubKey: input.signPubKey,
     boxPubKey: input.boxPubKey,
-    role: input.role,
     ...(input.deviceKind !== undefined ? { deviceKind: input.deviceKind } : {}),
     label: input.label,
     tick: ctx.tick,
   })
-  if (delegation !== undefined) {
-    ctx.ns1.delegations[input.deviceId] = delegation
-    ns1Delta.delegations = [delegation]
-  }
   ctx.ns1.members[input.deviceId] = member
   ns1Delta.members = [member]
 
@@ -170,7 +162,6 @@ export function executeApproveDevice(
     identity: ctx.identity,
     ns2: ctx.ns2,
     deviceId: input.deviceId,
-    role: input.role,
     ...(input.grantSecretKeys !== undefined ? { grantSecretKeys: input.grantSecretKeys } : {}),
     putSecret: ctx.putSecret,
   })

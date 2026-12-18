@@ -26,7 +26,6 @@ import {
   TelemetryFindingInboxStore,
   inboxItemToFinding,
   shouldPromoteInboxItemToTier2,
-  untrustedPeerTaintSource,
 } from './findingInboxStore.js'
 
 export interface TelemetryLocalBotTarget {
@@ -38,7 +37,6 @@ export interface TelemetryLocalBotTarget {
 
 export interface TelemetryPhase2RoutingContext {
   selfDeviceId: string
-  isSelfUntrusted?: boolean
   listBots: () => BotDefinition[]
   getTags: () => BotTagsRecord
   resolveLocalBotTarget: (botId: string) => TelemetryLocalBotTarget | null
@@ -241,9 +239,8 @@ export async function runTelemetryPhase2Cycle(
         })
         continue
       }
-      const isUntrustedSelf = routing.isSelfUntrusted === true
       const inboxStore = routing.inboxStore
-      if (tier === 'tier1_observe' || isUntrustedSelf) {
+      if (tier === 'tier1_observe') {
         if (inboxStore !== undefined) {
           const item = inboxStore.upsert(
             localTarget.botId,
@@ -261,10 +258,7 @@ export async function runTelemetryPhase2Cycle(
               projectPaths: cluster.projectPaths,
               details: cluster.details,
               snippets: cluster.snippets,
-              sourceTrust: isUntrustedSelf ? 'untrusted' : 'trusted',
-              ...(isUntrustedSelf
-                ? { taintSources: [untrustedPeerTaintSource(routing.selfDeviceId)] }
-                : {}),
+              sourceTrust: 'trusted',
             },
             nowIso,
           )

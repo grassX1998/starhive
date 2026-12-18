@@ -148,7 +148,7 @@ function requireAuthenticatedPrincipal(req: IncomingMessage, auth: WebAuthProvid
   return matched.principal
 }
 
-const ROLE_RANK = { untrusted: 0, trusted: 1, root: 2 } as const
+const ROLE_RANK = { member: 1, root: 2 } as const
 
 function effectiveWorkspaceInfoForPrincipal(
   workspaceInfo: WorkspaceRuntimeInfo | undefined,
@@ -156,14 +156,12 @@ function effectiveWorkspaceInfoForPrincipal(
 ): WorkspaceRuntimeInfo | undefined {
   if (workspaceInfo === undefined) return undefined
   if (principal.role === 'admin') return workspaceInfo
-  // 统一按主体角色与本节点角色取下界（同时覆盖 device 与 desktop 主体），
-  // 防止低权限主体借由高权限节点 Web BFF 越权执行管理写操作。
   const effectiveRole =
     ROLE_RANK[principal.role] < ROLE_RANK[workspaceInfo.role] ? principal.role : workspaceInfo.role
   return {
     ...workspaceInfo,
     role: effectiveRole,
-    canWrite: workspaceInfo.canWrite && effectiveRole !== 'untrusted',
+    canWrite: workspaceInfo.canWrite,
   }
 }
 
@@ -232,11 +230,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       rejectUpgrade(socket, 401, 'Unauthorized')
       return
     }
-    const wsInfo = effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), authResult.principal)
-    if (wsInfo?.role === 'untrusted') {
-      rejectUpgrade(socket, 403, 'Forbidden')
-      return
-    }
     const features = parseFeatureHeader(url.searchParams.get(FEATURE_QUERY))
     wssUi.handleUpgrade(req, socket, head, ws =>
       deps.uiHub.attach(ws, features, {
@@ -292,16 +285,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     await serveStaticAsset(req, res, webDir, pathname)
   }
 
-  function assertManagementWebAllowed(wsInfo: WorkspaceRuntimeInfo | undefined): void {
-    if (wsInfo?.role === 'untrusted') {
-      throw new WebHttpError(
-        403,
-        'UNAUTHORIZED',
-        'UNTRUSTED_WEB_FORBIDDEN: Web UI 与管理端仅对 Root / Trusted 设备与角色开放',
-      )
-    }
-  }
-
   async function handleApi(
     req: IncomingMessage,
     res: ServerResponse,
@@ -310,7 +293,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     method: string,
   ): Promise<void> {
     if (pathname === '/api/login') {
-      assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const rate = loginLimiter.consume(clientIpOf(req))
       if (!rate.allowed) {
@@ -334,7 +316,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     }
 
     if (pathname === '/api/login/ticket') {
-      assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const rate = ticketLoginLimiter.consume(clientIpOf(req))
       if (!rate.allowed) {
@@ -360,7 +341,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     }
 
     if (pathname === '/api/login/device/challenge') {
-      assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const rate = deviceLoginLimiter.consume(clientIpOf(req))
       if (!rate.allowed) {
@@ -378,7 +358,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     }
 
     if (pathname === '/api/login/device/verify') {
-      assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       const rate = deviceLoginLimiter.consume(clientIpOf(req))
       if (!rate.allowed) {
@@ -390,15 +369,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       const session = deps.auth.verifyDeviceLoginChallenge?.(body)
       if (session === undefined) {
         throw new WebHttpError(401, 'UNAUTHORIZED', 'invalid device login signature or challenge')
-      }
-      const verifiedPrincipal = deps.auth.verifySessionPrincipal?.(session.cookieValue)
-      if (verifiedPrincipal?.role === 'untrusted') {
-        deps.auth.logout(session.cookieValue)
-        throw new WebHttpError(
-          403,
-          'UNAUTHORIZED',
-          'UNTRUSTED_WEB_FORBIDDEN: untrusted 设备禁止登录管理端 Web UI',
-        )
       }
       res.setHeader(
         'set-cookie',
@@ -429,13 +399,6 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       deps.getWorkspaceInfo?.(),
       principal,
     )
-    const isDesktopPairingRoute =
-      deps.desktopPairing !== undefined &&
-      principal.authMethod === 'desktop-ipc' &&
-      (pathname === '/api/gateway' || pathname.startsWith('/api/desktop/'))
-    if (!isDesktopPairingRoute) {
-      assertManagementWebAllowed(effectiveWorkspaceInfo)
-    }
 
     if (pathname === '/api/gateway') {
       if (method !== 'GET') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')

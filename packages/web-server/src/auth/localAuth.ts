@@ -208,7 +208,7 @@ export class LocalWebAuth implements WebAuthProvider {
     return {
       kind: 'desktop',
       id: 'desktop-local',
-      role: this.getDesktopRole?.() ?? 'untrusted',
+      role: this.getDesktopRole?.() ?? 'member',
       authMethod: 'desktop-ipc',
     }
   }

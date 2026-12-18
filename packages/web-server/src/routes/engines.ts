@@ -86,8 +86,7 @@ function assertCanWriteEngine(
   actionLabel: string,
 ): void {
   if (
-    principal.role === 'untrusted' ||
-    (requireWorkspaceWrite ? info?.canWrite !== true : info !== undefined && !info.canWrite)
+    requireWorkspaceWrite ? info?.canWrite !== true : info !== undefined && !info.canWrite
   ) {
     throw new WebHttpError(
       403,

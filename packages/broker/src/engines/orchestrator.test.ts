@@ -269,13 +269,17 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     const claudeById = new Map(claudeBulk.results.map(item => [item.deviceId, item]))
     expect(claudeById.get('dev-win')?.status).toBe('skipped')
 
-    // Untrusted workspace cannot write
-    const untrustedWs = createWorkspace('untrusted')
-    const untrustedOrch = new ZeroHubEngineOrchestrator({ workspace: untrustedWs, router })
-    await expect(untrustedOrch.ensure('dev-ok', 'agy')).rejects.toMatchObject({
+    // Active member workspace can write; revoked workspace cannot write
+    const memberWs = createWorkspace('untrusted')
+    const memberOrch = new ZeroHubEngineOrchestrator({ workspace: memberWs, router })
+    await expect(memberOrch.ensure('dev-ok', 'agy')).resolves.toBeDefined()
+
+    const revokedWs = { ...memberWs, canWrite: false, isTrusted: false } as unknown as WorkspaceRuntime
+    const revokedOrch = new ZeroHubEngineOrchestrator({ workspace: revokedWs, router })
+    await expect(revokedOrch.ensure('dev-ok', 'agy')).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     })
-    await expect(untrustedOrch.setDevicePolicy('dev-ok', 'off')).rejects.toMatchObject({
+    await expect(revokedOrch.setDevicePolicy('dev-ok', 'off')).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     })
   })

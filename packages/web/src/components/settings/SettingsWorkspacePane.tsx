@@ -20,10 +20,8 @@ function roleLabel(role: WorkspaceStatusResponse['role']): string {
   switch (role) {
     case 'root':
       return 'Root 管理员'
-    case 'trusted':
-      return 'Trusted 管理员'
-    case 'untrusted':
-      return '普通工作节点（只读）'
+    case 'member':
+      return '工作区成员'
     case 'revoked':
       return '已吊销'
     default:
@@ -31,15 +29,8 @@ function roleLabel(role: WorkspaceStatusResponse['role']): string {
   }
 }
 
-function memberRoleTag(role: 'root' | 'trusted' | 'untrusted'): string {
-  switch (role) {
-    case 'root':
-      return 'Root'
-    case 'trusted':
-      return 'Trusted'
-    default:
-      return '工作节点'
-  }
+function memberRoleTag(role: 'root' | 'member'): string {
+  return role === 'root' ? 'Root' : '成员'
 }
 
 function memberKindTag(deviceKind?: 'node' | 'client'): string {
@@ -515,7 +506,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
           <div className="grp">
             {status.members.map(member => {
               const isSelf = member.deviceId === status.deviceId
-              const isPrivilegedTarget = member.role === 'root' || member.role === 'trusted'
+              const isPrivilegedTarget = member.role === 'root'
               const canRevoke =
                 !member.revoked &&
                 !isSelf &&

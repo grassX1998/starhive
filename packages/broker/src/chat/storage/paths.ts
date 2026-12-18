@@ -3,7 +3,6 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  delegationTaskGrantSchema,
   flowStagingDraftSchema,
   parseLegacySourceTrust,
   sourceTrustSchema,
@@ -16,7 +15,6 @@ import {
   type ChatStreamEvent,
   type ChatTaskWorkspace,
   type ChatWorktree,
-  type DelegationTaskGrant,
   type FlowStagingDraft,
   type LinkedSubtaskRef,
   type ParentTaskLink,
@@ -110,8 +108,6 @@ export interface ChatMeta {
   subtasks?: LinkedSubtaskRef[]
   /** hostAgent.remote.v1：跨设备总控归属元信息（Owner Binding，基于 mTLS peerDeviceId 写入）。 */
   orchestrator?: TaskOrchestratorRef
-  /** 任务级跨 Bot 委托只读授权（严格由执行方 Broker 在委托 Turn 中基于 mTLS 身份确定性写入）。 */
-  delegationGrant?: DelegationTaskGrant
   /** hostAgent.remote.v1：远端创建幂等键（防重入创建重复 Worktree）。 */
   remoteIdempotencyKey?: string
   resumeId?: string
@@ -319,12 +315,11 @@ export async function readRawObject(path: string): Promise<Record<string, unknow
   }
 }
 
-/** 解析并挂载持久化在 meta.json 中的 Task 治理/信任/StagingDraft/授权令牌字段。 */
+/** 解析并挂载持久化在 meta.json 中的 Task 治理/信任/StagingDraft 字段。 */
 export function parseTaskGovernanceMetaFields(
   record: Record<string, unknown>,
 ): Pick<
   ChatMeta,
-  | 'delegationGrant'
   | 'findingMeta'
   | 'sourceTrust'
   | 'taintSources'
@@ -333,17 +328,12 @@ export function parseTaskGovernanceMetaFields(
 > {
   const out: Pick<
     ChatMeta,
-    | 'delegationGrant'
     | 'findingMeta'
     | 'sourceTrust'
     | 'taintSources'
     | 'stagingDrafts'
     | 'pendingMissionStartAuth'
   > = {}
-  if (record.delegationGrant !== undefined) {
-    const parsed = delegationTaskGrantSchema.safeParse(record.delegationGrant)
-    if (parsed.success) out.delegationGrant = parsed.data
-  }
   if (record.findingMeta !== undefined) {
     const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
     if (parsed.success) out.findingMeta = parsed.data

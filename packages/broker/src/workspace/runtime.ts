@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 
 import {
   STARHIVE_BOT_ID, WORKSPACE_BOTS_REGISTRY_KEY, botRegistryRecordSchema,
-  buildDeviceLoginSigningPayload, createGenesisStarhiveBot, toAnnouncedFeatures,
+  buildDeviceLoginSigningPayload, createGenesisStarhiveBot, normalizeWorkspaceRole, toAnnouncedFeatures,
   type AdminAuthVerifier, type BotRegistryRecord, type DeviceKind,
   type PeerDirectoryDocument, type PeerDirectoryEntry, type PeerPresenceData,
   type SignedJoinRequest, type SyncDigests, type WorkspaceDelta,
@@ -329,21 +329,15 @@ export class WorkspaceRuntime {
     return this.store.getRole(this.deviceId)
   }
 
-  get isTrusted(): boolean {
-    return this.isTrustedRole(this.deviceId)
-  }
+  get canWrite(): boolean { return this.store.isMember(this.deviceId) }
+  /** 所有已入域活跃成员平权（root / member 均返回 true；仅 revoked / unknown 返回 false）。 */
+  get isTrusted(): boolean { return this.canWrite }
+  get isRoot(): boolean { return this.role === 'root' }
+  get tlsMaterial(): DeviceTlsMaterial | null { return this.tls }
 
-  get isRoot(): boolean {
-    return this.role === 'root'
-  }
-
-  get tlsMaterial(): DeviceTlsMaterial | null {
-    return this.tls
-  }
-
-  /** 核验指定设备是否为具备权威写权限的管理角色（root / trusted）。 */
+  /** 核验指定设备是否为活跃入域成员（root / member；非 revoked / unknown）。 */
   isTrustedRole(deviceId: string): boolean {
-    return this.store.isTrusted(deviceId)
+    return this.store.isMember(deviceId)
   }
 
   getRoleOf(deviceId: string): EffectiveRole {
@@ -579,7 +573,7 @@ export class WorkspaceRuntime {
     const member = snap.ns1.members[deviceId]
     if (member === undefined || this.store.isRevoked(deviceId)) return undefined
     const role = this.store.getRole(deviceId)
-    if (role !== 'root' && role !== 'trusted' && role !== 'untrusted') return undefined
+    if (role !== 'root' && role !== 'member') return undefined
     return { role, label: member.data.label }
   }
 
@@ -615,7 +609,7 @@ export class WorkspaceRuntime {
     return Object.values(snap.ns1.members).map(m => ({
       deviceId: m.data.deviceId,
       label: m.data.label,
-      role: m.data.role,
+      role: normalizeWorkspaceRole(m.data.role),
       ...(m.data.deviceKind !== undefined ? { deviceKind: m.data.deviceKind } : {}),
       revoked: this.store.isRevoked(m.data.deviceId),
       approvedAt: m.data.approvedAt,
@@ -633,7 +627,7 @@ export class WorkspaceRuntime {
       workspaceId: this.workspaceId,
       deviceId: this.deviceId,
       role: this.role,
-      canWrite: this.isTrusted,
+      canWrite: this.canWrite,
       configEpoch: this.store.configEpoch,
       memberCount: Object.keys(snap.ns1.members).length,
       revokedCount: Object.keys(snap.ns1.revoked).length,

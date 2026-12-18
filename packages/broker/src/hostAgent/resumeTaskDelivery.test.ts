@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   isHostAgentRemoteWriteOp,
   type HostAgentScope,
   type TaskDeliveryState,
@@ -328,7 +327,6 @@ describe('resume_task_delivery MCP tool', () => {
 
   it('routes cross-device resume via hostAgent.remote.taskResumeDelivery and enforces peerAuthz boundaries', async () => {
     expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskResumeDelivery')).toBe(true)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('hostAgent.remote.taskResumeDelivery')).toBe(true)
 
     const root = makeRoot()
     await seedChat(root, 'taskremote01', '/workspace/demo')
@@ -352,21 +350,21 @@ describe('resume_task_delivery MCP tool', () => {
       onBoardMutated,
     })
 
-    // Untrusted peer without authorized bot is rejected
+    // Revoked peer is rejected
     await expect(
       handler.dispatch(
         'hostAgent.remote.taskResumeDelivery',
         { chatId: 'taskremote01', reason: 'test' },
-        { peer: { deviceId: 'dev-untrusted', role: 'untrusted' } },
+        { peer: { deviceId: 'dev-revoked', role: 'revoked' } },
       ),
-    ).rejects.toThrow(/FORBIDDEN_UNTRUSTED_PEER|权限拒绝/)
+    ).rejects.toThrow(/已吊销|未授权/)
     expect(handleUpdate).not.toHaveBeenCalled()
 
-    // Trusted peer succeeds
+    // Active member peer succeeds
     const remoteRes = await handler.dispatch(
       'hostAgent.remote.taskResumeDelivery',
       { chatId: 'taskremote01', reason: '远端人工确认恢复' },
-      { peer: { deviceId: 'dev-trusted', role: 'trusted' } },
+      { peer: { deviceId: 'dev-member', role: 'member' } },
     )
     expect(remoteRes).toMatchObject({
       ok: true,

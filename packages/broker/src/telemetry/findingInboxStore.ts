@@ -83,10 +83,6 @@ export function telemetryInboxPath(brokerRoot: string, botId: string): string {
   return join(brokerRoot, 'state', 'bots', safeBotDirName(botId), 'telemetry-inbox.json')
 }
 
-export function untrustedPeerTaintSource(peerDeviceId: string): string {
-  return `telemetry:untrusted_peer:${peerDeviceId}`
-}
-
 /** 按 72h 滑窗剪枝并按 `ref` 去重（同 `ref` 仅保留最新时间戳，上限 50 条）。 */
 export function pruneRecentHits(
   hits: readonly TelemetryFindingHit[] | undefined,

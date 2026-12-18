@@ -255,8 +255,8 @@ describe('NetworkPolicyView', () => {
     render(
       <NetworkPolicyView
         api={api}
-        canWrite
-        workspaceRole="untrusted"
+        canWrite={false}
+        workspaceRole="member"
         onToast={() => undefined}
       />,
     )
@@ -264,7 +264,6 @@ describe('NetworkPolicyView', () => {
     expect(await screen.findByText('工作区设备')).toBeTruthy()
     expect(screen.queryByText('控制面 Hub')).toBeNull()
     expect(screen.getByText('hub-node')).toBeTruthy()
-    expect(screen.getByText(/当前节点非管理角色（untrusted，只读）/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '+ 暴露新接口' }).hasAttribute('disabled')).toBe(true)
   })
 })

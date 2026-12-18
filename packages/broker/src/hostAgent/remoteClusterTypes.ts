@@ -69,7 +69,7 @@ export interface CachedPeerOverview {
 }
 
 export function isTrustedRole(role: PeerEffectiveRole): boolean {
-  return role === 'root' || role === 'trusted'
+  return role === 'root' || role === 'member'
 }
 
 export function projectNameOf(projectPath: string): string {

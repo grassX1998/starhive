@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   ChatSummaryChangeTracker,
   DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
   DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
@@ -374,7 +373,6 @@ describe('taskIntent schemas & delivery policy overlay', () => {
 
   it('validates task.promoteWorkspace RPC schemas and workspace_promoted event', () => {
     expect(TASKS_V1_ONLY_OPS).toContain('task.promoteWorkspace')
-    expect(BOT_LATERAL_ALLOWED_OPS.has('task.promoteWorkspace')).toBe(true)
 
     expect(
       taskPromoteWorkspaceBodySchema.safeParse({
@@ -427,7 +425,6 @@ describe('taskIntent schemas & delivery policy overlay', () => {
 
   it('validates task.reopen RPC schemas and allowlists', () => {
     expect(TASKS_V1_ONLY_OPS).toContain('task.reopen')
-    expect(BOT_LATERAL_ALLOWED_OPS.has('task.reopen')).toBe(true)
 
     expect(taskReopenBodySchema.safeParse({ chatId: 'reopen000001' }).success).toBe(true)
     expect(

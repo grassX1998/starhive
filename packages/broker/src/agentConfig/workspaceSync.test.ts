@@ -511,6 +511,7 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
     }
     const workspace = {
       deviceId: 'dev-root',
+      canWrite: true,
       isTrusted: true,
       getRoleOf: () => 'root' as const,
       isRevoked: () => false,

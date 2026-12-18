@@ -103,7 +103,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     return summarizeDraftChanges(state.model, draft, state.nodes)
   }, [state, draft])
 
-  const roleReadOnly = props.workspaceRole === 'untrusted'
+  const roleReadOnly = false
   const dirty = changes.length > 0
   const readOnly =
     !props.canWrite ||

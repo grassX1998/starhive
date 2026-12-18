@@ -44,7 +44,6 @@ const BROKER_OWNED_META_FIELDS = [
   'workspace',
   'parentTask',
   'orchestrator',
-  'delegationGrant',
   'remoteIdempotencyKey',
   'kind',
   'taskKind',

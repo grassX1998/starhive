@@ -249,7 +249,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         {
           deviceId: 'dev-android-1',
           label: 'Pixel 9',
-          role: 'untrusted',
+          role: 'member',
           deviceKind: 'client',
           revoked: false,
           approvedAt: '2026-12-02T00:00:00.000Z',

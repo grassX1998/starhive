@@ -303,7 +303,7 @@ describe('web-server REST 路由契约测试', () => {
         inviteHash: 'a'.repeat(64),
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
       }),
-      approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'dev-2', role: 'untrusted' }),
+      approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'dev-2', role: 'member' }),
       rejectWorkspaceJoin: async requestId => ({ rejected: true, requestId }),
       revokeWorkspaceMember: async deviceId => ({ revoked: true, deviceId }),
       renameDevice: async (deviceId, name) => {

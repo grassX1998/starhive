@@ -312,11 +312,8 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     // =========================================================================
     // 场景 1：Zero-Hub AgentConfig + Encrypted Secrets + Skill Blob + 角色鉴权
     // =========================================================================
-    // 1a. 普通工作节点（untrusted）禁止开启本地 Web UI 与管理入口
-    expect(workerBroker.localWeb?.activePort ?? 0).toBe(0)
-    await expect(workerBroker.localWeb!.setConfig({ enabled: true })).rejects.toThrow(
-      /UNTRUSTED_WEB_FORBIDDEN/,
-    )
+    // 1a. 活跃成员节点本地 Web 启停由 node-config.json 开关控制，不再按设备角色拦截
+    expect(workerBroker.localWeb?.activePort ?? 0).toBeGreaterThan(0)
 
     // 1b. Root 管理节点上传 Skill 附件、写入加密密钥并保存 AgentConfig
     const attachmentContent = '#!/bin/sh\necho hello-zero-hub\n'

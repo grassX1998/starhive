@@ -236,17 +236,17 @@ export class WorkspaceStore {
   setLastSyncedHlcForTest(hlc: Hlc): void { this.lastSyncedHlc = hlc }
   getRole(deviceId: string): EffectiveRole { return resolveEffectiveRole(this.ns1, deviceId) }
   isRevoked(deviceId: string): boolean { return this.ns1.revoked[deviceId] !== undefined }
-  isSelfTrusted(): boolean { return this.isTrusted(this.identity.deviceId) || this.rootPrivKey !== undefined }
+  isSelfTrusted(): boolean { return this.isMember(this.identity.deviceId) || this.rootPrivKey !== undefined }
   isSelfRoot(): boolean { return this.rootPrivKey !== undefined }
 
   isMember(deviceId: string): boolean {
     const role = this.getRole(deviceId)
-    return role === 'root' || role === 'trusted' || role === 'untrusted'
+    return role === 'root' || role === 'member'
   }
 
+  /** 所有已入域活跃成员平权（root / member 均返回 true；仅 revoked / unknown 返回 false）。 */
   isTrusted(deviceId: string): boolean {
-    const role = this.getRole(deviceId)
-    return role === 'root' || role === 'trusted'
+    return this.isMember(deviceId)
   }
 
   /** 去 CA 化 mTLS 握手核心白名单核验。 */
@@ -294,15 +294,15 @@ export class WorkspaceStore {
   }
 
   // -------------------------------------------------------------------------
-  // Trusted 写操作与成员治理
+  // 活跃成员平权写操作与 Root 治理
   // -------------------------------------------------------------------------
 
-  private assertTrustedSigner(): string {
-    if (this.isTrusted(this.identity.deviceId)) return this.identity.sign.privKey
+  private assertActiveMemberSigner(): string {
+    if (this.isMember(this.identity.deviceId)) return this.identity.sign.privKey
     if (this.rootPrivKey !== undefined) return this.rootPrivKey
     throw new WorkspaceStoreError(
-      'TRUSTED_DEVICE_REQUIRED',
-      'Only a Trusted device can mutate Workspace membership or authoritative config',
+      'ACTIVE_MEMBER_REQUIRED',
+      'Only an active workspace member can mutate authoritative config',
     )
   }
 
@@ -337,7 +337,7 @@ export class WorkspaceStore {
     value: unknown,
     blobs?: readonly (string | Buffer)[],
   ): { entry: Ns2Entry; delta: WorkspaceDelta } {
-    const signingKey = this.assertTrustedSigner()
+    const signingKey = this.assertActiveMemberSigner()
     const blobRefs: BlobRef[] = blobs !== undefined ? blobs.map(c => this.blobs.put(c)) : []
     const hlc = this.clock.tick()
     const entry = buildPlainNs2Entry({
@@ -358,7 +358,7 @@ export class WorkspaceStore {
 
   /** 删除权威配置或 Secret（写入 Tombstone，保留 90 天防离线复活）。 */
   deleteConfig(key: string): { entry: Ns2Entry; delta: WorkspaceDelta } {
-    const signingKey = this.assertTrustedSigner()
+    const signingKey = this.assertActiveMemberSigner()
     const prev = this.ns2[key]
     const hlc = this.clock.tick()
     const entry = buildDeletedNs2Entry({
@@ -376,18 +376,18 @@ export class WorkspaceStore {
     return { entry: structuredClone(entry), delta: { ns2: [structuredClone(entry)] } }
   }
 
-  /** 写入/轮换加密 Secret（按设备 X25519 公钥封装 + Trusted Ed25519 签名）。 */
+  /** 写入/轮换加密 Secret（按设备 X25519 公钥封装 + 活跃成员 Ed25519 签名）。 */
   putSecret(
     secretId: string,
     plaintext: string,
     targetDeviceIds?: readonly string[],
   ): { entry: Ns2Entry; delta: WorkspaceDelta } {
-    const privKey = this.assertTrustedSigner()
+    const privKey = this.assertActiveMemberSigner()
     const hlc = this.clock.tick()
     const recipients = listActiveSecretRecipients(
       this.ns1,
-      id => this.isTrusted(id),
       targetDeviceIds,
+      this.identity.deviceId,
     )
     const { key, entry } = buildSealedSecretEntry({
       workspaceId: this.workspaceId,
@@ -405,7 +405,7 @@ export class WorkspaceStore {
     return { entry: structuredClone(entry), delta: { ns2: [structuredClone(entry)] } }
   }
 
-  /** 审批新设备加入 Workspace，并同事务自动 Re-wrap 授权范围内的活跃 Secrets。 */
+  /** 审批新设备加入 Workspace（仅 Root 签发，统一写入 `member`），并同事务自动 Re-wrap 活跃 Secrets。 */
   approveDevice(input: ApproveDeviceInput): {
     member: SignedMemberRecord
     delta: WorkspaceDelta
@@ -416,40 +416,23 @@ export class WorkspaceStore {
         `Cannot approve revoked deviceId ${input.deviceId}; generate a fresh device identity instead`,
       )
     }
-    const existingMember = this.ns1.members[input.deviceId]
-    const targetIsPrivileged =
-      input.role === 'trusted' ||
-      input.deviceId === this.ns1.rootDeviceId ||
-      existingMember?.data.role === 'root' ||
-      existingMember?.data.role === 'trusted' ||
-      this.ns1.delegations[input.deviceId] !== undefined
-    const keyChanged =
-      existingMember !== undefined &&
-      (input.signPubKey !== existingMember.data.signPubKey ||
-        input.boxPubKey !== existingMember.data.boxPubKey)
-    const signingKey =
-      targetIsPrivileged || keyChanged ? this.assertRootSigner() : this.assertTrustedSigner()
-    const result = executeApproveDevice(this.governanceContext(), input, signingKey)
+    const signingKey = this.assertRootSigner()
+    const result = executeApproveDevice(this.governanceContext(), { ...input, role: 'member' }, signingKey)
     this.touchSyncedHlc(result.member.data.hlc)
     this.persistIfEnabled()
     return result
   }
 
-  /** 吊销设备；特权设备吊销触发 ConfigCheckpoint 清场，全部吊销自动轮换相关 Secrets。 */
+  /** 吊销设备（仅 Root 签发，统一推进 ConfigCheckpoint 清场并轮换相关 Secrets）。 */
   revokeDevice(input: {
     deviceId: string
     reason?: string
   }): { revoke: SignedRevokeRecord; delta: WorkspaceDelta } {
-    const targetMember = this.ns1.members[input.deviceId]
-    const targetIsPrivileged =
-      targetMember?.data.role === 'root' ||
-      targetMember?.data.role === 'trusted' ||
-      this.ns1.delegations[input.deviceId] !== undefined
-    const signingKey = targetIsPrivileged ? this.assertRootSigner() : this.assertTrustedSigner()
+    const signingKey = this.assertRootSigner()
     const result = executeRevokeDevice(
       this.governanceContext(),
       input,
-      targetIsPrivileged,
+      true,
       signingKey,
     )
     this.touchSyncedHlc(this.clock.current())
@@ -514,7 +497,7 @@ export class WorkspaceStore {
   }
 
   rejectJoinRequest(requestId: string, reason?: string): { delta: WorkspaceDelta } {
-    const signingKey = this.assertTrustedSigner()
+    const signingKey = this.assertActiveMemberSigner()
     const hlc = this.clock.tick()
     const delta = executeRejectJoinRequest({
       workspaceId: this.workspaceId,

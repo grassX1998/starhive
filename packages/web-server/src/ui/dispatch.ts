@@ -54,15 +54,14 @@ export interface UiDispatchContext {
   ) => Promise<unknown>
 }
 
-function isUntrustedUiConnection(conn: UiConnection): boolean {
-  if (conn.principal?.role === 'untrusted') return true
+function isReadOnlyUiConnection(conn: UiConnection): boolean {
   const wsInfo = conn.getWorkspaceInfo?.()
   return wsInfo !== undefined && !wsInfo.canWrite
 }
 
 function assertUiWriteAllowed(conn: UiConnection, op: string): void {
-  if (isUntrustedUiConnection(conn)) {
-    throw protocolError('UNAUTHORIZED', `当前会话为非管理角色（untrusted），无权执行 ${op}`)
+  if (isReadOnlyUiConnection(conn)) {
+    throw protocolError('UNAUTHORIZED', `当前节点不是活跃入域成员，无权执行 ${op}`)
   }
 }
 
@@ -211,18 +210,18 @@ async function handleResume(
 ): Promise<UiResBody<'resume'>> {
   ctx.updateSubscription(conn, frame.body.deviceIds)
 
-  const untrusted = isUntrustedUiConnection(conn)
+  const readOnly = isReadOnlyUiConnection(conn)
   const wantsWatches = frame.body.watches !== undefined
   const wantsChats = frame.body.chats !== undefined
   const watches: { deviceId: string; path: string; watchId: string }[] = []
   const failedWatches: { deviceId: string; path: string; error: ProtocolError }[] = []
   for (const watch of frame.body.watches ?? []) {
     if (conn.closed) break
-    if (untrusted) {
+    if (readOnly) {
       failedWatches.push({
         deviceId: watch.deviceId,
         path: watch.path,
-        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 fs.watch'),
+        error: protocolError('UNAUTHORIZED', '当前节点不是活跃入域成员，无权执行 fs.watch'),
       })
       continue
     }
@@ -247,11 +246,11 @@ async function handleResume(
   const failedChats: { deviceId: string; chatId: string; error: ProtocolError }[] = []
   for (const chat of frame.body.chats ?? []) {
     if (conn.closed) break
-    if (untrusted) {
+    if (readOnly) {
       failedChats.push({
         deviceId: chat.deviceId,
         chatId: chat.chatId,
-        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 chat.subscribe'),
+        error: protocolError('UNAUTHORIZED', '当前节点不是活跃入域成员，无权执行 chat.subscribe'),
       })
       continue
     }
@@ -288,11 +287,11 @@ async function handleResume(
   const failedTerminals: { deviceId: string; session: string; error: ProtocolError }[] = []
   for (const terminal of frame.body.terminals ?? []) {
     if (conn.closed) break
-    if (untrusted) {
+    if (readOnly) {
       failedTerminals.push({
         deviceId: terminal.deviceId,
         session: terminal.session,
-        error: protocolError('UNAUTHORIZED', '当前会话为非管理角色（untrusted），无权执行 term.open'),
+        error: protocolError('UNAUTHORIZED', '当前节点不是活跃入域成员，无权执行 term.open'),
       })
       continue
     }

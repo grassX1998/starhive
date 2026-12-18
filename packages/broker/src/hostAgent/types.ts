@@ -6,11 +6,12 @@ import type {
   HostAgentStopKind,
   HostAgentToolCallInfo,
   HostAgentUsage,
+  SourceTrust,
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
 
-export type PeerEffectiveRole = 'root' | 'trusted' | 'untrusted' | 'revoked' | 'unknown'
+export type PeerEffectiveRole = 'root' | 'member' | 'revoked' | 'unknown'
 
 export interface HostAgentRpcCallerContext {
   peer?: {
@@ -29,6 +30,8 @@ export interface DelegatedTurnContext {
   callerBotId: string
   callerBotName: string
   callerDeviceId: string
+  sourceTrust?: SourceTrust
+  taintSources?: string[]
 }
 
 /** 委托轮次内受托 Bot 新建的任务摘要（用于委托回调自动登记远端追踪）。 */

@@ -222,13 +222,13 @@ export async function dispatchMeshRequest(
 
 function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
   const caller = ctx.peerDeviceId ?? ''
-  if (ctx.isRemote !== false && ctx.peerRole === 'untrusted') {
-    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
+  if (ctx.isRemote !== false && (ctx.peerRole === 'revoked' || ctx.peerRole === 'unknown')) {
+    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 已吊销或未授权，无权${actionLabel}`)
   }
   const ws = ctx.workspace
   if (ws === null || ws === undefined) return
   if (!ws.isTrustedRole(caller)) {
-    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
+    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 已吊销或未授权，无权${actionLabel}`)
   }
 }
 

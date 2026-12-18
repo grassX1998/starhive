@@ -109,7 +109,7 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
     const principal = authPrincipalSchema.parse({
       kind: 'device',
       id: 'dev-android-1',
-      role: 'untrusted',
+      role: 'member',
       authMethod: 'device-challenge',
       displayName: 'Pixel 9',
     })

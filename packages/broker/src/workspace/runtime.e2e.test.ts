@@ -409,16 +409,11 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       5_000,
     )
 
-    // 8. 权限边界校验：普通工作节点（untrusted，即使本机托管 Headscale！）禁止开启本地 Web UI 与修改策略！
-    expect(workerBroker.localWeb!.activePort).toBe(0)
-    await expect(workerBroker.localWeb!.setConfig({ enabled: true })).rejects.toThrow(
-      /UNTRUSTED_WEB_FORBIDDEN/,
-    )
-
-    // 执行器层深度防御：即使绕过 BFF 直接调用 publish RPC（caller 为 untrusted），同样拒绝！
+    // 8. 活跃成员节点本地 Web 启停由 node-config.json 开关控制；已吊销/未知调用方仍被执行器层拒绝
+    expect(workerBroker.localWeb!.activePort).toBeGreaterThan(0)
     await expect(
-      workerBroker.tailnetPolicyService!.publish({ model: nextModel }, 'dev-worker'),
-    ).rejects.toThrow(/管理角色/)
+      workerBroker.tailnetPolicyService!.publish({ model: nextModel }, 'dev-unknown-attacker'),
+    ).rejects.toThrow(/管理角色|未授权|吊销/)
 
     // 9. 吊销工作节点后立即踢除 mTLS 连接且拒绝重连
     await adminBroker.workspaceRuntime!.revokeDevice('dev-worker', 'decommissioned')

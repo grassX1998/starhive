@@ -18,7 +18,7 @@ export interface WorkspaceMemberBundle {
   version: typeof MEMBER_BUNDLE_VERSION
   workspaceId: string
   deviceId: string
-  role: 'trusted' | 'untrusted'
+  role: 'member' | 'trusted' | 'untrusted'
   label: string
   identity: DeviceIdentity
   snapshot: WorkspaceSnapshot
@@ -52,12 +52,12 @@ export async function exportMemberBundleFromRuntime(
     brokerRoot: string
     deviceId: string
     label: string
-    role: 'trusted' | 'untrusted'
+    role?: 'member' | 'trusted' | 'untrusted'
     outPath: string
     force?: boolean
     now?: () => number
   },
-): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
+): Promise<{ workspaceId: string; deviceId: string; role: 'member'; outPath: string }> {
   const ns1 = runtime.store.getNs1()
   if (ns1.members[options.deviceId] !== undefined && ns1.revoked[options.deviceId] === undefined) {
     if (options.deviceId === ns1.rootDeviceId) {
@@ -76,7 +76,7 @@ export async function exportMemberBundleFromRuntime(
     deviceId: identity.deviceId,
     signPubKey: identity.sign.pubKey,
     boxPubKey: identity.box.pubKey,
-    role: options.role,
+    role: 'member',
     label: options.label,
   })
   const snapshot = runtime.store.getSnapshot()
@@ -92,7 +92,7 @@ export async function exportMemberBundleFromRuntime(
     version: MEMBER_BUNDLE_VERSION,
     workspaceId: runtime.workspaceId,
     deviceId: identity.deviceId,
-    role: options.role,
+    role: 'member',
     label: options.label,
     identity,
     snapshot,
@@ -104,21 +104,21 @@ export async function exportMemberBundleFromRuntime(
   return {
     workspaceId: runtime.workspaceId,
     deviceId: identity.deviceId,
-    role: options.role,
+    role: 'member',
     outPath: options.outPath,
   }
 }
 
-/** 从现有 Root/Trusted 节点为指定设备签发自包含成员入域包（离线回退路径）。 */
+/** 从现有 Root 节点为指定设备签发自包含成员入域包（离线回退路径，统一写入 `member`）。 */
 export async function exportMemberBundleFromRoot(options: {
   brokerRoot: string
   deviceId: string
   label: string
-  role: 'trusted' | 'untrusted'
+  role?: 'member' | 'trusted' | 'untrusted'
   outPath: string
   force?: boolean
   now?: () => number
-}): Promise<{ workspaceId: string; deviceId: string; role: 'trusted' | 'untrusted'; outPath: string }> {
+}): Promise<{ workspaceId: string; deviceId: string; role: 'member'; outPath: string }> {
   const runtime = WorkspaceRuntime.load({ root: options.brokerRoot })
   if (runtime === null) {
     throw new Error(`workspace is not initialized at ${options.brokerRoot}`)
@@ -139,7 +139,7 @@ export async function applyMemberBundle(options: {
   dryRun: boolean
   workspaceId: string
   deviceId: string
-  role: 'trusted' | 'untrusted'
+  role: 'member'
   blobCount: number
   trustKeysAdded: number
 }> {
@@ -149,7 +149,7 @@ export async function applyMemberBundle(options: {
     raw.version !== MEMBER_BUNDLE_VERSION ||
     typeof raw.workspaceId !== 'string' ||
     typeof raw.deviceId !== 'string' ||
-    (raw.role !== 'trusted' && raw.role !== 'untrusted') ||
+    (raw.role !== 'member' && raw.role !== 'trusted' && raw.role !== 'untrusted') ||
     raw.identity === undefined ||
     raw.snapshot === undefined
   ) {
@@ -172,7 +172,7 @@ export async function applyMemberBundle(options: {
       dryRun: true,
       workspaceId: raw.workspaceId,
       deviceId: raw.deviceId,
-      role: raw.role,
+      role: 'member',
       blobCount: blobEntries.length,
       trustKeysAdded: trustKeys.length,
     }
@@ -210,7 +210,7 @@ export async function applyMemberBundle(options: {
     dryRun: false,
     workspaceId: runtime.workspaceId,
     deviceId: runtime.deviceId,
-    role: raw.role,
+    role: 'member',
     blobCount: blobEntries.length,
     trustKeysAdded,
   }

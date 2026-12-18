@@ -46,13 +46,12 @@ export interface DeviceRouteContext {
 }
 
 function assertCanWriteDevice(ctx: DeviceRouteContext, actionLabel: string): void {
-  const isUntrustedPrincipal = ctx.principal.role === 'untrusted'
   const cannotWriteWorkspace = ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite
-  if (isUntrustedPrincipal || cannotWriteWorkspace) {
+  if (cannotWriteWorkspace) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      `当前会话为非管理角色（untrusted），无权${actionLabel}`,
+      `当前节点不是活跃入域成员，无权${actionLabel}`,
     )
   }
 }
@@ -179,7 +178,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
       return true
     }
     if (method === 'PUT') {
-      if (ctx.principal.role === 'untrusted' || ctx.workspaceInfo?.canWrite !== true) {
+      if (ctx.workspaceInfo?.canWrite !== true) {
         throw new WebHttpError(
           403,
           'UNAUTHORIZED',

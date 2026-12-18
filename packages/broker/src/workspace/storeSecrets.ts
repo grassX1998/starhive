@@ -13,18 +13,23 @@ import {
   type SecretRecipient,
 } from './crypto.js'
 
-/** 收集活跃加密接收方（所有未吊销 Trusted 设备始终包含在内，确保后续可 Re-wrap）。 */
+/** 收集活跃加密接收方（所有未吊销活跃成员平权分包；指定 targetDeviceIds 时保留 root 与写入方以便后续 Re-wrap/轮换）。 */
 export function listActiveSecretRecipients(
   ns1: Ns1State,
-  isTrusted: (deviceId: string) => boolean,
   targetDeviceIds?: readonly string[],
+  signerDeviceId?: string,
 ): SecretRecipient[] {
   const targetSet = targetDeviceIds === undefined ? null : new Set(targetDeviceIds)
   const recipients: SecretRecipient[] = []
   for (const member of Object.values(ns1.members)) {
     const id = member.data.deviceId
     if (ns1.revoked[id] !== undefined) continue
-    if (isTrusted(id) || targetSet === null || targetSet.has(id)) {
+    if (
+      targetSet === null ||
+      targetSet.has(id) ||
+      id === ns1.rootDeviceId ||
+      id === signerDeviceId
+    ) {
       recipients.push({ deviceId: id, boxPubKey: member.data.boxPubKey })
     }
   }
@@ -86,13 +91,12 @@ export function unsealNs2Entry(
   })
 }
 
-/** 审批新设备后，同事务为该设备 Re-wrap 授权范围内的活跃 Secrets。 */
+/** 审批新设备后，同事务为该设备 Re-wrap 授权范围内的活跃 Secrets（全员平权）。 */
 export function rewrapSecretsForDevice(input: {
   workspaceId: string
   identity: DeviceIdentity
   ns2: Record<string, Ns2Entry>
   deviceId: string
-  role: 'trusted' | 'untrusted'
   grantSecretKeys?: readonly string[]
   putSecret: (
     secretId: string,
@@ -110,7 +114,7 @@ export function rewrapSecretsForDevice(input: {
     if (entry.data.deleted || entry.data.mode !== 'sealed' || entry.data.sealed === undefined) {
       continue
     }
-    if (input.role !== 'trusted' && grantSet !== null && !grantSet.has(entry.data.key)) {
+    if (grantSet !== null && !grantSet.has(entry.data.key)) {
       continue
     }
     const plain = unsealNs2Entry(input.workspaceId, input.identity, entry)
