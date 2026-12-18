@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import {
-  areProjectPathsEqual, ChatSummaryChangeTracker, hostBotIdForDevice, isHostAgentRemoteOp,
+  STARHIVE_BOT_ID, areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
   type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -124,9 +124,6 @@ export class HostAgentManager {
     const botOwnership = options.botContext ? {
       botId: options.botContext.id, botKind: options.botContext.kind, botName: options.botContext.name, selfDeviceId: options.remote?.selfDeviceId ?? options.botContext.hostDeviceId ?? 'local-self',
       ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
-    } : options.hostBotId ? {
-      botId: options.hostBotId, botKind: 'host' as const, botName: options.hostname ?? options.hostBotId, selfDeviceId: options.remote?.selfDeviceId ?? 'local-self',
-      ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
     } : undefined
     let remoteRef: HostRemoteCoordinator | null = null; let triggersRef: TaskTriggerEngine | null = null
     this.taskBridge = new HostTaskBridge({
@@ -143,7 +140,7 @@ export class HostAgentManager {
     this.stateBroadcaster = new CoalescedBroadcaster(() => this.broadcastDeviceStateNow(), options.broadcastDebounceMs, () => this.now().getTime())
     this.remote = createRemoteCoordinatorForManager({
       brokerRoot: options.brokerRoot, ...(sd ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store, taskBridge: this.taskBridge, confirmations: this.confirmations, listManagedProjects: options.listManagedProjects,
-      publishControlEvent: ev => this.publishControlEvent(ev), broadcastDeviceState: () => this.broadcastDeviceState(), runDelegatedTurn: (scope, text) => this.sendUserMessageAndWait(scope, text, undefined, undefined, undefined, { isRemoteDelegatedTurn: true }),
+      publishControlEvent: ev => this.publishControlEvent(ev), broadcastDeviceState: () => this.broadcastDeviceState(),
       ensureDeviceWorkspace: () => ensureDeviceWorkspace(options.brokerRoot, options.getGit?.()),
       registerProject: input => registerManagedProject({ brokerRoot: options.brokerRoot, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}), ...(options.extraAllowedProjectRoots !== undefined ? { extraAllowedRoots: options.extraAllowedProjectRoots } : {}), store: this.store, ...(options.localProjects !== undefined ? { localProjects: options.localProjects } : {}), ...(options.getGit?.() !== undefined ? { git: options.getGit()! } : {}), now: this.now, onRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() } }, input),
       ...(botOwnership ? { taskOwnershipFilter: botOwnership } : {}), ...(options.remote ? { remote: options.remote } : {}), now: this.now, logger: this.logger,
@@ -251,7 +248,7 @@ export class HostAgentManager {
     const filter = this.projectFilterFor(this.assertManagedScope(scopeInput))
     const meta = this.ensureDeviceMeta(); const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE, filter)
     const memory = filter !== undefined ? this.memoryStore.readIndex({ kind: 'project', projectPath: filter })
-      : this.options.botContext !== undefined && this.options.botContext.kind !== 'host' ? this.memoryStore.readIndex({ kind: 'bot', botId: this.options.botContext.id })
+      : this.options.botContext !== undefined ? this.memoryStore.readIndex({ kind: 'bot', botId: this.options.botContext.id })
         : this.memoryStore.readIndex({ kind: 'global' })
     const projectMemories = Object.fromEntries(this.options.listManagedProjects().map(p => [normalizeProjectPath(p), this.memoryStore.readIndex({ kind: 'project', projectPath: normalizeProjectPath(p) })] as const).filter(([, idx]) => idx.length > 0))
     return { summary: await this.buildSummary(meta, board, filter), board, memory, projectMemories, models: this.options.listLlmModels() }
@@ -501,7 +498,7 @@ export class HostAgentManager {
     onTaskCreated?: (task: DelegatedCreatedTask) => void
   }): HostToolsBackend {
     const o = this.options
-    const selfBotId = o.botContext?.id ?? o.hostBotId ?? hostBotIdForDevice(this.remote.selfDeviceId)
+    const selfBotId = o.botContext?.id ?? o.hostBotId ?? STARHIVE_BOT_ID
     return {
       ...buildDeviceToolsBackend({
         ...this.helperDeps(), brokerRoot: o.brokerRoot, localProjects: o.localProjects ?? null,

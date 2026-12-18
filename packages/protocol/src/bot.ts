@@ -11,14 +11,13 @@ import {
 } from './memory.js'
 
 /**
- * 统一 Bot 领域模型（starhive / scenario / host）与 NS2 注册表契约。
+ * 统一 Bot 领域模型（starhive / scenario）与 NS2 注册表契约。
  *
  * - `starhive`：创世 Meta-Bot（全局唯一 `bot:starhive`，固定宿主于 Root）；
- * - `scenario`：跨设备/项目/标签组合的场景控制面代理（可宿主于 root / trusted / untrusted 任意节点，允许领地重叠）；
- * - `host`：单机内置 Bot（`bot:host:<deviceId>`，固定宿主于目标设备自身，兼容旧 Host Agent）。
+ * - `scenario`：跨设备/项目/标签组合的场景控制面代理（可宿主于 root / trusted / untrusted 任意节点，允许领地重叠）。
  */
 
-export const BOT_KINDS = ['starhive', 'scenario', 'host'] as const
+export const BOT_KINDS = ['starhive', 'scenario'] as const
 export type BotKind = (typeof BOT_KINDS)[number]
 export const botKindSchema = z.enum(BOT_KINDS)
 
@@ -27,7 +26,6 @@ export type TelemetryDomain = (typeof TELEMETRY_DOMAINS)[number]
 export const telemetryDomainSchema = z.enum(TELEMETRY_DOMAINS)
 
 export const STARHIVE_BOT_ID = 'bot:starhive'
-export const HOST_BOT_ID_PREFIX = 'bot:host:'
 export const SCENARIO_BOT_ID_PREFIX = 'bot:scn_'
 
 /** Workspace NS2 键名常量（仅 Root / Trusted 可签名写入，全网只读同步）。 */
@@ -41,16 +39,6 @@ export const botIdSchema = nonEmptyStringSchema
   .max(128)
   .refine(id => BOT_ID_PATTERN.test(id), 'botId must match bot:<identifier>')
 export type BotId = z.infer<typeof botIdSchema>
-
-export function hostBotIdForDevice(deviceId: string): string {
-  return `${HOST_BOT_ID_PREFIX}${deviceId}`
-}
-
-export function parseHostBotDeviceId(botId: string): string | null {
-  if (!botId.startsWith(HOST_BOT_ID_PREFIX)) return null
-  const deviceId = botId.slice(HOST_BOT_ID_PREFIX.length).trim()
-  return deviceId.length > 0 ? deviceId : null
-}
 
 export function botMemoryNs2Key(botId: string): string {
   return `${WORKSPACE_BOT_MEMORY_PREFIX}${botId}`
@@ -145,7 +133,7 @@ export type BotDefinition = z.infer<typeof botDefinitionSchema>
 export const botUpsertInputSchema = z
   .object({
     id: botIdSchema.optional(),
-    kind: z.enum(['scenario', 'starhive', 'host']).default('scenario'),
+    kind: z.enum(['scenario', 'starhive']).default('scenario'),
     name: nonEmptyStringSchema.max(80),
     avatar: z.string().max(32).optional(),
     description: z.string().max(400).optional(),
@@ -190,7 +178,7 @@ export {
 /**
  * 宿主在 `untrusted` 设备上的 Scenario Bot 允许发起的受控横向工作面 RPC 白名单。
  *
- * 严格排除一切 `ADMIN_ONLY_OPS`、`hostAgent.remote.delegate`、裸 `exec`/`term`/`fs`、本地 `hostAgent.*` 写操作以及 NS1/NS2 管理操作。
+ * 严格排除一切 `ADMIN_ONLY_OPS`、裸 `exec`/`term`/`fs`、本地 `hostAgent.*` 写操作以及 NS1/NS2 管理操作。
  */
 export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'hostAgent.remote.board',
@@ -403,27 +391,6 @@ export function createGenesisStarhiveBot(rootDeviceId: string, nowMs = Date.now(
     hostDeviceId: rootDeviceId,
     attentionPolicy: { ...DEFAULT_BOT_ATTENTION_POLICY },
     pinned: true,
-    createdAt: nowMs,
-    updatedAt: nowMs,
-  }
-}
-
-/** 为单台入域设备生成内置单机 `Host Bot` 定义（宿主即该设备自身）。 */
-export function createBuiltinHostBot(
-  deviceId: string,
-  hostname?: string,
-  nowMs = Date.now(),
-): BotDefinition {
-  const displayName = hostname !== undefined && hostname.trim().length > 0 ? hostname.trim() : deviceId
-  return {
-    id: hostBotIdForDevice(deviceId),
-    kind: 'host',
-    name: displayName,
-    description: `单机控制面代理（${displayName}）`,
-    personaPrompt: '',
-    scope: { mode: 'host', hostDeviceId: deviceId },
-    hostDeviceId: deviceId,
-    attentionPolicy: { ...DEFAULT_BOT_ATTENTION_POLICY },
     createdAt: nowMs,
     updatedAt: nowMs,
   }

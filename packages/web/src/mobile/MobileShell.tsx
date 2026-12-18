@@ -495,7 +495,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 onApproveJoinRequest={handleApproveJoinRequest}
                 onRejectJoinRequest={handleRejectJoinRequest}
                 onQuickApproveChat={handleQuickApproveChat}
-                {...(bots.some(b => b.archived !== true && b.kind !== 'host')
+                {...(bots.some(b => b.archived !== true)
                   ? { onOpenQuickIdea: () => handleOpenQuickIdea(undefined) }
                   : {})}
                 onOpenSettings={handleOpenSettings}

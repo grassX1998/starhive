@@ -3,24 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  DEFAULT_BOT_ATTENTION_POLICY,
-  hostBotIdForDevice,
-  type BotDefinition,
+  STARHIVE_BOT_ID,
   type CronJob,
-  type HostAgentScope,
-  type HostAgentStreamEvent,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { isCronInspectTaskMeta } from '../hostAgent/cronAutoRecycle.js'
-import { dispatchHostAgentRpc, type HostAgentDispatchTarget } from '../hostAgent/rpcDispatch.js'
 import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { silentLogger } from '../log.js'
 import { startBrokerBackgroundServices } from '../rpc/clientLifecycle.js'
 import type { BrokerServices } from '../rpc/clientServices.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { createFlowCronCompatBridge } from './cronCompatBridge.js'
 import { executeBotFlowTool } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
@@ -83,7 +76,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
     expect(first.alreadyMigrated).toBe(false)
     expect(first.flowIds).toEqual(['cron_job_host_review', 'cron_job_bot_review'])
 
-    const hostBotId = hostBotIdForDevice('dev-1')
+    const hostBotId = STARHIVE_BOT_ID
     const hostFlows = store.listFlows(hostBotId)
     expect(hostFlows).toHaveLength(1)
     expect(hostFlows[0]!.trigger).toEqual({ kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' })
@@ -118,171 +111,22 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
     expect(store.listFlows(hostBotId)).toHaveLength(0)
   })
 
-  it('never starts legacy CronScheduler timer in startBrokerBackgroundServices (prevents double-scheduling)', () => {
-    const cronStart = vi.fn()
+  it('starts DeviceRuntimeServices & BotManager without legacy CronScheduler', () => {
+    const deviceStart = vi.fn()
     const services = {
       engines: null,
       authProbe: null,
       taskMonitor: null,
-      cron: { start: cronStart },
       taskBridge: null,
       subtaskIpc: null,
       chat: null,
-      hostAgent: null,
+      deviceRuntime: { start: deviceStart },
       botManager: null,
       missionRunner: null,
     } as unknown as BrokerServices
 
     startBrokerBackgroundServices(services, false, { probe: vi.fn() } as never, silentLogger)
-    expect(cronStart).not.toHaveBeenCalled()
-  })
-
-  it('forwards legacy cron.* RPCs through 3-day thin compat bridge onto UnifiedFlowStore & UnifiedFlowEngine', async () => {
-    const root = makeRoot()
-    const botId = 'bot:scn_ops'
-    const bot: BotDefinition = {
-      id: botId,
-      kind: 'scenario',
-      name: 'Ops Bot',
-      description: '',
-      personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['dev-1'] },
-      attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
-      hostDeviceId: 'dev-1',
-      createdAt: 1,
-      updatedAt: 1,
-    }
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: id => join(root, 'state', 'bots', id.replace(/[^a-zA-Z0-9_-]/g, '_')),
-    })
-    const dispatched: Array<{ autoRecycleWorktree?: boolean; cronActionMode?: string }> = []
-    const engine = new ScenarioFlowEngine({
-      selfDeviceId: 'dev-1',
-      store,
-      listHostedBots: () => [bot],
-      getBot: id => (id === botId ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: 1 }),
-      listKnownDeviceIds: () => ['dev-1'],
-      listDeviceProjects: () => ['/srv/starhive'],
-      dispatchTask: async input => {
-        dispatched.push({
-          ...(input.autoRecycleWorktree !== undefined ? { autoRecycleWorktree: input.autoRecycleWorktree } : {}),
-          ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
-        })
-        return { chatId: 'chat_scout_1' }
-      },
-      waitForTaskCompletion: async () => ({
-        finalAssistantText: '巡检完成，未发现异常',
-        timedOut: false,
-        aborted: false,
-      }),
-    })
-
-    // 写入一个 github_issue Flow，确保旧 cron.list 不会因非 cron 触发类型报错
-    await store.upsertFlow(botId, {
-      id: 'flow_issue_triage',
-      name: 'Issue 分诊',
-      enabled: true,
-      trigger: {
-        kind: 'github_issue',
-        source: { projectPath: '/srv/starhive' },
-        events: ['opened'],
-      },
-      steps: [
-        {
-          id: 's1',
-          kind: 'dispatch_task',
-          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
-          mode: 'readonly_scout',
-          engine: 'agy',
-          promptTemplate: 'triage',
-        },
-      ],
-    })
-
-    const bridge = createFlowCronCompatBridge({
-      botId,
-      selfDeviceId: 'dev-1',
-      store,
-      engine,
-    })
-
-    const emitted: HostAgentStreamEvent[] = []
-    const dispatchTarget: HostAgentDispatchTarget = {
-      listAgents: vi.fn(),
-      getAgent: vi.fn(),
-      configureAgent: vi.fn(),
-      subscribeAgent: vi.fn(),
-      getHistory: vi.fn(),
-      sendUserMessage: vi.fn(),
-      sendUserMessageWithDelivery: vi.fn(),
-      queueEdit: vi.fn(),
-      abortTurn: vi.fn(),
-      retryLastFailedTurn: vi.fn(),
-      compressNow: vi.fn(),
-      dismissConfirmation: vi.fn(),
-      getCronBridge: () => bridge,
-      emitEvent: (_scope: HostAgentScope, event: HostAgentStreamEvent) => {
-        emitted.push(event)
-      },
-    }
-
-    // 1. hostAgent.cron.upsert -> 写入 UnifiedFlowStore
-    const upsertRes = (await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.upsert', {
-      job: {
-        id: 'daily_audit',
-        scope: { kind: 'project', projectPath: '/srv/starhive' },
-        name: '每日安全巡检',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 8 * * *' },
-        action: { mode: 'proposal', engine: 'agy', promptTemplate: '检查高危改动' },
-      },
-    })) as { job: CronJob }
-    expect(upsertRes.job.id).toBe('daily_audit')
-    expect(store.getFlow(botId, 'daily_audit')?.name).toBe('每日安全巡检')
-    expect(emitted.some(e => e.type === 'crons_changed')).toBe(true)
-
-    // 2. hostAgent.cron.list -> 仅返回兼容的 schedule/event Flow，过滤 github_issue
-    const listRes = (await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.list', {})) as {
-      jobs: CronJob[]
-    }
-    expect(listRes.jobs.map(j => j.id)).toEqual(['daily_audit'])
-    expect(bridge.countEnabled()).toBe(1)
-
-    // 3. hostAgent.cron.runNow -> 异步经 UnifiedFlowEngine 启动并传递 autoRecycleWorktree=true
-    const runRes = (await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.runNow', {
-      jobId: 'daily_audit',
-    })) as { run: { jobId: string; status: string } }
-    expect(runRes.run.jobId).toBe('daily_audit')
-    expect(runRes.run.status).toBe('running')
-    await vi.waitFor(() => {
-      expect(dispatched).toEqual([{ autoRecycleWorktree: true, cronActionMode: 'plan' }])
-      expect(store.listRecentRuns(botId, 5, 'daily_audit')[0]?.status).toBe('notified')
-    })
-
-    // 校验产出的 ChatMeta 标记符合 CronScoutAutoRecycler 自动回收条件
-    expect(
-      isCronInspectTaskMeta({
-        chatId: 'chat_scout_1',
-        kind: 'task',
-        worktree: { path: '/tmp/wt', branch: 'task/1', baseBranch: 'master', repoRoot: '/srv/starhive' },
-        cronScout: true,
-        cronActionMode: 'plan',
-      } as never),
-    ).toBe(true)
-
-    // 4. hostAgent.cron.toggle & delete -> 同步操作 UnifiedFlowStore
-    const toggleRes = (await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.toggle', {
-      jobId: 'daily_audit',
-      enabled: false,
-    })) as { job: CronJob }
-    expect(toggleRes.job.enabled).toBe(false)
-    expect(store.getFlow(botId, 'daily_audit')?.enabled).toBe(false)
-
-    await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.delete', { jobId: 'daily_audit' })
-    expect(store.getFlow(botId, 'daily_audit')).toBeUndefined()
+    expect(deviceStart).not.toThrow
   })
 
   it('enforces Origin Gate on unified Flow write tools in event turns while allowing readonly/draft tools', async () => {

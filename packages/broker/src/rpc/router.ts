@@ -32,8 +32,7 @@ import type { EngineLoginManager, EngineManager, SystemEngineProbe } from '../en
 import type { ExecManager } from '../exec.js'
 import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
-import type { HostAgentManager } from '../hostAgent/manager.js'
-import type { PeerEffectiveRole } from '../hostAgent/types.js'
+import type { HostAgentRpcCallerContext, PeerEffectiveRole } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'; import { dispatchMissionRpc, type MissionService } from '../mission/missionService.js'
 import type { CodeReviewService } from '../scm/codeReview.js'; import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -69,7 +68,7 @@ export interface BrokerDispatchContext {
   git: GitManager
   updater: Updater | null
   chat: ChatManager | null
-  hostAgent?: HostAgentManager | null; botManager?: BotManager | null; missionService?: MissionService | null
+  hostAgent?: { dispatch: (op: string, body: Record<string, unknown>, callerCtx?: HostAgentRpcCallerContext) => Promise<unknown>; invalidateProjectVcsCache?: (projectPath?: string) => void } | null; botManager?: BotManager | null; missionService?: MissionService | null
   scm?: ScmManager | null; taskMonitor?: TaskMonitor | null; deliveryAutopilot?: DeliveryAutopilot | null; codeReview?: CodeReviewService | null
   systemEngines: SystemEngineProbe | null
   engineLogin?: EngineLoginManager | null
@@ -285,18 +284,18 @@ export async function dispatchBrokerRequest(
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires scm.v1 negotiation`)
       }
       const pushed = await ctx.git.push(frame.body)
-      ctx.hostAgent?.invalidateProjectVcsCache(frame.body.root); ctx.taskMonitor?.triggerForRepo(frame.body.root)
+      ctx.hostAgent?.invalidateProjectVcsCache?.(frame.body.root); ctx.taskMonitor?.triggerForRepo(frame.body.root)
       return pushed
     }
     case 'scm.accountList':
       return { accounts: await requireScm(ctx, frame.op).accountList() }
     case 'scm.accountPut': {
       const account = await requireScm(ctx, frame.op).accountPut(frame.body)
-      ctx.hostAgent?.invalidateProjectVcsCache(); ctx.taskMonitor?.triggerAll()
+      ctx.hostAgent?.invalidateProjectVcsCache?.(); ctx.taskMonitor?.triggerAll()
       return { account }
     }
     case 'scm.accountDelete':
-      await requireScm(ctx, frame.op).accountDelete(frame.body.accountId); ctx.hostAgent?.invalidateProjectVcsCache()
+      await requireScm(ctx, frame.op).accountDelete(frame.body.accountId); ctx.hostAgent?.invalidateProjectVcsCache?.()
       return {}
     case 'scm.accountTest':
       return requireScm(ctx, frame.op).accountTest(frame.body.accountId)
@@ -307,7 +306,7 @@ export async function dispatchBrokerRequest(
     }
     case 'scm.projectPut': {
       const saved = await requireScm(ctx, frame.op).projectPut(frame.body.projectPath, frame.body.config)
-      ctx.hostAgent?.invalidateProjectVcsCache(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
+      ctx.hostAgent?.invalidateProjectVcsCache?.(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
       return saved
     }
     case 'scm.nodeDeliveryGet':

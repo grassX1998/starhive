@@ -170,21 +170,17 @@ describe('Bot UI task visibility, strict 2A isolation & control plane auth', () 
     const { bridge: bridgeA } = createBridge({ brokerRoot: root, managedProjects: [managedProj], botId: botA, botKind: 'scenario' })
     const { bridge: bridgeB } = createBridge({ brokerRoot: root, managedProjects: [managedProj], botId: botB, botKind: 'scenario' })
     const { bridge: bridgeStarhive } = createBridge({ brokerRoot: root, managedProjects: [managedProj], botId: STARHIVE_BOT_ID, botKind: 'starhive' })
-    const { bridge: bridgeHost } = createBridge({ brokerRoot: root, managedProjects: [managedProj], botId: hostBot, botKind: 'host' })
 
     const boardA = await bridgeA.buildStateBoard(DEVICE_SCOPE)
     expect(boardA.activeTasks.map(t => t.chatId)).toEqual(['chat-ui-a'])
     expect(boardA.projectOverviews?.map(p => p.projectPath)).toEqual([managedProj])
 
-    // 2A 严格隔离：委托方 Bot B、bot:starhive、bot:host、跨节点 includeAllBots 均不可见
+    // 2A 严格隔离：委托方 Bot B、bot:starhive、跨节点 includeAllBots 均不可见
     const boardB = await bridgeB.buildStateBoard(DEVICE_SCOPE)
     expect(boardB.activeTasks).toEqual([])
 
     const boardStarhive = await bridgeStarhive.buildStateBoard(DEVICE_SCOPE)
     expect(boardStarhive.activeTasks).toEqual([])
-
-    const boardHost = await bridgeHost.buildStateBoard(DEVICE_SCOPE)
-    expect(boardHost.activeTasks.map(t => t.chatId)).toEqual(['chat-ui-host'])
 
     const boardAll = await bridgeA.buildStateBoard(DEVICE_SCOPE, undefined, { includeAllBots: true })
     expect(boardAll.activeTasks).toEqual([])

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  createBuiltinHostBot,
+  createGenesisStarhiveBot,
   type BotDefinition,
   type BrokerEvtBody,
   type HostAgentGetResponse,
@@ -157,7 +157,7 @@ describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board c
     const botEvents: Array<{ botId: string; event: HostAgentStreamEvent }> = []
     const deviceHost = makeHostManager(root, deviceEvents)
 
-    const hostBot = createBuiltinHostBot('dev-1', 'dev-box', 1_000)
+    const hostBot = createGenesisStarhiveBot('dev-1', 1_000)
     const scenarioBot: BotDefinition = {
       id: 'bot:scn_ops',
       kind: 'scenario',
@@ -188,7 +188,7 @@ describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board c
       hostname: 'dev-box',
       registry: fakeRegistry,
       getLocalTaskBridge: () => deviceHost.getTaskBridge(),
-      getDeviceHostAgent: () => deviceHost,
+      getLocalTriggers: () => deviceHost.triggers,
       getPeerPool: () => null,
       publishBotEvent: (botId, event) => {
         botEvents.push({ botId, event })

@@ -276,7 +276,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations-rem')),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-remote' }),
       listManagedProjects: () => [projectPath],
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
     })
 
     const sentBodies: unknown[] = []

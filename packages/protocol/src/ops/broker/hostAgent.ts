@@ -45,8 +45,6 @@ import {
   hostAgentQueueEditResponseSchema,
   hostAgentRemoteBoardBodySchema,
   hostAgentRemoteBoardResponseSchema,
-  hostAgentRemoteDelegateBodySchema,
-  hostAgentRemoteDelegateResponseSchema,
   hostAgentRemoteDeviceTaskCreateBodySchema,
   hostAgentRemoteProjectRegisterBodySchema,
   hostAgentRemoteProjectRegisterResponseSchema,
@@ -97,7 +95,6 @@ import {
   type HostAgentListResponse,
   type HostAgentQueueEditResponse,
   type HostAgentRemoteBoardResponse,
-  type HostAgentRemoteDelegateResponse,
   type HostAgentRemoteProjectRegisterResponse,
   type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse,
@@ -271,10 +268,6 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.remote.taskResumeDelivery': ReqDef<
     z.infer<typeof hostAgentRemoteTaskResumeDeliveryBodySchema>,
     HostAgentRemoteTaskResumeDeliveryResponse
-  >
-  readonly 'hostAgent.remote.delegate': ReqDef<
-    z.infer<typeof hostAgentRemoteDelegateBodySchema>,
-    HostAgentRemoteDelegateResponse
   >
   readonly 'hostAgent.event': EvtDef<HostAgentEventBody>
 }
@@ -520,12 +513,6 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentRemoteTaskResumeDeliveryBodySchema,
     response: hostAgentRemoteTaskResumeDeliveryResponseSchema,
-  },
-  'hostAgent.remote.delegate': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentRemoteDelegateBodySchema,
-    response: hostAgentRemoteDelegateResponseSchema,
   },
   'hostAgent.event': {
     kind: 'evt',

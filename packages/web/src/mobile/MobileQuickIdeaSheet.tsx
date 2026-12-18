@@ -50,7 +50,7 @@ export interface MobileQuickIdeaSheetProps {
 export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
   const availableBots = useMemo(
-    () => props.bots.filter(b => b.archived !== true && b.kind !== 'host'),
+    () => props.bots.filter(b => b.archived !== true),
     [props.bots],
   )
   const [selectedBotId, setSelectedBotId] = useState('')

@@ -249,12 +249,10 @@ function summarizeReply(text: string, maxChars = 240): string {
 
 export function listClusterBotsForCollaboration(
   deps: Pick<BotDelegationDeps, 'selfDeviceId' | 'registry' | 'getPeerPool'>,
-  input?: { includeBuiltinHosts?: boolean; kind?: BotKind; selfBotId?: string },
+  input?: { kind?: BotKind; selfBotId?: string },
 ): BotCollaborationListItem[] {
-  const includeBuiltinHosts = input?.includeBuiltinHosts !== false
   const pool = deps.getPeerPool()
   const bots = deps.registry.listBots({
-    includeBuiltinHosts,
     includeArchived: false,
   })
   return bots

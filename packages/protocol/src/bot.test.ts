@@ -7,18 +7,15 @@ import {
   botDefinitionSchema,
   botRegistryRecordSchema,
   botUpsertInputSchema,
-  createBuiltinHostBot,
   createGenesisStarhiveBot,
   filterBotOwnedSubtasks,
   hostAgentRemoteTaskCreateBodySchema,
-  hostBotIdForDevice,
   isBotScopeEnforced,
   isDelegatedTaskForBot,
   isTargetAllowedForBot,
   isTargetInBotScope,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
-  parseHostBotDeviceId,
   summarizeBotBoardCounts,
   taskOrchestratorRefSchema,
   telemetryDomainSchema,
@@ -28,7 +25,7 @@ import {
 } from './index.js'
 
 describe('bot domain schemas and scope matching', () => {
-  it('creates valid genesis starhive bot and builtin host bot', () => {
+  it('creates valid genesis starhive bot and rejects legacy host kind', () => {
     const genesis = createGenesisStarhiveBot('dev-root', 1000)
     expect(botDefinitionSchema.parse(genesis)).toMatchObject({
       id: STARHIVE_BOT_ID,
@@ -38,11 +35,15 @@ describe('bot domain schemas and scope matching', () => {
       pinned: true,
     })
 
-    const hostBot = createBuiltinHostBot('dev-wsl', 'ivo-wsl', 2000)
-    expect(hostBot.id).toBe(hostBotIdForDevice('dev-wsl'))
-    expect(parseHostBotDeviceId(hostBot.id)).toBe('dev-wsl')
-    expect(parseHostBotDeviceId(STARHIVE_BOT_ID)).toBeNull()
-    expect(botRegistryRecordSchema.parse({ version: 1, bots: { [genesis.id]: genesis, [hostBot.id]: hostBot } }).version).toBe(1)
+    expect(botRegistryRecordSchema.parse({ version: 1, bots: { [genesis.id]: genesis } }).version).toBe(1)
+    expect(
+      botUpsertInputSchema.safeParse({
+        name: 'Legacy Host',
+        kind: 'host',
+        scope: { mode: 'host', hostDeviceId: 'dev-wsl' },
+        hostDeviceId: 'dev-wsl',
+      }).success,
+    ).toBe(false)
 
     expect(TELEMETRY_DOMAINS).toEqual(['platform_engine', 'infra_ops', 'project_domain'])
     expect(telemetryDomainSchema.parse('platform_engine')).toBe('platform_engine')
@@ -151,14 +152,12 @@ describe('bot domain schemas and scope matching', () => {
   })
 
   it.each([
-    { label: 'host excludes active scenario bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:scn_dev', expected: false },
-    { label: 'host excludes starhive task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: STARHIVE_BOT_ID, expected: false },
-    { label: 'host owns matching host bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:host:d1', expected: true },
-    { label: 'host owns legacy task without ownerBotId', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: undefined, expected: true },
-    { label: 'host adopts archived scenario bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:scn_old', expected: true },
     { label: 'starhive excludes active scenario bot task', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: 'bot:scn_dev', expected: false },
     { label: 'starhive adopts legacy task without ownerBotId', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: undefined, expected: true },
+    { label: 'starhive adopts legacy bot:host:* task', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: 'bot:host:d1', expected: true },
+    { label: 'starhive adopts archived scenario bot task', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: 'bot:scn_old', expected: true },
     { label: 'scenario matches only exact ownerBotId', botId: 'bot:scn_dev', botKind: 'scenario' as const, ownerBotId: 'bot:scn_dev', expected: true },
+    { label: 'scenario excludes legacy bot:host:* task', botId: 'bot:scn_dev', botKind: 'scenario' as const, ownerBotId: 'bot:host:d1', expected: false },
   ])('isTaskOwnedByBot shared ownership: $label', ({ botId, botKind, ownerBotId, expected }) => {
     const activeScenarios = () => new Set(['bot:scn_dev'])
     const orch = ownerBotId !== undefined
@@ -231,9 +230,6 @@ describe('bot domain schemas and scope matching', () => {
     ).toBe(false)
     expect(
       isTaskOwnedByBot(standaloneStageOrch, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds }),
-    ).toBe(false)
-    expect(
-      isTaskOwnedByBot(standaloneStageOrch, { botId: 'bot:host:d1', botKind: 'host', listActiveScenarioBotIds: activeIds }),
     ).toBe(false)
 
     const board: HostAgentStateBoard = {
@@ -310,9 +306,9 @@ describe('bot domain schemas and scope matching', () => {
   it('recognizes delegatedFromBotId in isTaskOwnedByBot & isDelegatedTaskForBot and preserves retainAfterArchive confirmations', () => {
     const delegatedOrch = {
       deviceId: 'ivo-win',
-      hostId: 'bot:host:ivo-win',
-      botId: 'bot:host:ivo-win',
-      botName: 'ivo-win Host',
+      hostId: 'bot:scn_ops',
+      botId: 'bot:scn_ops',
+      botName: 'ivo-win Ops',
       delegatedFromBotId: 'bot:scn_infra',
       delegatedFromBotName: '基础设施与多节点',
       delegatedFromDeviceId: 'dev-root',
@@ -320,10 +316,10 @@ describe('bot domain schemas and scope matching', () => {
       boundAt: '2026-12-16T00:00:00.000Z',
     }
     expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(true)
-    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:host:ivo-win', botKind: 'host' })).toBe(true)
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_ops', botKind: 'scenario' })).toBe(true)
     expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_other', botKind: 'scenario' })).toBe(false)
     expect(isDelegatedTaskForBot(delegatedOrch, 'bot:scn_infra')).toBe(true)
-    expect(isDelegatedTaskForBot(delegatedOrch, 'bot:host:ivo-win')).toBe(false)
+    expect(isDelegatedTaskForBot(delegatedOrch, 'bot:scn_ops')).toBe(false)
 
     const board: HostAgentStateBoard = {
       generatedAt: '2026-12-16T01:00:00.000Z',

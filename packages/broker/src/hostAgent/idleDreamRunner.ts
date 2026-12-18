@@ -79,7 +79,7 @@ function primaryScopeForActor(actor: MemoryActor): MemoryScopeRef {
 function candidateScopesForActor(actor: MemoryActor): MemoryScopeRef[] {
   const scopes: MemoryScopeRef[] = []
   if (actor.kind !== 'scenario') scopes.push({ kind: 'global' })
-  if (actor.kind !== 'device_host' && actor.kind !== 'host' && actor.botId !== undefined) {
+  if (actor.kind !== 'device_host' && actor.botId !== undefined) {
     scopes.push({ kind: 'bot', botId: actor.botId })
   }
   for (const projectPath of listAccessibleManagedProjects(actor)) {
@@ -152,12 +152,12 @@ export class HostIdleDreamRunner {
     return this.stopped || this.deps.isStopped() || this.deps.isDraining() || this.deps.isBusy() || signal?.aborted === true
   }
 
-  private isHostScope(): boolean {
-    return this.deps.botContext === undefined || this.deps.botContext.kind === 'host'
+  private isTelemetryOwnerScope(): boolean {
+    return this.deps.botContext === undefined || this.deps.botContext.kind === 'starhive'
   }
 
   private telemetryScope(): string {
-    return this.deps.botContext !== undefined && this.deps.botContext.kind !== 'host'
+    return this.deps.botContext !== undefined
       ? `bot:${this.deps.botContext.id}`
       : 'global'
   }
@@ -317,7 +317,7 @@ export class HostIdleDreamRunner {
     if (!this.enabled || this.activeRun !== null || this.isInterrupted()) return
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
     const hasPendingTelemetry =
-      this.isHostScope() && this.deps.brokerRoot !== undefined && hasUnconsumedTelemetryDigests(this.deps.brokerRoot)
+      this.isTelemetryOwnerScope() && this.deps.brokerRoot !== undefined && hasUnconsumedTelemetryDigests(this.deps.brokerRoot)
     if (meta === null && !hasPendingTelemetry) {
       this.recordTelemetry({ trigger: 'startup_reconcile', outcome: 'skipped', reason: 'no_meta' })
       return
@@ -470,7 +470,7 @@ export class HostIdleDreamRunner {
     this.activeAbort = abortCtrl
     try {
       // 遥测 Phase 2 双出口（0-Token 聚类门控 + 归属 Bot 路由收口）
-      if (this.isHostScope() && this.deps.brokerRoot !== undefined && !this.isInterrupted(abortCtrl.signal)) {
+      if (this.isTelemetryOwnerScope() && this.deps.brokerRoot !== undefined && !this.isInterrupted(abortCtrl.signal)) {
         const routing = this.deps.getTelemetryRoutingContext?.() ?? null
         const createTask =
           routing !== null

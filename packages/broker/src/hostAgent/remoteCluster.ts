@@ -2,7 +2,7 @@ import {
   normalizeCrossPlatformPath,
   type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
   type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
-  type HostAgentRemoteBoardResponse, type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteBoardResponse,
   type HostAgentRemoteProjectRegisterResponse, type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDiffResponse, type HostAgentRemoteTaskMergeLocalResponse,
@@ -17,7 +17,7 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import {
-  createAbortError, extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
+  extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
 } from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
@@ -33,7 +33,6 @@ const READ_RPC_TIMEOUT_MS = 10_000
 const WRITE_RPC_TIMEOUT_MS = 30_000
 const CREATE_RPC_TIMEOUT_MS = 180_000
 const ARCHIVE_RPC_TIMEOUT_MS = 65_000
-const DELEGATE_RPC_TIMEOUT_MS = 130_000
 const MAX_CLUSTER_PROJECTS_TOTAL = 100
 
 /**
@@ -568,42 +567,5 @@ export class HostRemoteCluster {
     input: { chatId: string; reason?: string; callerBotId?: string },
   ): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskResumeDelivery', input, WRITE_RPC_TIMEOUT_MS)
-  }
-
-  async delegateToRemoteHost(
-    deviceId: string,
-    input: { projectPath?: string; instruction: string; delegationChain?: string[] },
-    signal?: AbortSignal,
-  ): Promise<HostAgentRemoteDelegateResponse> {
-    if (signal?.aborted) throw createAbortError()
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    if (signal?.aborted) throw createAbortError()
-    this.invalidatePeerCache(deviceId)
-    const requestPromise = pool.request(
-      deviceId,
-      'hostAgent.remote.delegate',
-      {
-        ...(input.projectPath !== undefined
-          ? { projectPath: normalizeCrossPlatformPath(input.projectPath) }
-          : {}),
-        instruction: input.instruction,
-        delegationChain: input.delegationChain ?? [this.deps.selfDeviceId],
-      },
-      DELEGATE_RPC_TIMEOUT_MS,
-    )
-    if (signal === undefined) return requestPromise
-    return new Promise<HostAgentRemoteDelegateResponse>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(createAbortError())
-        return
-      }
-      const onAbort = (): void => reject(createAbortError())
-      signal.addEventListener('abort', onAbort, { once: true })
-      void requestPromise.then(
-        res => { signal.removeEventListener('abort', onAbort); resolve(res) },
-        err => { signal.removeEventListener('abort', onAbort); reject(err) },
-      )
-    })
   }
 }

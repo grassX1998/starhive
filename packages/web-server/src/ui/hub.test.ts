@@ -150,221 +150,51 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('broadcasts hostAgent.event only to clients negotiating hostAgent.v1 + tasks.v1', () => {
-    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsNew = new FakeWebSocket()
-    const wsOld = new FakeWebSocket()
-    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
-    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1'])
-
-    hub.hostAgentEvent('dev-1', {
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: { type: 'text_delta', delta: 'hello' },
-    })
-
-    expect(wsNew.sent).toHaveLength(1)
-    expect(wsOld.sent).toHaveLength(0)
-    hub.close()
-  })
-
-  it('sends hostAgent queue events only to clients negotiating hostAgent.queue.v1', () => {
-    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsNew = new FakeWebSocket()
-    const wsOld = new FakeWebSocket()
-    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
-    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
-
-    hub.hostAgentEvent('dev-1', {
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: { type: 'queue', items: [] },
-    })
-
-    expect(wsNew.sent).toHaveLength(1)
-    expect(wsOld.sent).toHaveLength(0)
-    hub.close()
-  })
-
-  it('filters hostAgent.event turn_retrying for UI clients lacking hostAgent.retry.v1', () => {
-    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsNew = new FakeWebSocket()
-    const wsOld = new FakeWebSocket()
-    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.retry.v1'])
-    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
-
-    hub.hostAgentEvent('dev-1', {
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: {
-        type: 'turn_retrying',
-        attempt: 1,
-        maxRetries: 2,
-        delayMs: 1000,
-        message: 'HTTP 503',
-        discardChars: 0,
-      },
-    })
-
-    expect(wsNew.sent).toHaveLength(1)
-    expect(wsOld.sent).toHaveLength(0)
-    hub.close()
-  })
-
-  it('rejects hostAgent queue requests from UI or devices lacking hostAgent.queue.v1', async () => {
+  it('rejects retired hostAgent chat RPCs while allowing hostAgent.memory.* device diagnostics', async () => {
     const router = makeRouter({
-      hasFeature: (_id, feature) =>
-        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'hostAgent.v1',
+      request: vi.fn(async (_deviceId: string, op: string) => {
+        if (op === 'hostAgent.memory.inspect') {
+          return { scopes: [] } as never
+        }
+        return {} as never
+      }) as PeerRouter['request'],
     })
     const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
-    const legacyWs = new FakeWebSocket()
-    const modernWs = new FakeWebSocket()
-    hub.attach(legacyWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
-    hub.attach(modernWs as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1'])
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
 
-    legacyWs.emit(
+    ws.emit(
       'message',
       JSON.stringify({
         t: 'req',
-        id: 'q1',
+        id: 'retired-1',
         op: 'hostAgent.send',
-        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi', delivery: 'queue' },
+        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' },
       }),
       false,
     )
-    modernWs.emit(
+    ws.emit(
       'message',
       JSON.stringify({
         t: 'req',
-        id: 'q2',
-        op: 'hostAgent.queueEdit',
-        body: { deviceId: 'dev-1', scope: { kind: 'device' }, clientMessageId: 'c', version: 1, op: 'cancel' },
+        id: 'mem-1',
+        op: 'hostAgent.memory.inspect',
+        body: { deviceId: 'dev-1' },
       }),
       false,
     )
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const q1 = legacyWs.sent.find(m => (m as { id?: string }).id === 'q1') as {
+    const retired = ws.sent.find(m => (m as { id?: string }).id === 'retired-1') as {
       ok: boolean
       error?: { code: string }
     }
-    const q2 = modernWs.sent.find(m => (m as { id?: string }).id === 'q2') as {
+    const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
-      error?: { code: string }
     }
-    expect(q1?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
-    expect(q2?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
-    expect(router.request).not.toHaveBeenCalled()
-    hub.close()
-  })
-
-  it('strips hostAgent.v2 task digest fields for hostAgent.v1-only UI clients while preserving them for v2 clients', () => {
-    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsProjectVcs = new FakeWebSocket()
-    const wsV2 = new FakeWebSocket()
-    const wsV1 = new FakeWebSocket()
-    hub.attach(wsProjectVcs as unknown as WebSocket, [
-      'chat.v3',
-      'tasks.v1',
-      'hostAgent.v1',
-      'hostAgent.v2',
-      'hostAgent.projectVcs.v1',
-    ])
-    hub.attach(wsV2 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])
-    hub.attach(wsV1 as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
-
-    hub.hostAgentEvent('dev-1', {
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: {
-        type: 'state_board',
-        board: {
-          generatedAt: '2026-12-04T06:00:00.000Z',
-          scope: { kind: 'device' },
-          activeTasks: [
-            {
-              chatId: 't-1',
-              title: 'Subagent & AutoMerge Task',
-              engine: 'claude',
-              projectPath: '/workspace/demo',
-              turnState: 'idle',
-              runningSubagents: 2,
-              runningBgTasks: 1,
-              prNumber: 12,
-              prState: 'open',
-              prDraft: false,
-              ciState: 'running',
-              deliveryPhase: 'watching',
-              autoMerge: true,
-              updatedAt: '2026-12-04T06:00:00.000Z',
-            },
-          ],
-          pendingDecisions: [],
-          enabledCronsCount: 0,
-          projectOverviews: [
-            {
-              projectPath: '/workspace/demo',
-              hostId: 'project:/workspace/demo',
-              activeTasks: 1,
-              blockedDecisions: 0,
-              enabledCrons: 0,
-              vcsKind: 'git-remote',
-              remoteProvider: 'github',
-              remoteRepo: 'org/demo',
-              scmBound: true,
-            },
-          ],
-        },
-      },
-    })
-
-    const sentProjectVcs = wsProjectVcs.sent[0] as {
-      body: {
-        event: {
-          board: {
-            activeTasks: Record<string, unknown>[]
-            projectOverviews: Record<string, unknown>[]
-          }
-        }
-      }
-    }
-    const sentV2 = wsV2.sent[0] as {
-      body: {
-        event: {
-          board: {
-            activeTasks: Record<string, unknown>[]
-            projectOverviews: Record<string, unknown>[]
-          }
-        }
-      }
-    }
-    const sentV1 = wsV1.sent[0] as {
-      body: {
-        event: {
-          board: {
-            activeTasks: Record<string, unknown>[]
-            projectOverviews: Record<string, unknown>[]
-          }
-        }
-      }
-    }
-    expect(sentProjectVcs.body.event.board.projectOverviews[0]).toMatchObject({
-      vcsKind: 'git-remote',
-      remoteProvider: 'github',
-      remoteRepo: 'org/demo',
-      scmBound: true,
-    })
-    expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
-      runningSubagents: 2,
-      runningBgTasks: 1,
-      prDraft: false,
-      autoMerge: true,
-    })
-    expect(sentV1.body.event.board.activeTasks[0]).toMatchObject({
-      chatId: 't-1',
-      prNumber: 12,
-      deliveryPhase: 'watching',
-    })
+    expect(retired?.error?.code).toBe('BAD_REQUEST')
+    expect(mem?.ok).toBe(true)
+    expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()
   })
 
@@ -488,119 +318,4 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('strips hostAgent.remote.v1 fields in hostAgent RPC responses and events for UI clients lacking hostAgent.remote.v1', async () => {
-    const board = {
-      generatedAt: '2026-12-11T00:00:00.000Z',
-      scope: { kind: 'device' as const },
-      clusterDevices: [
-        {
-          deviceId: 'dev-remote',
-          hostname: 'remote-box',
-          isSelf: false,
-          online: true,
-          role: 'trusted' as const,
-          supportsRemoteHost: true,
-          canDispatch: true,
-          managedProjectsCount: 1,
-          activeTasksCount: 1,
-          blockedDecisionsCount: 1,
-        },
-      ],
-      activeTasks: [
-        {
-          chatId: 't-remote',
-          title: 'Remote Task',
-          engine: 'claude' as const,
-          projectPath: '/workspace/remote',
-          turnState: 'idle',
-          updatedAt: '2026-12-11T00:00:00.000Z',
-          deviceId: 'dev-remote',
-          deviceHostname: 'remote-box',
-          isRemote: true,
-          orchestrator: {
-            deviceId: 'dev-1',
-            hostId: 'device:self',
-            hostname: 'dev-1',
-            boundAt: '2026-12-11T00:00:00.000Z',
-          },
-        },
-      ],
-      pendingDecisions: [
-        {
-          chatId: 't-remote',
-          taskTitle: 'Remote Task',
-          projectPath: '/workspace/remote',
-          kind: 'approval' as const,
-          requestId: 'req-approve-1',
-          summary: 'approve',
-          deviceId: 'dev-remote',
-          deviceHostname: 'remote-box',
-          isRemote: true,
-          createdAt: '2026-12-11T00:00:00.000Z',
-        },
-      ],
-      enabledCronsCount: 0,
-    }
-    const router = makeRouter({
-      hasFeature: (_id, feature) =>
-        feature === 'chat.v3' ||
-        feature === 'tasks.v1' ||
-        feature === 'hostAgent.v1' ||
-        feature === 'hostAgent.v2' ||
-        feature === 'hostAgent.remote.v1',
-      request: vi.fn(async (_deviceId: string, op: string) => {
-        if (op === 'hostAgent.get' || op === 'hostAgent.subscribe') {
-          return { board, memory: '' } as never
-        }
-        return {} as never
-      }) as PeerRouter['request'],
-    })
-    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
-    const wsRemote = new FakeWebSocket()
-    const wsLegacy = new FakeWebSocket()
-    const baseFeatures = ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']
-    hub.attach(wsRemote as unknown as WebSocket, [...baseFeatures, 'hostAgent.remote.v1'])
-    hub.attach(wsLegacy as unknown as WebSocket, baseFeatures)
-
-    // 1) hostAgent.event 广播降级
-    hub.hostAgentEvent('dev-1', {
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: { type: 'state_board', board },
-    })
-    const evtRemote = wsRemote.sent[0] as {
-      body: { event: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[]; pendingDecisions: Record<string, unknown>[] } } }
-    }
-    const evtLegacy = wsLegacy.sent[0] as {
-      body: { event: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[]; pendingDecisions: Record<string, unknown>[] } } }
-    }
-    expect(evtRemote.body.event.board.clusterDevices).toHaveLength(1)
-    expect(evtRemote.body.event.board.activeTasks[0]).toMatchObject({ deviceId: 'dev-remote' })
-    expect(evtLegacy.body.event.board.clusterDevices).toHaveLength(1)
-
-    // 2) hostAgent.get 与 hostAgent.subscribe RPC 响应直通
-    for (const [id, op] of [
-      ['req-get', 'hostAgent.get'],
-      ['req-sub', 'hostAgent.subscribe'],
-    ] as const) {
-      const payload = JSON.stringify({
-        t: 'req',
-        id,
-        op,
-        body: { deviceId: 'dev-1', scope: { kind: 'device' } },
-      })
-      wsRemote.emit('message', payload, false)
-    }
-    await new Promise(resolve => setTimeout(resolve, 10))
-
-    for (const id of ['req-get', 'req-sub']) {
-      const resRemote = wsRemote.sent.find(m => (m as { id?: string }).id === id) as {
-        ok: boolean
-        body: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[] } }
-      }
-      expect(resRemote?.ok).toBe(true)
-      expect(resRemote.body.board.clusterDevices).toHaveLength(1)
-    }
-    hub.close()
-  })
 })

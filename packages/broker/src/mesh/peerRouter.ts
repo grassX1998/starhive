@@ -42,7 +42,6 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
     case 'hostAgent.remote.deviceTaskCreate':
-    case 'hostAgent.remote.delegate':
     case 'bot.rpc':
       return Math.max(base, 180_000)
     case 'chat.send':

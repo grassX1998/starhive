@@ -62,7 +62,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(prefixAfter).toBe(prefixBefore)
     expect(prefixAfter).not.toContain('完成缓存前缀稳定性优化')
     expect(prefixAfter).not.toContain('已归档里程碑')
-    expect(prefixAfter).toContain('你是 Starhive 单机 Host Agent')
+    expect(prefixAfter).toContain('你是 Starhive 创世总控 Meta-Bot')
 
     const metaBotPrefix = buildLayer0SystemPrefix({
       scope,
@@ -124,8 +124,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
   })
 
   it.each([
-    ['单机 Host Agent', undefined],
-    ['单机 Host Bot', { id: 'bot:host:dev-1', kind: 'host' as const, name: 'Host', description: '', personaPrompt: '' }],
+    ['默认总控', undefined],
     ['Scenario Bot', { id: 'bot-ops', kind: 'scenario' as const, name: '运维助手', description: '', personaPrompt: '' }],
     ['Meta-Bot', { id: 'bot:starhive', kind: 'starhive' as const, name: 'Starhive', description: '', personaPrompt: '' }],
   ])('enforces read-only research-first design constraint in Layer 0 prompt for %s', (_label, botContext) => {

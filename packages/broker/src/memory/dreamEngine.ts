@@ -85,7 +85,6 @@ function primaryScopeForActor(actor: MemoryActor): MemoryScopeRef {
 function writableScopesForActor(actor: MemoryActor): MemoryScopeKind[] {
   if (actor.kind === 'device_host') return ['global', 'project']
   if (actor.kind === 'scenario') return ['bot', 'project']
-  if (actor.kind === 'host') return ['global', 'project']
   return ['global', 'bot', 'project']
 }
 
@@ -94,7 +93,7 @@ function candidateScopesForActor(actor: MemoryActor): MemoryScopeRef[] {
   if (actor.kind !== 'scenario') {
     scopes.push({ kind: 'global' })
   }
-  if (actor.kind !== 'device_host' && actor.kind !== 'host' && actor.botId !== undefined) {
+  if (actor.kind !== 'device_host' && actor.botId !== undefined) {
     scopes.push({ kind: 'bot', botId: actor.botId })
   }
   for (const projectPath of listAccessibleManagedProjects(actor)) {

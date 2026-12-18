@@ -219,7 +219,6 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
       confirmations: {} as never,
       ownerGuard: { markOwnerSeen: vi.fn() } as never,
       listManagedProjects: () => [fx.projectPath],
-      delegateLocalHost: vi.fn(),
       onBoardMutated,
     })
 

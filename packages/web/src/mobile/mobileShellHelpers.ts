@@ -35,7 +35,7 @@ export function countMobileBotAttention(
 ): number {
   let total = 0
   for (const bot of bots) {
-    if (bot.archived === true || bot.kind === 'host' || offlineBotIds.has(bot.id)) continue
+    if (bot.archived === true || offlineBotIds.has(bot.id)) continue
     const summary = botSummaries[bot.id]
     if (!summary) continue
     total += summary.pendingDecisionsCount + (summary.unconfirmedTasksCount ?? 0)

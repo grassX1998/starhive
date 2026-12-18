@@ -121,7 +121,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     resolveBot: id => (workspace !== null ? new WorkspaceBotRegistryService(workspace).getBot(id) : undefined),
     listBots: () =>
       workspace !== null
-        ? new WorkspaceBotRegistryService(workspace).listBots({ includeBuiltinHosts: false, includeArchived: false })
+        ? new WorkspaceBotRegistryService(workspace).listBots({ includeArchived: false })
         : [],
     logger,
   })
@@ -182,8 +182,6 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       uiHub.taskSetupProgress(deviceId, body),
     onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
       uiHub.taskRemoteStatus(deviceId, body),
-    onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
-      uiHub.hostAgentEvent(deviceId, body),
     onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) =>
       uiHub.botEvent(deviceId, body),
     onEnginesStatus: (

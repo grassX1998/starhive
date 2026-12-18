@@ -192,7 +192,7 @@ export class BrokerClient {
       onFanoutChatEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false,
       onFanoutTaskSetupProgress: body => runtimeRef?.fanoutTaskSetupProgress(body) ?? false,
       onFanoutTaskRemoteStatus: body => runtimeRef?.fanoutTaskRemoteStatus(body) ?? false,
-      onFanoutHostAgentEvent: body => runtimeRef?.fanoutHostAgentEvent(body) ?? false, onFanoutBotEvent: body => runtimeRef?.fanoutBotEvent(body) ?? false,
+      onFanoutBotEvent: body => runtimeRef?.fanoutBotEvent(body) ?? false,
       onFanoutEnginesStatus: map => runtimeRef?.fanoutEnginesStatus(map),
       onFanoutUpdateProgress: body => {
         if (this.localWebService === null) this.zh.directReleases?.handleUpdateProgress(this.deviceId, body)
@@ -227,13 +227,13 @@ export class BrokerClient {
       onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
       getSelfSummary: () => this.buildLocalSummary(),
       getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
-      isSelfBusyForAutoUpdate: () => (this.services.hostAgent?.isBusy() ?? false) || (this.services.botManager?.isBusy() ?? false),
+      isSelfBusyForAutoUpdate: () => this.services.botManager?.isBusy() ?? false,
       meshOptions: cfg.meshOptions, logger: cfg.logger,
     })
     this.runtime.setWorkspaceAgentConfig(this.zh.workspaceAgentConfig)
 
     this.localProjects?.onChange(projects => {
-      this.services.hostAgent?.invalidateProjectVcsCache()
+      this.services.deviceRuntime?.invalidateProjectVcsCache()
       this.runtime.fanoutProjectsChanged(projects)
       if (this.hasFeature('mesh.v1')) {
         this.transport.sendEvent('projects.changed', { projects })
@@ -279,7 +279,7 @@ export class BrokerClient {
       this.webController = this.localWebService
       this.runtime.setWebController(this.localWebService)
     }
-    this.services.hostAgent?.attachRemotePool()
+    this.services.deviceRuntime?.attachRemotePool()
     this.services.botManager?.attachRemotePool()
 
     this.tmuxProbe = new TmuxProbe({
