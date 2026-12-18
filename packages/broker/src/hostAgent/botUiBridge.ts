@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { lstat, readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 
 import {
@@ -202,7 +203,7 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
     ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
   })
   const now = deps.now ?? (() => new Date())
-  const deniedRoots = defaultSensitiveRoots(deps.homeDir ?? process.env.HOME ?? '/', [
+  const deniedRoots = defaultSensitiveRoots(deps.homeDir ?? homedir(), [
     join(deps.brokerRoot, 'state'),
   ])
   const wsDir = workspace.dirFor(deps.botId)
