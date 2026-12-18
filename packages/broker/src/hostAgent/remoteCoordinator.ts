@@ -7,7 +7,6 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
-import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent, HostEventBatch } from './eventBus.js'
 import { HostOwnerGuard } from './ownerGuard.js'
@@ -55,11 +54,6 @@ export interface HostRemoteCoordinatorDeps {
   publishControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated: (scope: HostAgentScope) => void
   onRemoteArchived: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
-  delegateLocalHost: (
-    scope: HostAgentScope,
-    instruction: string,
-    opts: { delegatedFromDeviceId: string; delegationChain: string[] },
-  ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   ensureDeviceWorkspace?: () => Promise<string>
   registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
   remote?: HostRemoteBridgeOptions
@@ -141,7 +135,6 @@ export class HostRemoteCoordinator {
       confirmations: deps.confirmations,
       ownerGuard: this.ownerGuard,
       listManagedProjects: deps.listManagedProjects,
-      delegateLocalHost: deps.delegateLocalHost,
       ...(deps.ensureDeviceWorkspace !== undefined
         ? { ensureDeviceWorkspace: deps.ensureDeviceWorkspace }
         : {}),
@@ -294,7 +287,6 @@ export function createRemoteCoordinatorForManager(input: {
   listManagedProjects: () => string[]
   publishControlEvent: (event: HostControlEvent) => void
   broadcastDeviceState: () => Promise<void>
-  runDelegatedTurn: (scope: HostAgentScope, text: string) => Promise<{ ok: boolean; text: string }>
   ensureDeviceWorkspace?: () => Promise<string>
   registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
   remote?: HostRemoteBridgeOptions
@@ -350,17 +342,6 @@ export function createRemoteCoordinatorForManager(input: {
           ? `远端任务 [${hostLabel}]「${entry.title}」(${entry.chatId}) 异常终止并归档${info.reason ? `：${info.reason}` : ''}`
           : `远端任务 [${hostLabel}]「${entry.title}」(${entry.chatId}) 已在目标节点自动安全归档`,
       })
-    },
-    delegateLocalHost: async (scope, instruction, opts) => {
-      const projHint = scope.kind === 'project' ? `【聚焦项目：${scope.projectPath}】\n` : ''
-      const fencedInstruction = fenceUntrustedContent(instruction, {
-        source: 'bot_delegation',
-        label: `remote-host@${opts.delegatedFromDeviceId}`,
-      })
-      return input.runDelegatedTurn(
-        scope,
-        `【跨设备远端委托 · 来源节点 ${opts.delegatedFromDeviceId}】\n${projHint}${fencedInstruction}`,
-      )
     },
     ...(input.ensureDeviceWorkspace !== undefined
       ? { ensureDeviceWorkspace: input.ensureDeviceWorkspace }

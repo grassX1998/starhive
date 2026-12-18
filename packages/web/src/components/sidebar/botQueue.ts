@@ -148,7 +148,7 @@ export function selectSidebarBotQueue(options: {
   const scenarios: BotQueueItem[] = []
 
   for (const bot of bots) {
-    if (bot.archived === true || bot.kind === 'host') continue
+    if (bot.archived === true) continue
     const hostDevice = deviceById.get(bot.hostDeviceId)
     const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
     const hostOffline =

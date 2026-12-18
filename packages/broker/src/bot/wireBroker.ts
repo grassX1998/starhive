@@ -1,5 +1,5 @@
 import {
-  hostBotIdForDevice,
+  STARHIVE_BOT_ID,
   type BrokerEvtBody,
   type FlowRemoteCheckResponse,
   type HostAgentStreamEvent,
@@ -9,7 +9,6 @@ import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
-import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import {
   buildAutoDispatchFindingMeta,
@@ -22,10 +21,10 @@ import { GitHubWorkflowRunPoller } from '../flow/githubWorkflowRunPoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
+import type { DeviceRuntimeServices } from '../hostAgent/deviceRuntimeServices.js'
 import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
-import type { HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from '../hostAgent/storeHelpers.js'
 import type { Logger } from '../log.js'
@@ -67,7 +66,7 @@ export interface CreateBrokerBotBundleInput {
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
-  getDeviceHostAgent: () => HostAgentManager | null
+  getDeviceRuntime: () => DeviceRuntimeServices | null
   getPeerPool: () => HostRemotePeerPool | null
   remote?: HostRemoteBridgeOptions
   sharedBoardCache?: SharedStateBoardCache
@@ -90,8 +89,6 @@ export interface BrokerBotBundle {
   findingInboxStore: TelemetryFindingInboxStore
   telemetryAggregator: TelemetryClusterAggregator
   telemetryRoutingContext: TelemetryPhase2RoutingContext
-  /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
-  deviceCronCompatBridge: HostCronBridge
 }
 
 /**
@@ -104,7 +101,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   const registry = new WorkspaceBotRegistryService(input.workspace)
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
   const listActiveNonHostBots = () =>
-    registry.listBots({ includeBuiltinHosts: false, includeArchived: false })
+    registry.listBots({ includeArchived: false })
   let flowStoreRef: ScenarioFlowStore | null = null
   let flowEngineRef: ScenarioFlowEngine | null = null
   let ideaStoreRef: BotIdeaStore | null = null
@@ -114,9 +111,9 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     selfDeviceId: input.selfDeviceId,
     hostname: input.hostname,
     registry,
-    getLocalTaskBridge: () => input.getDeviceHostAgent()?.getTaskBridge() ?? null,
+    getLocalTaskBridge: () => input.getDeviceRuntime()?.getTaskBridge() ?? null,
+    getLocalTriggers: () => input.getDeviceRuntime()?.triggers ?? null,
     getPeerPool: input.getPeerPool,
-    getDeviceHostAgent: input.getDeviceHostAgent,
     publishBotEvent: (botId: string, event: HostAgentStreamEvent) =>
       input.onFanoutBotEvent?.({ botId, event }) ?? false,
     createBotHostAgent: (bot, stateDir, publishBotEvent) =>
@@ -146,7 +143,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         listActiveScenarioBotIds: () =>
           new Set(
             registry
-              .listBots({ includeBuiltinHosts: false, includeArchived: false })
+              .listBots({ includeArchived: false })
               .filter(b => b.kind === 'scenario')
               .map(b => b.id),
           ),
@@ -190,15 +187,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
         ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
-        getCronBridge: () =>
-          flowStoreRef !== null && flowEngineRef !== null
-            ? createFlowCronCompatBridge({
-                botId: bot.id,
-                selfDeviceId: input.selfDeviceId,
-                store: flowStoreRef,
-                engine: flowEngineRef,
-              })
-            : null,
         getFlowToolsContext: () =>
           flowStoreRef !== null && flowEngineRef !== null
             ? {
@@ -208,7 +196,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
                 store: flowStoreRef,
                 engine: flowEngineRef,
                 listAllBots: () =>
-                  registry.listBots({ includeBuiltinHosts: true, includeArchived: false }),
+                  registry.listBots({ includeArchived: false }),
                 selfDeviceId: input.selfDeviceId,
                 dispatchRemoteFlowRpc: async (targetBot, action, payload) => {
                   const pool = input.getPeerPool()
@@ -266,7 +254,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     listDeviceProjects: deviceId =>
       deviceId === input.selfDeviceId
         ? listManaged()
-        : input.getDeviceHostAgent()?.remote.cluster.getCachedDeviceProjects(deviceId) ?? [],
+        : input.getDeviceRuntime()?.remote.cluster.getCachedDeviceProjects(deviceId) ?? [],
     dispatchTask: taskInput => manager.dispatchTask(taskInput),
     inspectProjectVcsKind: async projectPath =>
       (await input.git.inspectDirectory?.(projectPath).catch(() => null))?.vcsKind ?? null,
@@ -414,64 +402,22 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   })
   flowStoreRef = flowStore
   flowEngineRef = flowEngine
-  const selfHostBotId = hostBotIdForDevice(input.selfDeviceId)
-  let reconcileInFlight = false
-  let reconcilePending = false
-  const runLegacyHostFlowReconcile = async (): Promise<void> => {
-    if (reconcileInFlight) {
-      reconcilePending = true
-      return
-    }
-    reconcileInFlight = true
-    try {
-      const targetDeviceIds = input.workspace.isTrusted
-        ? input.workspace
-            .listMembers()
-            .filter(m => !m.revoked)
-            .map(m => m.deviceId)
-        : [input.selfDeviceId]
-      const res = await flowStore.reconcileLegacyHostFlows({
-        selfDeviceId: input.selfDeviceId,
-        activeNonHostBots: listActiveNonHostBots(),
-        targetDeviceIds,
-        tags: registry.readTagsRecord(),
-      })
-      for (const item of res.cleaned) {
-        input.logger.info(
-          `cleaned ${item.removedFlowIds.length} superseded legacy host flow(s) on ${item.hostBotId}: ${item.removedFlowIds.join(', ')}`,
-        )
-      }
-    } catch (err) {
-      input.logger.warn(`legacy host flow reconcile skipped: ${String(err)}`)
-    } finally {
-      reconcileInFlight = false
-      if (reconcilePending) {
-        reconcilePending = false
-        void runLegacyHostFlowReconcile()
-      }
-    }
-  }
 
   void flowStore
     .migrateLegacyCronJobs(input.selfDeviceId, {
       resolveBotId: job => {
-        if (job.botId !== undefined) {
+        if (job.botId !== undefined && !job.botId.startsWith('bot:host:')) {
           const target = registry.getBot(job.botId)
           if (target !== undefined && target.archived !== true) return target.id
         }
-        return selfHostBotId
+        return STARHIVE_BOT_ID
       },
-      listActiveNonHostBots,
-      getTags: () => registry.readTagsRecord(),
     })
     .catch(err => {
       input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
     })
     .finally(() => {
-      const botIds = [
-        selfHostBotId,
-        ...manager.listHostedBots().map(b => b.id),
-      ]
+      const botIds = manager.listHostedBots().map(b => b.id)
       void flowStore
         .migrateLegacyProposalFlows(botIds)
         .then(res => {
@@ -484,7 +430,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         .catch(err => {
           input.logger.warn(`legacy proposal flow migration skipped: ${String(err)}`)
         })
-      void runLegacyHostFlowReconcile()
     })
   flowEngine.start()
   const githubIssuePoller = new GitHubIssuePoller({
@@ -532,13 +477,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   })
   githubWorkflowRunPoller.start()
   manager.attachFlowRuntime(flowStore, flowEngine, [githubIssuePoller, githubWorkflowRunPoller])
-
-  const deviceCronCompatBridge = createFlowCronCompatBridge({
-    botId: selfHostBotId,
-    selfDeviceId: input.selfDeviceId,
-    store: flowStore,
-    engine: flowEngine,
-  })
 
   const onboarding = new StarhiveOnboardingService({
     brokerRoot: input.root,
@@ -589,8 +527,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   })
   manager.attachIdeaRuntime(ideaRpc)
   const syncWatchedBotIds = (): void => {
-    const ids = new Set<string>([selfHostBotId, ...manager.listHostedBots().map(b => b.id)])
-    uiWatcher.syncBots([...ids])
+    uiWatcher.syncBots(manager.listHostedBots().map(b => b.id))
   }
   syncWatchedBotIds()
 
@@ -599,7 +536,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       manager.reconcileRuntimes()
       syncWatchedBotIds()
       input.sharedBoardCache?.invalidateBoard()
-      void runLegacyHostFlowReconcile()
     },
   })
 
@@ -607,12 +543,12 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
     selfDeviceId: input.selfDeviceId,
     isSelfUntrusted: !input.workspace.isTrusted,
-    listBots: () => registry.listBots({ includeBuiltinHosts: false, includeArchived: true }),
+    listBots: () => registry.listBots({ includeArchived: true }),
     getTags: () => registry.readTagsRecord(),
     inboxStore: findingInboxStore,
     resolveLocalBotTarget: botId => {
       const targetBot = registry.getBot(botId)
-      if (targetBot === undefined || targetBot.archived === true || targetBot.kind === 'host' || targetBot.hostDeviceId !== input.selfDeviceId) return null
+      if (targetBot === undefined || targetBot.archived === true || targetBot.hostDeviceId !== input.selfDeviceId) return null
       try {
         const runtime = manager.getOrCreateRuntime(targetBot.id)
         return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.invalidateStateBoardCache() }
@@ -640,6 +576,5 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     findingInboxStore,
     telemetryAggregator,
     telemetryRoutingContext,
-    deviceCronCompatBridge,
   }
 }

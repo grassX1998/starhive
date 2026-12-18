@@ -147,7 +147,6 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
         confirmations: new TaskConfirmationStore(root),
         ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
         listManagedProjects: () => [],
-        delegateLocalHost: vi.fn(),
         isAuthorizedBotCaller: () => true,
       })
       await expect(
@@ -184,7 +183,6 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
         confirmations: new TaskConfirmationStore(root),
         ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
         listManagedProjects: () => localProjects.list().map(p => p.path),
-        delegateLocalHost: vi.fn(),
         ensureDeviceWorkspace: async () => dwPath,
         registerProject: input =>
           registerManagedProject(
@@ -326,7 +324,6 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
         confirmations: new TaskConfirmationStore(root),
         ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
         listManagedProjects: () => [projAllowed, projDenied],
-        delegateLocalHost: vi.fn(),
         isAuthorizedBotCaller: ({ projectPath }) => projectPath === undefined || projectPath === projAllowed,
       })
       const caller = { peer: { deviceId: 'dev-untrusted', role: 'untrusted' as const } }

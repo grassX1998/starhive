@@ -9,12 +9,10 @@ import {
   botRegistryRecordSchema,
   botTagsRecordSchema,
   chatIdSchema,
-  createBuiltinHostBot,
   delegationTaskGrantSchema,
   isBotScopeEnforced,
   isDelegationTaskGrantValid,
   isTargetAllowedForBot,
-  parseHostBotDeviceId,
   type BotDefinition,
   type BotTagsRecord,
   type BrokerRequestFrame,
@@ -299,19 +297,7 @@ export function verifyAuthorizedBotLateralCaller(input: {
   }
 
   const registry = readSignedBotRegistry(workspace)
-  let bot = registry?.[callerBotId]
-  if (
-    bot === undefined &&
-    (botDelegationAction === 'delegationCallback' || botDelegationAction === 'delegate')
-  ) {
-    const hostDevId = parseHostBotDeviceId(callerBotId)
-    if (hostDevId !== null && hostDevId === peerDeviceId) {
-      const member = workspace.getActiveMemberInfo(peerDeviceId)
-      if (member !== undefined) {
-        bot = createBuiltinHostBot(peerDeviceId, member.label)
-      }
-    }
-  }
+  const bot = registry?.[callerBotId]
   if (bot === undefined || bot.archived === true) {
     return {
       allowed: false,

@@ -207,7 +207,6 @@ describe('cross-OS remote projectPath handling', () => {
       confirmations: new TaskConfirmationStore(targetRoot),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'win-vm1-id', hasActivePeer: () => true }),
       listManagedProjects: () => ['C:\\Users\\alice\\qmt-diag', '/home/user/repo'],
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
     })
 
     const caller = { peer: { deviceId: 'linux-caller', role: 'root' as const } }
@@ -303,7 +302,6 @@ describe('cross-OS remote projectPath handling', () => {
       publishControlEvent: () => undefined,
       onBoardInvalidated: () => undefined,
       onRemoteArchived: () => undefined,
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
       remote: {
         selfDeviceId: 'linux-self',
         getSelfHostname: () => 'linux-host',
@@ -409,7 +407,6 @@ describe('cross-OS remote projectPath handling', () => {
       confirmations: new TaskConfirmationStore(root),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'win-self', hasActivePeer: () => true }),
       listManagedProjects: () => ['C:\\Users\\alice\\repo'],
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
       isAuthorizedBotCaller: () => true,
     })
 

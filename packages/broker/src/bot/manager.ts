@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  hostBotIdForDevice, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
+  STARHIVE_BOT_ID, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
   type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
@@ -18,6 +18,7 @@ import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgen
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { findHostedBotIdsWithPendingRecycles } from '../hostAgent/taskAutoRecycle.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
+import type { TaskTriggerEngine } from '../hostAgent/triggerEngine.js'
 import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -70,9 +71,8 @@ export interface BotManagerDeps {
   hostname: string
   registry: WorkspaceBotRegistryService
   getLocalTaskBridge: () => HostTaskBridge | null
+  getLocalTriggers?: () => TaskTriggerEngine | null
   getPeerPool: () => HostRemotePeerPool | null
-  /** 本机单机内置 Host Bot 复用的 HostAgentManager。 */
-  getDeviceHostAgent?: () => HostAgentManager | null
   /** 为承载在本节点的 `starhive` / `scenario` Bot 创建隔离的 HostAgentManager 实例。 */
   createBotHostAgent?: (
     bot: BotDefinition,
@@ -223,13 +223,6 @@ export class BotManager {
   /** 获取或懒创建指定 Bot 的隔离 HostAgentManager 运行时。 */
   getOrCreateRuntime(botId: string): HostAgentManager {
     const bot = this.requireHostedBot(botId)
-    if (bot.id === hostBotIdForDevice(this.deps.selfDeviceId)) {
-      const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
-      if (deviceHost === null) {
-        throw new BrokerRequestError('INTERNAL', 'local hostAgent runtime is not ready')
-      }
-      return deviceHost
-    }
     const existing = this.runtimes.get(bot.id)
     if (existing !== undefined) return existing
     if (this.deps.createBotHostAgent === undefined) {
@@ -275,9 +268,7 @@ export class BotManager {
     this.telemetryAggregator?.attachPeerPool()
     for (const rt of this.runtimes.values()) rt.attachRemotePool()
     if (this.deps.createBotHostAgent === undefined) return
-    const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
     for (const bot of this.listHostedBots()) {
-      if (bot.id === selfHostBotId) continue
       if (!existsSync(join(this.store.dirFor(bot.id), 'tracked-remote-tasks.json'))) continue
       try {
         this.getOrCreateRuntime(bot.id).attachRemotePool()
@@ -287,20 +278,24 @@ export class BotManager {
     }
   }
 
-  /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则兜底设备级 Host Agent。 */
+  /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则无主/历史 `bot:host:*` 统一归口 `bot:starhive`。 */
   private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     const botId = meta?.orchestrator?.botId?.trim()
-    if (botId !== undefined && botId.length > 0 && botId !== hostBotIdForDevice(this.deps.selfDeviceId)) {
+    if (botId !== undefined && botId.length > 0 && !botId.startsWith('bot:host:')) {
       const bot = this.deps.registry.getBot(botId)
       if (bot !== undefined && bot.archived !== true && bot.hostDeviceId === this.deps.selfDeviceId) {
         try { return { target: this.getOrCreateRuntime(bot.id), projectPath: meta?.projectPath } } catch { /* fallback */ }
       }
     }
-    return { target: this.deps.getDeviceHostAgent?.() ?? null, projectPath: meta?.projectPath }
+    const starhiveBot = this.deps.registry.getBot(STARHIVE_BOT_ID)
+    if (starhiveBot !== undefined && starhiveBot.archived !== true && starhiveBot.hostDeviceId === this.deps.selfDeviceId) {
+      try { return { target: this.getOrCreateRuntime(STARHIVE_BOT_ID), projectPath: meta?.projectPath } } catch { /* fallback */ }
+    }
+    return { target: null, projectPath: meta?.projectPath }
   }
 
-  /** 路由本地 Task 实时流事件到发起方 Bot（或兜底设备级 Host Agent）。 */
+  /** 路由本地 Task 实时流事件到发起方 Bot（无主/历史 `bot:host:*` 归口 `bot:starhive`），并通知设备级 Triggers。 */
   async onChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<void> {
     if (body.subscriptionId !== undefined) return
     const evType = body.event.type
@@ -312,35 +307,35 @@ export class BotManager {
       const uiBotId = this.uiWatcher.resolveBotIdByWorkspacePath(projectPath)
       if (uiBotId !== null) void this.uiWatcher.reconcileBotWorkspace(uiBotId).catch(() => undefined)
     }
-    const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
-    if (deviceHost !== null && target !== deviceHost) {
+    const localTriggers = this.deps.getLocalTriggers?.() ?? null
+    if (localTriggers !== null) {
       const mapped =
         evType === 'error' ? ('error' as const)
           : evType === 'question_req' || evType === 'approval_req' ? ('decision_needed' as const)
             : isTurnDone ? ('completed' as const) : null
-      if (mapped !== null) void deviceHost.triggers.onTaskSignal({ chatId: body.chatId, event: mapped }).catch(() => undefined)
+      if (mapped !== null) void localTriggers.onTaskSignal({ chatId: body.chatId, event: mapped }).catch(() => undefined)
     }
   }
 
-  /** 路由本地 Task PR/CI/Delivery 远端状态变化到发起方 Bot（或兜底设备级 Host Agent）。 */
+  /** 路由本地 Task PR/CI/Delivery 远端状态变化到发起方 Bot，并通知设备级 Triggers。 */
   async onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<void> {
     const { target } = await this.resolveLocalEventContext(chatId)
     target?.onTaskRemoteStatus(chatId, status)
-    const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
-    if (deviceHost !== null && target !== deviceHost) {
-      notifyTriggersFromRemoteStatus(deviceHost.triggers, chatId, status)
+    const localTriggers = this.deps.getLocalTriggers?.() ?? null
+    if (localTriggers !== null) {
+      notifyTriggersFromRemoteStatus(localTriggers, chatId, status)
       if (status.delivery?.phase === 'paused') {
-        void deviceHost.triggers.onTaskSignal({ chatId, event: 'delivery_paused' }).catch(() => undefined)
+        void localTriggers.onTaskSignal({ chatId, event: 'delivery_paused' }).catch(() => undefined)
       } else if (status.pr?.state === 'open' && status.ci?.state === 'failed') {
-        void deviceHost.triggers.onTaskSignal({ chatId, event: 'ci_failed' }).catch(() => undefined)
+        void localTriggers.onTaskSignal({ chatId, event: 'ci_failed' }).catch(() => undefined)
       }
     }
   }
-  async onTaskArchived(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskArchived(chatId) }
+  async onTaskArchived(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskArchived(chatId) }
   async onTaskStalled(notice: TaskStalledNotice): Promise<void> { const { target: t } = await this.resolveLocalEventContext(notice.chatId); t?.onTaskStalled(notice) }
-  async onTaskCopyApplied(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskCopyApplied(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskCopyApplied(chatId) }
-  getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return this.deps.getDeviceHostAgent?.()?.getTaskAutoRecycleAt(chatId) }
-  async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskRecyclePolicyChanged(chatId, policy) }
+  async onTaskCopyApplied(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskCopyApplied(chatId) }
+  getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return undefined }
+  async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy) }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(
@@ -464,16 +459,14 @@ export class BotManager {
   /** 扫描并自动恢复存在断点/待执行队列或待自动回收任务的托管 Bot；供 Broker 启动就绪后调用。 */
   start(): void {
     if (this.deps.createBotHostAgent === undefined) return
-    const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
-    const hostedNonHostIds = new Set<string>()
+    const hostedBotIds = new Set<string>()
     for (const bot of this.listHostedBots()) {
-      if (bot.id === selfHostBotId) continue
-      hostedNonHostIds.add(bot.id)
+      hostedBotIds.add(bot.id)
       if (!existsSync(join(this.store.dirFor(bot.id), 'agent', hostDirNameForId(DEVICE_HOST_ID), 'recovery.json'))) continue
       try { this.getOrCreateRuntime(bot.id) } catch { /* 单个 Bot 恢复失败不阻塞其余 Bot */ }
     }
-    if (hostedNonHostIds.size > 0) {
-      void findHostedBotIdsWithPendingRecycles(this.deps.brokerRoot, hostedNonHostIds).then(botIds => {
+    if (hostedBotIds.size > 0) {
+      void findHostedBotIdsWithPendingRecycles(this.deps.brokerRoot, hostedBotIds).then(botIds => {
         for (const botId of botIds) { try { this.getOrCreateRuntime(botId) } catch { /* ignore */ } }
       }).catch(() => undefined)
     }
@@ -487,9 +480,9 @@ export class BotManager {
   dispose(): void { this.flowEngine?.stop(this.drainingReason ?? 'manual'); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
-  listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeBuiltinHosts: true, includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
+  listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
   /** 列出全集群所有活跃（未归档）Scenario Bot ID 集合，供任务归属聚合过滤复用。 */
-  listActiveScenarioBotIds(): ReadonlySet<string> { return new Set(this.deps.registry.listBots({ includeBuiltinHosts: false, includeArchived: false }).filter(b => b.kind === 'scenario').map(b => b.id)) }
+  listActiveScenarioBotIds(): ReadonlySet<string> { return new Set(this.deps.registry.listBots({ includeArchived: false }).filter(b => b.kind === 'scenario').map(b => b.id)) }
 
   /** 解析并校验某个 Bot 是否由当前节点托管。 */
   requireHostedBot(botId: string): BotDefinition {

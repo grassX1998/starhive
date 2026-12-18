@@ -1,6 +1,5 @@
 import {
   STARHIVE_BOT_ID,
-  parseHostBotDeviceId,
   type BotDefinition,
   type BotKind,
 } from './bot.js'
@@ -52,11 +51,10 @@ export function listActiveScenarioBotIdsFromBots(
 /** 根据规范 Bot ID 前缀推导 BotKind（供仅有 botId 的场景复用统一归属逻辑）。 */
 export function inferBotKindFromId(botId: string): BotKind {
   if (botId === STARHIVE_BOT_ID) return 'starhive'
-  if (parseHostBotDeviceId(botId) !== null) return 'host'
   return 'scenario'
 }
 
-/** 判定是否为无 Bot 归属的独立 Mission（或其阶段子任务）；此类任务不落入 `bot:starhive` / `bot:host:*` 兜底列表。 */
+/** 判定是否为无 Bot 归属的独立 Mission（或其阶段子任务）；此类任务不落入 `bot:starhive` 兜底列表。 */
 export function isStandaloneMissionOrchestrator(
   orchestrator: TaskOrchestratorRef | undefined,
 ): boolean {
@@ -73,10 +71,8 @@ export function isStandaloneMissionOrchestrator(
  * 统一判定任务是否归属于指定 Bot（供后端 stateBoard/summary 聚合与前端左侧卡片、右侧「子任务」面板共用）：
  * - 无 Bot 归属的独立 Mission 及其阶段子任务（`isStandaloneMissionOrchestrator`）：不归属任何 Bot，仅在任务队列与项目树展示；
  * - `scenario` Bot：严格仅匹配 `orchestrator.botId === filter.botId`；
- * - `starhive`（`bot:starhive`）：匹配自身、无 `botId` 的遗留/手动任务、`bot:host:*` 单机 Host 派发任务，
- *   以及原归属已归档（非活跃）Scenario Bot 的残留兜底任务；严格排除所有活跃 Scenario Bot 的任务；
- * - `host`（`bot:host:<deviceId>`）：匹配自身、无 `botId` 的本机遗留/手动任务以及已归档 Scenario Bot 残留任务；
- *   严格排除所有活跃 Scenario Bot 与 `bot:starhive` 派发的任务，避免重复计数。
+ * - `starhive`（`bot:starhive`）：匹配自身、无 `botId` 的遗留/手动任务、历史 `bot:host:*` 残留任务，
+ *   以及原归属已归档（非活跃）Scenario Bot 的残留兜底任务；严格排除所有活跃 Scenario Bot 的任务。
  */
 /** 判定任务是否由指定 Bot 跨 Bot 委托出去（委托方展示「委托 · 对方 Bot / 节点」徽标，但不负责自动回收）。 */
 export function isDelegatedTaskForBot(
@@ -99,16 +95,7 @@ export function isTaskOwnedByBot(
   const ownerBotId = orchestrator?.botId?.trim() || undefined
   if (filter.botKind === 'starhive' || filter.botId === STARHIVE_BOT_ID) {
     if (ownerBotId === undefined || ownerBotId === STARHIVE_BOT_ID) return true
-    if (parseHostBotDeviceId(ownerBotId) !== null) return true
-    if (filter.listActiveScenarioBotIds !== undefined) {
-      return !filter.listActiveScenarioBotIds().has(ownerBotId)
-    }
-    return false
-  }
-  if (filter.botKind === 'host' || parseHostBotDeviceId(filter.botId) !== null) {
-    if (ownerBotId === undefined || ownerBotId === filter.botId) return true
-    if (ownerBotId === STARHIVE_BOT_ID) return false
-    if (parseHostBotDeviceId(ownerBotId) !== null) return ownerBotId === filter.botId
+    if (ownerBotId.startsWith('bot:host:')) return true
     if (filter.listActiveScenarioBotIds !== undefined) {
       return !filter.listActiveScenarioBotIds().has(ownerBotId)
     }

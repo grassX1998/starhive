@@ -35,7 +35,7 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
   const { connection, connectionOpen = true } = props
   const [metaByBotId, setMetaByBotId] = useState<Record<string, BotMetaDigest>>({})
   const devMap = new Map(props.devices.map(d => [d.deviceId, d]))
-  const visibleBots = props.bots.filter(b => b.archived !== true && b.kind !== 'host')
+  const visibleBots = props.bots.filter(b => b.archived !== true)
   const onlineCount = visibleBots.filter(b => !props.offlineBotIds.has(b.id)).length
   const visibleBotIdsKey = visibleBots.map(b => b.id).join(',')
 

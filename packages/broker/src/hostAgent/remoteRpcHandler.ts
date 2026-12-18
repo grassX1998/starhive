@@ -1,7 +1,7 @@
 import {
   areProjectPathsEqual, DELEGATION_GRANT_READONLY_OPS, hasHostAgentRemoteV1, isBotUiWorkspacePath,
   isDelegationTaskGrantValid, isHostAgentRemoteTrustedOnlyOp, isHostAgentRemoteWriteOp, TASK_CONFIRMATION_CATEGORIES,
-  type EngineName, type HostAgentRemoteBoardResponse, type HostAgentRemoteDelegateResponse,
+  type EngineName, type HostAgentRemoteBoardResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse, type HostAgentRemoteTaskOkResponse,
   type HostAgentRemoteTaskPromoteResponse, type HostAgentRemoteTaskResumeDeliveryResponse,
@@ -32,7 +32,6 @@ import { normalizeProjectPath } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
-const MAX_REMOTE_DELEGATION_DEPTH = 1
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
 
 interface RemoteRpcCallerAuth {
@@ -52,11 +51,6 @@ export interface HostRemoteRpcDeps {
   confirmations: TaskConfirmationStore
   ownerGuard: HostOwnerGuard
   listManagedProjects: () => string[]
-  delegateLocalHost: (
-    scope: HostAgentScope,
-    instruction: string,
-    opts: { delegatedFromDeviceId: string; delegationChain: string[] },
-  ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   onBoardMutated?: (projectPath?: string) => void
   ensureDeviceWorkspace?: () => Promise<string>
   registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
@@ -250,7 +244,6 @@ export class HostRemoteRpcHandler {
       case 'hostAgent.remote.taskAnswer': return this.handleTaskAnswer(body, auth)
       case 'hostAgent.remote.taskConfirmation': return this.handleTaskConfirmation(body, auth)
       case 'hostAgent.remote.taskResumeDelivery': return this.handleTaskResumeDelivery(body, auth)
-      case 'hostAgent.remote.delegate': return this.handleDelegate(body, auth)
       default:
         throw new BrokerRequestError('BAD_REQUEST', `unsupported remote hostAgent op: ${op}`)
     }
@@ -599,46 +592,5 @@ export class HostRemoteRpcHandler {
       ...(res.phase !== undefined ? { phase: res.phase } : {}),
       ...(res.message !== undefined ? { message: res.message } : {}),
     }
-  }
-
-  private async handleDelegate(
-    body: Record<string, unknown>,
-    auth: RemoteRpcCallerAuth,
-  ): Promise<HostAgentRemoteDelegateResponse> {
-    const { peerDeviceId, peerRole } = auth
-    if (peerRole !== 'root' && peerRole !== 'trusted') {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `权限拒绝：节点 "${peerDeviceId}" 角色为 "${peerRole}"，仅 root / trusted 节点允许发起跨设备委托 hostAgent.remote.delegate（FORBIDDEN_UNTRUSTED_PEER）`,
-      )
-    }
-
-    const incomingChain = Array.isArray(body.delegationChain)
-      ? body.delegationChain.filter((x): x is string => typeof x === 'string' && x.length > 0)
-      : []
-    // 以 mTLS peerDeviceId 构造真实上游链，防客户端伪造空链绕过限深
-    const effectiveChain = incomingChain.includes(peerDeviceId)
-      ? incomingChain
-      : [...incomingChain, peerDeviceId]
-    if (
-      effectiveChain.length > MAX_REMOTE_DELEGATION_DEPTH ||
-      effectiveChain.includes(this.deps.selfDeviceId)
-    ) {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `拒绝跨设备委托：已超过最大委托深度（${MAX_REMOTE_DELEGATION_DEPTH}）或检测到环形委托（REMOTE_DELEGATION_DEPTH_EXCEEDED）`,
-      )
-    }
-
-    const scope: HostAgentScope =
-      typeof body.projectPath === 'string' && body.projectPath.length > 0
-        ? { kind: 'project', projectPath: this.assertManagedProject(body.projectPath, auth) }
-        : { kind: 'device' }
-    const instruction = String(body.instruction ?? '').trim()
-    const res = await this.deps.delegateLocalHost(scope, instruction, {
-      delegatedFromDeviceId: peerDeviceId,
-      delegationChain: [...effectiveChain, this.deps.selfDeviceId],
-    })
-    return res
   }
 }

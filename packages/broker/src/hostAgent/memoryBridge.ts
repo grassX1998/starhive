@@ -82,7 +82,7 @@ export function buildActorLayer0MemoryProjection(
 ): string {
   const globalIndexMd = memoryStore.readIndex({ kind: 'global' })
   const botIndexMd =
-    actor.kind !== 'device_host' && actor.kind !== 'host' && actor.botId !== undefined
+    actor.kind !== 'device_host' && actor.botId !== undefined
       ? memoryStore.readIndex({ kind: 'bot', botId: actor.botId })
       : ''
   const accessibleProjects = listAccessibleManagedProjects(actor)
@@ -134,7 +134,7 @@ export function createHostMemoryToolsBridge(input: {
 
       const entries: MemoryListEntry[] = []
       entries.push(...collectScopeEntries({ kind: 'global' }))
-      if (actor.kind !== 'device_host' && actor.kind !== 'host' && actor.botId !== undefined) {
+      if (actor.kind !== 'device_host' && actor.botId !== undefined) {
         entries.push(...collectScopeEntries({ kind: 'bot', botId: actor.botId }))
       }
       for (const proj of listAccessibleManagedProjects(actor)) {

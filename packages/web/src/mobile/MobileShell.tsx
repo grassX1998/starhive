@@ -219,7 +219,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   const botAttentionTotal = useMemo(() => {
     let total = 0
     for (const bot of bots) {
-      if (bot.archived === true || bot.kind === 'host' || offlineBotIds.has(bot.id)) continue
+      if (bot.archived === true || offlineBotIds.has(bot.id)) continue
       const summary = botSummaries[bot.id]
       if (!summary) continue
       total += summary.pendingDecisionsCount + (summary.unconfirmedTasksCount ?? 0)
@@ -524,7 +524,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 onApproveJoinRequest={handleApproveJoinRequest}
                 onRejectJoinRequest={handleRejectJoinRequest}
                 onQuickApproveChat={handleQuickApproveChat}
-                {...(bots.some(b => b.archived !== true && b.kind !== 'host')
+                {...(bots.some(b => b.archived !== true)
                   ? { onOpenQuickIdea: () => handleOpenQuickIdea(undefined) }
                   : {})}
                 onOpenSettings={handleOpenSettings}

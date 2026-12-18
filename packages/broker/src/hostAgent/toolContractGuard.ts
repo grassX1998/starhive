@@ -121,7 +121,6 @@ const CORE_CONTROL_TOOL_NAMES: readonly string[] = [
   'list_pending_decisions',
   'answer_task_decision',
   'list_devices',
-  'delegate_to_remote_host',
   'list_projects',
   'memory_list',
   'memory_read',

@@ -5,17 +5,15 @@ import { join } from 'node:path'
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   DEFAULT_FLOW_GUARDRAILS,
+  STARHIVE_BOT_ID,
   botFlowsNs2Key,
   botFlowsRecordSchema,
   cronJobSchema,
   cronJobToScenarioFlow,
-  hostBotIdForDevice,
   scenarioFlowRunRecordSchema,
   scenarioFlowSchema,
   scenarioFlowUpsertInputSchema,
-  type BotDefinition,
   type BotFlowsRecord,
-  type BotTagsRecord,
   type CronJob,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
@@ -27,40 +25,16 @@ import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { resetWorkflowRunAutoRepairCircuit } from './autoRepairGuard.js'
 import {
-  buildActiveBotFlowIndex,
-  findSupersedingActiveBotForLegacyHostFlow,
-  normalizeFlowNameForDedupe,
-  type LegacyHostFlowSupersedeMatch,
-} from './legacyCleanup.js'
-import {
   normalizeLegacyBotFlowsRecord,
   runLegacyProposalFlowsMigration,
 } from './legacyProposalMigration.js'
 
 export interface LegacyCronMigrationOptions {
   resolveBotId?: (job: CronJob) => string
-  /** 集群内活跃（未归档）非 Host Bot，用于跳过已迁出至 Scenario/Starhive Bot 的旧任务。 */
-  listActiveNonHostBots?: () => readonly BotDefinition[]
-  /** 可选标签表，用于判断 Scenario Bot 领地覆盖。 */
-  getTags?: () => BotTagsRecord
 }
 
-export interface ReconcileLegacyHostFlowsInput {
-  selfDeviceId: string
-  activeNonHostBots: readonly BotDefinition[]
-  /** 待对账的设备 ID 列表（仅 root/trusted 允许跨设备清理 NS2；untrusted 始终收敛为本机）。 */
-  targetDeviceIds?: readonly string[]
-  tags?: BotTagsRecord
-}
-
-export interface ReconcileLegacyHostFlowsItem {
-  hostBotId: string
-  removedFlowIds: string[]
-  matchedBy: Record<string, LegacyHostFlowSupersedeMatch>
-}
-
-export interface ReconcileLegacyHostFlowsResult {
-  cleaned: ReconcileLegacyHostFlowsItem[]
+function normalizeFlowNameForDedupe(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
 interface FlowLocalStats {
@@ -452,13 +426,6 @@ export class ScenarioFlowStore {
       }
     }
 
-    const hostBotId = hostBotIdForDevice(selfDeviceId)
-    const activeNonHostBots = (options?.listActiveNonHostBots?.() ?? []).filter(
-      b => b.archived !== true && b.kind !== 'host',
-    )
-    const tags = options?.getTags?.()
-    const activeIndex = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
-
     const grouped = new Map<string, CronJob[]>()
     const disabledLegacyJobIds: string[] = []
     let jobsFileChanged = false
@@ -481,7 +448,9 @@ export class ScenarioFlowStore {
       const parsedJob = cronJobSchema.safeParse(normalizedRaw)
       if (!parsedJob.success) return raw
       const job = parsedJob.data
-      const targetBotId = options?.resolveBotId?.(job) ?? job.botId ?? hostBotId
+      const fallbackBotId =
+        job.botId !== undefined && !job.botId.startsWith('bot:host:') ? job.botId : STARHIVE_BOT_ID
+      const targetBotId = options?.resolveBotId?.(job) ?? fallbackBotId
       const bucket = grouped.get(targetBotId)
       if (bucket !== undefined) bucket.push(job)
       else grouped.set(targetBotId, [job])
@@ -511,25 +480,12 @@ export class ScenarioFlowStore {
       for (const job of jobs) {
         const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
         if (existingIds.has(mapped.id)) continue
-        if (botId === hostBotId) {
-          const superseded = findSupersedingActiveBotForLegacyHostFlow({
-            flow: mapped,
-            hostDeviceId: selfDeviceId,
-            index: activeIndex,
-            ...(tags !== undefined ? { tags } : {}),
-          })
-          if (superseded !== null) {
-            skippedSupersededIds.push(mapped.id)
-            continue
-          }
-        } else {
-          const normName = normalizeFlowNameForDedupe(mapped.name)
-          if (normName.length > 0 && existingNames.has(normName)) {
-            skippedSupersededIds.push(mapped.id)
-            continue
-          }
-          if (normName.length > 0) existingNames.add(normName)
+        const normName = normalizeFlowNameForDedupe(mapped.name)
+        if (normName.length > 0 && existingNames.has(normName)) {
+          skippedSupersededIds.push(mapped.id)
+          continue
         }
+        if (normName.length > 0) existingNames.add(normName)
         existingIds.add(mapped.id)
         additions.push(mapped)
       }
@@ -564,65 +520,6 @@ export class ScenarioFlowStore {
       disabledLegacyJobIds,
       alreadyMigrated: false,
     }
-  }
-
-  /**
-   * 自动清理 Host Bot（`bot:host:<deviceId>`）中已迁出至活跃 Scenario/Starhive Bot 的遗留迁移副本，防止双跑：
-   * - 严禁触碰任何 Scenario/Starhive Bot 的正式 Flow，也严禁误删未迁移或手工新建的 Host Bot Flow；
-   * - `root`/`trusted` 管理节点可对全集群 `targetDeviceIds` 的 NS2 `bots.flows.bot:host:<dev>` 执行持久化清理；
-   * - `untrusted` 节点严格收敛为仅清理本机 `selfDeviceId` 的本地 `flows.json`（不写 NS2）。
-   */
-  async reconcileLegacyHostFlows(
-    input: ReconcileLegacyHostFlowsInput,
-  ): Promise<ReconcileLegacyHostFlowsResult> {
-    const canWriteNs2 = this.deps.workspace?.isTrusted === true
-    const candidateDevices = canWriteNs2
-      ? [...new Set((input.targetDeviceIds ?? [input.selfDeviceId]).filter(d => d.trim().length > 0))]
-      : [input.selfDeviceId]
-
-    if (candidateDevices.length === 0) return { cleaned: [] }
-    const activeNonHostBots = input.activeNonHostBots.filter(
-      b => b.archived !== true && b.kind !== 'host',
-    )
-    if (activeNonHostBots.length === 0) return { cleaned: [] }
-
-    const index = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
-    const cleaned: ReconcileLegacyHostFlowsItem[] = []
-
-    for (const deviceId of candidateDevices) {
-      const hostBotId = hostBotIdForDevice(deviceId)
-      if (deviceId !== input.selfDeviceId) {
-        const rawNs2 = this.deps.workspace?.getConfig<unknown>(botFlowsNs2Key(hostBotId))
-        if (rawNs2 === undefined) continue
-      }
-      const existing = this.readRawDefinitions(hostBotId)
-      if (existing.length === 0) continue
-
-      const kept: ScenarioFlow[] = []
-      const removedFlowIds: string[] = []
-      const matchedBy: Record<string, LegacyHostFlowSupersedeMatch> = {}
-
-      for (const flow of existing) {
-        const match = findSupersedingActiveBotForLegacyHostFlow({
-          flow,
-          hostDeviceId: deviceId,
-          index,
-          ...(input.tags !== undefined ? { tags: input.tags } : {}),
-        })
-        if (match !== null) {
-          removedFlowIds.push(flow.id)
-          matchedBy[flow.id] = match
-        } else {
-          kept.push(flow)
-        }
-      }
-
-      if (removedFlowIds.length === 0) continue
-      await this.persistDefinitions(hostBotId, kept)
-      cleaned.push({ hostBotId, removedFlowIds, matchedBy })
-    }
-
-    return { cleaned }
   }
 
   /** 启动幂等迁移存量 Flow（3B 拍板）：自动改写旧 Proposal / `json-proposals` / `on_anomaly_or_proposal`。 */

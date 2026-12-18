@@ -118,7 +118,6 @@ export interface BotDelegationResult {
 
 export interface HostBotCollaborationBridge {
   listBots(input?: {
-    includeBuiltinHosts?: boolean
     kind?: BotKind
     selfBotId?: string
   }): BotCollaborationListItem[]
@@ -307,12 +306,7 @@ export interface HostToolsBackend {
     summary?: string
     recommendedAction?: HostAgentConfirmationRecommendedAction
   }): Promise<{ ok: boolean; state: string }>
-  delegateToRemoteHost?(
-    input: { deviceId: string; projectPath?: string; instruction: string },
-    signal: AbortSignal,
-  ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   listBots?(input?: {
-    includeBuiltinHosts?: boolean
     kind?: BotKind
   }): Promise<{ selfBotId?: string; bots: BotCollaborationListItem[] }> | {
     selfBotId?: string

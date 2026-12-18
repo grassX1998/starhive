@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
+  STARHIVE_BOT_ID,
   type EngineName,
   type TaskApplyCopyResponse,
   type TaskArchiveResponse,
@@ -15,6 +16,7 @@ import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
+import type { DeviceRuntimeServices } from '../hostAgent/deviceRuntimeServices.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
@@ -34,7 +36,8 @@ export interface CreateBrokerMissionRunnerInput {
   hostname?: string
   getChat: () => ChatManager | null
   getGit: () => GitManager | null
-  getHostAgent: () => HostAgentManager | null
+  getHostAgent?: () => HostAgentManager | null
+  getDeviceRuntime?: () => DeviceRuntimeServices | null
   getBotManager: () => BotManager | null
   getTaskMonitor?: () => TaskMonitor | null
   getProjectTaskDefaults?: (projectPath: string) => Promise<{
@@ -83,22 +86,35 @@ function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
 export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
   const resolveOwnerHost = (ownerBotId?: string): HostAgentManager | null => {
     const botMgr = input.getBotManager()
-    if (ownerBotId !== undefined && botMgr !== null) {
+    if (botMgr !== null) {
+      const targetId = ownerBotId ?? STARHIVE_BOT_ID
       try {
-        return botMgr.getOrCreateRuntime(ownerBotId)
+        return botMgr.getOrCreateRuntime(targetId)
       } catch {
-        return input.getHostAgent()
+        if (targetId !== STARHIVE_BOT_ID) {
+          try {
+            return botMgr.getOrCreateRuntime(STARHIVE_BOT_ID)
+          } catch {
+            // fallback below
+          }
+        }
       }
     }
-    return input.getHostAgent()
+    return input.getHostAgent?.() ?? null
   }
+
+  const resolveTaskBridge = () =>
+    input.getDeviceRuntime?.()?.getTaskBridge() ?? input.getHostAgent?.()?.getTaskBridge() ?? null
+
+  const resolveTriggers = () =>
+    input.getDeviceRuntime?.()?.triggers ?? input.getHostAgent?.()?.triggers ?? null
 
   const archiveTaskViaBroker = async (
     chatId: string,
   ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> => {
-    const host = input.getHostAgent()
-    if (host !== null) {
-      return host.getTaskBridge().archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
+    const bridge = resolveTaskBridge()
+    if (bridge !== null) {
+      return bridge.archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
     }
     const chat = input.getChat()
     if (chat === null) return { ok: false, reason: 'ChatManager 未初始化' }
@@ -119,14 +135,14 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       archiveMissionTask: archiveTaskViaBroker,
       archiveOwnerPlanTask: archiveTaskViaBroker,
       isTaskActivelyRunning: async chatId => {
-        const host = input.getHostAgent()
-        if (host !== null) return host.getTaskBridge().isTaskActivelyRunning(chatId)
+        const bridge = resolveTaskBridge()
+        if (bridge !== null) return bridge.isTaskActivelyRunning(chatId)
         return false
       },
       hasActiveTriggers: chatId => {
-        const host = input.getHostAgent()
+        const triggers = resolveTriggers()
         if (
-          host?.triggers.store
+          triggers?.store
             .listAll()
             .some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, chatId)) === true
         ) {
@@ -299,7 +315,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         updatedAt: boundAt,
       }).catch(() => undefined)
       chat.invalidateChatSummary?.(res.chatId)
-      input.getHostAgent()?.getTaskBridge().invalidateStateBoardCache()
+      resolveTaskBridge()?.invalidateStateBoardCache()
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -394,18 +410,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     },
     scheduleStageTaskRecycle: ({ chatId, deviceId, ownerBotId }) => {
       if (deviceId !== undefined) return
-      const botMgr = input.getBotManager()
-      const host =
-        ownerBotId !== undefined && botMgr !== null
-          ? (() => {
-              try {
-                return botMgr.getOrCreateRuntime(ownerBotId)
-              } catch {
-                return input.getHostAgent()
-              }
-            })()
-          : input.getHostAgent()
-      host?.scheduleTaskAutoRecycle(chatId)
+      resolveOwnerHost(ownerBotId)?.scheduleTaskAutoRecycle(chatId)
     },
     logger: input.logger,
   })
@@ -431,17 +436,24 @@ export function createBrokerMissionService(
       : {}),
     onPlanDecisionEscalated: payload => {
       const botMgr = input.getBotManager()
-      const host =
-        payload.ownerBotId !== undefined && botMgr !== null
-          ? (() => {
+      const resolveEscalateHost = (): HostAgentManager | null => {
+        if (botMgr !== null) {
+          const targetId = payload.ownerBotId ?? STARHIVE_BOT_ID
+          try {
+            return botMgr.getOrCreateRuntime(targetId)
+          } catch {
+            if (targetId !== STARHIVE_BOT_ID) {
               try {
-                return botMgr.getOrCreateRuntime(payload.ownerBotId)
+                return botMgr.getOrCreateRuntime(STARHIVE_BOT_ID)
               } catch {
-                return input.getHostAgent()
+                // fallback
               }
-            })()
-          : input.getHostAgent()
-      host?.publishControlEvent({
+            }
+          }
+        }
+        return input.getHostAgent?.() ?? null
+      }
+      resolveEscalateHost()?.publishControlEvent({
         scope: DEVICE_HOST_SCOPE,
         source: 'trigger.fired',
         summary: payload.summary,
@@ -452,7 +464,7 @@ export function createBrokerMissionService(
     },
     listRelatedTriggers: chatIds => {
       const triggersById = new Map<string, import('@starhive/protocol').TaskTriggerRecord>()
-      const engine = input.getHostAgent()?.triggers
+      const engine = input.getDeviceRuntime?.()?.triggers ?? input.getHostAgent?.()?.triggers
       if (engine !== undefined) {
         for (const t of engine.store.list({ status: 'all', limit: 200 })) {
           const hit =

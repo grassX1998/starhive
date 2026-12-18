@@ -4,9 +4,6 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasBotV1,
-  hasHostAgentQueueV1,
-  hasHostAgentRetryV1,
-  hasHostAgentV1,
   hasScmV1,
   hasTasksV1,
   isUiOpFrom,
@@ -309,15 +306,6 @@ export class MeshUiHub {
     for (const conn of this.connections) {
       if (!hasScmV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.remoteStatus', { deviceId, ...body })
-    }
-  }
-
-  hostAgentEvent(deviceId: string, body: BrokerEvtBody<'hostAgent.event'>): void {
-    for (const conn of this.connections) {
-      if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
-      if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
-      if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(conn.features)) continue
-      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...body })
     }
   }
 

@@ -178,8 +178,6 @@ export class LocalWebService implements WebConfigController {
         uiHubRef?.taskSetupProgress(deviceId, body),
       onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
         uiHubRef?.taskRemoteStatus(deviceId, body),
-      onHostAgentEvent: (deviceId: string, body: Parameters<MeshUiHub['hostAgentEvent']>[1]) =>
-        uiHubRef?.hostAgentEvent(deviceId, body),
       onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => uiHubRef?.botEvent(deviceId, body),
       onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
         uiHubRef?.enginesStatus(deviceId, body.engines),
@@ -253,11 +251,11 @@ export class LocalWebService implements WebConfigController {
 
     const botReg = wsRuntime !== null ? new WorkspaceBotRegistryService(wsRuntime) : null
     if (wsRuntime !== null && botReg !== null) {
-      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeBuiltinHosts: false, includeArchived: false }), tags: botReg.readTagsRecord() }) } })
+      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }), tags: botReg.readTagsRecord() }) } })
     }
     this.uiHub = new MeshUiHub({
       router: this.router,
-      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeBuiltinHosts: false, includeArchived: false }) } : {}),
+      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeArchived: false }) } : {}),
       listUpdates: ids => {
         const list = options.directReleases?.listUpdates() ?? []
         return ids === undefined ? list : list.filter(u => ids.includes(u.updateId))

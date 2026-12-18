@@ -95,7 +95,7 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
 
 ## 3. 调度分工与工作区边界
 
-- **跨设备调度**：Coding Task 联动修改其他项目用 \`starhive-tasks\` MCP；Host Agent 跨设备操控已有项目/任务优先直连带 \`deviceId\` 的控制面工具，仅需远端自治编排时调 \`delegate_to_remote_host\`（深度上限 1，写操作仅 \`root\`/\`trusted\`）。
+- **跨设备调度**：Coding Task 联动修改其他项目用 \`starhive-tasks\` MCP；Bot 控制面跨设备操控项目/任务直接用带 \`deviceId\` 的控制面工具直连目标节点执行，跨领域协同使用 \`delegate_to_bot\`。
 - **工作区载体与决策卡**：Git 用独立 \`worktree\`，非 Git 支持 \`inplace\` / \`copy\`；需用户拍板方案或高风险决策时，优先调用引擎原生问题卡（总字节 \`<= 8 KiB\`）。
 `,
   renderBrief(): string {

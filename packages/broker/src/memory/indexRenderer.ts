@@ -182,7 +182,7 @@ export function buildLayer0MemoryProjection(input: {
   }
 
   const botTrimmed = (input.botIndexMd ?? '').trim()
-  if (botTrimmed.length > 0 && input.botKind !== undefined && input.botKind !== 'host') {
+  if (botTrimmed.length > 0 && input.botKind !== undefined) {
     const title =
       input.botKind === 'starhive'
         ? '## Meta-Bot 专属记忆索引 (bot)'

@@ -4,9 +4,6 @@ import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
   hasBotV1,
-  hasHostAgentQueueV1,
-  hasHostAgentRetryV1,
-  hasHostAgentV1,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
@@ -27,7 +24,7 @@ import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { BotManager } from '../bot/manager.js'
-import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { HostAgentRpcCallerContext } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'
 import { resolveSessionCwd, type ClientTimeouts } from '../rpc/clientTypes.js'
 import {
@@ -87,7 +84,7 @@ export interface DeviceRuntimeDeps {
   tmux: TmuxManager
   git: GitManager
   chat: ChatManager | null
-  hostAgent?: HostAgentManager | null
+  hostAgent?: { dispatch: (op: string, body: Record<string, unknown>, callerCtx?: HostAgentRpcCallerContext) => Promise<unknown> } | null
   botManager?: BotManager | null
   missionService?: MissionService | null
   scm: ScmManager | null
@@ -487,17 +484,6 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !hasBotV1(session.negotiated)) continue
       if (session.sendEvent('bot.event', body)) delivered = true
-    }
-    return delivered
-  }
-
-  fanoutHostAgentEvent(body: BrokerEvtBody<'hostAgent.event'>): boolean {
-    let delivered = false
-    for (const session of this.sessions) {
-      if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
-      if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
-      if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(session.negotiated)) continue
-      if (session.sendEvent('hostAgent.event', body)) delivered = true
     }
     return delivered
   }

@@ -4,7 +4,6 @@ import { join } from 'node:path'
 
 import {
   STARHIVE_BOT_ID,
-  createBuiltinHostBot,
   createGenesisStarhiveBot,
   type BotDefinition,
   type BotTagsRecord,
@@ -80,9 +79,8 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(classifyTelemetryDomain({ category: 'ux_attention', signalKind: 'error_or_crash' })).toBe('project_domain')
   })
 
-  it('platform_engine 按 ① 订阅 → ② Starhive 仓/标签 → ③ bot:starhive 路由，且绝不选 host Bot', () => {
+  it('platform_engine 按 ① 订阅 → ② Starhive 仓/标签 → ③ bot:starhive 路由', () => {
     const starhiveBot = createGenesisStarhiveBot('dev-root')
-    const hostBot = createBuiltinHostBot('dev-root', 'root')
     const starhiveRepoBot = makeScenarioBot({
       id: 'bot:scn_starhive_repo',
       hostDeviceId: 'dev-root',
@@ -98,7 +96,7 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(
       routeTelemetryCluster(cluster, {
         selfDeviceId: 'dev-root',
-        bots: [starhiveBot, hostBot, starhiveRepoBot, subscribedBot],
+        bots: [starhiveBot, starhiveRepoBot, subscribedBot],
         tags: emptyTags,
       }),
     ).toMatchObject({ targetBotId: 'bot:scn_platform', disposition: 'local_host', reason: 'platform_subscription' })
@@ -106,7 +104,7 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(
       routeTelemetryCluster(cluster, {
         selfDeviceId: 'dev-root',
-        bots: [starhiveBot, hostBot, starhiveRepoBot, { ...subscribedBot, archived: true }],
+        bots: [starhiveBot, starhiveRepoBot, { ...subscribedBot, archived: true }],
         tags: emptyTags,
       }),
     ).toMatchObject({ targetBotId: 'bot:scn_starhive_repo', disposition: 'local_host', reason: 'platform_starhive_scope' })
@@ -114,7 +112,7 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(
       routeTelemetryCluster(cluster, {
         selfDeviceId: 'dev-root',
-        bots: [starhiveBot, hostBot],
+        bots: [starhiveBot],
         tags: emptyTags,
       }),
     ).toMatchObject({ targetBotId: STARHIVE_BOT_ID, disposition: 'local_host', reason: 'fallback_starhive' })

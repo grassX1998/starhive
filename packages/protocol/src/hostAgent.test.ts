@@ -278,7 +278,7 @@ describe('hostAgent.remote.v1 protocol', () => {
     expect(isHostAgentRemoteWriteOp('hostAgent.remote.board')).toBe(false)
     expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskDetail')).toBe(false)
     expect(isHostAgentRemoteWriteOp('hostAgent.remote.taskCreate')).toBe(true)
-    expect(isHostAgentRemoteWriteOp('hostAgent.remote.delegate')).toBe(true)
+    expect(isHostAgentRemoteOp('hostAgent.remote.delegate')).toBe(false)
 
     const createFrame = parseBrokerFrame(
       JSON.stringify({

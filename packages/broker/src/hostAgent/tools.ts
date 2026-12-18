@@ -307,45 +307,6 @@ export function buildHostControlTools(
     })
   }
 
-  if (options.isRemoteDelegatedTurn !== true && backend.delegateToRemoteHost !== undefined) {
-    tools.push({
-      name: 'delegate_to_remote_host',
-      description: '将需远端记忆/多步自治编排的需求委托给远端 Host Agent。',
-      inputSchema: {
-        type: 'object',
-        required: ['deviceId', 'instruction'],
-        properties: {
-          deviceId: { type: 'string' },
-          projectPath: { type: 'string', description: '聚焦项目路径' },
-          instruction: { type: 'string', description: '自包含委托说明' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'mutation',
-      allowInEventTurn: false,
-      execute: async (input, ctx) => {
-        const deviceId = asString(input.deviceId)
-        const instruction = asString(input.instruction)
-        if (!deviceId || !instruction) {
-          return { text: '缺少必填参数 deviceId/instruction', isError: true }
-        }
-        const projectPath = asString(input.projectPath)
-        const res = await backend.delegateToRemoteHost!(
-          {
-            deviceId,
-            ...(projectPath !== undefined ? { projectPath } : {}),
-            instruction,
-          },
-          ctx.signal,
-        )
-        return {
-          text: JSON.stringify(res, null, 2),
-          ...(res.ok ? {} : { isError: true }),
-        }
-      },
-    })
-  }
-
   if (backend.reopenTask !== undefined) {
     tools.push({
       name: 'reopen_task',

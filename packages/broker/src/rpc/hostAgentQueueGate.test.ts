@@ -146,9 +146,8 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
         bufferedAmount: () => 0,
       },
     })
-    runtime.fanoutHostAgentEvent({
-      hostId: 'device:self',
-      scope: { kind: 'device' },
+    runtime.fanoutBotEvent({
+      botId: 'bot:starhive',
       event: {
         type: 'turn_retrying',
         attempt: 1,
@@ -159,6 +158,6 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
       },
     })
     expect(oldSent).toHaveLength(0)
-    expect(newSent).toHaveLength(1)
+    expect(newSent).toHaveLength(0)
   })
 })
