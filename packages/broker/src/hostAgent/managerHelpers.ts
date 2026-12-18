@@ -121,7 +121,7 @@ export async function configureDeviceHost(
   if (input.memory !== undefined) {
     const trimmed = input.memory.trim()
     const targetRef = input.effectiveMemTarget.kind === 'project' ? ({ kind: 'project', projectPath: input.effectiveMemTarget.projectPath } as const)
-      : deps.botContext !== undefined && deps.botContext.kind !== 'host' ? ({ kind: 'bot', botId: deps.botContext.id } as const) : ({ kind: 'global' } as const)
+      : deps.botContext !== undefined ? ({ kind: 'bot', botId: deps.botContext.id } as const) : ({ kind: 'global' } as const)
     if (trimmed.length === 0) deps.memoryStore.forgetByMatch(targetRef, { slug: 'legacy-notes' })
     else {
       const summary = trimmed.split(/\r?\n/).map(l => l.replace(/^#+\s*|^[-*+]\s+/, '').trim()).find(Boolean)?.slice(0, 120) ?? '显式配置的长期规则与偏好'

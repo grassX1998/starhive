@@ -250,7 +250,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   )
 
   const switchableBots = useMemo(
-    () => allBots.filter(b => b.archived !== true && b.kind !== 'host'),
+    () => allBots.filter(b => b.archived !== true),
     [allBots],
   )
 

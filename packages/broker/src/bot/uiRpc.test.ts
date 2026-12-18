@@ -8,7 +8,6 @@ import {
   STARHIVE_BOT_ID,
   WORKSPACE_BOTS_REGISTRY_KEY,
   createGenesisStarhiveBot,
-  hostBotIdForDevice,
   type BotDefinition,
   type BotRegistryRecord,
   type BrokerRequestFrame,
@@ -76,7 +75,7 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
 
   const selfDeviceId = 'dev-root'
   const untrustedDeviceId = 'dev-untrusted'
-  const hostBotId = hostBotIdForDevice(selfDeviceId)
+  const hostBotId = STARHIVE_BOT_ID
   const scenarioBot: BotDefinition = {
     id: 'bot:scn_ops',
     kind: 'scenario',

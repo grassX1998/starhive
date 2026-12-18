@@ -294,7 +294,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
       publishControlEvent: () => undefined,
       onBoardInvalidated: () => undefined,
       onRemoteArchived: () => undefined,
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
       remote: { selfDeviceId: 'dev-self', getSelfRole: () => 'root', getPeerPool: () => null },
       now: () => new Date('2026-12-10T00:00:00.000Z'),
       logger: silentLogger,

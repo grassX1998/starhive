@@ -12,9 +12,7 @@ import {
   botRegistryRecordSchema,
   botTagsRecordSchema,
   botUpsertInputSchema,
-  createBuiltinHostBot,
   createGenesisStarhiveBot,
-  parseHostBotDeviceId,
   type BotDefinition,
   type BotMemoryBundleV2,
   type BotMemorySnapshot,
@@ -27,8 +25,6 @@ import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
 export interface ListBotsOptions {
-  /** 是否自动投影集群成员对应的内置单机 `host` Bot（默认 true）。 */
-  includeBuiltinHosts?: boolean
   /** 是否包含已归档的 Bot（默认 false）。 */
   includeArchived?: boolean
 }
@@ -103,38 +99,20 @@ export class WorkspaceBotRegistryService {
 
   getBot(botId: string): BotDefinition | undefined {
     const record = this.readRegistryRecord()
-    const stored = record.bots[botId]
-    if (stored !== undefined) return stored
-    const hostDevId = parseHostBotDeviceId(botId)
-    if (hostDevId === null) return undefined
-    const member = this.workspace.getActiveMemberInfo(hostDevId)
-    if (member === undefined) return undefined
-    return createBuiltinHostBot(hostDevId, member.label, this.now())
+    return record.bots[botId]
   }
 
   listBots(options?: ListBotsOptions): BotDefinition[] {
-    const includeBuiltinHosts = options?.includeBuiltinHosts ?? true
     const includeArchived = options?.includeArchived ?? false
     const record = this.readRegistryRecord()
-    const map = new Map<string, BotDefinition>()
+    const result: BotDefinition[] = []
 
     for (const bot of Object.values(record.bots)) {
       if (!includeArchived && bot.archived === true) continue
-      map.set(bot.id, bot)
+      result.push(bot)
     }
 
-    if (includeBuiltinHosts) {
-      const nowMs = this.now()
-      for (const member of this.workspace.listMembers()) {
-        if (member.revoked) continue
-        const built = createBuiltinHostBot(member.deviceId, member.label, nowMs)
-        if (!map.has(built.id)) {
-          map.set(built.id, built)
-        }
-      }
-    }
-
-    return [...map.values()]
+    return result
   }
 
   async upsertBot(rawInput: BotUpsertInput): Promise<BotDefinition> {
@@ -156,16 +134,6 @@ export class WorkspaceBotRegistryService {
         throw new BrokerRequestError(
           'BAD_REQUEST',
           `创世总控 Starhive Bot 必须宿主于 Root 节点 (${rootMember.deviceId})`,
-        )
-      }
-    }
-
-    if (input.kind === 'host') {
-      const parsedHost = parseHostBotDeviceId(id)
-      if (parsedHost === null || parsedHost !== input.hostDeviceId) {
-        throw new BrokerRequestError(
-          'BAD_REQUEST',
-          'host 类型 Bot 的 ID 必须为 bot:host:<hostDeviceId> 且宿主为该设备自身',
         )
       }
     }
@@ -235,9 +203,6 @@ export class WorkspaceBotRegistryService {
     this.assertCanWrite()
     if (botId === STARHIVE_BOT_ID) {
       throw new BrokerRequestError('BAD_REQUEST', '创世总控 Starhive Bot 不可归档')
-    }
-    if (parseHostBotDeviceId(botId) !== null) {
-      throw new BrokerRequestError('BAD_REQUEST', '单机内置 Host Bot 不可归档')
     }
     const record = this.readRegistryRecord()
     const existing = record.bots[botId]

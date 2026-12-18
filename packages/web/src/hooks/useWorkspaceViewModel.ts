@@ -91,7 +91,7 @@ export function collectPendingHostAttention(params: {
 }): InboxHostAttentionItem[] {
   const out: InboxHostAttentionItem[] = []
   for (const bot of params.bots ?? []) {
-    if (bot.archived === true || bot.kind === 'host' || params.offlineBotIds?.has(bot.id) === true) continue
+    if (bot.archived === true || params.offlineBotIds?.has(bot.id) === true) continue
     const s = params.botSummaries?.[bot.id]
     if (s === undefined) continue
     const decisions = s.pendingDecisionsCount

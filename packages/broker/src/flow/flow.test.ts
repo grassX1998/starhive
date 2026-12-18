@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  createBuiltinHostBot,
-  hostBotIdForDevice,
+  STARHIVE_BOT_ID,
+  createGenesisStarhiveBot,
   type BotDefinition,
   type BotTagsRecord,
   type CronJob,
@@ -161,7 +161,7 @@ describe('ScenarioFlowStore legacy Cron migration', () => {
     expect(first.migratedCount).toBe(1)
     expect(first.flowIds).toEqual(['cron_job_nightly'])
 
-    const hostBotId = hostBotIdForDevice('dev-root')
+    const hostBotId = STARHIVE_BOT_ID
     const flows = store.listFlows(hostBotId)
     expect(flows).toHaveLength(1)
     expect(flows[0]!.name).toBe('每晚代码巡检')
@@ -321,7 +321,7 @@ describe('ScenarioFlowEngine schedule cache', () => {
       brokerRoot: root,
       getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
     })
-    const bot = createBuiltinHostBot('dev-1', 'dev-1')
+    const bot = createGenesisStarhiveBot('dev-1')
     let nowMs = Date.parse('2026-06-01T10:00:00.000Z')
     const engine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',

@@ -349,7 +349,6 @@ describe('resume_task_delivery MCP tool', () => {
       confirmations,
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
       listManagedProjects: () => ['/workspace/demo'],
-      delegateLocalHost: vi.fn(),
       onBoardMutated,
     })
 

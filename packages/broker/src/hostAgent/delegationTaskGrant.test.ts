@@ -290,7 +290,6 @@ describe('DelegationTaskGrant end-to-end L1 peerAuthz + L2 HostRemoteRpcHandler 
       confirmations: new TaskConfirmationStore(root),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-exec', hasActivePeer: () => true }),
       listManagedProjects: () => [managedProj],
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
       now: () => currentNow,
     })
 

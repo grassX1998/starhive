@@ -58,7 +58,7 @@ export function createDeviceRuntimeFromServices(input: {
     tmux: s.tmux,
     git: s.git,
     chat: s.chat,
-    hostAgent: s.hostAgent,
+    hostAgent: s.deviceRuntime,
     botManager: s.botManager,
     missionService: s.missionService,
     scm: s.scm,
@@ -120,7 +120,7 @@ export async function dispatchClientRequest(
     git: s.git,
     updater: s.updater,
     chat: s.chat,
-    hostAgent: s.hostAgent,
+    hostAgent: s.deviceRuntime,
     botManager: s.botManager,
     missionService: s.missionService,
     scm: s.scm,
@@ -176,7 +176,7 @@ export function startBrokerBackgroundServices(
         })
       : Promise.resolve()
   void chatStart.finally(() => {
-    services.hostAgent?.start()
+    services.deviceRuntime?.start()
     services.botManager?.start()
     void services.missionRunner?.start().catch(error => {
       logger.warn(`mission runner start failed: ${(error as Error).message}`)
@@ -208,19 +208,11 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.engineLogin.stopAll()
   s.authProbe?.stop()
   s.missionRunner?.stop()
-  s.hostAgent?.beginDrain('broker_restarting')
   s.botManager?.beginDrain('broker_restarting')
   await Promise.all([
-    s.cron?.stop().catch(() => undefined),
-    s.hostAgent
-      ?.drainAndStop({
-        timeoutMs: DEFAULT_HOST_STOP_DRAIN_MS,
-        abortGraceMs: DEFAULT_HOST_ABORT_GRACE_MS,
-        reason: 'broker_restarting',
-      })
-      .catch(error => {
-        logger.warn(`host agent drain failed: ${(error as Error).message}`)
-      }),
+    s.deviceRuntime?.drainAndStop().catch(error => {
+      logger.warn(`device runtime drain failed: ${(error as Error).message}`)
+    }),
     s.botManager
       ?.drainAndStop({
         timeoutMs: DEFAULT_HOST_STOP_DRAIN_MS,

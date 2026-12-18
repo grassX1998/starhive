@@ -1,5 +1,4 @@
 import {
-  hostBotIdForDevice,
   type BotDefinition,
   type BotTagsRecord,
   type BotUiPageBundle,
@@ -511,7 +510,6 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
       hostname: 'edge-box',
       status: 'online',
     })
-    const hostBotId = hostBotIdForDevice(onlineDevice.deviceId)
     const projects: Project[] = [
       { deviceId: 'dev-edge', path: '/srv/app', addedAt: '2026-12-16T00:00:00.000Z' },
     ]
@@ -521,7 +519,7 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
 
     const harness = createIntegrationConnection({
       pages,
-      botId: hostBotId,
+      botId: 'bot:scn_edge',
       deviceId: onlineDevice.deviceId,
       cronId: 'cron-health',
     })

@@ -1,5 +1,5 @@
 import {
-  hostBotIdForDevice,
+  STARHIVE_BOT_ID,
   isTargetAllowedForBot,
   type BotKind,
   type BotScope,
@@ -103,8 +103,8 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       : {}),
   }
   const selfDeviceId = deps.remote?.selfDeviceId ?? deps.botContext?.hostDeviceId ?? 'local-self'
-  const selfBotId = deps.botContext?.id ?? hostBotIdForDevice(selfDeviceId)
-  const selfBotName = deps.botContext?.name ?? 'Host Agent'
+  const selfBotId = deps.botContext?.id ?? STARHIVE_BOT_ID
+  const selfBotName = deps.botContext?.name ?? 'Starhive'
   const assertBotTargetAllowed = (targetDeviceId: string, projectPath?: string): void => {
     const scope = deps.botContext?.scope
     if (deps.botContext === undefined || scope === undefined || scope.enforceScope !== true) return
@@ -155,27 +155,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       ? {
           listDevices: (includeOffline = true) => deps.remote!.cluster.listDevices(includeOffline),
           listClusterProjects: (deviceId?: string) => deps.remote!.cluster.listProjects(deviceId),
-          delegateToRemoteHost: async (input, signal) => {
-            const res = await deps.remote!.cluster.delegateToRemoteHost(
-              input.deviceId,
-              {
-                ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
-                instruction: input.instruction,
-              },
-              signal,
-            )
-            if (res.affectedChatIds !== undefined) {
-              for (const chatId of res.affectedChatIds) {
-                deps.remote!.tracker.track({
-                  deviceId: input.deviceId,
-                  chatId,
-                  projectPath: input.projectPath ?? '/',
-                  relation: 'watched',
-                })
-              }
-            }
-            return res
-          },
         }
       : {}),
     ...(deps.getBotCollaboration !== undefined
@@ -186,9 +165,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             return {
               selfBotId,
               bots: bridge.listBots({
-                ...(input?.includeBuiltinHosts !== undefined
-                  ? { includeBuiltinHosts: input.includeBuiltinHosts }
-                  : {}),
                 ...(input?.kind !== undefined ? { kind: input.kind } : {}),
                 selfBotId,
               }),

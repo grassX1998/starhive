@@ -258,25 +258,6 @@ export type HostAgentRemoteTaskResumeDeliveryResponse = z.infer<
   typeof hostAgentRemoteTaskResumeDeliveryResponseSchema
 >
 
-export const hostAgentRemoteDelegateBodySchema = z
-  .object({
-    projectPath: filePathSchema.optional(),
-    instruction: nonEmptyStringSchema.max(32_000),
-    /** 委托防环链（由各跳目标节点核验并基于 mTLS peerDeviceId 追加，限深 <= 1）。 */
-    delegationChain: z.array(nonEmptyStringSchema.max(128)).max(8).optional(),
-    callerBotId: nonEmptyStringSchema.max(128).optional(),
-  })
-  .strict()
-
-export const hostAgentRemoteDelegateResponseSchema = z
-  .object({
-    ok: z.boolean(),
-    text: z.string().max(64_000),
-    affectedChatIds: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
-  })
-  .strict()
-export type HostAgentRemoteDelegateResponse = z.infer<typeof hostAgentRemoteDelegateResponseSchema>
-
 export const hostAgentRemoteDeviceTaskCreateBodySchema = z
   .object({
     title: nonEmptyStringSchema.max(200),
@@ -442,7 +423,6 @@ export const HOST_AGENT_REMOTE_READ_OPS = [
 ] as const
 
 export const HOST_AGENT_REMOTE_TRUSTED_ONLY_OPS = [
-  'hostAgent.remote.delegate',
   'hostAgent.remote.deviceTaskCreate',
   'hostAgent.remote.projectRegister',
 ] as const
@@ -462,7 +442,6 @@ export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskApplyCopy',
   'hostAgent.remote.taskRollback',
   'hostAgent.remote.taskReopen',
-  'hostAgent.remote.delegate',
 ] as const
 
 export const HOST_AGENT_REMOTE_V1_OPS = [

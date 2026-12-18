@@ -10,7 +10,7 @@ export type {
   HostBotCollaborationBridge,
 } from './toolsShared.js'
 
-const VALID_BOT_KINDS = new Set<string>(['starhive', 'scenario', 'host'])
+const VALID_BOT_KINDS = new Set<string>(['starhive', 'scenario'])
 
 /**
  * 构建 Host Agent / Scenario Bot 间协作工具集：
@@ -30,8 +30,7 @@ export function buildBotCollaborationTools(
       inputSchema: {
         type: 'object',
         properties: {
-          includeBuiltinHosts: { type: 'boolean', description: '含内置 Host Bot（默认 true）' },
-          kind: { type: 'string', enum: ['starhive', 'scenario', 'host'] },
+          kind: { type: 'string', enum: ['starhive', 'scenario'] },
         },
         additionalProperties: false,
       },
@@ -40,11 +39,9 @@ export function buildBotCollaborationTools(
       execute: async input => {
         const rawKind = asString(input.kind)
         if (rawKind !== undefined && !VALID_BOT_KINDS.has(rawKind)) {
-          return { text: '参数无效：kind 仅支持 starhive / scenario / host', isError: true }
+          return { text: '参数无效：kind 仅支持 starhive / scenario', isError: true }
         }
-        const includeBuiltinHosts = input.includeBuiltinHosts !== false
         const res = await backend.listBots!({
-          includeBuiltinHosts,
           ...(rawKind !== undefined ? { kind: rawKind as BotKind } : {}),
         })
         return { text: JSON.stringify(res, null, 2) }

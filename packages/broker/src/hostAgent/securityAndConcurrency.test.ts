@@ -370,43 +370,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     manager.stop()
   })
 
-  it('HostRemoteCluster.delegateToRemoteHost 在 pool.request 挂起时响应 AbortSignal 立即中止', async () => {
-    const cluster = new HostRemoteCluster({
-      selfDeviceId: 'dev-a',
-      getSelfHostname: () => 'box-a',
-      getSelfRole: () => 'trusted',
-      listLocalManagedProjects: () => [],
-      getLocalDeviceBoard: async () => ({
-        scope: { kind: 'device' },
-        activeTasks: [],
-        pendingDecisions: [],
-        generatedAt: '2026-01-01T00:00:00.000Z',
-        enabledCronsCount: 0,
-      }),
-      getPeerPool: () =>
-        ({
-          isOnline: () => true,
-          hasFeature: () => true,
-          getSummary: () => ({
-            deviceId: 'dev-b',
-            hostname: 'box-b',
-            status: 'online',
-            os: 'linux',
-            arch: 'x64',
-            version: '0.45.0',
-            features: ['hostAgent.remote.v1'],
-            capabilities: { chat: true, fs: true, git: true, term: true },
-          }),
-          request: () => new Promise(() => undefined),
-        }) as never,
-    })
-
-    const ctrl = new AbortController()
-    const p = cluster.delegateToRemoteHost('dev-b', { instruction: 'do work' }, ctrl.signal)
-    ctrl.abort()
-    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
-  })
-
   it.each<{
     name: string
     origin: 'user' | 'event'

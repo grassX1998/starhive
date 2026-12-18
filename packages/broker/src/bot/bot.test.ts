@@ -363,74 +363,24 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       }),
     ).toThrow(/受控 Bot 横向鉴权拒绝/)
 
-    // C3. 未写入 NS2 的内置 Host Bot（bot:host:<peerDeviceId>）：
-    // - 放行 delegationCallback（含防伪造 targetBotId 校验）与对同级 untrusted 节点 Bot 的 delegate
-    // - 禁止委派给 root/trusted 节点 Bot、禁止冒充其他设备 Host Bot、禁止调用非委托类工作面 RPC
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('bot.rpc', {
-          botId: 'bot:starhive',
-          action: 'delegationCallback',
-          payload: { callerBotId: 'bot:host:ivo-wsl', targetBotId: 'bot:host:ivo-wsl' },
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'dev-root',
-        workspace: rootWs,
-      }),
-    ).not.toThrow()
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('bot.rpc', {
-          botId: 'bot:starhive',
-          action: 'delegationCallback',
-          payload: { callerBotId: 'bot:host:ivo-wsl', targetBotId: 'bot:scn_spoofed' },
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'dev-root',
-        workspace: rootWs,
-      }),
-    ).toThrow(/targetBotId/)
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('bot.rpc', {
-          botId: 'bot:scn_nas_worker',
-          action: 'delegate',
-          payload: { callerBotId: 'bot:host:ivo-wsl', instruction: 'check nas' },
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'nas-box',
-        workspace: nasWs,
-      }),
-    ).not.toThrow()
-    for (const [targetBotId, targetSelfDeviceId, targetWs] of [
-      ['bot:starhive', 'dev-root', rootWs],
-      ['bot:scn_root_ops', 'dev-root', rootWs],
+    // C3. 已彻底移除内置 bot:host:<peerDeviceId> 动态身份投影：未写入 NS2 的 bot:host:* 调用一律拒绝
+    for (const [action, payload] of [
+      ['delegationCallback', { callerBotId: 'bot:host:ivo-wsl', targetBotId: 'bot:host:ivo-wsl' }],
+      ['delegate', { callerBotId: 'bot:host:ivo-wsl', instruction: 'check nas' }],
     ] as const) {
       expect(() =>
         assertPeerRequestAuthorized({
           frame: makeFrame('bot.rpc', {
-            botId: targetBotId,
-            action: 'delegate',
-            payload: { callerBotId: 'bot:host:ivo-wsl', instruction: 'escalate' },
+            botId: 'bot:starhive',
+            action,
+            payload,
           }),
           peerDeviceId: 'ivo-wsl',
-          selfDeviceId: targetSelfDeviceId,
-          workspace: targetWs,
+          selfDeviceId: 'dev-root',
+          workspace: rootWs,
         }),
-      ).toThrow(/受控 Bot 横向鉴权拒绝/)
+      ).toThrow(/未在 NS2 注册表中找到活跃 Bot/)
     }
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('bot.rpc', {
-          botId: 'bot:scn_nas_worker',
-          action: 'delegate',
-          payload: { callerBotId: 'bot:host:nas-box', instruction: 'spoof host bot' },
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'nas-box',
-        workspace: nasWs,
-      }),
-    ).toThrow(/未在 NS2 注册表中找到活跃 Bot/)
     for (const op of ['hostAgent.remote.board', 'hostAgent.remote.taskCreate', 'projects.list', 'chat.list']) {
       expect(() =>
         assertPeerRequestAuthorized({
@@ -711,7 +661,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       confirmations: new TaskConfirmationStore(createdMetaDir),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'nas-box', hasActivePeer: () => true }),
       listManagedProjects: () => ['/srv/infra'],
-      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
       isAuthorizedBotCaller: input =>
         verifyAuthorizedBotLateralCaller({
           workspace: nasWs,
@@ -787,7 +736,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     })
     const wslBots = wslManager.listHostedBots().map(b => b.id)
     expect(wslBots).toContain('bot:scn_proxy')
-    expect(wslBots).toContain('bot:host:ivo-wsl')
+    expect(wslBots).not.toContain('bot:host:ivo-wsl')
     expect(wslBots).not.toContain('bot:scn_nas')
   })
 
@@ -940,14 +889,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       expect(starhiveRes.summary.pendingDecisionsCount).toBe(3)
       expect(starhiveRes.summary.unconfirmedTasksCount).toBe(0)
 
-      // 单机 Host Bot 排除活跃 Scenario Bot 与 bot:starhive 的任务，仅保留本机手动/已归档兜底任务
-      expect(hostRes.board.activeTasks.map(t => t.chatId).sort()).toEqual([
-        'chat-archived-bot',
-        'chat-legacy',
-      ])
-      expect(hostRes.summary.activeTasksCount).toBe(2)
-      expect(hostRes.summary.pendingDecisionsCount).toBe(2)
-
       // 3. 远端追踪表按各 Bot stateDir 隔离，不互相污染
       devMgr.remote.tracker.track({
         deviceId: 'remote-node',
@@ -1085,7 +1026,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       confirmations: new TaskConfirmationStore(nasDir),
       ownerGuard: new HostOwnerGuard({ selfDeviceId: 'nas-box', hasActivePeer: () => true }),
       listManagedProjects: () => ['/srv/infra', '/srv/secret'],
-      delegateLocalHost: async () => ({ ok: true, text: '' }),
       isAuthorizedBotCaller: input =>
         verifyAuthorizedBotLateralCaller({
           workspace: nasWs,
@@ -1291,14 +1231,13 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       ).not.toThrow()
     }
 
-    // 3. HostRemoteRpcHandler 纵深防御: 即使 isAuthorizedBotCaller 返回 true，任意节点（root/trusted/untrusted）均拒绝 untrusted 发起 hostAgent.remote.delegate
+    // 3. HostRemoteRpcHandler 纵深防御: hostAgent.remote.delegate 已随单机 Host Agent 彻底移除，任意节点调用均被拒绝
     const makeHandler = (opts: {
       brokerRoot: string
       selfDeviceId: string
       managedProjects: string[]
       isAuthorizedBotCaller: () => boolean
     }) => {
-      const delegateLocalHost = vi.fn(async () => ({ ok: true, text: 'DELEGATED' }))
       const handler = new HostRemoteRpcHandler({
         brokerRoot: opts.brokerRoot,
         selfDeviceId: opts.selfDeviceId,
@@ -1307,10 +1246,9 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         confirmations: new TaskConfirmationStore(opts.brokerRoot),
         ownerGuard: new HostOwnerGuard({ selfDeviceId: opts.selfDeviceId, hasActivePeer: () => true }),
         listManagedProjects: () => opts.managedProjects,
-        delegateLocalHost,
         isAuthorizedBotCaller: opts.isAuthorizedBotCaller,
       })
-      return { handler, delegateLocalHost }
+      return { handler }
     }
 
     for (const [brokerRoot, selfDeviceId, managedProjects, projectPath] of [
@@ -1318,7 +1256,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       [trustedDir, 'dev-trusted', ['/srv/trusted'], '/srv/trusted'],
       [nasDir, 'nas-box', ['/srv/infra'], '/srv/infra'],
     ] as const) {
-      const { handler, delegateLocalHost } = makeHandler({
+      const { handler } = makeHandler({
         brokerRoot,
         selfDeviceId,
         managedProjects: [...managedProjects],
@@ -1330,30 +1268,8 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
           { callerBotId: 'bot:scn_ivo_open', projectPath, instruction: 'escalate' },
           { peer: { deviceId: 'ivo-wsl', role: 'untrusted' } },
         ),
-      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-      expect(delegateLocalHost).not.toHaveBeenCalled()
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
     }
-
-    // 4. HostRemoteRpcHandler 回归: root / trusted -> untrusted 正常执行
-    const nasHandler = makeHandler({
-      brokerRoot: nasDir,
-      selfDeviceId: 'nas-box',
-      managedProjects: ['/srv/infra'],
-      isAuthorizedBotCaller: () => true,
-    })
-    for (const [peerDeviceId, role] of [
-      ['dev-root', 'root'],
-      ['dev-trusted', 'trusted'],
-    ] as const) {
-      await expect(
-        nasHandler.handler.dispatch(
-          'hostAgent.remote.delegate',
-          { projectPath: '/srv/infra', instruction: `${role} check` },
-          { peer: { deviceId: peerDeviceId, role } },
-        ),
-      ).resolves.toMatchObject({ ok: true, text: 'DELEGATED' })
-    }
-    expect(nasHandler.delegateLocalHost).toHaveBeenCalledTimes(2)
   })
 
   it('tracks Scenario Bot busy/active counts and drains active turns gracefully before update exit', async () => {

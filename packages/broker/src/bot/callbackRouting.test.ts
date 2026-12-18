@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  hostBotIdForDevice,
+  STARHIVE_BOT_ID,
   type BrokerEvtBody,
   type DeviceSummary,
   type HostAgentStreamEvent,
@@ -79,6 +79,7 @@ function makeHostManager(input: {
   chat: ChatManager
   stateDir?: string
   botContext?: { id: string; kind: 'scenario' | 'starhive'; name: string; description: string; personaPrompt: string; hostDeviceId: string }
+  listActiveScenarioBotIds?: () => ReadonlySet<string>
   peerPool?: HostRemotePeerPool | null
   onEvent?: (ev: HostAgentStreamEvent) => void
   onLlmCall?: () => void
@@ -87,6 +88,7 @@ function makeHostManager(input: {
     brokerRoot: input.rootDir,
     ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
     ...(input.botContext !== undefined ? { botContext: input.botContext } : {}),
+    ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
     hostname: 'Root-Mac',
     getChat: () => input.chat,
     listManagedProjects: () => [input.projectPath],
@@ -154,7 +156,7 @@ describe('Scenario Bot task callback routing', () => {
       registry,
       getLocalTaskBridge: () => null,
       getPeerPool: () => null,
-      getDeviceHostAgent: () => deviceHost,
+      getLocalTriggers: () => deviceHost.triggers,
       publishBotEvent: (botId, event) => {
         botEvents.push({ botId, event })
         return true
@@ -236,13 +238,14 @@ describe('Scenario Bot task callback routing', () => {
 
   it.each([
     ['legacy task without orchestrator', undefined],
-    ['task owned by device host bot', { deviceId: 'dev-root', hostId: hostBotIdForDevice('dev-root'), botId: hostBotIdForDevice('dev-root'), boundAt: new Date().toISOString() }],
+    ['task owned by legacy bot:host:*', { deviceId: 'dev-root', hostId: 'bot:host:dev-root', botId: 'bot:host:dev-root', boundAt: new Date().toISOString() }],
     ['task whose originating scenario bot was archived', { deviceId: 'dev-root', hostId: 'bot:scn_gone', botId: 'bot:scn_gone', botName: 'Gone', boundAt: new Date().toISOString() }],
-  ] as const)('falls back to device Host Agent for %s', async (_label, orchestrator) => {
+  ] as const)('falls back to bot:starhive for %s', async (_label, orchestrator) => {
     const rootDir = makeTempDir('starhive-bot-fallback-')
     const projectPath = join(rootDir, 'repo-app')
     const ws = setupRootWorkspace(rootDir, 'dev-root')
     const registry = new WorkspaceBotRegistryService(ws)
+    await registry.ensureGenesisStarhiveBot()
     await registry.upsertBot({
       id: 'bot:scn_gone',
       kind: 'scenario',
@@ -253,21 +256,33 @@ describe('Scenario Bot task callback routing', () => {
     await registry.archiveBot('bot:scn_gone')
 
     const chat = makeFakeChat(rootDir, projectPath)
-    let deviceLlmCalls = 0
-    const deviceHost = makeHostManager({
-      rootDir,
-      projectPath,
-      chat,
-      onLlmCall: () => { deviceLlmCalls += 1 },
-    })
-    const manager = new BotManager({
+    let starhiveLlmCalls = 0
+    const manager: BotManager = new BotManager({
       brokerRoot: rootDir,
       selfDeviceId: 'dev-root',
       hostname: 'Root-Mac',
       registry,
       getLocalTaskBridge: () => null,
       getPeerPool: () => null,
-      getDeviceHostAgent: () => deviceHost,
+      createBotHostAgent: (bot, stateDir) =>
+        makeHostManager({
+          rootDir,
+          projectPath,
+          chat,
+          stateDir,
+          botContext: {
+            id: bot.id,
+            kind: bot.kind,
+            name: bot.name,
+            description: bot.description,
+            personaPrompt: bot.personaPrompt,
+            hostDeviceId: bot.hostDeviceId,
+          },
+          listActiveScenarioBotIds: () => manager.listActiveScenarioBotIds(),
+          onLlmCall: () => {
+            if (bot.id === STARHIVE_BOT_ID) starhiveLlmCalls += 1
+          },
+        }),
     })
 
     try {
@@ -288,11 +303,10 @@ describe('Scenario Bot task callback routing', () => {
         seq: 1,
         event: { type: 'turn_state', state: 'idle' },
       })
-      await waitUntil(() => deviceLlmCalls >= 1)
-      expect(deviceLlmCalls).toBe(1)
+      await waitUntil(() => starhiveLlmCalls >= 1)
+      expect(starhiveLlmCalls).toBe(1)
     } finally {
       manager.dispose()
-      deviceHost.stop()
     }
   })
 
@@ -393,7 +407,7 @@ describe('Scenario Bot task callback routing', () => {
       registry,
       getLocalTaskBridge: () => null,
       getPeerPool: () => peerPool,
-      getDeviceHostAgent: () => deviceHost,
+      getLocalTriggers: () => deviceHost.triggers,
       createBotHostAgent: createBotRuntime,
     })
 
@@ -643,7 +657,7 @@ describe('Scenario Bot task callback routing', () => {
       registry,
       getLocalTaskBridge: () => null,
       getPeerPool: () => null,
-      getDeviceHostAgent: () => deviceHost,
+      getLocalTriggers: () => deviceHost.triggers,
       createBotHostAgent: (bot, stateDir, publishBotEvent) =>
         makeHostManager({
           rootDir,

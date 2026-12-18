@@ -336,7 +336,7 @@ export function createZeroHubWebController(
         }
       : {}),
     listBots: () => ({
-      bots: botRegistry.listBots({ includeBuiltinHosts: false, includeArchived: false }),
+      bots: botRegistry.listBots({ includeArchived: false }),
       tags: botRegistry.readTagsRecord(),
     }),
     getBot: botId => botRegistry.getBot(botId),

@@ -11,7 +11,6 @@ import {
 
 import { evaluateFlowActionGuard } from './actionGuard.js'
 import type { ScenarioFlowEngine } from './engine.js'
-import { isLegacyCronMigratedFlow } from './legacyCleanup.js'
 import type { ScenarioFlowStore } from './store.js'
 
 export type RemoteFlowRpcAction =
@@ -98,7 +97,6 @@ function summarizeFlow(f: ScenarioFlow) {
     approvalMode: f.approvalPolicy?.mode ?? 'manual',
     notifyWhen: f.attentionGate.notifyWhen,
     createdBy: f.createdBy,
-    isLegacyCronMigrated: isLegacyCronMigratedFlow(f),
     lastStatus: f.lastStatus,
     silentCount: f.silentCount,
     pausedReason: f.pausedReason,

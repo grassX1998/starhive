@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   BOT_UI_MAX_PROJECT_DIR_ENTRIES,
   BOT_UI_MAX_PROJECT_FILE_BYTES,
-  createBuiltinHostBot,
+  createGenesisStarhiveBot,
   type BotDefinition,
 } from '@starhive/protocol'
 
@@ -23,7 +23,7 @@ describe('BotUiProjectDataService (L2b)', () => {
   let nowMs: number
   let service: BotUiProjectDataService
 
-  const hostBot = createBuiltinHostBot('dev-1', 'Dev Box', 1000)
+  const hostBot = createGenesisStarhiveBot('dev-1', 1000)
   const scopedScenarioBot: BotDefinition = {
     id: 'bot:scn_scoped',
     kind: 'scenario',

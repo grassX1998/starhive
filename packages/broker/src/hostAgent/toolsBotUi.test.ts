@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { hostBotIdForDevice, type HostAgentStreamEvent } from '@starhive/protocol'
+import type { HostAgentStreamEvent } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { safeBotDirName } from '../bot/uiWorkspace.js'
@@ -136,11 +136,10 @@ afterEach(() => {
   }
 })
 
-describe('toolsBotUi — 9 tools full lifecycle (including bot:host:<deviceId>)', () => {
+describe('toolsBotUi — 9 tools full lifecycle (starhive & scenario)', () => {
   it.each([
     ['starhive', 'bot:starhive'],
     ['scenario', 'bot:scenario-ops'],
-    ['host', hostBotIdForDevice('dev-local-01')],
   ])('supports full read/write/manage/data/history/rollback/delete/task lifecycle for %s (%s)', async (_label, botId) => {
     const { root, botUi, events, fakeTask, tool } = makeToolsHarness(botId)
     const ctx = makeCtx()
@@ -401,7 +400,6 @@ describe('toolsBotUi — security gates & Prompt Cache byte-identical schemas', 
         },
       },
     ],
-    ['host', { hostBotId: hostBotIdForDevice('dev-1') }],
   ])(
     'injects all 9 bot_ui tools for %s HostAgentManager and keeps user/event LLM tool schemas byte-identical',
     async (_label, opts) => {

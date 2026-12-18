@@ -67,9 +67,10 @@ export function useMissionLiveRefresh(params: {
         return
       }
       if (
-        event.type === 'host-agent-event' &&
-        event.deviceId === deviceId &&
-        event.event.type === 'state_board'
+        (event.type === 'bot-event' && event.event.type === 'state_board') ||
+        (event.type === 'host-agent-event' &&
+          event.deviceId === deviceId &&
+          event.event.type === 'state_board')
       ) {
         scheduleRefresh()
       }

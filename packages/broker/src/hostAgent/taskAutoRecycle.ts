@@ -1,4 +1,5 @@
 import {
+  STARHIVE_BOT_ID,
   areProjectPathsEqual,
   isDelegatedTaskForBot,
   isTaskOwnedByBot,
@@ -146,9 +147,8 @@ export function buildRecentAutoArchivedTasks(input: {
 
 /**
  * 多 Bot 宿主上的回收归属判定：
- * - 非内置 Host Bot（`starhive` / `scenario`）仅回收显式归属自身的任务（`orchestrator.botId === filter.botId`），
- *   避免与 `deviceHost` 重复回收未绑定或归属宿主 Bot 的任务；
- * - 内置 `host` Bot 复用 `isTaskOwnedByBot` 兜底本机无主与已归档 Scenario Bot 任务。
+ * - 委托任务仅由执行方负责自动回收，委托方不重复回收；
+ * - 复用 `isTaskOwnedByBot`：`scenario` Bot 仅回收显式归属自身的任务，`bot:starhive` 统一兜底本机无主、历史 `bot:host:*` 与已归档 Scenario Bot 残留任务。
  */
 export function matchesAutoRecycleOwner(
   meta: ChatMeta,
@@ -157,26 +157,28 @@ export function matchesAutoRecycleOwner(
   if (filter === undefined) return true
   // 委托任务仅由执行方负责自动回收，委托方不重复回收
   if (isDelegatedTaskForBot(meta.orchestrator, filter.botId)) return false
-  if (filter.botKind === 'starhive' || filter.botKind === 'scenario') {
-    return meta.orchestrator?.botId?.trim() === filter.botId
-  }
   return isTaskOwnedByBot(meta.orchestrator, filter)
 }
 
-/** 扫描本机未归档的可自动回收任务，返回需要唤醒以执行重启反熵回收的托管非 Host Bot ID 集合。 */
+/** 扫描本机未归档的可自动回收任务，返回需要唤醒以执行重启反熵回收的托管 Bot ID 集合（无主或历史 `bot:host:*` 统一归口 `bot:starhive`）。 */
 export async function findHostedBotIdsWithPendingRecycles(
   brokerRoot: string,
-  hostedNonHostBotIds: ReadonlySet<string>,
+  hostedBotIds: ReadonlySet<string>,
 ): Promise<Set<string>> {
   const result = new Set<string>()
-  if (hostedNonHostBotIds.size === 0) return result
+  if (hostedBotIds.size === 0) return result
   const metas = await listChatMetas(brokerRoot).catch(() => [])
   for (const meta of metas) {
     if (meta.archived === true || meta.closedAt !== undefined) continue
+    if (resolveTaskAutoRecyclePolicy(meta) === null) continue
     const botId = meta.orchestrator?.botId?.trim()
-    if (botId === undefined || !hostedNonHostBotIds.has(botId)) continue
-    if (resolveTaskAutoRecyclePolicy(meta) !== null) {
+    if (botId !== undefined && hostedBotIds.has(botId)) {
       result.add(botId)
+    } else if (
+      (botId === undefined || botId.startsWith('bot:host:')) &&
+      hostedBotIds.has(STARHIVE_BOT_ID)
+    ) {
+      result.add(STARHIVE_BOT_ID)
     }
   }
   return result

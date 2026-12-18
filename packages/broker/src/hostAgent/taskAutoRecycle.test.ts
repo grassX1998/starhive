@@ -348,9 +348,9 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     const pendingBots = await findHostedBotIdsWithPendingRecycles(root, new Set([STARHIVE_BOT_ID, scenarioBotId, 'bot:scenario:empty']))
     expect([...pendingBots].sort()).toEqual([scenarioBotId, STARHIVE_BOT_ID].sort())
 
-    // 归属判定：Meta-Bot 不抢占 deviceHost 或 Scenario Bot 任务
-    expect(matchesAutoRecycleOwner(makeMeta('a', projectPath), { botId: STARHIVE_BOT_ID, botKind: 'starhive' })).toBe(false)
-    expect(matchesAutoRecycleOwner(makeMeta('a', projectPath), { botId: 'bot:host:dev-1', botKind: 'host' })).toBe(true)
+    // 归属判定：Meta-Bot 统一兜底无主任务，Scenario Bot 仅回收自身显式任务
+    expect(matchesAutoRecycleOwner(makeMeta('a', projectPath), { botId: STARHIVE_BOT_ID, botKind: 'starhive' })).toBe(true)
+    expect(matchesAutoRecycleOwner(makeMeta('a', projectPath), { botId: scenarioBotId, botKind: 'scenario' })).toBe(false)
 
     const starhiveArchives: string[] = []
     const fakeChat = {
@@ -377,9 +377,9 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
 
     try {
       starhiveRuntime.start()
-      await waitFor(() => starhiveArchives.length >= 1)
+      await waitFor(() => starhiveArchives.length >= 2)
       await new Promise(resolve => setTimeout(resolve, 60))
-      expect(starhiveArchives).toEqual(['t-starhive'])
+      expect([...starhiveArchives].sort()).toEqual(['t-device', 't-starhive'])
     } finally {
       starhiveRuntime.stop()
     }
@@ -688,18 +688,18 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       title: 'Windows 节点巡检',
       orchestrator: {
         deviceId: 'win-node',
-        hostId: 'bot:host:win-node',
-        botId: 'bot:host:win-node',
-        botName: 'win-node Host',
-        delegatedFromBotId: 'bot:host:dev-root',
-        delegatedFromBotName: 'Root Host',
+        hostId: 'bot:scn_win',
+        botId: 'bot:scn_win',
+        botName: 'win-node Ops',
+        delegatedFromBotId: STARHIVE_BOT_ID,
+        delegatedFromBotName: 'Starhive',
         delegationId: 'dlg_1',
         boundAt: '2026-12-16T00:00:00.000Z',
       },
     })
     // 执行方负责自动回收，委托方不负责自动回收
-    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:win-node', botKind: 'host' })).toBe(true)
-    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:dev-root', botKind: 'host' })).toBe(false)
+    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:scn_win', botKind: 'scenario' })).toBe(true)
+    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: STARHIVE_BOT_ID, botKind: 'starhive' })).toBe(false)
     expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(false)
   })
 
