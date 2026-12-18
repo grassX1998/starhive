@@ -3,8 +3,10 @@ import type { ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
+import { formatStallBadgeLabel, formatStallTooltip } from '../chat/stallFormat'
 import styles from './HostWorkspace.module.css'
 import {
+  isTaskRunningStalled,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
   taskPrimaryStatus,
@@ -120,6 +122,15 @@ export function HostMissionChildrenList(props: HostMissionChildrenListProps): Re
               {child.prNumber !== undefined ? <span>#{child.prNumber}</span> : null}
               {ciBadge !== null ? (
                 <span className={childCiClass(ciBadge.tone)}>{ciBadge.label}</span>
+              ) : null}
+              {isTaskRunningStalled(child) ? (
+                <span
+                  data-testid={`host-control-task-running-stalled-${child.chatId}`}
+                  className={`${styles.pill} ${child.stallLevel === 'critical' ? styles.pillErr : styles.pillWarn}`}
+                  title={formatStallTooltip(child)}
+                >
+                  {formatStallBadgeLabel(child)}
+                </span>
               ) : null}
               <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
                 {decKey !== undefined ? (

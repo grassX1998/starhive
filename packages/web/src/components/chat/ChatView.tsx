@@ -37,7 +37,7 @@ import { UnifiedChatSurface } from '../chatSurface'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
 import type { PendingChatImage } from './chatImages'
-import { ChatViewBanners, chatErrorText, type ChatCatalogStatus } from './ChatViewBanners'
+import { ChatViewBanners, chatErrorText, type ChatCatalogStatus, type ChatStallControl } from './ChatViewBanners'
 import {
   CLOSED_REPLAY_FEATURES,
   buildFallbackChatController,
@@ -110,6 +110,7 @@ export interface ChatViewProps {
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   /** chat.v3 第三批：撤销 OpenCode 暂存回退。 */
   onRevertClear?: () => void
+  stallControl?: ChatStallControl
   /** subtasks.v1：当前对话为严格只读跨项目 Subtask，隐藏输入框仅展示只读托管提示。 */
   subtaskReadOnly?: {
     parentProjectName: string
@@ -508,10 +509,9 @@ export function ChatView(props: ChatViewProps): ReactNode {
           onDismissError={() => {
             if (errorKey !== undefined) setDismissedErrorKey(errorKey)
           }}
-          {...(props.onCloseChildSession === undefined
-            ? {}
-            : { onCloseChildSession: props.onCloseChildSession })}
+          {...(props.onCloseChildSession === undefined ? {} : { onCloseChildSession: props.onCloseChildSession })}
           {...(props.onRevertClear === undefined ? {} : { onRevertClear: props.onRevertClear })}
+          {...(props.stallControl === undefined || props.subtaskReadOnly !== undefined ? {} : { stallControl: props.stallControl })}
         />
       }
       timeline={timelineNode}
