@@ -38,4 +38,11 @@ export {
   writeWorkspace,
   workspaceStorageKey,
 } from './storage/workspace'
-export { CHAT_DRAFTS_KEY, readChatDraft, writeChatDraft } from './storage/drafts'
+export {
+  CHAT_DRAFTS_KEY,
+  FORWARD_DRAFT_SEPARATOR,
+  botDraftKey,
+  mergeForwardDraft,
+  readChatDraft,
+  writeChatDraft,
+} from './storage/drafts'
