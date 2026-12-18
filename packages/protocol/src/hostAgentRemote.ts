@@ -11,11 +11,19 @@ import {
   taskPromoteTargetModeSchema,
   taskPromoteUncommittedStrategySchema,
   taskPromoteWorkspaceBlockedDirtySchema,
+  taskReopenRecyclePolicySchema,
 } from './task.js'
+import {
+  taskApplyCopyResponseSchema,
+  taskDiffResponseSchema,
+  taskLocalMergeBlockReasonSchema,
+  taskRollbackResponseSchema,
+} from './taskWorkspace.js'
 import {
   chatTaskWorkspaceSchema,
   taskDeliveryModeSchema,
   taskIntentSchema,
+  taskLocalMergeStrategySchema,
   taskRecyclePolicySchema,
 } from './taskWorkspacePrimitives.js'
 
@@ -269,13 +277,180 @@ export const hostAgentRemoteDelegateResponseSchema = z
   .strict()
 export type HostAgentRemoteDelegateResponse = z.infer<typeof hostAgentRemoteDelegateResponseSchema>
 
+export const hostAgentRemoteDeviceTaskCreateBodySchema = z
+  .object({
+    title: nonEmptyStringSchema.max(200),
+    prompt: nonEmptyStringSchema.max(32_000),
+    engine: engineNameSchema.optional(),
+    model: nonEmptyStringSchema.max(200).optional(),
+    branch: nonEmptyStringSchema.max(200).optional(),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
+    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy', 'none']).optional(),
+    allowSharedInplace: z.boolean().optional(),
+    taskIntent: taskIntentSchema.optional(),
+    idempotencyKey: nonEmptyStringSchema.max(128).optional(),
+    callerHostId: hostAgentIdSchema.optional(),
+    callerHostname: nonEmptyStringSchema.max(200).optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+    callerBotName: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteProjectRegisterBodySchema = z
+  .object({
+    projectPath: filePathSchema,
+    name: nonEmptyStringSchema.max(120).optional(),
+    createDir: z.boolean().optional(),
+    initGit: z.boolean().optional(),
+    scaffold: z.boolean().optional(),
+    description: z.string().max(1000).optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteProjectRegisterResponseSchema = z
+  .object({
+    ok: z.literal(true),
+    project: z
+      .object({
+        path: filePathSchema,
+        name: nonEmptyStringSchema.max(200),
+        addedAt: nonEmptyStringSchema.max(64),
+        alreadyRegistered: z.boolean(),
+        createdDir: z.boolean(),
+        createdFiles: z.array(filePathSchema).max(64),
+        isGitRepo: z.boolean(),
+        gitInitialized: z.boolean(),
+        createdInitialCommit: z.boolean(),
+        branch: nonEmptyStringSchema.max(200).optional(),
+      })
+      .strict(),
+  })
+  .strict()
+export type HostAgentRemoteProjectRegisterResponse = z.infer<
+  typeof hostAgentRemoteProjectRegisterResponseSchema
+>
+
+export const hostAgentRemoteTaskMergeLocalBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    strategy: taskLocalMergeStrategySchema.optional(),
+    autoArchive: z.boolean().optional(),
+    origin: z.enum(['user', 'event']).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskMergeLocalResponseSchema = z
+  .object({
+    merged: z.boolean(),
+    alreadyMerged: z.boolean().optional(),
+    mergeCommitSha: nonEmptyStringSchema.max(64).optional(),
+    previousBaseSha: nonEmptyStringSchema.max(64).optional(),
+    archived: z.boolean().optional(),
+    reason: z.union([taskLocalMergeBlockReasonSchema, z.literal('policy_denied')]).optional(),
+    conflictFiles: z.array(filePathSchema).max(200).optional(),
+    message: z.string().max(2000).optional(),
+  })
+  .strict()
+export type HostAgentRemoteTaskMergeLocalResponse = z.infer<
+  typeof hostAgentRemoteTaskMergeLocalResponseSchema
+>
+
+export const hostAgentRemoteTaskApplyCopyBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    overwriteConflicts: z.boolean().optional(),
+    paths: z.array(filePathSchema).min(1).max(500).optional(),
+    autoArchive: z.boolean().optional(),
+    autoApply: z.boolean().optional(),
+    origin: z.enum(['user', 'event']).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskApplyCopyResponseSchema = taskApplyCopyResponseSchema
+export type HostAgentRemoteTaskApplyCopyResponse = z.infer<
+  typeof hostAgentRemoteTaskApplyCopyResponseSchema
+>
+
+export const hostAgentRemoteTaskDiffBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    baseRef: nonEmptyStringSchema.max(255).optional(),
+    maxChars: z.number().int().min(1024).max(MAX_CHAT_TEXT_CHARS).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskDiffResponseSchema = taskDiffResponseSchema
+export type HostAgentRemoteTaskDiffResponse = z.infer<typeof hostAgentRemoteTaskDiffResponseSchema>
+
+export const hostAgentRemoteTaskRollbackBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    paths: z.array(filePathSchema).min(1).max(200).optional(),
+    origin: z.enum(['user', 'event']).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskRollbackResponseSchema = z.union([
+  taskRollbackResponseSchema,
+  z
+    .object({
+      ok: z.literal(false),
+      reason: z.literal('policy_denied'),
+      message: z.string().max(2000),
+    })
+    .strict(),
+])
+export type HostAgentRemoteTaskRollbackResponse = z.infer<
+  typeof hostAgentRemoteTaskRollbackResponseSchema
+>
+
+export const hostAgentRemoteTaskReopenBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    recyclePolicy: taskReopenRecyclePolicySchema.optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskReopenResponseSchema = z
+  .object({
+    ok: z.boolean(),
+    chatId: nonEmptyStringSchema.max(64).optional(),
+    recyclePolicy: taskRecyclePolicySchema.optional(),
+    alreadyActive: z.boolean().optional(),
+    reason: z.string().max(1000).optional(),
+  })
+  .strict()
+export type HostAgentRemoteTaskReopenResponse = z.infer<
+  typeof hostAgentRemoteTaskReopenResponseSchema
+>
+
 export const HOST_AGENT_REMOTE_READ_OPS = [
   'hostAgent.remote.board',
   'hostAgent.remote.taskDetail',
+  'hostAgent.remote.taskDiff',
+] as const
+
+export const HOST_AGENT_REMOTE_TRUSTED_ONLY_OPS = [
+  'hostAgent.remote.delegate',
+  'hostAgent.remote.deviceTaskCreate',
+  'hostAgent.remote.projectRegister',
 ] as const
 
 export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskCreate',
+  'hostAgent.remote.deviceTaskCreate',
+  'hostAgent.remote.projectRegister',
   'hostAgent.remote.taskSend',
   'hostAgent.remote.taskPromote',
   'hostAgent.remote.taskStop',
@@ -283,6 +458,10 @@ export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskAnswer',
   'hostAgent.remote.taskConfirmation',
   'hostAgent.remote.taskResumeDelivery',
+  'hostAgent.remote.taskMergeLocal',
+  'hostAgent.remote.taskApplyCopy',
+  'hostAgent.remote.taskRollback',
+  'hostAgent.remote.taskReopen',
   'hostAgent.remote.delegate',
 ] as const
 
@@ -299,4 +478,8 @@ export function isHostAgentRemoteOp(op: string): op is HostAgentRemoteOp {
 
 export function isHostAgentRemoteWriteOp(op: string): boolean {
   return (HOST_AGENT_REMOTE_WRITE_OPS as readonly string[]).includes(op)
+}
+
+export function isHostAgentRemoteTrustedOnlyOp(op: string): boolean {
+  return (HOST_AGENT_REMOTE_TRUSTED_ONLY_OPS as readonly string[]).includes(op)
 }

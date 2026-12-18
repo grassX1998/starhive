@@ -206,6 +206,7 @@ export interface HostToolsBackend {
     workspaceMode?: string
   }>
   mergeTaskLocal?(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     strategy?: TaskLocalMergeStrategy
@@ -213,6 +214,7 @@ export interface HostToolsBackend {
     origin?: 'user' | 'event'
   }): Promise<Record<string, unknown>>
   getTaskDiff?(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     baseRef?: string
@@ -229,6 +231,7 @@ export interface HostToolsBackend {
     origin?: 'user' | 'event'
   }): Promise<TaskApplyCopyResponse>
   rollbackTaskChanges?(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     paths?: string[]
@@ -329,8 +332,11 @@ export interface HostToolsBackend {
   memory?: HostMemoryToolsBridge
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
   listProjects?(): Promise<ManagedProjectDetail[]>
-  registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>
+  registerProject?(
+    input: RegisterProjectInput & { deviceId?: string },
+  ): Promise<RegisterProjectResult & { deviceId?: string; deviceHostname?: string }>
   createDeviceTask?(input: {
+    deviceId?: string
     title: string
     prompt: string
     engine?: EngineName
@@ -340,7 +346,14 @@ export interface HostToolsBackend {
     taskIntent?: TaskIntent
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
-  }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
+  }): Promise<{
+    deviceId?: string
+    deviceHostname?: string
+    chatId: string
+    branch?: string
+    projectPath: string
+    workspaceMode?: string
+  }>
   getDeviceWorkspaceView?(): DeviceWorkspaceStateView
   canManageSkillSources?(): boolean
   listSkillSources?(): Promise<ListSkillSourcesResult> | ListSkillSourcesResult

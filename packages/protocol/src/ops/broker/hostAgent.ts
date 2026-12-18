@@ -47,7 +47,12 @@ import {
   hostAgentRemoteBoardResponseSchema,
   hostAgentRemoteDelegateBodySchema,
   hostAgentRemoteDelegateResponseSchema,
+  hostAgentRemoteDeviceTaskCreateBodySchema,
+  hostAgentRemoteProjectRegisterBodySchema,
+  hostAgentRemoteProjectRegisterResponseSchema,
   hostAgentRemoteTaskAnswerBodySchema,
+  hostAgentRemoteTaskApplyCopyBodySchema,
+  hostAgentRemoteTaskApplyCopyResponseSchema,
   hostAgentRemoteTaskArchiveBodySchema,
   hostAgentRemoteTaskConfirmationBodySchema,
   hostAgentRemoteTaskConfirmationResponseSchema,
@@ -55,11 +60,19 @@ import {
   hostAgentRemoteTaskCreateResponseSchema,
   hostAgentRemoteTaskDetailBodySchema,
   hostAgentRemoteTaskDetailResponseSchema,
+  hostAgentRemoteTaskDiffBodySchema,
+  hostAgentRemoteTaskDiffResponseSchema,
+  hostAgentRemoteTaskMergeLocalBodySchema,
+  hostAgentRemoteTaskMergeLocalResponseSchema,
   hostAgentRemoteTaskOkResponseSchema,
   hostAgentRemoteTaskPromoteBodySchema,
   hostAgentRemoteTaskPromoteResponseSchema,
+  hostAgentRemoteTaskReopenBodySchema,
+  hostAgentRemoteTaskReopenResponseSchema,
   hostAgentRemoteTaskResumeDeliveryBodySchema,
   hostAgentRemoteTaskResumeDeliveryResponseSchema,
+  hostAgentRemoteTaskRollbackBodySchema,
+  hostAgentRemoteTaskRollbackResponseSchema,
   hostAgentRemoteTaskSendBodySchema,
   hostAgentRemoteTaskStopBodySchema,
   hostAgentSendBodySchema,
@@ -85,12 +98,18 @@ import {
   type HostAgentQueueEditResponse,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteProjectRegisterResponse,
+  type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse,
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse,
+  type HostAgentRemoteTaskDiffResponse,
+  type HostAgentRemoteTaskMergeLocalResponse,
   type HostAgentRemoteTaskOkResponse,
   type HostAgentRemoteTaskPromoteResponse,
+  type HostAgentRemoteTaskReopenResponse,
   type HostAgentRemoteTaskResumeDeliveryResponse,
+  type HostAgentRemoteTaskRollbackResponse,
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
@@ -196,6 +215,34 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.remote.taskCreate': ReqDef<
     z.infer<typeof hostAgentRemoteTaskCreateBodySchema>,
     HostAgentRemoteTaskCreateResponse
+  >
+  readonly 'hostAgent.remote.deviceTaskCreate': ReqDef<
+    z.infer<typeof hostAgentRemoteDeviceTaskCreateBodySchema>,
+    HostAgentRemoteTaskCreateResponse
+  >
+  readonly 'hostAgent.remote.projectRegister': ReqDef<
+    z.infer<typeof hostAgentRemoteProjectRegisterBodySchema>,
+    HostAgentRemoteProjectRegisterResponse
+  >
+  readonly 'hostAgent.remote.taskMergeLocal': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskMergeLocalBodySchema>,
+    HostAgentRemoteTaskMergeLocalResponse
+  >
+  readonly 'hostAgent.remote.taskApplyCopy': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskApplyCopyBodySchema>,
+    HostAgentRemoteTaskApplyCopyResponse
+  >
+  readonly 'hostAgent.remote.taskDiff': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskDiffBodySchema>,
+    HostAgentRemoteTaskDiffResponse
+  >
+  readonly 'hostAgent.remote.taskRollback': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskRollbackBodySchema>,
+    HostAgentRemoteTaskRollbackResponse
+  >
+  readonly 'hostAgent.remote.taskReopen': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskReopenBodySchema>,
+    HostAgentRemoteTaskReopenResponse
   >
   readonly 'hostAgent.remote.taskSend': ReqDef<
     z.infer<typeof hostAgentRemoteTaskSendBodySchema>,
@@ -389,6 +436,48 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentRemoteTaskCreateBodySchema,
     response: hostAgentRemoteTaskCreateResponseSchema,
+  },
+  'hostAgent.remote.deviceTaskCreate': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteDeviceTaskCreateBodySchema,
+    response: hostAgentRemoteTaskCreateResponseSchema,
+  },
+  'hostAgent.remote.projectRegister': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteProjectRegisterBodySchema,
+    response: hostAgentRemoteProjectRegisterResponseSchema,
+  },
+  'hostAgent.remote.taskMergeLocal': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskMergeLocalBodySchema,
+    response: hostAgentRemoteTaskMergeLocalResponseSchema,
+  },
+  'hostAgent.remote.taskApplyCopy': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskApplyCopyBodySchema,
+    response: hostAgentRemoteTaskApplyCopyResponseSchema,
+  },
+  'hostAgent.remote.taskDiff': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskDiffBodySchema,
+    response: hostAgentRemoteTaskDiffResponseSchema,
+  },
+  'hostAgent.remote.taskRollback': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskRollbackBodySchema,
+    response: hostAgentRemoteTaskRollbackResponseSchema,
+  },
+  'hostAgent.remote.taskReopen': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskReopenBodySchema,
+    response: hostAgentRemoteTaskReopenResponseSchema,
   },
   'hostAgent.remote.taskSend': {
     kind: 'req',

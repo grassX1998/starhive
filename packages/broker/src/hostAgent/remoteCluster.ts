@@ -1,20 +1,29 @@
 import {
-  isWindowsPath, normalizeCrossPlatformPath, projectDisplayName,
-  type BrokerFeature, type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
+  normalizeCrossPlatformPath,
+  type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
   type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
   type HostAgentRemoteBoardResponse, type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteProjectRegisterResponse, type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskDiffResponse, type HostAgentRemoteTaskMergeLocalResponse,
   type HostAgentRemoteTaskOkResponse, type HostAgentRemoteTaskPromoteResponse,
-  type HostAgentRemoteTaskResumeDeliveryResponse, type HostAgentStateBoard,
+  type HostAgentRemoteTaskReopenResponse, type HostAgentRemoteTaskResumeDeliveryResponse,
+  type HostAgentRemoteTaskRollbackResponse, type HostAgentStateBoard,
   type TaskConfirmationCategory, type TaskDeliveryOverride, type TaskIntent,
-  type TaskPromoteTargetMode, type TaskPromoteUncommittedStrategy,
+  type TaskLocalMergeStrategy, type TaskPromoteTargetMode, type TaskPromoteUncommittedStrategy,
+  type TaskRecyclePolicy, type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import type { PeerPoolEventListener } from '../mesh/peerPoolEvents.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import {
+  createAbortError, extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
+  type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
+} from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
 import type { PeerEffectiveRole } from './types.js'
+
+export type { ClusterProjectItem, HostRemoteClusterDeps, HostRemotePeerPool }
 
 const OVERVIEW_CACHE_TTL_MS = 30_000
 const OVERVIEW_RPC_TIMEOUT_MS = 2_500
@@ -26,96 +35,6 @@ const CREATE_RPC_TIMEOUT_MS = 180_000
 const ARCHIVE_RPC_TIMEOUT_MS = 65_000
 const DELEGATE_RPC_TIMEOUT_MS = 130_000
 const MAX_CLUSTER_PROJECTS_TOTAL = 100
-
-/** `MtlsPeerPool` 供 Host Agent 跨设备模块消费的最小抽象接口。 */
-export interface HostRemotePeerPool {
-  listSummaries(): DeviceSummary[]
-  getSummary(deviceId: string): DeviceSummary | undefined
-  isOnline(deviceId: string): boolean
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean
-  ensureConnected(deviceId: string, timeoutMs?: number): Promise<boolean>
-  request<T extends BrokerReqOp>(
-    deviceId: string,
-    op: T,
-    body: BrokerReqBody<T>,
-    timeoutMs?: number,
-  ): Promise<BrokerResBody<T>>
-  addEventListener?(listener: PeerPoolEventListener): () => void
-  acquireKeepAlive?(reason: string): void
-  releaseKeepAlive?(reason: string): void
-}
-
-export interface ClusterProjectItem {
-  deviceId: string
-  hostname: string
-  online: boolean
-  projectPath: string
-  projectName: string
-  activeTasks: number
-  blockedDecisions: number
-}
-
-export interface HostRemoteClusterDeps {
-  selfDeviceId: string
-  getSelfHostname: () => string
-  getSelfSummary?: () => DeviceSummary | undefined
-  getSelfRole?: () => PeerEffectiveRole
-  getPeerRole?: (deviceId: string) => PeerEffectiveRole
-  getCallerBotId?: () => string | undefined
-  listLocalManagedProjects: () => string[]
-  getLocalDeviceBoard: () => Promise<HostAgentStateBoard>
-  getPeerPool: () => HostRemotePeerPool | null
-  overviewRpcTimeoutMs?: number
-  overviewFailureCooldownMs?: number
-  onOverviewUpdated?: (deviceId: string) => void
-  now?: () => Date
-  logger?: Logger
-}
-
-interface CachedPeerOverview {
-  fetchedAt: number
-  managedProjectsCount: number
-  activeTasksCount: number
-  blockedDecisionsCount: number
-  projects: ClusterProjectItem[]
-}
-
-function isTrustedRole(role: PeerEffectiveRole): boolean {
-  return role === 'root' || role === 'trusted'
-}
-
-function projectNameOf(projectPath: string): string { return projectDisplayName(projectPath) }
-function remoteProjectKey(projectPath: string): string {
-  const norm = normalizeCrossPlatformPath(projectPath)
-  return isWindowsPath(norm) ? norm.toLowerCase() : norm
-}
-
-function extractEngines(summary: DeviceSummary | undefined): EngineName[] | undefined {
-  if (summary?.engines === undefined) return undefined
-  const names = Object.entries(summary.engines)
-    .filter(([, st]) => st?.status === 'ready')
-    .map(([name]) => name as EngineName)
-  return names.length > 0 ? names : undefined
-}
-
-function createAbortError(): Error {
-  const err = new Error('远端委派已中止')
-  err.name = 'AbortError'
-  return err
-}
-
-function withRpcTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs)
-      timer.unref?.()
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
-  })
-}
 
 /**
  * 跨设备感知、轻量概览缓存与统一 mTLS 1 跳路由器：
@@ -480,40 +399,118 @@ export class HostRemoteCluster {
     return { ...res.detail, deviceId, deviceHostname: this.resolveHostname(deviceId), isRemote: true }
   }
 
+  private resolveCallerBotId(explicit?: string): string | undefined {
+    const id = (explicit ?? this.deps.getCallerBotId?.())?.trim()
+    return id && id.length > 0 ? id : undefined
+  }
+
+  private async invokeRemoteWrite<Op extends BrokerReqOp>(
+    deviceId: string,
+    op: Op,
+    body: BrokerReqBody<Op>,
+    timeoutMs: number,
+    invalidate = true,
+  ): Promise<BrokerResBody<Op>> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    if (invalidate) this.invalidatePeerCache(deviceId)
+    return pool.request(deviceId, op, body, timeoutMs)
+  }
+
   async createRemoteTask(
     deviceId: string,
     input: {
-      projectPath: string
-      title: string
-      prompt: string
-      engine?: EngineName
-      model?: string
-      branch?: string
-      baseRef?: string
-      workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
-      allowSharedInplace?: boolean
-      deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
-      taskIntent?: import('@starhive/protocol').TaskIntent
-      recyclePolicy?: import('@starhive/protocol').TaskRecyclePolicy
-      idempotencyKey?: string
-      callerHostId?: string
-      callerBotId?: string
-      callerBotName?: string
+      projectPath: string; title: string; prompt: string; engine?: EngineName; model?: string
+      branch?: string; baseRef?: string; workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
+      allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; taskIntent?: TaskIntent
+      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; callerHostId?: string
+      callerBotId?: string; callerBotName?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
-    this.assertSelfCanWriteRemote()
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskCreate', {
+      ...input, projectPath: normalizeCrossPlatformPath(input.projectPath), callerHostname: this.deps.getSelfHostname(),
+    }, CREATE_RPC_TIMEOUT_MS)
+  }
+
+  async createRemoteDeviceTask(
+    deviceId: string,
+    input: {
+      title: string; prompt: string; engine?: EngineName; model?: string; branch?: string; baseRef?: string
+      workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'; allowSharedInplace?: boolean
+      taskIntent?: TaskIntent; idempotencyKey?: string; callerHostId?: string; callerBotId?: string; callerBotName?: string
+    },
+  ): Promise<HostAgentRemoteTaskCreateResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.deviceTaskCreate', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}), callerHostname: this.deps.getSelfHostname(),
+    }, CREATE_RPC_TIMEOUT_MS)
+  }
+
+  async registerRemoteProject(
+    deviceId: string,
+    input: {
+      projectPath: string; name?: string; createDir?: boolean; initGit?: boolean
+      scaffold?: boolean; description?: string; callerBotId?: string
+    },
+  ): Promise<HostAgentRemoteProjectRegisterResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.projectRegister', {
+      ...input, projectPath: input.projectPath.trim(), ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, ARCHIVE_RPC_TIMEOUT_MS)
+  }
+
+  async mergeRemoteTaskLocal(
+    deviceId: string,
+    input: { chatId: string; strategy?: TaskLocalMergeStrategy; autoArchive?: boolean; origin?: 'user' | 'event'; callerBotId?: string },
+  ): Promise<HostAgentRemoteTaskMergeLocalResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskMergeLocal', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, ARCHIVE_RPC_TIMEOUT_MS)
+  }
+
+  async applyRemoteTaskCopy(
+    deviceId: string,
+    input: {
+      chatId: string; overwriteConflicts?: boolean; paths?: string[]
+      autoArchive?: boolean; autoApply?: boolean; origin?: 'user' | 'event'; callerBotId?: string
+    },
+  ): Promise<HostAgentRemoteTaskApplyCopyResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskApplyCopy', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, ARCHIVE_RPC_TIMEOUT_MS)
+  }
+
+  async getRemoteTaskDiff(
+    deviceId: string,
+    input: { chatId: string; baseRef?: string; maxChars?: number; callerBotId?: string },
+  ): Promise<HostAgentRemoteTaskDiffResponse> {
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    this.invalidatePeerCache(deviceId)
-    return pool.request(
-      deviceId,
-      'hostAgent.remote.taskCreate',
-      {
-        ...input,
-        projectPath: normalizeCrossPlatformPath(input.projectPath),
-        callerHostname: this.deps.getSelfHostname(),
-      },
-      CREATE_RPC_TIMEOUT_MS,
-    )
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return pool.request(deviceId, 'hostAgent.remote.taskDiff', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, 20_000)
+  }
+
+  async rollbackRemoteTaskChanges(
+    deviceId: string,
+    input: { chatId: string; paths?: string[]; origin?: 'user' | 'event'; callerBotId?: string },
+  ): Promise<HostAgentRemoteTaskRollbackResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskRollback', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, ARCHIVE_RPC_TIMEOUT_MS)
+  }
+
+  async reopenRemoteTask(
+    deviceId: string,
+    input: { chatId: string; recyclePolicy?: TaskReopenRecyclePolicy; callerBotId?: string },
+  ): Promise<HostAgentRemoteTaskReopenResponse> {
+    const callerBotId = this.resolveCallerBotId(input.callerBotId)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskReopen', {
+      ...input, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, WRITE_RPC_TIMEOUT_MS)
   }
 
   async sendToRemoteTask(
@@ -523,9 +520,7 @@ export class HostRemoteCluster {
       taskIntent?: TaskIntent; notifyOn?: 'terminal' | 'every_turn' | 'silent'; origin?: 'user' | 'event'
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    return pool.request(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS, false)
   }
 
   async promoteRemoteTask(
@@ -536,70 +531,43 @@ export class HostRemoteCluster {
       handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
     },
   ): Promise<HostAgentRemoteTaskPromoteResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    this.invalidatePeerCache(deviceId)
-    return pool.request(deviceId, 'hostAgent.remote.taskPromote', input, CREATE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskPromote', input, CREATE_RPC_TIMEOUT_MS)
   }
 
   async stopRemoteTask(deviceId: string, chatId: string): Promise<HostAgentRemoteTaskOkResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    return pool.request(deviceId, 'hostAgent.remote.taskStop', { chatId }, WRITE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskStop', { chatId }, WRITE_RPC_TIMEOUT_MS, false)
   }
 
   async archiveRemoteTask(
     deviceId: string, chatId: string, force: boolean, origin: 'user' | 'event', callerBotId?: string,
   ): Promise<HostAgentRemoteTaskOkResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    this.invalidatePeerCache(deviceId)
-    return pool.request(
-      deviceId,
-      'hostAgent.remote.taskArchive',
-      { chatId, force, origin, ...(callerBotId !== undefined ? { callerBotId } : {}) },
-      ARCHIVE_RPC_TIMEOUT_MS,
-    )
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskArchive', {
+      chatId, force, origin, ...(callerBotId !== undefined ? { callerBotId } : {}),
+    }, ARCHIVE_RPC_TIMEOUT_MS)
   }
 
   async answerRemoteDecision(
     deviceId: string,
     input: {
-      chatId: string
-      kind: 'question' | 'approval'
-      requestId: string
-      decision?: 'once' | 'session' | 'reject'
-      answers?: Record<string, string | string[]>
-      note?: string
+      chatId: string; kind: 'question' | 'approval'; requestId: string
+      decision?: 'once' | 'session' | 'reject'; answers?: Record<string, string | string[]>; note?: string
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    this.invalidatePeerCache(deviceId)
-    return pool.request(deviceId, 'hostAgent.remote.taskAnswer', input, WRITE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskAnswer', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async setRemoteConfirmationState(
     deviceId: string,
-    input: {
-      chatId: string
-      state: 'awaiting_confirmation' | 'resolved'
-      category?: TaskConfirmationCategory
-      summary?: string
-    },
+    input: { chatId: string; state: 'awaiting_confirmation' | 'resolved'; category?: TaskConfirmationCategory; summary?: string },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
-    this.assertSelfCanWriteRemote()
-    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    this.invalidatePeerCache(deviceId)
-    return pool.request(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async resumeRemoteTaskDelivery(
     deviceId: string,
     input: { chatId: string; reason?: string; callerBotId?: string },
   ): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
-    this.assertSelfCanWriteRemote(); const pool = await this.requirePeer(deviceId, { requireRemoteHost: true }); this.invalidatePeerCache(deviceId)
-    return pool.request(deviceId, 'hostAgent.remote.taskResumeDelivery', input, WRITE_RPC_TIMEOUT_MS)
+    return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskResumeDelivery', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async delegateToRemoteHost(
