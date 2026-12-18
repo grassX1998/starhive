@@ -41,10 +41,10 @@ describe('侧栏项目分组与 shell', () => {
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
     expect(await within(sidebar).findByText(/2 个项目/)).toBeInTheDocument()
     expect(within(sidebar).getByText('离线 · 5 分钟前')).toBeInTheDocument()
-    expect(within(sidebar).getByTestId('host-queue-item-d-2')).toHaveClass('dis')
+    expect(within(sidebar).getByTestId('device-list-item-d-2')).toHaveClass('dis')
 
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    const overview = await screen.findByTestId('device-overview-workspace')
     expect(within(overview).getByTestId('host-project-card-starhive')).toBeInTheDocument()
     expect(within(overview).getByTestId('host-project-card-workspace')).toBeInTheDocument()
 
@@ -69,8 +69,8 @@ describe('侧栏项目分组与 shell', () => {
     expect(terminalTabs()).toHaveLength(1)
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    const overview = await screen.findByTestId('device-overview-workspace')
     fireEvent.click(
       within(within(overview).getByTestId('host-project-card-workspace')).getByRole('button', {
         name: '进入工作区 ↗',
@@ -82,8 +82,8 @@ describe('侧栏项目分组与 shell', () => {
     })
     expect(socket.requests().filter(frame => frame.op === 'term.close')).toHaveLength(1)
 
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    const overview2 = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    const overview2 = await screen.findByTestId('device-overview-workspace')
     fireEvent.click(
       within(within(overview2).getByTestId('host-project-card-starhive')).getByRole('button', {
         name: '进入工作区 ↗',
@@ -222,8 +222,8 @@ describe('侧栏项目分组与 shell', () => {
     await waitForMain()
     await subscribe(sockets, [makeDevice()])
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    const overview = await screen.findByTestId('device-overview-workspace')
 
     fireEvent.click(within(overview).getByRole('button', { name: '其他会话 (2)' }))
     const rows = await within(overview).findAllByText(/^Shell · alpha · \d{2}:\d{2}$/)

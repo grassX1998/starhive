@@ -3,7 +3,6 @@ import {
   type BotDefinition,
   type BotTagsRecord,
   type ChatSummary,
-  type DeviceSummary,
   type HostAgentSummary,
   type Project,
   type SessionInfo,
@@ -82,39 +81,15 @@ export function resolveBotAttentionScope(
   }
 }
 
-/** 汇总所有在线设备 Host Agent 与在线 Scenario Bot 的待拍板/待确认计数，供全局收件箱聚合。 */
+/** 汇总所有在线 Scenario / Starhive Bot 的待拍板/待确认计数，供全局收件箱聚合。 */
 export function collectPendingHostAttention(params: {
-  devices: readonly DeviceSummary[]
   projects?: readonly Project[]
-  hostAgentsByDevice?: Readonly<Record<string, readonly HostAgentSummary[]>>
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   botTags?: BotTagsRecord
   offlineBotIds?: ReadonlySet<string>
 }): InboxHostAttentionItem[] {
   const out: InboxHostAttentionItem[] = []
-  const deviceMap = new Map(params.devices.map(d => [d.deviceId, d]))
-  for (const [deviceId, agents] of Object.entries(params.hostAgentsByDevice ?? {})) {
-    const dev = deviceMap.get(deviceId)
-    if (dev === undefined || dev.status !== 'online') continue
-    for (const s of agents) {
-      const decisions = s.pendingDecisionsCount
-      const unconfirmed = s.unconfirmedTasksCount ?? 0
-      if (decisions <= 0 && unconfirmed <= 0) continue
-      const pKey = s.scope.kind === 'project' ? keyForProject({ deviceId, path: s.scope.projectPath }) : undefined
-      out.push({
-        id: `host:${deviceId}:${s.hostId}`,
-        sourceKind: 'host',
-        targetId: deviceId,
-        hostDeviceId: deviceId,
-        label: s.scope.kind === 'project' ? s.title || s.scope.projectPath : dev.hostname,
-        pendingDecisionsCount: decisions,
-        unconfirmedTasksCount: unconfirmed,
-        updatedAtMs: Date.parse(s.updatedAt) || 0,
-        ...(pKey !== undefined ? { projectKey: pKey } : {}),
-      })
-    }
-  }
   for (const bot of params.bots ?? []) {
     if (bot.archived === true || bot.kind === 'host' || params.offlineBotIds?.has(bot.id) === true) continue
     const s = params.botSummaries?.[bot.id]
@@ -314,15 +289,8 @@ export function useWorkspaceViewModel({
       return chatId != null ? `chat:${ws.active.key}\u0000${chatId}` : null
     }
     if (ws.active?.type === 'bot') return `host_att:bot:${ws.active.botId}`
-    if (ws.active?.type === 'device') {
-      const devId = ws.active.deviceId
-      const matched = taskQueue.unifiedAttention.find(
-        e => e.kind === 'host_attention' && e.attention.sourceKind === 'host' && e.attention.targetId === devId && e.attention.projectKey === undefined,
-      )
-      return matched?.id ?? null
-    }
     return null
-  }, [taskQueue.unifiedAttention, ws.active, ws.workspaces])
+  }, [ws.active, ws.workspaces])
 
   return {
     showAgentConfig,

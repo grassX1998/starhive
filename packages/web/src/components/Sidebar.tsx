@@ -28,14 +28,7 @@ import {
   subscribeBotSeenSeq,
   writeBotSeenSeq,
 } from './sidebar/botQueue'
-import {
-  isHostItemSelected,
-  readHostSeenSeq,
-  seedHostSeenBaseline,
-  selectSidebarHostQueue,
-  subscribeHostSeenSeq,
-  writeHostSeenSeq,
-} from './sidebar/hostAgentQueue'
+import { selectSidebarDevicesList } from './sidebar/devicesList'
 import {
   SidebarAttentionInbox,
   type InboxChatApprovalPreview,
@@ -43,7 +36,7 @@ import {
 } from './sidebar/SidebarAttentionInbox'
 import { SidebarBotQueue } from './sidebar/SidebarBotQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
-import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
+import { SidebarDevicesList } from './sidebar/SidebarDevicesList'
 import {
   readSidebarTab,
   selectSidebarTaskQueue,
@@ -77,7 +70,6 @@ export interface SidebarProps {
   projectMarks?: Record<string, ProjectMark[]>
   projectChats?: Record<string, ChatSummary[]>
   deviceChats?: Record<string, ChatSummary[]>
-  hostAgentsByDevice?: Record<string, HostAgentSummary[]>
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds?: ReadonlySet<string>
@@ -132,12 +124,10 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): ReactNode {
   const [localSidebarTab, setLocalSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
-  const [hostSeenVersion, setHostSeenVersion] = useState(0)
   const [botSeenVersion, setBotSeenVersion] = useState(0)
   const splitRef = useRef<HTMLDivElement | null>(null)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
 
-  useEffect(() => subscribeHostSeenSeq(() => setHostSeenVersion(version => version + 1)), [])
   useEffect(() => subscribeBotSeenSeq(() => setBotSeenVersion(version => version + 1)), [])
 
   const activeChatKey = useMemo(() => {
@@ -183,31 +173,14 @@ export function Sidebar(props: SidebarProps): ReactNode {
     )
   }, [props.devices, props.groups])
 
-  const hostQueue = useMemo(
+  const devicesList = useMemo(
     () =>
-      selectSidebarHostQueue({
+      selectSidebarDevicesList({
         groups: effectiveGroups,
-        ...(props.hostAgentsByDevice === undefined
-          ? {}
-          : { hostAgentsByDevice: props.hostAgentsByDevice }),
-        active: props.active,
-        ...(props.workspaces === undefined ? {} : { workspaces: props.workspaces }),
+        ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
       }),
-    [hostSeenVersion, props.active, effectiveGroups, props.hostAgentsByDevice, props.workspaces],
+    [effectiveGroups, props.projectChats],
   )
-
-  useEffect(() => {
-    for (const item of hostQueue.items) {
-      if (!item.hasSummary) continue
-      if (isHostItemSelected(item, props.active, props.workspaces)) {
-        if (item.summary.lastSeq > 0) writeHostSeenSeq(item.seenKey, item.summary.lastSeq)
-        continue
-      }
-      if (readHostSeenSeq(item.seenKey) === null) {
-        seedHostSeenBaseline(item.seenKey, item.summary.lastSeq)
-      }
-    }
-  }, [hostQueue.items, props.active, props.workspaces])
 
   const botQueue = useMemo(
     () =>
@@ -237,24 +210,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const effectiveAttention = useMemo<readonly UnifiedAttentionItem[]>(() => {
     if (props.unifiedAttention !== undefined) return props.unifiedAttention
     const pendingHostAttention: InboxHostAttentionItem[] = []
-    for (const item of hostQueue.items) {
-      if (item.offline) continue
-      const decisions = item.summary.pendingDecisionsCount
-      const unconfirmed = item.summary.unconfirmedTasksCount ?? 0
-      if (decisions > 0 || unconfirmed > 0) {
-        pendingHostAttention.push({
-          id: `host:${item.key}`,
-          sourceKind: 'host',
-          targetId: item.deviceId,
-          hostDeviceId: item.deviceId,
-          label: item.name,
-          pendingDecisionsCount: decisions,
-          unconfirmedTasksCount: unconfirmed,
-          updatedAtMs: Date.parse(item.summary.updatedAt) || 0,
-          ...(item.projectKey !== undefined ? { projectKey: item.projectKey } : {}),
-        })
-      }
-    }
     for (const item of botQueue.items) {
       if (item.hostOffline || item.summary === undefined) continue
       const decisions = item.summary.pendingDecisionsCount
@@ -300,7 +255,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
     activeChatKey,
     botQueue.items,
     effectiveGroups,
-    hostQueue.items,
     props.deviceChats,
     props.loadedChatDevices,
     props.projectChats,
@@ -415,20 +369,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
               className={`side-tab${sidebarTab === 'hosts' ? ' on' : ''}`}
               onClick={() => setSidebarTab('hosts')}
             >
-              <span>Host</span>
-              {hostQueue.actionCount > 0 ? (
-                <span className="tq-badge warn" title={`${hostQueue.actionCount} 个 Host Agent 待拍板或审阅`}>
-                  {hostQueue.actionCount}
-                </span>
-              ) : hostQueue.respondCount > 0 ? (
-                <span className="tq-badge unread" title={`${hostQueue.respondCount} 个 Host Agent 有新回复或异常`}>
-                  {hostQueue.respondCount}
-                </span>
-              ) : hostQueue.runningCount > 0 ? (
-                <span className="tq-cnt" title={`${hostQueue.runningCount} 个 Host Agent 思考中`}>
-                  {hostQueue.runningCount}
-                </span>
-              ) : null}
+              <span>设备 / 节点</span>
               {updatableDevices.length > 0 ? (
                 <span
                   className="side-tab-dot"
@@ -463,10 +404,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
               className="side-panel"
               hidden={sidebarTab !== 'hosts'}
             >
-              <SidebarHostQueue
-                queue={hostQueue}
+              <SidebarDevicesList
+                items={devicesList}
                 active={props.active}
-                {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
                 connection={props.connection}
                 {...(props.now !== undefined ? { now: props.now } : {})}
                 canWrite={props.canWrite}
@@ -475,11 +415,13 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 ackedUpdates={props.ackedUpdates}
                 availableVersionFor={availableFor}
                 updatableDevices={updatableDevices}
+                {...(props.projectMarks !== undefined ? { projectMarks: props.projectMarks } : {})}
                 orphans={props.orphans}
                 {...(props.onActivateDevice === undefined
                   ? {}
                   : { onActivateDevice: props.onActivateDevice })}
                 onActivateProject={props.onActivateProject}
+                {...(props.onProjectMenu !== undefined ? { onProjectMenu: props.onProjectMenu } : {})}
                 onClearNew={props.onClearNew}
                 onOpenFolder={props.onOpenFolder}
                 onDeviceInfo={props.onDeviceInfo}

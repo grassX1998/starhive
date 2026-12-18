@@ -2,7 +2,6 @@ import type {
   ChatSummary,
   DeviceSummary,
   HostAgentPendingDecision,
-  HostAgentSummary,
   WorkspaceStatusResponse,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -57,7 +56,6 @@ export interface UseHostAgentInboxOptions {
   connection: UiConnection | null
   connectionOpen: boolean
   devices: readonly DeviceSummary[]
-  hostAgentsByDevice: Record<string, HostAgentSummary[]>
   chatsByDevice?: Record<string, ChatSummary[]>
   onRefreshDeviceChats?: (deviceId: string) => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
@@ -93,7 +91,6 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     connection,
     connectionOpen,
     devices,
-    hostAgentsByDevice,
     chatsByDevice,
     onRefreshDeviceChats,
     onOpenProjectChat,
@@ -180,11 +177,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
       const waitingChats = (chatsByDevice?.[deviceId] ?? []).filter(
         c => c.archived !== true && c.pendingApprovals > 0,
       )
-      const hostDecisions = (hostAgentsByDevice[deviceId] ?? []).reduce(
-        (sum, s) => sum + s.pendingDecisionsCount,
-        0,
-      )
-      if (waitingChats.length === 0 && hostDecisions === 0) {
+      if (waitingChats.length === 0) {
         if (fetchedDecisionSigRef.current.has(deviceId)) {
           fetchedDecisionSigRef.current.delete(deviceId)
           applyBoardDecisions(deviceId, [])
@@ -192,7 +185,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
         continue
       }
       activeDevices.add(deviceId)
-      const sig = `${waitingChats.map(c => `${c.chatId}:${c.pendingApprovals}:${c.lastSeq}`).sort().join(',')}|${hostDecisions}`
+      const sig = waitingChats.map(c => `${c.chatId}:${c.pendingApprovals}:${c.lastSeq}`).sort().join(',')
       if (fetchedDecisionSigRef.current.get(deviceId) !== sig) {
         fetchedDecisionSigRef.current.set(deviceId, sig)
         void fetchBoardDecisionsForDevice(deviceId)
@@ -211,7 +204,6 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     connectionOpen,
     devices,
     fetchBoardDecisionsForDevice,
-    hostAgentsByDevice,
   ])
 
   const fetchWorkspaceStatus = useCallback(async (): Promise<void> => {
