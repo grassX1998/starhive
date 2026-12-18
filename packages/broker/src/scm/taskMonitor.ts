@@ -130,8 +130,10 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   const activePolls = new Set<string>()
   const chatLocks = new KeyedLock()
   const scheduledRefreshes = new Map<string, ReturnType<typeof setTimeout>>()
+  const pendingFollowupRefresh = new Set<string>()
   let timer: ReturnType<typeof setInterval> | null = null
   let polling = false
+  let stopped = false
 
   function clearScheduledRefresh(chatId: string): void {
     const existing = scheduledRefreshes.get(chatId)
@@ -306,6 +308,9 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       return res
     })().finally(() => {
       if (inFlight.get(chatId) === run) inFlight.delete(chatId)
+      if (pendingFollowupRefresh.delete(chatId) && !stopped) {
+        triggerForChat(chatId)
+      }
     })
     inFlight.set(chatId, run)
     return run
@@ -329,6 +334,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
         if (!activeIds.has(id)) {
           entries.delete(id)
           clearScheduledRefresh(id)
+          pendingFollowupRefresh.delete(id)
         }
       }
 
@@ -429,12 +435,18 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function triggerForChat(chatId: string): void {
+    if (stopped) return
     clearScheduledRefresh(chatId)
+    if (inFlight.has(chatId)) {
+      pendingFollowupRefresh.add(chatId)
+      return
+    }
     void refreshTask(chatId, { force: true }).catch(() => undefined)
   }
 
   function scheduleRefresh(chatId: string, delayMs: number): void {
     clearScheduledRefresh(chatId)
+    if (stopped) return
     const entry = entries.get(chatId)
     const nowMs = now().getTime()
     if (entry?.status?.rateLimitedUntil !== undefined) {
@@ -477,6 +489,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function start(): void {
+    stopped = false
     if (timer !== null) return
     void pollOnce()
     timer = setInterval(() => {
@@ -486,6 +499,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function stop(): void {
+    stopped = true
     if (timer !== null) {
       clearInterval(timer)
       timer = null
@@ -494,6 +508,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       clearTimeout(handle)
     }
     scheduledRefreshes.clear()
+    pendingFollowupRefresh.clear()
   }
 
   return {
