@@ -78,18 +78,13 @@ import {
 export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 
 export interface AgyAdapterOptions {
-  /** 测试注入：子代理状态轮询周期（毫秒，默认 1500ms）。 */
   subagentPollMs?: number
-  /** 测试注入：普通 RPC 请求超时（毫秒，默认 30s）。 */
   requestTimeoutMs?: number
-  /** 测试注入：`session/new` / `session/resume` 初始化超时（毫秒，默认 90s）。 */
   sessionInitTimeoutMs?: number
-  /** 测试注入：`session/cancel` 后等待 `session/prompt` 结束的超时兜底（毫秒，默认 10s）。 */
   interruptTimeoutMs?: number
-  /** 测试注入：bridge 层 `session/set_model` 重试退避（默认 1s → 3s）。 */
   retryDelaysMs?: readonly number[]
-  /** 测试注入：单轮中途上游瞬时错误自动续跑退避（默认 2s → 5s）。 */
   turnRetryDelaysMs?: readonly number[]
+  coldStartRetryDelaysMs?: readonly number[]
 }
 
 class AgyEngineAdapter implements EngineAdapter {
@@ -132,6 +127,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private skills: ChatCatalogSkill[] = []
   private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
+  private requestedModel: string | undefined
+  private modelReady = true
   private active: ActiveTurn | null = null
   private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
@@ -290,6 +287,7 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async setModel(req: SetModelRequest): Promise<void> {
     if (this.sessionId === undefined) throw new Error('agy adapter is not started')
+    this.requestedModel = req.model
     const gen = ++this.setModelGen
     await switchAgyModel(this.sessionOpsHost(), req.model, () => gen === this.setModelGen)
   }
@@ -374,7 +372,7 @@ class AgyEngineAdapter implements EngineAdapter {
 
     const turnId = `turn-${++this.turnCounter}`
     const promptGen = 1
-    const turn: ActiveTurn = { turnId, text: '', promptGen, autoRetryCount: 0 }
+    const turn: ActiveTurn = { turnId, text: '', promptBlocks: prompt, hasToolActivity: false, promptGen, autoRetryCount: 0 }
     this.active = turn
     let finished: Promise<unknown>
     try {
@@ -393,13 +391,10 @@ class AgyEngineAdapter implements EngineAdapter {
     )
   }
 
-  private async continueActiveTurn(turn: ActiveTurn, promptGen: number, text: string): Promise<void> {
+  private async continueActiveTurn(turn: ActiveTurn, promptGen: number, prompt: unknown[]): Promise<void> {
     if (this.closed || this.exitEmitted || this.sessionId === undefined) throw new Error('agy adapter is closed')
     if (this.active !== turn || turn.promptGen !== promptGen) return
-    const { result: finished } = await this.requestDelivered('session/prompt', {
-      sessionId: this.sessionId,
-      prompt: [{ type: 'text', text }],
-    })
+    const { result: finished } = await this.requestDelivered('session/prompt', { sessionId: this.sessionId, prompt })
     finished.then(
       result => this.finishTurn(turn, promptGen, result, undefined),
       (error: Error) => this.finishTurn(turn, promptGen, undefined, error),
@@ -428,6 +423,7 @@ class AgyEngineAdapter implements EngineAdapter {
     const nextGen = prevGen + 1
     const steerWindow: NonNullable<ActiveTurn['steerWindow']> = { prevGen }
     turn.promptGen = nextGen
+    turn.promptBlocks = prompt
     turn.steerWindow = steerWindow
 
     let finished: Promise<unknown>
@@ -455,6 +451,7 @@ class AgyEngineAdapter implements EngineAdapter {
     if (turn.text.length > 0) {
       this.queue.push({ type: 'assistant_message', text: turn.text })
       turn.text = ''
+      turn.hasEmittedAssistantMessage = true
     }
     if (payload.clientMessageId !== undefined) {
       this.queue.push({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
@@ -509,6 +506,7 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private updateCurrentModel(model: string, publish = true): void {
+    this.modelReady = true
     if (model === this.currentModel) return
     this.currentModel = model
     if (!this.models.some(entry => entry.id === model) && this.models.length < 256) this.models.push({ id: model })
@@ -580,6 +578,10 @@ class AgyEngineAdapter implements EngineAdapter {
       getCurrentModel: () => this.currentModel,
       setCurrentModelValue: model => { this.currentModel = model },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
+      isModelReady: () => this.modelReady,
+      setModelReady: ready => { this.modelReady = ready },
+      getRequestedModel: () => this.requestedModel,
+      setRequestedModel: model => { this.requestedModel = model },
       getCommands: () => this.commands,
       setCommands: commands => { this.commands = commands },
       isReady: () => this.ready,
@@ -596,8 +598,9 @@ class AgyEngineAdapter implements EngineAdapter {
       getSessionInitTimeoutMs: () => this.sessionInitTimeoutMs,
       getRetryDelaysMs: () => this.options.retryDelaysMs,
       getTurnRetryDelaysMs: () => this.options.turnRetryDelaysMs,
+      getColdStartRetryDelaysMs: () => this.options.coldStartRetryDelaysMs,
       startTurn: payload => this.startTurn(payload),
-      continueActiveTurn: (turn, promptGen, text) => this.continueActiveTurn(turn, promptGen, text),
+      continueActiveTurn: (turn, promptGen, prompt) => this.continueActiveTurn(turn, promptGen, prompt),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
       drainNextQueued: () => this.drainNextQueued(),
       emitResultUsage: result => this.emitResultUsage(result),

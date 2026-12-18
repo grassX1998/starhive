@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { extractTrailingAgyWarning, resolveAgyTurnOutcome } from './protocol.js'
-import { isAgyRetryableError, isAgyTransientTurnWarning } from './retry.js'
+import {
+  isAgyColdStartModelWarning,
+  isAgyRetryableError,
+  isAgyTransientTurnWarning,
+} from './retry.js'
 
 describe('isAgyRetryableError', () => {
   it('set_model 的 Unknown model ID / HTTP 400 抖动可重试；普通 HTTP 400 / 外层 -32603 包裹的永久原因不重试', () => {
@@ -42,11 +46,21 @@ describe('agy 尾部告警识别与分类', () => {
   it.each([
     ['⚠ NOT_FOUND (code 404): Requested entity was not found.', true],
     ['⚠ There was a network issue connecting to the server, please try again.', true],
+    ['⚠ failed to construct executor: plan model not specified; you must specify a valid model', false],
     ['⚠ Individual quota reached. Resets in 1h.', false],
     ['⚠ Please sign in again', false],
     ['⚠ 注意：请勿删除配置文件', false],
   ])('isAgyTransientTurnWarning(%s) => %s', (text, expected) => {
     expect(isAgyTransientTurnWarning(text)).toBe(expected)
+  })
+
+  it.each([
+    ['⚠ failed to construct executor: plan model not specified; you must specify a valid model', true],
+    ['⚠ failed to construct executor: plan model not specified', true],
+    ['⚠ NOT_FOUND (code 404): Requested entity was not found.', false],
+    ['⚠ Individual quota reached. Resets in 1h.', false],
+  ])('isAgyColdStartModelWarning(%s) => %s', (text, expected) => {
+    expect(isAgyColdStartModelWarning(text)).toBe(expected)
   })
 
   it.each([
@@ -96,6 +110,14 @@ describe('agy 尾部告警识别与分类', () => {
       hasUsage: true,
       state: 'failed',
       errorKind: 'network',
+      prefix: '',
+    },
+    {
+      name: '冷启动 plan model not specified 归类为 engine error',
+      text: '⚠ failed to construct executor: plan model not specified; you must specify a valid model',
+      hasUsage: false,
+      state: 'failed',
+      errorKind: 'engine',
       prefix: '',
     },
     {

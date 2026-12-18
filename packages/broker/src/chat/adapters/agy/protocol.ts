@@ -30,7 +30,7 @@ import {
   type ToolPresentation,
   type ToolState,
 } from './helpers.js'
-import { isAgyTransientTurnWarning } from './retry.js'
+import { isAgyColdStartModelWarning, isAgyTransientTurnWarning } from './retry.js'
 
 /** 解析 ACP `available_commands_update.availableCommands`。 */
 export function parseAvailableCommands(raw: unknown): ChatCatalogCommand[] {
@@ -601,6 +601,12 @@ export function resolveAgyTurnOutcome(input: {
       events.push({ type: 'notice', level: 'warn', code: 'agy_quota', message: warning })
     } else if (kind === 'auth') {
       events.push({ type: 'error', kind: 'auth', message: warning })
+    } else if (isAgyColdStartModelWarning(warning)) {
+      events.push({
+        type: 'error',
+        kind: 'engine',
+        message: `Antigravity 模型目录冷启动未就绪（多次重试后仍失败）：${warning}`,
+      })
     } else {
       const errorKind =
         isAgyTransientTurnWarning(warning) || classifyAdapterError(warning) === 'network'
