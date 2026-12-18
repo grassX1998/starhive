@@ -146,14 +146,12 @@ describe('远端移除项目', () => {
       description: '全局主控助手',
       personaPrompt: '',
       hostDeviceId: 'd-1',
-      scope: { mode: 'cluster' },
       attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
       createdAt: 1,
       updatedAt: 1,
     }
     const botsPayload: BotListResponse = {
       bots: [starhiveBot],
-      tags: { version: 1, deviceTags: {}, projectTags: {} },
     }
     await act(async () => {
       for (const resolve of resolvers.splice(0)) resolve(botsPayload)
@@ -185,8 +183,7 @@ describe('远端移除项目', () => {
           description: '全局主控助手',
           personaPrompt: '',
           hostDeviceId: 'd-1',
-          scope: { mode: 'cluster' },
-          attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+              attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
           createdAt: 1,
           updatedAt: 1,
         },
@@ -197,13 +194,11 @@ describe('远端移除项目', () => {
           description: '监控并处理节点告警',
           personaPrompt: '',
           hostDeviceId: 'd-1',
-          scope: { mode: 'cluster' },
-          attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+              attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
           createdAt: 2,
           updatedAt: 2,
         },
       ],
-      tags: { version: 1, deviceTags: {}, projectTags: {} },
     })
 
     const { sockets } = renderApp(api)

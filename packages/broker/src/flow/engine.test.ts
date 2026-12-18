@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
+import type { BotDefinition, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
@@ -34,17 +34,10 @@ const TEST_BOT: BotDefinition = {
   name: 'Schedule Ops',
   description: '调度契约测试',
   personaPrompt: '',
-  scope: { mode: 'scoped', deviceIds: ['dev-1'] },
   hostDeviceId: 'dev-1',
   attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
   createdAt: 1_000,
   updatedAt: 1_000,
-}
-
-const TEST_TAGS: BotTagsRecord = {
-  version: 1,
-  deviceTags: { 'dev-1': ['role:ops'] },
-  projectTags: {},
 }
 
 function makeScheduleFlowInput(
@@ -88,7 +81,6 @@ function createEngineFixture(
     store,
     listHostedBots: () => [TEST_BOT],
     getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-    getTags: () => TEST_TAGS,
     listKnownDeviceIds: () => ['dev-1'],
     listDeviceProjects: () => ['/srv/app'],
     dispatchTask,
@@ -213,8 +205,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => [repoDir],
       dispatchTask,
       resolveGitBaseline: async () => ({ headSha, baselineRef: 'origin/main' }),
@@ -307,8 +298,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask: async () => ({ chatId: 'scout_chat_1' }),
       waitForTaskCompletion: async () => ({
@@ -453,8 +443,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       store,
       listHostedBots: () => [quietBot],
       getBot: id => (id === quietBot.id ? quietBot : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask: async () => ({ chatId: 'scout_async_1' }),
       waitForTaskCompletion: () =>
@@ -558,8 +547,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask: async () => ({ chatId: 'scout_wake_1' }),
       waitForTaskCompletion: () =>
@@ -946,8 +934,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       store,
       listHostedBots: () => [botWithQuietHours],
       getBot: id => (id === botWithQuietHours.id ? botWithQuietHours : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/starhive'],
       dispatchTask,
       waitForTaskCompletion: async () => ({
@@ -1025,8 +1012,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/starhive'],
       dispatchTask,
       waitForTaskCompletion: async () => ({
@@ -1095,8 +1081,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
-      listKnownDeviceIds: () => ['dev-1'],
+        listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/starhive'],
       dispatchTask: async input => {
         dispatched.push({
@@ -1176,8 +1161,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
         store,
         listHostedBots: () => [TEST_BOT],
         getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-        getTags: () => TEST_TAGS,
-        listKnownDeviceIds: () => ['dev-1'],
+            listKnownDeviceIds: () => ['dev-1'],
         dispatchTask: async () => ({ chatId: 'sub_chat_1' }),
         waitForTaskCompletion: async ({ signal }) =>
           await new Promise(resolve => {
@@ -1293,5 +1277,65 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('matches event flows by explicit target without BotScope and maps legacy all_scoped_devices preflight target', async () => {
+    const remoteChecks: string[] = []
+    const fx = createEngineFixture('2026-01-01T00:00:00.000Z', {
+      listKnownDeviceIds: () => ['dev-1', 'dev-2'],
+      runRemoteCheck: async deviceId => {
+        remoteChecks.push(deviceId)
+        return { exitCode: 1, stdout: '', stderr: 'alert', durationMs: 5 }
+      },
+    })
+
+    // 显式指定 dev-2 / /srv/api 的事件 Flow
+    const explicitFlow = await fx.store.upsertFlow(TEST_BOT.id, {
+      name: '显式目标事件流',
+      enabled: true,
+      sourceTrust: 'trusted',
+      trigger: { kind: 'event', on: 'git_push' },
+      steps: [
+        {
+          id: 's1',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-2', projectPath: '/srv/api' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: 'check api',
+        },
+      ],
+    })
+
+    // 含旧枚举 all_scoped_devices 的预检 Flow（3 天过渡期自动映射为 all_devices）
+    const legacyTargetFlow = await fx.store.upsertFlow(TEST_BOT.id, {
+      name: '旧枚举兼容流',
+      enabled: true,
+      sourceTrust: 'trusted',
+      trigger: { kind: 'event', on: 'git_push' },
+      preflight: {
+        target: 'all_scoped_devices' as unknown as 'all_devices',
+        command: 'exit 1',
+        commandTriggerOn: 'non_zero',
+      },
+      steps: [
+        {
+          id: 's1',
+          kind: 'remote_check',
+          target: 'all_devices',
+          command: 'echo ok',
+        },
+      ],
+    })
+    expect(legacyTargetFlow.preflight?.target).toBe('all_devices')
+
+    // 事件发生在 dev-1:/srv/other：explicitFlow 不命中，legacyTargetFlow（通配）命中并在 dev-1 与 dev-2 上执行
+    const runs1 = await fx.engine.emitEvent('git_push', { deviceId: 'dev-1', projectPath: '/srv/other' })
+    expect(runs1.map(r => r.flowId)).toEqual([legacyTargetFlow.id])
+    expect(remoteChecks).toContain('dev-2')
+
+    // 事件发生在 dev-2:/srv/api：两个 Flow 均命中
+    const runs2 = await fx.engine.emitEvent('git_push', { deviceId: 'dev-2', projectPath: '/srv/api' })
+    expect(runs2.map(r => r.flowId).sort()).toEqual([explicitFlow.id, legacyTargetFlow.id].sort())
   })
 })

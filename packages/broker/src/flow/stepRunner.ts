@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 import {
-  isTargetAllowedForBot, isTargetInBotScope,
-  type BotDefinition, type BotTagsRecord, type EngineName, type FlowRemoteCheckResponse,
+  areProjectPathsEqual,
+  type BotDefinition, type EngineName, type FlowPreflightTarget, type FlowRemoteCheckResponse,
   type FlowSeverity, type FlowStep, type FlowStepResult, type ProjectVcsKind, type ScenarioFlow,
   type SourceTrust, type TaskIntent, type TaskRecyclePolicy, type TaskTriggerOrigin,
 } from '@starhive/protocol'
@@ -69,7 +69,6 @@ export interface FlowTaskCompletionResult {
 
 export interface FlowStepRunnerDeps {
   selfDeviceId: string
-  getTags: () => BotTagsRecord
   listKnownDeviceIds: () => string[]
   listDeviceProjects?: (deviceId: string) => string[]
   dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
@@ -128,22 +127,43 @@ export function defaultSynthesizeFlow(
   }
 }
 
-function resolveScopedDevices(
+/** 判断 Flow 是否匹配事件/指标上下文：含通配目标或无显式目标时匹配全部，否则要求至少一个显式目标命中。 */
+export function doesFlowMatchContext(
+  flow: ScenarioFlow,
+  context?: { deviceId?: string; projectPath?: string },
+): boolean {
+  if (context?.deviceId === undefined) return true
+  const explicit: Array<{ deviceId: string; projectPath?: string }> = []
+  let wildcard = false
+  if (flow.preflight?.target !== undefined) {
+    if (typeof flow.preflight.target === 'string') wildcard = true
+    else explicit.push({ deviceId: flow.preflight.target.deviceId })
+  }
+  for (const step of flow.steps) {
+    if (step.kind !== 'remote_check' && step.kind !== 'dispatch_task') continue
+    if (typeof step.target === 'string') wildcard = true
+    else explicit.push(step.target)
+  }
+  if (wildcard || explicit.length === 0) return true
+  return explicit.some(t =>
+    t.deviceId === context.deviceId &&
+    (context.projectPath === undefined || t.projectPath === undefined || areProjectPathsEqual(t.projectPath, context.projectPath)),
+  )
+}
+
+function resolveTargetDevices(
   deps: FlowStepRunnerDeps,
-  bot: BotDefinition,
-  filterTag?: string,
+  target: FlowPreflightTarget,
 ): string[] {
-  const tags = deps.getTags()
+  if (typeof target === 'object') {
+    return [target.deviceId]
+  }
   const known = deps.listKnownDeviceIds()
   const candidates = known.length > 0 ? known : [deps.selfDeviceId]
-  return candidates.filter(deviceId => {
-    if (!isTargetInBotScope(bot, { deviceId }, tags)) return false
-    if (filterTag !== undefined) {
-      const devTags = tags.deviceTags[deviceId] ?? []
-      return devTags.includes(filterTag)
-    }
-    return true
-  })
+  if (target === 'any_device') {
+    return candidates
+  }
+  return candidates
 }
 
 async function execCheckOnDevice(
@@ -154,10 +174,6 @@ async function execCheckOnDevice(
   timeoutMs: number | undefined,
   signal: AbortSignal,
 ): Promise<FlowRemoteCheckResponse> {
-  const tags = deps.getTags()
-  if (!isTargetAllowedForBot(bot, { deviceId }, tags)) {
-    throw new Error(`device ${deviceId} is outside bot ${bot.id} scope`)
-  }
   if (deviceId === deps.selfDeviceId) {
     return runSanitizedShellCheck({
       command,
@@ -186,7 +202,7 @@ function collectLocalPreflightProjects(deps: FlowStepRunnerDeps, flow: ScenarioF
   }
   for (const step of flow.steps) {
     if (step.kind !== 'dispatch_task') continue
-    if ('deviceId' in step.target && step.target.deviceId === deps.selfDeviceId) {
+    if (typeof step.target === 'object' && step.target.deviceId === deps.selfDeviceId) {
       if (step.target.projectPath !== undefined) add(step.target.projectPath)
       else for (const p of deps.listDeviceProjects?.(deps.selfDeviceId) ?? []) add(p)
     }
@@ -253,13 +269,10 @@ export async function runFlowPreflight(
   }
   const triggerOn = preflight.commandTriggerOn ?? 'non_zero'
 
-  const targetDevices =
-    typeof preflight.target === 'object'
-      ? [preflight.target.deviceId]
-      : resolveScopedDevices(deps, bot)
+  const targetDevices = resolveTargetDevices(deps, preflight.target)
 
   if (targetDevices.length === 0) {
-    return { pass: false, reason: '领地内无匹配设备，跳过预检', ...(headSha !== undefined ? { headSha } : {}) }
+    return { pass: false, reason: '无匹配目标设备，跳过预检', ...(headSha !== undefined ? { headSha } : {}) }
   }
 
   let matchedCount = 0
@@ -279,7 +292,7 @@ export async function runFlowPreflight(
   }
 
   const pass =
-    preflight.target === 'all_scoped_devices'
+    preflight.target === 'all_devices'
       ? matchedCount === targetDevices.length
       : matchedCount > 0
 
@@ -333,10 +346,7 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'remote_check') {
-    const devices =
-      'deviceId' in step.target
-        ? [step.target.deviceId]
-        : resolveScopedDevices(deps, bot, step.target.tag)
+    const devices = resolveTargetDevices(deps, step.target)
 
     if (devices.length === 0) {
       return {
@@ -412,15 +422,19 @@ export async function runFlowStep(
         ? `${basePrompt.trimEnd()}\n\n${buildFindingOutputProtocol(step.engine)}`
         : basePrompt
     const targets: Array<{ deviceId: string; projectPath: string }> = []
-    if ('deviceId' in step.target) {
+    if (typeof step.target === 'object') {
       const projects =
         step.target.projectPath !== undefined
           ? [step.target.projectPath]
           : deps.listDeviceProjects?.(step.target.deviceId) ?? []
       for (const p of projects) targets.push({ deviceId: step.target.deviceId, projectPath: p })
     } else {
-      const devices = resolveScopedDevices(deps, bot, step.target.tag)
-      for (const d of devices) {
+      const devices = resolveTargetDevices(deps, step.target)
+      const selectedDevices =
+        step.target === 'any_device' && devices.length > 0
+          ? [devices.includes(deps.selfDeviceId) ? deps.selfDeviceId : devices[0]!]
+          : devices
+      for (const d of selectedDevices) {
         for (const p of deps.listDeviceProjects?.(d) ?? []) {
           targets.push({ deviceId: d, projectPath: p })
         }

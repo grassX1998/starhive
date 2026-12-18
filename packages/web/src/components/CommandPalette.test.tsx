@@ -34,7 +34,6 @@ const BOT: BotDefinition = {
   description: '负责版本发布',
   personaPrompt: '',
   hostDeviceId: 'dev-1',
-  scope: { mode: 'scoped' },
 }
 
 describe('CommandPalette 快捷入口', () => {

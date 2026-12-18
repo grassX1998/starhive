@@ -86,7 +86,6 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
     description: '',
     personaPrompt: '',
     hostDeviceId: selfDeviceId,
-    scope: { mode: 'cluster' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1000,
     updatedAt: 1000,
@@ -98,7 +97,6 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
     description: '',
     personaPrompt: '',
     hostDeviceId: untrustedDeviceId,
-    scope: { mode: 'cluster' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1000,
     updatedAt: 1000,
@@ -138,7 +136,6 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
       brokerRoot: root,
       selfDeviceId,
       localProjects,
-      getTags: () => registry.readTagsRecord(),
       homeDir,
     })
     uiRpc = new BotUiRpcHandler({ workspace: uiWorkspace, projectData: uiProjectData })

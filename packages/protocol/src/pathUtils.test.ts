@@ -8,7 +8,6 @@ import {
   isWindowsAbsolutePath,
   isWindowsPath,
   isWindowsUncPath,
-  normalizeBotProjectPath,
   normalizeCrossPlatformPath,
   projectDisplayName,
 } from './index.js'
@@ -67,13 +66,5 @@ describe('pathUtils cross-platform helpers', () => {
     ['C:\\Users\\alice\\qmt-diag\\..\\other', 'C:\\Users\\alice\\qmt-diag', false],
   ])('compares %s and %s => %s', (a, b, expected) => {
     expect(areProjectPathsEqual(a, b)).toBe(expected)
-  })
-
-  it('preserves UNC prefix distinctly from POSIX paths in normalizeBotProjectPath', () => {
-    expect(normalizeBotProjectPath('\\\\server\\share\\repo\\')).toBe('//server/share/repo')
-    expect(normalizeBotProjectPath('/server/share/repo/')).toBe('/server/share/repo')
-    expect(normalizeBotProjectPath('\\\\server\\share\\repo')).not.toBe(
-      normalizeBotProjectPath('/server/share/repo'),
-    )
   })
 })

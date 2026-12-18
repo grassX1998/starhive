@@ -1,6 +1,5 @@
 import type {
   BotDefinition,
-  BotTagsRecord,
   TelemetryFindingInboxItem,
 } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -172,7 +171,6 @@ describe('BotTelemetryObservationsCard & useBotTelemetry', () => {
 })
 
 describe('BotEditorModal telemetrySubscriptions 配置', () => {
-  const emptyTags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
   const devices = [makeDevice({ deviceId: 'dev-root', hostname: 'root-box', status: 'online' })]
 
   it('创建与编辑 Bot 时支持回显、勾选与清空 telemetrySubscriptions', async () => {
@@ -183,7 +181,6 @@ describe('BotEditorModal telemetrySubscriptions 配置', () => {
       description: '负责运维告警',
       personaPrompt: '',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', deviceIds: ['dev-root'] },
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       telemetrySubscriptions: ['infra_ops'],
       createdAt: 1,
@@ -196,7 +193,6 @@ describe('BotEditorModal telemetrySubscriptions 配置', () => {
       <BotEditorModal
         editing={existing}
         allBots={[existing]}
-        tags={emptyTags}
         devices={devices}
         projects={[]}
         onSubmit={onSubmit}

@@ -127,8 +127,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           description: bot.description,
           personaPrompt: bot.personaPrompt,
           hostDeviceId: bot.hostDeviceId,
-          scope: bot.scope,
-          getBotTags: () => registry.readTagsRecord(),
           getEventAutonomy: () =>
             registry.getBot(bot.id)?.attentionPolicy.eventAutonomy ??
             bot.attentionPolicy.eventAutonomy ??
@@ -245,7 +243,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     listHostedBots: () => manager.listHostedBots(),
     listActiveNonHostBots,
     getBot: botId => registry.getBot(botId),
-    getTags: () => registry.readTagsRecord(),
     listKnownDeviceIds: () =>
       input.workspace
         .listMembers()
@@ -502,7 +499,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     brokerRoot: input.root,
     selfDeviceId: input.selfDeviceId,
     localProjects: input.localProjects ?? null,
-    getTags: () => registry.readTagsRecord(),
     ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
   })
   const uiRpc = new BotUiRpcHandler({
@@ -552,7 +548,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
     selfDeviceId: input.selfDeviceId,
     listBots: () => registry.listBots({ includeArchived: true }),
-    getTags: () => registry.readTagsRecord(),
     inboxStore: findingInboxStore,
     resolveLocalBotTarget: botId => {
       const targetBot = registry.getBot(botId)
@@ -567,7 +562,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   }
   const resolveDeviceWorkspace = () => ensureDeviceWorkspace(input.root, input.git)
   const telemetryRpc = new BotTelemetryRpcHandler({ brokerRoot: input.root, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, resolveDeviceWorkspace })
-  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, getTags: telemetryRoutingContext.getTags, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
+  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
   manager.attachTelemetryRuntime(telemetryRpc, telemetryAggregator)
 
   return {

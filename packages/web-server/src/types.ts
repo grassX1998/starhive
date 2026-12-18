@@ -16,8 +16,6 @@ import type {
   AutoUpdatePolicyState,
   BotDefinition,
   BotListResponse,
-  BotTagsPutRequest,
-  BotTagsRecord,
   BotUpsertInput,
   DiscoverNodeProjectsRequest,
   DiscoverNodeProjectsResult,
@@ -247,7 +245,6 @@ export interface ZeroHubWebController {
   getBot?(botId: string): BotDefinition | undefined
   upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
   archiveBot?(botId: string): Promise<BotDefinition>
-  putBotTags?(input: BotTagsPutRequest): Promise<BotTagsRecord>
 
   issueOnboardingSshCredential?(input: SshCredentialSubmitInput): SshCredentialTicketResponse
   probeOnboardingNode?(target: SshTargetInput): Promise<RemoteNodeProbeResult>

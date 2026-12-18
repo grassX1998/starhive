@@ -6,7 +6,6 @@ import {
   STARHIVE_BOT_ID,
   createGenesisStarhiveBot,
   type BotDefinition,
-  type BotTagsRecord,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -40,7 +39,6 @@ function makeScenarioBot(overrides: Partial<BotDefinition> & { id: string; hostD
     name: overrides.id,
     description: '',
     personaPrompt: '',
-    scope: { mode: 'scoped' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1,
     updatedAt: 1,
@@ -68,9 +66,7 @@ function makeCluster(overrides: Partial<TelemetrySignalCluster>): TelemetrySigna
   }
 }
 
-describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收口', () => {
-  const emptyTags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
-
+describe('Telemetry 0-Token 三级确定性 Bot 路由器与 Phase 2 归属收口', () => {
   it('classifyTelemetryDomain 精确区分 platform_engine / infra_ops / project_domain', () => {
     expect(classifyTelemetryDomain({ category: 'engine_adapter', signalKind: 'error_or_crash' })).toBe('platform_engine')
     expect(classifyTelemetryDomain({ category: 'dcp_memory', signalKind: 'zero_cache_hit' })).toBe('platform_engine')
@@ -79,109 +75,30 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(classifyTelemetryDomain({ category: 'ux_attention', signalKind: 'error_or_crash' })).toBe('project_domain')
   })
 
-  it('platform_engine 按 ① 订阅 → ② Starhive 仓/标签 → ③ bot:starhive 路由', () => {
+  it('三级路由：原会话活跃 Bot → 订阅对应 telemetryDomain 的 Scenario Bot → 兜底 bot:starhive', () => {
     const starhiveBot = createGenesisStarhiveBot('dev-root')
-    const starhiveRepoBot = makeScenarioBot({
-      id: 'bot:scn_starhive_repo',
-      hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'dev-root', projectPath: '/workspace/starhive' }] },
-    })
-    const subscribedBot = makeScenarioBot({
-      id: 'bot:scn_platform',
-      hostDeviceId: 'dev-root',
-      telemetrySubscriptions: ['platform_engine'],
-    })
-    const cluster = makeCluster({ category: 'dcp_memory', signalKind: 'zero_cache_hit' })
-
-    expect(
-      routeTelemetryCluster(cluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, starhiveRepoBot, subscribedBot],
-        tags: emptyTags,
-      }),
-    ).toMatchObject({ targetBotId: 'bot:scn_platform', disposition: 'local_host', reason: 'platform_subscription' })
-
-    expect(
-      routeTelemetryCluster(cluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, starhiveRepoBot, { ...subscribedBot, archived: true }],
-        tags: emptyTags,
-      }),
-    ).toMatchObject({ targetBotId: 'bot:scn_starhive_repo', disposition: 'local_host', reason: 'platform_starhive_scope' })
-
-    expect(
-      routeTelemetryCluster(cluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot],
-        tags: emptyTags,
-      }),
-    ).toMatchObject({ targetBotId: STARHIVE_BOT_ID, disposition: 'local_host', reason: 'fallback_starhive' })
-  })
-
-  it('infra_ops 按 ① 订阅且覆盖 sourceDeviceId → ② bot:starhive 路由', () => {
-    const starhiveBot = createGenesisStarhiveBot('dev-root')
-    const infraOther = makeScenarioBot({
-      id: 'bot:scn_infra_a',
-      hostDeviceId: 'dev-root',
-      telemetrySubscriptions: ['infra_ops'],
-      scope: { mode: 'scoped', deviceIds: ['dev-other'] },
-    })
-    const infraMatch = makeScenarioBot({
-      id: 'bot:scn_infra_b',
-      hostDeviceId: 'dev-root',
-      telemetrySubscriptions: ['infra_ops'],
-      scope: { mode: 'scoped', deviceIds: ['dev-worker'] },
-    })
-    const cluster = makeCluster({
-      category: 'engine_adapter',
-      signalKind: 'host_restart',
-      deviceIds: ['dev-worker'],
-    })
-
-    expect(
-      routeTelemetryCluster(cluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, infraOther, infraMatch],
-        tags: emptyTags,
-      }),
-    ).toMatchObject({ targetBotId: 'bot:scn_infra_b', disposition: 'local_host' })
-
-    expect(
-      routeTelemetryCluster(cluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, infraOther],
-        tags: emptyTags,
-      }),
-    ).toMatchObject({ targetBotId: STARHIVE_BOT_ID, disposition: 'local_host' })
-  })
-
-  it('project_domain 按 ① 活跃 ownerBotId → ② 最窄领地（projects > projectTags > deviceIds）→ ③ bot:starhive，已归档自动回落', () => {
-    const starhiveBot = createGenesisStarhiveBot('dev-root')
-    const deviceBot = makeScenarioBot({
-      id: 'bot:scn_dev',
-      hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', deviceIds: ['dev-worker'] },
-    })
-    const tagBot = makeScenarioBot({
-      id: 'bot:scn_tag',
-      hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', tags: ['domain:pay'] },
-    })
-    const exactBot = makeScenarioBot({
-      id: 'bot:scn_exact',
-      hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'dev-worker', projectPath: '/srv/pay-api' }] },
-    })
     const ownerBot = makeScenarioBot({
       id: 'bot:scn_owner',
       hostDeviceId: 'dev-root',
     })
-    const tags: BotTagsRecord = {
-      version: 1,
-      deviceTags: {},
-      projectTags: { 'dev-worker:/srv/pay-api': ['domain:pay'] },
-    }
-    const baseCluster = makeCluster({
+    const platformSubBot = makeScenarioBot({
+      id: 'bot:scn_platform',
+      hostDeviceId: 'dev-root',
+      telemetrySubscriptions: ['platform_engine'],
+    })
+    const infraSubBot = makeScenarioBot({
+      id: 'bot:scn_infra',
+      hostDeviceId: 'dev-root',
+      telemetrySubscriptions: ['infra_ops'],
+    })
+    const projectSubBot = makeScenarioBot({
+      id: 'bot:scn_project',
+      hostDeviceId: 'dev-root',
+      telemetrySubscriptions: ['project_domain'],
+    })
+
+    // 1. 原会话活跃 Bot 最高优先（即便存在订阅同域的其他 Bot）
+    const projectWithOwner = makeCluster({
       category: 'ux_attention',
       signalKind: 'error_or_crash',
       projectPaths: ['/srv/pay-api'],
@@ -189,42 +106,51 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
       deviceIds: ['dev-worker'],
       ownerBotIds: ['bot:scn_owner'],
     })
-
-    // ① 活跃 ownerBotId 优先
     expect(
-      routeTelemetryCluster(baseCluster, {
+      routeTelemetryCluster(projectWithOwner, {
         selfDeviceId: 'dev-root',
-        bots: [starhiveBot, deviceBot, tagBot, exactBot, ownerBot],
-        tags,
-      }).targetBotId,
-    ).toBe('bot:scn_owner')
-
-    // ownerBotId 已归档时回落至最窄 scope.projects
-    expect(
-      routeTelemetryCluster(baseCluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, deviceBot, tagBot, exactBot, { ...ownerBot, archived: true }],
-        tags,
-      }).targetBotId,
-    ).toBe('bot:scn_exact')
-
-    // 无 exact 时选 projectTags > deviceIds
-    expect(
-      routeTelemetryCluster(baseCluster, {
-        selfDeviceId: 'dev-root',
-        bots: [starhiveBot, deviceBot, tagBot],
-        tags,
-      }).targetBotId,
-    ).toBe('bot:scn_tag')
-
-    // 非本机托管时返回 deferred_outbox（严禁回退 Host Bot）
-    expect(
-      routeTelemetryCluster(baseCluster, {
-        selfDeviceId: 'dev-worker',
-        bots: [starhiveBot, exactBot],
-        tags,
+        bots: [starhiveBot, projectSubBot, ownerBot],
       }),
-    ).toMatchObject({ targetBotId: 'bot:scn_exact', targetHostDeviceId: 'dev-root', disposition: 'deferred_outbox' })
+    ).toMatchObject({ targetBotId: 'bot:scn_owner', disposition: 'local_host', reason: 'owner_bot_active' })
+
+    // 2. 原会话 Bot 已归档时，回落至订阅对应 telemetryDomain 的活跃 Scenario Bot
+    expect(
+      routeTelemetryCluster(projectWithOwner, {
+        selfDeviceId: 'dev-root',
+        bots: [starhiveBot, projectSubBot, { ...ownerBot, archived: true }],
+      }),
+    ).toMatchObject({ targetBotId: 'bot:scn_project', disposition: 'local_host', reason: 'domain_subscription' })
+
+    // 3. platform_engine / infra_ops 均按订阅直接命中（不再依赖 BotScope 或 tags）
+    expect(
+      routeTelemetryCluster(makeCluster({ category: 'dcp_memory', signalKind: 'zero_cache_hit' }), {
+        selfDeviceId: 'dev-root',
+        bots: [starhiveBot, platformSubBot],
+      }),
+    ).toMatchObject({ targetBotId: 'bot:scn_platform', disposition: 'local_host', reason: 'domain_subscription' })
+
+    expect(
+      routeTelemetryCluster(makeCluster({ category: 'engine_adapter', signalKind: 'host_restart', deviceIds: ['dev-worker'] }), {
+        selfDeviceId: 'dev-root',
+        bots: [starhiveBot, infraSubBot],
+      }),
+    ).toMatchObject({ targetBotId: 'bot:scn_infra', disposition: 'local_host', reason: 'domain_subscription' })
+
+    // 4. 无订阅匹配时兜底 bot:starhive
+    expect(
+      routeTelemetryCluster(makeCluster({ category: 'dcp_memory', signalKind: 'zero_cache_hit' }), {
+        selfDeviceId: 'dev-root',
+        bots: [starhiveBot, { ...platformSubBot, archived: true }],
+      }),
+    ).toMatchObject({ targetBotId: STARHIVE_BOT_ID, disposition: 'local_host', reason: 'fallback_starhive' })
+
+    // 5. 非本机托管时返回 deferred_outbox
+    expect(
+      routeTelemetryCluster(projectWithOwner, {
+        selfDeviceId: 'dev-worker',
+        bots: [starhiveBot, projectSubBot],
+      }),
+    ).toMatchObject({ targetBotId: 'bot:scn_project', targetHostDeviceId: 'dev-root', disposition: 'deferred_outbox' })
   })
 
   it('Phase 2 路由收口：本机归属 Scenario Bot 直建 Plan Task 与 Bot Inbox；单次中危仅观测；远端归属入 Outbox 绝不落 Host Bot', async () => {
@@ -240,7 +166,6 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
       id: 'bot:scn_infra_remote',
       hostDeviceId: 'dev-ops',
       telemetrySubscriptions: ['infra_ops'],
-      scope: { mode: 'cluster' },
     })
 
     // 1. 跨 3 个独立会话的高危平台缺陷（应直达本机 bot:scn_platform 建 Plan Task）
@@ -333,7 +258,6 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
       routing: {
         selfDeviceId: 'dev-root',
         listBots: () => [starhiveBot, localPlatformBot, remoteInfraBot],
-        getTags: () => emptyTags,
         resolveLocalBotTarget: botId =>
           botId === localPlatformBot.id
             ? {

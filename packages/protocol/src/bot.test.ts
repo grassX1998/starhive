@@ -8,38 +8,39 @@ import {
   botUpsertInputSchema,
   createGenesisStarhiveBot,
   filterBotOwnedSubtasks,
+  flowPreflightTargetSchema,
   hostAgentRemoteTaskCreateBodySchema,
-  isBotScopeEnforced,
   isDelegatedTaskForBot,
-  isTargetAllowedForBot,
-  isTargetInBotScope,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
   summarizeBotBoardCounts,
   taskOrchestratorRefSchema,
   telemetryDomainSchema,
-  type BotDefinition,
-  type BotTagsRecord,
   type HostAgentStateBoard,
 } from './index.js'
 
-describe('bot domain schemas and scope matching', () => {
-  it('creates valid genesis starhive bot and rejects legacy host kind', () => {
+describe('bot domain schemas', () => {
+  it('creates valid genesis starhive bot, strips legacy scope, and rejects legacy host kind', () => {
     const genesis = createGenesisStarhiveBot('dev-root', 1000)
     expect(botDefinitionSchema.parse(genesis)).toMatchObject({
       id: STARHIVE_BOT_ID,
       kind: 'starhive',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'cluster' },
       pinned: true,
     })
+
+    // 3 天过渡窗口：存量快照中的 scope 字段被静默剥离
+    const parsedLegacy = botDefinitionSchema.parse({
+      ...genesis,
+      scope: { mode: 'cluster', enforceScope: true },
+    })
+    expect('scope' in parsedLegacy).toBe(false)
 
     expect(botRegistryRecordSchema.parse({ version: 1, bots: { [genesis.id]: genesis } }).version).toBe(1)
     expect(
       botUpsertInputSchema.safeParse({
         name: 'Legacy Host',
         kind: 'host',
-        scope: { mode: 'host', hostDeviceId: 'dev-wsl' },
         hostDeviceId: 'dev-wsl',
       }).success,
     ).toBe(false)
@@ -50,7 +51,6 @@ describe('bot domain schemas and scope matching', () => {
     expect(
       botUpsertInputSchema.parse({
         name: 'Platform Dev',
-        scope: { mode: 'scoped', tags: ['starhive'] },
         hostDeviceId: 'dev-root',
         telemetrySubscriptions: ['platform_engine', 'infra_ops'],
       }).telemetrySubscriptions,
@@ -58,67 +58,17 @@ describe('bot domain schemas and scope matching', () => {
     expect(
       botUpsertInputSchema.safeParse({
         name: 'Too Many',
-        scope: { mode: 'cluster' },
         hostDeviceId: 'dev-root',
         telemetrySubscriptions: Array.from({ length: 9 }, () => 'platform_engine'),
       }).success,
     ).toBe(false)
-  })
 
-  const scopedBot: BotDefinition = {
-    id: 'bot:scn_proxy',
-    kind: 'scenario',
-    name: 'Proxy Ops',
-    description: '代理运维场景',
-    personaPrompt: '',
-    hostDeviceId: 'ivo-wsl',
-    scope: {
-      mode: 'scoped',
-      deviceIds: ['hk-gw'],
-      projects: [{ deviceId: 'nas', projectPath: '/srv/proxy-sync/' }],
-      tags: ['domain:proxy'],
-      excludeProjects: [{ deviceId: 'hk-gw', projectPath: '/etc/secret-vault' }],
-    },
-    attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
-    createdAt: 1,
-    updatedAt: 1,
-  }
-
-  const tags: BotTagsRecord = {
-    version: 1,
-    deviceTags: { 'jp-gw': ['domain:proxy', 'env:prod'] },
-    projectTags: { 'nas:/srv/caddy': ['domain:proxy'] },
-  }
-
-  it.each([
-    { name: 'explicit deviceId match', target: { deviceId: 'hk-gw', projectPath: '/srv/sing-box' }, expected: true },
-    { name: 'excluded project overrides deviceId', target: { deviceId: 'hk-gw', projectPath: '/etc/secret-vault/' }, expected: false },
-    { name: 'excluded project blocks dot segment bypass', target: { deviceId: 'hk-gw', projectPath: '/etc/secret-vault/.' }, expected: false },
-    { name: 'excluded project blocks parent traversal bypass', target: { deviceId: 'hk-gw', projectPath: '/etc/public/../secret-vault' }, expected: false },
-    { name: 'excluded project blocks redundant slashes and nested ..', target: { deviceId: 'hk-gw', projectPath: '/etc//secret-vault/sub/..' }, expected: false },
-    { name: 'explicit project match with trailing slash normalization', target: { deviceId: 'nas', projectPath: '/srv/proxy-sync' }, expected: true },
-    { name: 'explicit project match rejects traversal to sibling', target: { deviceId: 'nas', projectPath: '/srv/proxy-sync/../private' }, expected: false },
-    { name: 'device-level discovery allowed when project on device is in scope', target: { deviceId: 'nas' }, expected: true },
-    { name: 'other project on same device rejected', target: { deviceId: 'nas', projectPath: '/srv/private' }, expected: false },
-    { name: 'device tag match', target: { deviceId: 'jp-gw', projectPath: '/opt/any' }, expected: true },
-    { name: 'project tag match', target: { deviceId: 'nas', projectPath: '/srv/caddy' }, expected: true },
-    { name: 'unrelated device rejected', target: { deviceId: 'unknown-box', projectPath: '/tmp' }, expected: false },
-  ])('isTargetInBotScope: $name', ({ target, expected }) => {
-    expect(isTargetInBotScope(scopedBot, target, tags)).toBe(expected)
-  })
-
-  it('allows all targets by default via isTargetAllowedForBot and enforces scope only when enforceScope=true', () => {
-    expect(isBotScopeEnforced(scopedBot)).toBe(false)
-    expect(isTargetAllowedForBot(scopedBot, { deviceId: 'unknown-box', projectPath: '/tmp' }, tags)).toBe(true)
-    expect(isTargetAllowedForBot(scopedBot, { deviceId: 'hk-gw', projectPath: '/etc/secret-vault' }, tags)).toBe(true)
-
-    const restrictedBot: BotDefinition = {
-      ...scopedBot,
-      scope: { ...scopedBot.scope, enforceScope: true },
-    }
-    expect(isBotScopeEnforced(restrictedBot)).toBe(true)
-    expect(isTargetAllowedForBot(restrictedBot, { deviceId: 'unknown-box', projectPath: '/tmp' }, tags)).toBe(false)
-    expect(isTargetAllowedForBot(restrictedBot, { deviceId: 'nas', projectPath: '/srv/proxy-sync' }, tags)).toBe(true)
+    // Flow preflight target 兼容映射旧枚举值
+    expect(flowPreflightTargetSchema.parse('all_devices')).toBe('all_devices')
+    expect(flowPreflightTargetSchema.parse('any_device')).toBe('any_device')
+    expect(flowPreflightTargetSchema.parse('all_scoped_devices')).toBe('all_devices')
+    expect(flowPreflightTargetSchema.parse('any_scoped_device')).toBe('any_device')
+    expect(flowPreflightTargetSchema.parse({ deviceId: 'dev-1' })).toEqual({ deviceId: 'dev-1' })
   })
 
   it('preserves backward-compatible orchestrator/remote schemas', () => {

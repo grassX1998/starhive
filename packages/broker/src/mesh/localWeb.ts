@@ -245,7 +245,7 @@ export class LocalWebService implements WebConfigController {
 
     const botReg = wsRuntime !== null ? new WorkspaceBotRegistryService(wsRuntime) : null
     if (wsRuntime !== null && botReg !== null) {
-      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }), tags: botReg.readTagsRecord() }) } })
+      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }) }) } })
     }
     this.uiHub = new MeshUiHub({
       router: this.router,

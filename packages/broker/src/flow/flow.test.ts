@@ -6,7 +6,6 @@ import {
   STARHIVE_BOT_ID,
   createGenesisStarhiveBot,
   type BotDefinition,
-  type BotTagsRecord,
   type CronJob,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -189,16 +188,10 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
       name: 'Proxy Ops',
       description: '跨机代理运维',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['hk-gw', 'jp-gw'] },
       hostDeviceId: 'hk-gw',
       attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
       createdAt: 1000,
       updatedAt: 1000,
-    }
-    const tags: BotTagsRecord = {
-      version: 1,
-      deviceTags: { 'hk-gw': ['role:proxy'], 'jp-gw': ['role:proxy'] },
-      projectTags: {},
     }
 
     const remoteCheckSpy = vi.fn().mockResolvedValue({
@@ -218,7 +211,6 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
       store,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => tags,
       listKnownDeviceIds: () => ['hk-gw', 'jp-gw'],
       listDeviceProjects: devId => [`/srv/${devId}/proxy`],
       dispatchTask: dispatchTaskSpy,
@@ -240,13 +232,13 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
         {
           id: 'check',
           kind: 'remote_check',
-          target: { tag: 'role:proxy' },
+          target: 'all_devices',
           command: 'echo ok',
         },
         {
           id: 'scout',
           kind: 'dispatch_task',
-          target: { tag: 'role:proxy' },
+          target: 'all_devices',
           mode: 'readonly_scout',
           engine: 'claude',
           promptTemplate: '核查前序输出: {{prev.check.summary}}',
@@ -328,7 +320,6 @@ describe('ScenarioFlowEngine schedule cache', () => {
       store,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
       listKnownDeviceIds: () => ['dev-1'],
       dispatchTask: vi.fn().mockResolvedValue({ chatId: 'c1' }),
       now: () => nowMs,

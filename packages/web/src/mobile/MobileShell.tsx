@@ -1,6 +1,5 @@
 import {
   type BotDefinition,
-  type BotTagsRecord,
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
@@ -61,7 +60,6 @@ export interface MobileShellProps {
   sessionsByDevice: Record<string, readonly SessionInfo[]>
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
-  botTags?: BotTagsRecord
   offlineBotIds?: ReadonlySet<string>
   unifiedAttention?: readonly UnifiedAttentionItem[]
   /** 可选：测试或上层预注入的待确认明细映射。 */
@@ -148,10 +146,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const bots = props.bots ?? []
   const botSummaries = props.botSummaries ?? {}
-  const botTags = useMemo<BotTagsRecord>(
-    () => props.botTags ?? { version: 1, deviceTags: {}, projectTags: {} },
-    [props.botTags],
-  )
   const offlineBotIds = useMemo(() => props.offlineBotIds ?? new Set<string>(), [props.offlineBotIds])
   const { confirmationsByAttentionId, handleConfirmHostRecommended } = useMobileHostConfirmations({
     connection: props.connection,
@@ -375,7 +369,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   allBots={bots}
                   botSummaries={botSummaries}
                   offlineBotIds={offlineBotIds}
-                  tags={botTags}
                   devices={props.devices}
                   projects={props.projects}
                   connection={props.connection}
@@ -593,7 +586,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             {...(quickIdeaBotId !== undefined ? { defaultBotId: quickIdeaBotId } : {})}
             bots={bots}
             offlineBotIds={offlineBotIds}
-            tags={botTags}
             devices={props.devices}
             projects={props.projects}
             connection={props.connection}

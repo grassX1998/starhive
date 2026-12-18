@@ -1,9 +1,6 @@
 import {
   STARHIVE_BOT_ID,
-  isTargetAllowedForBot,
   type BotKind,
-  type BotScope,
-  type BotTagsRecord,
   type HostAgentScope,
   type HostAgentStreamEvent,
 } from '@starhive/protocol'
@@ -79,8 +76,6 @@ export interface CreateToolsBackendDeps {
     kind?: BotKind
     name: string
     hostDeviceId?: string
-    scope?: BotScope
-    getBotTags?: () => BotTagsRecord
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
@@ -105,24 +100,9 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
   const selfDeviceId = deps.remote?.selfDeviceId ?? deps.botContext?.hostDeviceId ?? 'local-self'
   const selfBotId = deps.botContext?.id ?? STARHIVE_BOT_ID
   const selfBotName = deps.botContext?.name ?? 'Starhive'
-  const assertBotTargetAllowed = (targetDeviceId: string, projectPath?: string): void => {
-    const scope = deps.botContext?.scope
-    if (deps.botContext === undefined || scope === undefined || scope.enforceScope !== true) return
-    const tags = deps.botContext.getBotTags?.()
-    const allowed = isTargetAllowedForBot(
-      { hostDeviceId: deps.botContext.hostDeviceId ?? selfDeviceId, scope },
-      { deviceId: targetDeviceId, ...(projectPath !== undefined ? { projectPath } : {}) },
-      tags,
-    )
-    if (!allowed) {
-      throw new Error(
-        `权限拒绝：目标 (${targetDeviceId}${projectPath !== undefined ? `:${projectPath}` : ''}) 不在 Bot「${deps.botContext.name}」显式声明的受限领地内（enforceScope=true）；可使用 delegate_to_bot 转发给对应领域 Bot 协同处理`,
-      )
-    }
-  }
   const remoteHelperDeps = (): RemoteBackendHelperDeps => ({
-    remote: deps.remote!, store: deps.store, confirmations: deps.confirmations, now: deps.now, assertBotTargetAllowed,
-    ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, name: deps.botContext.name, ...(deps.botContext.scope?.enforceScope === true ? { enforceScope: true } : {}) } } : {}),
+    remote: deps.remote!, store: deps.store, confirmations: deps.confirmations, now: deps.now,
+    ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, name: deps.botContext.name } } : {}),
     ...(deps.onTaskArchived !== undefined ? { onTaskArchived: deps.onTaskArchived } : {}),
     ...(deps.onTaskCreated !== undefined ? { onTaskCreated: deps.onTaskCreated } : {}),
     ...(deps.onRemoteTracked !== undefined ? { onRemoteTracked: deps.onRemoteTracked } : {}),
@@ -219,7 +199,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         ? dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options))
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
-      assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
       if (isRemoteDevice(input.deviceId)) {
         const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
@@ -327,8 +306,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       const carry = input.carryUncommitted === 'drop' ? 'none' : input.carryUncommitted
       let res
       if (isRemoteDevice(input.deviceId)) {
-        const tracked = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId)
-        assertBotTargetAllowed(input.deviceId, tracked?.projectPath)
         res = await deps.remote!.cluster.promoteRemoteTask(input.deviceId, {
           chatId: input.chatId,
           ...(input.targetMode !== undefined ? { targetMode: input.targetMode } : {}),
@@ -343,8 +320,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(deps.botContext !== undefined ? { callerBotId: deps.botContext.id } : {}),
         })
       } else {
-        const ref = await deps.taskBridge.resolveTaskRef(input.chatId)
-        assertBotTargetAllowed(selfDeviceId, ref?.projectPath)
         res = await deps.taskBridge.promoteTaskWorkspace(input)
       }
       if (res.promoted) {
@@ -422,18 +397,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     resumeTaskDelivery: async input => {
       if (isRemoteDevice(input.deviceId)) {
         const tracked = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId)
-        let targetProjectPath = tracked?.projectPath
-        if (deps.botContext?.scope?.enforceScope === true && targetProjectPath === undefined) {
-          assertBotTargetAllowed(input.deviceId)
-          const detail = await deps.remote!.cluster.getRemoteTaskDetail(
-            input.deviceId,
-            input.chatId,
-          )
-          if (typeof detail.projectPath === 'string' && detail.projectPath.length > 0) {
-            targetProjectPath = detail.projectPath
-          }
-        }
-        assertBotTargetAllowed(input.deviceId, targetProjectPath)
+        const targetProjectPath = tracked?.projectPath
         const res = await deps.remote!.cluster.resumeRemoteTaskDelivery(input.deviceId, {
           chatId: input.chatId,
           ...(input.reason !== undefined ? { reason: input.reason } : {}),
@@ -454,12 +418,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           })
         }
         return res
-      }
-      const ref = await deps.taskBridge.resolveTaskRef(input.chatId)
-      if (ref !== null) {
-        assertBotTargetAllowed(selfDeviceId, ref.projectPath)
-      } else {
-        assertBotTargetAllowed(selfDeviceId)
       }
       const res = await deps.taskBridge.resumeTaskDelivery({
         chatId: input.chatId,
@@ -531,7 +489,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     memory: createHostMemoryToolsBridge({
       memoryStore: deps.memoryStore,
       actor: buildMemoryActor({
-        ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, kind: deps.botContext.kind ?? 'scenario', name: deps.botContext.name, description: '', personaPrompt: '', ...(deps.botContext.hostDeviceId !== undefined ? { hostDeviceId: deps.botContext.hostDeviceId } : {}), ...(deps.botContext.scope !== undefined ? { scope: deps.botContext.scope } : {}), ...(deps.botContext.getBotTags !== undefined ? { getBotTags: deps.botContext.getBotTags } : {}) } } : {}),
+        ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, kind: deps.botContext.kind ?? 'scenario', name: deps.botContext.name, description: '', personaPrompt: '', ...(deps.botContext.hostDeviceId !== undefined ? { hostDeviceId: deps.botContext.hostDeviceId } : {}) } } : {}),
         listManagedProjects: deps.listManagedProjects,
       }),
       ...(deps.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: deps.onBotMemoryMutated } : {}),
@@ -581,7 +539,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       if (isRemoteDevice(input.deviceId)) {
         return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, input)
       }
-      assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       const created = await deps.taskBridge.createTask({
         projectPath: workspacePath, title: input.title, prompt: input.prompt,
@@ -602,12 +559,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }),
       deviceWorkspaceReady: true,
     }),
-    canManageSkillSources: () => {
-      if (deps.botContext?.scope?.enforceScope === true && deps.botContext.kind !== 'starhive') {
-        return false
-      }
-      return deps.getWorkspaceAgentConfig?.()?.canWrite() === true
-    },
+    canManageSkillSources: () => deps.getWorkspaceAgentConfig?.()?.canWrite() === true,
     listSkillSources: () => listSkillSourcesAdmin(skillDeps),
     upsertSkillSource: input => upsertSkillSourceAdmin(skillDeps, input),
     syncSkillSource: sourceId => syncSkillSourceAdmin(skillDeps, sourceId),

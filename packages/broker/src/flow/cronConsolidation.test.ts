@@ -141,7 +141,6 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
       store,
       listHostedBots: () => [],
       getBot: () => undefined,
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: 1 }),
       listKnownDeviceIds: () => ['dev-1'],
       dispatchTask: async () => ({ chatId: 'c1' }),
     })

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
+  STARHIVE_BOT_ID, scenarioFlowUpsertInputSchema,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
   type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
@@ -150,10 +150,10 @@ export class BotInstanceStore {
 const INPLACE_CONFLICT_RE = /INPLACE_LOCKED:([^:]+):(.+)$/
 
 /**
- * 多实例统一 Bot 管理器（承载本节点作为宿主的全部 `starhive` / `scenario` / `host` Bot）：
+ * 多实例统一 Bot 管理器（承载本节点作为宿主的全部 `starhive` / `scenario` Bot）：
  * - 每个 Broker 仅加载并运行 `bot.hostDeviceId === selfDeviceId` 的活跃 Bot；
- * - 统一执行领地范围预检（`isTargetInBotScope`），并向本机或远端 Peer 透传 `callerBotId` / `callerBotName`；
- * - 发生重叠领地 `inplace` 写锁冲突时，自动解析占用方 Task 的 `orchestrator.botName` 便于排障与协作提示。
+ * - 向本机或远端 Peer 透传 `callerBotId` / `callerBotName`；
+ * - 发生 `inplace` 写锁冲突时，自动解析占用方 Task 的 `orchestrator.botName` 便于排障与协作提示。
  */
 export class BotManager {
   readonly store: BotInstanceStore
@@ -501,20 +501,6 @@ export class BotManager {
     return bot
   }
 
-  /** 校验指定目标（设备 + 项目路径）是否在指定 Bot 的受限领地范围内。 */
-  assertBotTargetAllowed(botId: string, targetDeviceId: string, projectPath?: string): void {
-    const bot = this.deps.registry.getBot(botId)
-    if (bot === undefined || bot.archived === true) return
-    if (bot.scope?.enforceScope !== true) return
-    const tags = this.deps.registry.readTagsRecord()
-    if (!isTargetAllowedForBot(bot, { deviceId: targetDeviceId, ...(projectPath !== undefined ? { projectPath } : {}) }, tags)) {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `权限拒绝：目标 (${targetDeviceId}${projectPath !== undefined ? `:${projectPath}` : ''}) 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`,
-      )
-    }
-  }
-
   readBotMemory(botId: string): string {
     this.requireHostedBot(botId)
     const localIdx = this.memoryStore.readIndex({ kind: 'bot', botId })
@@ -552,15 +538,11 @@ export class BotManager {
   }
 
   /**
-   * 以指定 Bot 身份在其领地内派发任务（支持本机与跨机受控横向派发），
+   * 以指定 Bot 身份派发任务（支持本机与跨机横向派发），
    * 自动注入 `orchestrator.botId` / `orchestrator.botName`，并在 `inplace` 锁冲突时附带占用方 Bot 信息。
    */
   async dispatchTask(input: BotDispatchTaskInput): Promise<HostAgentRemoteTaskCreateResponse> {
     const bot = this.requireHostedBot(input.botId)
-    const tags = this.deps.registry.readTagsRecord()
-    if (!isTargetAllowedForBot(bot, { deviceId: input.targetDeviceId, projectPath: input.projectPath }, tags)) {
-      throw new BrokerRequestError('UNAUTHORIZED', `目标 (${input.targetDeviceId}:${input.projectPath}) 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`)
-    }
     this.store.touchInteraction(bot.id, this.now().getTime())
     const common = {
       projectPath: input.projectPath, title: input.title, prompt: input.prompt,

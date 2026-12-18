@@ -79,7 +79,6 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       avatar: '💾',
       description: '存储巡检',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['d-1'] },
       hostDeviceId: 'd-1',
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1000,
@@ -92,7 +91,6 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       avatar: '🧭',
       description: '代理运维',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['d-2'] },
       hostDeviceId: 'd-2',
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1000,
@@ -403,7 +401,6 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       avatar: '⚙️',
       description: '流水线巡检',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['d-1'] },
       hostDeviceId: 'd-1',
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1000,
@@ -416,7 +413,6 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       avatar: '🚨',
       description: '异常排查',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['d-1'] },
       hostDeviceId: 'd-1',
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1000,
@@ -497,7 +493,6 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       description: `${name} 场景`,
       personaPrompt: '',
       hostDeviceId,
-      scope: { mode: 'scoped' },
     })
     const runBot = baseBot('bot:scn_run', '研发 Bot')
     const idleBot = baseBot('bot:scn_idle', '巡检 Bot')

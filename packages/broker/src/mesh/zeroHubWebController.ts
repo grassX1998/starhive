@@ -337,15 +337,10 @@ export function createZeroHubWebController(
       : {}),
     listBots: () => ({
       bots: botRegistry.listBots({ includeArchived: false }),
-      tags: botRegistry.readTagsRecord(),
     }),
     getBot: botId => botRegistry.getBot(botId),
     upsertBot: input => botRegistry.upsertBot(input),
     archiveBot: botId => botRegistry.archiveBot(botId),
-    putBotTags: input =>
-      input.target === 'device'
-        ? botRegistry.setDeviceTags(input.deviceId, input.tags)
-        : botRegistry.setProjectTags(input.deviceId, input.projectPath, input.tags),
     issueOnboardingSshCredential: input => onboarding.credentialStore.issue(input),
     probeOnboardingNode: target => onboarding.probeRemoteNode(target),
     onboardRemoteNode: req => onboarding.onboardRemoteNode(req),
@@ -402,7 +397,6 @@ export function createDelegatingZeroHubWebController(
     getBot: botId => requireMethod('getBot')(botId),
     upsertBot: input => requireMethod('upsertBot')(input),
     archiveBot: botId => requireMethod('archiveBot')(botId),
-    putBotTags: input => requireMethod('putBotTags')(input),
     issueOnboardingSshCredential: input => requireMethod('issueOnboardingSshCredential')(input),
     probeOnboardingNode: target => requireMethod('probeOnboardingNode')(target),
     onboardRemoteNode: req => requireMethod('onboardRemoteNode')(req),

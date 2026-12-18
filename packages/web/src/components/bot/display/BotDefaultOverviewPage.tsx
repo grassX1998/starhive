@@ -283,14 +283,8 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
 
         <div className={shellStyles.heroGovRow} data-testid="bot-governance-row">
           <div className={shellStyles.govItems}>
-            <span>
-              {bot.scope.mode === 'cluster'
-                ? `全集群 ${onlineDevices.length}/${devices.length} 在线`
-                : `领地项目 ${scopedProjects.length}`}
-            </span>
-            {bot.scope.mode === 'cluster' ? (
-              <span>· {isStarhive ? '纳管项目' : '领地项目'} {scopedProjects.length}</span>
-            ) : null}
+            <span>{`全集群 ${onlineDevices.length}/${devices.length} 在线`}</span>
+            <span>· 纳管项目 {scopedProjects.length}</span>
             {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
             {overlappingBots.length > 0 ? <span>· 同领地协作 {overlappingBots.length} Bot</span> : null}
             <span>· 待调研 Idea {backlogIdeaCount}</span>
@@ -338,20 +332,9 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                 ) : null}
               </div>
               <div>
-                宿主设备：<strong className={shellStyles.govStrong}>{hostName}</strong> ({hostOffline ? '离线' : '在线'}) · 领地模式：
-                {bot.scope.mode === 'cluster'
-                  ? `全集群设备与项目（${devices.length} 台设备）`
-                  : `${scopedProjects.length} 个匹配项目`}
+                宿主设备：<strong className={shellStyles.govStrong}>{hostName}</strong> ({hostOffline ? '离线' : '在线'}) · 覆盖范围：
+                {`全集群设备与项目（${devices.length} 台设备 / ${scopedProjects.length} 个项目）`}
               </div>
-              {(bot.scope.tags ?? []).length > 0 ? (
-                <div className={shellStyles.tagWrap}>
-                  {(bot.scope.tags ?? []).map(tag => (
-                    <span key={tag} className={hostStyles.pill}>
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
               {scopedProjects.length > 0 ? (
                 <div className={shellStyles.tagWrap}>
                   {scopedProjects.slice(0, 8).map(proj => (

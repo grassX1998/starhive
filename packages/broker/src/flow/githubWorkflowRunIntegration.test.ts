@@ -134,7 +134,6 @@ function makeBot(id = 'bot:scenario:ci'): BotDefinition {
     name: 'CI Guardian Bot',
     description: '主分支 CI/CD 失败自反馈与诊断',
     hostDeviceId: 'dev-1',
-    scope: { mode: 'scoped', deviceIds: ['dev-1'] },
     attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
     personaPrompt: '',
     createdAt: Date.now(),
@@ -218,7 +217,6 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
       store,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: { 'dev-1': [] }, projectTags: {}, updatedAt: 0 }),
       listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask: async input => {

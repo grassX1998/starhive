@@ -100,7 +100,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
             bot: {
               kind: 'scenario',
               name: 'NAS 运维管家',
-              scope: { mode: 'scoped', deviceIds: ['root-node'] },
               hostDeviceId: 'root-node',
             },
             initialFlows: [],
@@ -227,7 +226,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     render(
       <BotEditorModal
         allBots={[]}
-        tags={{ version: 1, deviceTags: {}, projectTags: {} }}
         devices={devices}
         projects={[]}
         onSubmit={vi.fn().mockResolvedValue(undefined)}
@@ -336,7 +334,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       description: '',
       personaPrompt: '',
       hostDeviceId: 'root-node',
-      scope: { mode: 'cluster' },
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1,
       updatedAt: 1,

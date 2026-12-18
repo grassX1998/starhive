@@ -4,8 +4,6 @@ import {
   listActiveScenarioBotIdsFromBots,
   summarizeBotBoardCounts,
   type BotDefinition,
-  type BotTagsPutRequest,
-  type BotTagsRecord,
   type BotUpsertInput,
   type HostAgentSummary,
 } from '@starhive/protocol'
@@ -17,7 +15,6 @@ import type { AuthState } from '../state/appState'
 
 export interface UseBotsResult {
   bots: BotDefinition[]
-  tags: BotTagsRecord
   summaries: Record<string, HostAgentSummary>
   offlineBotIds: ReadonlySet<string>
   loading: boolean
@@ -25,10 +22,7 @@ export interface UseBotsResult {
   refresh: () => Promise<void>
   upsertBot: (input: BotUpsertInput) => Promise<BotDefinition>
   archiveBot: (botId: string) => Promise<BotDefinition>
-  putBotTags: (input: BotTagsPutRequest) => Promise<BotTagsRecord>
 }
-
-const EMPTY_TAGS: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
 
 /**
  * 加载并实时同步集群 Scenario Bot 注册表（`/api/bots` + `bots.changed`）与各 Bot 运行摘要（`bot.listSummaries` + `bot.event`）。
@@ -42,7 +36,6 @@ export function useBots(
   const [bots, setBots] = useState<BotDefinition[]>([])
   const botsRef = useRef<BotDefinition[]>([])
   botsRef.current = bots
-  const [tags, setTags] = useState<BotTagsRecord>(EMPTY_TAGS)
   const [summaries, setSummaries] = useState<Record<string, HostAgentSummary>>({})
   const [offlineBotIds, setOfflineBotIds] = useState<ReadonlySet<string>>(() => new Set())
   const [loading, setLoading] = useState(false)
@@ -77,7 +70,6 @@ export function useBots(
     try {
       const res = await api.bots.listBots()
       setBots(res.bots)
-      setTags(res.tags)
     } catch {
       // 非 Zero-Hub 节点或旧版 web-server 降级为空列表
     } finally {
@@ -92,7 +84,6 @@ export function useBots(
   useEffect(() => {
     if (auth !== 'authed') {
       setBots([])
-      setTags(EMPTY_TAGS)
       setSummaries({})
       setOfflineBotIds(new Set())
       setLoaded(false)
@@ -107,7 +98,6 @@ export function useBots(
     const unsubscribe = connection.subscribe(event => {
       if (event.type === 'bots-changed') {
         setBots(event.bots)
-        setTags(event.tags)
         void refreshSummaries(connection)
         return
       }
@@ -236,18 +226,8 @@ export function useBots(
     [api],
   )
 
-  const putBotTags = useCallback(
-    async (input: BotTagsPutRequest): Promise<BotTagsRecord> => {
-      const res = await api.bots.putBotTags(input)
-      setTags(res.tags)
-      return res.tags
-    },
-    [api],
-  )
-
   return {
     bots,
-    tags,
     summaries,
     offlineBotIds,
     loading,
@@ -255,6 +235,5 @@ export function useBots(
     refresh,
     upsertBot,
     archiveBot,
-    putBotTags,
   }
 }

@@ -322,9 +322,9 @@ export function App(props: AppProps): ReactNode {
     () =>
       collectPendingHostAttention({
         projects: ws.projects,
-        bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags, offlineBotIds: botShell.offlineBotIds,
+        bots: botShell.bots, botSummaries: botShell.summaries, offlineBotIds: botShell.offlineBotIds,
       }),
-    [botShell.bots, botShell.offlineBotIds, botShell.summaries, botShell.tags, ws.projects],
+    [botShell.bots, botShell.offlineBotIds, botShell.summaries, ws.projects],
   )
   const {
     showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
@@ -363,7 +363,7 @@ export function App(props: AppProps): ReactNode {
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
-    bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags,
+    bots: botShell.bots, botSummaries: botShell.summaries,
     offlineBotIds: botShell.offlineBotIds,
     unifiedAttention, canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
@@ -515,7 +515,6 @@ export function App(props: AppProps): ReactNode {
           onRunExec={ops.runExec}
           onKillExec={ops.killExec}
           bots={botShell.bots}
-          botTags={botShell.tags}
           returnToBot={botShell.returnToBot}
           onActivateBot={botShell.activateBot}
           onCreateBot={botShell.openCreateModal}
@@ -628,7 +627,7 @@ export function App(props: AppProps): ReactNode {
       />
 
       {botShell.editor.open ? (
-        <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} tags={botShell.tags} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
+        <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
       ) : null}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </BotForwardContext.Provider>

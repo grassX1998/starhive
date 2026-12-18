@@ -1,6 +1,5 @@
 import type {
   BotDefinition,
-  BotTagsRecord,
   ChatSummary,
   DeviceSummary,
   HostAgentSummary,
@@ -42,7 +41,6 @@ export interface AppEntryGateProps {
   sessionsByDevice: Record<string, readonly SessionInfo[]>
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
-  botTags?: BotTagsRecord
   offlineBotIds?: ReadonlySet<string>
   unifiedAttention?: readonly UnifiedAttentionItem[]
   canWrite: boolean
@@ -113,7 +111,6 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             sessionsByDevice={props.sessionsByDevice}
             {...(props.bots !== undefined ? { bots: props.bots } : {})}
             {...(props.botSummaries !== undefined ? { botSummaries: props.botSummaries } : {})}
-            {...(props.botTags !== undefined ? { botTags: props.botTags } : {})}
             {...(props.offlineBotIds !== undefined ? { offlineBotIds: props.offlineBotIds } : {})}
             {...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {})}
             canWrite={props.canWrite}

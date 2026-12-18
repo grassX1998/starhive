@@ -53,7 +53,10 @@ function extractInitialStep(flow?: ScenarioFlow) {
     return { stepKind: 'remote_check' as EditorStepKind, projectPath: '', taskMode: 'readonly_scout' as const, engine: DEFAULT_ENGINE as EngineName, promptTemplate: DEFAULT_SCOUT_PROMPT, command: first.command }
   }
   if (first?.kind === 'dispatch_task') {
-    const projectPath = 'projectPath' in first.target && first.target.projectPath !== undefined ? first.target.projectPath : ''
+    const projectPath =
+      typeof first.target === 'object' && 'projectPath' in first.target && first.target.projectPath !== undefined
+        ? first.target.projectPath
+        : ''
     return { stepKind: 'dispatch_task' as EditorStepKind, projectPath, taskMode: first.mode, engine: first.engine, promptTemplate: first.promptTemplate, command: '' }
   }
   return { stepKind: 'dispatch_task' as EditorStepKind, projectPath: '', taskMode: 'readonly_scout' as const, engine: DEFAULT_ENGINE as EngineName, promptTemplate: DEFAULT_SCOUT_PROMPT, command: '' }

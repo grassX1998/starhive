@@ -20,8 +20,6 @@ import { isTaskOwnedByBot } from '../hostAgent/taskBridgeHelpers.js'
 import { dispatchBrokerControlAction } from '../mesh/clientMeshHelpers.js'
 import {
   assertPeerRequestAuthorized,
-  createBotProjectFilter,
-  createLocalChatProjectPathResolver,
   verifyAuthorizedBotLateralCaller,
 } from '../mesh/peerAuthz.js'
 import { dispatchMeshRequest } from '../rpc/meshHandlers.js'
@@ -110,16 +108,12 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     expect(genesis?.hostDeviceId).toBe('dev-root')
     expect(rootWs.getConfig(WORKSPACE_BOTS_REGISTRY_KEY)).toBeDefined()
 
-    // 2. Root 创建宿主在 untrusted 设备 ivo-wsl 上的 Scenario Bot
+    // 2. Root 创建宿主在 ivo-wsl 上的 Scenario Bot（无领地全集群放行）
     const ivoBot = await rootReg.upsertBot({
       id: 'bot:scn_ivo_dev',
       kind: 'scenario',
       name: 'Ivo Dev Bot',
       hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
-      },
     })
     expect(ivoBot.hostDeviceId).toBe('ivo-wsl')
 
@@ -128,7 +122,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       kind: 'scenario',
       name: 'Member Created Bot',
       hostDeviceId: 'ivo-wsl',
-      scope: { mode: 'cluster' },
     })
     expect(memberBot.hostDeviceId).toBe('ivo-wsl')
 
@@ -211,7 +204,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     expect(syncedOnWsl?.hostDeviceId).toBe('dev-root')
   })
 
-  it('enforces member parity, enforceScope=true boundaries, and host binding while rejecting revoked/unknown peers', async () => {
+  it('enforces member parity and host binding while allowing unrestricted cross-cluster bot calls and rejecting revoked/unknown peers', async () => {
     const { rootWs, nasWs, syncAll } = setupThreeNodeCluster()
     const rootReg = new WorkspaceBotRegistryService(rootWs)
     await rootReg.upsertBot({
@@ -219,22 +212,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       kind: 'scenario',
       name: 'Ivo Dev Bot',
       hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
-        excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
-        enforceScope: true,
-      },
-    })
-    await rootReg.upsertBot({
-      id: 'bot:scn_ivo_open',
-      kind: 'scenario',
-      name: 'Ivo Open Bot',
-      hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
-      },
     })
     syncAll()
 
@@ -261,12 +238,12 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       ).toThrow(/已吊销|未授权/)
     }
 
-    // B. 合法 callerBotId + 宿主绑定匹配 + 领地内 → 放行
+    // B. 无领地 Scenario Bot 访问任意集群设备与项目均放行
     expect(() =>
       assertPeerRequestAuthorized({
         frame: makeFrame('hostAgent.remote.taskCreate', {
           callerBotId: 'bot:scn_ivo_dev',
-          projectPath: '/srv/infra',
+          projectPath: '/srv/other',
           title: 'sync',
           prompt: 'run',
         }),
@@ -276,145 +253,24 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       }),
     ).not.toThrow()
 
-    // C. 显式开启 enforceScope=true 的 Bot 访问越界项目 → 拒绝；未开启 enforceScope 的 Bot 放行
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('hostAgent.remote.taskCreate', {
-          callerBotId: 'bot:scn_ivo_dev',
-          projectPath: '/srv/other',
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'nas-box',
-        workspace: nasWs,
-      }),
-    ).toThrow(/领地范围/)
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('hostAgent.remote.taskCreate', {
-          callerBotId: 'bot:scn_ivo_open',
-          projectPath: '/srv/other',
-        }),
-        peerDeviceId: 'ivo-wsl',
-        selfDeviceId: 'nas-box',
-        workspace: nasWs,
-      }),
-    ).not.toThrow()
-
-    // D. 冒充其他宿主上的 enforceScope Bot（nas-box 冒充 ivo-wsl 的 Bot）→ 拒绝
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: makeFrame('hostAgent.remote.board', {
-          callerBotId: 'bot:scn_ivo_dev',
-        }),
+    // C. verifyAuthorizedBotLateralCaller 保留宿主绑定校验，拒绝跨宿主冒充
+    expect(
+      verifyAuthorizedBotLateralCaller({
+        workspace: rootWs,
         peerDeviceId: 'nas-box',
         selfDeviceId: 'dev-root',
-        workspace: rootWs,
+        callerBotId: 'bot:scn_ivo_dev',
+        op: 'hostAgent.remote.board',
       }),
-    ).toThrow(/宿主绑定/)
+    ).toMatchObject({ allowed: false, reason: expect.stringContaining('宿主绑定') })
 
-    // E. flow.remoteCheck 未协商 bot.v1 时 router 层拒绝
+    // D. flow.remoteCheck 未协商 bot.v1 时 router 层拒绝
     await expect(
       dispatchBrokerRequest(
         makeFrame('flow.remoteCheck', { command: 'echo ok' }),
         { negotiated: [] } as unknown as BrokerDispatchContext,
       ),
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
-  })
-
-  it('enforces object-level chatId scope & excludeProjects authz and narrows projectless allowlist for scoped bots', async () => {
-    const { rootWs, nasDir, nasWs, syncAll } = setupThreeNodeCluster()
-    const rootReg = new WorkspaceBotRegistryService(rootWs)
-    await rootReg.upsertBot({
-      id: 'bot:scn_ivo_dev',
-      kind: 'scenario',
-      name: 'Ivo Dev Bot',
-      hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        deviceIds: ['nas-box'],
-        excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
-        enforceScope: true,
-      },
-    })
-    await rootReg.upsertBot({
-      id: 'bot:scn_narrow',
-      kind: 'scenario',
-      name: 'Narrow Bot',
-      hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
-        enforceScope: true,
-      },
-    })
-    syncAll()
-
-    const nowIso = new Date().toISOString()
-    for (const [chatId, projectPath, cwd] of [
-      ['chatallowed1', '/srv/infra', '/srv/infra'],
-      ['chatsecret01', '/srv/secret', '/srv/secret'],
-      ['chatother001', undefined, '/srv/other'],
-    ] as const) {
-      await writeChatMeta(nasDir, {
-        chatId,
-        engine: 'claude',
-        mode: 'default',
-        cwd,
-        ...(projectPath !== undefined ? { projectPath } : {}),
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      } as never)
-    }
-
-    const resolveChatProjectPath = createLocalChatProjectPathResolver(nasDir)
-    const makeFrame = (op: string, body: Record<string, unknown>): BrokerRequestFrame =>
-      ({ t: 'req', id: 'req-obj', op, body }) as unknown as BrokerRequestFrame
-
-    // 1. 领地内 chatId 放行
-    for (const op of ['chat.send', 'task.mergeLocal']) {
-      expect(() =>
-        assertPeerRequestAuthorized({
-          frame: makeFrame(op, { callerBotId: 'bot:scn_narrow', chatId: 'chatallowed1' }),
-          peerDeviceId: 'ivo-wsl',
-          selfDeviceId: 'nas-box',
-          workspace: nasWs,
-          resolveChatProjectPath,
-        }),
-      ).not.toThrow()
-    }
-
-    // 2. excludeProjects 与领地外 chatId（含伪造合法 projectPath 绕过尝试）一律拒绝
-    for (const [botId, op, body] of [
-      ['bot:scn_ivo_dev', 'chat.send', { chatId: 'chatsecret01' }],
-      ['bot:scn_ivo_dev', 'chat.approve', { chatId: 'chatsecret01' }],
-      ['bot:scn_ivo_dev', 'task.mergeLocal', { chatId: 'chatsecret01' }],
-      ['bot:scn_ivo_dev', 'task.rollback', { chatId: 'chatsecret01', projectPath: '/srv/infra' }],
-      ['bot:scn_narrow', 'chat.send', { chatId: 'chatother001' }],
-      ['bot:scn_narrow', 'task.mergeLocal', { chatId: 'chatother001' }],
-    ] as const) {
-      expect(() =>
-        assertPeerRequestAuthorized({
-          frame: makeFrame(op, { callerBotId: botId, ...body }),
-          peerDeviceId: 'ivo-wsl',
-          selfDeviceId: 'nas-box',
-          workspace: nasWs,
-          resolveChatProjectPath,
-        }),
-      ).toThrow(/受控 Bot 领地鉴权拒绝/)
-    }
-
-    // 3. 只读发现白名单无 projectPath 仍放行
-    for (const op of ['projects.list', 'hostAgent.remote.board', 'chat.list']) {
-      expect(() =>
-        assertPeerRequestAuthorized({
-          frame: makeFrame(op, { callerBotId: 'bot:scn_narrow' }),
-          peerDeviceId: 'ivo-wsl',
-          selfDeviceId: 'nas-box',
-          workspace: nasWs,
-          resolveChatProjectPath,
-        }),
-      ).not.toThrow()
-    }
   })
 
   it('allows authorized Scenario Bot to create remote tasks with botId attribution and enriches inplace lock conflicts', async () => {
@@ -425,14 +281,12 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       kind: 'scenario',
       name: 'NAS 管家',
       hostDeviceId: 'nas-box',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }] },
     })
     await rootReg.upsertBot({
       id: 'bot:scn_proxy',
       kind: 'scenario',
       name: 'Proxy Ops',
       hostDeviceId: 'ivo-wsl',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }] },
     })
     syncAll()
 
@@ -780,156 +634,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     })
   })
 
-  it('filters handleBoard, projects.list, and chat.list responses when caller bot has enforceScope=true', async () => {
-    const { rootWs, nasDir, nasWs, syncAll } = setupThreeNodeCluster()
-    const rootReg = new WorkspaceBotRegistryService(rootWs)
-    await rootReg.upsertBot({
-      id: 'bot:scn_scoped_reader',
-      kind: 'scenario',
-      name: 'Scoped Reader',
-      hostDeviceId: 'ivo-wsl',
-      scope: {
-        mode: 'scoped',
-        deviceIds: ['nas-box'],
-        excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
-        enforceScope: true,
-      },
-    })
-    syncAll()
-
-    const bot = new WorkspaceBotRegistryService(nasWs).getBot('bot:scn_scoped_reader')!
-    const isProjectAllowed = createBotProjectFilter({
-      bot,
-      selfDeviceId: 'nas-box',
-      workspace: nasWs,
-    })
-    expect(isProjectAllowed).toBeDefined()
-
-    // 1. HostRemoteRpcHandler.handleBoard 过滤 managedProjects / activeTasks / pendingDecisions / projectOverviews / pendingTaskConfirmations
-    const nowIso = new Date().toISOString()
-    const handler = new HostRemoteRpcHandler({
-      brokerRoot: nasDir,
-      selfDeviceId: 'nas-box',
-      hostname: 'nas-box',
-      confirmations: new TaskConfirmationStore(nasDir),
-      ownerGuard: new HostOwnerGuard({ selfDeviceId: 'nas-box', hasActivePeer: () => true }),
-      listManagedProjects: () => ['/srv/infra', '/srv/secret'],
-      isAuthorizedBotCaller: input =>
-        verifyAuthorizedBotLateralCaller({
-          workspace: nasWs,
-          selfDeviceId: 'nas-box',
-          ...input,
-        }).allowed,
-      taskBridge: {
-        buildStateBoard: async () => ({
-          generatedAt: nowIso,
-          scope: { kind: 'device' },
-          activeTasks: [
-            { chatId: 'c1', title: 'ok', engine: 'claude', projectPath: '/srv/infra', turnState: 'idle', updatedAt: nowIso },
-            { chatId: 'c2', title: 'secret', engine: 'claude', projectPath: '/srv/secret', turnState: 'idle', updatedAt: nowIso },
-          ],
-          pendingDecisions: [
-            { chatId: 'c1', taskTitle: 'ok', projectPath: '/srv/infra', kind: 'approval', requestId: 'r1', summary: 's1', createdAt: nowIso },
-            { chatId: 'c2', taskTitle: 'secret', projectPath: '/srv/secret', kind: 'approval', requestId: 'r2', summary: 's2', createdAt: nowIso },
-          ],
-          pendingTaskConfirmations: [
-            {
-              id: 'conf1',
-              taskRef: { chatId: 'c1', title: 'ok', projectPath: '/srv/infra' },
-              category: 'review_result',
-              state: 'pending',
-              summary: 's1',
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            },
-            {
-              id: 'conf2',
-              taskRef: { chatId: 'c2', title: 'secret', projectPath: '/srv/secret' },
-              category: 'review_result',
-              state: 'pending',
-              summary: 's2',
-              createdAt: nowIso,
-              updatedAt: nowIso,
-            },
-          ],
-          projectOverviews: [
-            { projectPath: '/srv/infra', hostId: 'device:self', activeTasks: 1, blockedDecisions: 1, pendingProposals: 0, enabledCrons: 0 },
-            { projectPath: '/srv/secret', hostId: 'device:self', activeTasks: 1, blockedDecisions: 1, pendingProposals: 0, enabledCrons: 0 },
-          ],
-          pendingProposalsCount: 0,
-          enabledCronsCount: 0,
-        }),
-      } as unknown as HostTaskBridge,
-    })
-
-    const boardRes = (await handler.dispatch(
-      'hostAgent.remote.board',
-      { callerBotId: 'bot:scn_scoped_reader' },
-      { peer: { deviceId: 'ivo-wsl', role: 'member' } },
-    )) as {
-      managedProjects: string[]
-      board: {
-        activeTasks: Array<{ chatId: string }>
-        pendingDecisions: Array<{ chatId: string }>
-        pendingTaskConfirmations?: Array<{ id: string }>
-        projectOverviews?: Array<{ projectPath: string }>
-      }
-    }
-    expect(boardRes.managedProjects).toEqual(['/srv/infra'])
-    expect(boardRes.board.activeTasks.map(t => t.chatId)).toEqual(['c1'])
-    expect(boardRes.board.pendingDecisions.map(d => d.chatId)).toEqual(['c1'])
-    expect(boardRes.board.pendingTaskConfirmations?.map(c => c.id)).toEqual(['conf1'])
-    expect(boardRes.board.projectOverviews?.map(p => p.projectPath)).toEqual(['/srv/infra'])
-
-    // 显式请求被排除项目的 board（含 /. 穿越尝试）被拒绝
-    await expect(
-      handler.dispatch(
-        'hostAgent.remote.board',
-        { callerBotId: 'bot:scn_scoped_reader', projectPath: '/srv/secret/.' },
-        { peer: { deviceId: 'ivo-wsl', role: 'member' } },
-      ),
-    ).rejects.toThrow(/权限拒绝|无权访问/)
-
-    // 2. projects.list 过滤越界/排除项目
-    const projRes = (await dispatchMeshRequest(
-      { t: 'req', id: 'p1', op: 'projects.list', body: {} } as unknown as BrokerRequestFrame,
-      {
-        negotiated: ['mesh.v1'],
-        projects: {
-          list: () => [
-            { path: '/srv/infra', addedAt: nowIso },
-            { path: '/srv/secret', addedAt: nowIso },
-            { path: '/srv/secret/.', addedAt: nowIso },
-          ],
-        } as never,
-        localUsage: null,
-        isProjectAllowed,
-      },
-    )) as { projects: Array<{ path: string }> }
-    expect(projRes.projects.map(p => p.path)).toEqual(['/srv/infra'])
-
-    // 3. chat.list 过滤越界/排除项目
-    const chatRes = (await dispatchBrokerRequest(
-      { t: 'req', id: 'c1', op: 'chat.list', body: {} } as unknown as BrokerRequestFrame,
-      {
-        negotiated: ['chat.v2', 'chat.v3'],
-        chatCapable: true,
-        hasFeature: () => true,
-        isProjectAllowed,
-        chat: {
-          dispatch: async () => ({
-            chats: [
-              { chatId: 'ok1', cwd: '/srv/infra', projectPath: '/srv/infra', engine: 'claude', mode: 'default', turnState: 'idle', createdAt: nowIso, updatedAt: nowIso },
-              { chatId: 'sec1', cwd: '/srv/secret', projectPath: '/srv/secret', engine: 'claude', mode: 'default', turnState: 'idle', createdAt: nowIso, updatedAt: nowIso },
-              { chatId: 'sec2', cwd: '/srv/infra/../secret', engine: 'claude', mode: 'default', turnState: 'idle', createdAt: nowIso, updatedAt: nowIso },
-            ],
-          }),
-        } as unknown as ChatManager,
-      } as unknown as BrokerDispatchContext,
-    )) as { chats: Array<{ chatId: string }> }
-    expect(chatRes.chats.map(c => c.chatId)).toEqual(['ok1'])
-  })
-
   it('tracks Scenario Bot busy/active counts and drains active turns gracefully before update exit', async () => {
     const dir = makeTempDir('starhive-bot-drain-')
     const { runtime: ws } = await WorkspaceRuntime.initRoot({
@@ -945,7 +649,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         kind: 'scenario',
         name: 'Drain Guard Bot',
         hostDeviceId: 'dev-root',
-        scope: { mode: 'cluster' },
       })
 
       let releaseDrain!: () => void

@@ -9,7 +9,6 @@ import {
   createGenesisStarhiveBot,
   telemetryClusterReportSchema,
   type BotDefinition,
-  type BotTagsRecord,
   type BrokerRequestFrame,
   type DeviceSummary,
   type TelemetryPullClustersBody,
@@ -58,7 +57,6 @@ function makeScenarioBot(overrides: Partial<BotDefinition> & { id: string; hostD
     name: overrides.id,
     description: '',
     personaPrompt: '',
-    scope: { mode: 'scoped' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1,
     updatedAt: 1,
@@ -121,7 +119,6 @@ function makeMockPeerPool(input: {
 }
 
 describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重', () => {
-  const emptyTags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
 
   it('TelemetryClusterReport 严禁自由 instruction/proposedPlan 字段，Pull 服务端严格清洗并受 ≤8KB 预算裁切', () => {
     const baseReport = {
@@ -343,7 +340,6 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [starhiveBot, platformBot],
-      getTags: () => emptyTags,
       resolveLocalBotTarget: botId =>
         botId === platformBot.id
           ? {
@@ -531,7 +527,6 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [starhiveBot, platformBot],
-      getTags: () => emptyTags,
       resolveLocalBotTarget: botId =>
         botId === platformBot.id
           ? {
@@ -716,7 +711,6 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [createGenesisStarhiveBot('dev-root'), platformBot],
-      getTags: () => emptyTags,
       resolveLocalBotTarget: botId =>
         botId === platformBot.id
           ? {
@@ -791,7 +785,6 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [],
-      getTags: () => emptyTags,
       resolveLocalBotTarget: () => null,
       inboxStore,
       dedupeStore,

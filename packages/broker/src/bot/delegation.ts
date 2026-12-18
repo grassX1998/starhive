@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
-  isBotScopeEnforced,
   sourceTrustSchema,
   type BotDefinition,
   type BotKind,
@@ -268,8 +267,6 @@ export function listClusterBotsForCollaboration(
       hostOnline:
         bot.hostDeviceId === deps.selfDeviceId || (pool?.isOnline(bot.hostDeviceId) ?? false),
       isSelf: input?.selfBotId !== undefined && bot.id === input.selfBotId,
-      scope: bot.scope,
-      enforceScope: isBotScopeEnforced(bot),
     }))
 }
 

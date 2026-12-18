@@ -24,18 +24,13 @@ describe('BotUiProjectDataService (L2b)', () => {
   let service: BotUiProjectDataService
 
   const hostBot = createGenesisStarhiveBot('dev-1', 1000)
-  const scopedScenarioBot: BotDefinition = {
-    id: 'bot:scn_scoped',
+  const scenarioBot: BotDefinition = {
+    id: 'bot:scn_demo',
     kind: 'scenario',
-    name: 'Scoped Bot',
+    name: 'Scenario Bot',
     description: '',
     personaPrompt: '',
     hostDeviceId: 'dev-1',
-    scope: {
-      mode: 'scoped',
-      projects: [],
-      enforceScope: true,
-    },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1000,
     updatedAt: 1000,
@@ -74,7 +69,7 @@ describe('BotUiProjectDataService (L2b)', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it('reads and lists files inside managed project while rejecting unmanaged dir, device-workspace, and out-of-scope scenario bot', async () => {
+  it('reads and lists files inside managed project for starhive and scenario bots while rejecting unmanaged dir and device-workspace', async () => {
     const listed = await service.listProjectFiles(hostBot, { projectPath: managedDir })
     expect(listed.entries.some(e => e.name === 'README.md')).toBe(true)
 
@@ -97,23 +92,8 @@ describe('BotUiProjectDataService (L2b)', () => {
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
-    // enforceScope=true 且不在 scope 内的 scenario Bot 被拒
-    await expect(
-      service.readProjectFile(scopedScenarioBot, {
-        projectPath: managedDir,
-        filePath: 'README.md',
-      }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-
-    // 加入 scope 后放行
-    const allowedScenarioBot: BotDefinition = {
-      ...scopedScenarioBot,
-      scope: {
-        ...scopedScenarioBot.scope,
-        projects: [{ deviceId: 'dev-1', projectPath: managedDir }],
-      },
-    }
-    const okRes = await service.readProjectFile(allowedScenarioBot, {
+    // 无领地 Scenario Bot 可直接读取已纳管项目文件
+    const okRes = await service.readProjectFile(scenarioBot, {
       projectPath: managedDir,
       filePath: 'README.md',
     })
@@ -257,9 +237,8 @@ describe('BotUiProjectDataService (L2b)', () => {
 
     // 其他 Bot 独立限流窗口不受影响
     const otherBot: BotDefinition = {
-      ...scopedScenarioBot,
+      ...scenarioBot,
       id: 'bot:scn_other',
-      scope: { mode: 'cluster' },
     }
     const otherRes = await service.readProjectFile(otherBot, {
       projectPath: managedDir,

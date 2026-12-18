@@ -294,7 +294,6 @@ describe('Bot/Host Agent clear context UI (3A + 4A)', () => {
       name: 'Starhive',
       description: '',
       personaPrompt: '',
-      scope: { mode: 'cluster' },
       hostDeviceId: DEVICE.deviceId,
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1,
@@ -308,7 +307,6 @@ describe('Bot/Host Agent clear context UI (3A + 4A)', () => {
         allBots={[botDef]}
         botSummaries={{}}
         offlineBotIds={new Set()}
-        tags={{ version: 1, deviceTags: {}, projectTags: {} }}
         devices={[DEVICE]}
         projects={[]}
         connection={conn}

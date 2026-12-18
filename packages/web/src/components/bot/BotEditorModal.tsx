@@ -1,35 +1,26 @@
 import {
   DEFAULT_BOT_ATTENTION_POLICY,
-  isTargetInBotScope,
   type BotDefinition,
-  type BotScope,
-  type BotTagsRecord,
   type BotUpsertInput,
   type DeviceSummary,
   type EventTurnAutonomyMode,
   type Project,
   type TelemetryDomain,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
-import { basename } from '../../copy'
 import { Button } from '../../ui'
 import { Modal } from '../Modal'
 
 export interface BotEditorModalProps {
   /** 传入则为编辑现有 Scenario Bot，不传则为新建。 */
   editing?: BotDefinition
-  allBots: readonly BotDefinition[]
-  tags: BotTagsRecord
+  allBots?: readonly BotDefinition[]
   devices: readonly DeviceSummary[]
-  projects: readonly Project[]
+  projects?: readonly Project[]
   onSubmit: (input: BotUpsertInput) => Promise<void>
   onArchive?: (botId: string) => Promise<void>
   onClose: () => void
-}
-
-function projectRefKey(deviceId: string, projectPath: string): string {
-  return `${deviceId}\u0000${projectPath}`
 }
 
 const TELEMETRY_SUBSCRIPTION_OPTIONS: ReadonlyArray<{
@@ -61,7 +52,7 @@ const TELEMETRY_SUBSCRIPTION_OPTIONS: ReadonlyArray<{
  * - 实时检测并展示与其他 Scenario Bot 的领地重叠提示。
  */
 export function BotEditorModal(props: BotEditorModalProps): ReactNode {
-  const { editing, allBots, tags, devices, projects, onClose } = props
+  const { editing, devices, onClose } = props
   const defaultHostId =
     editing?.hostDeviceId ??
     devices.find(d => d.status === 'online')?.deviceId ??
@@ -73,13 +64,6 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const [description, setDescription] = useState(editing?.description ?? '')
   const [personaPrompt, setPersonaPrompt] = useState(editing?.personaPrompt ?? '')
   const [hostDeviceId, setHostDeviceId] = useState(defaultHostId)
-  const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>(
-    () => editing?.scope.deviceIds ?? [],
-  )
-  const [selectedProjects, setSelectedProjects] = useState<string[]>(() =>
-    (editing?.scope.projects ?? []).map(p => projectRefKey(p.deviceId, p.projectPath)),
-  )
-  const [tagsInput, setTagsInput] = useState(() => (editing?.scope.tags ?? []).join(', '))
   const [eventAutonomy, setEventAutonomy] = useState<EventTurnAutonomyMode>(
     editing?.attentionPolicy.eventAutonomy ?? 'l0',
   )
@@ -89,59 +73,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const parsedTags = useMemo(
-    () =>
-      [...new Set(tagsInput.split(/[,，\s]+/).map(t => t.trim()).filter(Boolean))],
-    [tagsInput],
-  )
-
-  const draftScope = useMemo<BotScope>(() => {
-    const projRefs = selectedProjects.flatMap(key => {
-      const idx = key.indexOf('\u0000')
-      if (idx <= 0) return []
-      return [{ deviceId: key.slice(0, idx), projectPath: key.slice(idx + 1) }]
-    })
-    return {
-      mode: 'scoped',
-      ...(selectedDeviceIds.length > 0 ? { deviceIds: selectedDeviceIds } : {}),
-      ...(projRefs.length > 0 ? { projects: projRefs } : {}),
-      ...(parsedTags.length > 0 ? { tags: parsedTags } : {}),
-    }
-  }, [selectedDeviceIds, selectedProjects, parsedTags])
-
-  const overlappingBots = useMemo(() => {
-    const candidate = { hostDeviceId, scope: draftScope }
-    const hits: string[] = []
-    for (const other of allBots) {
-      if (other.archived === true || other.kind !== 'scenario') continue
-      if (editing !== undefined && other.id === editing.id) continue
-      const overlapsDevice = selectedDeviceIds.some(devId =>
-        isTargetInBotScope(other, { deviceId: devId }, tags),
-      )
-      const overlapsProject = projects.some(
-        p =>
-          isTargetInBotScope(candidate, { deviceId: p.deviceId, projectPath: p.path }, tags) &&
-          isTargetInBotScope(other, { deviceId: p.deviceId, projectPath: p.path }, tags),
-      )
-      if (overlapsDevice || overlapsProject) hits.push(other.name)
-    }
-    return hits
-  }, [allBots, draftScope, editing, hostDeviceId, projects, selectedDeviceIds, tags])
-
   const isHostMigrating = editing !== undefined && hostDeviceId !== editing.hostDeviceId
-
-  const toggleDevice = (deviceId: string): void => {
-    setSelectedDeviceIds(prev =>
-      prev.includes(deviceId) ? prev.filter(id => id !== deviceId) : [...prev, deviceId],
-    )
-  }
-
-  const toggleProject = (deviceId: string, projectPath: string): void => {
-    const key = projectRefKey(deviceId, projectPath)
-    setSelectedProjects(prev =>
-      prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key],
-    )
-  }
 
   const toggleTelemetryDomain = (domain: TelemetryDomain): void => {
     setTelemetrySubscriptions(prev =>
@@ -170,7 +102,6 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         description: description.trim(),
         personaPrompt: personaPrompt.trim(),
         hostDeviceId,
-        scope: draftScope,
         attentionPolicy: {
           ...(editing?.attentionPolicy ?? DEFAULT_BOT_ATTENTION_POLICY),
           eventAutonomy,
@@ -294,73 +225,6 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
             }}
           >
             设备迁移提示：保存后该助手将切换至新设备运行，已同步的长期记忆将自动在新设备续接。
-          </div>
-        ) : null}
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-          <span>领地设备（整机纳管）</span>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {devices.map(dev => (
-              <label key={dev.deviceId} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <input
-                  type="checkbox"
-                  checked={selectedDeviceIds.includes(dev.deviceId)}
-                  onChange={() => toggleDevice(dev.deviceId)}
-                  data-testid={`bot-editor-device-${dev.deviceId}`}
-                />
-                <span>{dev.hostname}</span>
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {projects.length > 0 ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-            <span>领地项目（精确纳管）</span>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 140, overflowY: 'auto' }}>
-              {projects.map(p => {
-                const key = projectRefKey(p.deviceId, p.path)
-                const devName = devices.find(d => d.deviceId === p.deviceId)?.hostname ?? p.deviceId
-                return (
-                  <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      type="checkbox"
-                      checked={selectedProjects.includes(key)}
-                      onChange={() => toggleProject(p.deviceId, p.path)}
-                    />
-                    <span>
-                      {basename(p.path)} <small style={{ opacity: 0.7 }}>({devName} · {p.path})</small>
-                    </span>
-                  </label>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span>匹配标签（逗号分隔，如 生产环境, 代理服务）</span>
-          <input
-            value={tagsInput}
-            onChange={e => setTagsInput(e.target.value)}
-            placeholder="env:prod, role:nas"
-            style={{ padding: '6px 8px' }}
-            data-testid="bot-editor-tags"
-          />
-        </label>
-
-        {overlappingBots.length > 0 ? (
-          <div
-            data-testid="bot-editor-overlap-warning"
-            style={{
-              padding: '8px 10px',
-              borderRadius: 6,
-              background: 'rgba(245, 158, 11, 0.14)',
-              border: '1px solid rgba(245, 158, 11, 0.3)',
-              fontSize: 12,
-            }}
-          >
-            领地重叠提示：所选范围与 {overlappingBots.map(n => `「${n}」`).join('、')} 重叠。允许重叠共存：代码仓库任务会自动隔离分支并行，普通目录任务会自动排队防冲突。
           </div>
         ) : null}
 

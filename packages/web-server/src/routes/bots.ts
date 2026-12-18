@@ -3,8 +3,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   botArchiveResponseSchema,
   botListResponseSchema,
-  botTagsPutRequestSchema,
-  botTagsPutResponseSchema,
   botUpsertInputSchema,
   botUpsertResponseSchema,
   type AuthPrincipal,
@@ -33,11 +31,10 @@ function broadcastBotsChanged(controller: ZeroHubWebController, uiHub: MeshUiHub
 }
 
 /**
- * 处理 Scenario Bot 注册表与标签管理 REST 路由：
- * - `GET /api/bots`：列出 NS2 权威 Bot 定义与标签表；
+ * 处理 Scenario Bot 注册表管理 REST 路由：
+ * - `GET /api/bots`：列出 NS2 权威 Bot 定义；
  * - `POST /api/bots`：创建或更新 Scenario Bot（含宿主设备选择与迁移）；
- * - `DELETE /api/bots/:botId`：归档 Scenario Bot；
- * - `PUT /api/bots/tags`：更新设备或项目标签。
+ * - `DELETE /api/bots/:botId`：归档 Scenario Bot。
  */
 export async function handleBotRoutes(ctx: BotRouteContext): Promise<boolean> {
   const { req, res, pathname, method, controller, uiHub } = ctx
@@ -62,19 +59,6 @@ export async function handleBotRoutes(ctx: BotRouteContext): Promise<boolean> {
       return true
     }
     throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-  }
-
-  if (pathname === '/api/bots/tags') {
-    if (method !== 'PUT') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-    ctx.assertCanWrite('更新 Bot 领地标签')
-    if (controller.putBotTags === undefined) {
-      throw new WebHttpError(501, 'UNSUPPORTED_BY_DEVICE', 'bot tags update is unavailable')
-    }
-    const input = parsePayload(botTagsPutRequestSchema, await readJsonBody(req))
-    const tags = await controller.putBotTags(input)
-    broadcastBotsChanged(controller, uiHub)
-    sendJson(req, res, 200, botTagsPutResponseSchema.parse({ tags }))
-    return true
   }
 
   const botMatch = /^\/api\/bots\/([^/]+)$/.exec(pathname)

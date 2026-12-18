@@ -4,8 +4,6 @@ import {
   isHighPriorityTaskConfirmation,
   projectDisplayName,
   type BotKind,
-  type BotScope,
-  type BotTagsRecord,
   type CronJob,
   type EventTurnAutonomyMode,
   type HostAgentScope,
@@ -98,29 +96,8 @@ export interface HostAgentBotContext {
   description: string
   personaPrompt: string
   hostDeviceId?: string
-  scope?: BotScope
-  getBotTags?: () => BotTagsRecord
   eventAutonomy?: EventTurnAutonomyMode
   getEventAutonomy?: () => EventTurnAutonomyMode
-}
-
-function formatBotScopeHint(scope: BotScope): string {
-  if (scope.mode === 'cluster') return '全集群范围'
-  if (scope.mode === 'host') return `默认聚焦设备 ${scope.hostDeviceId ?? '当前宿主'}`
-  const segments: string[] = []
-  if (scope.deviceIds && scope.deviceIds.length > 0) {
-    segments.push(`设备: ${scope.deviceIds.join(', ')}`)
-  }
-  if (scope.projects && scope.projects.length > 0) {
-    segments.push(`项目: ${scope.projects.map(p => `${p.deviceId}:${p.projectPath}`).join(', ')}`)
-  }
-  if (scope.tags && scope.tags.length > 0) {
-    segments.push(`标签: ${scope.tags.join(', ')}`)
-  }
-  if (scope.excludeProjects && scope.excludeProjects.length > 0) {
-    segments.push(`排除项目: ${scope.excludeProjects.map(p => `${p.deviceId}:${p.projectPath}`).join(', ')}`)
-  }
-  return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
 function formatFallbackMemorySectionTitle(botContext?: HostAgentBotContext): string {
@@ -150,15 +127,6 @@ export function buildLayer0SystemPrefix(input: {
         ? `你是 Starhive 创世总控 Meta-Bot「${input.botContext.name}」(${input.botContext.id})（全集群工程研发与运维控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
         : `你是 Starhive Scenario Bot「${input.botContext.name}」(${input.botContext.id})（场景级工程研发控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
   const parts: string[] = [`${identityIntro}\n\n${CORE_RULES_PROMPT}`]
-  if (input.botContext !== undefined && input.botContext.kind === 'scenario') {
-    const scopeHint =
-      input.botContext.scope !== undefined ? formatBotScopeHint(input.botContext.scope) : '全集群范围'
-    const policyLine =
-      input.botContext.scope?.enforceScope === true
-        ? `已开启领地硬拦截（enforceScope=true），写操作限定在 ${scopeHint}；越界需求请按规则 9 转发对应 Bot。`
-        : `默认拥有完整的控制面操作权限（含全部托管项目、在线节点与设备级任务）；Scope（${scopeHint}）仅作默认聚焦上下文。`
-    parts.push(`## 权限边界\n${policyLine}`)
-  }
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }

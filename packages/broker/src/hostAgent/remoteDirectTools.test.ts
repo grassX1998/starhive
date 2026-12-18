@@ -68,7 +68,6 @@ function makeBot(overrides: Partial<BotDefinition> & { id: string; hostDeviceId:
     name: overrides.id,
     description: '',
     personaPrompt: '',
-    scope: { mode: 'cluster' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1,
     updatedAt: 1,
@@ -121,7 +120,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
     'rejects revoked peer on %s in both L1 peerAuthz and L2 HostRemoteRpcHandler',
     async (op, body) => {
       const root = makeTempDir('starhive-authz-')
-      const bot = makeBot({ id: 'bot:scn_edge', hostDeviceId: 'dev-revoked', scope: { mode: 'cluster' } })
+      const bot = makeBot({ id: 'bot:scn_edge', hostDeviceId: 'dev-revoked' })
       const workspace = makeWorkspaceRuntime({
         roles: { 'dev-root': 'root', 'dev-member': 'member', 'dev-revoked': 'revoked' },
         bots: { [bot.id]: bot },
@@ -248,89 +247,7 @@ describe('Stage 1 cross-device direct tools & peer RPC authz', () => {
     },
   )
 
-  it.each([
-    ['hostAgent.remote.taskMergeLocal', { chatId: 'tasklat00001', strategy: 'ff-only', autoArchive: true }],
-    ['hostAgent.remote.taskApplyCopy', { chatId: 'tasklat00001', autoArchive: true }],
-    ['hostAgent.remote.taskDiff', { chatId: 'tasklat00001', maxChars: 2048 }],
-    ['hostAgent.remote.taskRollback', { chatId: 'tasklat00001', paths: ['a.txt'] }],
-    ['hostAgent.remote.taskReopen', { chatId: 'tasklat00001', recyclePolicy: 'manual' }],
-  ] as const)(
-    'enforces enforceScope=true for %s',
-    async (op, baseBody) => {
-      const root = makeTempDir('starhive-lateral-')
-      const projAllowed = '/workspace/allowed'
-      const projDenied = '/workspace/forbidden'
-      await seedTask(root, 'tasklat00001', projAllowed)
-      await seedTask(root, 'taskdeny0001', projDenied)
-
-      const scopedBot = makeBot({
-        id: 'bot:scn_scoped',
-        hostDeviceId: 'dev-member',
-        scope: {
-          mode: 'scoped',
-          projects: [{ deviceId: 'dev-target', projectPath: projAllowed }],
-          enforceScope: true,
-        },
-      })
-      const workspace = makeWorkspaceRuntime({
-        roles: { 'dev-member': 'member', 'dev-target': 'member' },
-        bots: { [scopedBot.id]: scopedBot },
-      })
-      const resolveChatMeta = createLocalChatMetaResolver(root)
-
-      // L1 allows in-scope task
-      expect(
-        assertPeerRequestAuthorized({
-          frame: { t: 'req', id: '1', op, body: { ...baseBody, callerBotId: scopedBot.id } } as unknown as BrokerRequestFrame,
-          peerDeviceId: 'dev-member',
-          selfDeviceId: 'dev-target',
-          workspace,
-          resolveChatMeta,
-        }),
-      ).toMatchObject({ id: scopedBot.id })
-
-      // L1 blocks out-of-scope task (even if forged projectPath points to allowed project)
-      expect(() =>
-        assertPeerRequestAuthorized({
-          frame: {
-            t: 'req',
-            id: '2',
-            op,
-            body: { ...baseBody, chatId: 'taskdeny0001', projectPath: projAllowed, callerBotId: scopedBot.id },
-          } as unknown as BrokerRequestFrame,
-          peerDeviceId: 'dev-member',
-          selfDeviceId: 'dev-target',
-          workspace,
-          resolveChatMeta,
-        }),
-      ).toThrow(/受控 Bot 领地鉴权拒绝/)
-
-      // L2 executes task for active member peer
-      const taskBridge = {
-        mergeTaskLocal: vi.fn(async () => ({ merged: true, archived: true })),
-        applyTaskCopy: vi.fn(async () => ({ applied: true, written: ['a.txt'], deleted: [], conflicts: [], archived: true })),
-        getTaskDiff: vi.fn(async () => ({ mode: 'worktree', vcsKind: 'git-local', files: [], patch: '', totalAdded: 0, totalRemoved: 0 })),
-        rollbackTaskChanges: vi.fn(async () => ({ restored: ['a.txt'], removed: [], skippedConflicts: [] })),
-        reopenTask: vi.fn(async () => ({ ok: true, chatId: 'tasklat00001', recyclePolicy: 'manual' })),
-      } as unknown as HostTaskBridge
-      const handler = new HostRemoteRpcHandler({
-        brokerRoot: root,
-        selfDeviceId: 'dev-target',
-        hostname: 'target',
-        taskBridge,
-        confirmations: new TaskConfirmationStore(root),
-        ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-target', hasActivePeer: () => true }),
-        listManagedProjects: () => [projAllowed, projDenied],
-      })
-      const caller = { peer: { deviceId: 'dev-member', role: 'member' as const } }
-
-      await expect(
-        handler.dispatch(op, { ...baseBody, callerBotId: scopedBot.id }, caller),
-      ).resolves.toBeDefined()
-    },
-  )
-
-  it('exposes optional deviceId on all 7 tools and manages remote tracker, confirmations, archiveDigest, and enforceScope', async () => {
+  it('exposes optional deviceId on all 7 tools and manages remote tracker, confirmations, and archiveDigest', async () => {
     const root = makeTempDir('starhive-backend-remote-')
     const store = new HostAgentStore(root)
     const confirmations = new TaskConfirmationStore(root)

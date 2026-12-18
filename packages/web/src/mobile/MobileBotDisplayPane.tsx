@@ -1,10 +1,8 @@
 import {
   cronJobToScenarioFlow,
-  isTargetInBotScope,
   type BotDefinition,
   type BotIdeaItem,
   type BotIdeaPriority,
-  type BotTagsRecord,
   type BotUiPageDefinition,
   type CronJob,
   type DeviceSummary,
@@ -33,7 +31,6 @@ export type MobileBotDisplaySection = 'overview' | 'ideas' | 'flows' | `page:${s
 export interface MobileBotDisplayPaneProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
-  tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   connection: UiConnection | null
@@ -72,7 +69,7 @@ function ideaStatusLabel(status: BotIdeaItem['status']): string {
  * - 复用 `useBotIdeas`（支持一键转调研并直达调研 Task）、`useBotUiPages` 与 `BotPageSandbox`。
  */
 export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNode {
-  const { bot, allBots, tags, devices, projects, connection, online, canWrite } = props
+  const { bot, allBots, devices, projects, connection, online, canWrite } = props
   const [section, setSection] = useState<MobileBotDisplaySection>('overview')
   const activeTheme = useActiveTheme()
   const resolvedScheme = useResolvedScheme()
@@ -86,13 +83,7 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
     [allBots, bot, props.board],
   )
 
-  const scopedProjects = useMemo(
-    () =>
-      projects.filter(p =>
-        isTargetInBotScope(bot, { deviceId: p.deviceId, projectPath: p.path }, tags),
-      ),
-    [bot, projects, tags],
-  )
+  const scopedProjects = projects
 
   const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
     if (props.flows !== undefined && props.flows.length > 0) return props.flows
@@ -196,7 +187,6 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
         decisions: subtasks.decisions,
         confirmations: subtasks.confirmations,
         flows: unifiedFlows,
-        scope: bot.scope,
         scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
       },
     }),
@@ -209,7 +199,6 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
       bot.id,
       bot.kind,
       bot.name,
-      bot.scope,
       hostMetaUpdatedAt,
       online,
       resolvedScheme,
