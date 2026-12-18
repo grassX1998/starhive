@@ -1,6 +1,34 @@
 import { isRecord, storage } from './raw'
 
 export const CHAT_DRAFTS_KEY = 'starhive.chat.drafts'
+export const FORWARD_DRAFT_SEPARATOR = '\n\n---\n\n'
+
+/** 为 Scenario / Starhive Bot 生成按 botId 隔离的输入框草稿键，避免同宿主多 Bot 串草稿。 */
+export function botDraftKey(botId: string): string {
+  return `bot:${botId}`
+}
+
+/**
+ * 将转发内容安全合并到目标草稿：
+ * - 目标草稿为空时直接预填；
+ * - 目标草稿已有未发送内容时追加至末尾（以 `---` 分隔），绝不静默覆盖。
+ */
+export function mergeForwardDraft(
+  existingDraft: string,
+  incomingText: string,
+): { nextDraft: string; appended: boolean } {
+  const incoming = incomingText.trim()
+  if (incoming === '') {
+    return { nextDraft: existingDraft, appended: false }
+  }
+  if (existingDraft.trim() === '') {
+    return { nextDraft: incoming, appended: false }
+  }
+  return {
+    nextDraft: `${existingDraft.trimEnd()}${FORWARD_DRAFT_SEPARATOR}${incoming}`,
+    appended: true,
+  }
+}
 
 const MAX_CHAT_DRAFTS = 50
 const MAX_CHAT_DRAFT_CHARS = 65_536

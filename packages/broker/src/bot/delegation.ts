@@ -426,9 +426,10 @@ export async function handleIncomingBotDelegation(
       targetBot.id === STARHIVE_BOT_ID ||
       deps.registry.isTrustedDevice(targetBot.hostDeviceId)
     if (!callerTrusted && targetIsTrusted) {
+      const forwardRef = targetBot.id.startsWith('bot:') ? targetBot.id : `bot:${targetBot.id}`
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `拒绝跨信任边界委派：untrusted 节点 "${callerDeviceId}" 上的 Bot "${callerBotId}" 无权直接委派给受信任托管 Bot "${targetBot.id}"`,
+        `拒绝跨信任边界委派：untrusted 节点 "${callerDeviceId}" 上的 Bot "${callerBotId}" 无权直接委派给受信任托管 Bot "${targetBot.id}"。如需人工中转，请在回复中输出 \`\`\`forward ${forwardRef} 代码块供用户一键复制或安全预填草稿。`,
       )
     }
     if (!callerTrusted) {

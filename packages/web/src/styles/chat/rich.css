@@ -555,5 +555,159 @@ button.creason-h:hover {
 .ctool-li-btn:focus-visible .ctool-open-ico {
   opacity: 0.85;
 }
+
+/* —— 引用块（blockquote）一键复制与极短单行降噪 —— */
+.md-quote {
+  position: relative;
+  margin: 0 0 8px;
+}
+.md-quote > blockquote {
+  margin: 0;
+  padding-right: 64px;
+}
+.md-quote.md-quote-short > blockquote {
+  padding-right: 0;
+}
+.md-quote-copy {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  height: 22px;
+  padding: 0 6px;
+  border-color: var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11px;
+  opacity: 0.45;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.md-quote:hover .md-quote-copy,
+.md-quote:focus-within .md-quote-copy,
+.md-quote.md-quote-active .md-quote-copy {
+  opacity: 1;
+}
+.md-quote-copy:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.md-quote-copy.ok {
+  color: var(--ok);
+}
+/* 极短单行引用（<12 字符）默认隐藏常驻按钮，仅桌面 hover / focus 时弱显。 */
+.md-quote.md-quote-short .md-quote-copy {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .md-quote.md-quote-short:hover .md-quote-copy,
+  .md-quote.md-quote-short:focus-within .md-quote-copy {
+    opacity: 0.72;
+    pointer-events: auto;
+  }
+  .md-quote.md-quote-short .md-quote-copy:hover {
+    opacity: 1;
+  }
+}
+.md-quote.md-quote-short.md-quote-active .md-quote-copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse) {
+  .md-quote:not(.md-quote-short) .md-quote-copy {
+    opacity: 0.78;
+  }
+}
+
+/* —— 跨 Bot 转发专用卡片（```forward bot:<botId>） —— */
+.cforward {
+  border-color: var(--line-strong);
+  background: var(--sub);
+}
+.cforward-h {
+  height: auto;
+  min-height: 30px;
+  padding: 4px 6px 4px 10px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cforward-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.cforward-target svg.i {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--pri);
+}
+.cforward-title {
+  font-weight: 600;
+  color: var(--text);
+  font-size: 12px;
+}
+.cforward-id {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.cforward-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.cforward-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+}
+.cforward-badge.warn {
+  color: var(--warn, #d97706);
+  border-color: color-mix(in srgb, var(--warn, #d97706) 35%, var(--line));
+}
+.cforward-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.cforward-jump {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-color: color-mix(in srgb, var(--pri) 40%, var(--line));
+  background: color-mix(in srgb, var(--pri) 12%, transparent);
+  color: var(--pri);
+}
+.cforward-jump:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pri) 20%, transparent);
+}
+.cforward-jump:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cforward pre.cforward-body,
+.md .cforward pre.cforward-body {
+  background: var(--bg);
+  color: var(--text);
+  max-height: 360px;
+}
+.cforward pre.cforward-body code,
+.md .cforward pre.cforward-body code {
+  font-family: var(--sans, inherit);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 }
 

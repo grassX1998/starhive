@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState
 import { ApiClient } from './api/client'
 import { BotEditorModal } from './components/bot/BotEditorModal'
 import { useBotShellController } from './components/bot/useBotShellController'
+import { BotForwardContext, useBotForwardController } from './components/chat/BotForwardContext'
 import { ContextMenu, type MenuState } from './components/ContextMenu'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { lazyWithRecovery } from './lazy'
@@ -312,6 +313,7 @@ export function App(props: AppProps): ReactNode {
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
+  const botForward = useBotForwardController({ bots: botShell.bots, offlineBotIds: botShell.offlineBotIds, activateBot: botShell.activateBot, onToast: showToast })
   useWorkspaceBootstrap({
     auth: state.auth,
     devices: ws.devices,
@@ -385,7 +387,7 @@ export function App(props: AppProps): ReactNode {
   const openRunCommand = (deviceId: string): void => { dispatch({ type: 'exec-device', deviceId }); dispatch({ type: 'panel', open: true }) }
 
   return (
-    <>
+    <BotForwardContext.Provider value={botForward.contextValue}>
       <div className={`app${state.sidebar ? '' : ' noside'}`}>
         <Sidebar
           devices={ws.devices}
@@ -524,6 +526,8 @@ export function App(props: AppProps): ReactNode {
           onEditBot={botShell.openEditModal}
           onOpenBotProjectChat={botShell.openBotProjectChat}
           onOpenBotProject={botShell.openBotProject}
+          pendingBotForward={botForward.pendingForward}
+          onConsumeBotForward={botForward.consumePendingForward}
         />
 
         <StatusBar
@@ -631,6 +635,6 @@ export function App(props: AppProps): ReactNode {
         <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} tags={botShell.tags} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
       ) : null}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
-    </>
+    </BotForwardContext.Provider>
   )
 }

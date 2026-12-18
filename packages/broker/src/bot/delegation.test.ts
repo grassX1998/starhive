@@ -573,7 +573,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
           },
           { deviceId: 'edge-untrusted', role: 'untrusted' },
         ),
-      ).rejects.toThrow(/拒绝跨信任边界委派/)
+      ).rejects.toThrow(/拒绝跨信任边界委派[\s\S]*```forward bot:/)
 
       // 2. 跨节点委派（来自 trusted 节点）：覆盖伪造的 callerDeviceId 并对 instruction/context 套 fenceUntrustedContent
       await botManager.dispatchBotRpc(

@@ -19,6 +19,7 @@ import type { ApiClient } from '../../api/client'
 import { lazyWithRecovery } from '../../lazy'
 import type { AgentSection } from '../../state/agent'
 import { BotWorkspace } from '../bot/BotWorkspace'
+import type { PendingBotForward } from '../chat/BotForwardContext'
 import type { BotReturnTarget } from '../bot/useBotShellController'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
@@ -139,6 +140,8 @@ export interface AppMainContentProps {
   onEditBot?: (bot: BotDefinition) => void
   onOpenBotProjectChat?: (projectKey: string, chatId: string, fromBot: BotReturnTarget) => void
   onOpenBotProject?: (projectPath: string, deviceId: string, fromBot: BotReturnTarget) => void
+  pendingBotForward?: PendingBotForward | null
+  onConsumeBotForward?: (seq: number) => void
 }
 
 export function AppMainContent(props: AppMainContentProps): ReactNode {
@@ -364,6 +367,12 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 : {})}
               {...(props.onOpenBotProject !== undefined
                 ? { onOpenProject: props.onOpenBotProject }
+                : {})}
+              {...(props.pendingBotForward !== undefined
+                ? { pendingForwardPrefill: props.pendingBotForward }
+                : {})}
+              {...(props.onConsumeBotForward !== undefined
+                ? { onConsumeForwardPrefill: props.onConsumeBotForward }
                 : {})}
               onToast={message => props.onToast(message)}
             />

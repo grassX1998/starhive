@@ -21,9 +21,15 @@ import {
   parseFileLinkHref,
   resolveLocalImagePath,
 } from '../../lib/filePreviewUtils'
+import {
+  BlockquoteBlock,
+  MarkdownSourceContext,
+  type MarkdownSourcePosition,
+} from './BlockquoteBlock'
 import { CarouselBlock } from './CarouselBlock'
 import { onChatImagePreviewEvicted } from './chatImages'
 import { CodeBlock } from './CodeBlock'
+import { ForwardBlock, parseForwardFence } from './ForwardBlock'
 import { prepareMarkdownBold, remarkStripBoldBoundarySentinels } from './markdownBold'
 import { MermaidBlock } from './MermaidBlock'
 
@@ -262,6 +268,10 @@ export const MarkdownView = memo(function MarkdownView({
     () => ({ loadImage, imageCacheScope }),
     [loadImage, imageCacheScope],
   )
+  const sourceValue = useMemo(
+    () => ({ text: prepared.text, sentinel: prepared.sentinel }),
+    [prepared.text, prepared.sentinel],
+  )
 
   const stableOpenFile = useCallback((path: string, line?: number) => {
     if (line === undefined) onOpenFileRef.current?.(path)
@@ -354,15 +364,42 @@ export const MarkdownView = memo(function MarkdownView({
           <table>{children}</table>
         </div>
       ),
-      pre: ({ children }: { children?: ReactNode }) => {
+      blockquote: ({
+        node,
+        children,
+      }: {
+        node?: { position?: MarkdownSourcePosition }
+        children?: ReactNode
+      }) => <BlockquoteBlock position={node?.position}>{children}</BlockquoteBlock>,
+      pre: ({
+        node,
+        children,
+      }: {
+        node?: {
+          children?: Array<{ data?: { meta?: unknown } }>
+        }
+        children?: ReactNode
+      }) => {
         const first = Children.toArray(children)[0]
         if (!isValidElement<{ className?: string; children?: ReactNode }>(first)) {
           return <pre>{children}</pre>
         }
+        const rawMeta = node?.children?.[0]?.data?.meta
+        const meta = typeof rawMeta === 'string' ? rawMeta : undefined
+        const code = textOf(first.props.children)
+        const forward = parseForwardFence(first.props.className, meta)
+        if (forward !== null) {
+          return (
+            <ForwardBlock
+              targetBotId={forward.targetBotId}
+              label={forward.label}
+              code={code}
+            />
+          )
+        }
         const match = /language-([\w-]+)/.exec(first.props.className ?? '')
         const language = match?.[1]
         const normalized = language?.trim().toLowerCase()
-        const code = textOf(first.props.children)
         if (normalized === 'mermaid' || normalized === 'mmd') {
           return <MermaidBlock code={code} />
         }
@@ -390,18 +427,20 @@ export const MarkdownView = memo(function MarkdownView({
   )
 
   return (
-    <MarkdownImageRuntimeContext.Provider value={imageRuntimeValue}>
-      <div className="md">
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          urlTransform={markdownUrlTransform}
-          skipHtml
-          components={components}
-        >
-          {prepared.text}
-        </ReactMarkdown>
-      </div>
-    </MarkdownImageRuntimeContext.Provider>
+    <MarkdownSourceContext.Provider value={sourceValue}>
+      <MarkdownImageRuntimeContext.Provider value={imageRuntimeValue}>
+        <div className="md">
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            urlTransform={markdownUrlTransform}
+            skipHtml
+            components={components}
+          >
+            {prepared.text}
+          </ReactMarkdown>
+        </div>
+      </MarkdownImageRuntimeContext.Provider>
+    </MarkdownSourceContext.Provider>
   )
 })

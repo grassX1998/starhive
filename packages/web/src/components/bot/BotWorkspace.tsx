@@ -11,7 +11,9 @@ import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
+import { botDraftKey } from '../../state/persistence'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import type { PendingBotForward } from '../chat/BotForwardContext'
 import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
@@ -58,6 +60,8 @@ export interface BotWorkspaceProps {
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (projectKey: string, chatId: string, fromBot: { botId: string; botName: string }) => void
   onOpenProject?: (projectPath: string, deviceId: string, fromBot: { botId: string; botName: string }) => void
+  pendingForwardPrefill?: PendingBotForward | null
+  onConsumeForwardPrefill?: (seq: number) => void
   onToast: (message: string) => void
 }
 
@@ -308,6 +312,12 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     },
     [narrow],
   )
+  useEffect(() => {
+    const pending = props.pendingForwardPrefill
+    if (pending === undefined || pending === null || pending.botId !== bot.id) return
+    triggerPrefill(pending.text)
+    props.onConsumeForwardPrefill?.(pending.seq)
+  }, [bot.id, props.onConsumeForwardPrefill, props.pendingForwardPrefill, triggerPrefill])
   const handleRequestNewPage = useCallback(() => {
     triggerPrefill(buildNewCustomPagePrompt(bot.name))
   }, [bot.name, triggerPrefill])
@@ -489,6 +499,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               externalReply={externalReply}
               externalJumpSeq={externalJumpSeq}
               externalPrefill={externalPrefill}
+              draftKeyOverride={botDraftKey(bot.id)}
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}

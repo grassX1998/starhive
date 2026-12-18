@@ -49,6 +49,8 @@ export interface HostAgentViewProps {
   externalReply?: { replyTo: HostAgentReplyContext; seq: number } | null
   externalJumpSeq?: { seq: number; nonce: number } | null
   externalPrefill?: { text: string; seq: number } | null
+  /** 可选草稿隔离键覆盖（如 `bot:<botId>`），防止同宿主多 Bot 共享草稿。 */
+  draftKeyOverride?: string
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
@@ -82,7 +84,7 @@ function sanitizeImageBucket(raw: string): string {
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const viewKey = scopeKeyOf(props.deviceId, props.scope)
-  const draftKey = `host:${viewKey}`
+  const draftKey = props.draftKeyOverride ?? `host:${viewKey}`
 
   const [draftText, setDraftText] = useState(() => readChatDraft(draftKey))
   const prevDraftKeyRef = useRef(draftKey)
@@ -180,8 +182,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   )
 
   const conn = props.connection
-  const viewKeyRef = useRef(viewKey)
-  viewKeyRef.current = viewKey
+  const draftKeyRef = useRef(draftKey); draftKeyRef.current = draftKey
   const isRunning = ready && state.summary?.turnState === 'running'
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
@@ -300,7 +301,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   ): Promise<boolean> => {
     if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
-    const originViewKey = viewKey
+    const originDraftKey = draftKey
     const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
@@ -323,7 +324,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         props.onToast(CHAT_UI.sendSteerQueued)
       }
     })
-    if (ok && clearInput && viewKeyRef.current === originViewKey) {
+    if (ok && clearInput && draftKeyRef.current === originDraftKey) {
       // 请求返回前用户可能已输入新内容：仅当仍在原视图且草稿仍是本次发送的文本时才清空。
       setDraftText(current => (current.trim() === text ? '' : current))
       images.clear()
