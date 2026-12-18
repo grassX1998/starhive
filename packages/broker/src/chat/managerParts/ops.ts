@@ -206,7 +206,10 @@ export function createChatOpDispatcher(
     if (isRecord(body) && typeof body.chatId === 'string') {
       const cid = typeof body.clientMessageId === 'string' ? body.clientMessageId : ''
       const isInternal =
-        cid.startsWith('host-send-') || cid.startsWith('autopilot-') || cid.startsWith('trigger-')
+        cid.startsWith('host-send-') ||
+        cid.startsWith('autopilot-') ||
+        cid.startsWith('trigger-') ||
+        cid.startsWith('mission-notice-')
       if (!isInternal) ctx.onUserChatSend?.(body.chatId)
     }
     return res
