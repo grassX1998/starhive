@@ -11,6 +11,7 @@ import {
   resolveDshSpawnSpec,
   stripSocksProxyEnv,
 } from './dsh.js'
+import { parseDshConfigOptions } from './dsh/helpers.js'
 
 const temps: string[] = []
 
@@ -28,108 +29,84 @@ import { createInterface } from 'node:readline'
 
 const rl = createInterface({ input: process.stdin })
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
-let currentModel = 'group/ds'
+const modelVal = (provider, model) => JSON.stringify([provider, model])
+const choices = new Map([
+  [modelVal('magpie', 'group/ds'), { provider: 'magpie', model: 'group/ds' }],
+  [modelVal('magpie', 'group/ds-r1'), { provider: 'magpie', model: 'group/ds-r1' }],
+  [modelVal('alt', 'group/ds-v3'), { provider: 'alt', model: 'group/ds-v3' }],
+])
+let currentValue = process.env.FAKE_DSH_INIT_VALUE || modelVal('magpie', 'group/ds')
 let lastSessionId = 'dsh-sess-1'
 let heldPromptId = null
+const setConfigCalls = []
+let setModelCalls = 0
+
+const buildConfigOptions = () => [{
+  id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,
+  options: [
+    { group: 'magpie', name: 'Magpie', options: [
+      { value: modelVal('magpie', 'group/ds'), name: 'DeepSeek' },
+      { value: modelVal('magpie', 'group/ds-r1'), name: 'DeepSeek R1' },
+    ] },
+    { group: 'alt', name: 'Alt', options: [
+      { value: modelVal('alt', 'group/ds-v3'), name: 'DeepSeek V3' },
+    ] },
+  ],
+}]
 
 rl.on('line', line => {
   if (!line.trim()) return
   const msg = JSON.parse(line)
   if (msg.method === 'initialize') {
-    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
-    return
+    return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
   }
   if (msg.method === 'session/new') {
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {
-        sessionId: lastSessionId,
-        models: {
-          currentModelId: currentModel,
-          availableModels: [
-            { modelId: 'group/ds', name: 'DeepSeek' },
-            { modelId: 'group/ds-r1', name: 'DeepSeek R1' },
-          ],
-        },
-        modes: { currentModeId: 'default' },
-      },
-    })
-    return
+    return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: lastSessionId, configOptions: buildConfigOptions() } })
+  }
+  if (msg.method === 'session/resume') {
+    lastSessionId = msg.params.sessionId
+    return send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: buildConfigOptions() } })
+  }
+  if (msg.method === 'session/set_config_option') {
+    setConfigCalls.push({ configId: msg.params.configId, value: msg.params.value })
+    if (msg.params.configId !== 'model' || !choices.has(msg.params.value)) {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'unknown model option: ' + msg.params.value } })
+    }
+    currentValue = msg.params.value
+    return send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: buildConfigOptions() } })
   }
   if (msg.method === 'session/set_model') {
-    currentModel = msg.params.modelId
-    send({ jsonrpc: '2.0', id: msg.id, result: {} })
-    return
+    setModelCalls += 1
+    return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: '"Method not found": session/set_model' } })
   }
   if (msg.method === 'session/prompt') {
     const promptText = (msg.params?.prompt || []).map(b => b.text || '').join('\\n')
-    if (promptText.includes('hold')) {
-      heldPromptId = msg.id
-      return
+    if (promptText.includes('hold')) { heldPromptId = msg.id; return }
+    const notify = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: lastSessionId, update } })
+    if (promptText.includes('notify-model')) {
+      currentValue = modelVal('alt', 'group/ds-v3')
+      notify({ sessionUpdate: 'config_option_update', configOptions: buildConfigOptions() })
     }
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: lastSessionId,
-        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking...' } },
+    notify({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking...' } })
+    notify({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: '/tmp/demo.txt' } })
+    notify({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed', rawOutput: { output: 'file-contents' } })
+    notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: JSON.stringify({
+          argv: process.argv.slice(2),
+          allProxy: process.env.all_proxy ?? null,
+          ALL_PROXY: process.env.ALL_PROXY ?? null,
+          httpsProxy: process.env.HTTPS_PROXY ?? null,
+          noProxy: process.env.NO_PROXY ?? null,
+          currentValue,
+          setConfigCalls,
+          setModelCalls,
+        }),
       },
     })
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: lastSessionId,
-        update: {
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tc-1',
-          name: 'read_file',
-          kind: 'read',
-          status: 'in_progress',
-          rawInput: { Path: '/tmp/demo.txt' },
-        },
-      },
-    })
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: lastSessionId,
-        update: {
-          sessionUpdate: 'tool_call_update',
-          toolCallId: 'tc-1',
-          status: 'completed',
-          rawOutput: { output: 'file-contents' },
-        },
-      },
-    })
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: lastSessionId,
-        update: {
-          sessionUpdate: 'agent_message_chunk',
-          content: {
-            type: 'text',
-            text: JSON.stringify({
-              argv: process.argv.slice(2),
-              allProxy: process.env.all_proxy ?? null,
-              ALL_PROXY: process.env.ALL_PROXY ?? null,
-              httpsProxy: process.env.HTTPS_PROXY ?? null,
-              noProxy: process.env.NO_PROXY ?? null,
-            }),
-          },
-        },
-      },
-    })
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 20 } },
-    })
-    return
+    return send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 20 } } })
   }
   if (msg.method === 'session/cancel') {
     if (process.env.FAKE_DSH_IGNORE_CANCEL === '1') return
@@ -138,7 +115,6 @@ rl.on('line', line => {
       heldPromptId = null
       send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } })
     }
-    return
   }
 })
 `
@@ -206,6 +182,49 @@ describe('DshEngineAdapter helpers', () => {
       detached: true,
       useWindowsTreeKill: false,
     })
+  })
+
+  it('parses grouped ACP configOptions and prefers currentValue provider on duplicate modelId', () => {
+    const parsed = parseDshConfigOptions(
+      [
+        {
+          id: 'model',
+          category: 'model',
+          type: 'select',
+          currentValue: JSON.stringify(['prov-b', 'group/ds']),
+          options: [
+            {
+              group: 'prov-a',
+              options: [
+                { value: JSON.stringify(['prov-a', 'group/ds']), name: 'DS A' },
+                { value: JSON.stringify(['prov-a', 'group/ds-r1']), name: 'R1 A' },
+                { value: JSON.stringify(['prov-a', 'shared-only-ac']), name: 'Shared A' },
+              ],
+            },
+            {
+              group: 'prov-b',
+              options: [
+                { value: JSON.stringify(['prov-b', 'group/ds']), name: 'DS B' },
+                { value: JSON.stringify(['prov-b', 'group/ds-r1']), name: 'R1 B' },
+              ],
+            },
+            {
+              group: 'prov-c',
+              options: [{ value: JSON.stringify(['prov-c', 'shared-only-ac']), name: 'Shared C' }],
+            },
+          ],
+        },
+      ],
+      undefined,
+      'group/ds',
+    )
+    expect(parsed.currentModel).toBe('group/ds')
+    expect(parsed.modelValues.get('group/ds')).toBe(JSON.stringify(['prov-b', 'group/ds']))
+    expect(parsed.modelValues.get('group/ds-r1')).toBe(JSON.stringify(['prov-b', 'group/ds-r1']))
+    expect(parsed.modelValues.get('shared-only-ac')).toBe(
+      JSON.stringify(['prov-a', 'shared-only-ac']),
+    )
+    expect(parsed.models.find(m => m.id === 'group/ds')?.default).toBe(true)
   })
 })
 
@@ -277,11 +296,70 @@ describe('DshEngineAdapter ACP flow', () => {
       allProxy: string | null
       ALL_PROXY: string | null
       httpsProxy: string | null
+      setConfigCalls: Array<{ configId: string; value: string }>
+      setModelCalls: number
     }
     expect(payload.argv).toEqual(['--profile', 'acp', '--patch', patchPath])
     expect(payload.allProxy).toBeNull()
     expect(payload.ALL_PROXY).toBeNull()
     expect(payload.httpsProxy).toBe('http://proxy.example:8080')
+    expect(payload.setModelCalls).toBe(0)
+    expect(payload.setConfigCalls).toEqual([
+      { configId: 'model', value: JSON.stringify(['magpie', 'group/ds-r1']) },
+    ])
+  })
+
+  it('skips set_config_option when defaultModel matches, restores on mismatch, and handles config_option_update', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-model-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+
+    const waitFinish = async (events: AdapterEvent[], count = 1) => {
+      const deadline = Date.now() + 5_000
+      while (events.filter(e => e.type === 'turn_finished').length < count && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 15))
+      }
+    }
+
+    // 1) 初始化 defaultModel === currentModel：免发切换 RPC，无告警，且 config_option_update 可刷新模型
+    const matched = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const matchedEvents: AdapterEvent[] = []
+    const r1 = (async () => { for await (const e of matched.events()) matchedEvents.push(e) })()
+    await matched.start({
+      chatId: 'chat-dsh-m1', cwd: dir, mode: 'bypassPermissions', signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {}, model: 'group/ds' },
+    })
+    expect((await matched.catalog!()).current?.model).toBe('group/ds')
+    expect(matchedEvents.some(e => e.type === 'notice' && e.code === 'dsh_model_restore_failed')).toBe(false)
+    await matched.send({ text: 'notify-model' })
+    await waitFinish(matchedEvents)
+    expect((await matched.catalog!()).current?.model).toBe('group/ds-v3')
+    await matched.close()
+    await r1
+    const m1Msg = matchedEvents.find(e => e.type === 'assistant_message') as Extract<AdapterEvent, { type: 'assistant_message' }>
+    const m1Payload = JSON.parse(m1Msg.text) as { setConfigCalls: unknown[]; setModelCalls: number }
+    expect(m1Payload.setConfigCalls).toEqual([])
+    expect(m1Payload.setModelCalls).toBe(0)
+
+    // 2) session/resume 返回模型与目标模型不一致：通过 session/set_config_option 恢复并刷新 catalog
+    const restored = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const restoredEvents: AdapterEvent[] = []
+    const r2 = (async () => { for await (const e of restored.events()) restoredEvents.push(e) })()
+    await restored.start({
+      chatId: 'chat-dsh-m2', cwd: dir, mode: 'bypassPermissions', resumeId: 'dsh-resumed-1', model: 'group/ds-r1',
+      signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+    })
+    expect((await restored.catalog!()).current?.model).toBe('group/ds-r1')
+    expect(restoredEvents.some(e => e.type === 'notice' && e.code === 'dsh_model_restore_failed')).toBe(false)
+    await restored.send({ text: 'check' })
+    await waitFinish(restoredEvents)
+    await restored.close()
+    await r2
+    const m2Msg = restoredEvents.find(e => e.type === 'assistant_message') as Extract<AdapterEvent, { type: 'assistant_message' }>
+    const m2Payload = JSON.parse(m2Msg.text) as { setConfigCalls: Array<{ configId: string; value: string }>; setModelCalls: number }
+    expect(m2Payload.setConfigCalls).toEqual([{ configId: 'model', value: JSON.stringify(['magpie', 'group/ds-r1']) }])
+    expect(m2Payload.setModelCalls).toBe(0)
   })
 
   it('omits --patch when starhive.patch.yml is absent', async () => {

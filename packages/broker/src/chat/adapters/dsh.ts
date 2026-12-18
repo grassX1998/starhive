@@ -4,7 +4,6 @@ import type {
   ChatApprovalDecision,
   ChatCatalogCommand,
   ChatCatalogMcp,
-  ChatCatalogModel,
   ChatEngine,
   ChatMode,
 } from '@starhive/protocol'
@@ -37,6 +36,7 @@ import {
   buildDshCatalogSnapshot,
   buildDshPromptBlocks,
   buildDshSendText,
+  createDshModelState,
   isDshMode,
   isDshNativeMode,
   resolveDshSpawnSpec,
@@ -49,6 +49,7 @@ import {
   finishDshTurn,
   handleDshNotification,
   initializeDshSession,
+  setDshModel,
   type DshSessionHost,
 } from './dsh/sessionOps.js'
 import { DshTitleGenerator } from './dsh/title.js'
@@ -112,10 +113,9 @@ class DshEngineAdapter implements EngineAdapter {
   private sessionId: string | undefined
   private mode: ChatMode = 'bypassPermissions'
   private engineMode: ChatMode = 'default'
-  private models: ChatCatalogModel[] = []
+  private readonly modelState = createDshModelState()
   private commands: ChatCatalogCommand[] = []
   private mcpServers: ChatCatalogMcp[] = []
-  private currentModel: string | undefined
   private active: DshActiveTurn | null = null
   private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
@@ -299,9 +299,7 @@ class DshEngineAdapter implements EngineAdapter {
   }
 
   async setModel(req: SetModelRequest): Promise<void> {
-    if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
-    await this.request('session/set_model', { sessionId: this.sessionId, modelId: req.model })
-    this.updateCurrentModel(req.model)
+    return setDshModel(this.sessionHost(), req)
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
@@ -478,18 +476,18 @@ class DshEngineAdapter implements EngineAdapter {
   private catalogSnapshot(): AdapterCatalog {
     return buildDshCatalogSnapshot({
       commands: this.commands,
-      models: this.models,
+      models: this.modelState.models,
       mcpServers: this.mcpServers,
-      currentModel: this.currentModel,
+      currentModel: this.modelState.currentModel,
       mode: this.mode,
     })
   }
 
   private updateCurrentModel(model: string, publish = true): void {
-    if (model === this.currentModel) return
-    this.currentModel = model
-    if (!this.models.some(entry => entry.id === model) && this.models.length < 256) {
-      this.models.push({ id: model })
+    if (model === this.modelState.currentModel) return
+    this.modelState.currentModel = model
+    if (!this.modelState.models.some(entry => entry.id === model) && this.modelState.models.length < 256) {
+      this.modelState.models.push({ id: model })
     }
     if (publish && this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
   }
@@ -592,6 +590,7 @@ class DshEngineAdapter implements EngineAdapter {
       interactions: this.interactions,
       pendingQueue: this.pendingQueue,
       titleGenerator: this.titleGenerator,
+      modelState: this.modelState,
       sessionInitTimeoutMs: this.sessionInitTimeoutMs,
       getSessionId: () => this.sessionId,
       setSessionId: id => { this.sessionId = id },
@@ -600,10 +599,6 @@ class DshEngineAdapter implements EngineAdapter {
       setModeValue: mode => { this.mode = mode },
       getEngineMode: () => this.engineMode,
       setEngineMode: mode => { this.engineMode = mode },
-      getModels: () => this.models,
-      setModels: models => { this.models = models },
-      getCurrentModel: () => this.currentModel,
-      setCurrentModelValue: model => { this.currentModel = model },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
       getCommands: () => this.commands,
       setCommands: commands => { this.commands = commands },

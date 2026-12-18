@@ -1,6 +1,5 @@
 import type {
   ChatCatalogCommand,
-  ChatCatalogModel,
   ChatMode,
   ChatToolDetail,
 } from '@starhive/protocol'
@@ -11,6 +10,7 @@ import type {
   EngineStartOptions,
   QueueEditRequest,
   SendPayload,
+  SetModelRequest,
 } from '../../contracts.js'
 import type { ToolState } from '../agy/helpers.js'
 import type { AgyInteractionStore } from '../agy/interactions.js'
@@ -18,7 +18,6 @@ import {
   buildAgyQuestions,
   buildAgyToolState,
   contentText,
-  currentModelFromOptions,
   diffOf,
   parseAgyPlanEntries,
   parseAvailableCommands,
@@ -33,12 +32,15 @@ import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import {
   DSH_CLIENT_INFO,
   DSH_PROTOCOL_VERSION,
+  applyDshConfigOptions,
   formatDshSessionParams,
   isDshAuthError,
   isDshNativeMode,
   parseDshMode,
   parseDshSessionModels,
+  resolveDshModelValue,
   type DshActiveTurn,
+  type DshModelState,
 } from './helpers.js'
 import type { DshTitleGenerator } from './title.js'
 
@@ -47,6 +49,7 @@ export interface DshSessionHost {
   readonly interactions: AgyInteractionStore
   readonly pendingQueue: AdapterPendingQueue
   readonly titleGenerator: DshTitleGenerator
+  readonly modelState: DshModelState
   readonly sessionInitTimeoutMs: number
 
   getSessionId(): string | undefined
@@ -56,10 +59,6 @@ export interface DshSessionHost {
   setModeValue(mode: ChatMode): void
   getEngineMode(): ChatMode
   setEngineMode(mode: ChatMode): void
-  getModels(): ChatCatalogModel[]
-  setModels(models: ChatCatalogModel[]): void
-  getCurrentModel(): string | undefined
-  setCurrentModelValue(model: string): void
   updateCurrentModel(model: string, publish?: boolean): void
   getCommands(): ChatCatalogCommand[]
   setCommands(commands: ChatCatalogCommand[]): void
@@ -136,9 +135,13 @@ export async function initializeDshSession(
   host.setSessionId(sessionId)
 
   const defaultModel = options.model ?? options.runtime.model
-  const parsedModels = parseDshSessionModels(result, options.runtime.models, defaultModel)
-  host.setModels(parsedModels.models)
-  if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
+  host.modelState.runtimeModels = options.runtime.models ?? []
+  host.modelState.defaultModel = defaultModel
+  const parsedModels = parseDshSessionModels(result, host.modelState.runtimeModels, defaultModel)
+  host.modelState.models = parsedModels.models
+  host.modelState.currentModel = parsedModels.currentModel
+  host.modelState.modelValues = parsedModels.modelValues
+  host.modelState.modelConfigId = parsedModels.modelConfigId
   host.emitEvent({ type: 'engine_session', resumeId: sessionId })
 
   const engineMode = parseDshMode(result) ?? 'default'
@@ -158,22 +161,55 @@ export async function initializeDshSession(
     )
   }
 
-  if (defaultModel !== undefined && defaultModel !== host.getCurrentModel()) {
-    await host.request('session/set_model', { sessionId, modelId: defaultModel }).then(
-      () => host.updateCurrentModel(defaultModel, false),
-      (error: Error) => {
-        host.emitEvent({
-          type: 'notice',
-          level: 'warn',
-          code: 'dsh_model_restore_failed',
-          message: host.redact(`恢复模型 ${defaultModel} 失败：${error.message}`).slice(0, 2000),
-        })
-      },
-    )
+  if (defaultModel !== undefined && defaultModel !== host.modelState.currentModel) {
+    const value = resolveDshModelValue(host.modelState, defaultModel)
+    await host
+      .request('session/set_config_option', {
+        sessionId,
+        configId: host.modelState.modelConfigId,
+        value,
+      })
+      .then(
+        res => {
+          const applied = applyDshConfigOptions(
+            host.modelState,
+            isRecord(res) ? res.configOptions : undefined,
+          )
+          if (!applied) host.updateCurrentModel(defaultModel, false)
+        },
+        (error: Error) => {
+          host.emitEvent({
+            type: 'notice',
+            level: 'warn',
+            code: 'dsh_model_restore_failed',
+            message: host.redact(`恢复模型 ${defaultModel} 失败：${error.message}`).slice(0, 2000),
+          })
+        },
+      )
   }
 
   host.setReady(true)
   host.emitCatalog()
+}
+
+export async function setDshModel(host: DshSessionHost, req: SetModelRequest): Promise<void> {
+  const sessionId = host.getSessionId()
+  if (sessionId === undefined) throw new Error('dsh adapter is not started')
+  const value = resolveDshModelValue(host.modelState, req.model)
+  const res = await host.request('session/set_config_option', {
+    sessionId,
+    configId: host.modelState.modelConfigId,
+    value,
+  })
+  const applied = applyDshConfigOptions(
+    host.modelState,
+    isRecord(res) ? res.configOptions : undefined,
+  )
+  if (applied) {
+    if (host.isReady()) host.emitCatalog()
+    return
+  }
+  host.updateCurrentModel(req.model)
 }
 
 export async function editDshQueue(host: DshSessionHost, req: QueueEditRequest): Promise<void> {
@@ -255,7 +291,7 @@ export function handleDshNotification(
       const used = nonNegativeInt(update.used)
       if (used === undefined) return
       const size = positiveInt(update.size)
-      const currentModel = host.getCurrentModel()
+      const currentModel = host.modelState.currentModel
       host.emitEvent({
         type: 'usage',
         context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
@@ -280,8 +316,16 @@ export function handleDshNotification(
       return
     }
     case 'config_option_update': {
-      const model = currentModelFromOptions(update.configOptions, host.getModels())
-      if (model !== undefined) host.updateCurrentModel(model)
+      const prevModel = host.modelState.currentModel
+      const prevModelsSig = JSON.stringify(host.modelState.models)
+      if (!applyDshConfigOptions(host.modelState, update.configOptions)) return
+      if (
+        host.isReady() &&
+        (host.modelState.currentModel !== prevModel ||
+          JSON.stringify(host.modelState.models) !== prevModelsSig)
+      ) {
+        host.emitCatalog()
+      }
       return
     }
     case 'available_commands_update': {
@@ -356,7 +400,7 @@ export function finishDshTurn(
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
   if (usage !== undefined) {
-    const currentModel = host.getCurrentModel()
+    const currentModel = host.modelState.currentModel
     host.emitEvent({
       type: 'usage',
       ...usage,
