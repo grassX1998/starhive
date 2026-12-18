@@ -31,6 +31,7 @@ import {
   AGY_SLASH_ESCAPE,
   AgyStartError,
   CLOSE_GRACE_MS,
+  INTERRUPT_TIMEOUT_MS,
   QUEUE_PREVIEW_LIMIT,
   REQUEST_TIMEOUT_MS,
   SESSION_INIT_TIMEOUT_MS,
@@ -83,6 +84,8 @@ export interface AgyAdapterOptions {
   requestTimeoutMs?: number
   /** 测试注入：`session/new` / `session/resume` 初始化超时（毫秒，默认 90s）。 */
   sessionInitTimeoutMs?: number
+  /** 测试注入：`session/cancel` 后等待 `session/prompt` 结束的超时兜底（毫秒，默认 10s）。 */
+  interruptTimeoutMs?: number
   /** 测试注入：bridge 层 `session/set_model` 重试退避（默认 1s → 3s）。 */
   retryDelaysMs?: readonly number[]
   /** 测试注入：单轮中途上游瞬时错误自动续跑退避（默认 2s → 5s）。 */
@@ -95,6 +98,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly rpc: NdjsonRpcTransport
   private readonly sessionInitTimeoutMs: number
+  private readonly interruptTimeoutMs: number
   private readonly tools: AgyToolTracker
   private readonly interactions = new AgyInteractionStore({
     getMode: () => this.mode,
@@ -129,6 +133,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
   private active: ActiveTurn | null = null
+  private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
   private activeReasoning: { blockId: string; startedAt: number } | null = null
   private lastTodoSig = ''
@@ -158,6 +163,7 @@ class AgyEngineAdapter implements EngineAdapter {
       },
     )
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
+    this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
     this.tools = new AgyToolTracker(options.subagentPollMs)
   }
 
@@ -294,28 +300,18 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async compact(): Promise<void> { await this.send({ text: '', command: { name: 'compact' } }) }
 
-  async mcp(req: {
-    op: 'status' | 'toggle' | 'reconnect'
-    name?: string
-    enabled?: boolean
-  }): Promise<ChatCatalogMcp[]> {
-    if (req.op !== 'status') {
-      throw new Error(`agy adapter does not support mcp op ${req.op}`)
-    }
+  async mcp(req: { op: 'status' | 'toggle' | 'reconnect'; name?: string; enabled?: boolean }): Promise<ChatCatalogMcp[]> {
+    if (req.op !== 'status') throw new Error(`agy adapter does not support mcp op ${req.op}`)
     return this.mcpServers.map(item => ({ ...item }))
   }
 
-  async childHistory(req: {
-    childRef: string
-    cursor?: string
-  }): Promise<ChatChildHistoryResponse> {
-    return readAgyChildHistory(req)
-  }
+  async childHistory(req: { childRef: string; cursor?: string }): Promise<ChatChildHistoryResponse> { return readAgyChildHistory(req) }
 
   close(): Promise<void> {
     if (this.closePromise !== null) return this.closePromise
     this.closed = true
     this.closing = true
+    this.clearInterruptTimer()
     this.active?.retryAbort?.abort()
     this.abortCleanup?.()
     this.abortCleanup = null
@@ -345,6 +341,26 @@ class AgyEngineAdapter implements EngineAdapter {
     if (!this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
       throw new Error('agy session/cancel 写入失败')
     }
+    this.armInterruptTimer(this.active, this.active.promptGen)
+  }
+
+  private clearInterruptTimer(): void {
+    if (this.interruptTimer === null) return
+    clearTimeout(this.interruptTimer)
+    this.interruptTimer = null
+  }
+
+  private armInterruptTimer(turn: ActiveTurn, promptGen: number): void {
+    this.clearInterruptTimer()
+    this.interruptTimer = setTimeout(() => {
+      this.interruptTimer = null
+      if (this.closed || this.exitEmitted || this.active !== turn || turn.promptGen !== promptGen) return
+      this.interruptingForSend = false
+      this.autoDrainPaused = true
+      this.finishTurn(turn, promptGen, { stopReason: 'cancelled' }, undefined)
+      void this.close()
+    }, this.interruptTimeoutMs)
+    this.interruptTimer.unref?.()
   }
 
   private async startTurn(payload: SendPayload): Promise<void> {
@@ -403,6 +419,7 @@ class AgyEngineAdapter implements EngineAdapter {
     }
 
     const turn = this.active
+    this.clearInterruptTimer()
     if (turn.retryAbort !== undefined) {
       turn.retryAbort.abort()
       delete turn.retryAbort
@@ -470,11 +487,7 @@ class AgyEngineAdapter implements EngineAdapter {
       this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
-        this.queue.push({
-          type: 'error',
-          kind: 'engine',
-          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
-        })
+        this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`排队消息发送失败：${(error as Error).message}`) })
       }
       return
     }
@@ -509,17 +522,11 @@ class AgyEngineAdapter implements EngineAdapter {
     if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
   }
 
-  private onProcessClose(code: number | null): void {
-    this.rpc.flushStdout()
-    this.emitExit(code)
-  }
+  private onProcessClose(code: number | null): void { this.rpc.flushStdout(); this.emitExit(code) }
 
   private async request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     try {
-      return await this.rpc.request(method, params, {
-        running: !this.closed && !this.exitEmitted,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      })
+      return await this.rpc.request(method, params, { running: !this.closed && !this.exitEmitted, ...(timeoutMs !== undefined ? { timeoutMs } : {}) })
     } catch (error) {
       throw formatAgyRpcTimeoutError(error, this.stderrTail, text => this.redact(text))
     }
@@ -532,6 +539,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
+    this.clearInterruptTimer()
     this.active?.retryAbort?.abort()
     this.rpc.markClosed()
     this.rpc.rejectAll(new Error('agy engine exited'))
@@ -548,11 +556,7 @@ class AgyEngineAdapter implements EngineAdapter {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({
-        type: 'error',
-        kind: 'engine',
-        message: this.redact(`agy 引擎异常退出（code ${label}）${suffix}`),
-      })
+      this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`agy 引擎异常退出（code ${label}）${suffix}`) })
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
@@ -621,6 +625,7 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private finishTurn(turn: ActiveTurn, promptGen: number, result: unknown, error: Error | undefined): void {
+    if (this.active === turn && promptGen === turn.promptGen) this.clearInterruptTimer()
     finishAgyTurn(this.sessionOpsHost(), turn, promptGen, result, error)
   }
 

@@ -166,6 +166,7 @@ rl.on('line', function (line) {
     return
   }
   if (message.method === 'session/cancel') {
+    if (process.env.FAKE_AGY_IGNORE_CANCEL === '1') return
     if (held !== null) {
       send({ id: held, result: { stopReason: 'cancelled' } })
       held = null
@@ -1561,5 +1562,53 @@ describe('agy 引擎适配器', () => {
     const prompts = paramsOf(await readMessages(context), 'session/prompt')
     expect(prompts).toHaveLength(2)
     expect(JSON.stringify(prompts[1]?.prompt)).toContain('user-steer')
+  })
+
+  it('interrupt 超时无响应时强制收尾并回收假死子进程；正常及时响应时不误杀后续轮次', async () => {
+    // 1. 假死子进程忽略 session/cancel：超时后强制发出 interrupted + exited
+    const hungCtx = await newFakeContext()
+    const hungAdapter = await startAdapter(hungCtx, {
+      runtime: { env: { FAKE_AGY_LOG: hungCtx.logPath, FAKE_AGY_IGNORE_CANCEL: '1' } },
+      adapterOptions: { interruptTimeoutMs: 80 },
+    })
+    const hungCursor = eventCursor(hungAdapter)
+    await hungCursor.until('catalog')
+
+    await hungAdapter.send({ text: 'hold' })
+    await hungCursor.until('turn_started')
+    await hungAdapter.interrupt()
+
+    const finishedEvents = await hungCursor.until('turn_finished')
+    expect(findEvent(finishedEvents, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    const exitedEvents = await hungCursor.until('exited')
+    expect(findEvent(exitedEvents, 'exited')).toBeDefined()
+    expect(filterEvents([...finishedEvents, ...exitedEvents], 'error')).toHaveLength(0)
+
+    // 2. 正常及时响应 session/cancel：清理定时器，后续轮次不被误杀
+    const okCtx = await newFakeContext()
+    const okAdapter = await startAdapter(okCtx, {
+      runtime: { env: { FAKE_AGY_LOG: okCtx.logPath } },
+      adapterOptions: { interruptTimeoutMs: 80 },
+    })
+    const okCursor = eventCursor(okAdapter)
+    await okCursor.until('catalog')
+
+    await okAdapter.send({ text: 'hold' })
+    await okCursor.until('turn_started')
+    await okAdapter.interrupt()
+    const firstTurn = await okCursor.until('turn_finished')
+    expect(findEvent(firstTurn, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+
+    // 超过 interruptTimeoutMs 后再发下一轮，引擎仍存活且正常完成
+    await new Promise(resolve => setTimeout(resolve, 130))
+    await okAdapter.send({ text: 'hello' })
+    const secondTurn = await okCursor.until('turn_finished')
+    expect(findEvent(secondTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
   })
 })

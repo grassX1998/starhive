@@ -289,27 +289,28 @@ async function isHostStillActive(
 export async function recoverAfterHostDeathInternal(
   deps: HostRuntimeDeliveryDeps,
   runtime: ChatRuntime,
-): Promise<void> {
+): Promise<boolean> {
   const root = deps.options.root
   if (await isHostStillActive(deps, runtime)) {
     deps.logger.debug(`skip recovery for ${runtime.chatId}: agent-host is still alive or stopping`)
-    return
+    return false
   }
   const meta = await readChatMeta(root, runtime.chatId)
-  if (meta === null || meta.closedAt !== undefined) return
+  if (meta === null || meta.closedAt !== undefined) return false
   const { state } = await loadChatState(root, meta)
   if (await isHostStillActive(deps, runtime)) {
     deps.logger.debug(`skip recovery write for ${runtime.chatId}: agent-host became active`)
-    return
+    return false
   }
   if (
     state.pending.size === 0 &&
     meta.pendingNativeConfirms.length === 0 &&
     state.questions.size === 0 &&
-    state.runningTools.size === 0
+    state.runningTools.size === 0 &&
+    state.turnState !== 'running'
   ) {
     await markHostInstancesEnded(root, meta, deps.now)
-    return
+    return false
   }
   const plan = planRecoveryExpirations({
     startSeq: state.lastSeq,
@@ -317,6 +318,7 @@ export async function recoverAfterHostDeathInternal(
     pendingNativeConfirms: meta.pendingNativeConfirms,
     questions: state.questions,
     runningTools: state.runningTools,
+    turnState: state.turnState,
     note: 'host 已退出',
     toolOutput: () => 'host 已退出，任务未完成',
   })
@@ -327,6 +329,7 @@ export async function recoverAfterHostDeathInternal(
   await markHostInstancesEnded(root, meta, deps.now, {
     pendingNativeConfirms: plan.pendingNativeConfirms,
   })
+  return plan.entries.length > 0
 }
 
 export interface StaleHostRecycleDeps {

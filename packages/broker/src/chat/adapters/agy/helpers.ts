@@ -32,6 +32,7 @@ export const PROTOCOL_VERSION = 1
 export const REQUEST_TIMEOUT_MS = 30_000
 /** `session/new` / `session/resume` 涉及上游鉴权、模型目录拉取与 MCP 启动，给予更宽裕超时。 */
 export const SESSION_INIT_TIMEOUT_MS = 90_000
+export const INTERRUPT_TIMEOUT_MS = 10_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const STDERR_TAIL_CHARS = 4_096

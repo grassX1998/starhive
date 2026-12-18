@@ -11,6 +11,7 @@ import { createBroker, type Broker } from '../../index.js'
 import { silentLogger } from '../../log.js'
 import { disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../../test-helpers.js'
 import { startAgentHost, type AgentHostHandle } from '../agent-host.js'
+import { planRecoveryExpirations } from '../approvals.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
   AdapterEvent,
@@ -33,7 +34,10 @@ import { ADAPTER_INIT_OP_TIMEOUT_MS, resolveHostOpTimeoutMs } from '../wire.js'
 import { delayWithAbort, formatRuntimeUnavailableMessage, startErrorKind } from './helpers.js'
 import { connectHostSocketOnce } from './ipcDispatch.js'
 import { buildOpSnapshot } from './snapshotAndLog.js'
-import { deliverHelloHandshake } from '../managerParts/hostRuntimeDelivery.js'
+import {
+  deliverHelloHandshake,
+  recoverAfterHostDeathInternal,
+} from '../managerParts/hostRuntimeDelivery.js'
 import { createChatRuntime } from '../managerParts/replay.js'
 
 const runtimeProvider: AgentRuntimeProvider = {
@@ -748,5 +752,171 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     releaseRuntime()
     await handshakePromise
     expect(resolvedCount).toBe(0)
+  })
+
+  it.each([
+    {
+      name: 'running 态默认在挂起工具之后追加 host_restart',
+      turnState: 'running' as const,
+      turnStateReason: undefined,
+      expectedReason: 'host_restart',
+    },
+    {
+      name: 'running 态显式 user_close 时写出 user_close',
+      turnState: 'running' as const,
+      turnStateReason: 'user_close' as const,
+      expectedReason: 'user_close',
+    },
+    {
+      name: 'idle 态不追加 turn_state',
+      turnState: 'idle' as const,
+      turnStateReason: undefined,
+      expectedReason: undefined,
+    },
+  ])('planRecoveryExpirations: $name', ({ turnState, turnStateReason, expectedReason }) => {
+    const runningTools = new Map([
+      [
+        'tool-1',
+        { type: 'tool_call' as const, id: 'tool-1', name: 'bash', status: 'running' as const, summary: 'ls' },
+      ],
+    ])
+    const plan = planRecoveryExpirations({
+      startSeq: 5,
+      pending: new Map(),
+      pendingNativeConfirms: [],
+      runningTools,
+      turnState,
+      ...(turnStateReason !== undefined ? { turnStateReason } : {}),
+      note: 'host 已退出',
+    })
+    if (expectedReason === undefined) {
+      expect(plan.entries.map(e => e.event.type)).toEqual(['tool_call'])
+    } else {
+      expect(plan.entries.map(e => [e.seq, e.event.type])).toEqual([
+        [6, 'tool_call'],
+        [7, 'turn_state'],
+      ])
+      expect(plan.entries[1]?.event).toEqual({
+        type: 'turn_state',
+        state: 'interrupted',
+        reason: expectedReason,
+      })
+    }
+  })
+
+  it('agent-host 启动恢复、recoverAfterHostDeathInternal 与 hostPool.start() 均能清理残留假 running', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-fake-running-'))
+    dirs.push(root)
+    const seedRunningChat = async (chatId: string) => {
+      await writeChatMeta(root, {
+        chatId,
+        engine: 'agy',
+        cwd: root,
+        mode: 'default',
+        createdAt: '2026-12-03T00:00:00.000Z',
+        updatedAt: '2026-12-03T00:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [{ instance: 'oldhost1', startedAt: '2026-12-03T00:00:00.000Z' }],
+        pendingNativeConfirms: [],
+      })
+      await appendChatEvent(root, chatId, 1, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    }
+
+    // 1. agent-host 启动恢复
+    const hostChatId = 'runhost00001'
+    await seedRunningChat(hostChatId)
+    const handle = startAgentHost({
+      root,
+      chatId: hostChatId,
+      socketPath: join(root, 'missing.sock'),
+      connectRetryMs: 50,
+      logger: silentLogger,
+    })
+    try {
+      await waitFor(
+        async () => {
+          const log = await readChatLog(root, hostChatId)
+          return log.events.find(
+            e =>
+              e.event.type === 'turn_state' &&
+              e.event.state === 'interrupted' &&
+              e.event.reason === 'host_restart',
+          )
+        },
+        3_000,
+        'agent-host startup recovery cleared stale running',
+      )
+    } finally {
+      handle.hardStop()
+      await handle.done.catch(() => undefined)
+    }
+
+    // 2. recoverAfterHostDeathInternal（仅残留 turnState: running，无 pending/tools）
+    const deathChatId = 'rundead00001'
+    await seedRunningChat(deathChatId)
+    const emitted: Array<{ chatId: string; seq: number; event: unknown }> = []
+    const deadLauncher: AgentHostLauncher = {
+      async ensure() {},
+      async stop() {},
+      async isAlive() {
+        return false
+      },
+    }
+    const recovered = await recoverAfterHostDeathInternal(
+      {
+        options: {
+          root,
+          home: root,
+          runtimeProvider,
+          launcher: deadLauncher,
+          sink: { sendEvent: () => true },
+        },
+        logger: silentLogger,
+        now: () => new Date('2026-12-03T00:01:00.000Z'),
+        sendHostMessage: () => true,
+        emit: (chatId, seq, event) => emitted.push({ chatId, seq, event }),
+      },
+      createChatRuntime(deathChatId),
+    )
+    expect(recovered).toBe(true)
+    expect(emitted).toEqual([
+      {
+        chatId: deathChatId,
+        seq: 2,
+        event: { type: 'turn_state', state: 'interrupted', reason: 'host_restart' },
+      },
+    ])
+
+    // 3. hostPool.start() 在旧 host 进程已死 (!alive) 时自动异步清理残留假 running
+    const poolChatId = 'runpool00001'
+    await seedRunningChat(poolChatId)
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider,
+      launcher: deadLauncher,
+      sink: { sendEvent: () => true, onChatsChanged: () => undefined },
+      logger: silentLogger,
+    })
+    try {
+      await manager.start()
+      const recoveryEntry = await waitFor(
+        async () => {
+          const log = await readChatLog(root, poolChatId)
+          return log.events.find(
+            e =>
+              e.event.type === 'turn_state' &&
+              e.event.state === 'interrupted' &&
+              e.event.reason === 'host_restart',
+          )
+        },
+        3_000,
+        'hostPool.start() cleared stale running for dead host',
+      )
+      expect(recoveryEntry.seq).toBe(2)
+    } finally {
+      await manager.stop()
+    }
   })
 })

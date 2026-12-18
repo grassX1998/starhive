@@ -27,6 +27,7 @@ import { AgyInteractionStore } from './agy/interactions.js'
 import { parseAgyPlanEntries, toolPresentation } from './agy/protocol.js'
 import {
   DSH_CLOSE_GRACE_MS,
+  DSH_INTERRUPT_TIMEOUT_MS,
   DSH_QUEUE_PREVIEW_LIMIT,
   DSH_REQUEST_TIMEOUT_MS,
   DSH_SESSION_INIT_TIMEOUT_MS,
@@ -68,6 +69,7 @@ export { resolveDshSpawnSpec, stripSocksProxyEnv }
 export interface DshAdapterOptions {
   requestTimeoutMs?: number
   sessionInitTimeoutMs?: number
+  interruptTimeoutMs?: number
   titleFallbackDelayMs?: number
   titleGenerateTimeoutMs?: number
   platform?: NodeJS.Platform
@@ -79,6 +81,7 @@ class DshEngineAdapter implements EngineAdapter {
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private readonly rpc: NdjsonRpcTransport
   private readonly sessionInitTimeoutMs: number
+  private readonly interruptTimeoutMs: number
   private readonly platform: NodeJS.Platform
   private readonly tools = new Map<string, ToolState>()
   private readonly interactions = new AgyInteractionStore({
@@ -114,6 +117,7 @@ class DshEngineAdapter implements EngineAdapter {
   private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
   private active: DshActiveTurn | null = null
+  private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
   private activeReasoning: { blockId: string; startedAt: number } | null = null
   private lastTodoSig = ''
@@ -130,6 +134,7 @@ class DshEngineAdapter implements EngineAdapter {
   constructor(options: DshAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? DSH_SESSION_INIT_TIMEOUT_MS
+    this.interruptTimeoutMs = options.interruptTimeoutMs ?? DSH_INTERRUPT_TIMEOUT_MS
     this.titleGenerator = new DshTitleGenerator({
       getMainSessionId: () => this.sessionId,
       getCwd: () => this.cwd,
@@ -318,6 +323,7 @@ class DshEngineAdapter implements EngineAdapter {
     if (this.closePromise !== null) return this.closePromise
     this.closed = true
     this.closing = true
+    this.clearInterruptTimer()
     this.titleGenerator.cancel()
     this.abortCleanup?.()
     this.abortCleanup = null
@@ -349,6 +355,31 @@ class DshEngineAdapter implements EngineAdapter {
     if (!this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
       throw new Error('dsh session/cancel 写入失败')
     }
+    this.armInterruptTimer(this.active, this.active.promptGen)
+  }
+
+  private clearInterruptTimer(): void {
+    if (this.interruptTimer === null) return
+    clearTimeout(this.interruptTimer)
+    this.interruptTimer = null
+  }
+
+  private armInterruptTimer(turn: DshActiveTurn, promptGen: number): void {
+    this.clearInterruptTimer()
+    this.interruptTimer = setTimeout(() => {
+      this.interruptTimer = null
+      if (this.closed || this.exitEmitted || this.active !== turn || turn.promptGen !== promptGen) return
+      this.interruptingForSend = false
+      this.autoDrainPaused = true
+      this.finishTurn(turn, promptGen, { stopReason: 'cancelled' }, undefined)
+      void this.close()
+    }, this.interruptTimeoutMs)
+    this.interruptTimer.unref?.()
+  }
+
+  private finishTurn(turn: DshActiveTurn, promptGen: number, result: unknown, error: Error | undefined): void {
+    if (this.active === turn && promptGen === turn.promptGen) this.clearInterruptTimer()
+    finishDshTurn(this.sessionHost(), turn, promptGen, result, error)
   }
 
   private async startTurn(payload: SendPayload): Promise<void> {
@@ -381,8 +412,8 @@ class DshEngineAdapter implements EngineAdapter {
     }
     this.emit({ type: 'turn_started', turnId })
     finished.then(
-      result => finishDshTurn(this.sessionHost(), turn, 1, result, undefined),
-      (error: Error) => finishDshTurn(this.sessionHost(), turn, 1, undefined, error),
+      result => this.finishTurn(turn, 1, result, undefined),
+      (error: Error) => this.finishTurn(turn, 1, undefined, error),
     )
   }
 
@@ -397,6 +428,7 @@ class DshEngineAdapter implements EngineAdapter {
       return
     }
     const turn = this.active
+    this.clearInterruptTimer()
     const nextGen = ++turn.promptGen
     const { result: finished } = await this.rpc.requestDelivered(
       'session/prompt',
@@ -414,8 +446,8 @@ class DshEngineAdapter implements EngineAdapter {
       this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
     }
     finished.then(
-      result => finishDshTurn(this.sessionHost(), turn, nextGen, result, undefined),
-      (error: Error) => finishDshTurn(this.sessionHost(), turn, nextGen, undefined, error),
+      result => this.finishTurn(turn, nextGen, result, undefined),
+      (error: Error) => this.finishTurn(turn, nextGen, undefined, error),
     )
   }
 
@@ -510,6 +542,7 @@ class DshEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
+    this.clearInterruptTimer()
     this.titleGenerator.cancel()
     this.rpc.markClosed()
     const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()

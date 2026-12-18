@@ -20,6 +20,7 @@ export const DSH_CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const DSH_PROTOCOL_VERSION = 1
 export const DSH_REQUEST_TIMEOUT_MS = 30_000
 export const DSH_SESSION_INIT_TIMEOUT_MS = 90_000
+export const DSH_INTERRUPT_TIMEOUT_MS = 10_000
 export const DSH_CLOSE_GRACE_MS = 2_000
 export const DSH_SIGTERM_GRACE_MS = 1_000
 export const DSH_STDERR_TAIL_CHARS = 4_096
