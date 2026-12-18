@@ -1,9 +1,11 @@
 package dev.starhive.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.webkit.ValueCallback
@@ -74,10 +76,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: StarhiveBridgePlugin
 
     private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
+    private var pendingNotificationTargetJson: String? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraPhotoUri: Uri? = null
     private var pendingCameraPhotoFile: File? = null
     private var lastInsetsScript: String? = null
+    private var pageFinished = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val cb = pendingNotificationPermissionCallback
+        pendingNotificationPermissionCallback = null
+        cb?.invoke(granted)
+    }
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val cb = pendingQrCallback
@@ -223,6 +236,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 qrLauncher.launch(opts)
             },
+            requestNotificationPermission = { callback ->
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    callback(true)
+                } else {
+                    pendingNotificationPermissionCallback?.invoke(false)
+                    pendingNotificationPermissionCallback = callback
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
         )
 
         @Suppress("DEPRECATION")
@@ -305,9 +327,15 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                pageFinished = true
                 val script = lastInsetsScript
                 if (script != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
                     view?.evaluateJavascript(script, null)
+                }
+                val queuedTarget = pendingNotificationTargetJson
+                if (queuedTarget != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                    pendingNotificationTargetJson = null
+                    bridge.dispatchNotificationClickToJs(queuedTarget)
                 }
             }
         }
@@ -363,9 +391,25 @@ class MainActivity : AppCompatActivity() {
             },
         )
 
+        pendingNotificationTargetJson =
+            intent?.getStringExtra(LocalNotificationHelper.EXTRA_NOTIFICATION_TARGET_JSON)
+
         val bootUrl = proxyServer.bootstrapUrl()
         bridge.onWebViewUrlChanged(bootUrl)
         webView.loadUrl(bootUrl)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val targetJson = intent.getStringExtra(LocalNotificationHelper.EXTRA_NOTIFICATION_TARGET_JSON)
+        if (!targetJson.isNullOrBlank()) {
+            if (pageFinished && ::bridge.isInitialized) {
+                bridge.dispatchNotificationClickToJs(targetJson)
+            } else {
+                pendingNotificationTargetJson = targetJson
+            }
+        }
     }
 
     override fun onResume() {
@@ -377,6 +421,8 @@ class MainActivity : AppCompatActivity() {
         cancelPendingFileChooser()
         pendingQrCallback?.invoke(null)
         pendingQrCallback = null
+        pendingNotificationPermissionCallback?.invoke(false)
+        pendingNotificationPermissionCallback = null
         if (::bridge.isInitialized) bridge.shutdown()
         if (::pairingClient.isInitialized) pairingClient.shutdown()
         if (::proxyServer.isInitialized) proxyServer.stop()

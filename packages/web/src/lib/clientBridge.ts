@@ -88,6 +88,10 @@ interface RawAndroidBridge {
   haptic?(kind: 'light' | 'medium' | 'success' | 'warning'): Promise<void>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
+  notifyAttention?(
+    payload: DesktopAttentionNotificationPayload,
+  ): Promise<{ notified: boolean; badgeCount?: number }>
+  onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
   onBackButton?(listener: () => boolean): () => void
   onAppResume?(listener: () => void): () => void
   onHostRevoked?(listener: (reason: string) => void): () => void
@@ -324,6 +328,10 @@ export function getClientBridge(): ClientBridge {
         void desktop.notifyAttention(payload)
         return
       }
+      if (android?.notifyAttention !== undefined) {
+        void android.notifyAttention(payload)
+        return
+      }
       void desktop?.showNotification?.(payload)
     },
 
@@ -332,12 +340,17 @@ export function getClientBridge(): ClientBridge {
         void desktop.notifyAttention(payload)
         return
       }
+      if (android?.notifyAttention !== undefined) {
+        void android.notifyAttention(payload)
+        return
+      }
       if (payload.badgeCount !== undefined) void desktop?.setAttentionBadge?.(payload.badgeCount)
       void desktop?.showNotification?.(payload)
     },
 
     onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
       if (desktop?.onNotificationClick) return desktop.onNotificationClick(listener)
+      if (android?.onNotificationClick) return android.onNotificationClick(listener)
       return () => undefined
     },
 

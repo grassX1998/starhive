@@ -8,6 +8,7 @@ export interface MobileDevicesViewProps {
   devices: readonly DeviceSummary[]
   projects?: readonly Project[]
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  onOpenHostAgent?: (deviceId: string) => void
   onOpenTerminal: (deviceId: string) => void
   onCreateShell: (deviceId: string) => void
   onOpenProject?: (project: Project) => void
@@ -21,7 +22,11 @@ function osBadge(os: string): string {
   return 'Linux'
 }
 
-/** Tab 4：节点列表页（单列计算节点卡片 + 托管项目入口 + 底部操作抽屉）。 */
+/**
+ * Tab 4：节点列表页：
+ * - 单列计算节点卡片直出「🤖 Host Agent」与「⌨️ 终端」双操作按钮；
+ * - 保留节点托管项目快捷入口（4A 收敛）与底部节点操作抽屉。
+ */
 export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
   const [selected, setSelected] = useState<DeviceSummary | null>(null)
   const onlineCount = props.devices.filter(d => d.status === 'online').length
@@ -31,7 +36,10 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
       : (props.projects ?? []).filter(p => p.deviceId === selected.deviceId)
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-devices-view">
+    <div
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      data-testid="mobile-devices-view"
+    >
       <header className="m-appbar">
         <div className="m-appbar-title">
           <strong>计算节点</strong>
@@ -90,6 +98,30 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
                   <span>·</span>
                   <span>{sessionCount} 终端会话</span>
                 </div>
+                <div
+                  className="m-inline-actions"
+                  onClick={e => e.stopPropagation()}
+                  onKeyDown={e => e.stopPropagation()}
+                >
+                  {props.onOpenHostAgent !== undefined ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      data-testid={`mobile-device-host-agent-${dev.deviceId}`}
+                      onClick={() => props.onOpenHostAgent!(dev.deviceId)}
+                    >
+                      🤖 Host Agent
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    data-testid={`mobile-device-terminal-${dev.deviceId}`}
+                    disabled={dev.status !== 'online'}
+                    onClick={() => props.onOpenTerminal(dev.deviceId)}
+                  >
+                    ⌨️ 终端
+                  </Button>
+                </div>
                 {devProjects.length > 0 && props.onOpenProject !== undefined ? (
                   <div
                     className="m-device-projects"
@@ -129,8 +161,22 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
               ID：{selected.deviceId} · 平台：{osBadge(selected.os)} ({selected.arch}) · 版本 v
               {selected.version}
             </div>
+            {props.onOpenHostAgent !== undefined ? (
+              <Button
+                variant="primary"
+                style={{ minHeight: 44 }}
+                data-testid="mobile-device-sheet-host-agent"
+                onClick={() => {
+                  const id = selected.deviceId
+                  setSelected(null)
+                  props.onOpenHostAgent!(id)
+                }}
+              >
+                🤖 打开 Host Agent
+              </Button>
+            ) : null}
             <Button
-              variant="primary"
+              variant={props.onOpenHostAgent === undefined ? 'primary' : 'default'}
               style={{ minHeight: 44 }}
               disabled={selected.status !== 'online'}
               onClick={() => {
@@ -139,7 +185,7 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
                 props.onOpenTerminal(id)
               }}
             >
-              打开自由终端
+              ⌨️ 打开自由终端
             </Button>
             <Button
               style={{ minHeight: 44 }}

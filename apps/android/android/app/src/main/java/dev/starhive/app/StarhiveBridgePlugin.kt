@@ -43,6 +43,7 @@ class StarhiveBridgePlugin(
     private val vault: IdentityVault,
     private val proxyServer: LocalProxyServer,
     private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
+    private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
@@ -134,6 +135,7 @@ class StarhiveBridgePlugin(
     private var webMessageListenerEnabled: Boolean = false
 
     private val installInProgress = AtomicBoolean(false)
+    private val notificationPermissionRequested = AtomicBoolean(false)
 
     fun setWebMessageListenerEnabled(enabled: Boolean) {
         webMessageListenerEnabled = enabled
@@ -158,6 +160,8 @@ class StarhiveBridgePlugin(
           const backListeners = new Set();
           const resumeListeners = new Set();
           const revokedListeners = new Set();
+          const notificationClickListeners = new Set();
+          let pendingNotificationTarget = null;
           let seq = 0;
 
           window.__starhiveAndroidResolve = function(id, ok, payloadJson) {
@@ -186,6 +190,16 @@ class StarhiveBridgePlugin(
 
           window.__starhiveAndroidDispatchRevoked = function(reason) {
             revokedListeners.forEach(function(fn) { try { fn(String(reason || 'device_revoked')); } catch (_) {} });
+          };
+
+          window.__starhiveAndroidDispatchNotificationClick = function(targetJson) {
+            let parsed = undefined;
+            try { parsed = targetJson ? JSON.parse(targetJson) : undefined; } catch (_) {}
+            if (notificationClickListeners.size === 0) {
+              pendingNotificationTarget = parsed !== undefined ? parsed : null;
+              return;
+            }
+            notificationClickListeners.forEach(function(fn) { try { fn(parsed); } catch (_) {} });
           };
 
           function callAsync(method, arg) {
@@ -220,6 +234,18 @@ class StarhiveBridgePlugin(
             haptic: function(kind) { return callAsync('haptic', { kind: kind }); },
             checkForUpdates: function() { return callAsync('checkForUpdates'); },
             installUpdate: function() { return callAsync('installUpdate'); },
+            notifyAttention: function(payload) { return callAsync('notifyAttention', payload || {}); },
+            onNotificationClick: function(listener) {
+              notificationClickListeners.add(listener);
+              if (pendingNotificationTarget !== null) {
+                const queued = pendingNotificationTarget;
+                pendingNotificationTarget = null;
+                Promise.resolve().then(function() {
+                  try { listener(queued); } catch (_) {}
+                });
+              }
+              return function() { notificationClickListeners.delete(listener); };
+            },
             onBackButton: function(listener) {
               backListeners.add(listener);
               return function() { backListeners.delete(listener); };
@@ -360,6 +386,32 @@ class StarhiveBridgePlugin(
                     resolveJs(callId, true, "null")
                 }
             }
+            "notifyAttention" -> {
+                val payload = LocalNotificationHelper.parsePayload(argJson)
+                if (payload == null) {
+                    resolveJs(callId, true, JSONObject().put("notified", false).toString())
+                    return
+                }
+                if (LocalNotificationHelper.canPostNotifications(activity)) {
+                    val posted = LocalNotificationHelper.postAttentionNotification(activity, payload)
+                    resolveJs(callId, true, JSONObject().put("notified", posted).toString())
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    notificationPermissionRequested.compareAndSet(false, true)
+                ) {
+                    activity.runOnUiThread {
+                        requestNotificationPermission { granted ->
+                            val posted = if (granted) {
+                                LocalNotificationHelper.postAttentionNotification(activity, payload)
+                            } else {
+                                false
+                            }
+                            resolveJs(callId, true, JSONObject().put("notified", posted).toString())
+                        }
+                    }
+                } else {
+                    resolveJs(callId, true, JSONObject().put("notified", false).toString())
+                }
+            }
             "checkForUpdates" -> ioExecutor.execute {
                 resolveJs(callId, true, checkGithubApkUpdate().toString())
             }
@@ -401,6 +453,16 @@ class StarhiveBridgePlugin(
         activity.runOnUiThread {
             webView.evaluateJavascript(
                 "window.__starhiveAndroidDispatchRevoked && window.__starhiveAndroidDispatchRevoked($escaped);",
+                null,
+            )
+        }
+    }
+
+    fun dispatchNotificationClickToJs(targetJson: String?) {
+        val escaped = if (targetJson.isNullOrBlank()) "null" else JSONObject.quote(targetJson)
+        activity.runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__starhiveAndroidDispatchNotificationClick && window.__starhiveAndroidDispatchNotificationClick($escaped);",
                 null,
             )
         }

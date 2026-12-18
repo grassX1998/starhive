@@ -1,5 +1,4 @@
 import {
-  DEFAULT_ENGINE,
   type BotDefinition,
   type BotTagsRecord,
   type ChatEngine,
@@ -7,6 +6,7 @@ import {
   type DeviceSummary,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
+  type MissionGetResponse,
   type Project,
   type SessionInfo,
 } from '@starhive/protocol'
@@ -25,10 +25,17 @@ import { MobileBotsView } from './MobileBotsView'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileDevicesView } from './MobileDevicesView'
+import { MobileHostAgentPage } from './MobileHostAgentPage'
 import { MobileInboxView } from './MobileInboxView'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
 import { MobileSettingsView } from './MobileSettingsView'
+import {
+  blurFocusedInput,
+  countMobileBotAttention,
+  countMobilePendingApprovals,
+  resolveMobileTaskRoute,
+} from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
 import { MobileTerminalPage } from './MobileTerminalPage'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
@@ -40,6 +47,7 @@ type MobileRoute =
   | { kind: 'tabs' }
   | { kind: 'settings' }
   | { kind: 'bot-detail'; botId: string; prefillPrompt?: string }
+  | { kind: 'host-agent'; deviceId: string }
   | { kind: 'project'; project: Project }
   | { kind: 'chat'; deviceId: string; chat: ChatSummary }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
@@ -61,26 +69,14 @@ export interface MobileShellProps {
   unifiedAttention?: readonly UnifiedAttentionItem[]
   /** 可选：测试或上层预注入的待确认明细映射。 */
   initialConfirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
+  /** 可选：测试或上层预注入的 Mission 阶段数据映射。 */
+  initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
   canWrite: boolean
   now: number
   onCreateShell: (deviceId: string, cwd: string) => void
   onRefreshChats: (deviceId: string) => void
   onToast: (message: string) => void
   onLogout: () => void
-}
-
-function blurFocusedInput(): boolean {
-  const el = document.activeElement
-  if (
-    el instanceof HTMLInputElement ||
-    el instanceof HTMLTextAreaElement ||
-    el instanceof HTMLSelectElement ||
-    (el instanceof HTMLElement && el.isContentEditable)
-  ) {
-    el.blur()
-    return true
-  }
-  return false
 }
 
 /**
@@ -199,33 +195,15 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const defaultCwdFor = (deviceId: string): string => devMap.get(deviceId)?.home ?? '~'
 
-  const pendingApprovalsTotal = useMemo(() => {
-    let total = 0
-    for (const chats of Object.values(props.chatsByDevice)) {
-      for (const c of chats) {
-        if (!c.archived) total += c.pendingApprovals ?? 0
-      }
-    }
-    for (const entry of props.unifiedAttention ?? []) {
-      if (entry.kind === 'host_attention') {
-        total += entry.attention.pendingDecisionsCount + entry.attention.unconfirmedTasksCount
-      } else if (entry.kind === 'join_request') {
-        total += 1
-      }
-    }
-    return total
-  }, [props.chatsByDevice, props.unifiedAttention])
+  const pendingApprovalsTotal = useMemo(
+    () => countMobilePendingApprovals(props.chatsByDevice, props.unifiedAttention),
+    [props.chatsByDevice, props.unifiedAttention],
+  )
 
-  const botAttentionTotal = useMemo(() => {
-    let total = 0
-    for (const bot of bots) {
-      if (bot.archived === true || bot.kind === 'host' || offlineBotIds.has(bot.id)) continue
-      const summary = botSummaries[bot.id]
-      if (!summary) continue
-      total += summary.pendingDecisionsCount + (summary.unconfirmedTasksCount ?? 0)
-    }
-    return total
-  }, [botSummaries, bots, offlineBotIds])
+  const botAttentionTotal = useMemo(
+    () => countMobileBotAttention(bots, botSummaries, offlineBotIds),
+    [botSummaries, bots, offlineBotIds],
+  )
 
   const handleOpenSettings = useCallback((): void => {
     pushRoute({ kind: 'settings' })
@@ -243,13 +221,17 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   )
 
   const handleOpenHost = useCallback(
-    (_deviceId: string, projectKey?: string): void => {
+    (deviceId: string, projectKey?: string): void => {
       if (projectKey !== undefined) {
         const matched = props.projects.find(p => keyForProject(p) === projectKey)
         if (matched !== undefined) {
           pushRoute({ kind: 'project', project: matched })
           return
         }
+      }
+      if (deviceId) {
+        pushRoute({ kind: 'host-agent', deviceId })
+        return
       }
       setTab('nodes')
     },
@@ -263,43 +245,37 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const handleOpenTaskById = useCallback(
     (chatId: string, projectPath?: string, deviceId?: string): void => {
-      const entries = Object.entries(props.chatsByDevice)
-      const hit =
-        (deviceId !== undefined
-          ? entries.find(([d]) => d === deviceId)?.[1].find(c => c.chatId === chatId)
-          : undefined) ??
-        entries.flatMap(([, list]) => list).find(c => c.chatId === chatId)
-      if (hit !== undefined) {
-        const ownerDev = entries.find(([, list]) => list.includes(hit))?.[0] ?? deviceId ?? ''
-        pushRoute({ kind: 'chat', deviceId: ownerDev, chat: hit })
-        return
-      }
-      const fallbackDeviceId = deviceId ?? props.devices[0]?.deviceId
-      if (fallbackDeviceId !== undefined) {
-        const nowIso = new Date().toISOString()
-        pushRoute({
-          kind: 'chat',
-          deviceId: fallbackDeviceId,
-          chat: {
-            chatId,
-            engine: DEFAULT_ENGINE,
-            cwd: projectPath ?? defaultCwdFor(fallbackDeviceId),
-            mode: 'default',
-            kind: 'task',
-            turnState: 'running',
-            pendingApprovals: 0,
-            lastSeq: 0,
-            title: '调研 Task',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
-        })
+      const resolved = resolveMobileTaskRoute({
+        chatsByDevice: props.chatsByDevice,
+        devices: props.devices,
+        chatId,
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        ...(deviceId !== undefined ? { deviceId } : {}),
+      })
+      if (resolved !== null) {
+        pushRoute({ kind: 'chat', deviceId: resolved.deviceId, chat: resolved.chat })
         return
       }
       props.onToast(`未找到对应任务：${chatId}`)
     },
     [props, pushRoute],
   )
+
+  // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / Host Agent / 设置
+  useEffect(() => {
+    return bridge.onNotificationClick(target => {
+      if (target === undefined) return
+      if (target.kind === 'bot') {
+        handleOpenBot(target.botId)
+      } else if (target.kind === 'chat') {
+        handleOpenTaskById(target.chatId)
+      } else if (target.kind === 'host') {
+        handleOpenHost(target.deviceId, target.projectKey)
+      } else if (target.kind === 'workspace-settings') {
+        handleOpenSettings()
+      }
+    })
+  }, [bridge, handleOpenBot, handleOpenHost, handleOpenSettings, handleOpenTaskById])
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
@@ -429,18 +405,39 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 />
               )
             })()
+          ) : currentRoute.kind === 'host-agent' ? (
+            <MobileHostAgentPage
+              key={`host-agent:${currentRoute.deviceId}`}
+              deviceId={currentRoute.deviceId}
+              device={devMap.get(currentRoute.deviceId)}
+              connection={props.connection}
+              connectionOpen={props.connectionPhase === 'open'}
+              canWrite={props.canWrite}
+              fallbackConfirmations={
+                confirmationsByAttentionId[`host:device:${currentRoute.deviceId}`] ?? []
+              }
+              onBack={popRoute}
+              onOpenTerminal={() =>
+                pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })
+              }
+              onToast={props.onToast}
+            />
           ) : currentRoute.kind === 'chat' ? (
           <MobileChatPage
             key={`chat:${currentRoute.deviceId}:${currentRoute.chat.chatId}`}
             connection={props.connection}
             deviceId={currentRoute.deviceId}
             deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
+            {...(devMap.get(currentRoute.deviceId)?.home !== undefined
+              ? { deviceHome: devMap.get(currentRoute.deviceId)!.home }
+              : {})}
             projectPath={currentRoute.chat.cwd}
             summary={currentRoute.chat}
             connectionOpen={props.connectionPhase === 'open'}
             deviceOnline={devMap.get(currentRoute.deviceId)?.status === 'online'}
             onBack={popRoute}
             onOpenTerminal={() => pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })}
+            onArchived={() => props.onRefreshChats(currentRoute.deviceId)}
             onToast={props.onToast}
           />
         ) : currentRoute.kind === 'terminal' ? (
@@ -546,9 +543,15 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 devices={props.devices}
                 projects={props.projects}
                 chatsByDevice={props.chatsByDevice}
+                connection={props.connection}
+                connectionOpen={props.connectionPhase === 'open'}
+                {...(props.initialMissionDataByChatId !== undefined
+                  ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+                  : {})}
                 canWrite={props.canWrite}
                 now={props.now}
                 onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+                onOpenStageTask={handleOpenTaskById}
                 onCreateChat={handleCreateChat}
                 onQuickApproveChat={handleQuickApproveChat}
                 onOpenSettings={handleOpenSettings}
@@ -558,6 +561,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 devices={props.devices}
                 projects={props.projects}
                 sessionsByDevice={props.sessionsByDevice}
+                onOpenHostAgent={deviceId => pushRoute({ kind: 'host-agent', deviceId })}
                 onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
                 onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}
                 onOpenProject={project => pushRoute({ kind: 'project', project })}

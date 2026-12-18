@@ -114,6 +114,10 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"')
     expect(manifest).toContain('<package android:name="com.tailscale.ipn" />')
     expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
+    expect(manifest).toContain('android.permission.POST_NOTIFICATIONS')
+    // Zero cloud push (FCM) & zero ForegroundService boundary
+    expect(manifest).not.toContain('FOREGROUND_SERVICE')
+    expect(manifest).not.toContain('com.google.firebase')
 
     const extractRules = readFileSync(
       join(androidDir, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
@@ -288,6 +292,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'haptic',
       'checkForUpdates',
       'installUpdate',
+      'notifyAttention',
+      'onNotificationClick',
       'onBackButton',
       'onAppResume',
       'onHostRevoked',
@@ -297,6 +303,12 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       expect(clientBridgeTs).toContain(method)
       expect(bridgeKt).toContain(`${method}:`)
     }
+    const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
+    expect(notifKt).toContain('CHANNEL_ID = "starhive_attention"')
+    expect(notifKt).toContain('EXTRA_NOTIFICATION_TARGET_JSON')
+    expect(notifKt).toContain('POST_NOTIFICATIONS')
+    expect(notifKt).not.toContain('firebase')
+    expect(notifKt).not.toContain('ForegroundService')
     expect(bridgeKt).toContain('https://api.github.com/repos/grassX1998/starhive/releases/latest')
     expect(bridgeKt).toContain('APK SHA-256 verification failed')
     expect(bridgeKt).toContain('canRequestPackageInstalls()')
