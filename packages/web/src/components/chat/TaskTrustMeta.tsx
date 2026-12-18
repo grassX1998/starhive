@@ -1,6 +1,6 @@
 import type {
   ChatSummary,
-  FlowTrustTier,
+  SourceTrust,
   TaskFindingMeta,
   TaskFindingSeverity,
 } from '@starhive/protocol'
@@ -8,18 +8,16 @@ import { useMemo, type CSSProperties, type ReactNode } from 'react'
 
 const GITHUB_ISSUE_REF_RE = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/
 
-export function trustTierBadgeInfo(tier: FlowTrustTier | undefined): {
+export function trustTierBadgeInfo(trust: SourceTrust | undefined): {
   label: string
   shortLabel: string
   tone: 'ok' | 'neutral' | 'warn'
 } | null {
-  switch (tier) {
-    case 'T0':
-      return { label: 'T0 维护者', shortLabel: 'T0', tone: 'ok' }
-    case 'T1':
-      return { label: 'T1 贡献者', shortLabel: 'T1', tone: 'neutral' }
-    case 'T2':
-      return { label: 'T2 外部贡献者 · 已降级人工审批', shortLabel: 'T2 外部', tone: 'warn' }
+  switch (trust) {
+    case 'trusted':
+      return { label: '可信来源 (trusted)', shortLabel: '可信', tone: 'ok' }
+    case 'untrusted':
+      return { label: '外部不可信 (untrusted) · 已降级人工审批', shortLabel: '不可信', tone: 'warn' }
     default:
       return null
   }
@@ -107,17 +105,17 @@ export function taskReviewPillStyle(tone: 'ok' | 'warn' | 'err' | 'neutral'): CS
 export interface TaskTrustMetaProps {
   chat: Pick<
     ChatSummary,
-    'chatId' | 'trustTier' | 'taintSources' | 'stagingDrafts' | 'findingMeta'
+    'chatId' | 'sourceTrust' | 'taintSources' | 'stagingDrafts' | 'findingMeta'
   >
   compact?: boolean
 }
 
-/** 展示 Plan Task 的信任等级（T0/T1/T2）、外部 Issue 链接与反 Prompt 注入安全提示。 */
+/** 展示 Plan Task 的来源信任级别（trusted/untrusted）、外部 Issue 链接与反 Prompt 注入安全提示。 */
 export function TaskTrustMeta({ chat, compact }: TaskTrustMetaProps): ReactNode {
-  const tierInfo = trustTierBadgeInfo(chat.trustTier)
+  const tierInfo = trustTierBadgeInfo(chat.sourceTrust)
   const issueLink = useMemo(() => resolveTaskExternalIssueLink(chat), [chat])
   const taintSources = chat.taintSources ?? []
-  const isUntrusted = chat.trustTier === 'T2' || taintSources.length > 0
+  const isUntrusted = chat.sourceTrust === 'untrusted' || taintSources.length > 0
 
   if (!tierInfo && !issueLink && !isUntrusted) {
     return null

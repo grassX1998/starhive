@@ -5,7 +5,7 @@ import {
   telemetryPullClustersResponseSchema,
   type BotDefinition,
   type BotTagsRecord,
-  type FlowTrustTier,
+  type SourceTrust,
   type HostAgentScope,
   type TelemetryClusterReport,
 } from '@starhive/protocol'
@@ -112,7 +112,7 @@ function reportToCluster(
   isUntrustedPeer: boolean,
 ): {
   cluster: TelemetrySignalCluster
-  trustTier: FlowTrustTier
+  sourceTrust: SourceTrust
   taintSources?: string[]
 } {
   const canonicalFp = normalizeThreePartFingerprint(
@@ -164,8 +164,8 @@ function reportToCluster(
   }
 
   return isUntrustedPeer
-    ? { cluster, trustTier: 'T2', taintSources: [untrustedPeerTaintSource(peerDeviceId)] }
-    : { cluster, trustTier: 'T0' }
+    ? { cluster, sourceTrust: 'untrusted', taintSources: [untrustedPeerTaintSource(peerDeviceId)] }
+    : { cluster, sourceTrust: 'trusted' }
 }
 
 /**
@@ -347,7 +347,7 @@ export class TelemetryClusterAggregator {
     const now = this.now()
     const nowMs = now.getTime()
     const nowIso = now.toISOString()
-    const { cluster, trustTier, taintSources } = reportToCluster(report, peerDeviceId, isUntrustedPeer)
+    const { cluster, sourceTrust, taintSources } = reportToCluster(report, peerDeviceId, isUntrustedPeer)
     const decision = routeTelemetryCluster(cluster, {
       selfDeviceId: this.deps.selfDeviceId,
       bots: this.deps.listBots(),
@@ -399,7 +399,7 @@ export class TelemetryClusterAggregator {
           projectPaths: cluster.projectPaths,
           details: cluster.details,
           snippets: cluster.snippets,
-          trustTier,
+          sourceTrust,
           ...(taintSources !== undefined ? { taintSources } : {}),
         },
         nowIso,
@@ -440,7 +440,7 @@ export class TelemetryClusterAggregator {
         projectPaths: cluster.projectPaths,
         details: cluster.details,
         snippets: cluster.snippets,
-        trustTier,
+        sourceTrust,
         ...(taintSources !== undefined ? { taintSources } : {}),
       },
       nowIso,
@@ -468,7 +468,7 @@ export class TelemetryClusterAggregator {
         confirmations: localTarget.confirmations,
         sourceLabel: '跨节点遥测汇聚',
         deferConfirmation: true,
-        trustTier: item.trustTier,
+        sourceTrust: item.sourceTrust,
         ...(item.taintSources !== undefined && item.taintSources.length > 0
           ? { taintSources: item.taintSources }
           : {}),

@@ -417,8 +417,8 @@ export function createHostEventAutonomyBridge(deps: {
         const ownerBotId = typeof orch?.botId === 'string' ? orch.botId : undefined
         const ws = detail.workspace as { mode?: unknown; readonly?: unknown } | undefined
         const taintSources = Array.isArray(detail.taintSources) ? detail.taintSources : []
-        const trustTier = typeof detail.trustTier === 'string' ? detail.trustTier : undefined
-        const isTainted = trustTier === 'T1' || trustTier === 'T2' || taintSources.length > 0
+        const sourceTrust = typeof detail.sourceTrust === 'string' ? detail.sourceTrust : undefined
+        const isTainted = sourceTrust === 'untrusted' || taintSources.length > 0
         return {
           exists: true,
           isOwnedBySelfBot: ownerBotId !== undefined && ownerBotId === deps.selfBotId,
@@ -446,8 +446,7 @@ export function createHostEventAutonomyBridge(deps: {
         return { exists: false, isOwnedBySelfBot: false }
       }
       const isTainted =
-        meta.trustTier === 'T1' ||
-        meta.trustTier === 'T2' ||
+        meta.sourceTrust === 'untrusted' ||
         (meta.taintSources !== undefined && meta.taintSources.length > 0)
       const wsMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
       return {

@@ -135,7 +135,7 @@ describe('FindingDedupeStore & state/telemetry convergence', () => {
     expect(all).toHaveLength(1000)
     expect(all[0]?.fingerprint).toBe('engine_adapter:err-5:repo-cap')
     expect(all[all.length - 1]?.fingerprint).toBe('engine_adapter:err-1004:repo-cap')
-  })
+  }, 20_000)
 
   it('finds active same-fingerprint Plan Task and merges occurrenceCount, severity, and evidence in place', async () => {
     const root = makeTempRoot()

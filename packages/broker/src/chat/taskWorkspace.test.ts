@@ -733,7 +733,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         engine: 'claude',
         taskIntent: 'plan',
         workspaceMode: 'auto',
-        trustTier: 'T2',
+        sourceTrust: 'untrusted',
         taintSources: ['issue:#99'],
         clientProto: 3,
       })) as TaskCreateResponse

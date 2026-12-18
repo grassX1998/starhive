@@ -274,7 +274,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         labelFilter: ['bug'],
         pollIntervalSec: 60,
       },
-      inputGuard: { minAuthorTier: 'maintainer_only' },
+      inputGuard: { allowAutoWriteOnUntrusted: false },
       steps: [
         {
           id: 'triage',
@@ -366,7 +366,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       '```',
     ].join('\n')
 
-    const createdPlanFindings: Array<{ trustTier?: string; stagingDrafts?: FlowStagingDraft[] }> = []
+    const createdPlanFindings: Array<{ sourceTrust?: string; stagingDrafts?: FlowStagingDraft[] }> = []
     const flowEngine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',
       store: flowStore,
@@ -386,7 +386,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       }),
       onFindingToPlanTask: async ({ run, finding }) => {
         createdPlanFindings.push({
-          ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
+          ...(run.sourceTrust !== undefined ? { sourceTrust: run.sourceTrust } : {}),
           ...(finding.stagingDrafts !== undefined ? { stagingDrafts: finding.stagingDrafts } : {}),
         })
         return { chatId: `plan_t2_${createdPlanFindings.length}`, reused: false, projectPath: '/repo/app' }
@@ -400,14 +400,14 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     const flow: ScenarioFlow = await flowStore.upsertFlow(bot.id, {
       name: 'External Triage',
       enabled: true,
+      sourceTrust: 'untrusted',
       trigger: {
         kind: 'github_issue',
         source: { accountId: account.accountId, owner: 'acme', repo: 'app' },
         events: ['labeled'],
         labelFilter: ['ai-triage'],
-        requireMaintainerLabel: true,
       },
-      inputGuard: { minAuthorTier: 'any_with_taint' },
+      inputGuard: { allowAutoWriteOnUntrusted: false },
       approvalPolicy: { mode: 'auto_if_trusted', publicWriteMode: 'draft_for_approval' },
       steps: [
         {
@@ -451,25 +451,11 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       resolveTarget: src => scm.resolveGitHubIssueTarget!(src),
     })
 
-    // 1. 若贴标者为外部用户（NONE），requireMaintainerLabel 应拦截触发
-    mockState.timelineByIssue[42] = [
-      { event: 'labeled', label: { name: 'ai-triage' }, actor: { login: 'external-attacker' }, author_association: 'NONE' },
-    ]
-    const blockedRes = await poller.pollFlow(bot.id, flow.id, { force: true })
-    expect(blockedRes.blockedCount).toBe(1)
-    expect(blockedRes.triggeredRuns).toHaveLength(0)
-    expect(dispatched).toHaveLength(0)
-
-    // 2. 更新 Issue 并由 T0 维护者贴标：允许进入分诊，但正文仍带 T2 Taint，强制降级 readonly_scout + pending Proposal
-    mockState.etag = '"etag-v2"'
-    mockState.issues[0]!.updated_at = '2026-12-14T10:05:00Z'
-    mockState.timelineByIssue[42] = [
-      { event: 'labeled', label: { name: 'ai-triage' }, actor: { login: 'lead-dev' }, author_association: 'MEMBER' },
-    ]
+    // untrusted Flow 触发：清洗围栏、不依赖 Timeline API、强制降级 readonly_scout + 只读 Plan Task
     const res = await poller.pollFlow(bot.id, flow.id, { force: true })
     expect(res.triggeredRuns).toHaveLength(1)
     const run = res.triggeredRuns[0]!
-    expect(run.trustTier).toBe('T2')
+    expect(run.sourceTrust).toBe('untrusted')
     expect(run.taintSources?.[0]).toContain('external-attacker')
     expect(run.guardBlocks).toContain('downgraded:worktree_task_to_readonly_scout')
     expect(run.guardBlocks).toContain('signal:html_comment')
@@ -488,7 +474,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     expect(autoApproved).toHaveLength(0)
     expect(run.createdPlanTaskIds).toEqual(['plan_t2_1'])
     expect(createdPlanFindings).toHaveLength(1)
-    expect(createdPlanFindings[0]!.trustTier).toBe('T2')
+    expect(createdPlanFindings[0]!.sourceTrust).toBe('untrusted')
     expect(createdPlanFindings[0]!.stagingDrafts).toHaveLength(1)
     expect(createdPlanFindings[0]!.stagingDrafts![0]!.status).toBe('staged')
     const writeRequests = mockState.requests.filter(r => r.method !== 'GET')
@@ -545,7 +531,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         source: { accountId: account.accountId, owner: 'acme', repo: 'app' },
         events: ['opened'],
       },
-      inputGuard: { minAuthorTier: 'maintainer_only' },
+      inputGuard: { allowAutoWriteOnUntrusted: false },
       approvalPolicy: { mode: 'auto_if_trusted', maxAutoDispatchesPerDay: 5 },
       steps: [
         {
@@ -595,7 +581,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     const res = await poller.pollFlow(bot.id, flow.id, { force: true })
     expect(res.triggeredRuns).toHaveLength(1)
     const run = res.triggeredRuns[0]!
-    expect(run.trustTier).toBe('T0')
+    expect(run.sourceTrust).toBe('trusted')
     expect(run.taintSources).toBeUndefined()
     expect(run.autoDispatchedTaskIds).toEqual(['chat_t0_worktree'])
     expect(run.guardBlocks).toContain('downgraded:high_risk_path_draft_pr')

@@ -1,9 +1,9 @@
 import {
   DEFAULT_ENGINE, DEFAULT_FLOW_ATTENTION_GATE, ENGINE_NAMES, FLOW_EVENT_TRIGGERS, GITHUB_ISSUE_EVENTS,
-  type EngineName, type FlowApprovalMode, type FlowEventTrigger, type FlowMinAuthorTier,
+  type EngineName, type FlowApprovalMode, type FlowEventTrigger,
   type FlowPublicWriteMode, type FlowStep, type FlowTrigger, type GitHubIssueEvent,
   type GitHubWorkflowRunConclusion, type GitHubWorkflowRunEvent,
-  type ScenarioFlow, type ScenarioFlowUpsertInput,
+  type ScenarioFlow, type ScenarioFlowUpsertInput, type SourceTrust,
 } from '@starhive/protocol'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 
@@ -145,7 +145,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   const [engine, setEngine] = useState<EngineName>(initStep.engine)
   const [promptTemplate, setPromptTemplate] = useState(initStep.promptTemplate)
   const [command, setCommand] = useState(initStep.command)
-  const [minAuthorTier, setMinAuthorTier] = useState<FlowMinAuthorTier>(initialFlow?.inputGuard?.minAuthorTier ?? 'any_with_taint')
+  const [sourceTrust, setSourceTrust] = useState<SourceTrust>(initialFlow?.sourceTrust ?? 'trusted')
   const [approvalMode, setApprovalMode] = useState<FlowApprovalMode>(initialFlow?.approvalPolicy?.mode ?? 'manual')
   const [publicWriteMode, setPublicWriteMode] = useState<FlowPublicWriteMode>(
     initialFlow?.approvalPolicy?.publicWriteMode ?? 'draft_for_approval',
@@ -167,7 +167,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       setName('GitHub Issue 自动分诊'); setTriggerKind('github_issue'); setIssueEvents(['opened', 'labeled'])
       setRequireMaintainerLabel(false); setIncludeComments(true); setPollIntervalSec('120')
       setStepKind('dispatch_task'); setTaskMode('readonly_scout'); setPromptTemplate(DEFAULT_ISSUE_PROMPT)
-      setMinAuthorTier('any_with_taint'); setApprovalMode('manual'); setPublicWriteMode('draft_for_approval')
+      setSourceTrust('untrusted'); setApprovalMode('manual'); setPublicWriteMode('draft_for_approval')
       return
     }
     if (preset === 'github_workflow_run') {
@@ -291,8 +291,9 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       name: name.trim(),
       ...(description.trim() ? { description: description.trim() } : {}),
       enabled: initialFlow?.enabled ?? true,
+      sourceTrust,
       trigger,
-      ...(triggerKind === 'github_issue' ? { inputGuard: { minAuthorTier, allowAutoWriteOnUntrusted: false } } : {}),
+      ...(triggerKind === 'github_issue' ? { inputGuard: { allowAutoWriteOnUntrusted: false } } : {}),
       steps,
       approvalPolicy: buildFlowApprovalPolicy({
         approvalMode,
@@ -438,11 +439,10 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             <input type="number" min={60} max={3600} style={INPUT_STYLE} value={pollIntervalSec} onChange={e => setPollIntervalSec(e.target.value)} data-testid="flow-issue-poll-input" />
           </label>
           <label style={LABEL_STYLE}>
-            <span>作者信任门槛（InputGuard）</span>
-            <select style={INPUT_STYLE} value={minAuthorTier} onChange={e => setMinAuthorTier(e.target.value as FlowMinAuthorTier)} data-testid="flow-input-guard-tier">
-              <option value="maintainer_only">仅维护者 (T0)</option>
-              <option value="contributor_or_above">贡献者及以上 (T0/T1)</option>
-              <option value="any_with_taint">全部作者 · 外部强制分诊 (T2 带污点)</option>
+            <span>来源信任级别（SourceTrust）</span>
+            <select style={INPUT_STYLE} value={sourceTrust} onChange={e => setSourceTrust(e.target.value as SourceTrust)} data-testid="flow-source-trust-select">
+              <option value="trusted">可信来源 (trusted)</option>
+              <option value="untrusted">外部不可信 · 强制只读分诊 (untrusted)</option>
             </select>
           </label>
           <label style={LABEL_STYLE}>
@@ -453,7 +453,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             </select>
           </label>
           <div style={{ fontSize: 11, opacity: 0.76, lineHeight: 1.45 }}>
-            反注入硬护栏：外部不可信作者（T2）强制锁定只读分诊并人工审批，公开评论/标签绝不自动外发。
+            反注入硬护栏：untrusted 来源强制锁定只读分诊并人工审批，公开评论/标签绝不自动外发。
           </div>
         </div>
       ) : null}

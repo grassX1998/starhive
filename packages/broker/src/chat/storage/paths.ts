@@ -5,7 +5,8 @@ import { join, resolve } from 'node:path'
 import {
   delegationTaskGrantSchema,
   flowStagingDraftSchema,
-  flowTrustTierSchema,
+  parseLegacySourceTrust,
+  sourceTrustSchema,
   taskFindingMetaSchema,
   type ChatArchiveReason,
   type ChatEngine,
@@ -17,9 +18,9 @@ import {
   type ChatWorktree,
   type DelegationTaskGrant,
   type FlowStagingDraft,
-  type FlowTrustTier,
   type LinkedSubtaskRef,
   type ParentTaskLink,
+  type SourceTrust,
   type TaskDeliveryOverride,
   type TaskFindingMeta,
   type TaskIntent,
@@ -151,8 +152,8 @@ export interface ChatMeta {
   missionId?: string
   /** 巡检/遥测 Finding 治理元数据（指纹去重、频次、证据与采纳时间）。 */
   findingMeta?: TaskFindingMeta
-  /** 外部输入信任分级（T0 / T1 / T2）。 */
-  trustTier?: FlowTrustTier
+  /** 来源信任级别（trusted / untrusted）。 */
+  sourceTrust?: SourceTrust
   /** 外部污点来源列表（非空时强制只读 Plan 隔离）。 */
   taintSources?: string[]
   /** 外部公开写回草稿列表（需人工经 task.executeStagingDrafts 确认外发）。 */
@@ -325,7 +326,7 @@ export function parseTaskGovernanceMetaFields(
   ChatMeta,
   | 'delegationGrant'
   | 'findingMeta'
-  | 'trustTier'
+  | 'sourceTrust'
   | 'taintSources'
   | 'stagingDrafts'
   | 'pendingMissionStartAuth'
@@ -334,7 +335,7 @@ export function parseTaskGovernanceMetaFields(
     ChatMeta,
     | 'delegationGrant'
     | 'findingMeta'
-    | 'trustTier'
+    | 'sourceTrust'
     | 'taintSources'
     | 'stagingDrafts'
     | 'pendingMissionStartAuth'
@@ -347,9 +348,13 @@ export function parseTaskGovernanceMetaFields(
     const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
     if (parsed.success) out.findingMeta = parsed.data
   }
-  if (record.trustTier !== undefined) {
-    const parsed = flowTrustTierSchema.safeParse(record.trustTier)
-    if (parsed.success) out.trustTier = parsed.data
+  if (record.sourceTrust !== undefined) {
+    const parsed = sourceTrustSchema.safeParse(record.sourceTrust)
+    if (parsed.success) out.sourceTrust = parsed.data
+  } else if (record.trustTier !== undefined) {
+    // 3 天兼容窗口：读取旧 meta.json 中的 trustTier（T0 → trusted，T1/T2 → untrusted）
+    const migrated = parseLegacySourceTrust(record.trustTier)
+    if (migrated !== undefined) out.sourceTrust = migrated
   }
   if (Array.isArray(record.taintSources)) {
     const cleaned = record.taintSources

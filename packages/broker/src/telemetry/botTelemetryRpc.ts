@@ -28,7 +28,7 @@ export interface BotTelemetryRpcDeps {
 /**
  * 托管 Bot 控制面遥测 RPC 处理器（`bot.rpc` actions：`telemetry.list` / `telemetry.promoteToPlan` / `telemetry.dismiss`）：
  * - `telemetry.list`：查询归属 Bot 的 Tier 1 聚合观测项；
- * - `telemetry.promoteToPlan`：人工确认将 Tier 1 观测项一键升级为归属 Bot 的只读 Plan Task（保留 `trustTier`/`taintSources`）；
+ * - `telemetry.promoteToPlan`：人工确认将 Tier 1 观测项一键升级为归属 Bot 的只读 Plan Task（保留 `sourceTrust`/`taintSources`）；
  * - `telemetry.dismiss`：写入归属 Bot 宿主 `FindingDedupeStore` 永久忽略指纹并清理观测项，实现一处忽略、全网静默。
  */
 export class BotTelemetryRpcHandler {
@@ -89,7 +89,9 @@ export class BotTelemetryRpcHandler {
             deviceWorkspacePathFor(this.deps.brokerRoot),
           ))
 
-    const hasTaint = item.taintSources !== undefined && item.taintSources.length > 0
+      const hasTaint =
+        item.sourceTrust === 'untrusted' ||
+        (item.taintSources !== undefined && item.taintSources.length > 0)
     const res = await materializeFindingToPlanTask({
       brokerRoot: this.deps.brokerRoot,
       projectPath: targetProjectPath,
@@ -98,7 +100,7 @@ export class BotTelemetryRpcHandler {
       createTask: localTarget.createTask,
       confirmations: localTarget.confirmations,
       sourceLabel: '遥测聚合观测升级',
-      trustTier: item.trustTier,
+      sourceTrust: item.sourceTrust,
       ...(hasTaint ? { taintSources: item.taintSources, triggerOrigin: 'external' as const } : {}),
       nowIso,
     })

@@ -9,7 +9,7 @@ import {
 } from '@starhive/protocol'
 
 import { sanitizeUntrustedText } from '../shared/untrustedFence.js'
-import { isTriggerContextTainted, type FlowTrustContext } from './trustGuard.js'
+import { isUntrustedFlowContext, type FlowTrustContext } from './trustGuard.js'
 
 export type GuardedFlowAction =
   | 'upsert_flow'
@@ -97,7 +97,7 @@ export function evaluateFlowActionGuard(
     }
   }
 
-  const tainted = context.tainted === true || isTriggerContextTainted(context.trustContext)
+  const tainted = context.tainted === true || isUntrustedFlowContext(context.trustContext)
 
   if (action === 'append_memory' && tainted) {
     return {
@@ -156,7 +156,7 @@ export function enforceFlowStepGuard(
   step: FlowStep,
   trustContext?: FlowTrustContext,
 ): StepSecurityGuardResult {
-  if (!isTriggerContextTainted(trustContext)) {
+  if (!isUntrustedFlowContext(trustContext)) {
     return { step, blocked: false, guardBlocks: [] }
   }
 
@@ -316,7 +316,7 @@ export function guardFindingsForTrust<
   findings: Array<Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }>
   guardBlocks: string[]
 } {
-  const tainted = isTriggerContextTainted(options.trustContext)
+  const tainted = isUntrustedFlowContext(options.trustContext)
   const guardBlocks: string[] = []
   const guarded = findings.map(item => {
     const next: Record<string, unknown> = { ...item }

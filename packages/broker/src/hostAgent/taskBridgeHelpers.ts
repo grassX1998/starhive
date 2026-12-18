@@ -5,7 +5,7 @@ import {
   type ChatApprovalDecision,
   type DelegationTaskGrant,
   type FlowStagingDraft,
-  type FlowTrustTier,
+  type SourceTrust,
   type HostAgentPendingDecision,
   type HostAgentScope,
   type MissionProgress,
@@ -91,7 +91,7 @@ export interface HostCreateTaskInput {
   recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
   findingMeta?: TaskFindingMeta
-  trustTier?: FlowTrustTier
+  sourceTrust?: SourceTrust
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]
   autoEventChainDepth?: number

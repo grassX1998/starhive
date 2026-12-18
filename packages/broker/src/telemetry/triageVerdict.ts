@@ -195,12 +195,12 @@ export async function reconcileTelemetryTriageOnTaskCompleted(
   const parsed = extractTelemetryTriageVerdict(assistantText)
 
   const isReadonly = meta.workspace?.readonly === true
-  const isUntaintedT0 =
-    (meta.trustTier === undefined || meta.trustTier === 'T0') &&
+  const isTrustedClean =
+    (meta.sourceTrust === undefined || meta.sourceTrust === 'trusted') &&
     (meta.taintSources === undefined || meta.taintSources.length === 0)
   const canAutoDismiss =
     isReadonly &&
-    isUntaintedT0 &&
+    isTrustedClean &&
     parsed !== null &&
     parsed.verdict === 'false_positive' &&
     parsed.confidence === 'high'

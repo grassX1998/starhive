@@ -5,10 +5,10 @@ import {
   type FlowApprovalPolicy,
   type FlowRemoteCheckResponse,
   type FlowStepResult,
-  type FlowTrustTier,
   type HostAgentScope,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
+  type SourceTrust,
   type TaskDeliveryOverride,
   type TaskFindingMeta,
   type TaskTriggerOrigin,
@@ -45,7 +45,7 @@ import type { ScenarioFlowStore } from './store.js'
 import {
   evaluateAutoApproveGate,
   isExternalTriggerSource,
-  isTriggerContextTainted,
+  isUntrustedFlowContext,
   type FlowTrustContext,
 } from './trustGuard.js'
 
@@ -87,7 +87,7 @@ export function buildSkippedFlowRunRecord(input: {
     startedAt: new Date(startedMs).toISOString(), finishedAt: new Date(finishedMs).toISOString(),
     durationMs: Math.max(0, finishedMs - startedMs), preflightReason: reason, stepResults,
     anomalyDetected: false, attentionOutcome: 'silent', summary: reason,
-    ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
+    ...(triggerContext?.sourceTrust !== undefined ? { sourceTrust: triggerContext.sourceTrust } : {}),
     ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0 ? { taintSources: triggerContext.taintSources } : {}),
   }
 }
@@ -106,12 +106,7 @@ export interface StartFlowRunResult {
   completion?: Promise<ScenarioFlowRunRecord>
 }
 
-export interface FlowRunTriggerContext extends FlowTrustContext {
-  trustTier?: FlowTrustTier
-  taintSources?: string[]
-  guardBlocks?: string[]
-  downgradedReason?: string
-}
+export type FlowRunTriggerContext = FlowTrustContext
 
 export interface FlowPlanTaskMaterializeResult {
   chatId: string
@@ -202,7 +197,7 @@ export interface MaterializeFindingToPlanTaskInput {
   sourceFlowId?: string
   sourceScoutChatId?: string
   sourceLabel?: string
-  trustTier?: FlowTrustTier
+  sourceTrust?: SourceTrust
   taintSources?: readonly string[]
   triggerOrigin?: TaskTriggerOrigin
   deferConfirmation?: boolean
@@ -328,7 +323,7 @@ export async function materializeFindingToPlanTask(
     taskIntent: 'plan',
     recyclePolicy: 'manual',
     findingMeta,
-    ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
+    ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
     ...(input.taintSources !== undefined && input.taintSources.length > 0
       ? { taintSources: [...input.taintSources].slice(0, 50) }
       : {}),
@@ -502,7 +497,7 @@ export async function dispatchFlowFindings(
     const canTryAutoDispatch =
       policy.mode === 'auto_if_trusted' &&
       baseGate.allowed &&
-      !isTriggerContextTainted(triggerContext) &&
+      !isUntrustedFlowContext(triggerContext) &&
       !hasStagingDrafts &&
       deps.onAutoDispatchFinding !== undefined
 

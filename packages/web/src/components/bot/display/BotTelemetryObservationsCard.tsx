@@ -59,7 +59,7 @@ function severityClassName(severity: TaskFindingSeverity): string {
 
 function hasUntrustedTaint(item: TelemetryFindingInboxItem): boolean {
   return (
-    item.trustTier === 'T2' ||
+    item.sourceTrust === 'untrusted' ||
     (item.taintSources !== undefined && item.taintSources.length > 0)
   )
 }
@@ -170,10 +170,10 @@ export function BotTelemetryObservationsCard(
                     title={
                       item.taintSources !== undefined && item.taintSources.length > 0
                         ? `不可信来源（${item.taintSources.join(', ')}），需人工确认后再升级`
-                        : 'T2 不可信节点来源，已围栏隔离，需人工确认后再升级'
+                        : '不可信来源（untrusted），已围栏隔离，需人工确认后再升级'
                     }
                   >
-                    ⚠ T2 / untrusted
+                    ⚠ untrusted
                   </span>
                 ) : null}
               </div>

@@ -173,7 +173,7 @@ export class MissionService {
         ) {
           throw new BrokerRequestError(
             'UNAUTHORIZED',
-            `Plan Task ${ownerPlanChatId} 携带外部不可信来源污点（${planMeta.trustTier ?? 'tainted'}），禁止在后台事件轮次或未经人工确认时创建 Mission`,
+            `Plan Task ${ownerPlanChatId} 携带外部不可信来源污点（${planMeta.sourceTrust ?? 'untrusted'}），禁止在后台事件轮次或未经人工确认时创建 Mission`,
           )
         }
         await assertNoActiveManagedMission(this.deps.brokerRoot, planMeta)

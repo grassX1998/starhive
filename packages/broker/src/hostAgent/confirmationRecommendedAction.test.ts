@@ -167,7 +167,7 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
   )
 
   it.each([
-    { name: 'trustTier T2', overrides: { trustTier: 'T2' as const } },
+    { name: 'sourceTrust untrusted', overrides: { sourceTrust: 'untrusted' as const } },
     { name: 'non-empty taintSources', overrides: { taintSources: ['github:issue:42'] } },
   ])('strips recommendedAction and persists tainted=true when ChatMeta has $name', async ({ overrides }) => {
     const root = makeRoot()

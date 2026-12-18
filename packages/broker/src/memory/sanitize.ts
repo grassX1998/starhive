@@ -28,7 +28,7 @@ const SENSITIVE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
 const TAINT_MARKER_PATTERNS: ReadonlyArray<RegExp> = [
   /\[UNTRUSTED\b/i,
   /\btaintSources\b/i,
-  /\btrustTier\s*[:=]\s*T[12]\b/i,
+  /\bsourceTrust\s*[:=]\s*untrusted\b/i,
   /\b(?:external_webhook|untrusted_web|github_issue_comment|external_pr_comment)\b/i,
   /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions/i,
   /disregard\s+(?:the\s+)?(?:system|developer)\s+prompt/i,

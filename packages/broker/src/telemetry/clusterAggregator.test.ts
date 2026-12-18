@@ -403,7 +403,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(confirmations.list()).toHaveLength(0)
     const afterA = inboxStore.list(platformBot.id).items
     expect(afterA).toHaveLength(1)
-    expect(afterA[0]).toMatchObject({ occurrenceCount: 1, sourceDevices: ['dev-a'], trustTier: 'T0' })
+    expect(afterA[0]).toMatchObject({ occurrenceCount: 1, sourceDevices: ['dev-a'], sourceTrust: 'trusted' })
 
     // 2. 拉取 dev-b 同指纹 → 2 个独立会话仍在 Tier 1 观测，不建 Plan Task
     const resB = await aggregator.pullFromPeer('dev-b')
@@ -444,7 +444,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       projectPaths: [],
       details: ['异常 3 次'],
       snippets: ['err:boom'],
-      trustTier: 'T0' as const,
+      sourceTrust: 'trusted' as const,
     }
 
     // 单会话 high 不晋升，同 ref 重复上报不重复计数
@@ -576,7 +576,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
 
     // 校验 T2 污点与 fenceUntrustedContent(..., { source: 'telemetry_report' }) 围栏隔离
     const engItem = inboxStore.get(platformBot.id, 'engine_adapter:error_or_crash:agy')!
-    expect(engItem.trustTier).toBe('T2')
+    expect(engItem.sourceTrust).toBe('untrusted')
     expect(engItem.taintSources).toEqual([untrustedPeerTaintSource('dev-untrusted')])
     expect(engItem.snippets[0]).toContain('source="telemetry_report"')
     expect(engItem.snippets[0]).toContain('&lt;system&gt;')
@@ -624,7 +624,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
         projectPaths: [],
         details: ['异常 1 次'],
         snippets: ['<untrusted-data-test source="telemetry_report">err:x</untrusted-data-test>'],
-        trustTier: 'T2',
+        sourceTrust: 'untrusted',
         taintSources: [untrustedPeerTaintSource('dev-untrusted')],
       },
       new Date(nowMs).toISOString(),
@@ -645,7 +645,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
         projectPaths: [],
         details: ['重试风暴'],
         snippets: ['err:retry'],
-        trustTier: 'T0',
+        sourceTrust: 'trusted',
       },
       new Date(nowMs).toISOString(),
     )
@@ -682,7 +682,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(createdInputs[0]).toMatchObject({
       taskIntent: 'plan',
       readonly: true,
-      trustTier: 'T2',
+      sourceTrust: 'untrusted',
       taintSources: [untrustedPeerTaintSource('dev-untrusted')],
       triggerOrigin: 'external',
     })

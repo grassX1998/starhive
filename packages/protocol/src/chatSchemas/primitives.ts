@@ -5,11 +5,12 @@ import {
   nonEmptyStringSchema,
   opaqueIdSchema,
   sha256HexSchema,
+  sourceTrustSchema,
   timestampSchema,
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
-import { flowStagingDraftSchema, flowTrustTierSchema } from '../flow.js'
+import { flowStagingDraftSchema } from '../flow.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
@@ -592,8 +593,8 @@ const chatSummaryObjectSchema = z
     orchestrator: taskOrchestratorRefSchema.optional(),
     /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
     findingMeta: taskFindingMetaSchema.optional(),
-    /** 外部输入信任分级（T0 内部 / T1 合作者 / T2 外部不可信）。 */
-    trustTier: flowTrustTierSchema.optional(),
+    /** 来源信任级别（trusted 可信 / untrusted 外部不可信）。 */
+    sourceTrust: sourceTrustSchema.optional(),
     /** 外部污点来源列表（非空时强制只读 Plan 隔离）。 */
     taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     /** 外部公开写回草稿列表（需人工经 task.executeStagingDrafts 确认外发）。 */

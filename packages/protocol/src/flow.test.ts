@@ -165,19 +165,26 @@ describe('Unified Flow protocol schemas', () => {
     expect(run.triggerSource).toBe('github_workflow_run')
   })
 
-  it('enforces FlowInputGuard allowAutoWriteOnUntrusted=false hard guardrail', () => {
+  it('enforces FlowInputGuard allowAutoWriteOnUntrusted=false hard guardrail and rejects legacy author tier fields', () => {
     expect(
       flowInputGuardSchema.safeParse({
-        minAuthorTier: 'any_with_taint',
-        trustedAuthors: ['maintainer-a'],
         maxInputChars: 8000,
         allowAutoWriteOnUntrusted: false,
       }).success,
     ).toBe(true)
     expect(
       flowInputGuardSchema.safeParse({
-        minAuthorTier: 'any_with_taint',
         allowAutoWriteOnUntrusted: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      flowInputGuardSchema.safeParse({
+        minAuthorTier: 'any_with_taint',
+      }).success,
+    ).toBe(false)
+    expect(
+      flowInputGuardSchema.safeParse({
+        trustedAuthors: ['maintainer-a'],
       }).success,
     ).toBe(false)
   })
@@ -206,7 +213,7 @@ describe('Unified Flow protocol schemas', () => {
         source: { projectPath: '/srv/repo' },
         events: ['opened'],
       },
-      inputGuard: { minAuthorTier: 'any_with_taint', allowAutoWriteOnUntrusted: false },
+      inputGuard: { allowAutoWriteOnUntrusted: false },
       steps: [
         {
           id: 's1',
@@ -223,6 +230,7 @@ describe('Unified Flow protocol schemas', () => {
       updatedAt: 1_000,
     })
 
+    expect(flow.sourceTrust).toBe('trusted')
     expect(
       hostAgentStreamEventSchema.safeParse({ type: 'flows_changed', flows: [flow] }).success,
     ).toBe(true)
@@ -234,25 +242,46 @@ describe('Unified Flow protocol schemas', () => {
       triggerSource: 'github_issue',
       status: 'notified',
       startedAt: '2026-01-01T00:00:00.000Z',
-      trustTier: 'T2',
+      sourceTrust: 'untrusted',
       taintSources: ['issue:#42:@external'],
       guardBlocks: ['append_memory'],
       downgradedReason: '外部不可信来源降级为人工审批',
       createdPlanTaskIds: ['task_plan_1'],
       autoDispatchedTaskIds: [],
     })
-    expect(run.trustTier).toBe('T2')
+    expect(run.sourceTrust).toBe('untrusted')
     expect(run.taintSources).toEqual(['issue:#42:@external'])
 
-    expect(
-      scenarioFlowUpsertInputSchema.safeParse({
-        name: 'Triage',
-        trigger: flow.trigger,
-        inputGuard: flow.inputGuard,
-        steps: flow.steps,
-        approvalPolicy: flow.approvalPolicy,
-      }).success,
-    ).toBe(true)
+    const upserted = scenarioFlowUpsertInputSchema.parse({
+      name: 'Triage',
+      sourceTrust: 'untrusted',
+      trigger: flow.trigger,
+      inputGuard: flow.inputGuard,
+      steps: flow.steps,
+      approvalPolicy: flow.approvalPolicy,
+    })
+    expect(upserted.sourceTrust).toBe('untrusted')
+  })
+
+  it.each([
+    { legacy: 'T0', expected: 'trusted' },
+    { legacy: 'T1', expected: 'untrusted' },
+    { legacy: 'T2', expected: 'untrusted' },
+  ])('migrates legacy run record trustTier=$legacy to sourceTrust=$expected within 3-day window', ({
+    legacy,
+    expected,
+  }) => {
+    const run = scenarioFlowRunRecordSchema.parse({
+      runId: `run_${legacy}`,
+      flowId: 'flow_1',
+      botId: 'bot:scn_triage',
+      triggerSource: 'github_issue',
+      status: 'completed',
+      startedAt: '2026-01-01T00:00:00.000Z',
+      trustTier: legacy,
+    })
+    expect(run.sourceTrust).toBe(expected)
+    expect('trustTier' in run).toBe(false)
   })
 
   it.each([

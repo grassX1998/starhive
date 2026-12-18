@@ -410,7 +410,7 @@ export function TaskPlanReviewPanel({
 
   const effectiveDrafts = localDrafts ?? chat.stagingDrafts ?? []
   const hasTrust =
-    chat.trustTier !== undefined ||
+    chat.sourceTrust !== undefined ||
     (chat.taintSources?.length ?? 0) > 0
   const hasFinding = chat.findingMeta !== undefined
   const hasDrafts = effectiveDrafts.length > 0

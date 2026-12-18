@@ -2,8 +2,9 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
+  parseLegacySourceTrust,
   telemetryFindingInboxItemSchema,
-  type FlowTrustTier,
+  type SourceTrust,
   type TaskFindingSeverity,
   type TelemetryCategory,
   type TelemetryDomain,
@@ -29,12 +30,6 @@ const SEVERITY_RANK: Record<TaskFindingSeverity, number> = {
   critical: 4,
 }
 
-const TRUST_TIER_TAINT_RANK: Record<FlowTrustTier, number> = {
-  T0: 0,
-  T1: 1,
-  T2: 2,
-}
-
 interface TelemetryInboxFile {
   version: 1
   updatedAt: string
@@ -55,7 +50,7 @@ export interface UpsertTelemetryInboxInput {
   projectPaths: readonly string[]
   details: readonly string[]
   snippets: readonly string[]
-  trustTier: FlowTrustTier
+  sourceTrust: SourceTrust
   taintSources?: readonly string[]
 }
 
@@ -80,8 +75,8 @@ function dedupeCapped(
   return out
 }
 
-function pickLowerTrustTier(a: FlowTrustTier, b: FlowTrustTier): FlowTrustTier {
-  return TRUST_TIER_TAINT_RANK[b] > TRUST_TIER_TAINT_RANK[a] ? b : a
+function mergeSourceTrust(a: SourceTrust, b: SourceTrust): SourceTrust {
+  return a === 'untrusted' || b === 'untrusted' ? 'untrusted' : 'trusted'
 }
 
 export function telemetryInboxPath(brokerRoot: string, botId: string): string {
@@ -117,7 +112,7 @@ export function pruneRecentHits(
 
 /**
  * 判定累积后的观测项是否满足 Tier 2（0-Token 唯一只读 Plan Task）自动晋升条件：
- * - 任何携带 `untrusted` 污点或 `trustTier === 'T2'` 的条目严禁自动建 Plan Task（强制留驻 Tier 1）；
+ * - 任何携带 `untrusted` 污点或 `sourceTrust === 'untrusted'` 的条目严禁自动建 Plan Task（强制留驻 Tier 1）；
  * - 按 72h 滑窗内独立会话数判断：`critical` 需 ≥2 个独立会话，`high`/`medium`/`low` 需 ≥3 个独立会话；
  * - 严禁单会话 `high` 直接晋升 Tier 2。
  */
@@ -125,7 +120,7 @@ export function shouldPromoteInboxItemToTier2(
   item: TelemetryFindingInboxItem,
   nowMs = Date.now(),
 ): boolean {
-  if (item.trustTier === 'T2') return false
+  if (item.sourceTrust === 'untrusted') return false
   if (item.taintSources !== undefined && item.taintSources.length > 0) return false
   let activeSessions: number
   if (item.recentHits !== undefined) {
@@ -153,7 +148,7 @@ export function inboxItemToFinding(item: TelemetryFindingInboxItem): ParsedScout
       ? `归因说明：该信号属于 Starhive ${item.domain === 'platform_engine' ? '平台/引擎级' : '基础设施/运维级'}遥测，请勿归因或修改无关业务仓。`
       : '',
     item.taintSources !== undefined && item.taintSources.length > 0
-      ? `安全污点标记：trustTier=${item.trustTier}，taintSources=${item.taintSources.join(', ')}（所有脱敏片段均经围栏隔离，仅作被动证据参考）。`
+      ? `安全污点标记：sourceTrust=${item.sourceTrust}，taintSources=${item.taintSources.join(', ')}（所有脱敏片段均经围栏隔离，仅作被动证据参考）。`
       : '',
     item.details.length > 0 ? `信号详情：${item.details.join('；')}` : '',
     item.snippets.length > 0 ? `脱敏片段：\n${item.snippets.map(s => `- ${s}`).join('\n')}` : '',
@@ -195,7 +190,16 @@ export class TelemetryFindingInboxStore {
       const items: TelemetryFindingInboxItem[] = []
       if (Array.isArray(raw.items)) {
         for (const entry of raw.items) {
-          const parsed = telemetryFindingInboxItemSchema.safeParse(entry)
+          let normalized: unknown = entry
+          if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+            const rec = entry as Record<string, unknown>
+            if ('trustTier' in rec && rec['sourceTrust'] === undefined) {
+              const { trustTier, ...rest } = rec
+              const migrated = parseLegacySourceTrust(trustTier)
+              if (migrated !== undefined) normalized = { ...rest, sourceTrust: migrated }
+            }
+          }
+          const parsed = telemetryFindingInboxItemSchema.safeParse(normalized)
           if (parsed.success) items.push(parsed.data)
         }
       }
@@ -289,7 +293,7 @@ export class TelemetryFindingInboxStore {
         projectPaths: dedupeCapped(prev.projectPaths, input.projectPaths, 20, 300),
         details: dedupeCapped(prev.details, input.details, 6, 240),
         snippets: dedupeCapped(prev.snippets, input.snippets, 6, 800),
-        trustTier: pickLowerTrustTier(prev.trustTier, input.trustTier),
+        sourceTrust: mergeSourceTrust(prev.sourceTrust, input.sourceTrust),
         ...(mergedTaints.length > 0 ? { taintSources: mergedTaints } : {}),
         lastSeenAt: nowIso,
       }
@@ -319,7 +323,7 @@ export class TelemetryFindingInboxStore {
       projectPaths: dedupeCapped(input.projectPaths, undefined, 20, 300),
       details: dedupeCapped(input.details, undefined, 6, 240),
       snippets: dedupeCapped(input.snippets, undefined, 6, 800),
-      trustTier: input.trustTier,
+      sourceTrust: input.sourceTrust,
       ...(incomingTaints.length > 0 ? { taintSources: incomingTaints } : {}),
       firstSeenAt: nowIso,
       lastSeenAt: nowIso,

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { FlowTrustTier } from '@starhive/protocol'
+import type { SourceTrust } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { appendChatEvent, readChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
@@ -41,7 +41,7 @@ async function seedTriagingPlanTask(
   overrides: {
     chatId?: string
     readonly?: boolean
-    trustTier?: FlowTrustTier
+    sourceTrust?: SourceTrust
     taintSources?: string[]
     triageStage?: 'triaging' | 'escalated' | 'auto_dismissed'
     archived?: boolean
@@ -65,7 +65,7 @@ async function seedTriagingPlanTask(
       vcsKind: 'git-remote',
       readonly: overrides.readonly ?? true,
     },
-    ...(overrides.trustTier !== undefined ? { trustTier: overrides.trustTier } : {}),
+    ...(overrides.sourceTrust !== undefined ? { sourceTrust: overrides.sourceTrust } : {}),
     ...(overrides.taintSources !== undefined ? { taintSources: overrides.taintSources } : {}),
     ...(overrides.archived !== undefined ? { archived: overrides.archived } : {}),
     findingMeta: {
@@ -213,8 +213,7 @@ describe('reconcileTelemetryTriageOnTaskCompleted', () => {
   )
 
   it.each([
-    ['trustTier=T1', { trustTier: 'T1' as const }],
-    ['trustTier=T2', { trustTier: 'T2' as const }],
+    ['sourceTrust=untrusted', { sourceTrust: 'untrusted' as const }],
     ['含 taintSources', { taintSources: ['telemetry:untrusted_peer:dev-u'] }],
     ['非 readonly 任务', { readonly: false }],
   ])(

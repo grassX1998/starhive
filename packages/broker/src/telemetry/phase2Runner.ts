@@ -261,7 +261,7 @@ export async function runTelemetryPhase2Cycle(
               projectPaths: cluster.projectPaths,
               details: cluster.details,
               snippets: cluster.snippets,
-              trustTier: isUntrustedSelf ? 'T2' : 'T0',
+              sourceTrust: isUntrustedSelf ? 'untrusted' : 'trusted',
               ...(isUntrustedSelf
                 ? { taintSources: [untrustedPeerTaintSource(routing.selfDeviceId)] }
                 : {}),
