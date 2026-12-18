@@ -1,15 +1,22 @@
 package dev.starhive.app
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -18,14 +25,48 @@ import androidx.webkit.WebViewFeature
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
 
 /**
  * Starhive Android pure client entry activity (`deviceKind = "client"`).
  * Boots the in-process `127.0.0.1` loopback proxy, injects the narrow `window.__STARHIVE_ANDROID__`
  * bridge at document start, restricts all WebView navigation and subresource requests strictly to
- * `http://127.0.0.1:<port>`, propagates Android 15 edge-to-edge safe-area insets, and wires QR scan & back stack.
+ * `http://127.0.0.1:<port>`, propagates Android 15 edge-to-edge safe-area & IME insets, wires
+ * image-only `onShowFileChooser` (gallery + camera via FileProvider), QR scan & back stack.
  */
 class MainActivity : AppCompatActivity() {
+    companion object {
+        internal const val IMAGE_MIME_TYPE = "image/*"
+        internal const val CAMERA_CACHE_DIR = "camera_uploads"
+
+        internal fun computeInsetsCssScript(
+            systemBarTopPx: Int,
+            systemBarBottomPx: Int,
+            imeBottomPx: Int,
+            density: Float,
+        ): String {
+            val safeDensity = density.coerceAtLeast(1f)
+            val topDp = systemBarTopPx.coerceAtLeast(0) / safeDensity
+            val bottomDp = systemBarBottomPx.coerceAtLeast(0) / safeDensity
+            val imeVisibleBottomPx = (imeBottomPx - systemBarBottomPx).coerceAtLeast(0)
+            val imeDp = imeVisibleBottomPx / safeDensity
+            return "document.documentElement.style.setProperty('--safe-area-top','${topDp}px');" +
+                "document.documentElement.style.setProperty('--safe-area-bottom','${bottomDp}px');" +
+                "document.documentElement.style.setProperty('--ime-inset-bottom','${imeDp}px');"
+        }
+
+        internal fun resolveAcceptedImageMime(acceptTypes: Array<String>?): String {
+            // Security boundary: WebView file chooser only permits image/* selection.
+            if (acceptTypes == null || acceptTypes.isEmpty()) return IMAGE_MIME_TYPE
+            val hasImage = acceptTypes.any { raw ->
+                val t = raw.trim().lowercase()
+                t.startsWith("image/") || t == ".png" || t == ".jpg" || t == ".jpeg" || t == ".webp" || t == ".gif"
+            }
+            return if (hasImage) IMAGE_MIME_TYPE else IMAGE_MIME_TYPE
+        }
+    }
+
     private lateinit var vault: IdentityVault
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
@@ -33,11 +74,98 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: StarhiveBridgePlugin
 
     private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingCameraPhotoUri: Uri? = null
+    private var pendingCameraPhotoFile: File? = null
+    private var lastInsetsScript: String? = null
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val cb = pendingQrCallback
         pendingQrCallback = null
         cb?.invoke(result?.contents)
+    }
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val callback = pendingFileChooserCallback
+        pendingFileChooserCallback = null
+        val cameraUri = pendingCameraPhotoUri
+        pendingCameraPhotoUri = null
+        val cameraFile = pendingCameraPhotoFile
+        pendingCameraPhotoFile = null
+
+        if (callback == null) {
+            cameraFile?.delete()
+            return@registerForActivityResult
+        }
+
+        if (result.resultCode != Activity.RESULT_OK) {
+            cameraFile?.delete()
+            callback.onReceiveValue(null)
+            return@registerForActivityResult
+        }
+
+        val uris = extractChooserUris(result.data, cameraUri, cameraFile)
+        callback.onReceiveValue(uris)
+    }
+
+    private fun cancelPendingFileChooser() {
+        pendingFileChooserCallback?.onReceiveValue(null)
+        pendingFileChooserCallback = null
+        pendingCameraPhotoUri = null
+        pendingCameraPhotoFile?.delete()
+        pendingCameraPhotoFile = null
+    }
+
+    private fun extractChooserUris(
+        data: Intent?,
+        cameraUri: Uri?,
+        cameraFile: File?,
+    ): Array<Uri>? {
+        val picked = ArrayList<Uri>()
+        val clip = data?.clipData
+        if (clip != null && clip.itemCount > 0) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { picked.add(it) }
+            }
+        } else {
+            data?.data?.let { picked.add(it) }
+        }
+        if (picked.isNotEmpty()) {
+            cameraFile?.delete()
+            return picked.toTypedArray()
+        }
+        if (cameraUri != null && cameraFile != null && cameraFile.exists() && cameraFile.length() > 0L) {
+            return arrayOf(cameraUri)
+        }
+        cameraFile?.delete()
+        return null
+    }
+
+    private fun createCameraCaptureIntent(): Intent? {
+        return try {
+            val dir = File(cacheDir, CAMERA_CACHE_DIR).apply { mkdirs() }
+            val photoFile = File(dir, "capture-${UUID.randomUUID()}.jpg")
+            val photoUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (intent.resolveActivity(packageManager) == null) {
+                photoFile.delete()
+                null
+            } else {
+                pendingCameraPhotoFile = photoFile
+                pendingCameraPhotoUri = photoUri
+                intent
+            }
+        } catch (_: Exception) {
+            pendingCameraPhotoFile?.delete()
+            pendingCameraPhotoFile = null
+            pendingCameraPhotoUri = null
+            null
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -66,18 +194,15 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this)
         setContentView(webView)
 
-        // Propagate Android 15 edge-to-edge system bar insets cleanly to CSS safe-area variables
+        // Propagate Android 15 edge-to-edge system bar & IME insets cleanly to CSS variables
         ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            val topDp = bars.top / density
-            val bottomDp = bars.bottom / density
             v.setPadding(bars.left, 0, bars.right, 0)
-            webView.evaluateJavascript(
-                "document.documentElement.style.setProperty('--safe-area-top','${topDp}px');" +
-                    "document.documentElement.style.setProperty('--safe-area-bottom','${bottomDp}px');",
-                null,
-            )
+            val script = computeInsetsCssScript(bars.top, bars.bottom, ime.bottom, density)
+            lastInsetsScript = script
+            webView.evaluateJavascript(script, null)
             insets
         }
 
@@ -177,6 +302,50 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(bridge.buildInjectedJs(), null)
                 }
             }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                val script = lastInsetsScript
+                if (script != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                    view?.evaluateJavascript(script, null)
+                }
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?,
+            ): Boolean {
+                // Guard concurrent calls so a previous <input type="file"> never hangs permanently
+                cancelPendingFileChooser()
+                if (filePathCallback == null) return false
+
+                pendingFileChooserCallback = filePathCallback
+                val mime = resolveAcceptedImageMime(fileChooserParams?.acceptTypes)
+                val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mime
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(IMAGE_MIME_TYPE))
+                    if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                val cameraIntent = createCameraCaptureIntent()
+                val chooserIntent = Intent.createChooser(pickIntent, "选择图片").apply {
+                    if (cameraIntent != null) {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
+                    }
+                }
+                return try {
+                    fileChooserLauncher.launch(chooserIntent)
+                    true
+                } catch (_: Exception) {
+                    cancelPendingFileChooser()
+                    false
+                }
+            }
         }
 
         onBackPressedDispatcher.addCallback(
@@ -205,6 +374,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingFileChooser()
         pendingQrCallback?.invoke(null)
         pendingQrCallback = null
         if (::bridge.isInitialized) bridge.shutdown()

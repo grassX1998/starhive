@@ -1,9 +1,13 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
-import { getClientBridge, type DesktopUpdateState } from '../lib/clientBridge'
+import {
+  getClientBridge,
+  type DesktopUpdateState,
+  type TailnetProbeInfo,
+} from '../lib/clientBridge'
 import {
   DEFAULT_DARK_THEME_ID,
   DEFAULT_LIGHT_THEME_ID,
@@ -11,25 +15,48 @@ import {
   resolveActiveTheme,
   selectTheme,
 } from '../theme'
-import { Button } from '../ui'
+import { Button, StatusDot } from '../ui'
 
 export interface MobileSettingsViewProps {
   api: ApiClient
   gatewayInfo: GatewayInfoResponse | undefined
   canWrite: boolean
   now: number
+  onBack?: () => void
   onToast: (message: string) => void
   onLogout: () => void
 }
 
-/** Tab 4：移动端设置页（主题引擎同步 + 工作区审批与扫码 + 客户端更新检查与安装）。 */
+/** 移动端全屏设置页（主题引擎同步 + Tailnet 连接诊断 + 工作区审批与扫码 + 客户端更新）。 */
 export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
+  const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
+  const [probingTailnet, setProbingTailnet] = useState(false)
   const [appearance, setAppearance] = useState<'dark' | 'light'>(() => {
     const scheme = document.documentElement.dataset['scheme']
     return scheme === 'light' ? 'light' : 'dark'
   })
+
+  const runTailnetProbe = useCallback(async (): Promise<void> => {
+    setProbingTailnet(true)
+    try {
+      const info = await bridge.probeTailnet()
+      setTailnetProbe(info)
+    } catch (error) {
+      setTailnetProbe({
+        checked: true,
+        reachable: false,
+        hint: error instanceof Error ? error.message : 'Tailnet 探测失败',
+      })
+    } finally {
+      setProbingTailnet(false)
+    }
+  }, [bridge])
+
+  useEffect(() => {
+    void runTailnetProbe()
+  }, [runTailnetProbe])
 
   const handleTheme = (next: 'dark' | 'light'): void => {
     setAppearance(next)
@@ -37,6 +64,14 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
     applyThemeToDocument(resolveActiveTheme(next))
     bridge.syncStatusBarTheme(next)
     props.onToast(`已切换为${next === 'dark' ? '深色' : '浅色'}主题`)
+  }
+
+  const handleOpenTailscale = async (): Promise<void> => {
+    try {
+      await bridge.openTailscaleApp()
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '无法打开 Tailscale')
+    }
   }
 
   const handleUpdateAction = async (): Promise<void> => {
@@ -60,9 +95,40 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
     }
   }
 
+  const tailnetTone =
+    tailnetProbe === null || !tailnetProbe.checked
+      ? 'off'
+      : tailnetProbe.reachable
+        ? 'ok'
+        : 'warn'
+  const tailnetStatusLabel =
+    probingTailnet
+      ? '正在检测 Tailnet 状态…'
+      : tailnetProbe === null
+        ? '等待检测'
+        : !tailnetProbe.checked
+          ? '当前环境无原生 Tailnet 探测'
+          : tailnetProbe.reachable
+            ? '已连通 Tailnet'
+            : '未检测到 Tailnet 连通'
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-settings-view">
+    <div
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      data-testid="mobile-settings-view"
+    >
       <header className="m-appbar">
+        {props.onBack !== undefined ? (
+          <button
+            type="button"
+            className="m-icon-btn"
+            aria-label="返回"
+            data-testid="mobile-settings-back"
+            onClick={props.onBack}
+          >
+            ←
+          </button>
+        ) : null}
         <div className="m-appbar-title">
           <strong>设置</strong>
           <small>Starhive v{props.gatewayInfo?.version ?? 'dev'}</small>
@@ -70,6 +136,48 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
       </header>
 
       <div className="m-scroll">
+        <section style={{ marginBottom: 18 }}>
+          <h4 style={{ margin: '0 0 8px' }}>Tailnet 连接诊断</h4>
+          <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-tailnet-card">
+            <div className="m-card-row">
+              <StatusDot tone={tailnetTone} />
+              <span className="m-card-title" data-testid="mobile-tailnet-status">
+                {tailnetStatusLabel}
+              </span>
+              {tailnetProbe?.latencyMs !== undefined ? (
+                <span className="muted small">{tailnetProbe.latencyMs}ms</span>
+              ) : null}
+            </div>
+            <div className="m-card-meta">
+              {tailnetProbe?.tailnetIp ? <span>IP: {tailnetProbe.tailnetIp}</span> : null}
+              {tailnetProbe?.activeNodeLabel ? (
+                <>
+                  {tailnetProbe.tailnetIp ? <span>·</span> : null}
+                  <span>节点: {tailnetProbe.activeNodeLabel}</span>
+                </>
+              ) : null}
+              {tailnetProbe?.hint ? <span>{tailnetProbe.hint}</span> : null}
+            </div>
+            <div className="m-inline-actions">
+              <Button
+                size="sm"
+                data-testid="mobile-tailnet-probe-btn"
+                loading={probingTailnet}
+                onClick={() => void runTailnetProbe()}
+              >
+                重新检测
+              </Button>
+              <Button
+                size="sm"
+                data-testid="mobile-open-tailscale-btn"
+                onClick={() => void handleOpenTailscale()}
+              >
+                打开 Tailscale
+              </Button>
+            </div>
+          </div>
+        </section>
+
         <section style={{ marginBottom: 18 }}>
           <h4 style={{ margin: '0 0 8px' }}>外观主题</h4>
           <div style={{ display: 'flex', gap: 8 }}>

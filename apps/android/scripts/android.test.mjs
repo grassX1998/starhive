@@ -253,8 +253,20 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     // 7. WebView bridge uses origin/main-frame-scoped WebMessageListener and HTTP I/O uses Long bounds
     const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
     const httpIoKt = readFileSync(join(kotlinDir, 'LoopbackHttpIo.kt'), 'utf8')
+    const filePathsXml = readFileSync(
+      join(androidDir, 'android/app/src/main/res/xml/file_paths.xml'),
+      'utf8',
+    )
     expect(mainKt).toContain('WebViewFeature.WEB_MESSAGE_LISTENER')
     expect(mainKt).toContain('WebViewCompat.addWebMessageListener(')
+    expect(mainKt).toContain('WindowInsetsCompat.Type.ime()')
+    expect(mainKt).toContain('--ime-inset-bottom')
+    expect(mainKt).toContain('override fun onShowFileChooser(')
+    expect(mainKt).toContain('cancelPendingFileChooser()')
+    expect(mainKt).toContain('allowFileAccessFromFileURLs = false')
+    expect(mainKt).toContain('allowUniversalAccessFromFileURLs = false')
+    expect(mainKt).toContain('FileProvider.getUriForFile(')
+    expect(filePathsXml).toContain('path="camera_uploads/"')
     expect(httpIoKt).toContain('toLongOrNull(16)')
     expect(httpIoKt).toContain('BadRequestException')
   })

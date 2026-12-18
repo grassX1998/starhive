@@ -1,0 +1,151 @@
+import {
+  DEFAULT_ENGINE,
+  type ChatEngine,
+  type DeviceSummary,
+  type Project,
+} from '@starhive/protocol'
+import { useState, type ReactNode } from 'react'
+
+import { Button } from '../ui'
+import { MobileBottomSheet } from './MobileBottomSheet'
+
+export interface MobileNewChatSheetProps {
+  open: boolean
+  devices: readonly DeviceSummary[]
+  projects: readonly Project[]
+  onClose: () => void
+  onCreateChat: (
+    deviceId: string,
+    cwd: string,
+    engine: ChatEngine,
+    firstMessage: string,
+  ) => Promise<void>
+}
+
+/** 移动端「新建任务 / 对话」底部抽屉，供「待办」与「任务」Tab 复用。 */
+export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
+  const [selectedCwd, setSelectedCwd] = useState<string>('')
+  const [selectedEngine, setSelectedEngine] = useState<ChatEngine>(DEFAULT_ENGINE)
+  const [firstPrompt, setFirstPrompt] = useState('')
+  const [creating, setCreating] = useState(false)
+
+  const onlineDevices = props.devices.filter(d => d.status === 'online')
+  const activeDevId = onlineDevices.some(d => d.deviceId === selectedDeviceId)
+    ? selectedDeviceId
+    : (onlineDevices[0]?.deviceId ?? '')
+  const activeDevice = onlineDevices.find(d => d.deviceId === activeDevId)
+  const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)
+  const activeCwd = selectedCwd || deviceProjects[0]?.path || activeDevice?.home || '~'
+
+  const handleSubmit = async (): Promise<void> => {
+    if (!activeDevId || creating) return
+    setCreating(true)
+    try {
+      await props.onCreateChat(activeDevId, activeCwd, selectedEngine, firstPrompt.trim())
+      setFirstPrompt('')
+      props.onClose()
+    } catch {
+      // 错误已由上层 Toast 提示，保持弹窗开启便于重试。
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <MobileBottomSheet open={props.open} title="新建任务 / 对话" onClose={props.onClose}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <label>
+          <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+            目标计算节点
+          </span>
+          <select
+            aria-label="选择设备"
+            value={activeDevId}
+            onChange={e => {
+              setSelectedDeviceId(e.target.value)
+              setSelectedCwd('')
+            }}
+            style={{ width: '100%', minHeight: 40 }}
+          >
+            {onlineDevices.map(d => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.hostname} ({d.os}/{d.arch})
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label>
+          <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+            项目路径
+          </span>
+          {deviceProjects.length > 0 ? (
+            <select
+              aria-label="选择项目"
+              value={activeCwd}
+              onChange={e => setSelectedCwd(e.target.value)}
+              style={{ width: '100%', minHeight: 40 }}
+            >
+              {deviceProjects.map(p => (
+                <option key={p.path} value={p.path}>
+                  {p.path}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="工作目录"
+              type="text"
+              value={activeCwd}
+              onChange={e => setSelectedCwd(e.target.value)}
+              style={{ width: '100%', minHeight: 40 }}
+            />
+          )}
+        </label>
+
+        <label>
+          <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+            Agent 引擎
+          </span>
+          <select
+            aria-label="选择引擎"
+            value={selectedEngine}
+            onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
+            style={{ width: '100%', minHeight: 40 }}
+          >
+            <option value="agy">Antigravity (AGY)</option>
+            <option value="claude">Claude Code</option>
+            <option value="codex">Codex</option>
+            <option value="opencode">OpenCode</option>
+            <option value="dsh">DeepSeek Harness (DSH)</option>
+          </select>
+        </label>
+
+        <label>
+          <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
+            首条指令（可选）
+          </span>
+          <textarea
+            aria-label="首条指令"
+            rows={3}
+            value={firstPrompt}
+            onChange={e => setFirstPrompt(e.target.value)}
+            placeholder="描述要执行的任务…"
+            style={{ width: '100%' }}
+          />
+        </label>
+
+        <Button
+          variant="primary"
+          style={{ minHeight: 44 }}
+          loading={creating}
+          disabled={!activeDevId}
+          onClick={() => void handleSubmit()}
+        >
+          创建并进入对话
+        </Button>
+      </div>
+    </MobileBottomSheet>
+  )
+}

@@ -230,4 +230,31 @@ class CryptoAndContractTest {
         assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken("wrong-token", expected))
         assertFalse(StarhiveBridgePlugin.isValidLegacyBridgeToken(expected, ""))
     }
+
+    @Test
+    fun insetsCssScriptComputesSafeAreaAndImeInsetWithoutDoubleCountingNavBar() {
+        val closed = MainActivity.computeInsetsCssScript(
+            systemBarTopPx = 90,
+            systemBarBottomPx = 60,
+            imeBottomPx = 0,
+            density = 3.0f,
+        )
+        assertTrue(closed.contains("'--safe-area-top','30.0px'"))
+        assertTrue(closed.contains("'--safe-area-bottom','20.0px'"))
+        assertTrue(closed.contains("'--ime-inset-bottom','0.0px'"))
+
+        val opened = MainActivity.computeInsetsCssScript(
+            systemBarTopPx = 90,
+            systemBarBottomPx = 60,
+            imeBottomPx = 960,
+            density = 3.0f,
+        )
+        assertTrue(opened.contains("'--safe-area-bottom','20.0px'"))
+        assertTrue(opened.contains("'--ime-inset-bottom','300.0px'"))
+
+        // File chooser MIME strictly remains image/*
+        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(null))
+        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/png")))
+        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("*/*")))
+    }
 }

@@ -369,6 +369,8 @@ export function App(props: AppProps): ReactNode {
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
+    bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags,
+    offlineBotIds: botShell.offlineBotIds, hostAgentsByDevice,
     unifiedAttention, canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
     onRefreshGatewayInfo: refreshGatewayInfo,

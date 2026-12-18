@@ -6,6 +6,6 @@
   "description": "Starhive Android pure client app (Native Kotlin WebView + Android Keystore + SPKI-pinned loopback proxy)",
   "scripts": {
     "sync:web": "node scripts/sync-web.mjs",
-    "test": "vitest run scripts/android.test.mjs"
+    "test": "vitest run --root ../.. apps/android/scripts/android.test.mjs"
   }
 }
