@@ -97,6 +97,7 @@ export interface MobileInboxViewProps {
     chat: ChatSummary,
     decision: 'once' | 'reject',
   ) => Promise<void>
+  onOpenQuickIdea?: () => void
   onOpenSettings?: () => void
 }
 
@@ -554,6 +555,18 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
           })
         )}
       </div>
+
+      {props.onOpenQuickIdea !== undefined ? (
+        <button
+          type="button"
+          className="m-fab m-fab-secondary"
+          aria-label="随手记 Idea"
+          data-testid="mobile-inbox-fab-idea"
+          onClick={props.onOpenQuickIdea}
+        >
+          💡
+        </button>
+      ) : null}
 
       <button
         type="button"
