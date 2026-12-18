@@ -19,6 +19,7 @@ import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import { pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
+import { buildChatActivitySnapshot, createStallWatchdog } from './managerParts/stallWatchdog.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
@@ -183,6 +184,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     requestHost: hostPool.requestHost,
     emit: hostPool.emit,
     handleLiveEvent: hostPool.handleLiveEvent,
+    restartHostEngine: hostPool.restartHostEngine,
   })
   cancelInFlightTasks = cancelAllInFlightTasks
 
@@ -206,6 +208,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   function isHostAlive(chatId: string): boolean {
     return runtimes.get(chatId)?.connected ?? false
+  }
+
+  function getActivitySnapshot(chatId: string) {
+    return buildChatActivitySnapshot(runtimes.get(chatId), now().getTime())
   }
 
   async function sendSystemPrompt(input: SendSystemPromptInput): Promise<void> {
@@ -261,8 +267,33 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
   }
 
+  const stallWatchdog = createStallWatchdog({
+    root,
+    logger,
+    now,
+    runtimes,
+    knownTurnStates,
+    isStopping: () => stopping,
+    recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
+    onStallStateChanged: chatId => {
+      listSummaryCache.delete(chatId)
+      notifyChatsChanged()
+    },
+    ...(options.onTaskStalled !== undefined ? { onTaskStalled: options.onTaskStalled } : {}),
+    sendReadonlyProbe: async (chatId, turnId) => {
+      await sendSystemPrompt({
+        chatId,
+        clientMessageId: `stall-probe-${chatId}-${turnId}`,
+        text: '请简要汇报当前只读调研/方案进展；如已得出阶段性结论请直接输出。',
+        delivery: 'steer',
+      })
+    },
+    ...(options.stallWatchdog !== undefined ? { options: options.stallWatchdog } : {}),
+  })
+
   async function start(): Promise<void> {
     await hostPool.start()
+    stallWatchdog.start()
     runOrphanReadonlyPrune()
     if (orphanPruneTimer === undefined) {
       orphanPruneTimer = setInterval(runOrphanReadonlyPrune, 30 * 60 * 1000)
@@ -271,6 +302,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   }
 
   async function stop(): Promise<void> {
+    stallWatchdog.stop()
     if (orphanPruneTimer !== undefined) {
       clearInterval(orphanPruneTimer)
       orphanPruneTimer = undefined
@@ -287,6 +319,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     hasRunningChatInCheckout,
     syncWorktreeBranch,
     isHostAlive,
+    getActivitySnapshot,
     invalidateChatSummary,
     attachSubtaskLink: subtaskHandlers.attachSubtaskLink,
     updateSubtaskLinkSnapshot: subtaskHandlers.updateSubtaskLinkSnapshot,

@@ -565,6 +565,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           onTaskRecyclePolicyChanged: (chatId, policy) => { if (botManagerRef !== null) void botManagerRef.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined); else hostAgentRef?.onTaskRecyclePolicyChanged(chatId, policy) },
           onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           onTaskCopyApplied: chatId => { if (botManagerRef !== null) void botManagerRef.onTaskCopyApplied(chatId).catch(() => undefined); else hostAgentRef?.onTaskCopyApplied(chatId); void missionRunnerRef?.onTaskCopyApplied(chatId).catch(() => undefined) },
+          onTaskStalled: notice => { if (botManagerRef !== null) void botManagerRef.onTaskStalled(notice).catch(() => undefined); else hostAgentRef?.onTaskStalled(notice) },
           getTaskAutoRecycleAt: chatId => botManagerRef?.getTaskAutoRecycleAt(chatId) ?? hostAgentRef?.getTaskAutoRecycleAt(chatId),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }

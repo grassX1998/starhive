@@ -109,6 +109,14 @@ export function shouldSuppressEventByAttentionGate(
     return !isDecisionStillPending(ev, board)
   }
   const task = findBoardTask(ev, board)
+  if (ev.source === 'task.stalled') {
+    // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不误杀远端 task.stalled；
+    // 且严禁被 autoHandledByDeliveryOrCi 静默吞掉。
+    if (ev.deviceId !== undefined) return false
+    if (task === undefined && ev.chatId !== undefined) return true
+    if (task !== undefined && (task.turnState !== 'running' || task.stallLevel === 'none')) return true
+    return false
+  }
   if (ev.source === 'task.completed') {
     if (task === undefined && ev.chatId !== undefined && ev.deviceId === undefined) return true
     if (ev.notifyOn === 'silent') return true

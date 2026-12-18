@@ -335,6 +335,14 @@ export function renderLayer2LiveStateBoard(input: {
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
       const stalled = t.recycleStalled === true ? ' ⏳已滞留>24h(需手动处理/归档)' : ''
+      const runningStallTag = (() => {
+        if (t.turnState !== 'running' || (t.stallLevel !== 'warn' && t.stallLevel !== 'critical')) return ''
+        const refMs = Date.parse(t.lastActivityAt ?? t.stalledSince ?? '')
+        const genMs = Date.parse(board.generatedAt)
+        const silentMins = Number.isFinite(refMs) && Number.isFinite(genMs) ? Math.max(0, Math.floor((genMs - refMs) / 60_000)) : 0
+        const toolPart = t.activeToolSummary ? ` · 等待工具: ${oneLine(t.activeToolSummary, 80)}` : ''
+        return ` [疑似卡死 · 已静默 ${silentMins}m${toolPart}]`
+      })()
       const branchDriftTag =
         wsMode === 'inplace' ? formatInplaceBranchDriftTag(t.inplaceBranchHealth) : ''
       const branch =
@@ -355,7 +363,7 @@ export function renderLayer2LiveStateBoard(input: {
       ]
       const bindingSegment = bindingTag.length > 0 ? ` | ${bindingTag.join(' | ')}` : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch}${branchDriftTag} | ${turnLabel} | ${statusTag}${bindingSegment} ${ci}${stalled}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch}${branchDriftTag} | ${turnLabel} | ${statusTag}${bindingSegment} ${ci}${stalled}${runningStallTag}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {

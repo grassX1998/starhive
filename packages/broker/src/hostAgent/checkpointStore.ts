@@ -65,6 +65,7 @@ const VALID_EVENT_SOURCES = new Set<HostControlEvent['source']>([
   'task.ci_failed',
   'task.pr_merged',
   'task.delivery_paused',
+  'task.stalled',
   'cron.failed',
   'cron.reported',
   'trigger.fired',

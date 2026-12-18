@@ -495,6 +495,8 @@ async function handleForwardedOp(
     frame.op === 'chat.archive' ||
     frame.op === 'chat.fork' ||
     frame.op === 'chat.stopTask' ||
+    frame.op === 'chat.muteStall' ||
+    frame.op === 'chat.restartEngine' ||
     frame.op === 'task.create' ||
     frame.op === 'task.setIntent' ||
     frame.op === 'task.setRecyclePolicy' ||

@@ -37,8 +37,12 @@ import {
   chatListResponseSchema,
   chatMcpBodyObjectSchema,
   chatMcpResponseSchema,
+  chatMuteStallBodySchema,
+  chatMuteStallResponseSchema,
   chatQueueEditBodyObjectSchema,
   chatRenameBodySchema,
+  chatRestartEngineBodySchema,
+  chatRestartEngineResponseSchema,
   chatRevertBodySchema,
   chatRevertResponseSchema,
   chatRewindFilesBodySchema,
@@ -140,6 +144,8 @@ export const uiChatDiffBodySchema = withDeviceIdChat(chatDiffBodySchema)
 export const uiChatChildHistoryBodySchema = withDeviceIdChat(chatChildHistoryBodySchema)
 export const uiChatHistoryBodySchema = withDeviceIdChat(chatHistoryBodySchema)
 export const uiChatStopTaskBodySchema = withDeviceIdChat(chatStopTaskBodySchema)
+export const uiChatMuteStallBodySchema = withDeviceIdChat(chatMuteStallBodySchema)
+export const uiChatRestartEngineBodySchema = withDeviceIdChat(chatRestartEngineBodySchema)
 export const uiChatApprovalBatchGetBodySchema = withDeviceIdChat(chatApprovalBatchGetBodySchema)
 export const uiChatApproveBatchBodySchema = withDeviceIdChat(chatApproveBatchBodySchema)
 export const uiChatApprovalPolicyGetBodySchema = withDeviceIdChat(chatApprovalPolicyGetBodySchema)
@@ -316,6 +322,18 @@ export const uiChatOps = {
     direction: 'browser->gateway',
     body: uiChatStopTaskBodySchema,
     response: chatStopTaskResponseSchema,
+  },
+  'chat.muteStall': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatMuteStallBodySchema,
+    response: chatMuteStallResponseSchema,
+  },
+  'chat.restartEngine': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatRestartEngineBodySchema,
+    response: chatRestartEngineResponseSchema,
   },
   'chat.approvalBatchGet': {
     kind: 'req',

@@ -2,9 +2,12 @@ import {
   normalizeCrossPlatformPath,
   projectDisplayName,
   type HostAgentScope,
+  type HostAgentTaskDigest,
   type TaskOrchestratorRef,
 } from '@starhive/protocol'
 
+import type { ChatManager } from '../chat/manager.js'
+import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
 import { silentLogger, type Logger } from '../log.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
@@ -25,6 +28,7 @@ export type HostControlEventSource =
   | 'task.pr_merged'
   | 'task.auto_archived'
   | 'task.delivery_paused'
+  | 'task.stalled'
   | 'cron.failed'
   | 'cron.reported'
   | 'trigger.fired'
@@ -107,6 +111,7 @@ interface CircuitTracker {
 const SOURCE_PRIORITY: Record<HostControlEventSource, number> = {
   'task.decision_needed': 60,
   'task.delivery_paused': 50,
+  'task.stalled': 48,
   'task.ci_failed': 45,
   'task.error': 40,
   'task.pr_merged': 35,
@@ -437,4 +442,69 @@ export function formatEventBatchSummary(events: readonly HostControlEvent[]): st
     }
   }
   return lines.join('\n')
+}
+
+/** 提取内存态活跃度/卡死字段，供 stateBoard 摘要与 get_task_detail 透出（0 磁盘 I/O）。 */
+export function pickTaskActivityFields(
+  chatMgr: ChatManager | null,
+  chatId: string,
+  includeSilentMs: boolean,
+): Record<string, unknown> {
+  const snap = chatMgr?.getActivitySnapshot?.(chatId)
+  if (snap === undefined) return {}
+  return {
+    runningSince: snap.runningSince,
+    lastActivityAt: snap.lastActivityAt,
+    ...(includeSilentMs ? { silentMs: snap.silentMs } : {}),
+    stallLevel: snap.stallLevel,
+    ...(snap.stalledSince !== undefined ? { stalledSince: snap.stalledSince } : {}),
+    ...(snap.activeToolSummary !== undefined ? { activeToolSummary: snap.activeToolSummary } : {}),
+    ...(snap.stallMutedTurnId !== undefined ? { stallMutedTurnId: snap.stallMutedTurnId } : {}),
+  }
+}
+
+/** 将本地 Watchdog 触发的 critical 卡死通知转为 HostControlEvent('task.stalled')。 */
+export function buildTaskStalledControlEvent(notice: TaskStalledNotice): HostControlEvent {
+  const mins = Math.max(1, Math.floor(notice.silentMs / 60_000))
+  const toolPart = notice.activeToolSummary ? `，挂起工具：${notice.activeToolSummary}` : ''
+  return {
+    scope: DEVICE_HOST_SCOPE,
+    source: 'task.stalled',
+    projectPath: normalizeProjectPath(notice.projectPath),
+    chatId: notice.chatId,
+    taskTitle: notice.title,
+    ...(notice.branch !== undefined ? { branch: notice.branch } : {}),
+    ...(notice.orchestrator !== undefined ? { orchestrator: notice.orchestrator } : {}),
+    summary: `任务「${notice.title}」(${notice.chatId}) 疑似卡死（已静默 ${mins} 分钟${toolPart}），请检查进展或决定是否中断/重启引擎。`,
+    dedupeKey: `stall:${notice.chatId}:${notice.turnId}`,
+    at: notice.stalledSince,
+  }
+}
+
+/** 从远端状态板摘要构造跨设备转发的 task.stalled 事件。 */
+export function buildRemoteStalledControlEvent(input: {
+  deviceId: string
+  hostname: string
+  projectPath: string
+  task: HostAgentTaskDigest
+  nowIso: string
+}): HostControlEvent {
+  const { deviceId, hostname, projectPath, task, nowIso } = input
+  const refMs = Date.parse(task.lastActivityAt ?? task.stalledSince ?? '')
+  const nowMs = Date.parse(nowIso)
+  const mins = Number.isFinite(refMs) && Number.isFinite(nowMs) ? Math.max(1, Math.floor((nowMs - refMs) / 60_000)) : 1
+  const toolPart = task.activeToolSummary ? `，挂起工具：${task.activeToolSummary}` : ''
+  return {
+    scope: DEVICE_HOST_SCOPE,
+    source: 'task.stalled',
+    projectPath,
+    chatId: task.chatId,
+    taskTitle: task.title,
+    ...(task.branch !== undefined ? { branch: task.branch } : {}),
+    deviceId,
+    deviceHostname: hostname,
+    summary: `[${hostname}|${deviceId}] 任务「${task.title}」(${task.chatId}) 疑似卡死（已静默 ${mins} 分钟${toolPart}），请检查进展或决定是否中断/重启引擎。`,
+    dedupeKey: `rem-stall:${deviceId}:${task.chatId}:${task.stalledSince ?? task.runningSince ?? task.updatedAt}`,
+    at: task.stalledSince ?? nowIso,
+  }
 }

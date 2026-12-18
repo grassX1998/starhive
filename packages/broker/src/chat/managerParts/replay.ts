@@ -25,6 +25,7 @@ import {
 } from '../log.js'
 import { resolveSummaryTitle } from '../storage/snapshot-store.js'
 import type { ChatHostOp, ChatReplayEvent, ChatSnapshotInput, ChatSnapshotResult } from '../wire.js'
+import { applyRuntimeActivityToSummary } from './stallWatchdog.js'
 import type { CachedListSummary, ChatRuntime } from './types.js'
 
 export async function listSummarySignature(root: string, meta: ChatMeta): Promise<string> {
@@ -63,7 +64,7 @@ export function buildSummaryFromCached(
   meta: ChatMeta,
   cached: CachedListSummary,
   hostAlive: boolean,
-  options?: { autoRecycleAt?: string; nowMs?: number },
+  options?: { autoRecycleAt?: string; nowMs?: number; runtime?: ChatRuntime },
 ): ChatSummary {
   const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
   const mode = isChatModeFor(meta.engine, cached.mode)
@@ -132,6 +133,7 @@ export function buildSummaryFromCached(
   if (hostAlive && meta.closedAt === undefined) {
     if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
     if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks
+    applyRuntimeActivityToSummary(summary, options?.runtime, options?.nowMs ?? Date.now())
   }
   return summary
 }
@@ -198,6 +200,7 @@ export async function collectSnapshot(
           result.summary = { ...result.summary, remoteStatus }
         }
       }
+      applyRuntimeActivityToSummary(result.summary, runtime, Date.now())
       return result
     } catch (error) {
       deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
@@ -348,6 +351,15 @@ export function createChatRuntime(chatId: string): ChatRuntime {
     recycling: null,
     recycleAttempted: false,
     configRecyclePending: false,
+    runningSinceMs: null,
+    lastActivityAtMs: null,
+    lastActivityKind: null,
+    activeToolSummary: null,
+    activeTools: new Map(),
+    stallLevel: 'none',
+    stalledSinceMs: null,
+    stallMutedTurnId: null,
+    currentTurnId: null,
   }
 }
 

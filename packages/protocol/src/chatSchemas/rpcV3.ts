@@ -478,6 +478,42 @@ export const chatStopTaskResponseSchema = z
 export type ChatStopTaskBody = z.infer<typeof chatStopTaskBodySchema>
 export type ChatStopTaskResponse = z.infer<typeof chatStopTaskResponseSchema>
 
+/** chat.v3：标记当前运行轮次静音（本轮不再重复触发卡死告警）。 */
+export const chatMuteStallBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    turnId: nonEmptyStringSchema.max(128).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatMuteStallResponseSchema = z
+  .object({
+    muted: z.boolean(),
+    turnId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export type ChatMuteStallBody = z.infer<typeof chatMuteStallBodySchema>
+export type ChatMuteStallResponse = z.infer<typeof chatMuteStallResponseSchema>
+
+/** chat.v3：安全中断并回收重启当前对话的 agent-host 进程（供卡死解卡续跑）。 */
+export const chatRestartEngineBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export const chatRestartEngineResponseSchema = z
+  .object({
+    restarted: z.boolean(),
+  })
+  .strict()
+
+export type ChatRestartEngineBody = z.infer<typeof chatRestartEngineBodySchema>
+export type ChatRestartEngineResponse = z.infer<typeof chatRestartEngineResponseSchema>
+
 /**
  * broker→gateway 的 chat.event；gateway 转发给 Web 时在 ui.ts 里追加 deviceId
  * 与可选 subscriptionId。

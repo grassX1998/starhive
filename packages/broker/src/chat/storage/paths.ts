@@ -55,6 +55,7 @@ export type ChatHostPlannedExitReason =
   | 'proxy_recycle'
   | 'graceful_close'
   | 'workspace_promote'
+  | 'manual_restart'
 
 export interface ChatHostInstanceRecord {
   instance: string

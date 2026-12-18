@@ -2,7 +2,9 @@ import type { Server, Socket } from 'node:net'
 
 import type {
   BrokerEvtBody,
+  ChatEngine,
   ChatMode,
+  ChatStallLevel,
   ChatStreamEvent,
   ChatTurnState,
   FlowStagingDraft,
@@ -11,6 +13,7 @@ import type {
   NodeDeliveryDefaults,
   ProjectDeliveryDefaults,
   SubtaskNodeOp,
+  TaskOrchestratorRef,
   TaskRecyclePolicy,
   TaskRemoteStatus,
   TaskWorkspaceMode,
@@ -28,6 +31,48 @@ import type {
 import type { AgentHostLauncher } from '../launcher.js'
 import type { ChatMeta, LoggedChatEvent } from '../log.js'
 import type { ChatHostOp } from '../wire.js'
+
+export interface ChatActivitySnapshot {
+  runningSince: string
+  lastActivityAt: string
+  silentMs: number
+  stallLevel: ChatStallLevel
+  stalledSince?: string
+  activeToolSummary?: string
+  stallMutedTurnId?: string
+  currentTurnId?: string
+}
+
+export interface TaskStalledNotice {
+  chatId: string
+  turnId: string
+  title: string
+  engine: ChatEngine
+  projectPath: string
+  branch?: string
+  orchestrator?: TaskOrchestratorRef
+  runningSince: string
+  lastActivityAt: string
+  stalledSince: string
+  silentMs: number
+  activeToolSummary?: string
+}
+
+export interface StallThresholdConfig {
+  noToolWarnMs: number
+  noToolCriticalMs: number
+  withToolWarnMs: number
+  withToolCriticalMs: number
+}
+
+export interface StallWatchdogOptions {
+  /** 扫描间隔（毫秒），默认 30_000。 */
+  scanIntervalMs?: number
+  /** 显式开启后，仅对纯只读且无挂起工具的任务允许每轮最多 1 次只读探针；默认关闭。 */
+  enableReadonlyProbe?: boolean
+  /** 项目/任务级双档阈值覆盖。 */
+  resolveThresholds?: (meta: ChatMeta) => Partial<StallThresholdConfig> | undefined
+}
 
 export interface RemoteMergeStatus {
   merged: boolean
@@ -146,6 +191,10 @@ export interface ChatManagerOptions {
     context: { chatId: string; projectPath?: string },
     draft: FlowStagingDraft,
   ) => Promise<{ url?: string } | void>
+  /** 任务达到 critical 卡死阈值时回调（推送 task.stalled 至归属 Bot）。 */
+  onTaskStalled?: (notice: TaskStalledNotice) => void
+  /** 低误报卡死 Watchdog 配置（可选）。 */
+  stallWatchdog?: StallWatchdogOptions
 }
 
 export interface SendSystemPromptInput {
@@ -184,6 +233,8 @@ export interface ChatManager {
   ): Promise<void>
   /** 向指定对话原子追加并广播一条 chat.v3 事件（用于交互确认卡、里程碑等）。 */
   appendAndEmitEvent?(chatId: string, event: ChatStreamEvent): Promise<number>
+  /** 读取对话内存态活跃度与卡死探测快照（0 磁盘 I/O）。 */
+  getActivitySnapshot?(chatId: string): ChatActivitySnapshot | undefined
 }
 
 export interface PendingHostOp {
@@ -224,6 +275,16 @@ export interface ChatRuntime {
   recycleAttempted: boolean
   /** Provider 网络代理策略变更但当前对话正在生成中，待空闲后自动重启 host 生效。 */
   configRecyclePending: boolean
+  /** 内存态活跃度与卡死追踪（0 磁盘写放大，不落盘 meta.json）。 */
+  runningSinceMs: number | null
+  lastActivityAtMs: number | null
+  lastActivityKind: string | null
+  activeToolSummary: string | null
+  activeTools: Map<string, string>
+  stallLevel: ChatStallLevel
+  stalledSinceMs: number | null
+  stallMutedTurnId: string | null
+  currentTurnId: string | null
 }
 
 export interface CachedListSummary {
@@ -306,4 +367,5 @@ export interface ChatManagerOpsContext {
   ) => Promise<unknown>
   emit: (chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string) => void
   handleLiveEvent: (runtime: ChatRuntime, seq: number, event: ChatStreamEvent) => void
+  restartHostEngine?: (runtime: ChatRuntime) => Promise<boolean>
 }
