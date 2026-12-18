@@ -16,7 +16,7 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
 - **控制面根目录**：\`~/.local/share/starhive-net/\`（\`config.yaml\`、\`derp.yaml\`、\`acl.json\`）
 - **Broker 策略配置**：\`<root>/state/tailnet-provider.json\`、\`tailnet-policy-history.json\`（保留最近 50 版）
 - **Linux 服务**：\`starhive-headscale.service\`（回环 API，如 \`127.0.0.1:18080\`）、\`starhive-net-front.service\`（\`127.0.0.1:18443\`，TLS \`control.hive.internal\`）、\`starhive-net-tunnel@<relay>.service\`、中继 \`starhive-derper.service\`
-- **策略控制面 API / RPC**（写操作仅 \`root\` / \`trusted\` 节点）：
+- **策略控制面 API / RPC**（仅活跃入域 \`root\` / \`member\` 节点）：
   - \`GET /api/tailnet/policy\`（\`tailnet.policy.get\`）
   - \`POST /api/tailnet/policy/validate\`（\`tailnet.policy.validate\`）
   - \`POST /api/tailnet/policy/simulate\`（\`tailnet.policy.simulate\`）
@@ -60,39 +60,33 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
   id: STARHIVE_NODE_GOVERNANCE_SKILL_ID,
   name: STARHIVE_NODE_GOVERNANCE_SKILL_ID,
   description:
-    '管理 Starhive Zero-Hub 设备权限与节点运维时使用；覆盖 root/trusted/untrusted 角色边界、成员审批与吊销、export-member/apply-bundle、本地 Web 启停、项目注册与自更新排障。',
-  body: `# starhive-node-governance — 设备角色治理与节点运维规范
+    '管理 Starhive Zero-Hub 设备成员与节点运维时使用；覆盖 root/member 全员平权模型、无领地 Bot、Flow 二元来源权限、成员审批与吊销、export-member/apply-bundle、本地 Web 启停、项目注册与自更新排障。',
+  body: `# starhive-node-governance — 极简三层权限治理与节点运维规范
 
-用于排查或调整 Zero-Hub 成员角色、设备入域审批、节点本地 Web、托管项目注册、发布自更新及 Broker/tmux 服务状态。
+用于排查或调整 Zero-Hub 成员入域审批与吊销、节点本地 Web、托管项目注册、发布自更新及 Broker/tmux 服务状态。
 
-## 1. Zero-Hub 角色权限边界（\`root\` / \`trusted\` / \`untrusted\`）
+## 1. 极简三层权限架构
 
-| 能力 | \`root\` | \`trusted\` | \`untrusted\` |
-|---|---|---|---|
-| 写 NS2 全局配置（AgentConfig / SkillSource / Release源 / Tailnet策略） | 允许 | 允许 | 拒绝（仅只读） |
-| 审批新设备为 \`untrusted\` / 吊销 \`untrusted\` | 允许 | 允许 | 拒绝 |
-| 审批为 \`trusted\` / 吊销特权成员 / 推进 \`ConfigEpoch\` / 恢复短语重建 | 允许 | 拒绝（403） | 拒绝 |
-| 17 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` / \`sudo.exec\` / \`flow.remoteCheck\` 等） | 允许 | 允许 | 拒绝 |
-| 跨节点访问其他节点（无 \`callerBotId\` 裸横向） | 全量 | 全量 | 禁止（宿主上的 Scenario Bot 经 NS2 签名注册表校验放行工作面白名单与 \`bot.rpc\` 协作委托；\`scope\` 默认作聚焦上下文，仅 \`scope.enforceScope=true\` 时硬拦截） |
-
-Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话在 Root 节点上亦不可越权写入。
+- **设备层（\`root\` / \`member\` 全员平权）**：所有通过 mTLS 入域且未吊销的节点均拥有完整集群管理与 NS2 配置写权限（AgentConfig、SkillSource、Tailnet 策略、Vibe Onboarding、跨节点 RPC 与本地 Web）；仅 \`root\` 持有 \`WorkspaceRootKey\`，独占推进 \`ConfigEpoch\`、\`export-member --force\` 公钥轮换、恢复短语重建与吊销 \`root\` 权限。已吊销（\`revoked\`）或未入域节点一律拒绝（403）。
+- **Bot 层（无领地全集群放行）**：彻底移除 Bot 领地（\`scope\`）与动态标签（\`botTags\`）；创世 \`bot:starhive\` 与全部 Scenario Bot 默认覆盖全集群纳管项目与在线设备，仅按 \`telemetrySubscriptions\` 路由遥测事件。
+- **Flow / 来源层（二元 \`SourceTrust\`）**：统一收敛为 \`trusted\`（常规放行）与 \`untrusted\`（外部隔离，如公开 GitHub Issue），无 \`T0/T1/T2\` 分级；\`untrusted\` 来源强制围栏隔离、仅只读分诊且禁止一键按推荐确认与自动公开写回。
 
 ## 2. 高频 CLI 与控制面入口
 
 - **成员与入域（\`starhive-broker\` CLI）**：
   - \`workspace status\` / \`workspace members\` / \`workspace invite\` / \`workspace revoke <deviceId>\`
-  - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--force]\`（既有 \`deviceId\` 默认拒绝覆写，传 \`--force\` 须在 Root 节点走 \`WorkspaceRootKey\` 轮换公钥）与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
-  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`
+  - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--force]\`（既有 \`deviceId\` 默认拒绝覆写，传 \`--force\` 须在 Root 节点走 \`WorkspaceRootKey\` 轮换公钥）与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
+  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`（审批统一签发 \`member\`）
 - **节点本地 Web 热启停（不中断 tmux 会话）**：
   - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
 - **托管项目注册**：Bot 控制面 \`register_project(projectPath, name?, initGit?, deviceId?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
 - **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`。
-- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：仅 \`root\`/\`trusted\` 开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；Root 签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
-- **跨节点遥测汇聚（\`telemetry.pullClusters\`）与 Bot 订阅**：仅 \`root\`/\`trusted\` 主动向在线节点增量拉取遥测聚类（单包 ≤ 8KB，保持 \`untrusted -> trusted\` 零入站面），按 \`BotDefinition.telemetrySubscriptions\`（\`platform_engine\`/\`infra_ops\`/\`project_domain\`）路由至归属 Bot 宿主；\`untrusted\` 来源强制 \`T2\` 污点围栏且仅入 Tier 1 聚合观测（\`bot.rpc\` \`telemetry.{list,promoteToPlan,dismiss}\`），人工确认后再升级 Plan Task 或全网静默忽略。
+- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
+- **跨节点遥测汇聚（\`telemetry.pullClusters\`）**：活跃节点按 \`BotDefinition.telemetrySubscriptions\`（\`platform_engine\`/\`infra_ops\`/\`project_domain\`）增量拉取遥测聚类（单包 ≤ 8KB）并路由至归属 Bot 宿主；标记为 \`sourceTrust: 'untrusted'\` 的观测强制围栏隔离并仅入聚合观测（\`bot.rpc\` \`telemetry.{list,promoteToPlan,dismiss}\`），人工确认后再升级 Plan Task 或全网静默忽略。
 
 ## 3. 服务托管与安全红线
 
-- **高危操作必须先经原生问题卡确认**：审批为 \`trusted\`、吊销成员、\`export-member --force\`、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
+- **高危操作必须先经原生问题卡确认**：吊销成员、\`export-member --force\`、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
 - **进程与 tmux 红线**：严禁 \`pkill -f\` 模糊杀进程；生产 tmux 固定 \`-L starhive2\`（开发 \`starhive2-dev\`），重启 \`starhive-broker.service\` 不影响会话，停止 \`starhive-tmux.service\` 会结束该设备全部会话。
 - **凭据禁区**：\`<root>/state/\` 为文件 API \`deniedRoots\`（含 \`fs.rename\`/\`fs.delete\` 祖先目录逃逸阻断）；严禁读取或回显 \`workspace/root.key\`、\`workspace/recovery-phrase.txt\`、\`workspace/identity.json\` 与 \`release-signing.key\`。
 `,
@@ -115,7 +109,7 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 ## 1. 引擎、AgentConfig 与渲染边界
 
 - **引擎分类**：5 个引擎——系统引擎 \`agy\`（默认，走 Manifest 自更新与本机订阅登录态）与 4 个托管引擎 \`claude\` / \`codex\` / \`opencode\` / \`dsh\`（DeepSeek Harness，走 \`dsh --profile acp\` 标准 ACP over stdio；均支持 Provider 绑定或本机订阅登录态）。
-- **核心配置域**（NS2 \`agent.config\`，仅 \`root\`/\`trusted\` 可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
+- **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
 - **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Bot 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
 - **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\`、\`<rev>/opencode/\` 或 \`<rev>/dsh/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`、DSH 走 \`instructions.md + starhive.patch.yml\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
@@ -124,8 +118,8 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 - **Cron 收编与唯一调度引擎（\`UnifiedFlowEngine\`）**：
   - 一次性幂等迁移：Broker 启动时自动将旧版 \`<root>/state/cron/jobs.json\` 无损迁移至对应 Bot（兜底 \`bot:starhive\`）的 Unified Flow（\`trigger.kind: 'schedule' | 'event'\`）并落盘 \`<root>/state/cron/migrated-to-flow.json\` 标记，控制面能力全面收敛至 \`flow.{list,get,upsert,toggle,delete,runNow,runs}\`。
-  - 统一控制面工具与 Origin Gate：全部 Bot（\`bot:starhive\` 与 Scenario Bot）控制面提供 8 个统一 Flow 工具——只读/预览 \`list_flows\` / \`get_flow\` / \`list_flow_runs\` / \`draft_flow\`（事件轮可用），写操作 \`upsert_flow\` / \`toggle_flow\` / \`delete_flow\` / \`run_flow_now\`（受 Origin Gate 硬拦截，后台事件轮禁止直接执行，须经 \`draft_flow\` 预览卡确认后写入）。仅创世总控 \`bot:starhive\` 在 \`root\`/\`trusted\` 节点上支持 \`targetBotId\`（\`list_flows\` 支持 \`"*"\`）跨 Bot 核查与管理 Flow（委托轮次禁止跨 Bot 写操作）。
-  - 核心能力与闭环：支持 \`schedule\` / \`event\` / \`metric_threshold\` / \`github_issue\` / \`github_workflow_run\` 触发、零 Token \`preflight\`（Git/目录变更指纹与 Shell 门控）、跨机 \`remote_check\`（\`flow.remoteCheck\` 仅 \`root\`/\`trusted\` 且须协商 \`bot.v1\`）/ \`dispatch_task\`（支持等待收敛、Finding 提取转 Plan Task 与 \`readonly_scout\` 完成后交由 \`TaskAutoRecycler\` 0-Token 自动安全回收）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_finding\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
+  - 统一控制面工具与 Origin Gate：全部 Bot（\`bot:starhive\` 与 Scenario Bot）控制面提供 8 个统一 Flow 工具——只读/预览 \`list_flows\` / \`get_flow\` / \`list_flow_runs\` / \`draft_flow\`（事件轮可用），写操作 \`upsert_flow\` / \`toggle_flow\` / \`delete_flow\` / \`run_flow_now\`（受 Origin Gate 硬拦截，后台事件轮禁止直接执行，须经 \`draft_flow\` 预览卡确认后写入）。仅创世总控 \`bot:starhive\` 支持 \`targetBotId\`（\`list_flows\` 支持 \`"*"\`）跨 Bot 核查与管理 Flow（委托轮次禁止跨 Bot 写操作）。
+  - 核心能力与闭环：支持 \`schedule\` / \`event\` / \`metric_threshold\` / \`github_issue\` / \`github_workflow_run\` 触发、二元来源信任 \`sourceTrust\`（\`trusted\` / \`untrusted\`）、零 Token \`preflight\`（Git/目录变更指纹与 Shell 门控）、跨机 \`remote_check\`（\`flow.remoteCheck\` 须协商 \`bot.v1\`）/ \`dispatch_task\`（支持等待收敛、Finding 提取转 Plan Task 与 \`readonly_scout\` 完成后交由 \`TaskAutoRecycler\` 0-Token 自动安全回收）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_finding\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
   - 主分支 CI/CD 监控（\`github_workflow_run\`）：ETag 轮询主分支 Workflow 失败/取消并按 \`(runId, runAttempt)\` 幂等去重；只读诊断需 PAT \`Actions: Read-only\`，开启 \`autoRerunTransient\` 瞬态自动重跑需 \`Actions: Read and write\`（403 或超限自动降级只读诊断）。开启 \`auto_if_trusted\` 自动修复时，\`approvalPolicy.autoRepairGuardrails\` 强制生效：连续 \`2\` 次 \`Starhive-Auto-Repair:\` 提交引发新红灯即触发熔断降级只读 Plan Task（绿灯或手动恢复清零）、同失败签名 \`24h\` 冷却与单仓并发锁（默认 \`1\`）。
 
 ## 3. 安全红线
@@ -144,10 +138,10 @@ export const STARHIVE_SUDO_OPS_SKILL: SystemSkillDefinition = {
   id: STARHIVE_SUDO_OPS_SKILL_ID,
   name: STARHIVE_SUDO_OPS_SKILL_ID,
   description:
-    '在本机或从 Root/Trusted 节点向域内其他节点执行受控免密 sudo 特权运维命令、查询节点提权状态与审计日志时使用。',
+    '在本机或向域内其他节点执行受控免密 sudo 特权运维命令、查询节点提权状态与审计日志时使用。',
   body: `# starhive-sudo-ops — 受控本地与远程免密 Sudo 运维规范
 
-用于在本机或从 \`root\` / \`trusted\` 管理节点向域内其他在线节点执行受控特权命令，替代手工 SSH 密码或到处分发公钥。默认先只读诊断，**任何系统级写变更（重启系统服务、修改防火墙/网络/内核参数、安装卸载系统包、编辑 \`/etc\`）必须先通过原生问题卡向用户确认目标节点、命令与回滚方案**。
+用于在本机或向域内其他在线节点执行受控特权命令，替代手工 SSH 密码或到处分发公钥。默认先只读诊断，**任何系统级写变更（重启系统服务、修改防火墙/网络/内核参数、安装卸载系统包、编辑 \`/etc\`）必须先通过原生问题卡向用户确认目标节点、命令与回滚方案**。
 
 ## 1. 接口契约（\`starhive-sudo\` 会话桥接 CLI & \`starhive-broker sudo\` 主 CLI）
 
@@ -159,7 +153,7 @@ Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（�
 - **本机受控特权执行**（优先 \`-- <argv...>\` 无 shell 注入）：
   - \`starhive-sudo exec [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
   - 需管道/重定向时显式使用：\`starhive-sudo exec --shell "<script>" [--cwd <dir>] [--timeout <sec>] [--json]\`
-- **远程特权执行（仅 \`root\` / \`trusted\` 节点且非 Subtask）**：
+- **远程特权执行（活跃入域节点且非 Subtask）**：
   - \`starhive-sudo exec --node <deviceId|hostname> [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
 - **审计日志查询（只读）**：
   - \`starhive-sudo audit [--node <deviceId|hostname>] [--limit 20] [--json]\`
@@ -169,7 +163,7 @@ Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（�
 
 ## 2. 权限边界与诊断排查
 
-- **角色硬门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 属于 \`ADMIN_ONLY_OPS\`，仅 \`root\` / \`trusted\` 节点可发起；\`untrusted\` 节点与跨项目 Subtask 一律被拒绝（403）。
+- **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。
 - **节点自治 Opt-in**：每台节点通过 \`<root>/state/sudo-policy.json\` 独立控制 \`enabled\`（默认 \`false\`）与 \`allowRemote\`（可切为仅本机）；未开启时提示管理员在目标节点执行 \`sudo setup\`。
 - **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS 通信），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
 - **不可跳过审计**：所有允许与被拒绝的 \`sudo\` 调用均脱敏落盘至目标节点 \`<root>/state/sudo-audit.jsonl\`。

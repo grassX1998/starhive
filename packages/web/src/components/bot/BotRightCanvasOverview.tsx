@@ -191,7 +191,7 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
         </div>
         <div className={styles.card} style={{ padding: '10px 12px', margin: 0 }}>
           <div style={{ fontSize: 11, color: 'var(--faint)', marginBottom: 4 }}>
-            {isStarhive ? '已纳管项目' : '领地项目'}
+            已纳管项目
           </div>
           <div style={{ fontSize: 20, fontWeight: 700 }}>{scopedProjects.length}</div>
         </div>
@@ -248,10 +248,10 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           ) : null}
           {!isStarhive && props.onEditBot !== undefined ? (
             <Button disabled={!canWrite} onClick={props.onEditBot}>
-              编辑领地与宿主
+              编辑 Bot 设置
             </Button>
           ) : (
-            <Button onClick={props.onOpenScope}>查看领地与宿主</Button>
+            <Button onClick={props.onOpenScope}>查看宿主与项目</Button>
           )}
         </div>
       </div>
@@ -277,7 +277,7 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
       ) : scopedProjects.length > 0 ? (
         <div className={styles.card} style={{ padding: 12 }}>
           <div className={styles.cardHead} style={{ marginBottom: 8 }}>
-            <span>领地项目</span>
+            <span>已纳管项目</span>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {scopedProjects.slice(0, 8).map(proj => (

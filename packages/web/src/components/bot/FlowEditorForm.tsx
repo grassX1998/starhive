@@ -163,7 +163,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   ): void => {
     if (preset === 'daily_scout') {
       setName('每日代码巡检'); setTriggerKind('schedule'); setCronExpr('0 3 * * *')
-      setStepKind('dispatch_task'); setTaskMode('readonly_scout'); setPromptTemplate(DEFAULT_SCOUT_PROMPT); setApprovalMode('manual')
+      setStepKind('dispatch_task'); setTaskMode('readonly_scout'); setPromptTemplate(DEFAULT_SCOUT_PROMPT); setSourceTrust('trusted'); setApprovalMode('manual')
       return
     }
     if (preset === 'github_issue') {
@@ -180,11 +180,11 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       setWfEvents([...DEFAULT_WORKFLOW_RUN_EVENTS])
       setWfPollIntervalSec('180'); setWfAutoRerunEnabled(false); setWfMaxRetriesPerRun('1')
       setStepKind('dispatch_task'); setTaskMode('readonly_scout')
-      setPromptTemplate(DEFAULT_WORKFLOW_RUN_PROMPT); setApprovalMode('manual')
+      setPromptTemplate(DEFAULT_WORKFLOW_RUN_PROMPT); setSourceTrust('trusted'); setApprovalMode('manual')
       return
     }
     setName('节点健康巡检'); setTriggerKind('schedule'); setCronExpr('*/15 * * * *')
-    setStepKind('remote_check'); setCommand('df -h'); setApprovalMode('report_only')
+    setStepKind('remote_check'); setCommand('df -h'); setSourceTrust('trusted'); setApprovalMode('report_only')
   }
 
   const toggleIssueEvent = (ev: GitHubIssueEvent): void => {
@@ -346,14 +346,18 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             setTriggerKind(next)
             if (next === 'github_issue') {
               setStepKind('dispatch_task'); setTaskMode('readonly_scout')
+              if (!initialFlow) setSourceTrust('untrusted')
               if (promptTemplate === DEFAULT_SCOUT_PROMPT || promptTemplate === DEFAULT_WORKFLOW_RUN_PROMPT) {
                 setPromptTemplate(DEFAULT_ISSUE_PROMPT)
               }
             } else if (next === 'github_workflow_run') {
               setStepKind('dispatch_task'); setTaskMode('readonly_scout')
+              if (!initialFlow) setSourceTrust('trusted')
               if (promptTemplate === DEFAULT_SCOUT_PROMPT || promptTemplate === DEFAULT_ISSUE_PROMPT) {
                 setPromptTemplate(DEFAULT_WORKFLOW_RUN_PROMPT)
               }
+            } else if (!initialFlow) {
+              setSourceTrust('trusted')
             }
           }}
         >
@@ -442,22 +446,34 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             <input type="number" min={60} max={3600} style={INPUT_STYLE} value={pollIntervalSec} onChange={e => setPollIntervalSec(e.target.value)} data-testid="flow-issue-poll-input" />
           </label>
           <label style={LABEL_STYLE}>
-            <span>来源信任级别（SourceTrust）</span>
-            <select style={INPUT_STYLE} value={sourceTrust} onChange={e => setSourceTrust(e.target.value as SourceTrust)} data-testid="flow-source-trust-select">
-              <option value="trusted">可信来源 (trusted)</option>
-              <option value="untrusted">外部不可信 · 强制只读分诊 (untrusted)</option>
-            </select>
-          </label>
-          <label style={LABEL_STYLE}>
             <span>公开写回模式（Magpie Staging Draft）</span>
             <select style={INPUT_STYLE} value={publicWriteMode} onChange={e => setPublicWriteMode(e.target.value as FlowPublicWriteMode)} data-testid="flow-public-write-mode">
               <option value="draft_for_approval">Staging Draft · 人工勾选确认后写回</option>
               <option value="disabled">禁止生成公开写回草稿</option>
             </select>
           </label>
-          <div style={{ fontSize: 11, opacity: 0.76, lineHeight: 1.45 }}>
-            反注入硬护栏：untrusted 来源强制锁定只读分诊并人工审批，公开评论/标签绝不自动外发。
-          </div>
+        </div>
+      ) : null}
+
+      <label style={LABEL_STYLE}>
+        <span>来源信任级别（SourceTrust）</span>
+        <select
+          style={INPUT_STYLE}
+          value={sourceTrust}
+          disabled={disabled}
+          onChange={e => setSourceTrust(e.target.value as SourceTrust)}
+          data-testid="flow-source-trust-select"
+        >
+          <option value="trusted">可信来源 · 常规放行 (trusted)</option>
+          <option value="untrusted">外部不可信 · 隔离只读分诊 (untrusted)</option>
+        </select>
+      </label>
+      {sourceTrust === 'untrusted' ? (
+        <div
+          data-testid="flow-untrusted-hint"
+          style={{ fontSize: 11, opacity: 0.78, lineHeight: 1.45, color: 'var(--warn, #e5a93c)' }}
+        >
+          外部隔离态：untrusted 来源强制只读分诊并人工审阅，禁止一键按推荐确认与自动公开写回。
         </div>
       ) : null}
 
@@ -531,7 +547,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
               <select style={INPUT_STYLE} value={approvalMode} onChange={e => setApprovalMode(e.target.value as FlowApprovalMode)} data-testid="flow-approval-mode-select">
                 <option value="manual">人工审批 (Plan Task)</option>
                 <option value="report_only">仅汇报</option>
-                <option value="auto_if_trusted">T0 信任自动派发</option>
+                <option value="auto_if_trusted">可信来源自动派发 (trusted)</option>
               </select>
             </label>
           </div>

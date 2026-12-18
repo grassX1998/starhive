@@ -104,7 +104,7 @@ export function AddDeviceWizardModal(props: AddDeviceWizardModalProps): ReactNod
                 </div>
                 <div className="codebox" style={{ width: '100%', overflowX: 'auto' }}>
                   <code style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                    starhive-broker export-member --device-id &lt;id&gt; --role untrusted --out member.bundle.json
+                    starhive-broker export-member --device-id &lt;id&gt; --out member.bundle.json
                   </code>
                 </div>
                 <div className="codebox" style={{ width: '100%', overflowX: 'auto' }}>

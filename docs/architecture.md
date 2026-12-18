@@ -71,8 +71,8 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - **在线判定**：超过 15s 没心跳即 offline；重连后用 `session.list` 对账。
 
 ### 鉴权
-- **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与角色（`root` / `trusted` / `untrusted`），并实时校验吊销列表（无中心 CA 单点）。
-- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；写操作严格执行双级信任门控（仅 `root` / `trusted` 可写，授予/吊销 `trusted` 与推进 `ConfigEpoch` 仅限 `root`，`untrusted` 一律返回 `403`）。
+- **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与成员状态（`root` / `member`，全员平权），并实时校验吊销列表（无中心 CA 单点）。
+- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；活跃入域成员（`root` / `member`）均拥有完整集群管理与 NS2 写权限，仅 `root` 持有 `WorkspaceRootKey` 负责轮换既有成员公钥、推进 `ConfigEpoch` 与恢复短语重建，已吊销（`revoked`）或未入域节点一律返回 `403`。
 - **管理员 Web 会话**：
   - 域管理员口令以单向 `scrypt-v1` 校验器存于工作区 NS1 `webAuth`（绝不广播明文口令），也支持本机 CLI `web open` 签发 60s 一次性登录票据。
   - 登录后换取 `HttpOnly` + `SameSite=Strict` 的签名 Cookie（启用 TLS 时附带 `Secure`）。
@@ -130,7 +130,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 ### 节点直连自更新（Zero-Hub）
 - **互斥与幂等**：每个设备节点同一时刻最多一个进行中的升级事务；重复触发返回既有 `updateId`，连续升级须等待前一次结束。
 - **执行流程（`broker.directUpdate` P2P RPC / `Updater.startDirect`）**：
-  1. 具备 `root` / `trusted` 管理角色的节点经 Web UI 或 `POST /api/updates` 触发目标节点升级；目标侧 `PeerSession` 强制校验发起方管理角色，并在本地落盘事务文件（phase `prepared`）。
+  1. 活跃入域节点（`root` / `member`）经 Web UI 或 `POST /api/updates` 触发目标节点升级；目标侧 `PeerSession` 校验发起方 mTLS 入域成员身份与吊销状态，并在本地落盘事务文件（phase `prepared`）。
   2. broker 直连 GitHub Releases（支持出口代理与可选加密 Token）下载匹配自身平台的签名三件套，完成 Ed25519 验签、SHA-256 校验与安全解压。
   3. drain：新的 exec 以 `BROKER_UPDATING` 拒绝；进行中的 exec 最多等待 60s，期间推送 `update.progress`。
   4. 关闭 pty attach（tmux session 完整保留），原子切链 `current`，phase 写为 `switched`，以退出码 **75** 退出交由 launcher 拉起新版本。
@@ -160,7 +160,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   6. 断线竞态：`sleep 30` 进行中断开 broker，请求以 BROKER_DISCONNECTED 结束，进程组已被杀。
   7. 浏览器断开：tmux session 仍在，重新 attach 能看到旧输出。
   8. 慢消费者：`yes` 刷屏而浏览器不读，channel 以 slow_consumer 关闭，内存不增长。
-  9. 安全：错误凭据/未授权节点被拒；Origin 不匹配被拒；非 loopback 且无 TLS 时拒绝启动；`untrusted` 节点写操作返回 403。
+  9. 安全：错误凭据/未授权或已吊销节点被拒；Origin 不匹配被拒；非 loopback 且无 TLS 时拒绝启动；`untrusted` 来源 Flow 强制围栏隔离并禁止自动写回。
   10. **broker 热更新**：以 v1→v2 两个制品（版本号盖章不同）测试。
       - 活跃 shell 会话里预先写入标记，升级后会话还在，PID 不变。
       - 终端自动重新 attach，设备上报 v2，升级记录为 succeeded。

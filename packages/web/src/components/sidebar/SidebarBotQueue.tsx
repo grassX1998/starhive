@@ -174,7 +174,7 @@ export function SidebarBotQueue({
             <span className="hq-acts">
               <IconButton
                 label={`编辑 ${item.bot.name}`}
-                title="编辑领地与宿主"
+                title="编辑 Bot 与运行设备"
                 disabled={!canWrite}
                 onClick={event => {
                   event.stopPropagation()

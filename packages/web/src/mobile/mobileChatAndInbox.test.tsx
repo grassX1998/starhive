@@ -104,7 +104,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     fireEvent.click(screen.getByTestId('pairing-modal-approve-btn'))
     await waitFor(() =>
       expect(api.approveWorkspaceJoin).toHaveBeenCalledWith('req-1', {
-        role: 'untrusted',
+        role: 'member',
         label: 'My-Phone',
       }),
     )

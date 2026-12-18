@@ -449,8 +449,7 @@ export const AGENT_UI = {
     sourcesV6UpgradeWarnBody: (hosts: readonly string[]): string =>
       `以下在线节点尚未升级到支持 Skill 按设备订阅与跨节点拉取（agentConfig.v8）的版本（${hosts.join('、')}），请先升级节点以完整启用按设备订阅、跨节点拉取与 Skill 环境变量注入。`,
     deviceRoleRoot: 'Root',
-    deviceRoleTrusted: '管理',
-    deviceRoleUntrusted: '成员',
+    deviceRoleMember: 'Member',
     deviceOnline: '在线',
     deviceOffline: '离线',
     deviceRemovedLabel: (id: string): string => `已移除设备（${id}）`,

@@ -103,11 +103,9 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     return summarizeDraftChanges(state.model, draft, state.nodes)
   }, [state, draft])
 
-  const roleReadOnly = false
   const dirty = changes.length > 0
   const readOnly =
     !props.canWrite ||
-    roleReadOnly ||
     state === null ||
     state.controlMode !== 'database'
 
@@ -277,16 +275,6 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
           {dirty ? `预检并发布 (${changes.length})` : '预检并发布'}
         </button>
       </header>
-
-      {roleReadOnly ? (
-        <div className="npv-banner" role="status">
-          <Icon name="shield" />
-          <div>
-            <b>当前节点非管理角色（untrusted，只读）</b>：可查看设备、暴露接口与连通性仿真；仅{' '}
-            <b>Root / Trusted</b> 管理角色节点有权限修改或发布域内网络策略。
-          </div>
-        </div>
-      ) : null}
 
       {state !== null && state.controlMode === 'file' ? (
         <div className="npv-banner" role="status">

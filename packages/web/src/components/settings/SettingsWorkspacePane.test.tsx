@@ -72,7 +72,7 @@ function makeMockApi(status: WorkspaceStatusResponse): ApiClient {
     approveWorkspaceJoin: vi.fn().mockResolvedValue({
       approved: true,
       deviceId: 'dev-new',
-      role: 'trusted',
+      role: 'member',
     }),
     rejectWorkspaceJoin: vi.fn().mockResolvedValue({
       rejected: true,
@@ -86,7 +86,7 @@ function makeMockApi(status: WorkspaceStatusResponse): ApiClient {
 }
 
 describe('SettingsWorkspacePane', () => {
-  it('allows Root admin to generate invites, approve as Trusted/worker, and revoke members', async () => {
+  it('allows Root admin to generate invites, approve as Member, and revoke members without Trusted/untrusted selectors', async () => {
     const status = makeStatus()
     const api = makeMockApi(status)
     const onToast = vi.fn()
@@ -104,6 +104,7 @@ describe('SettingsWorkspacePane', () => {
       expect(screen.getByText(/工作区 ID · ws_abcdef123456/)).toBeInTheDocument()
     })
     expect(screen.getByText('482910')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '批准为 Trusted' })).not.toBeInTheDocument()
 
     // 生成入域邀请码
     fireEvent.click(screen.getByRole('button', { name: '生成入域邀请码' }))
@@ -112,18 +113,18 @@ describe('SettingsWorkspacePane', () => {
     })
     expect(api.createWorkspaceInvite).toHaveBeenCalledTimes(1)
 
-    // Root 可以批准为 Trusted 管理员
-    const approveTrustedBtn = screen.getByRole('button', { name: '批准为 Trusted' })
-    expect(approveTrustedBtn).not.toBeDisabled()
-    fireEvent.click(approveTrustedBtn)
+    // 统一批准入域为 Member
+    const approveBtn = screen.getByRole('button', { name: '批准入域' })
+    expect(approveBtn).not.toBeDisabled()
+    fireEvent.click(approveBtn)
     await waitFor(() => {
       expect(api.approveWorkspaceJoin).toHaveBeenCalledWith('req-1', {
-        role: 'trusted',
+        role: 'member',
         label: 'linux-gpu',
       })
     })
 
-    // Root 可以吊销其他成员（含 Trusted 与普通工作节点）
+    // Root 可以吊销其他成员
     const revokeButtons = screen.getAllByRole('button', { name: '吊销' })
     expect(revokeButtons).toHaveLength(2)
     expect(revokeButtons[0]).not.toBeDisabled()
@@ -134,7 +135,7 @@ describe('SettingsWorkspacePane', () => {
     })
   })
 
-  it('renders member role and restricts non-root actions', async () => {
+  it('renders member role with full peer management except revoking Root', async () => {
     const status = makeStatus({
       deviceId: 'dev-trusted',
       role: 'member',
@@ -152,12 +153,12 @@ describe('SettingsWorkspacePane', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText(/当前角色：工作区成员/)).toBeInTheDocument()
+      expect(screen.getByText(/当前角色：入域成员（Member）/)).toBeInTheDocument()
     })
 
     expect(screen.getByRole('button', { name: '生成入域邀请码' })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: '批准为工作节点' })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: '批准为 Trusted' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '批准入域' })).not.toBeDisabled()
+    expect(screen.queryByRole('button', { name: '批准为 Trusted' })).not.toBeInTheDocument()
 
     // 列表中非本机成员为 dev-root (root) 与 dev-worker (member)
     const revokeButtons = screen.getAllByRole('button', { name: '吊销' })
@@ -166,7 +167,7 @@ describe('SettingsWorkspacePane', () => {
     expect(revokeButtons[1]).not.toBeDisabled()
   })
 
-  it('renders read-only banner and disables all mutations when canWrite is false', async () => {
+  it('disables all mutations when canWrite is false without legacy untrusted read-only banner', async () => {
     const status = makeStatus({
       deviceId: 'dev-worker',
       role: 'member',
@@ -184,12 +185,12 @@ describe('SettingsWorkspacePane', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText('当前节点为普通工作节点（只读）')).toBeInTheDocument()
+      expect(screen.getByText(/工作区 ID · ws_abcdef123456/)).toBeInTheDocument()
     })
+    expect(screen.queryByText('当前节点为普通工作节点（只读）')).not.toBeInTheDocument()
 
     expect(screen.getByRole('button', { name: '生成入域邀请码' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '批准为工作节点' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '批准为 Trusted' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '批准入域' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '拒绝' })).toBeDisabled()
     for (const btn of screen.getAllByRole('button', { name: '吊销' })) {
       expect(btn).toBeDisabled()

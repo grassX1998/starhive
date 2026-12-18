@@ -46,10 +46,8 @@ const TELEMETRY_SUBSCRIPTION_OPTIONS: ReadonlyArray<{
 ]
 
 /**
- * Scenario Bot 创建 / 宿主与领地编辑浮层：
- * - 选择宿主设备（支持 `root` / `trusted` / `untrusted` 任意入域节点，编辑时支持一键迁移宿主）；
- * - 选择领地范围（整机设备、精确项目、动态标签）；
- * - 实时检测并展示与其他 Scenario Bot 的领地重叠提示。
+ * Scenario Bot 创建 / 编辑浮层：
+ * - 配置名称、图标、职责描述、运行设备（支持任意入域节点与宿主迁移）、遥测订阅、通知策略与专属指令。
  */
 export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const { editing, devices, onClose } = props

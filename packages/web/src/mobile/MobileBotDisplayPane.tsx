@@ -281,11 +281,40 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
               <div className="m-card-meta">
                 <span>宿主：{hostDevice?.hostname ?? bot.hostDeviceId}</span>
                 <span>·</span>
-                <span>覆盖 {scopedProjects.length} 个项目</span>
+                <span>纳管 {scopedProjects.length} 个项目</span>
                 <span>·</span>
                 <span>{subtasks.tasks.length} 个活跃子任务</span>
               </div>
             </div>
+
+            {scopedProjects.length > 0 ? (
+              <div
+                className="m-card"
+                style={{ cursor: 'default' }}
+                data-testid="mobile-bot-managed-projects"
+              >
+                <div className="m-card-row">
+                  <span className="m-card-title">纳管项目 ({scopedProjects.length})</span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  {scopedProjects.map(proj => (
+                    <span
+                      key={`${proj.deviceId}:${proj.path}`}
+                      style={{
+                        fontSize: 12,
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        border: '1px solid var(--line, rgba(128,128,128,0.28))',
+                        background: 'var(--sub, rgba(128,128,128,0.08))',
+                      }}
+                      title={proj.path}
+                    >
+                      {basename(proj.path)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div className="m-card" style={{ cursor: 'default' }}>
               <div className="m-card-row">

@@ -25,7 +25,7 @@ import {
 
 import type { ApiRequestFn } from './transport'
 
-/** Scenario Bot 注册表、领地标签与 Vibe Onboarding REST 子客户端（/api/bots* & /api/onboarding/*）。 */
+/** Scenario Bot 注册表与 Vibe Onboarding REST 子客户端（/api/bots* & /api/onboarding/*）。 */
 export class BotsApi {
   constructor(private readonly request: ApiRequestFn) {}
 

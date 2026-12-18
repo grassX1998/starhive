@@ -19,9 +19,9 @@ export interface SettingsWorkspacePaneProps {
 function roleLabel(role: WorkspaceStatusResponse['role']): string {
   switch (role) {
     case 'root':
-      return 'Root 管理员'
+      return '集群根（Root）'
     case 'member':
-      return '工作区成员'
+      return '入域成员（Member）'
     case 'revoked':
       return '已吊销'
     default:
@@ -30,7 +30,7 @@ function roleLabel(role: WorkspaceStatusResponse['role']): string {
 }
 
 function memberRoleTag(role: 'root' | 'member'): string {
-  return role === 'root' ? 'Root' : '成员'
+  return role === 'root' ? '集群根（Root）' : '入域成员（Member）'
 }
 
 function memberKindTag(deviceKind?: 'node' | 'client'): string {
@@ -157,18 +157,13 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
 
   const handleApprove = async (
     requestId: string,
-    role: 'trusted' | 'untrusted',
     hostname: string,
   ): Promise<void> => {
     if (props.api === undefined) return
-    setBusyKey(`approve:${requestId}:${role}`)
+    setBusyKey(`approve:${requestId}`)
     try {
-      await props.api.approveWorkspaceJoin(requestId, { role, label: hostname })
-      props.onToast?.(
-        role === 'trusted'
-          ? `已批准 ${hostname} 成为 Trusted 管理员`
-          : `已批准 ${hostname} 加入工作区`,
-      )
+      await props.api.approveWorkspaceJoin(requestId, { role: 'member', label: hostname })
+      props.onToast?.(`已批准 ${hostname} 加入工作区（Member）`)
       await refresh()
     } catch (error) {
       props.onToast?.(humanError(error))
@@ -215,7 +210,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
         </Button>
       </div>
       <p className="muted small">
-        管理工作区成员权限、生成桌面/手机客户端配对二维码，以及审批新设备的连接申请（仅管理员可修改）。
+        管理工作区设备成员（Root / Member）、生成桌面/手机客户端配对二维码，以及审批新设备的连接申请与吊销凭据。
       </p>
 
       {errorText !== null ? (
@@ -230,20 +225,6 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
 
       {status !== null ? (
         <>
-          {!status.canWrite ? (
-            <div className="grp" role="status">
-              <div className="gi">
-                <Icon name="shield" />
-                <div className="l">
-                  当前节点为普通工作节点（只读）
-                  <small>
-                    仅 Root / Trusted 管理节点可签发邀请码、审批或吊销成员，以及修改 Agent 配置、密钥与网络策略。
-                  </small>
-                </div>
-              </div>
-            </div>
-          ) : null}
-
           <div className="grp">
             <div className="gi">
               <Icon name="shield" />
@@ -341,34 +322,17 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         variant="primary"
                         size="sm"
                         data-testid="pairing-modal-approve-btn"
-                        loading={busyKey === `approve:${modalPendingRequest.requestId}:untrusted`}
+                        loading={busyKey === `approve:${modalPendingRequest.requestId}`}
                         disabled={!canManage || busyKey !== null}
                         onClick={() => {
                           void handleApprove(
                             modalPendingRequest.requestId,
-                            'untrusted',
                             modalPendingRequest.hostname,
                           ).then(() => setShowQrModal(false))
                         }}
                       >
-                        {modalPendingRequest.deviceKind === 'client' ? '批准入域' : '批准为工作节点'}
+                        批准入域
                       </Button>
-                      {isRoot ? (
-                        <Button
-                          size="sm"
-                          loading={busyKey === `approve:${modalPendingRequest.requestId}:trusted`}
-                          disabled={busyKey !== null}
-                          onClick={() => {
-                            void handleApprove(
-                              modalPendingRequest.requestId,
-                              'trusted',
-                              modalPendingRequest.hostname,
-                            ).then(() => setShowQrModal(false))
-                          }}
-                        >
-                          批准为 Trusted
-                        </Button>
-                      ) : null}
                       <Button
                         size="sm"
                         data-testid="pairing-modal-reject-btn"
@@ -468,20 +432,11 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                     <Button
                       variant="primary"
                       size="sm"
-                      loading={busyKey === `approve:${req.requestId}:untrusted`}
+                      loading={busyKey === `approve:${req.requestId}`}
                       disabled={!canManage || busyKey !== null}
-                      onClick={() => void handleApprove(req.requestId, 'untrusted', req.hostname)}
+                      onClick={() => void handleApprove(req.requestId, req.hostname)}
                     >
-                      {req.deviceKind === 'client' ? '批准入域' : '批准为工作节点'}
-                    </Button>
-                    <Button
-                      size="sm"
-                      loading={busyKey === `approve:${req.requestId}:trusted`}
-                      disabled={!isRoot || busyKey !== null}
-                      title={isRoot ? '授予 Trusted 管理角色' : '仅 Root 管理员可授予 Trusted 角色'}
-                      onClick={() => void handleApprove(req.requestId, 'trusted', req.hostname)}
-                    >
-                      批准为 Trusted
+                      批准入域
                     </Button>
                     <Button
                       size="sm"
@@ -542,8 +497,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       title={
                         !canRevoke
                           ? isPrivilegedTarget
-                            ? '吊销管理角色必须由 Root 管理员执行'
-                            : '仅管理节点可吊销成员'
+                            ? '仅集群根（Root）可吊销 Root 节点'
+                            : '当前无法吊销此成员'
                           : '吊销设备凭据并自动轮换受影响密钥'
                       }
                       onClick={() => void handleRevoke(member.deviceId, member.label)}

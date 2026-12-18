@@ -438,7 +438,7 @@ export function App(props: AppProps): ReactNode {
           chatApprovalPreviews={inbox.approvalPreviewsByChat}
           onOpenWorkspaceSettings={openWorkspaceSettings}
           onQuickApproveChat={(item, decision) => void inbox.quickApproveChat(item, decision)}
-          onApproveJoinRequest={(id, role, host) => void inbox.approveJoinRequest(id, role, host)}
+          onApproveJoinRequest={(id, host) => void inbox.approveJoinRequest(id, host)}
           onRejectJoinRequest={(id, host) => void inbox.rejectJoinRequest(id, host)}
         />
 
