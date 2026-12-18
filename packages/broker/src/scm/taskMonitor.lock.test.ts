@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { TaskRemoteStatus } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ResolvedTaskRemoteContext, ScmManager } from './manager.js'
@@ -123,5 +123,114 @@ describe('TaskMonitor per-chat status lock', () => {
     expect(hookOrder[3]).toBe(hookOrder[2]!.replace('start:', 'end:'))
     const stored = await readTaskRemoteStatus(brokerRoot, chatId)
     expect(stored?.ci.state).toBe(hookOrder[3]!.replace('end:', ''))
+  })
+
+  it('replays followup refresh when scheduleRefresh fires while refreshTask is still inFlight, and does not leak after stop()', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-monitor-followup-'))
+    dirs.push(brokerRoot)
+
+    const chatId = 'chatfollowup1'
+    const meta: ChatMeta = {
+      chatId,
+      engine: 'claude',
+      cwd: brokerRoot,
+      mode: 'default',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      kind: 'task',
+      worktree: {
+        path: brokerRoot,
+        branch: 'feat/lock',
+        baseBranch: 'main',
+        managed: true,
+      },
+      configRev: 0,
+      baseSeq: 0,
+      pendingNativeConfirms: [],
+      hostInstances: [],
+    }
+    await writeChatMeta(brokerRoot, meta)
+
+    let pollCall = 0
+    const ctx = {
+      provider: 'github',
+      branch: 'feat/lock',
+      baseBranch: 'main',
+    } as unknown as ResolvedTaskRemoteContext
+    const pollTaskRemote = vi.fn(async () => {
+      pollCall += 1
+      return {
+        status: makeStatus(
+          pollCall === 1 ? 'running' : 'passed',
+          `2026-01-01T00:00:0${pollCall}.000Z`,
+        ),
+      }
+    })
+    const scm = {
+      resolveTaskRemote: async () => ctx,
+      pollTaskRemote,
+    } as unknown as ScmManager
+
+    let monitorRef: ReturnType<typeof createTaskMonitor> | null = null
+    const monitor = createTaskMonitor({
+      brokerRoot,
+      scm,
+      getGit: () => undefined,
+      sendTaskRemoteStatus: () => true,
+      onStatusPolled: async (id, status) => {
+        if (pollCall === 1) {
+          monitorRef?.scheduleRefresh(id, 20)
+          await new Promise(resolve => setTimeout(resolve, 60))
+        }
+        return status
+      },
+    })
+    monitorRef = monitor
+
+    try {
+      await monitor.refreshTask(chatId, { force: true })
+      await vi.waitFor(
+        () => {
+          expect(pollTaskRemote).toHaveBeenCalledTimes(2)
+        },
+        { timeout: 1_000 },
+      )
+      const stored = await readTaskRemoteStatus(brokerRoot, chatId)
+      expect(stored?.ci.state).toBe('passed')
+    } finally {
+      monitor.stop()
+    }
+
+    // 验证 stop() 后不再泄漏补发刷新
+    let stopPollCall = 0
+    const stopPollTaskRemote = vi.fn(async () => {
+      stopPollCall += 1
+      return {
+        status: makeStatus('running', `2026-01-01T00:01:0${stopPollCall}.000Z`),
+      }
+    })
+    let stopMonitorRef: ReturnType<typeof createTaskMonitor> | null = null
+    const stopMonitor = createTaskMonitor({
+      brokerRoot,
+      scm: {
+        resolveTaskRemote: async () => ctx,
+        pollTaskRemote: stopPollTaskRemote,
+      } as unknown as ScmManager,
+      getGit: () => undefined,
+      sendTaskRemoteStatus: () => true,
+      onStatusPolled: async (id, status) => {
+        if (stopPollCall === 1) {
+          stopMonitorRef?.scheduleRefresh(id, 20)
+          await new Promise(resolve => setTimeout(resolve, 60))
+          stopMonitorRef?.stop()
+        }
+        return status
+      },
+    })
+    stopMonitorRef = stopMonitor
+
+    await stopMonitor.refreshTask(chatId, { force: true })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(stopPollTaskRemote).toHaveBeenCalledTimes(1)
   })
 })
