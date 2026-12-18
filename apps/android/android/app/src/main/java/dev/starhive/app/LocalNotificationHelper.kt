@@ -103,7 +103,7 @@ object LocalNotificationHelper {
         manager.createNotificationChannel(channel)
     }
 
-    fun postAttentionNotification(context: Context, payload: AttentionPayload): Boolean {
+    internal fun postAttentionNotification(context: Context, payload: AttentionPayload): Boolean {
         if (!canPostNotifications(context)) return false
         return runCatching {
             ensureChannel(context)
