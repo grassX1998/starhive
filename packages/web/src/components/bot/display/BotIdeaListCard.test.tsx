@@ -283,7 +283,6 @@ describe('BotIdeaListCard + useBotIdeas', () => {
         hostManagedProjects={[]}
         hostName="local"
         hostOffline={false}
-        overlappingBots={[]}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
         unifiedFlows={[]}
         flowRuns={[]}

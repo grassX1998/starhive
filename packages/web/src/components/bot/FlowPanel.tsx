@@ -93,7 +93,7 @@ function attentionLabel(notifyWhen: ScenarioFlow['attentionGate']['notifyWhen'])
 /**
  * Unified Flow 统一管理面板（适配 360px 抽屉宽度，可直接被 Bot UI 方案 A 抽屉复用）：
  * - 统一承载定时调度（schedule）、GitHub Issue 轮询（github_issue）、事件与指标类 Flow；
- * - 展示触发源徽标、安全/信任级别标签（T0 自动 / 外部仅分诊 / Staging Draft）、静默统计与审计轨迹；
+ * - 展示触发源徽标、来源信任标识（trusted / untrusted）、审批模式标签与审计轨迹；
  * - 支持一键启停、立即运行、新建预设、原地编辑与删除。
  */
 export function FlowPanel(props: FlowPanelProps): ReactNode {
@@ -266,6 +266,14 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                     )
                   })()}
                   <span
+                    data-testid={`flow-source-trust-badge-${flow.id}`}
+                    className={`${hostStyles.pill} ${
+                      flow.sourceTrust === 'untrusted' ? hostStyles.pillWarn : hostStyles.pillOk
+                    }`}
+                  >
+                    {flow.sourceTrust === 'untrusted' ? '⚠ 外部隔离 (untrusted)' : '✓ 可信来源 (trusted)'}
+                  </span>
+                  <span
                     data-testid={`flow-security-badge-${flow.id}`}
                     className={`${hostStyles.pill} ${
                       sec.tone === 'warn'
@@ -345,16 +353,17 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                     }}
                   >
                     {flow.description ? <div>说明：{flow.description}</div> : null}
+                    <div>
+                      来源信任：
+                      {flow.sourceTrust === 'untrusted' ? '外部隔离 (untrusted)' : '可信来源 (trusted)'}
+                    </div>
                     {flow.trigger.kind === 'github_issue' ? (
                       <>
                         <div>监听事件：{flow.trigger.events.join(', ')}</div>
                         {flow.trigger.labelFilter && flow.trigger.labelFilter.length > 0 ? (
                           <div>标签过滤：{flow.trigger.labelFilter.join(', ')}</div>
                         ) : null}
-                        <div>
-                          轮询周期：{flow.trigger.pollIntervalSec ?? 120}s ·
-                          来源信任：{flow.sourceTrust}
-                        </div>
+                        <div>轮询周期：{flow.trigger.pollIntervalSec ?? 120}s</div>
                       </>
                     ) : null}
                     {flow.trigger.kind === 'github_workflow_run' ? (

@@ -145,7 +145,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     () => scopedProjects.filter(p => p.deviceId === bot.hostDeviceId).map(p => p.path),
     [bot.hostDeviceId, scopedProjects],
   )
-  const overlappingBots: BotDefinition[] = []
 
   const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
     if (props.flows !== undefined) return props.flows
@@ -303,7 +302,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             hostManagedProjects={hostManagedProjects}
             hostName={hostName}
             hostOffline={hostOffline}
-            overlappingBots={overlappingBots}
             subtasks={subtasks}
             {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
             unifiedFlows={unifiedFlows}

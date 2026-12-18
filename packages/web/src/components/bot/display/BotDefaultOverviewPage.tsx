@@ -51,7 +51,6 @@ export interface BotDefaultOverviewPageProps {
   hostManagedProjects: readonly string[]
   hostName: string
   hostOffline: boolean
-  overlappingBots: readonly BotDefinition[]
   subtasks: BotScopedSubtasks
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   unifiedFlows: readonly ScenarioFlow[]
@@ -109,7 +108,7 @@ function formatCompactTokens(tokens: number): string {
  * - 顶部：条件展示 StarhiveOnboardingCards（仅 bot:starhive）+ 快捷操作栏；
  * - 宽屏（展示区 ≥ 860px）双栏（左 1.35fr / 右 1fr），窄屏单列纵向流；
  * - 左主列：HostControlPanel(embedded)（KPI、活跃任务、Plan↔Mission、批量归档/暂停、自动归档回溯）；
- * - 右辅列：Unified Flow 卡片 + TaskTriggerPanelCard + 宿主/领地/同领地协作提示 + 分层记忆与 Dreaming 入口。
+ * - 右辅列：Unified Flow 卡片 + TaskTriggerPanelCard + 宿主/项目概览 + 分层记忆与 Dreaming 入口。
  */
 export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): ReactNode {
   const {
@@ -121,7 +120,6 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
     hostManagedProjects,
     hostName,
     hostOffline,
-    overlappingBots,
     subtasks,
     unifiedFlows,
     flowRuns,
@@ -194,13 +192,6 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
   const budgetPct = hardBudget !== undefined ? Math.min(100, Math.round((usedTokens / hardBudget) * 100)) : undefined
   const archiveDigestCount = compression?.archiveDigestCount ?? 0
   const memoryBytes = compression?.memoryBytes ?? 0
-
-  const overlapHintNode =
-    overlappingBots.length > 0 ? (
-      <div data-testid="bot-overlap-hint" style={{ color: 'var(--faint)' }}>
-        同领地协作提示：与 {overlappingBots.map(b => `「${b.name}」`).join('、')} 共享部分设备或项目；Git 项目默认独立 Worktree 并行，非 Git 原地任务由独占锁防冲突。
-      </div>
-    ) : null
 
   return (
     <div className={shellStyles.overviewRoot} data-testid="bot-right-overview">
@@ -286,7 +277,6 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             <span>{`全集群 ${onlineDevices.length}/${devices.length} 在线`}</span>
             <span>· 纳管项目 {scopedProjects.length}</span>
             {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
-            {overlappingBots.length > 0 ? <span>· 同领地协作 {overlappingBots.length} Bot</span> : null}
             <span>· 待调研 Idea {backlogIdeaCount}</span>
             <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
             <span className={shellStyles.govMeter}>
@@ -310,7 +300,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             data-testid="bot-governance-toggle"
             onClick={() => setGovOpen(v => !v)}
           >
-            {govOpen ? '收起 ▴' : '宿主 / 领地 / Dreaming ▾'}
+            {govOpen ? '收起 ▴' : '宿主 / 项目 / Dreaming ▾'}
           </button>
         </div>
 
@@ -318,7 +308,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           <div className={shellStyles.govDrawer} data-testid="bot-governance-drawer">
             <div className={shellStyles.govBox} data-testid="bot-scope-panel">
               <div className={shellStyles.govBoxHead}>
-                <span>宿主与领地</span>
+                <span>运行宿主与纳管项目</span>
                 {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
                   <button
                     type="button"
@@ -354,7 +344,6 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                   ))}
                 </div>
               ) : null}
-              {overlapHintNode}
             </div>
 
             <div className={shellStyles.govBox} data-testid="bot-memory-dreaming-card">
@@ -426,7 +415,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             confirmations={subtasks.confirmations}
             activeCanvasId=""
             disabled={hostOffline || busyAction}
-            emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
+            emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按需派发并追踪全集群子任务。"
             onFocusDecision={props.onFocusDecision}
             {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
             {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}

@@ -264,7 +264,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
-      await props.api.approveWorkspaceJoin(requestId, { role: 'untrusted', label: hostname })
+      await props.api.approveWorkspaceJoin(requestId, { role: 'member', label: hostname })
       bridge.haptic('success')
       props.onToast(`已批准 ${hostname} 加入工作区`)
     } catch (error) {

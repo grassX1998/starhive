@@ -56,7 +56,6 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
   const [probeResult, setProbeResult] = useState<RemoteNodeProbeResult | null>(null)
   const [nodeLabel, setNodeLabel] = useState('')
   const [nodeDeviceId, setNodeDeviceId] = useState('')
-  const [nodeRole, setNodeRole] = useState<'untrusted' | 'trusted'>('untrusted')
   const [deployResult, setDeployResult] = useState<OnboardRemoteNodeResult | null>(null)
 
   const handleSubmitCredential = async (): Promise<void> => {
@@ -124,7 +123,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
         },
         deviceId: nodeDeviceId.trim(),
         label: nodeLabel.trim(),
-        role: nodeRole,
+        role: 'member',
       })
       setDeployResult(res)
       setCredentialTicketId(undefined)
@@ -294,14 +293,6 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
                   onChange={e => setNodeLabel(e.target.value)}
                   placeholder="显示名称（如 家庭 NAS）"
                 />
-                <select
-                  value={nodeRole}
-                  onChange={e => setNodeRole(e.target.value as 'untrusted' | 'trusted')}
-                  aria-label="节点角色"
-                >
-                  <option value="untrusted">普通工作节点（推荐，仅执行任务、不开放管理面板）</option>
-                  <option value="trusted">管理节点（可管理多机与全局配置）</option>
-                </select>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                 <Button

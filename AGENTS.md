@@ -21,6 +21,6 @@
 
 - **严禁按模式杀进程**：禁 `pkill -f` 等模糊匹配；仅按确认 PID 或 systemd / launchctl 托管服务控制。
 - **tmux 隔离**：生产 `-L starhive2`（`starhive-tmux.service`）、开发 `starhive2-dev`、测试用唯一 socket，绝不触碰用户默认 server；重启 broker 不影响会话，停 tmux 结束全部会话。
-- **Zero-Hub Role 与 `<root>/state` 隔离**：`untrusted` 节点严禁写 NS2 配置或调用管理面 RPC；`<root>/state/` 为文件 API 禁区，任何接口或工具不得透出凭据与密钥。
+- **Zero-Hub 极简三层权限与 `<root>/state` 隔离**：设备层全员平权（`root`/`member`，`root` 仅独占 `WorkspaceRootKey` 根治理，`revoked` 一律 403）；Bot 层无领地限制（全集群纳管项目可见）；Flow/来源层采用二元 `SourceTrust`（`trusted`/`untrusted`，`untrusted` 强制围栏隔离与人工确认）。`<root>/state/` 为文件 API 禁区，任何接口或工具不得透出凭据与密钥。
 - **零秘密泄露**：密钥（管理员令牌、deviceSecret、CA/release 私钥、Headscale API key、恢复短语、个人主机名/内网 IP）严禁入库、严禁回显。
 - **Tailnet / DERP / ACL 运维细则**：访问内网/Tailnet 须 `curl --noproxy '*'`，改 `derp.yaml` 走 `scripts/install-net.mjs`，改 ACL 须 `policy.mode=database` 经 `validate`/`simulate` 且不破系统基线；详见 [`docs/ops.md`](./docs/ops.md) 与内置 Skill `starhive-tailnet-ops`。

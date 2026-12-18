@@ -98,8 +98,6 @@ export interface InboxHostAttentionItem {
   updatedAtMs: number
   projectKey?: string
   coveredChatKeys?: readonly string[]
-  scopeDeviceIds?: readonly string[]
-  scopeProjectKeys?: readonly string[]
   clusterScope?: boolean
 }
 
@@ -314,10 +312,7 @@ export function selectUnifiedAttentionItems(options: {
       remainingDecisions = deduped
     } else if (remainingDecisions > 0 && waitingChats.length > 0) {
       let coveredDecisions = 0
-      const hasExplicitBotScope =
-        hostAtt.clusterScope !== undefined ||
-        hostAtt.scopeProjectKeys !== undefined ||
-        hostAtt.scopeDeviceIds !== undefined
+      const hasExplicitBotScope = hostAtt.clusterScope !== undefined
       for (const w of waitingChats) {
         const matched =
           hostAtt.coveredChatKeys !== undefined
@@ -327,10 +322,7 @@ export function selectUnifiedAttentionItems(options: {
                 ? w.projectKey === hostAtt.projectKey
                 : w.deviceId === hostAtt.targetId
               : hasExplicitBotScope
-                ? hostAtt.clusterScope === true ||
-                  hostAtt.scopeProjectKeys?.includes(w.projectKey) === true ||
-                  hostAtt.scopeDeviceIds?.includes(w.deviceId) === true ||
-                  w.botId === hostAtt.targetId
+                ? hostAtt.clusterScope === true || w.botId === hostAtt.targetId
                 : w.botId === hostAtt.targetId ||
                   (hostAtt.hostDeviceId !== undefined ? w.deviceId === hostAtt.hostDeviceId : true)
         if (matched) coveredDecisions += w.weight

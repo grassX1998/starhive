@@ -72,7 +72,6 @@ export interface UseHostAgentInboxResult {
   quickApproveChat: (item: TaskQueueItem, decision: 'once' | 'reject') => Promise<void>
   approveJoinRequest: (
     requestId: string,
-    role: 'trusted' | 'untrusted',
     hostname: string,
   ) => Promise<void>
   rejectJoinRequest: (requestId: string, hostname: string) => Promise<void>
@@ -288,16 +287,12 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   }, [workspaceStatus])
 
   const approveJoinRequest = useCallback(
-    async (requestId: string, role: 'trusted' | 'untrusted', hostname: string): Promise<void> => {
+    async (requestId: string, hostname: string): Promise<void> => {
       const busyKey = `join:${requestId}`
       markBusy(busyKey, true)
       try {
-        await api.approveWorkspaceJoin(requestId, { role, label: hostname })
-        onToast(
-          role === 'trusted'
-            ? `已批准 ${hostname} 成为 Trusted 管理员`
-            : `已批准 ${hostname} 加入工作区`,
-        )
+        await api.approveWorkspaceJoin(requestId, { role: 'member', label: hostname })
+        onToast(`已批准 ${hostname} 加入工作区（Member）`)
         await fetchWorkspaceStatus()
       } catch (err) {
         onToast(`批准入域失败：${humanError(err)}`)

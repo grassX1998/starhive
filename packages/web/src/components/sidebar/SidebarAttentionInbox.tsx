@@ -73,7 +73,7 @@ export interface SidebarAttentionInboxProps {
   onActivateBot?: (botId: string) => void
   onOpenWorkspaceSettings?: () => void
   onQuickApproveChat?: (item: Extract<UnifiedAttentionItem, { kind: 'chat' }>['item'], decision: 'once' | 'reject') => void
-  onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
+  onApproveJoinRequest?: (requestId: string, hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
 
@@ -393,7 +393,7 @@ export function SidebarAttentionInbox({
           {expanded ? (
             <div className="ainbox-detail" data-testid={`attention-detail-${entry.id}`} onClick={e => e.stopPropagation()}>
               <div className="ainbox-detail-text">
-                请确认对方设备屏幕上的 6 位确认码与 <strong>{request.sasCode}</strong> 一致。批准后默认授予普通工作节点权限。
+                请确认对方设备屏幕上的 6 位确认码与 <strong>{request.sasCode}</strong> 一致。批准后将作为入域成员（Member）加入集群。
               </div>
               {canWrite && canManageWorkspace ? (
                 <div className="ainbox-acts">
@@ -402,7 +402,7 @@ export function SidebarAttentionInbox({
                     className="btn xs pri"
                     disabled={busy}
                     onClick={() =>
-                      onApproveJoinRequest?.(request.requestId, 'untrusted', request.hostname)
+                      onApproveJoinRequest?.(request.requestId, request.hostname)
                     }
                   >
                     批准入域

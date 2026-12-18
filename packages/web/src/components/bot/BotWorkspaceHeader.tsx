@@ -111,7 +111,7 @@ export function BotWorkspaceHeader(props: BotWorkspaceHeaderProps): ReactNode {
               onClick={() => onEditBot(bot)}
               data-testid="bot-header-edit-btn"
             >
-              编辑领地
+              编辑 Bot
             </Button>
           ) : null}
         </div>

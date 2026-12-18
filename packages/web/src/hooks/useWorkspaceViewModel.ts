@@ -51,10 +51,10 @@ export interface SessionHotkeyEntry {
   chatId: string
 }
 
-/** 提取 Scenario / Starhive Bot 的作用域匹配信息（无领地全集群放行），用于统一收件箱与 chat:waiting 去重。 */
+/** 提取 Scenario / Starhive Bot 的作用域匹配信息（全集群可见），用于统一收件箱与 chat:waiting 去重。 */
 export function resolveBotAttentionScope(
   _bot: BotDefinition,
-): Pick<InboxHostAttentionItem, 'clusterScope' | 'scopeDeviceIds' | 'scopeProjectKeys'> {
+): Pick<InboxHostAttentionItem, 'clusterScope'> {
   return { clusterScope: true }
 }
 

@@ -118,7 +118,7 @@ export interface SidebarProps {
   onCreateTask?: () => void
   onOpenWorkspaceSettings?: () => void
   onQuickApproveChat?: SidebarAttentionInboxProps['onQuickApproveChat']
-  onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
+  onApproveJoinRequest?: (requestId: string, hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
 
