@@ -15,6 +15,7 @@ import { isRecord } from '../shared/parse.js'
 import { formatPrompt, readImageBlocks } from '../shared/prompt.js'
 
 export const DSH_PATCH_FILENAME = 'starhive.patch.yml'
+export const DSH_MODEL_CONFIG_ID = 'model'
 
 export const DSH_CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const DSH_PROTOCOL_VERSION = 1
@@ -185,18 +186,101 @@ export async function buildDshPromptBlocks(
   return blocks
 }
 
-export function parseDshSessionModels(
-  result: unknown,
+export interface DshModelState {
+  models: ChatCatalogModel[]
+  currentModel: string | undefined
+  modelValues: Map<string, string>
+  modelConfigId: string
+  runtimeModels: readonly ModelEntry[]
+  defaultModel: string | undefined
+}
+
+export interface ParsedDshModels {
+  models: ChatCatalogModel[]
+  currentModel: string | undefined
+  modelValues: Map<string, string>
+  modelConfigId: string
+}
+
+export function createDshModelState(): DshModelState {
+  return {
+    models: [],
+    currentModel: undefined,
+    modelValues: new Map(),
+    modelConfigId: DSH_MODEL_CONFIG_ID,
+    runtimeModels: [],
+    defaultModel: undefined,
+  }
+}
+
+export function decodeDshModelValue(
+  raw: string,
+): { provider?: string; modelId: string } | undefined {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return undefined
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 2 &&
+        typeof parsed[0] === 'string' &&
+        typeof parsed[1] === 'string'
+      ) {
+        const modelId = parsed[1].trim().slice(0, 200)
+        if (modelId.length === 0) return undefined
+        const provider = parsed[0].trim()
+        return { ...(provider.length > 0 ? { provider } : {}), modelId }
+      }
+    } catch {
+      // 非 JSON 元组时按普通模型 ID 解析
+    }
+  }
+  return { modelId: trimmed.slice(0, 200) }
+}
+
+function findDshModelConfigOption(rawConfigOptions: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(rawConfigOptions)) return undefined
+  return rawConfigOptions.find(
+    (item): item is Record<string, unknown> =>
+      isRecord(item) && (item.category === 'model' || item.id === DSH_MODEL_CONFIG_ID),
+  )
+}
+
+export function parseDshConfigOptions(
+  rawConfigOptions: unknown,
   runtimeModels?: readonly ModelEntry[],
   defaultModel?: string,
-): { models: ChatCatalogModel[]; currentModel: string | undefined } {
-  const record = isRecord(result) ? result : {}
-  const rawModels = isRecord(record.models) ? record.models : {}
-  const available = Array.isArray(rawModels.availableModels)
-    ? rawModels.availableModels.filter(isRecord)
-    : []
+): ParsedDshModels {
+  const modelOption = findDshModelConfigOption(rawConfigOptions)
+  const optionItems: Array<Record<string, unknown>> = []
+  if (modelOption !== undefined && Array.isArray(modelOption.options)) {
+    for (const entry of modelOption.options) {
+      if (!isRecord(entry)) continue
+      if (Array.isArray(entry.options)) {
+        for (const sub of entry.options) {
+          if (isRecord(sub)) optionItems.push(sub)
+        }
+      } else if (typeof entry.value === 'string') {
+        optionItems.push(entry)
+      }
+    }
+  }
+
+  const rawCurrentValue =
+    modelOption !== undefined && typeof modelOption.currentValue === 'string'
+      ? modelOption.currentValue
+      : undefined
+  const decodedCurrent =
+    rawCurrentValue !== undefined ? decodeDshModelValue(rawCurrentValue) : undefined
+  const currentModel = decodedCurrent?.modelId
+  const currentProvider = decodedCurrent?.provider
+
   const seen = new Set<string>()
   const models: ChatCatalogModel[] = []
+  const modelValues = new Map<string, string>()
+  const preferredMatched = new Set<string>()
+
   const pushModel = (id: string, label?: string): void => {
     const trimmed = id.trim().slice(0, 200)
     if (trimmed.length === 0 || seen.has(trimmed) || models.length >= 256) return
@@ -207,20 +291,67 @@ export function parseDshSessionModels(
       ...(defaultModel !== undefined && trimmed === defaultModel ? { default: true } : {}),
     })
   }
-  for (const entry of available) {
-    if (typeof entry.modelId === 'string') {
-      pushModel(entry.modelId, typeof entry.name === 'string' ? entry.name : undefined)
+
+  for (const opt of optionItems) {
+    if (typeof opt.value !== 'string') continue
+    const decoded = decodeDshModelValue(opt.value)
+    if (decoded === undefined) continue
+    pushModel(decoded.modelId, typeof opt.name === 'string' ? opt.name : undefined)
+    const isPreferredProvider =
+      currentProvider !== undefined && decoded.provider === currentProvider
+    if (isPreferredProvider && !preferredMatched.has(decoded.modelId)) {
+      modelValues.set(decoded.modelId, opt.value)
+      preferredMatched.add(decoded.modelId)
+    } else if (!modelValues.has(decoded.modelId)) {
+      modelValues.set(decoded.modelId, opt.value)
     }
   }
+
   for (const entry of runtimeModels ?? []) {
     pushModel(entry.id, entry.label)
   }
-  let currentModel: string | undefined
-  if (typeof rawModels.currentModelId === 'string' && rawModels.currentModelId.length > 0) {
-    currentModel = rawModels.currentModelId.slice(0, 200)
+
+  if (currentModel !== undefined) {
     pushModel(currentModel)
+    if (rawCurrentValue !== undefined) {
+      modelValues.set(currentModel, rawCurrentValue)
+    }
   }
-  return { models, currentModel }
+
+  const modelConfigId =
+    modelOption !== undefined &&
+    typeof modelOption.id === 'string' &&
+    modelOption.id.trim().length > 0
+      ? modelOption.id
+      : DSH_MODEL_CONFIG_ID
+
+  return { models, currentModel, modelValues, modelConfigId }
+}
+
+export function parseDshSessionModels(
+  result: unknown,
+  runtimeModels?: readonly ModelEntry[],
+  defaultModel?: string,
+): ParsedDshModels {
+  const rawConfigOptions = isRecord(result) ? result.configOptions : undefined
+  return parseDshConfigOptions(rawConfigOptions, runtimeModels, defaultModel)
+}
+
+export function applyDshConfigOptions(
+  state: DshModelState,
+  rawConfigOptions: unknown,
+): boolean {
+  if (findDshModelConfigOption(rawConfigOptions) === undefined) return false
+  const parsed = parseDshConfigOptions(rawConfigOptions, state.runtimeModels, state.defaultModel)
+  state.models = parsed.models
+  state.currentModel = parsed.currentModel
+  state.modelValues = parsed.modelValues
+  state.modelConfigId = parsed.modelConfigId
+  return true
+}
+
+export function resolveDshModelValue(state: DshModelState, modelId: string): string {
+  return state.modelValues.get(modelId) ?? modelId
 }
 
 export function parseDshMode(result: unknown): string | undefined {
