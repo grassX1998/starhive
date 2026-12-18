@@ -137,6 +137,55 @@ describe('BotUiProjectDataService (L2b)', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 
+  it('blocks in-project symlinks targeting secret files or denied roots on read and list', async () => {
+    const docsDir = join(managedDir, 'docs')
+    const deniedDir = join(managedDir, 'restricted')
+    mkdirSync(docsDir, { recursive: true })
+    mkdirSync(deniedDir, { recursive: true })
+    writeFileSync(join(managedDir, '.env'), 'API_KEY=topsecret\n', 'utf8')
+    writeFileSync(join(managedDir, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n', 'utf8')
+    writeFileSync(join(docsDir, 'normal.txt'), 'hello\n', 'utf8')
+    writeFileSync(join(deniedDir, 'note.txt'), 'denied\n', 'utf8')
+
+    symlinkSync(join(managedDir, '.env'), join(docsDir, 'info.txt'))
+    symlinkSync(join(managedDir, '.git', 'config'), join(docsDir, 'git-cfg.txt'))
+    symlinkSync(join(managedDir, '.git'), join(docsDir, 'git-link'))
+
+    const restrictedService = new BotUiProjectDataService({
+      brokerRoot: root,
+      selfDeviceId: 'dev-1',
+      localProjects,
+      homeDir,
+      deniedRoots: [deniedDir],
+      now: () => nowMs,
+    })
+
+    for (const filePath of ['docs/info.txt', 'docs/git-cfg.txt', 'docs/git-link/config']) {
+      await expect(
+        restrictedService.readProjectFile(hostBot, { projectPath: managedDir, filePath }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    }
+
+    const listedDocs = await restrictedService.listProjectFiles(hostBot, {
+      projectPath: managedDir,
+      dir: 'docs',
+    })
+    expect(listedDocs.entries.map(e => e.name)).toContain('normal.txt')
+    expect(listedDocs.entries.map(e => e.name)).not.toContain('info.txt')
+    expect(listedDocs.entries.map(e => e.name)).not.toContain('git-cfg.txt')
+
+    const listedGitLink = await restrictedService.listProjectFiles(hostBot, {
+      projectPath: managedDir,
+      dir: 'docs/git-link',
+    })
+    expect(listedGitLink.entries.map(e => e.name)).not.toContain('config')
+
+    const listedRoot = await restrictedService.listProjectFiles(hostBot, {
+      projectPath: managedDir,
+    })
+    expect(listedRoot.entries.map(e => e.name)).not.toContain('restricted')
+  })
+
   it.each([
     '.env',
     '.env.local',

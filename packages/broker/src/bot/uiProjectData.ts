@@ -191,7 +191,8 @@ export class BotUiProjectDataService {
       createError: msg => new BrokerRequestError('UNAUTHORIZED', msg),
     })
     const relPosix = relative(projectRoot, lexical).replaceAll('\\', '/')
-    if (isSecretProjectRelativePath(relPosix)) {
+    const canonicalRelPosix = relative(rootCanonical, targetCanonical).replaceAll('\\', '/')
+    if (isSecretProjectRelativePath(relPosix) || isSecretProjectRelativePath(canonicalRelPosix)) {
       throw new BrokerRequestError('UNAUTHORIZED', `禁止读取敏感/密钥文件：${relPosix}`)
     }
     return { absPath: lexical, relPosix }
@@ -230,6 +231,15 @@ export class BotUiProjectDataService {
       const childAbs = join(dirPath, dirent.name)
       const childCanonical = await resolveWithNearestExistingRealpath(childAbs)
       if (!isInsideSensitiveRoot(rootCanonical, childCanonical)) continue
+      const childCanonicalRel = relative(rootCanonical, childCanonical).replaceAll('\\', '/')
+      if (isSecretProjectRelativePath(childCanonicalRel)) continue
+      try {
+        await assertPathAllowed(childAbs, this.deniedRoots, {
+          createError: msg => new BrokerRequestError('UNAUTHORIZED', msg),
+        })
+      } catch {
+        continue
+      }
 
       let st
       try {
