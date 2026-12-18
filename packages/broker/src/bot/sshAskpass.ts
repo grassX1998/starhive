@@ -5,7 +5,11 @@ import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { SshCredentialSubmitInput, SshTargetInput } from '@starhive/protocol'
+import {
+  sshTargetInputSchema,
+  type SshCredentialSubmitInput,
+  type SshTargetInput,
+} from '@starhive/protocol'
 
 export interface EphemeralSshCredential {
   authMode: 'password' | 'privateKey'
@@ -129,6 +133,7 @@ export async function execSshWithAskpass(options: {
   credential?: EphemeralSshCredential
   timeoutMs?: number
 }): Promise<SshExecResult> {
+  const target = sshTargetInputSchema.parse(options.target)
   const timeoutMs = Math.max(3_000, Math.min(options.timeoutMs ?? 30_000, 120_000))
   const cred = options.credential
   const secretForAskpass =
@@ -145,7 +150,7 @@ export async function execSshWithAskpass(options: {
   try {
     const sshArgs: string[] = [
       '-p',
-      String(options.target.port),
+      String(target.port),
       '-o',
       'StrictHostKeyChecking=accept-new',
       '-o',
@@ -209,7 +214,7 @@ export async function execSshWithAskpass(options: {
       sshArgs.push('-o', 'BatchMode=yes')
     }
 
-    sshArgs.push(`${options.target.username}@${options.target.host}`, options.remoteCommand)
+    sshArgs.push('--', `${target.username}@${target.host}`, options.remoteCommand)
 
     return await new Promise<SshExecResult>(resolve => {
       const child = spawn('ssh', sshArgs, {
