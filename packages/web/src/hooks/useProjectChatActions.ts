@@ -1,4 +1,4 @@
-import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
+import { isHiddenSystemWorkspacePath, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
 import { useCallback, useRef, useState, type MutableRefObject } from 'react'
 
 import type { BlockedArchiveInfo } from '../components/chat/useTaskArchiveFlow'
@@ -37,7 +37,10 @@ export interface UseProjectChatActionsParams {
   projectChatsByKey: Record<string, ChatSummary[]>
   chatsByDevice: Record<string, ChatSummary[]>
   loadedChatDevices: ReadonlySet<string>
-  activateProject: (key: string, options?: { keepActiveChat?: boolean }) => void
+  activateProject: (
+    key: string,
+    options?: { keepActiveChat?: boolean; allowHiddenTaskChat?: boolean },
+  ) => void
   patchProject: (key: string, patch: WorkspacePatch) => void
   removeChat: (deviceId: string, chatId: string) => void
   refreshDeviceChats: (deviceId: string) => void
@@ -92,9 +95,14 @@ export function useProjectChatActions({
 
   const openProjectChat = useCallback(
     (key: string, chatId: string): void => {
+      const ref = parseProjectKey(key)
+      const isHidden = ref !== undefined && isHiddenSystemWorkspacePath(ref.path)
       dismissTaskDraft(key)
-      activateProject(key, { keepActiveChat: true })
       patchProject(key, { activeChatId: chatId, layout: { chatCollapsed: false } })
+      activateProject(key, {
+        keepActiveChat: true,
+        ...(isHidden ? { allowHiddenTaskChat: true } : {}),
+      })
     },
     [activateProject, dismissTaskDraft, patchProject],
   )

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import {
   areProjectPathsEqual,
   hostAgentTaskConfirmationSchema,
+  NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES,
+  type HostAgentConfirmationRecommendedAction,
   type HostAgentPendingDecision,
   type HostAgentTaskConfirmation,
   type HostAgentTaskRef,
@@ -91,6 +93,8 @@ export class TaskConfirmationStore {
       summary: string
       reportSeq?: number
       retainAfterArchive?: boolean
+      recommendedAction?: HostAgentConfirmationRecommendedAction
+      tainted?: boolean
     },
     nowIso: string,
   ): HostAgentTaskConfirmation {
@@ -110,6 +114,26 @@ export class TaskConfirmationStore {
     }
     const reportSeq = input.reportSeq ?? prev?.reportSeq
     const severity = input.severity ?? prev?.severity
+    const tainted = input.tainted === true || prev?.tainted === true
+    // Fail-Closed：外部污点或高危/阻塞类别一律剥离 recommendedAction
+    const allowRecommended =
+      !tainted && !NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES.has(input.category)
+    const sanitizedRecommended =
+      allowRecommended && input.recommendedAction !== undefined
+        ? {
+            label: safeSliceChars(
+              input.recommendedAction.label.replace(/[\r\n]+/g, ' ').trim(),
+              24,
+            ),
+            prompt: safeSliceChars(input.recommendedAction.prompt.trim(), 400),
+          }
+        : undefined
+    const validRecommended =
+      sanitizedRecommended !== undefined &&
+      sanitizedRecommended.label.length > 0 &&
+      sanitizedRecommended.prompt.length > 0
+        ? sanitizedRecommended
+        : undefined
     const record = hostAgentTaskConfirmationSchema.parse({
       id,
       taskRef: nextRef,
@@ -120,6 +144,8 @@ export class TaskConfirmationStore {
       ...(input.retainAfterArchive === true || prev?.retainAfterArchive === true
         ? { retainAfterArchive: true }
         : {}),
+      ...(validRecommended !== undefined ? { recommendedAction: validRecommended } : {}),
+      ...(tainted ? { tainted: true } : {}),
       summary: safeSliceChars(input.summary.replace(/[\r\n]+/g, ' ').trim() || '等待确认', 400),
       createdAt: prev?.state === 'pending' ? prev.createdAt : nowIso,
       updatedAt: nowIso,

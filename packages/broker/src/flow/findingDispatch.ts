@@ -205,6 +205,7 @@ export interface MaterializeFindingToPlanTaskInput {
   trustTier?: FlowTrustTier
   taintSources?: readonly string[]
   triggerOrigin?: TaskTriggerOrigin
+  deferConfirmation?: boolean
   nowIso?: string
 }
 
@@ -272,20 +273,22 @@ export async function materializeFindingToPlanTask(
       code: 'finding_reoccurred',
       message: `[巡检/遥测再次命中 · 累计 x${occ}] ${input.finding.summary}${refHint}`,
     }).catch(() => undefined)
-    input.confirmations?.upsertPending(
-      {
-        taskRef: {
-          chatId: existing.chatId,
-          title: existing.title ?? input.finding.title,
-          projectPath: input.projectPath,
-          ...(existing.worktree?.branch !== undefined ? { branch: existing.worktree.branch } : {}),
+    if (existing.findingMeta?.triageStage !== 'triaging') {
+      input.confirmations?.upsertPending(
+        {
+          taskRef: {
+            chatId: existing.chatId,
+            title: existing.title ?? input.finding.title,
+            projectPath: input.projectPath,
+            ...(existing.worktree?.branch !== undefined ? { branch: existing.worktree.branch } : {}),
+          },
+          category: 'plan_approval',
+          severity: sev,
+          summary: `[${sev}/${input.finding.category} x${occ}] ${input.finding.summary}`,
         },
-        category: 'plan_approval',
-        severity: sev,
-        summary: `[${sev}/${input.finding.category} x${occ}] ${input.finding.summary}`,
-      },
-      nowIso,
-    )
+        nowIso,
+      )
+    }
     return {
       skipped: false,
       chatId: existing.chatId,
@@ -308,6 +311,7 @@ export async function materializeFindingToPlanTask(
       : {}),
     ...(input.sourceFlowId !== undefined ? { sourceFlowId: input.sourceFlowId } : {}),
     ...(input.sourceScoutChatId !== undefined ? { sourceScoutChatId: input.sourceScoutChatId } : {}),
+    ...(input.deferConfirmation === true ? { triageStage: 'triaging' as const } : {}),
   }
 
   const created = await input.createTask({
@@ -316,6 +320,7 @@ export async function materializeFindingToPlanTask(
     prompt: buildFindingTaskPrompt(input.finding, {
       mode: 'plan',
       ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
+      ...(input.deferConfirmation === true ? { deferTriage: true } : {}),
     }),
     engine: input.finding.suggestedEngine ?? DEFAULT_ENGINE,
     workspaceMode: 'auto',
@@ -333,20 +338,22 @@ export async function materializeFindingToPlanTask(
     ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
   })
 
-  input.confirmations?.upsertPending(
-    {
-      taskRef: {
-        chatId: created.chatId,
-        title: input.finding.title,
-        projectPath: created.projectPath,
-        ...(created.branch !== undefined ? { branch: created.branch } : {}),
+  if (input.deferConfirmation !== true) {
+    input.confirmations?.upsertPending(
+      {
+        taskRef: {
+          chatId: created.chatId,
+          title: input.finding.title,
+          projectPath: created.projectPath,
+          ...(created.branch !== undefined ? { branch: created.branch } : {}),
+        },
+        category: 'plan_approval',
+        severity: input.finding.severity,
+        summary: `[${input.finding.severity}/${input.finding.category}] ${input.finding.summary}`,
       },
-      category: 'plan_approval',
-      severity: input.finding.severity,
-      summary: `[${input.finding.severity}/${input.finding.category}] ${input.finding.summary}`,
-    },
-    nowIso,
-  )
+      nowIso,
+    )
+  }
 
   return {
     skipped: false,

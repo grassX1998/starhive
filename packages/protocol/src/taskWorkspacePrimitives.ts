@@ -331,6 +331,10 @@ export const taskFindingMetaSchema = z
     sourceScoutChatId: nonEmptyStringSchema.max(64).optional(),
     /** 升维为 execute 或创建 Mission 时写入，供遥测 Phase 2 复验采纳效果。 */
     adoptedAt: timestampSchema.optional(),
+    /** 遥测延迟挂卡诊断阶段：triaging（只读诊断中）| escalated（确认升级补挂卡）| auto_dismissed（0-Token 误报自归档）。 */
+    triageStage: z.enum(['triaging', 'escalated', 'auto_dismissed']).optional(),
+    /** 遥测诊断裁决原因说明（≤ 500 字）。 */
+    triageReason: nonEmptyStringSchema.max(500).optional(),
   })
   .strict()
 

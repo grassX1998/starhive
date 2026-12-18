@@ -166,10 +166,19 @@ export function useAppShellActions({
   )
 
   const activateProject = useCallback(
-    (key: string, options?: { keepActiveChat?: boolean }): void => {
+    (key: string, options?: { keepActiveChat?: boolean; allowHiddenTaskChat?: boolean }): void => {
       if (!confirmLeaveAgentConfig()) return
       const ref = parseProjectKey(key)
-      if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) return
+      if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) {
+        if (options?.allowHiddenTaskChat !== true) return
+        if (!wsRef.current.devices.some(device => device.deviceId === ref.deviceId)) {
+          showToast('目标节点不在线或未注册，无法打开任务会话')
+          return
+        }
+        // 显式跳过 writeActive 持久化，守住刷新/首屏不落隐藏系统工作区草稿页的防线。
+        wsDispatch({ type: 'activate-project', key, allowHiddenTaskChat: true })
+        return
+      }
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined

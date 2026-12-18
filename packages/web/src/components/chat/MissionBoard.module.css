@@ -735,6 +735,7 @@
     width: min(350px, 100%);
     max-width: 100%;
     z-index: 20;
+    background: var(--card, var(--bg));
     box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
   }
 
@@ -971,6 +972,273 @@
     border: 1px dashed var(--line);
     border-radius: 8px;
     text-align: center;
+  }
+
+  /* =========================================================================
+     Verification Stage Badges, Banner & Structured Verdict Details
+     ========================================================================= */
+  .completionBannerWarn {
+    border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+    background: var(--m-warn-soft);
+  }
+
+  .completionBannerWarn .completionTitle {
+    color: var(--warn-tx);
+  }
+
+  .stageNodeVerify {
+    border-left: 3px solid color-mix(in srgb, var(--run) 55%, transparent);
+  }
+
+  .stageNodeVerify.statusCompleted {
+    border-left-color: var(--ok);
+  }
+
+  .stageNodeVerify.statusFailed {
+    border-left-color: var(--err);
+  }
+
+  .verifyTagGroup {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .verifyKindTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-run-soft);
+    color: var(--m-run-tx);
+    white-space: nowrap;
+  }
+
+  .verifyTierTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--side);
+    color: var(--text);
+    border: 1px solid var(--line-strong);
+    white-space: nowrap;
+  }
+
+  .verifyVerdictTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+
+  .verifyVerdictPass {
+    background: var(--m-ok-soft);
+    color: var(--m-ok-tx);
+    border: 1px solid color-mix(in srgb, var(--ok) 32%, transparent);
+  }
+
+  .verifyVerdictFail {
+    background: var(--m-err-soft);
+    color: var(--err);
+    border: 1px solid color-mix(in srgb, var(--err) 34%, transparent);
+  }
+
+  .dBoxOk {
+    background: var(--m-ok-soft);
+    border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+    color: var(--text);
+  }
+
+  .verifyReportPath {
+    margin-top: 6px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .verifySubBlock {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .verifyCheckList,
+  .verifyFindingList {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .verifyCheckItem {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--side);
+  }
+
+  .verifyCheckHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .verifyCheckName {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .verifyCheckBadge {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .verifyCheckPass {
+    background: var(--m-ok-soft);
+    color: var(--m-ok-tx);
+  }
+
+  .verifyCheckFail {
+    background: var(--m-err-soft);
+    color: var(--err);
+  }
+
+  .verifyCheckSkip {
+    background: var(--card);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+
+  .verifyCheckCmd {
+    display: block;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 2px 6px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .verifyCheckEvidence {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .verifyFindingCard {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    border-left-width: 3px;
+    background: var(--side);
+  }
+
+  .verifyFindingP0 {
+    border-color: color-mix(in srgb, var(--err) 35%, transparent);
+    border-left-color: var(--err);
+    background: color-mix(in srgb, var(--m-err-soft) 72%, var(--card));
+  }
+
+  .verifyFindingP1 {
+    border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+    border-left-color: var(--warn);
+    background: color-mix(in srgb, var(--m-warn-soft) 68%, var(--card));
+  }
+
+  .verifyFindingP2 {
+    border-left-color: var(--run);
+  }
+
+  .verifyFindingHead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .verifySeverityTag {
+    flex: none;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .verifySeverityP0 {
+    background: var(--err);
+    color: #fff;
+  }
+
+  .verifySeverityP1 {
+    background: var(--warn);
+    color: #fff;
+  }
+
+  .verifySeverityP2 {
+    background: var(--m-run-soft);
+    color: var(--m-run-tx);
+  }
+
+  .verifyFindingTitle {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.35;
+    word-break: break-word;
+  }
+
+  .verifyFindingFile {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    word-break: break-all;
+  }
+
+  .verifyFindingDetail {
+    font-size: 11.5px;
+    line-height: 1.48;
+    color: var(--text);
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   @media (max-width: 1120px) {

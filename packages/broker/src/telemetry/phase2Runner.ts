@@ -333,6 +333,7 @@ export async function runTelemetryPhase2Cycle(
         createTask: entry.createTask,
         ...(entry.confirmations !== undefined ? { confirmations: entry.confirmations } : {}),
         sourceLabel: '遥测 Phase 2 聚类',
+        deferConfirmation: true,
         nowIso,
       })
       if (res.skipped === 'dismissed') {

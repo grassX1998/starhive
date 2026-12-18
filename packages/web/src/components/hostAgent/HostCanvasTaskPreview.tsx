@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, KIND_LABEL } from '../../copy'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { ReadOnlyChatFooter, StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
 import {
@@ -235,6 +236,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
           ) : null}
           <span className={styles.pill}>{basename(task.projectPath)}</span>
           <span className={styles.pill}>{KIND_LABEL[task.engine] ?? task.engine}</span>
+          <CopyTaskIdButton taskId={task.chatId} />
           {workspaceModeBadgeLabel(task.workspaceMode) !== null ? (
             <span data-testid={`host-canvas-task-ws-${task.chatId}`} className={styles.pill}>{workspaceModeBadgeLabel(task.workspaceMode)}</span>
           ) : null}

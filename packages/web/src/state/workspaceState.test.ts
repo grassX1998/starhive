@@ -392,4 +392,35 @@ describe('工作区 patch', () => {
       shellHeight: 223,
     })
   })
+
+  it('device-workspace 仅允许 allowHiddenTaskChat 显式进入，并在 reconcile 中保活', () => {
+    const regular = makeProject('d-1', `${HOME}/a`)
+    const hiddenPath = '/home/alice/.local/share/starhive-broker2/state/device-workspace'
+    const hiddenKey = projectKey('d-1', hiddenPath)
+
+    let state = push(connected(), [regular])
+    state = workspaceV2Reducer(state, { type: 'activate-project', key: hiddenKey })
+    expect(state.active).not.toEqual({ type: 'project', key: hiddenKey })
+
+    state = workspaceV2Reducer(state, {
+      type: 'workspace-patch',
+      key: hiddenKey,
+      patch: { activeChatId: 'w3e954r5srq9', layout: { chatCollapsed: false } },
+    })
+    state = workspaceV2Reducer(state, {
+      type: 'activate-project',
+      key: hiddenKey,
+      allowHiddenTaskChat: true,
+    })
+    expect(state.active).toEqual({ type: 'project', key: hiddenKey })
+
+    // 后续 projects-push 触发 reconcile 时不踢回该活跃隐藏任务会话
+    state = push(state, [regular])
+    expect(state.active).toEqual({ type: 'project', key: hiddenKey })
+    expect(state.workspaces[hiddenKey]?.activeChatId).toBe('w3e954r5srq9')
+
+    // 设备删除时正常清理并回退
+    state = workspaceV2Reducer(state, { type: 'device-removed', deviceId: 'd-1' })
+    expect(state.active).toBeNull()
+  })
 })

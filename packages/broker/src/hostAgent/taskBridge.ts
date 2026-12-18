@@ -12,6 +12,7 @@ import {
 import { listChatMetas, loadChatState, patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
+import { deriveFallbackTitle } from '../chat/storage/snapshot-store.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
@@ -103,9 +104,10 @@ export class HostTaskBridge {
     if (options?.activeOnly === true && (meta.archived === true || meta.closedAt !== undefined)) {
       return null
     }
+    const fallbackTitle = meta.title !== undefined ? undefined : deriveFallbackTitle((await loadChatState(this.deps.brokerRoot, meta).catch(() => null))?.state.messages ?? [])
     return {
       chatId: meta.chatId,
-      title: safeSliceChars(meta.title ?? meta.chatId, 200),
+      title: safeSliceChars(meta.title ?? fallbackTitle ?? meta.chatId, 200),
       projectPath: taskProjectOf(meta),
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
     }
@@ -233,7 +235,7 @@ export class HostTaskBridge {
         : undefined
       activeTasks.push({
         chatId: meta.chatId,
-        title: safeSliceChars(meta.title ?? meta.chatId, 200),
+        title: safeSliceChars(meta.title ?? deriveFallbackTitle(state?.messages ?? []) ?? meta.chatId, 200),
         engine: meta.engine,
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
@@ -354,7 +356,7 @@ export class HostTaskBridge {
       : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.(), this.deps.brokerRoot)
     return dedupeTaskDetailDelivery({
-      chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
+      chatId: meta.chatId, title: meta.title ?? deriveFallbackTitle(state?.messages ?? []) ?? meta.chatId, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree, ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
       ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
@@ -422,6 +424,7 @@ export class HostTaskBridge {
       opId: `host-${randomUUID().slice(0, 12)}`,
       projectPath: normalizedProj,
       engine,
+      ...(input.title.trim().length > 0 ? { title: input.title.trim().slice(0, 200) } : {}),
       workspaceMode: resolved.workspaceMode,
       ...(baseRef !== undefined ? { baseRef } : {}),
       ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),

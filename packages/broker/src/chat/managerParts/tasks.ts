@@ -414,8 +414,10 @@ export function createTaskOpHandlers(
         }
 
         const stamp = now().toISOString()
+        const trimmedTitle = input.title?.trim().slice(0, 200)
         const meta: ChatMeta = {
           chatId,
+          ...(trimmedTitle !== undefined && trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           engine: input.engine,
           cwd: taskCwd,
           mode,

@@ -185,6 +185,8 @@ export interface EngineStartOptions {
   host?: AdapterHostApi
   /** 本会话专属的共享计划存储目录（`<root>/state/chats/<chatId>/plan`）。 */
   planDir?: string
+  /** 会话创建时已确定的初始标题（用于跳过引擎兜底标题生成的额外 LLM 调用）。 */
+  initialTitle?: string
 }
 
 /**

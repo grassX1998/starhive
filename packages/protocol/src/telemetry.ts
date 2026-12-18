@@ -172,3 +172,19 @@ export const botTelemetryDismissResponseSchema = z
   })
   .strict()
 export type BotTelemetryDismissResponse = z.infer<typeof botTelemetryDismissResponseSchema>
+
+/** 遥测延迟挂卡诊断裁决结果类型（`json-triage`）。 */
+export const TELEMETRY_TRIAGE_VERDICTS = ['real_defect', 'false_positive', 'needs_human'] as const
+export const TELEMETRY_TRIAGE_CONFIDENCES = ['high', 'medium'] as const
+
+/** 遥测只读诊断 Agent 输出的结构化 `json-triage` 裁决 Schema。 */
+export const telemetryTriageVerdictSchema = z
+  .object({
+    verdict: z.enum(TELEMETRY_TRIAGE_VERDICTS),
+    confidence: z.enum(TELEMETRY_TRIAGE_CONFIDENCES),
+    reason: z.string().trim().min(1).max(500),
+    cooldownDays: z.number().int().optional(),
+  })
+  .strict()
+
+export type TelemetryTriageVerdictInput = z.infer<typeof telemetryTriageVerdictSchema>

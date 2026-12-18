@@ -452,4 +452,75 @@ describe('DshEngineAdapter ACP flow', () => {
       await ok.reader
     }
   })
+
+  it('generates fallback title via isolated session/new + session/close and skips when initialTitle is set', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-title-'))
+    temps.push(dir)
+    const binPath = join(dir, 'fake-dsh-title.mjs')
+    await writeFile(
+      binPath,
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+let seq = 0
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+  if (msg.method === 'session/new') {
+    const sid = 'sess-' + (++seq)
+    return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, modes: { currentModeId: 'default' } } })
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId
+    const text = sid === 'sess-1' ? 'main answer' : '自动生成标题'
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+    return send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+  if (msg.method === 'session/close') return send({ jsonrpc: '2.0', id: msg.id, result: {} })
+  send({ jsonrpc: '2.0', id: msg.id, result: {} })
+})
+`,
+      'utf8',
+    )
+    await chmod(binPath, 0o755)
+
+    // 1) 无 initialTitle：首轮后触发兜底标题生成
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
+    const collected: AdapterEvent[] = []
+    const reader = (async () => { for await (const e of adapter.events()) collected.push(e) })()
+    await adapter.start({
+      chatId: 'chat-dsh-title-1', cwd: dir, mode: 'bypassPermissions', signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+    })
+    await adapter.send({ text: '帮我排查标题缺失' })
+    const deadline = Date.now() + 5_000
+    while (!collected.some(e => e.type === 'title') && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    await adapter.close()
+    await reader
+    expect(collected.find(e => e.type === 'title')).toEqual({ type: 'title', title: '自动生成标题' })
+    expect(collected.filter(e => e.type === 'assistant_message')).toEqual([{ type: 'assistant_message', text: 'main answer' }])
+
+    // 2) 有 initialTitle：跳过兜底标题生成
+    const preNamed = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
+    const preEvents: AdapterEvent[] = []
+    const preReader = (async () => { for await (const e of preNamed.events()) preEvents.push(e) })()
+    await preNamed.start({
+      chatId: 'chat-dsh-title-2', cwd: dir, mode: 'bypassPermissions', initialTitle: 'Bot 已命名任务',
+      signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+    })
+    await preNamed.send({ text: '# Bot 已命名任务\n\n执行检查' })
+    const d2 = Date.now() + 5_000
+    while (!preEvents.some(e => e.type === 'turn_finished') && Date.now() < d2) {
+      await new Promise(r => setTimeout(r, 20))
+    }
+    await new Promise(r => setTimeout(r, 60))
+    await preNamed.close()
+    await preReader
+    expect(preEvents.some(e => e.type === 'title')).toBe(false)
+  })
 })

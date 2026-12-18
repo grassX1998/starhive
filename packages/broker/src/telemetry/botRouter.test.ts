@@ -322,7 +322,7 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
 
     const platformConfirmations = new TaskConfirmationStore(root, join(root, 'state', 'bots', 'scn_platform', 'confirmations'))
     const hostCreateCalls: string[] = []
-    const platformCreateCalls: string[] = []
+    const platformCreateCalls: Array<{ title: string; triageStage?: string }> = []
 
     const res = await runTelemetryPhase2Cycle({
       brokerRoot: root,
@@ -342,7 +342,12 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
                 botId,
                 confirmations: platformConfirmations,
                 createTask: async input => {
-                  platformCreateCalls.push(input.title)
+                  platformCreateCalls.push({
+                    title: input.title,
+                    ...(input.findingMeta?.triageStage !== undefined
+                      ? { triageStage: input.findingMeta.triageStage }
+                      : {}),
+                  })
                   return { chatId: `plan-${platformCreateCalls.length}`, projectPath: input.projectPath }
                 },
               }
@@ -352,11 +357,12 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
 
     expect(hostCreateCalls).toEqual([])
     expect(platformCreateCalls).toHaveLength(1)
+    expect(platformCreateCalls[0]?.triageStage).toBe('triaging')
     expect(res.createdPlanTaskIds).toEqual(['plan-1'])
     expect(res.observedOnlyCount).toBe(1)
     expect(res.skippedDismissedCount).toBe(1)
     expect(res.deferredOutboxCount).toBe(1)
-    expect(platformConfirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
+    expect(platformConfirmations.list()).toEqual([])
 
     const botInbox = memoryStore.readInboxEntries({ kind: 'bot', botId: 'bot:scn_platform' })
     expect(botInbox).toHaveLength(1)

@@ -233,6 +233,7 @@ export async function prepareAdapterStartOptions(params: {
     ...(familyDir !== undefined ? { familyDir } : {}),
     ...(meta.forkFrom !== undefined ? { forkFrom: meta.forkFrom } : {}),
     ...(state.model?.model !== undefined ? { model: state.model.model } : {}),
+    ...(meta.title !== undefined && meta.title.trim().length > 0 ? { initialTitle: meta.title } : {}),
     signal,
     host,
   }

@@ -40,15 +40,18 @@ import {
   parseDshSessionModels,
   type DshActiveTurn,
 } from './helpers.js'
+import type { DshTitleGenerator } from './title.js'
 
 export interface DshSessionHost {
   readonly tools: Map<string, ToolState>
   readonly interactions: AgyInteractionStore
   readonly pendingQueue: AdapterPendingQueue
+  readonly titleGenerator: DshTitleGenerator
   readonly sessionInitTimeoutMs: number
 
   getSessionId(): string | undefined
   setSessionId(id: string): void
+  getFirstUserPrompt(): string | undefined
   getMode(): ChatMode
   setModeValue(mode: ChatMode): void
   getEngineMode(): ChatMode
@@ -222,10 +225,12 @@ export function handleDshNotification(
   params: unknown,
 ): void {
   if (method !== 'session/update' || !isRecord(params)) return
-  const sessionId = host.getSessionId()
-  if (sessionId !== undefined && params.sessionId !== sessionId) return
   const update = isRecord(params.update) ? params.update : null
   if (update === null) return
+  const incomingSessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+  if (host.titleGenerator.handleSessionUpdate(incomingSessionId, update)) return
+  const sessionId = host.getSessionId()
+  if (sessionId !== undefined && params.sessionId !== sessionId) return
 
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {
@@ -259,8 +264,7 @@ export function handleDshNotification(
       return
     }
     case 'session_info_update': {
-      const title = typeof update.title === 'string' ? update.title.trim().slice(0, 200) : ''
-      if (title.length > 0) host.emitEvent({ type: 'title', title })
+      host.titleGenerator.noteNativeTitle(update.title)
       return
     }
     case 'current_mode_update': {
@@ -386,6 +390,9 @@ export function finishDshTurn(
     state,
     ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
   })
+  if (state === 'completed') {
+    host.titleGenerator.scheduleFallbackIfNeeded(host.getFirstUserPrompt(), turn.text)
+  }
 
   if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {
     host.setInterruptingForSend(false)

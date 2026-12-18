@@ -6,7 +6,6 @@ import {
   type BotTagsRecord,
   type HostAgentScope,
   type HostAgentStreamEvent,
-  type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -42,6 +41,7 @@ import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
+import { applyTaskConfirmationState } from './turnConfirmations.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
 
 export interface CreateToolsBackendDeps {
@@ -482,61 +482,21 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
-    setTaskConfirmationState: async input => {
-      const nowIso = deps.now().toISOString()
-      if (isRemoteDevice(input.deviceId)) {
-        const res = await deps.remote!.cluster.setRemoteConfirmationState(input.deviceId, {
-          chatId: input.chatId,
-          state: input.state,
-          ...(input.category !== undefined ? { category: input.category } : {}),
-          ...(input.summary !== undefined ? { summary: input.summary } : {}),
-        })
-        if (input.state === 'resolved') {
-          deps.confirmations.resolve(input.chatId, nowIso)
-        } else {
-          const ref = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId) ?? {
-            chatId: input.chatId,
-            title: input.chatId,
-            projectPath: '/',
-            deviceId: input.deviceId,
-            deviceHostname: deps.remote!.cluster.resolveHostname(input.deviceId),
-          }
-          deps.confirmations.upsertPending(
-            {
-              taskRef: ref,
-              category: input.category ?? 'review_result',
-              summary: input.summary ?? `远端任务「${ref.title}」等待你确认`,
-            },
-            nowIso,
-          )
-        }
-        deps.onTaskConfirmationTouched?.(input.chatId, input.state)
-        return { ok: res.ok, state: res.state }
-      }
-      if (input.state === 'resolved') {
-        deps.confirmations.resolve(input.chatId, nowIso)
-        deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
-        return { ok: true, state: 'resolved' }
-      }
-      const ref =
-        (await deps.taskBridge.resolveTaskRef(input.chatId)) ??
-        deps.remote?.resolveTrackedTaskRef(input.chatId) ??
-        null
-      if (ref === null) {
-        throw new Error(`未找到任务 ${input.chatId}，无法登记待确认状态`)
-      }
-      const category: TaskConfirmationCategory = input.category ?? 'review_result'
-      deps.confirmations.upsertPending(
+    setTaskConfirmationState: input =>
+      applyTaskConfirmationState(
         {
-          taskRef: ref,
-          category,
-          summary: input.summary ?? `任务「${ref.title}」等待你确认`,
+          brokerRoot: deps.brokerRoot,
+          confirmations: deps.confirmations,
+          taskBridge: deps.taskBridge,
+          ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
+          isRemoteDevice,
+          now: deps.now,
+          ...(deps.onTaskConfirmationTouched !== undefined
+            ? { onTaskConfirmationTouched: deps.onTaskConfirmationTouched }
+            : {}),
         },
-        nowIso,
-      )
-      deps.onTaskConfirmationTouched?.(input.chatId, 'awaiting_confirmation')
-      return { ok: true, state: 'pending' }
-    },
+        input,
+      ),
     listCrons: (_scope, projectPath) => {
       const bridge = cron()
       if (bridge === null) return { jobs: [], recentRuns: [] }
