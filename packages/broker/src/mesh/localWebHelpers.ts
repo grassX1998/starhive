@@ -31,6 +31,7 @@ export function defaultWebConfig(overrides?: Partial<NodeWebConfig>): NodeWebCon
     enabled: overrides?.enabled ?? false,
     bind: overrides?.bind ?? 'loopback',
     port: overrides?.port ?? DEFAULT_WEB_PORT,
+    ...(overrides?.proxyTargets !== undefined ? { proxyTargets: overrides.proxyTargets } : {}),
   }
 }
 
@@ -43,10 +44,12 @@ export function loadStoredNodeConfig(
       const raw = JSON.parse(readFileSync(configPath, 'utf8')) as Partial<StoredNodeConfig>
       const parsed = nodeWebConfigSchema.safeParse(raw.web)
       if (parsed.success) {
+        const proxyTargets = overrides?.proxyTargets ?? parsed.data.proxyTargets
         return {
           enabled: overrides?.enabled ?? parsed.data.enabled,
           bind: overrides?.bind ?? parsed.data.bind,
           port: overrides?.port ?? parsed.data.port,
+          ...(proxyTargets !== undefined ? { proxyTargets } : {}),
         }
       }
     } catch {

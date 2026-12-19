@@ -16,12 +16,153 @@ import { usageLedgerRecordSchema } from './usage.js'
 export const DEFAULT_PEER_PORT = 8445
 export const DEFAULT_WEB_PORT = 8443
 
+export const WEB_PROXY_TARGET_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/
+export const WEB_PROXY_MAX_TARGETS = 32
+
+function parseIpv4Octets(host: string): [number, number, number, number] | null {
+  const parts = host.split('.')
+  if (parts.length !== 4) return null
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null
+    if (part.length > 1 && part.startsWith('0')) return null
+    const num = Number(part)
+    if (!Number.isInteger(num) || num < 0 || num > 255) return null
+    octets.push(num)
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!]
+}
+
+function isAllowedIpv4Octets([a, b]: [number, number, number, number]): boolean {
+  if (a === 127) return true // 127.0.0.0/8 loopback
+  if (a === 10) return true // 10.0.0.0/8 RFC1918
+  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12 RFC1918
+  if (a === 192 && b === 168) return true // 192.168.0.0/16 RFC1918
+  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 Tailscale / CGNAT
+  return false
+}
+
+/**
+ * 严格校验反代上游 URL，防止 SSRF：
+ * - 仅允许 `http:` / `https:` 且禁止内嵌用户名/密码；
+ * - 仅允许 `localhost`、回环（`127.0.0.0/8` / `::1`）、RFC1918 私网、Tailscale CGNAT（`100.64.0.0/10`）及 IPv6 ULA（`fc00::/7`）；
+ * - 拒绝所有公网 IP、域名、`0.0.0.0/8` 以及链路本地/云元数据地址（`169.254.0.0/16`、`fe80::/10`）。
+ */
+export function isAllowedProxyTargetUrl(rawUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (parsed.username !== '' || parsed.password !== '') return false
+  const rawHost = parsed.hostname.toLowerCase()
+  if (rawHost === '') return false
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+  if (host === 'localhost' || host === '::1' || host === '0:0:0:0:0:0:0:1') return true
+
+  const ipv4 = parseIpv4Octets(host)
+  if (ipv4 !== null) {
+    return isAllowedIpv4Octets(ipv4)
+  }
+
+  // IPv4-mapped IPv6（如 ::ffff:100.64.0.5 或 URL 归一化后的 ::ffff:6440:5）
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice('::ffff:'.length)
+    const mappedV4 = parseIpv4Octets(tail)
+    if (mappedV4 !== null) return isAllowedIpv4Octets(mappedV4)
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail)
+    if (hexMatch !== null) {
+      const hi = Number.parseInt(hexMatch[1]!, 16)
+      const lo = Number.parseInt(hexMatch[2]!, 16)
+      return isAllowedIpv4Octets([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff])
+    }
+    return false
+  }
+
+  // IPv6 ULA fc00::/7（fcxx / fdxx）
+  if (host.includes(':')) {
+    const firstGroup = host.split(':')[0] ?? ''
+    if (/^[0-9a-f]{1,4}$/.test(firstGroup)) {
+      const firstVal = Number.parseInt(firstGroup, 16)
+      if ((firstVal & 0xfe00) === 0xfc00) return true
+    }
+    return false
+  }
+
+  return false
+}
+
+export const webProxyTargetIdSchema = z
+  .string()
+  .regex(WEB_PROXY_TARGET_ID_PATTERN, 'proxy target id must match /^[a-z0-9][a-z0-9-]{0,47}$/')
+export type WebProxyTargetId = z.infer<typeof webProxyTargetIdSchema>
+
+export const webProxyTargetKindSchema = z.enum(['dsh', 'generic'])
+export type WebProxyTargetKind = z.infer<typeof webProxyTargetKindSchema>
+
+export const webProxyTargetSchema = z
+  .object({
+    id: webProxyTargetIdSchema,
+    label: z.string().trim().min(1).max(64),
+    kind: webProxyTargetKindSchema.default('dsh'),
+    targetUrl: z
+      .string()
+      .url()
+      .refine(
+        isAllowedProxyTargetUrl,
+        'targetUrl must use http/https and point to loopback, RFC1918 private, Tailscale 100.64.0.0/10, or IPv6 ULA address',
+      ),
+    healthPath: z.string().startsWith('/').max(256).default('/'),
+  })
+  .strict()
+export type WebProxyTarget = z.infer<typeof webProxyTargetSchema>
+
+export const webProxyPublicTargetSchema = z
+  .object({
+    id: webProxyTargetIdSchema,
+    label: z.string().trim().min(1).max(64),
+    kind: webProxyTargetKindSchema,
+    mountPath: z.string().startsWith('/proxy/').endsWith('/'),
+  })
+  .strict()
+export type WebProxyPublicTarget = z.infer<typeof webProxyPublicTargetSchema>
+
+export const webProxyTargetsResponseSchema = z
+  .object({
+    targets: z.array(webProxyPublicTargetSchema).max(WEB_PROXY_MAX_TARGETS),
+  })
+  .strict()
+export type WebProxyTargetsResponse = z.infer<typeof webProxyTargetsResponseSchema>
+
+export const webProxyHealthResponseSchema = z
+  .object({
+    id: webProxyTargetIdSchema,
+    online: z.boolean(),
+    statusCode: z.number().int().min(100).max(599).optional(),
+    authRequired: z.boolean().optional(),
+    latencyMs: z.number().int().nonnegative(),
+    checkedAt: timestampSchema,
+    error: z.string().max(256).optional(),
+  })
+  .strict()
+export type WebProxyHealthResponse = z.infer<typeof webProxyHealthResponseSchema>
+
 /** 节点本地 Web 服务配置。 */
 export const nodeWebConfigSchema = z
   .object({
     enabled: z.boolean(),
     bind: webBindModeSchema,
     port: portSchema,
+    proxyTargets: z
+      .array(webProxyTargetSchema)
+      .max(WEB_PROXY_MAX_TARGETS)
+      .refine(
+        items => new Set(items.map(item => item.id)).size === items.length,
+        'duplicate proxy target ids are not allowed',
+      )
+      .optional(),
   })
   .strict()
 

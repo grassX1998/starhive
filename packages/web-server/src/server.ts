@@ -20,6 +20,7 @@ import {
   usageQueryResponseSchema,
   type AuthPrincipal,
   type ErrorCode,
+  type WebProxyTarget,
 } from '@starhive/protocol'
 import { WebSocketServer } from 'ws'
 
@@ -45,8 +46,15 @@ import {
 import { MultiHostListener, type MultiHostListenResult } from './http/listen.js'
 import { SlidingWindowRateLimiter, clientIpOf } from './http/rateLimit.js'
 import { serveStaticAsset } from './http/static.js'
+import {
+  parseProxyPath,
+  proxyHttpRequest,
+  proxyWebSocketUpgrade,
+  resolveProxyTargets,
+} from './proxy/reverseProxy.js'
 import { handleDesktopRoutes } from './routes/desktop.js'
 import { handleDeviceRoutes } from './routes/devices.js'
+import { handleProxyApiRoutes } from './routes/proxy.js'
 import { handleTailnetRoutes } from './routes/tailnet.js'
 import { handleZeroHubRoute } from './routes/workspace.js'
 import type {
@@ -73,6 +81,7 @@ export interface MeshWebServerDeps {
   tls?: WebTlsMaterial
   getTlsInfo?: () => WebTlsPublicInfo | undefined
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  getProxyTargets?: () => readonly WebProxyTarget[]
   getClientMode?: ClientModeProvider
   desktopPairing?: DesktopPairingController
   zeroHubControl?: ZeroHubWebController
@@ -217,6 +226,38 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       rejectUpgrade(socket, 400, 'Bad Request')
       return
     }
+    if (url.pathname.startsWith('/proxy/')) {
+      if (!sameOrigin(req, listener.tls !== undefined)) {
+        rejectUpgrade(socket, 403, 'Forbidden')
+        return
+      }
+      const authResult = authenticateRequest(req, deps.auth)
+      if (authResult === undefined) {
+        rejectUpgrade(socket, 401, 'Unauthorized')
+        return
+      }
+      const parsed = parseProxyPath(url.pathname)
+      if (parsed === null || parsed.needsTrailingSlash) {
+        rejectUpgrade(socket, 404, 'Not Found')
+        return
+      }
+      const target = resolveProxyTargets(deps.getProxyTargets?.()).get(parsed.id)
+      if (target === undefined) {
+        rejectUpgrade(socket, 404, 'Not Found')
+        return
+      }
+      proxyWebSocketUpgrade(
+        req,
+        socket,
+        head,
+        target,
+        parsed.subpath,
+        url.search,
+        listener.tls !== undefined,
+        deps.logger,
+      )
+      return
+    }
     if (url.pathname !== '/ws/ui') {
       rejectUpgrade(socket, 404, 'Not Found')
       return
@@ -279,6 +320,38 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         }
       }
       await handleApi(req, res, url, pathname, method)
+      return
+    }
+
+    if (pathname.startsWith('/proxy/')) {
+      requireAuthenticatedPrincipal(req, deps.auth)
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        requireSameOrigin(req, listener.tls !== undefined)
+      }
+      const parsed = parseProxyPath(pathname)
+      if (parsed === null) {
+        throw new WebHttpError(404, 'NOT_FOUND', 'invalid proxy path')
+      }
+      const target = resolveProxyTargets(deps.getProxyTargets?.()).get(parsed.id)
+      if (target === undefined) {
+        throw new WebHttpError(404, 'NOT_FOUND', `unknown proxy target "${parsed.id}"`)
+      }
+      if (parsed.needsTrailingSlash) {
+        res.statusCode = 308
+        res.setHeader('location', `${target.mountPath}${url.search}`)
+        res.setHeader('cache-control', 'no-store')
+        res.end()
+        return
+      }
+      await proxyHttpRequest(
+        req,
+        res,
+        target,
+        parsed.subpath,
+        url.search,
+        listener.tls !== undefined,
+        deps.logger,
+      )
       return
     }
 
@@ -456,6 +529,18 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         sendJson(req, res, 200, usageQueryResponseSchema.parse(usage))
         return
       }
+    }
+
+    if (
+      await handleProxyApiRoutes({
+        req,
+        res,
+        pathname,
+        method,
+        ...(deps.getProxyTargets !== undefined ? { getProxyTargets: deps.getProxyTargets } : {}),
+      })
+    ) {
+      return
     }
 
     if (

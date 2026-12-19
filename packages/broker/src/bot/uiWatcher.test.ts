@@ -119,4 +119,29 @@ describe('BotUiWatcher', () => {
     expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(true)
     expect(events.some(e => e.event.type === 'ui_data_changed')).toBe(true)
   })
+
+  it('允许 kind=proxy-embed 页面无需静态入口目录并正常广播 ui_pages_changed', async () => {
+    const botId = 'bot:scn_proxy'
+    watcher.watchBot(botId)
+    await workspace.writePagesManifest(botId, {
+      schemaVersion: 1,
+      pages: [
+        {
+          id: 'dsh-web',
+          title: 'DSH Web',
+          icon: '🤖',
+          kind: 'proxy-embed',
+          proxyTargets: ['dsh-mba-m4', 'dsh-grass-fam'],
+          entry: 'index.html',
+          order: 0,
+          pinned: true,
+        },
+      ],
+    })
+
+    const res = await watcher.reconcileBotWorkspace(botId, 'ui')
+    expect(res).toEqual({ pagesBroadcast: true, dataBroadcast: false })
+    expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(true)
+    await expect(workspace.readPageBundle(botId, 'dsh-web')).rejects.toThrow(/受控反代嵌入页/)
+  })
 })
