@@ -1,0 +1,220 @@
+@layer features {
+  .container {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--panel);
+    color: var(--text);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    background: var(--side);
+    border-bottom: 1px solid var(--line);
+    flex: none;
+    flex-wrap: wrap;
+  }
+
+  .toolbarLeft {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .toolbarRight {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .select {
+    height: 28px;
+    min-width: 150px;
+    max-width: 240px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .healthBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--muted);
+  }
+
+  .dotOnline {
+    background: var(--ok, #22c55e);
+  }
+
+  .dotAuth {
+    background: var(--warn-dot, #f59e0b);
+  }
+
+  .dotOffline {
+    background: var(--danger, #ef4444);
+  }
+
+  .actionBtn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .actionBtn:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .actionBtn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .actionBtnPrimary {
+    border-color: var(--pri);
+    color: var(--pri);
+  }
+
+  .stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+  }
+
+  .iframe {
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    border: 0;
+    background: var(--panel);
+  }
+
+  .stateCard {
+    margin: auto;
+    max-width: 440px;
+    padding: 20px 24px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--side);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    text-align: center;
+  }
+
+  .stateTitle {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .stateDesc {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+
+  .stateActions {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .modalBackdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .modalCard {
+    width: 100%;
+    max-width: 420px;
+    padding: 18px 20px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .modalTitle {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .modalHint {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+
+  .tokenInput {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--side);
+    color: var(--text);
+    font-size: 12.5px;
+    font-family: var(--mono, monospace);
+    box-sizing: border-box;
+  }
+
+  .modalActions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+}

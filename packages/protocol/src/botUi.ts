@@ -53,11 +53,24 @@ export const botUiDataKeySchema = nonEmptyStringSchema
   .refine(isSafeRelativeSubpath, 'data key must be a safe relative path without ".." or leading "/"')
 export type BotUiDataKey = z.infer<typeof botUiDataKeySchema>
 
+export const BOT_UI_MAX_PROXY_TARGETS = 16
+export const botUiPageKindSchema = z.enum(['sandbox', 'proxy-embed'])
+export type BotUiPageKind = z.infer<typeof botUiPageKindSchema>
+
 export const botUiPageDefinitionSchema = z
   .object({
     id: botUiPageIdSchema,
     title: z.string().trim().min(1).max(32),
     icon: z.string().max(8).optional(),
+    kind: botUiPageKindSchema.optional(),
+    proxyTargets: z
+      .array(
+        z
+          .string()
+          .regex(/^[a-z0-9][a-z0-9-]{0,47}$/, 'proxy target id must match /^[a-z0-9][a-z0-9-]{0,47}$/'),
+      )
+      .max(BOT_UI_MAX_PROXY_TARGETS)
+      .optional(),
     entry: botUiPageEntrySchema.default('index.html'),
     order: z.number().int(),
     pinned: z.boolean().optional(),

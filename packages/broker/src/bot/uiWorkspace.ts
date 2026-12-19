@@ -304,6 +304,9 @@ export class BotUiWorkspace {
     if (page === undefined) {
       throw new BrokerRequestError('NOT_FOUND', `未找到自定义页面 "${pageId}"`)
     }
+    if (page.kind === 'proxy-embed') {
+      throw new BrokerRequestError('BAD_REQUEST', `受控反代嵌入页 "${pageId}" 由宿主直接渲染，无静态 Bundle`)
+    }
     const pageDir = await this.assertWithinRoot(wsDir, join('ui', pageId))
     if (!existsSync(pageDir)) {
       throw new BrokerRequestError('NOT_FOUND', `页面目录 ui/${pageId} 不存在`)

@@ -18,6 +18,7 @@ import {
 } from './BotDisplayPageModals'
 import styles from './BotDisplayShell.module.css'
 import type { BotDisplayTabId } from './BotDisplayShell'
+import { BotProxyEmbedView } from './BotProxyEmbedView'
 
 export interface UseBotDisplayPagesOptions {
   connection: UiConnection | null | undefined
@@ -211,7 +212,7 @@ export function useBotDisplayPages(options: UseBotDisplayPagesOptions): UseBotDi
 
   const handleRefreshCurrent = useCallback(() => {
     if (!canRefresh) return
-    if (activeCustomPage !== null) {
+    if (activeCustomPage !== null && activeCustomPage.kind !== 'proxy-embed') {
       void loadBundle(activeCustomPage.id, { force: true })
     } else {
       void refreshPages()
@@ -260,6 +261,16 @@ export function useBotDisplayPages(options: UseBotDisplayPagesOptions): UseBotDi
   const renderCustomPage = useCallback(
     (page: BotUiPageDefinition, renderOpts?: { hidden: boolean }): ReactNode => {
       const hidden = renderOpts?.hidden ?? false
+      if (page.kind === 'proxy-embed') {
+        return (
+          <BotProxyEmbedView
+            botId={botId}
+            page={page}
+            hidden={hidden}
+            onBackToOverview={() => onSelectTab('overview')}
+          />
+        )
+      }
       const bundle = uiBundles[page.id]
       const loading = uiBundleLoading[page.id] === true
       const loadError = uiBundleErrors[page.id]

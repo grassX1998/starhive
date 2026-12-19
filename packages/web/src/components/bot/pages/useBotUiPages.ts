@@ -250,6 +250,8 @@ export function useBotUiPages(
         if (prev.length > 0 && prev[prev.length - 1] === pageId) return prev
         return touchMountedLru(prev, pageId, BOT_UI_MAX_MOUNTED_PAGES)
       })
+      const targetPage = pagesRef.current.find(p => p.id === pageId)
+      if (targetPage?.kind === 'proxy-embed') return
       void loadBundle(pageId)
     },
     [loadBundle],
@@ -268,8 +270,8 @@ export function useBotUiPages(
       if (connection == null || !botId || !ready) return null
       const res = await connection.bot.ui.rollback(botId, input)
       const latestPages = await refreshPages()
-      const validIds = new Set(latestPages.map(p => p.id))
-      const toReload = mountedRef.current.filter(id => validIds.has(id))
+      const validSandboxIds = new Set(latestPages.filter(p => p.kind !== 'proxy-embed').map(p => p.id))
+      const toReload = mountedRef.current.filter(id => validSandboxIds.has(id))
       await Promise.all(toReload.map(id => loadBundle(id, { force: true })))
       return res
     },
@@ -329,9 +331,9 @@ export function useBotUiPages(
       if (event.event.type === 'ui_pages_changed') {
         const changedIds = event.event.changedPageIds
         void refreshPages().then(latestPages => {
-          const validIds = new Set(latestPages.map(p => p.id))
+          const validSandboxIds = new Set(latestPages.filter(p => p.kind !== 'proxy-embed').map(p => p.id))
           const targets = mountedRef.current.filter(id => {
-            if (!validIds.has(id)) return false
+            if (!validSandboxIds.has(id)) return false
             if (changedIds === undefined || changedIds.length === 0) return true
             return changedIds.includes(id)
           })

@@ -132,6 +132,13 @@ function collectUiSnapshotSync(
   }
   const pageSignatures = new Map<string, string>()
   for (const page of parsed.data.pages) {
+    if (page.kind === 'proxy-embed') {
+      const metaHash = sha256Text(
+        `proxy-embed\0${page.title}\0${page.order}\0${page.icon ?? ''}\0${(page.proxyTargets ?? []).join(',')}`,
+      )
+      pageSignatures.set(page.id, metaHash)
+      continue
+    }
     const pageDir = join(wsDir, 'ui', page.id)
     const entryPath = join(pageDir, page.entry)
     try {

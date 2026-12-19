@@ -370,10 +370,12 @@ export class LocalWebService implements WebConfigController {
     const prevConfig = this.config
     const prevRunning = this.server !== null
     const prevEphemeralFallback = this.ephemeralFallback
+    const nextProxyTargets = patch.proxyTargets ?? this.config.proxyTargets
     const next: NodeWebConfig = {
       enabled: patch.enabled ?? this.config.enabled,
       bind: patch.bind ?? this.config.bind,
       port: patch.port ?? this.config.port,
+      ...(nextProxyTargets !== undefined ? { proxyTargets: nextProxyTargets } : {}),
     }
     const needRestart =
       prevRunning &&
@@ -563,6 +565,7 @@ export class LocalWebService implements WebConfigController {
       router: this.router,
       uiHub: this.uiHub,
       tls,
+      getProxyTargets: () => this.config.proxyTargets ?? [],
       getTlsInfo: () => {
         const mat = this.resolveWebTls()
         return mat === null ? undefined : tlsPublicInfoOf(mat)
