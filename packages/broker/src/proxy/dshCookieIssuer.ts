@@ -8,6 +8,7 @@ import type { ProxyIssueUpstreamAuthResponse } from '@starhive/protocol'
 import { BrokerRequestError } from '../rpc/router.js'
 
 export const DEFAULT_DSH_COOKIE_TTL_MS = 15 * 60 * 1000
+export const DSH_BROWSER_NONCE_BYTES = 16
 const DSH_SECRET_BYTES = 32
 const DSH_COOKIE_PREFIX = 'dsh-auth-'
 const DSH_COOKIE_PAYLOAD_VERSION = 1
@@ -360,7 +361,7 @@ export function computeStableDshNonce(selfDeviceId: string, authority: string): 
     createHash('sha256')
       .update(`starhive-dsh-proxy:v1:${selfDeviceId}:${authority}`)
       .digest()
-      .subarray(0, 12),
+      .subarray(0, DSH_BROWSER_NONCE_BYTES),
   )
 }
 

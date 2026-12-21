@@ -19,6 +19,13 @@ function encodeBase64Url(buf: Buffer): string {
   return buf.toString('base64').replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')
 }
 
+function decodeBase64Url(value: string): Buffer | undefined {
+  if (!/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) return undefined
+  const padding = '='.repeat((4 - (value.length % 4)) % 4)
+  const decoded = Buffer.from(value.replaceAll('-', '+').replaceAll('_', '/') + padding, 'base64')
+  return encodeBase64Url(decoded) === value ? decoded : undefined
+}
+
 function makeCredentialsYaml(secretB64Url: string, extraSecret = 'super-secret-api-key-do-not-leak'): string {
   return [
     'version: 1',
@@ -45,7 +52,7 @@ function verifyDshV1Cookie(
   secret: Buffer,
   nowMs: number,
   maxAgeMs = 30 * 24 * 60 * 60 * 1000,
-): { version: number; authority: string; issuedAt: number; expiresAt: number; nonce?: string } | null {
+): { version: number; authority: string; issuedAt: number; expiresAt: number; nonce: string } | null {
   const expectedName = `dsh-auth-${encodeBase64Url(createHash('sha256').update(authority).digest())}`
   if (cookieName !== expectedName) return null
   const parts = cookieValue.split('.')
@@ -53,17 +60,28 @@ function verifyDshV1Cookie(
   const [, body, sig] = parts as [string, string, string]
   const expectedSig = encodeBase64Url(createHmac('sha256', secret).update(body).digest())
   if (sig !== expectedSig) return null
-  const decoded = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as {
+  const bodyBuf = decodeBase64Url(body)
+  if (bodyBuf === undefined) return null
+  const decoded = JSON.parse(bodyBuf.toString('utf8')) as {
     version: number
     authority: string
     issuedAt: number
     expiresAt: number
-    nonce?: string
+    nonce?: unknown
   }
   if (decoded.version !== 1 || decoded.authority !== authority) return null
   if (decoded.issuedAt > nowMs || decoded.expiresAt <= nowMs) return null
   if (decoded.expiresAt - decoded.issuedAt > maxAgeMs) return null
-  return decoded
+  if (typeof decoded.nonce !== 'string') return null
+  const nonceBuf = decodeBase64Url(decoded.nonce)
+  if (nonceBuf === undefined || nonceBuf.byteLength !== 16) return null
+  return {
+    version: decoded.version,
+    authority: decoded.authority,
+    issuedAt: decoded.issuedAt,
+    expiresAt: decoded.expiresAt,
+    nonce: decoded.nonce,
+  }
 }
 
 describe('dshCookieIssuer', () => {
@@ -113,8 +131,9 @@ describe('dshCookieIssuer', () => {
     expect(verified1).not.toBeNull()
     expect(verified2).not.toBeNull()
     expect(verified1!.expiresAt - verified1!.issuedAt).toBe(DEFAULT_DSH_COOKIE_TTL_MS)
-    // 确定性稳定 nonce：避免频繁续签在 dsh 侧产生设备/会话膨胀
+    // 确定性稳定 nonce：避免频繁续签在 dsh 侧产生设备/会话膨胀，且严格满足 dsh 16 字节 nonce 校验
     expect(verified1!.nonce).toBeTruthy()
+    expect(decodeBase64Url(verified1!.nonce)?.byteLength).toBe(16)
     expect(verified1!.nonce).toBe(verified2!.nonce)
 
     // HTTPS authority 使用完整 origin

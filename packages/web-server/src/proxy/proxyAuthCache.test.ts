@@ -35,6 +35,13 @@ function encodeBase64Url(buf: Buffer): string {
   return buf.toString('base64').replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')
 }
 
+function decodeBase64Url(value: string): Buffer | undefined {
+  if (!/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) return undefined
+  const padding = '='.repeat((4 - (value.length % 4)) % 4)
+  const decoded = Buffer.from(value.replaceAll('-', '+').replaceAll('_', '/') + padding, 'base64')
+  return encodeBase64Url(decoded) === value ? decoded : undefined
+}
+
 function makeVerifier(token: string): AdminAuthVerifier {
   const salt = randomBytes(16)
   const hash = scryptSync(token, salt, 32, { N: 16384, r: 8, p: 1 })
@@ -58,7 +65,7 @@ function signDshCookie(
     authority,
     issuedAt: nowMs,
     expiresAt: nowMs + ttlMs,
-    nonce: 'stable-nonce',
+    nonce: encodeBase64Url(createHash('sha256').update(`test-nonce:${authority}`).digest().subarray(0, 16)),
   }
   const body = encodeBase64Url(Buffer.from(JSON.stringify(payload), 'utf8'))
   const sig = encodeBase64Url(createHmac('sha256', secret).update(body).digest())
@@ -133,7 +140,37 @@ async function startStrictDshUpstream(initialSecret: Buffer): Promise<{
       const parts = val.split('.')
       if (parts.length !== 3 || parts[0] !== 'v1') continue
       const expectedSig = encodeBase64Url(createHmac('sha256', activeSecret).update(parts[1]!).digest())
-      if (parts[2] === expectedSig) return true
+      if (parts[2] !== expectedSig) continue
+      const bodyBuf = decodeBase64Url(parts[1]!)
+      if (bodyBuf === undefined) continue
+      let decoded: {
+        version?: unknown
+        authority?: unknown
+        issuedAt?: unknown
+        expiresAt?: unknown
+        nonce?: unknown
+      }
+      try {
+        decoded = JSON.parse(bodyBuf.toString('utf8')) as typeof decoded
+      } catch {
+        continue
+      }
+      const nowMs = Date.now()
+      if (decoded.version !== 1 || decoded.authority !== authority) continue
+      if (
+        typeof decoded.issuedAt !== 'number' ||
+        typeof decoded.expiresAt !== 'number' ||
+        !Number.isFinite(decoded.issuedAt) ||
+        !Number.isFinite(decoded.expiresAt) ||
+        decoded.issuedAt > nowMs ||
+        decoded.expiresAt <= nowMs ||
+        decoded.expiresAt - decoded.issuedAt > 30 * 24 * 60 * 60 * 1000
+      ) {
+        continue
+      }
+      if (typeof decoded.nonce !== 'string') continue
+      if (decodeBase64Url(decoded.nonce)?.byteLength !== 16) continue
+      return true
     }
     return false
   }
