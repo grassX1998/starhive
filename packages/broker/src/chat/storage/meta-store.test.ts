@@ -16,7 +16,7 @@ import {
   withChatMetaLock,
   writeChatMeta,
 } from './meta-store.js'
-import { compactChatLog } from './snapshot-store.js'
+import { compactChatLog, loadChatState } from './snapshot-store.js'
 import { reconstructChat } from './state-reducer.js'
 
 const dirs: string[] = []
@@ -421,4 +421,22 @@ describe('writeJsonAtomic 并发串行化与 Windows 瞬时锁重试', () => {
     const entries = await readdir(root)
     expect(entries.filter(name => name.includes('.tmp-'))).toEqual([])
   })
+
+  it.each(['accept-edits', 'plan'] as const)(
+    'dsh 历史残留 mode=%s 经 readChatMeta 与 loadChatState 静默保守回退为 default',
+    async legacyMode => {
+      const root = await makeRoot()
+      const chatId = `dshleg${legacyMode.replace('-', '').slice(0, 6)}`
+      const initial = baseMeta({ chatId, engine: 'dsh', mode: legacyMode })
+      await writeChatMeta(root, initial)
+      await appendChatEvents(root, chatId, [
+        { seq: 1, event: { type: 'mode_changed', mode: legacyMode } },
+      ])
+
+      const meta = await readChatMeta(root, chatId)
+      expect(meta?.mode).toBe('default')
+      const loaded = await loadChatState(root, meta!)
+      expect(loaded.state.mode).toBe('default')
+    },
+  )
 })

@@ -46,12 +46,8 @@ describe('chatCache & composerUtils dsh 契约', () => {
   it('dsh 支持即时模式切换并具备完整中文模式文案', () => {
     expect(IMMEDIATE_MODE_ENGINES.has('dsh')).toBe(true)
     const opts = modeOptions('dsh', modesForEngine('dsh'))
-    expect(opts.map(item => item.value)).toEqual([
-      'default',
-      'accept-edits',
-      'plan',
-      'bypassPermissions',
-    ])
+    expect(opts.map(item => item.value)).toEqual(['default', 'bypassPermissions'])
+    expect(opts.map(item => item.label)).toEqual(['默认（逐项确认）', '全部放行'])
     expect(opts.every(item => item.label !== item.value && item.description !== undefined)).toBe(true)
   })
 })

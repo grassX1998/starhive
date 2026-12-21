@@ -1,6 +1,5 @@
 import type {
   ChatCatalogCommand,
-  ChatMode,
   ChatToolDetail,
 } from '@starhive/protocol'
 
@@ -35,8 +34,6 @@ import {
   applyDshConfigOptions,
   formatDshSessionParams,
   isDshAuthError,
-  isDshNativeMode,
-  parseDshMode,
   parseDshSessionModels,
   resolveDshModelValue,
   type DshActiveTurn,
@@ -55,10 +52,6 @@ export interface DshSessionHost {
   getSessionId(): string | undefined
   setSessionId(id: string): void
   getFirstUserPrompt(): string | undefined
-  getMode(): ChatMode
-  setModeValue(mode: ChatMode): void
-  getEngineMode(): ChatMode
-  setEngineMode(mode: ChatMode): void
   updateCurrentModel(model: string, publish?: boolean): void
   getCommands(): ChatCatalogCommand[]
   setCommands(commands: ChatCatalogCommand[]): void
@@ -143,23 +136,6 @@ export async function initializeDshSession(
   host.modelState.modelValues = parsedModels.modelValues
   host.modelState.modelConfigId = parsedModels.modelConfigId
   host.emitEvent({ type: 'engine_session', resumeId: sessionId })
-
-  const engineMode = parseDshMode(result) ?? 'default'
-  host.setEngineMode(engineMode)
-  const mode = host.getMode()
-  if (isDshNativeMode(mode) && mode !== engineMode) {
-    await host.request('session/set_mode', { sessionId, modeId: mode }).then(
-      () => host.setEngineMode(mode),
-      (error: Error) => {
-        host.emitEvent({
-          type: 'notice',
-          level: 'warn',
-          code: 'dsh_mode_restore_failed',
-          message: host.redact(`恢复模式 ${mode} 失败：${error.message}`).slice(0, 2000),
-        })
-      },
-    )
-  }
 
   if (defaultModel !== undefined && defaultModel !== host.modelState.currentModel) {
     const value = resolveDshModelValue(host.modelState, defaultModel)
@@ -301,18 +277,6 @@ export function handleDshNotification(
     }
     case 'session_info_update': {
       host.titleGenerator.noteNativeTitle(update.title)
-      return
-    }
-    case 'current_mode_update': {
-      const modeId = update.currentModeId
-      if (typeof modeId !== 'string' || !isDshNativeMode(modeId) || modeId === host.getEngineMode()) {
-        return
-      }
-      host.setEngineMode(modeId)
-      if (host.getMode() !== modeId && isDshNativeMode(host.getMode())) {
-        host.setModeValue(modeId)
-        if (host.isReady()) host.emitCatalog()
-      }
       return
     }
     case 'config_option_update': {

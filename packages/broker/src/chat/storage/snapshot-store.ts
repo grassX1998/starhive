@@ -221,6 +221,9 @@ export async function loadChatState(
     snapshot,
     unknownFormat: log.unknownCount > 0 || base.unknownFormat,
   })
+  if (meta.engine === 'dsh' && !isChatModeFor('dsh', state.mode)) {
+    state.mode = 'default'
+  }
   state.lastSeq = Math.max(state.lastSeq, baseSeq)
   return { state, log, base, baseSeq }
 }
