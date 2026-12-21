@@ -48,6 +48,7 @@ interface RawDesktopBridge {
     bundleSource?: 'builtin' | 'bundle'
     isPackaged: boolean
     wsBaseUrl: string | null
+    proxyOrigin?: string | null
     mode: 'unpaired' | 'paired' | 'attached'
     localBrokerAvailable: boolean
   }>
@@ -111,6 +112,7 @@ export interface ClientBridge {
   readonly supportsLocalBrokerAttach: boolean
   readonly supportsNativeUpdates: boolean
   resolveWsUrl(): Promise<string>
+  resolveProxyOrigin(): Promise<string | null>
   openExternal(url: string): Promise<void>
   scanQrCode(): Promise<string | null>
   probeTailnet(): Promise<TailnetProbeInfo>
@@ -191,6 +193,17 @@ export function getClientBridge(): ClientBridge {
         }
       }
       return defaultWsUrlFromLocation()
+    },
+
+    async resolveProxyOrigin(): Promise<string | null> {
+      if (desktop === undefined) return null
+      try {
+        const info = await desktop.getBackendInfo()
+        const origin = info.proxyOrigin?.trim()
+        return origin && origin.length > 0 ? origin.replace(/\/$/, '') : null
+      } catch {
+        return null
+      }
     },
 
     async openExternal(url: string): Promise<void> {

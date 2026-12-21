@@ -60,6 +60,8 @@ export interface DesktopBackendTarget {
   /** 渲染层连接的回环 WebSocket 源（如 `ws://127.0.0.1:<port>`）；attached 模式下指向主进程本地 WS 隧道。 */
   wsOrigin: string
   wsPort: number
+  /** 渲染层嵌入 `/proxy/<id>/*` 用的本地回环 HTTP 隧道源（如 `http://127.0.0.1:<tunnelPort>`）。 */
+  proxyOrigin?: string
   mode: DesktopClientMode
   /** 仅存主进程内存的 HTTP API Cookie 头（`starhive_desktop_session=...` 或 `starhive_session=...`）。 */
   cookieHeader: string
@@ -116,6 +118,7 @@ export interface DesktopBridgePublicInfo {
   bundleSource?: 'builtin' | 'bundle'
   isPackaged: boolean
   wsBaseUrl: string | null
+  proxyOrigin: string | null
   mode: DesktopClientMode
   localBrokerAvailable: boolean
 }

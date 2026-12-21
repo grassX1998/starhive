@@ -113,6 +113,18 @@
     color: var(--pri);
   }
 
+  .actionBtnAuthAttention {
+    border-color: var(--warn-dot, #f59e0b);
+    background: color-mix(in srgb, var(--warn-dot, #f59e0b) 16%, var(--panel));
+    color: var(--warn-text, #f59e0b);
+    font-weight: 600;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn-dot, #f59e0b) 45%, transparent);
+  }
+
+  .actionBtnAuthAttention:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--warn-dot, #f59e0b) 24%, var(--panel));
+  }
+
   .stage {
     position: relative;
     flex: 1;

@@ -42,7 +42,7 @@ export async function handleProxyApiRoutes(ctx: ProxyApiRouteContext): Promise<b
     if (target === undefined) {
       throw new WebHttpError(404, 'NOT_FOUND', `unknown proxy target "${targetId}"`)
     }
-    const health = await probeProxyTargetHealth(target)
+    const health = await probeProxyTargetHealth(target, undefined, req.headers.cookie)
     sendJson(req, res, 200, health)
     return true
   }

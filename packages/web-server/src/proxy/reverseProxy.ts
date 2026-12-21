@@ -506,11 +506,13 @@ export function proxyWebSocketUpgrade(
 export function probeProxyTargetHealth(
   target: ResolvedProxyTarget,
   timeoutMs = PROXY_HEALTH_TIMEOUT_MS,
+  cookieHeader?: string,
 ): Promise<WebProxyHealthResponse> {
   const startedAt = Date.now()
   const upstream = target.upstream
   const transport = transportFor(upstream)
   const path = joinUpstreamPath(upstream.pathname, target.config.healthPath, '')
+  const filteredCookie = filterUpstreamCookies(cookieHeader, target.config.kind)
 
   return new Promise(resolveProbe => {
     let settled = false
@@ -531,6 +533,7 @@ export function probeProxyTargetHealth(
           host: upstream.host,
           'accept-encoding': 'identity',
           'sec-fetch-site': 'same-origin',
+          ...(filteredCookie !== undefined ? { cookie: filteredCookie } : {}),
         },
         timeout: timeoutMs,
       },

@@ -89,6 +89,12 @@ async function startMockUpstream(name: string): Promise<MockUpstream> {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
 
     if (url.pathname === '/health-auth') {
+      const cookie = String(req.headers.cookie ?? '')
+      if (cookie.includes(`dsh-auth-${name}=tok-ta`)) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end(`<html><body>${name} authenticated</body></html>`)
+        return
+      }
       res.writeHead(401, {
         'content-type': 'text/html; charset=utf-8',
         'x-frame-options': 'DENY',
@@ -326,11 +332,19 @@ describe('web-server reverse proxy & SSRF hardening', () => {
     })
     expect(targetsBody.targets[0]).not.toHaveProperty('targetUrl')
 
-    // 3. 健康探活：401 -> online + authRequired，200 -> online，不可达 -> offline
+    // 3. 健康探活：401 -> online + authRequired，携带 dsh-auth-* 后 -> authRequired: false（同时剥离 starhive_*），200 -> online，不可达 -> offline
     const healthA = await (
       await fetch(`${base}/api/proxy/targets/dsh-mba/health`, { headers: { cookie: sessionCookie } })
     ).json()
     expect(healthA).toMatchObject({ id: 'dsh-mba', online: true, statusCode: 401, authRequired: true })
+
+    const healthAAuth = await (
+      await fetch(`${base}/api/proxy/targets/dsh-mba/health`, {
+        headers: { cookie: `${sessionCookie}; starhive_desktop_session=desk; dsh-auth-mba=tok-ta; other=drop` },
+      })
+    ).json()
+    expect(healthAAuth).toMatchObject({ id: 'dsh-mba', online: true, statusCode: 200, authRequired: false })
+    expect(upA.lastHeaders.cookie).toBe('dsh-auth-mba=tok-ta')
 
     const healthB = await (
       await fetch(`${base}/api/proxy/targets/dsh-fam/health`, { headers: { cookie: sessionCookie } })

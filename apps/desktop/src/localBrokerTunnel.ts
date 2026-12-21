@@ -1,12 +1,23 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   createServer as createHttpServer,
+  request as httpRequest,
   type IncomingMessage,
+  type OutgoingHttpHeaders,
   type Server as HttpServer,
+  type ServerResponse,
 } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { TLSSocket } from 'node:tls'
+
+import {
+  TUNNEL_HOP_BY_HOP_HEADERS,
+  buildTunnelDownstreamHeaders,
+  mergeTunnelUpstreamCookies,
+  normalizeAllowedProxyTunnelUrl,
+  stripStarhiveSetCookieFromRawHeader,
+} from './proxyTunnelUtils.js'
 
 const WS_TUNNEL_COOKIE_NAME = 'starhive_desktop_session'
 const WS_UPGRADE_HEADER_MAX_BYTES = 16 * 1024
@@ -82,6 +93,8 @@ async function connectLocalBrokerSocket(
 
 async function dialAndUpgradeUpstream(
   req: IncomingMessage,
+  requestPath: string,
+  cookieHeader: string,
   upstream: LocalBrokerUpstream,
   connectPinnedTls: (port: number, serverPin: string, timeoutMs?: number) => Promise<TLSSocket>,
 ): Promise<UpstreamUpgradeOutcome> {
@@ -92,7 +105,7 @@ async function dialAndUpgradeUpstream(
     return { kind: 'connect_error' }
   }
 
-  const lines: string[] = [`GET ${req.url ?? '/ws/ui'} HTTP/1.1`]
+  const lines: string[] = [`GET ${requestPath} HTTP/1.1`]
   const skip = new Set(['host', 'origin', 'cookie'])
   for (const [k, v] of Object.entries(req.headers)) {
     if (v === undefined || skip.has(k.toLowerCase())) continue
@@ -100,7 +113,7 @@ async function dialAndUpgradeUpstream(
   }
   lines.push(`Host: 127.0.0.1:${upstream.port}`)
   lines.push(`Origin: ${upstream.origin}`)
-  lines.push(`Cookie: ${upstream.cookieHeader}`)
+  lines.push(`Cookie: ${cookieHeader}`)
 
   return new Promise<UpstreamUpgradeOutcome>(resolveOutcome => {
     let settled = false
@@ -179,12 +192,138 @@ async function dialAndUpgradeUpstream(
   })
 }
 
+async function forwardProxyHttpOnce(
+  req: IncomingMessage,
+  res: ServerResponse,
+  normalizedPath: string,
+  upstream: LocalBrokerUpstream,
+  connectPinnedTls: (port: number, serverPin: string, timeoutMs?: number) => Promise<TLSSocket>,
+  allowRetryOnStaleSession: boolean,
+): Promise<'done' | 'stale_session' | 'connect_error'> {
+  const method = (req.method ?? 'GET').toUpperCase()
+  const forwardHeaders: OutgoingHttpHeaders = {}
+  const connectionTokens = new Set<string>()
+  const rawConn = req.headers.connection
+  if (typeof rawConn === 'string') {
+    for (const token of rawConn.split(',')) {
+      const t = token.trim().toLowerCase()
+      if (t !== '') connectionTokens.add(t)
+    }
+  }
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (v === undefined) continue
+    const lower = k.toLowerCase()
+    if (
+      lower === 'host' ||
+      lower === 'origin' ||
+      lower === 'cookie' ||
+      TUNNEL_HOP_BY_HOP_HEADERS.has(lower) ||
+      connectionTokens.has(lower)
+    ) {
+      continue
+    }
+    forwardHeaders[lower] = v
+  }
+  forwardHeaders.host = `127.0.0.1:${upstream.port}`
+  if (req.headers.origin !== undefined) {
+    forwardHeaders.origin = upstream.origin
+  }
+  forwardHeaders.cookie = mergeTunnelUpstreamCookies(upstream.cookieHeader, req.headers.cookie)
+
+  let verifiedSocket: TLSSocket | undefined
+  if (upstream.backendProtocol === 'https:') {
+    try {
+      verifiedSocket = await connectPinnedTls(upstream.port, upstream.serverPin ?? '', WS_UPGRADE_TIMEOUT_MS)
+      forwardHeaders.connection = 'close'
+    } catch {
+      return 'connect_error'
+    }
+  }
+
+  return new Promise<'done' | 'stale_session' | 'connect_error'>(resolveAttempt => {
+    let settled = false
+    const finish = (outcome: 'done' | 'stale_session' | 'connect_error'): void => {
+      if (settled) return
+      settled = true
+      if (verifiedSocket !== undefined && !verifiedSocket.destroyed && outcome !== 'done') {
+        verifiedSocket.destroy()
+      }
+      resolveAttempt(outcome)
+    }
+
+    const upstreamReq = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port: upstream.port,
+        method,
+        path: normalizedPath,
+        ...(verifiedSocket !== undefined ? { createConnection: () => verifiedSocket } : {}),
+        headers: forwardHeaders,
+        timeout: 0,
+      },
+      upstreamRes => {
+        const status = upstreamRes.statusCode ?? 502
+        // 区分 web-server 宿主会话失效（401 且无 x-accel-buffering: no）与上游应用自身 401（如 dsh 未授权页）
+        if (
+          allowRetryOnStaleSession &&
+          status === 401 &&
+          upstreamRes.headers['x-accel-buffering'] !== 'no'
+        ) {
+          upstreamRes.resume()
+          finish('stale_session')
+          return
+        }
+        const outHeaders = buildTunnelDownstreamHeaders(upstreamRes.headers)
+        res.writeHead(status, outHeaders)
+        res.flushHeaders()
+        upstreamRes.pipe(res)
+        upstreamRes.on('end', () => finish('done'))
+        upstreamRes.on('error', () => {
+          if (!res.writableEnded) res.destroy()
+          finish('done')
+        })
+      },
+    )
+
+    upstreamReq.on('error', () => {
+      if (!res.headersSent && allowRetryOnStaleSession) {
+        finish('connect_error')
+        return
+      }
+      if (!res.headersSent) {
+        res.statusCode = 502
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.end('Bad Gateway')
+      } else if (!res.writableEnded) {
+        res.destroy()
+      }
+      finish('done')
+    })
+
+    const abortUpstream = (): void => {
+      if (!upstreamReq.destroyed) upstreamReq.destroy()
+      finish('done')
+    }
+    req.once('aborted', abortUpstream)
+    res.once('close', () => {
+      if (!res.writableEnded) abortUpstream()
+    })
+
+    if (method === 'GET' || method === 'HEAD') {
+      upstreamReq.end()
+    } else {
+      req.pipe(upstreamReq)
+    }
+  })
+}
+
 /**
- * 为模式 A（本机常驻 broker 自签 HTTPS/WSS）创建本地回环 WS 隧道：
- * - 对渲染层暴露 `ws://127.0.0.1:<tunnelPort>/ws/ui`（受主进程内存 `wsSecret` 保护）；
- * - 内部以严格 SPKI `serverPin` TLS 升级到本机 broker 并注入内存 `starhive_session` Cookie；
- * - 若本机 broker 更新/重启导致旧会话返回 `401` 或端口/证书变化，自动通过控制通道重新
- *   `web.desktopAttach` 换取新会话并重试升级，避免渲染层永久卡在「重连中…」。
+ * 本地回环 HTTP+WS 隧道（仅监听 `127.0.0.1`）：
+ * - `/ws/ui`：受主进程内存 `wsSecret` 保护，供主窗口建立 UI WebSocket；
+ * - `/proxy/<id>/*`：支持流式 HTTP（含 SSE）与 WebSocket Upgrade 转发至后端 `web-server`，
+ *   自动拼接主进程内存 Starhive 会话 Cookie 与上游应用 Cookie，严禁透传 `starhive_*` Set-Cookie，
+ *   并改写防嵌头以允许 `starhive-app://app` 受控 iframe 嵌入；
+ * - 模式 A（attached）会话失效（401）或连接异常时自动通过 `refreshUpstream` 刷新并重试。
  */
 export async function startPinnedWsTunnel(input: {
   getUpstream: () => LocalBrokerUpstream
@@ -193,27 +332,101 @@ export async function startPinnedWsTunnel(input: {
   wsSecret: string
 }): Promise<{ port: number; close: () => Promise<void> }> {
   const activeUpstreams = new Set<Duplex>()
-  const server: HttpServer = createHttpServer((_req, res) => {
-    res.statusCode = 426
-    res.end('Upgrade Required')
+  let tunnelPort = 0
+
+  const server: HttpServer = createHttpServer((req, res) => {
+    const normalizedPath = normalizeAllowedProxyTunnelUrl(req.url)
+    if (normalizedPath === null) {
+      res.statusCode = 403
+      res.setHeader('content-type', 'text/plain; charset=utf-8')
+      res.end('Forbidden')
+      return
+    }
+
+    void (async () => {
+      const method = (req.method ?? 'GET').toUpperCase()
+      const canRetry = method === 'GET' || method === 'HEAD'
+      let upstream = input.getUpstream()
+      const initialCookie = upstream.cookieHeader
+      let outcome = await forwardProxyHttpOnce(
+        req,
+        res,
+        normalizedPath,
+        upstream,
+        input.connectPinnedTls,
+        canRetry,
+      )
+      if (outcome === 'done' || res.headersSent || res.writableEnded) return
+
+      if (outcome === 'stale_session' || outcome === 'connect_error') {
+        try {
+          upstream = await input.refreshUpstream(
+            outcome === 'stale_session' ? { staleCookie: initialCookie } : undefined,
+          )
+          outcome = await forwardProxyHttpOnce(
+            req,
+            res,
+            normalizedPath,
+            upstream,
+            input.connectPinnedTls,
+            false,
+          )
+        } catch {
+          // broker 仍在重启中，按 502 返回。
+        }
+      }
+      if (outcome !== 'done' && !res.headersSent) {
+        res.statusCode = 502
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.end('Bad Gateway')
+      }
+    })()
   })
 
   server.on('upgrade', (req, clientSocket, head) => {
     clientSocket.on('error', () => {
       // 忽略客户端在握手/重连期间提前断开引发的管道错误。
     })
-    const provided = parseCookieValue(req.headers.cookie, WS_TUNNEL_COOKIE_NAME)
-    if (!secretMatches(provided, input.wsSecret) || !(req.url ?? '').startsWith('/ws/ui')) {
+    const rawUrl = req.url ?? ''
+    const isUiWs = rawUrl === '/ws/ui' || rawUrl.startsWith('/ws/ui?')
+    const proxyPath = isUiWs ? null : normalizeAllowedProxyTunnelUrl(rawUrl)
+
+    if (isUiWs) {
+      const provided = parseCookieValue(req.headers.cookie, WS_TUNNEL_COOKIE_NAME)
+      if (!secretMatches(provided, input.wsSecret)) {
+        clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        clientSocket.destroy()
+        return
+      }
+    } else if (proxyPath !== null) {
+      const expectedOrigin = `http://127.0.0.1:${tunnelPort}`
+      if ((req.headers.origin ?? '').trim() !== expectedOrigin) {
+        clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        clientSocket.destroy()
+        return
+      }
+    } else {
       clientSocket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       clientSocket.destroy()
       return
     }
 
+    const requestPath = isUiWs ? rawUrl : proxyPath!
+
     void (async () => {
       if (clientSocket.destroyed) return
       let upstream = input.getUpstream()
       const initialCookie = upstream.cookieHeader
-      let outcome = await dialAndUpgradeUpstream(req, upstream, input.connectPinnedTls)
+      const cookieFor = (u: LocalBrokerUpstream): string =>
+        isUiWs ? u.cookieHeader : mergeTunnelUpstreamCookies(u.cookieHeader, req.headers.cookie)
+
+      let outcome = await dialAndUpgradeUpstream(
+        req,
+        requestPath,
+        cookieFor(upstream),
+        upstream,
+        input.connectPinnedTls,
+      )
       if (clientSocket.destroyed) {
         if (outcome.kind === 'upgraded') outcome.socket.destroy()
         return
@@ -225,9 +438,15 @@ export async function startPinnedWsTunnel(input: {
             outcome.kind === 'unauthorized' ? { staleCookie: initialCookie } : undefined,
           )
           if (clientSocket.destroyed) return
-          outcome = await dialAndUpgradeUpstream(req, upstream, input.connectPinnedTls)
+          outcome = await dialAndUpgradeUpstream(
+            req,
+            requestPath,
+            cookieFor(upstream),
+            upstream,
+            input.connectPinnedTls,
+          )
         } catch {
-          // broker 仍在重启中，按 502 返回由前端 UiConnection 退避重试。
+          // broker 仍在重启中，按 502 返回由前端退避重试。
         }
       }
 
@@ -239,7 +458,8 @@ export async function startPinnedWsTunnel(input: {
       if (outcome.kind === 'upgraded') {
         const { socket: upstreamSocket, headerBuf, remainderBuf } = outcome
         activeUpstreams.add(upstreamSocket)
-        clientSocket.write(headerBuf)
+        const safeHeaderBuf = isUiWs ? headerBuf : stripStarhiveSetCookieFromRawHeader(headerBuf)
+        clientSocket.write(safeHeaderBuf)
         if (remainderBuf.byteLength > 0) clientSocket.write(remainderBuf)
         if (head.byteLength > 0) upstreamSocket.write(head)
 
@@ -258,7 +478,10 @@ export async function startPinnedWsTunnel(input: {
       }
 
       if (outcome.kind === 'http_error') {
-        clientSocket.write(outcome.headerBuf)
+        const safeHeaderBuf = isUiWs
+          ? outcome.headerBuf
+          : stripStarhiveSetCookieFromRawHeader(outcome.headerBuf)
+        clientSocket.write(safeHeaderBuf)
         if (outcome.remainderBuf.byteLength > 0) clientSocket.write(outcome.remainderBuf)
         clientSocket.end()
         return
@@ -274,6 +497,7 @@ export async function startPinnedWsTunnel(input: {
     server.listen(0, '127.0.0.1', () => resolveListen())
   })
   const addr = server.address() as { port: number }
+  tunnelPort = addr.port
   return {
     port: addr.port,
     close: () =>
