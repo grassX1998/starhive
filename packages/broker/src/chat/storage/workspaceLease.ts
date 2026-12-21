@@ -12,12 +12,16 @@ import { writeJsonAtomic } from './paths.js'
 const leaseMemLock = new KeyedLock()
 const LEASE_LOCK_STALE_MS = 15_000
 const LEASE_LOCK_TIMEOUT_MS = 8_000
+export const DEFAULT_PENDING_META_GRACE_MS = 30_000
 
 export interface WorkspaceLeaseHolder {
   chatId: string
   readonly: boolean
   shared?: boolean
   acquiredAt: string
+  pid?: number
+  pendingUntil?: string
+  title?: string
 }
 
 interface WorkspaceLeaseFile {
@@ -152,6 +156,11 @@ async function readLeaseFile(path: string): Promise<WorkspaceLeaseFile | null> {
           readonly: item.readonly,
           ...(item.shared === true ? { shared: true } : {}),
           acquiredAt: item.acquiredAt,
+          ...(typeof item.pid === 'number' && Number.isSafeInteger(item.pid) && item.pid > 0
+            ? { pid: item.pid }
+            : {}),
+          ...(typeof item.pendingUntil === 'string' ? { pendingUntil: item.pendingUntil } : {}),
+          ...(typeof item.title === 'string' && item.title.length > 0 ? { title: item.title } : {}),
         })
       }
     }
@@ -160,6 +169,19 @@ async function readLeaseFile(path: string): Promise<WorkspaceLeaseFile | null> {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
     return null
   }
+}
+
+function isPendingMetaHolderAlive(holder: WorkspaceLeaseHolder, nowMs: number): boolean {
+  if (holder.pid !== undefined && !isPidAlive(holder.pid)) {
+    return false
+  }
+  const pendingDeadlineMs =
+    holder.pendingUntil !== undefined ? Date.parse(holder.pendingUntil) : Number.NaN
+  if (Number.isFinite(pendingDeadlineMs)) {
+    return nowMs < pendingDeadlineMs
+  }
+  const acquiredMs = Date.parse(holder.acquiredAt)
+  return Number.isFinite(acquiredMs) && nowMs < acquiredMs + DEFAULT_PENDING_META_GRACE_MS
 }
 
 /** 交叉核对持有者的 meta.json，自动回收已归档、已删除或已清理的过期租约（防死锁）。 */
@@ -174,10 +196,23 @@ async function pruneDeadHolders(
   const alive: WorkspaceLeaseHolder[] = []
   const activeDetails: ProjectActiveInplaceTask[] = []
   let changed = false
+  const nowMs = Date.now()
   for (const h of holders) {
     const meta = await readChatMeta(root, h.chatId)
+    if (meta === null) {
+      if (isPendingMetaHolderAlive(h, nowMs)) {
+        alive.push(h)
+        activeDetails.push({
+          chatId: h.chatId,
+          ...(h.title !== undefined ? { title: h.title } : {}),
+          readonly: h.readonly,
+        })
+      } else {
+        changed = true
+      }
+      continue
+    }
     if (
-      meta === null ||
       meta.archived === true ||
       meta.workspace?.cleanedAt !== undefined ||
       meta.kind !== 'task'
@@ -186,9 +221,10 @@ async function pruneDeadHolders(
       continue
     }
     alive.push(h)
+    const displayTitle = meta.title ?? h.title
     activeDetails.push({
       chatId: h.chatId,
-      ...(meta.title !== undefined ? { title: meta.title } : {}),
+      ...(displayTitle !== undefined ? { title: displayTitle } : {}),
       readonly: h.readonly,
     })
   }
@@ -208,37 +244,52 @@ export async function acquireInplaceLease(
   root: string,
   projectPath: string,
   chatId: string,
-  options: { readonly?: boolean; allowShared?: boolean } = {},
+  options: {
+    readonly?: boolean
+    allowShared?: boolean
+    pendingGraceMs?: number
+    title?: string
+  } = {},
 ): Promise<AcquireLeaseResult> {
   const filePath = leaseFilePath(root, projectPath)
   const readonly = options.readonly === true
   const allowShared = options.allowShared === true
+  const pendingGraceMs = Math.max(0, options.pendingGraceMs ?? DEFAULT_PENDING_META_GRACE_MS)
+  const title =
+    options.title !== undefined && options.title.length > 0 ? options.title : undefined
 
   return withLeaseFileLock(filePath, async () => {
     const existing = await readLeaseFile(filePath)
-    const { alive, activeDetails } = await pruneDeadHolders(root, existing?.holders ?? [])
+    const { alive, activeDetails, changed } = await pruneDeadHolders(root, existing?.holders ?? [])
 
     const alreadyIdx = alive.findIndex(h => h.chatId === chatId)
     if (alreadyIdx >= 0) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath, holders: alive })
+      }
       return { acquired: true, holders: activeDetails }
     }
 
     const activeWriters = alive.filter(h => !h.readonly)
     if (!readonly && !allowShared && activeWriters.length > 0) {
       const writerDetails = activeDetails.filter(d => !d.readonly)
-      if (alive.length !== (existing?.holders.length ?? 0)) {
+      if (changed) {
         await writeJsonAtomic(filePath, { projectPath, holders: alive })
       }
       return { acquired: false, holders: writerDetails }
     }
 
+    const nowMs = Date.now()
     const next: WorkspaceLeaseHolder[] = [
       ...alive,
       {
         chatId,
         readonly,
         ...(allowShared ? { shared: true } : {}),
-        acquiredAt: new Date().toISOString(),
+        acquiredAt: new Date(nowMs).toISOString(),
+        pid: process.pid,
+        pendingUntil: new Date(nowMs + pendingGraceMs).toISOString(),
+        ...(title !== undefined ? { title } : {}),
       },
     ]
     await writeJsonAtomic(filePath, { projectPath, holders: next })
