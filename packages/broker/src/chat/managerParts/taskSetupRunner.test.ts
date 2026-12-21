@@ -86,4 +86,33 @@ describe('runSetupScript', () => {
     await new Promise(resolve => setTimeout(resolve, 100))
     expect(isPidAlive(grandchildPid)).toBe(false)
   })
+
+  it('执行 setupCommand 前自动脱敏敏感环境变量并保留常规变量', async () => {
+    const dir = await makeTempDir()
+    const outFile = join(dir, 'env-check.txt')
+    const ac = new AbortController()
+
+    const result = await runSetupScript({
+      command: `printf 'SAFE=%s|TOKEN=%s|SECRET=%s|KEY=%s|PASS=%s|AUTH=%s' "$STARHIVE_SAFE_FLAG" "$GITHUB_TOKEN" "$APP_SECRET" "$API_KEY" "$DB_PASSWORD" "$CUSTOM_AUTH" > "${outFile}"`,
+      cwd: dir,
+      env: {
+        ...process.env,
+        SHELL: '/bin/sh',
+        STARHIVE_SAFE_FLAG: 'visible',
+        GITHUB_TOKEN: 'ghp_should_not_leak',
+        APP_SECRET: 'sec_should_not_leak',
+        API_KEY: 'key_should_not_leak',
+        DB_PASSWORD: 'pwd_should_not_leak',
+        CUSTOM_AUTH: 'auth_should_not_leak',
+      },
+      timeoutMs: 5_000,
+      signal: ac.signal,
+      onChild: () => undefined,
+      onTail: () => undefined,
+    })
+
+    expect(result.ok).toBe(true)
+    const content = await readFile(outFile, 'utf8')
+    expect(content).toBe('SAFE=visible|TOKEN=|SECRET=|KEY=|PASS=|AUTH=')
+  })
 })

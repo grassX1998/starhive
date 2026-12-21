@@ -7,6 +7,8 @@ import type {
   TaskSetupStageStatus,
 } from '@starhive/protocol'
 
+import { sanitizeSubprocessEnv } from '../../shared/sanitizeEnv.js'
+
 const MAX_SCRIPT_TAIL_LINES = 4
 
 export interface InFlightCreate {
@@ -116,8 +118,9 @@ export async function runSetupScript(options: {
   onChild: (child: ChildProcess | null) => void
   onTail: (tail: string[]) => void
 }): Promise<{ ok: boolean; code: number | null; timedOut: boolean; aborted: boolean; tail: string[] }> {
+  const safeEnv = sanitizeSubprocessEnv(options.env)
   const shell =
-    options.env.SHELL !== undefined && options.env.SHELL.length > 0 ? options.env.SHELL : '/bin/sh'
+    safeEnv.SHELL !== undefined && safeEnv.SHELL.length > 0 ? safeEnv.SHELL : '/bin/sh'
   return new Promise(resolvePromise => {
     let tail: string[] = []
     let timedOut = false
@@ -131,7 +134,7 @@ export async function runSetupScript(options: {
 
     const child = spawn(shell, ['-lc', options.command], {
       cwd: options.cwd,
-      env: options.env,
+      env: safeEnv,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

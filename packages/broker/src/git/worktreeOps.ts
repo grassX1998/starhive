@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { lstat, mkdir, rm } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import { basename, dirname, relative, resolve } from 'node:path'
 
 import type { BrokerReqBody, BrokerResBody } from '@starhive/protocol'
 
@@ -9,6 +9,7 @@ import { withGitAuth, type ResolvedGitAuth } from './gitAuth.js'
 import { parseWorktrees } from './parser.js'
 import {
   copyWorktreeIncludes,
+  isPathWithin,
   isRealPathStrictlyWithin,
   isSignalAborted,
   isValidGitRefName,
@@ -464,33 +465,52 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
     const repoRoot = await deps.resolveRepoTopLevel(root)
     const targetPath = await deps.resolveRoot(input.path, { forbidAncestors: true })
 
-    const { worktrees } = await worktreeList({ root: repoRoot })
-    const [realTargetPath, realRepoRoot] = await Promise.all([
-      resolveExistingRealpath(targetPath),
-      resolveExistingRealpath(repoRoot),
-    ])
-    const resolvedWorktrees = await Promise.all(
-      worktrees.map(async wt => ({
-        wt,
-        realPath: await resolveExistingRealpath(wt.path),
-      })),
-    )
-    const matched = resolvedWorktrees.find(
-      item => resolve(item.wt.path) === targetPath || item.realPath === realTargetPath,
-    )?.wt
-    if (
-      matched?.isMain === true ||
-      resolve(repoRoot) === targetPath ||
-      realRepoRoot === realTargetPath
-    ) {
-      throw new GitError('BAD_REQUEST', '不能移除主工作区目录')
-    }
-    if (matched === undefined && !(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
-      throw new GitError('BAD_REQUEST', `路径不是受管理的 worktree：${targetPath}`)
-    }
-
     const lockKey = await deps.resolveRepoLockKey(repoRoot)
     await deps.serialize(lockKey, async () => {
+      const { worktrees } = await worktreeList({ root: repoRoot })
+      const [realTargetPath, realRepoRoot] = await Promise.all([
+        resolveExistingRealpath(targetPath),
+        resolveExistingRealpath(repoRoot),
+      ])
+      const resolvedWorktrees = await Promise.all(
+        worktrees.map(async wt => ({
+          wt,
+          realPath: await resolveExistingRealpath(wt.path),
+        })),
+      )
+      const matched = resolvedWorktrees.find(
+        item => resolve(item.wt.path) === targetPath || item.realPath === realTargetPath,
+      )?.wt
+      if (
+        matched?.isMain === true ||
+        resolve(repoRoot) === targetPath ||
+        realRepoRoot === realTargetPath
+      ) {
+        throw new GitError('BAD_REQUEST', '不能移除主工作区目录')
+      }
+      if (matched === undefined) {
+        if (!(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
+          throw new GitError('BAD_REQUEST', `路径不是受管理的 worktree：${targetPath}`)
+        }
+        const realWorktreesDir = await resolveExistingRealpath(deps.worktreesDir)
+        const rel = relative(realWorktreesDir, realTargetPath)
+        const segments = rel.split(/[\\/]+/).filter(Boolean)
+        if (segments.length !== 2 || segments.some(seg => seg === '.' || seg === '..')) {
+          throw new GitError(
+            'BAD_REQUEST',
+            `孤儿目录必须为 worktrees 下的 2 级叶子目录：${targetPath}`,
+          )
+        }
+        const containsRegistered = resolvedWorktrees.some(
+          item =>
+            isPathWithin(item.realPath, realTargetPath) ||
+            isPathWithin(resolve(item.wt.path), targetPath),
+        )
+        if (containsRegistered) {
+          throw new GitError('BAD_REQUEST', `目标路径包含已登记的 worktree，拒绝删除：${targetPath}`)
+        }
+      }
+
       const exists = await lstat(targetPath)
         .then(() => true)
         .catch(() => false)
@@ -501,7 +521,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
       }
       if (exists) {
         if (matched === undefined) {
-          // 非 git 登记的孤儿目录（已校验严格位于 worktreesDir 内）：直接递归删除再执行 prune。
+          // 非 git 登记的孤儿目录（已校验严格位于 worktreesDir 2 级叶子路径且不含已登记 worktree）：直接递归删除再执行 prune。
           await rm(targetPath, { recursive: true, force: true })
         } else {
           try {
