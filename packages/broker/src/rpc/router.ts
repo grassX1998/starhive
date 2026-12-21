@@ -39,6 +39,7 @@ import type { ScmManager } from '../scm/manager.js'
 import { assertTaskOrProjectOpNegotiated, requireCodeReviewService } from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
+import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -55,6 +56,7 @@ export type BrokerConfigParams = BrokerResBody<'hello'>['config']['params']
 
 export interface BrokerDispatchContext {
   home: string
+  deniedRoots?: readonly string[]
   toolsEnv?: NodeJS.ProcessEnv
   logger: Logger
   negotiated: readonly BrokerFeature[]
@@ -88,6 +90,14 @@ function requireScm(ctx: BrokerDispatchContext, op: string): ScmManager {
   return ctx.scm
 }
 
+async function assertCwdAllowed(ctx: BrokerDispatchContext, rawCwd: string): Promise<string> {
+  const resolved = ctx.resolveCwd(rawCwd)
+  await assertPathAllowed(resolved, defaultSensitiveRoots(ctx.home, ctx.deniedRoots), {
+    createError: msg => new BrokerRequestError('UNAUTHORIZED', msg),
+  })
+  return resolved
+}
+
 /**
  * Broker 入站 RPC 统一分发器：按能力域路由 40+ 个 gateway→broker 请求并强制执行特性门控。
  */
@@ -106,7 +116,12 @@ export async function dispatchBrokerRequest(
       if (ctx.exec.has(frame.body.execId)) {
         throw new BrokerRequestError('CONFLICT', `exec already running: ${frame.body.execId}`)
       }
-      ctx.exec.start(frame.body)
+      const resolvedCwd =
+        frame.body.cwd !== undefined ? await assertCwdAllowed(ctx, frame.body.cwd) : undefined
+      ctx.exec.start({
+        ...frame.body,
+        ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+      })
       return { execId: frame.body.execId }
     }
     case 'exec.kill': {
@@ -539,7 +554,14 @@ export async function dispatchBrokerRequest(
       }
       if (frame.op === 'flow.remoteCheck') {
         if (!hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'flow.remoteCheck requires bot.v1')
-        return runSanitizedShellCheck(frame.body)
+        const resolvedCwd =
+          frame.body.cwd !== undefined ? await assertCwdAllowed(ctx, frame.body.cwd) : undefined
+        return runSanitizedShellCheck({
+          ...frame.body,
+          ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
+          home: ctx.home,
+          ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+        })
       }
       if (frame.op.startsWith('hostAgent.')) {
         if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)

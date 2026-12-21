@@ -1232,4 +1232,79 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
     }
   })
+
+  it('serializes concurrent inplace task.create across setupCommand and rolls back lease on cancel', async () => {
+    const brokerRoot = await makeDir('sh-broker-inplace-race-')
+    const wtRoot = await makeDir('sh-wt-inplace-race-')
+    const dir = await makeDir('sh-nongit-inplace-race-')
+    const counterFile = join(dir, 'setup-runs.log')
+    await writeFile(join(dir, 'README.md'), 'hello\n')
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const setupCmd = `printf 'x\\n' >> setup-runs.log && sleep 0.25`
+      const [r1, r2] = await Promise.allSettled([
+        h.chat.dispatch('task.create', {
+          opId: 'op-inplace-race-1',
+          projectPath: dir,
+          engine: 'claude',
+          title: '并发任务一',
+          workspaceMode: 'inplace',
+          setupCommand: setupCmd,
+          clientProto: 3,
+        }) as Promise<TaskCreateResponse>,
+        h.chat.dispatch('task.create', {
+          opId: 'op-inplace-race-2',
+          projectPath: dir,
+          engine: 'claude',
+          title: '并发任务二',
+          workspaceMode: 'inplace',
+          setupCommand: setupCmd,
+          clientProto: 3,
+        }) as Promise<TaskCreateResponse>,
+      ])
+
+      const fulfilled = [r1, r2].filter(
+        (r): r is PromiseFulfilledResult<TaskCreateResponse> => r.status === 'fulfilled',
+      )
+      const rejected = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+      expect(fulfilled).toHaveLength(1)
+      expect(rejected).toHaveLength(1)
+      expect(String(rejected[0]!.reason)).toMatch(/INPLACE_LOCKED:/)
+      // setupCommand 只执行了一次，未发生并发双写
+      const lines = (await readFile(counterFile, 'utf8')).trim().split('\n')
+      expect(lines).toHaveLength(1)
+
+      // 归档首个任务后，发起带慢 setupCommand 的任务并在中途取消，租约应自动回滚释放
+      await h.chat.dispatch('task.archive', {
+        chatId: fulfilled[0]!.value.chatId,
+        force: true,
+        clientProto: 3,
+      })
+      const slowSetup = `node -e "setTimeout(()=>{},10000)"`
+      const cancelPromise = h.chat.dispatch('task.create', {
+        opId: 'op-inplace-cancel-1',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        setupCommand: slowSetup,
+        clientProto: 3,
+      })
+      await new Promise(r => setTimeout(r, 120))
+      await h.chat.dispatch('task.cancelSetup', { opId: 'op-inplace-cancel-1' })
+      await expect(cancelPromise).rejects.toThrow(/已取消创建 Task/)
+      expect(await checkInplaceWriteConflict(brokerRoot, dir)).toEqual([])
+
+      // 取消回滚后，新任务可立即获取租约并创建成功
+      const afterCancel = (await h.chat.dispatch('task.create', {
+        opId: 'op-inplace-after-cancel',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(afterCancel.workspace?.mode).toBe('inplace')
+    } finally {
+      await h.cleanup()
+    }
+  })
 })

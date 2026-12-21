@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-import type { BrokerEvtBody } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { BROKER_FEATURES, type BrokerEvtBody, type BrokerRequestFrame } from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { createExecManager, type ExecManager } from './exec.js'
+import { runSanitizedShellCheck } from './cron/gateRunner.js'
+import { buildSanitizedExecEnv, createExecManager, type ExecManager } from './exec.js'
 import { silentLogger } from './log.js'
+import { dispatchBrokerRequest } from './rpc/router.js'
 import { isProcessGroupAlive, shellQuote, waitFor } from './test-helpers.js'
 
 interface Harness {
@@ -144,5 +146,82 @@ describe('ExecManager', () => {
     expect(harness.manager.activeCount()).toBe(0)
     expect(harness.manager.has('bad-cwd')).toBe(false)
     expect(harness.exits).toHaveLength(1)
+  })
+
+  it('strips broker internal sensitive env vars while preserving standard env and explicit input.env', () => {
+    const sanitized = buildSanitizedExecEnv(
+      {
+        PATH: '/usr/bin',
+        HOME: '/home/tester',
+        SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
+        STARHIVE_ADMIN_TOKEN: 'secret-admin',
+        STARHIVE_DEVICE_SECRET: 'secret-device',
+        STARHIVE_SUDO_BRIDGE_TOKEN: 'secret-sudo',
+        STARHIVE_TASK_TOKEN: 'secret-task',
+        STARHIVE_PROVIDER_KEY_OPENAI: 'sk-provider',
+        HEADSCALE_API_KEY: 'hs-key',
+        GITHUB_TOKEN: 'ghp-secret',
+      },
+      { GITHUB_TOKEN: 'explicit-override', CUSTOM_FLAG: '1' },
+    )
+    expect(sanitized.PATH).toBe('/usr/bin')
+    expect(sanitized.HOME).toBe('/home/tester')
+    expect(sanitized.SSH_AUTH_SOCK).toBe('/tmp/ssh-agent.sock')
+    expect(sanitized.STARHIVE_ADMIN_TOKEN).toBeUndefined()
+    expect(sanitized.STARHIVE_DEVICE_SECRET).toBeUndefined()
+    expect(sanitized.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(sanitized.STARHIVE_TASK_TOKEN).toBeUndefined()
+    expect(sanitized.STARHIVE_PROVIDER_KEY_OPENAI).toBeUndefined()
+    expect(sanitized.HEADSCALE_API_KEY).toBeUndefined()
+    expect(sanitized.GITHUB_TOKEN).toBe('explicit-override')
+    expect(sanitized.CUSTOM_FLAG).toBe('1')
+  })
+
+  it('rejects exec.start and flow.remoteCheck when cwd targets broker state dir or symlink to it', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-exec-guard-'))
+    roots.push(base)
+    const homeDir = join(base, 'home')
+    const stateDir = join(base, 'broker', 'state')
+    const stateSub = join(stateDir, 'workspace')
+    await mkdir(homeDir, { recursive: true })
+    await mkdir(stateSub, { recursive: true })
+    const symToState = join(homeDir, 'link-to-state')
+    await symlink(stateDir, symToState)
+
+    const startMock = vi.fn()
+    const ctx = {
+      home: homeDir,
+      deniedRoots: [stateDir],
+      negotiated: BROKER_FEATURES,
+      exec: { has: () => false, start: startMock },
+      resolveCwd: (cwd: string) => resolve(cwd),
+    } as unknown as Parameters<typeof dispatchBrokerRequest>[1]
+
+    for (const badCwd of [stateDir, stateSub, symToState]) {
+      const execFrame: BrokerRequestFrame = {
+        t: 'req',
+        id: 'exec-guard-1',
+        op: 'exec.start',
+        body: { execId: 'e1', cmd: 'pwd', cwd: badCwd },
+      }
+      await expect(dispatchBrokerRequest(execFrame, ctx)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+
+      const checkFrame: BrokerRequestFrame = {
+        t: 'req',
+        id: 'flow-guard-1',
+        op: 'flow.remoteCheck',
+        body: { command: 'pwd', cwd: badCwd },
+      }
+      await expect(dispatchBrokerRequest(checkFrame, ctx)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+
+      await expect(
+        runSanitizedShellCheck({ command: 'pwd', cwd: badCwd, home: homeDir, deniedRoots: [stateDir] }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    }
+    expect(startMock).not.toHaveBeenCalled()
   })
 })

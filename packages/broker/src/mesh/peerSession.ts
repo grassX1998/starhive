@@ -274,6 +274,7 @@ export class PeerSession {
     try {
       result = await dispatchBrokerRequest(frame, {
         home: this.runtime.deps.home,
+        ...(brokerRoot !== null ? { deniedRoots: [join(brokerRoot, 'state')] } : {}),
         toolsEnv: this.runtime.deps.toolsEnv,
         logger: this.runtime.deps.logger,
         negotiated: this.negotiated,

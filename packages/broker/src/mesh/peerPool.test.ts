@@ -1,4 +1,4 @@
-import { Agent as HttpsAgent, createServer as createHttpsServer } from 'node:https'
+import { Agent as HttpsAgent, createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -906,5 +906,42 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
 
     pool.close()
     await vi.waitFor(() => expect(destroySpy.mock.calls.length).toBeGreaterThan(afterRefreshCalls), { timeout: 2_000 })
+  })
+
+  it('PeerServer attaches persistent runtime error listener after listening', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-runtime-err-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const peerId = generateDeviceIdentity('srv-runtime-err')
+    const peerTls = ensureWorkspaceSelfSignedTls({
+      stateDir: join(dir, 'peer'),
+      identity: peerId,
+      persistKey: false,
+    })
+    const warn = vi.fn()
+    const peerServer = new PeerServer({
+      runtime: { createSession: vi.fn() } as unknown as DeviceRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => undefined,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-err',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.135.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: [],
+      }),
+      logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+      pingIntervalMs: 0,
+    })
+    cleanups.push(() => peerServer.close())
+    await peerServer.listen(['127.0.0.1'], 0)
+    const servers = (peerServer as unknown as { servers: Map<string, HttpsServer> }).servers
+    const server = servers.get('127.0.0.1')
+    expect(server).toBeDefined()
+    expect(() => server!.emit('error', new Error('simulated peer runtime error'))).not.toThrow()
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('simulated peer runtime error'))
   })
 })

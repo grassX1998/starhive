@@ -26,7 +26,7 @@ import {
 import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
 import {
   acquireInplaceLease,
-  checkInplaceWriteConflict,
+  DEFAULT_PENDING_META_GRACE_MS,
   releaseInplaceLease,
 } from '../storage/workspaceLease.js'
 import {
@@ -312,21 +312,33 @@ export function createTaskOpHandlers(
             ...(allowAutoApplyCopy ? { autoApplyCopy: true } : {}),
           }
         } else {
-          // inplace 原地主目录执行（带目录写租约冲突防护）
+          // inplace 原地主目录执行（在 setupCommand 前原子占锁，消除 TOCTOU 并发双写）
           stages = updateStageList(stages, 'fetch', 'skipped', { detail: '原地目录模式' })
           stages = updateStageList(stages, 'checkout', 'skipped', { detail: '原地目录模式' })
-          stages = updateStageList(stages, 'files', 'running', { detail: '检查目录写租约' })
+          stages = updateStageList(stages, 'files', 'running', { detail: '获取目录写租约' })
           pushProgress('running')
-          if (!effectiveReadonly && input.allowSharedInplace !== true) {
-            const conflicts = await checkInplaceWriteConflict(root, projectPath)
-            if (conflicts.length > 0) {
-              const holder = conflicts[0]!
-              throw new ChatOpError(
-                'CONFLICT',
-                `INPLACE_LOCKED:${holder.chatId}:${holder.title ?? holder.chatId}`,
-              )
-            }
+          const preallocatedChatId = await ctx.allocateChatId()
+          const preTitle = input.title?.trim().slice(0, 200)
+          const pendingGraceMs =
+            effectiveSetupCommand.length > 0
+              ? ctx.setupScriptTimeoutMs + DEFAULT_PENDING_META_GRACE_MS
+              : DEFAULT_PENDING_META_GRACE_MS
+          const leaseRes = await acquireInplaceLease(root, projectPath, preallocatedChatId, {
+            ...(effectiveReadonly ? { readonly: true } : {}),
+            ...(input.allowSharedInplace !== undefined
+              ? { allowShared: input.allowSharedInplace }
+              : {}),
+            pendingGraceMs,
+            ...(preTitle !== undefined && preTitle.length > 0 ? { title: preTitle } : {}),
+          })
+          if (!leaseRes.acquired) {
+            const holder = leaseRes.holders[0]
+            throw new ChatOpError(
+              'CONFLICT',
+              `INPLACE_LOCKED:${holder?.chatId ?? 'unknown'}:${holder?.title ?? holder?.chatId ?? '活跃任务'}`,
+            )
           }
+          acquiredLeaseChatId = preallocatedChatId
           stages = updateStageList(stages, 'files', 'done', { detail: '使用项目主目录' })
           pushProgress('running')
           taskCwd = projectPath
@@ -394,25 +406,8 @@ export function createTaskOpHandlers(
         stages = updateStageList(stages, 'agent', 'running')
         pushProgress('running')
 
-        const chatId = await ctx.allocateChatId()
+        const chatId = acquiredLeaseChatId ?? (await ctx.allocateChatId())
         createdChatId = chatId
-
-        if (resolvedMode === 'inplace') {
-          const leaseRes = await acquireInplaceLease(root, projectPath, chatId, {
-            ...(effectiveReadonly ? { readonly: true } : {}),
-            ...(input.allowSharedInplace !== undefined
-              ? { allowShared: input.allowSharedInplace }
-              : {}),
-          })
-          if (!leaseRes.acquired) {
-            const holder = leaseRes.holders[0]
-            throw new ChatOpError(
-              'CONFLICT',
-              `INPLACE_LOCKED:${holder?.chatId ?? 'unknown'}:${holder?.title ?? holder?.chatId ?? '活跃任务'}`,
-            )
-          }
-          acquiredLeaseChatId = chatId
-        }
 
         const stamp = now().toISOString()
         const trimmedTitle = input.title?.trim().slice(0, 200)

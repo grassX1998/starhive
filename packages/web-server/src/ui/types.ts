@@ -38,6 +38,7 @@ export interface UiConnectionAuthContext {
   resolvePrincipal?: () => AuthPrincipal | undefined
   verifyAuth?: () => boolean
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  requireWorkspaceWrite?: boolean
 }
 
 export interface UiConnection {
@@ -57,6 +58,14 @@ export interface UiConnection {
   resolvePrincipal?: () => AuthPrincipal | undefined
   verifyAuth?: () => boolean
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
+  requireWorkspaceWrite?: boolean
+}
+
+export function isReadOnlyUiConnection(conn: UiConnection): boolean {
+  const wsInfo = conn.getWorkspaceInfo?.()
+  return conn.requireWorkspaceWrite === true
+    ? wsInfo?.canWrite !== true
+    : wsInfo !== undefined && !wsInfo.canWrite
 }
 
 export interface WatchEntry extends WatchedFile {

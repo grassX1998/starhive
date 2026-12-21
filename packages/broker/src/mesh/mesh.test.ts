@@ -3,7 +3,7 @@ import { createServer as createNetServer, type Server as NetServer } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BROKER_FEATURES, type BrokerEvtBody, type BrokerEvtOp } from '@starhive/protocol'
 
@@ -14,6 +14,7 @@ import { LocalControlServer, sendControlCommand } from './controlSocket.js'
 import { LocalProjectsStore, normalizeLocalProjectPath } from './localProjects.js'
 import { LocalUsageStore } from './localUsage.js'
 import { LocalWebService } from './localWeb.js'
+import { PeerServer } from './peerServer.js'
 import { DeviceRuntime } from './peerSession.js'
 
 describe('Phase 1 broker local stores & control socket', () => {
@@ -281,5 +282,47 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(attach.ticket.length).toBeGreaterThan(10)
     expect(attach.serverPin).toMatch(/^sha256\/\//)
     expect(localWeb.getConfig().config.port).toBe(Number(parsedUrl.port))
+  })
+
+  it('PeerServer.reloadTls omits ca in Zero-Hub mode and includes ca in classic CA mode', () => {
+    const material = {
+      keyPem: 'KEY',
+      certPem: 'CERT',
+      caPem: 'CA',
+      fingerprint: 'fp',
+      expiresAt: new Date().toISOString(),
+    }
+    const zeroHubCtx = vi.fn()
+    const zeroHubServer = new PeerServer({
+      runtime: {} as never,
+      tls: material,
+      isRevoked: () => false,
+      verifyPeerCert: () => 'dev-1',
+      getSummary: () => ({}) as never,
+      logger: silentLogger,
+    })
+    ;(zeroHubServer as unknown as { servers: Map<string, { setSecureContext: typeof zeroHubCtx }> }).servers.set(
+      '127.0.0.1',
+      { setSecureContext: zeroHubCtx },
+    )
+    zeroHubServer.reloadTls(material)
+    expect(zeroHubCtx).toHaveBeenCalledTimes(1)
+    expect(zeroHubCtx.mock.calls[0]?.[0]).not.toHaveProperty('ca')
+
+    const classicCtx = vi.fn()
+    const classicServer = new PeerServer({
+      runtime: {} as never,
+      tls: material,
+      isRevoked: () => false,
+      getSummary: () => ({}) as never,
+      logger: silentLogger,
+    })
+    ;(classicServer as unknown as { servers: Map<string, { setSecureContext: typeof classicCtx }> }).servers.set(
+      '127.0.0.1',
+      { setSecureContext: classicCtx },
+    )
+    classicServer.reloadTls(material)
+    expect(classicCtx).toHaveBeenCalledTimes(1)
+    expect(classicCtx.mock.calls[0]?.[0]).toMatchObject({ ca: 'CA' })
   })
 })

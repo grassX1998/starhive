@@ -6,6 +6,32 @@ import type { BrokerEvtBody, ExecExitReason, ExecStream } from '@starhive/protoc
 import { silentLogger, type Logger } from './log.js'
 import { resolveWindowsDefaultShell } from './sessionBackend.js'
 
+const SENSITIVE_EXEC_ENV_RE =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY|COOKIE|AUTH_TOKEN|AUTH_HEADER|ACCESS_KEY|SESSION_KEY)(?:$|_)/i
+const SENSITIVE_STARHIVE_ENV_RE = /^STARHIVE_.*(?:KEY|TOKEN|SECRET|AUTH|CREDENTIAL|PASS)/i
+
+/**
+ * 构造 `exec.start` 子进程环境变量：
+ * 从 `baseEnv` 剥离 broker 内部凭据与高危密钥变量，同时保留常规基础环境与调用方显式传入的 `extraEnv`。
+ */
+export function buildSanitizedExecEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Record<string, string>,
+): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue
+    if (SENSITIVE_STARHIVE_ENV_RE.test(key) || SENSITIVE_EXEC_ENV_RE.test(key)) continue
+    sanitized[key] = value
+  }
+  if (extraEnv !== undefined) {
+    for (const [key, value] of Object.entries(extraEnv)) {
+      sanitized[key] = value
+    }
+  }
+  return sanitized
+}
+
 /** 按平台解析 exec 命令行：POSIX 走 `bash -lc`，Windows 原生走 `pwsh`/`powershell`/`cmd`。 */
 export function resolveExecShellCommand(
   cmd: string,
@@ -225,7 +251,7 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
       throw new Error(`exec already running: ${input.execId}`)
     }
 
-    const mergedEnv = { ...process.env, ...(input.env ?? {}) }
+    const mergedEnv = buildSanitizedExecEnv(process.env, input.env)
     const shellCmd = resolveExecShellCommand(input.cmd, process.platform, mergedEnv)
     const child = spawn(shellCmd.file, shellCmd.args, {
       detached: shellCmd.detached,

@@ -201,11 +201,12 @@ export class PeerServer {
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
   reloadTls(material: DeviceTlsMaterial): void {
     this.tls = material
+    const useCa = this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
     for (const server of this.servers.values()) {
       server.setSecureContext({
         key: material.keyPem,
         cert: material.certPem,
-        ca: material.caPem,
+        ...(useCa ? { ca: material.caPem } : {}),
         minVersion: 'TLSv1.2',
       })
     }
@@ -324,12 +325,17 @@ export class PeerServer {
       }
       const onListening = (): void => {
         server.off('error', onError)
+        let boundLabel = `${host}:${port}`
+        server.on('error', err => {
+          this.logger.warn(`peer server runtime error on ${boundLabel}: ${String(err)}`)
+        })
         const addr = server.address()
         if (addr === null || typeof addr === 'string') {
           server.close()
           reject(new Error('peer server did not bind TCP address'))
           return
         }
+        boundLabel = `${host}:${addr.port}`
         this.servers.set(host, server)
         resolve(addr.port)
       }

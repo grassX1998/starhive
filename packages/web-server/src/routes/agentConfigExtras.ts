@@ -26,11 +26,11 @@ export interface AgentConfigExtraRouteContext {
 }
 
 function assertCanWrite(
-  principal: AuthPrincipal,
+  _principal: AuthPrincipal,
   info: WorkspaceRuntimeInfo | undefined,
   actionLabel: string,
 ): void {
-  if (info !== undefined && !info.canWrite) {
+  if (info?.canWrite !== true) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
