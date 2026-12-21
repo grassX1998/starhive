@@ -44,6 +44,9 @@ function writeStoredTargetId(botId: string, pageId: string, targetId: string): v
  */
 export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
   const { botId, page, hidden = false, onBackToOverview } = props
+  const isDesktop = typeof window !== 'undefined' && window.__STARHIVE_DESKTOP__ !== undefined
+  const [desktopProxyOrigin, setDesktopProxyOrigin] = useState<string | null>(null)
+  const [loadingProxyOrigin, setLoadingProxyOrigin] = useState(isDesktop)
   const [serverTargets, setServerTargets] = useState<WebProxyPublicTarget[]>([])
   const [loadingTargets, setLoadingTargets] = useState(true)
   const [targetsError, setTargetsError] = useState<string | null>(null)
@@ -57,6 +60,43 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
   const [tokenModalOpen, setTokenModalOpen] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
   const tokenInputRef = useRef<HTMLInputElement | null>(null)
+  const pendingAuthReprobeRef = useRef(false)
+  const iframeLoadCountRef = useRef(0)
+
+  const fetchDesktopProxyOrigin = useCallback(async () => {
+    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
+    if (desktop === undefined) {
+      setDesktopProxyOrigin(null)
+      setLoadingProxyOrigin(false)
+      return
+    }
+    setLoadingProxyOrigin(true)
+    try {
+      const info = await desktop.getBackendInfo()
+      const origin = info.proxyOrigin?.trim()
+      setDesktopProxyOrigin(origin && origin.length > 0 ? origin.replace(/\/$/, '') : null)
+    } catch {
+      setDesktopProxyOrigin(null)
+    } finally {
+      setLoadingProxyOrigin(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isDesktop) return
+    void fetchDesktopProxyOrigin()
+  }, [fetchDesktopProxyOrigin, isDesktop])
+
+  const resolveProxyUrl = useCallback(
+    (mountPath: string, query?: string): string | null => {
+      if (isDesktop) {
+        if (desktopProxyOrigin === null) return null
+        return `${desktopProxyOrigin}${mountPath}${query ?? ''}`
+      }
+      return `${mountPath}${query ?? ''}`
+    },
+    [desktopProxyOrigin, isDesktop],
+  )
 
   const fetchTargets = useCallback(async () => {
     setLoadingTargets(true)
@@ -111,8 +151,10 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     }
     writeStoredTargetId(botId, page.id, activeTarget.id)
     setForceLoadWhenOffline(false)
-    setIframeSrc(activeTarget.mountPath)
-  }, [activeTarget, botId, page.id, selectedId])
+    iframeLoadCountRef.current = 0
+    pendingAuthReprobeRef.current = false
+    setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
+  }, [activeTarget, botId, page.id, resolveProxyUrl, selectedId])
 
   const probeHealth = useCallback(async (targetId: string) => {
     setProbingHealth(true)
@@ -155,19 +197,29 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
   }, [tokenModalOpen])
 
   const handleRefresh = useCallback(() => {
+    if (isDesktop && desktopProxyOrigin === null) {
+      void fetchDesktopProxyOrigin()
+    }
     if (activeTarget === null) {
       void fetchTargets()
       return
     }
-    setIframeSrc(activeTarget.mountPath)
+    setIframeSrc(resolveProxyUrl(activeTarget.mountPath))
     setReloadNonce(n => n + 1)
     void probeHealth(activeTarget.id)
-  }, [activeTarget, fetchTargets, probeHealth])
+  }, [activeTarget, desktopProxyOrigin, fetchDesktopProxyOrigin, fetchTargets, isDesktop, probeHealth, resolveProxyUrl])
 
   const handleOpenInNewTab = useCallback(() => {
     if (activeTarget === null) return
-    window.open(activeTarget.mountPath, '_blank', 'noopener')
-  }, [activeTarget])
+    const fullUrl = resolveProxyUrl(activeTarget.mountPath)
+    if (fullUrl === null) return
+    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
+    if (desktop !== undefined) {
+      void desktop.openExternal(fullUrl)
+      return
+    }
+    window.open(fullUrl, '_blank', 'noopener')
+  }, [activeTarget, resolveProxyUrl])
 
   const handleSubmitToken = useCallback(
     (e: FormEvent) => {
@@ -175,15 +227,32 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (activeTarget === null) return
       const trimmed = tokenInput.trim()
       if (trimmed === '') return
+      const fullUrl = resolveProxyUrl(activeTarget.mountPath, `?token=${encodeURIComponent(trimmed)}`)
+      if (fullUrl === null) return
       // 仅内存态一次性拼接导航，提交后立即清空输入状态，绝不落盘
-      setIframeSrc(`${activeTarget.mountPath}?token=${encodeURIComponent(trimmed)}`)
+      pendingAuthReprobeRef.current = true
+      setIframeSrc(fullUrl)
       setReloadNonce(n => n + 1)
       setForceLoadWhenOffline(true)
       setTokenInput('')
       setTokenModalOpen(false)
     },
-    [activeTarget, tokenInput],
+    [activeTarget, resolveProxyUrl, tokenInput],
   )
+
+  const handleIframeLoad = useCallback(() => {
+    if (activeTarget === null) return
+    const prevLoads = iframeLoadCountRef.current
+    iframeLoadCountRef.current = prevLoads + 1
+    if (pendingAuthReprobeRef.current) {
+      pendingAuthReprobeRef.current = false
+      void probeHealth(activeTarget.id)
+      return
+    }
+    if (prevLoads > 0 && health?.id === activeTarget.id && health.authRequired === true) {
+      void probeHealth(activeTarget.id)
+    }
+  }, [activeTarget, health, probeHealth])
 
   const activeHealth = health !== null && activeTarget !== null && health.id === activeTarget.id ? health : null
   const isOffline = activeHealth !== null && !activeHealth.online
@@ -254,18 +323,19 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
           </button>
           <button
             type="button"
-            className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+            className={`${styles.actionBtn} ${activeHealth?.authRequired === true ? styles.actionBtnAuthAttention : styles.actionBtnPrimary}`}
             data-testid="proxy-embed-token-btn"
-            disabled={activeTarget === null}
+            data-auth-required={activeHealth?.authRequired === true ? 'true' : undefined}
+            disabled={activeTarget === null || (isDesktop && desktopProxyOrigin === null)}
             onClick={() => setTokenModalOpen(true)}
           >
-            Token 授权
+            {activeHealth?.authRequired === true ? '需 Token 授权' : 'Token 授权'}
           </button>
           <button
             type="button"
             className={styles.actionBtn}
             data-testid="proxy-embed-open-tab-btn"
-            disabled={activeTarget === null}
+            disabled={activeTarget === null || (isDesktop && desktopProxyOrigin === null)}
             onClick={handleOpenInNewTab}
           >
             新标签页打开
@@ -333,13 +403,33 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
               </button>
             </div>
           </div>
+        ) : isDesktop && loadingProxyOrigin ? (
+          <div className={styles.stateCard} data-testid="proxy-embed-tunnel-loading">
+            <div className={styles.stateTitle}>正在连接桌面端本地反代隧道…</div>
+          </div>
+        ) : isDesktop && desktopProxyOrigin === null ? (
+          <div className={styles.stateCard} data-testid="proxy-embed-tunnel-unavailable">
+            <div className={styles.stateTitle}>桌面端反代隧道尚未就绪</div>
+            <div className={styles.stateDesc}>请等待本地后端连接完成后重试。</div>
+            <div className={styles.stateActions}>
+              <button
+                type="button"
+                className={`${styles.actionBtn} ${styles.actionBtnPrimary}`}
+                onClick={() => void fetchDesktopProxyOrigin()}
+              >
+                重试连接
+              </button>
+            </div>
+          </div>
         ) : iframeSrc !== null ? (
           <iframe
             key={`${activeTarget.id}-${reloadNonce}`}
             className={styles.iframe}
             src={iframeSrc}
             title={`${page.title} - ${activeTarget.label}`}
+            allow={isDesktop ? 'local-network-access' : undefined}
             data-testid="proxy-embed-iframe"
+            onLoad={handleIframeLoad}
           />
         ) : null}
 

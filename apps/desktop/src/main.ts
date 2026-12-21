@@ -12,7 +12,7 @@ import { DesktopIdentityVault } from './identityVault.js'
 import { attachToLocalBroker, probeLocalBroker, type AttachedLocalBrokerHandle } from './localBrokerProbe.js'
 import { HotBundleStabilityMonitor, createSerialQueue } from './mainLifecycle.js'
 import { DesktopPreferencesStore, attachWindowBoundsPersistence, resolveInitialWindowBounds } from './preferences.js'
-import { DESKTOP_APP_ORIGIN, DESKTOP_APP_SCHEME, DESKTOP_SESSION_COOKIE, DESKTOP_SPLASH_PATH, handleDesktopProtocolRequest, isAllowedDesktopPermission, isAllowedNavigationUrl, rewriteDesktopBackendHeaders } from './protocolHandler.js'
+import { DESKTOP_APP_ORIGIN, DESKTOP_APP_SCHEME, DESKTOP_SESSION_COOKIE, DESKTOP_SPLASH_PATH, handleDesktopProtocolRequest, isAllowedDesktopPermission, isAllowedNavigationUrl, readDesktopProxyCookies, rewriteDesktopBackendHeaders } from './protocolHandler.js'
 import { bootstrapDesktopBackend } from './startup.js'
 import { buildApplicationMenuTemplate, buildTrayIconPng, buildTrayMenuTemplate, isSafeExternalUrl, shouldHideWindowOnClose } from './trayAndMenu.js'
 import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
@@ -246,6 +246,7 @@ async function bootstrap(): Promise<void> {
         if (handle === null || handle.refresh === undefined) return null
         return handle.refresh(opts)
       },
+      getProxyCookies: (targetId, target) => readDesktopProxyCookies(session.defaultSession.cookies, target, targetId),
     }),
   )
 
@@ -454,6 +455,7 @@ async function bootstrap(): Promise<void> {
       bundleSource: activeRuntime.source,
       isPackaged: app.isPackaged,
       wsBaseUrl: target?.wsOrigin ?? null,
+      proxyOrigin: target?.proxyOrigin ?? null,
       mode: target?.mode ?? 'unpaired',
       localBrokerAvailable,
     }

@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 
 import type { DesktopIdentityVault } from './identityVault.js'
+import { connectPinnedLoopbackTls } from './localBrokerProbe.js'
+import { startPinnedWsTunnel, type LocalBrokerUpstream } from './localBrokerTunnel.js'
 import { DESKTOP_SESSION_COOKIE } from './protocolHandler.js'
 import type {
   DesktopBackendTarget,
@@ -54,6 +56,7 @@ export class DesktopHostManager {
   private version: string
   private child: ChildProcess | null = null
   private target: DesktopBackendTarget | null = null
+  private proxyTunnel: { port: number; close: () => Promise<void> } | null = null
   private stopping = false
   private stderrTail = ''
   private lifecycleChain: Promise<void> = Promise.resolve()
@@ -182,21 +185,49 @@ export class DesktopHostManager {
         }
 
         if (msg.type === 'ready' && typeof msg.port === 'number' && typeof msg.origin === 'string') {
+          const readyPort = msg.port
+          const readyOrigin = msg.origin
+          const readyMode = msg.mode ?? 'unpaired'
+          const readyWorkspaceId = msg.workspaceId
+          const readyDeviceId = msg.deviceId
           const cookieHeader = `${DESKTOP_SESSION_COOKIE}=${secret}`
-          const backend: DesktopBackendTarget = {
-            port: msg.port,
-            origin: msg.origin,
-            wsOrigin: `ws://127.0.0.1:${msg.port}`,
-            wsPort: msg.port,
-            mode: msg.mode ?? 'unpaired',
-            cookieHeader,
-            wsCookieHeader: cookieHeader,
+          const upstream: LocalBrokerUpstream = {
+            port: readyPort,
+            origin: readyOrigin,
             backendProtocol: 'http:',
-            ...(msg.workspaceId !== undefined ? { workspaceId: msg.workspaceId } : {}),
-            ...(msg.deviceId !== undefined ? { deviceId: msg.deviceId } : {}),
+            cookieHeader,
           }
-          this.target = backend
-          settleResolve(backend)
+          void startPinnedWsTunnel({
+            getUpstream: () => upstream,
+            refreshUpstream: async () => upstream,
+            connectPinnedTls: connectPinnedLoopbackTls,
+            wsSecret: secret,
+          })
+            .then(tunnel => {
+              if (this.child !== child || this.stopping) {
+                void tunnel.close().catch(() => undefined)
+                return
+              }
+              this.proxyTunnel = tunnel
+              const backend: DesktopBackendTarget = {
+                port: readyPort,
+                origin: readyOrigin,
+                wsOrigin: `ws://127.0.0.1:${readyPort}`,
+                wsPort: readyPort,
+                proxyOrigin: `http://127.0.0.1:${tunnel.port}`,
+                mode: readyMode,
+                cookieHeader,
+                wsCookieHeader: cookieHeader,
+                backendProtocol: 'http:',
+                ...(readyWorkspaceId !== undefined ? { workspaceId: readyWorkspaceId } : {}),
+                ...(readyDeviceId !== undefined ? { deviceId: readyDeviceId } : {}),
+              }
+              this.target = backend
+              settleResolve(backend)
+            })
+            .catch(err => {
+              settleReject(err instanceof Error ? err : new Error(String(err)))
+            })
           return
         }
 
@@ -250,6 +281,9 @@ export class DesktopHostManager {
         if (this.child === child) {
           this.child = null
           this.target = null
+          const tunnel = this.proxyTunnel
+          this.proxyTunnel = null
+          if (tunnel !== null) void tunnel.close().catch(() => undefined)
         }
         if (!settled) {
           settleReject(
@@ -267,6 +301,11 @@ export class DesktopHostManager {
   }
 
   private async stopUnlocked(): Promise<void> {
+    const tunnel = this.proxyTunnel
+    this.proxyTunnel = null
+    if (tunnel !== null) {
+      await tunnel.close().catch(() => undefined)
+    }
     const child = this.child
     if (child === null) return
     this.stopping = true

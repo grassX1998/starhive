@@ -447,6 +447,7 @@ export async function attachToLocalBroker(input: {
     origin: upstream.origin,
     wsOrigin: `ws://127.0.0.1:${tunnel.port}`,
     wsPort: tunnel.port,
+    proxyOrigin: `http://127.0.0.1:${tunnel.port}`,
     mode: 'attached',
     cookieHeader: upstream.cookieHeader,
     wsCookieHeader: `${WS_TUNNEL_COOKIE_NAME}=${wsSecret}`,

@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http'
 import { extname, normalize, resolve, sep } from 'node:path'
 
 import { connectPinnedLoopbackTls } from './localBrokerProbe.js'
+import { extractNonStarhiveCookies } from './proxyTunnelUtils.js'
 import type { DesktopBackendTarget } from './types.js'
 
 export const DESKTOP_APP_SCHEME = 'starhive-app'
@@ -12,7 +13,7 @@ export const DESKTOP_APP_ORIGIN = `${DESKTOP_APP_SCHEME}://${DESKTOP_APP_HOST}`
 export const DESKTOP_SPLASH_PATH = '/__desktop/splash'
 export const DESKTOP_SESSION_COOKIE = 'starhive_desktop_session'
 
-/** 桌面应用内置协议安全策略（兼容内联样式/脚本、Mermaid SVG/data URI 与回环 WS）。 */
+/** 桌面应用内置协议安全策略（兼容内联样式/脚本、Mermaid SVG/data URI、回环 WS 与受控反代 iframe）。 */
 export const DESKTOP_APP_CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' blob:",
@@ -21,6 +22,7 @@ export const DESKTOP_APP_CSP = [
   "font-src 'self' data:",
   "worker-src 'self' blob:",
   "connect-src 'self' ws://127.0.0.1:*",
+  "frame-src 'self' http://127.0.0.1:*",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -53,6 +55,8 @@ const ALLOWED_DESKTOP_PERMISSIONS = new Set([
   'clipboard-sanitized-write',
   'clipboard-write',
   'clipboard-read',
+  'local-network-access',
+  'loopback-network',
 ])
 
 /** 严格导航白名单：仅允许停留在 `starhive-app://app`，彻底禁止 `file://` 等本地文件导航。 */
@@ -165,6 +169,29 @@ export function isAllowedDesktopApiWriteRequest(request: Request): boolean {
  *   由主进程内存注入认证 Cookie 并重写同源 `Host`/`Origin`，剥离响应 `set-cookie` 确保零凭据落入 Chromium Cookie Store；
  * - 其余 `GET`/`HEAD` 路径异步从打包 `webDir` 提供静态 SPA 资源。
  */
+const PROXY_HEALTH_PATH_RE = /^\/api\/proxy\/targets\/([a-z0-9][a-z0-9-]{0,47})\/health$/
+
+export interface SessionCookiesLike {
+  get(filter: { url: string }): Promise<Array<{ name: string; value: string }>>
+}
+
+/** 从 Electron Chromium Cookie Store 读取指定 `/proxy/<id>/` 下的非 `starhive_*` 上游应用 Cookie，供健康探活透传。 */
+export async function readDesktopProxyCookies(
+  sessionCookies: SessionCookiesLike,
+  target: DesktopBackendTarget,
+  targetId: string,
+): Promise<string | undefined> {
+  if (!target.proxyOrigin) return undefined
+  const url = `${target.proxyOrigin.replace(/\/$/, '')}/proxy/${encodeURIComponent(targetId)}/`
+  try {
+    const cookies = await sessionCookies.get({ url })
+    const raw = cookies.map(c => `${c.name}=${c.value}`).join('; ')
+    return extractNonStarhiveCookies(raw)
+  } catch {
+    return undefined
+  }
+}
+
 export async function handleDesktopProtocolRequest(
   request: Request,
   options: {
@@ -174,6 +201,8 @@ export async function handleDesktopProtocolRequest(
     getTarget: () => DesktopBackendTarget | null
     /** 可选：模式 A 挂载本机 broker 发生 401 或端口/证书变化时自动重新挂载刷新目标。 */
     refreshTarget?: (options?: { staleCookie?: string }) => Promise<DesktopBackendTarget | null>
+    /** 可选：桌面端 `/api/proxy/targets/:id/health` 探活时读取对应回环隧道下的上游应用 Cookie。 */
+    getProxyCookies?: (targetId: string, target: DesktopBackendTarget) => Promise<string | undefined>
   },
 ): Promise<Response> {
   let url: URL
@@ -228,7 +257,15 @@ export async function handleDesktopProtocolRequest(
         { status: 503, headers: { 'content-type': 'application/json; charset=utf-8' } },
       )
     }
-    return proxyApiRequestToBackend(request, url, target, options.refreshTarget)
+    let extraCookieHeader: string | undefined
+    if (method === 'GET' && options.getProxyCookies !== undefined) {
+      const healthMatch = PROXY_HEALTH_PATH_RE.exec(url.pathname)
+      if (healthMatch !== null) {
+        const rawExtra = await options.getProxyCookies(healthMatch[1]!, target).catch(() => undefined)
+        extraCookieHeader = extractNonStarhiveCookies(rawExtra)
+      }
+    }
+    return proxyApiRequestToBackend(request, url, target, options.refreshTarget, extraCookieHeader)
   }
 
   if (method !== 'GET' && method !== 'HEAD') {
@@ -286,12 +323,17 @@ async function sendProxyApiRequestOnce(
   baseHeaders: Record<string, string>,
   bodyBuf: Buffer | undefined,
   target: DesktopBackendTarget,
+  extraCookieHeader?: string,
 ): Promise<ProxyAttemptResult> {
+  const cookieHeader =
+    extraCookieHeader !== undefined && extraCookieHeader.length > 0
+      ? `${target.cookieHeader}; ${extraCookieHeader}`
+      : target.cookieHeader
   const forwardHeaders: Record<string, string> = {
     ...baseHeaders,
     host: `127.0.0.1:${target.port}`,
     origin: target.origin,
-    cookie: target.cookieHeader,
+    cookie: cookieHeader,
   }
 
   let verifiedSocket: Awaited<ReturnType<typeof connectPinnedLoopbackTls>> | undefined
@@ -391,6 +433,7 @@ async function proxyApiRequestToBackend(
   url: URL,
   target: DesktopBackendTarget,
   refreshTarget?: (options?: { staleCookie?: string }) => Promise<DesktopBackendTarget | null>,
+  extraCookieHeader?: string,
 ): Promise<Response> {
   const method = request.method.toUpperCase()
   const bodyBuf =
@@ -405,7 +448,7 @@ async function proxyApiRequestToBackend(
     baseHeaders['content-length'] = String(bodyBuf.byteLength)
   }
 
-  const first = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, target)
+  const first = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, target, extraCookieHeader)
   if (first.kind === 'ok' || refreshTarget === undefined || target.mode !== 'attached') {
     return first.response
   }
@@ -426,7 +469,7 @@ async function proxyApiRequestToBackend(
     return first.response
   }
 
-  const second = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, refreshed)
+  const second = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, refreshed, extraCookieHeader)
   if (second.kind !== 'unauthorized') {
     return second.response
   }
@@ -442,7 +485,7 @@ async function proxyApiRequestToBackend(
   if (forcedRefreshed === null) {
     return buildLocalBrokerRestartingResponse()
   }
-  const third = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, forcedRefreshed)
+  const third = await sendProxyApiRequestOnce(method, url, baseHeaders, bodyBuf, forcedRefreshed, extraCookieHeader)
   if (third.kind === 'unauthorized') {
     return buildLocalBrokerRestartingResponse()
   }
