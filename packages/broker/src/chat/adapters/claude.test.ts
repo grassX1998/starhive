@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   chatCompactionEventSchema,
@@ -3340,5 +3340,56 @@ describe('claude adapter：子代理', () => {
     await adapter.close()
     await startPromise
     expect(spawnedCount).toBe(0)
+  })
+
+  it('resultChain 单次回调抛错后不会毒化后续帧与轮次，且告警日志已脱敏', async () => {
+    const fake = createFakeChild()
+    const adapter = createClaudeAdapter({ env: process.env, spawn: () => fake.child, contextUsageTimeoutMs: 50 })
+    const controller = new AbortController()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    await adapter.start({
+      chatId: 'claude-chain-recover',
+      cwd: process.cwd(),
+      mode: 'default',
+      runtime: {
+        ...fakeRuntime(join(tmpdir(), 'claude-adapter-chain-recover')),
+        env: { ANTHROPIC_API_KEY: 'sk-ant-chain-secret-777' },
+      },
+      signal: controller.signal,
+    })
+    const session: FakeSession = { fake, adapter, controller, iterator: adapter.events()[Symbol.asyncIterator]() }
+    try {
+      const host = (adapter as unknown as {
+        lifecycleHost(): { enqueueResultFrame(run: () => Promise<void>): void; runAfterResults(run: () => void): void }
+        resultsInFlight: number
+      })
+      // 模拟单次 result_frame 抛错（携带敏感密钥）与随后排队帧同步抛错
+      host.lifecycleHost().enqueueResultFrame(async () => {
+        throw new Error('boom with sk-ant-chain-secret-777')
+      })
+      host.lifecycleHost().runAfterResults(() => {
+        throw new Error('after_results boom sk-ant-chain-secret-777')
+      })
+
+      await waitFor(() => host.resultsInFlight === 0, 2_000)
+      expect(warnSpy).toHaveBeenCalled()
+      for (const call of warnSpy.mock.calls) {
+        expect(call.join(' ')).not.toContain('sk-ant-chain-secret-777')
+      }
+
+      // 下一轮正常消息与 result 帧仍能完整通过 resultChain 执行并产出 turn_finished
+      await session.adapter.send({ text: 'after error', attachments: [] })
+      emitAll(session.fake, [
+        { type: 'system', subtype: 'init', session_id: BG.session, model: 'group/main' },
+        { type: 'stream_event', session_id: BG.session, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'recovered' } } },
+        { type: 'result', subtype: 'success', is_error: false, result: 'recovered', session_id: BG.session },
+      ])
+      const events = await collectUntil(session.iterator, event => event.type === 'turn_finished')
+      expect(events.some(e => e.type === 'text_delta' && e.text === 'recovered')).toBe(true)
+      expect(events.some(e => e.type === 'turn_finished' && e.state === 'completed')).toBe(true)
+    } finally {
+      warnSpy.mockRestore()
+      await stopFakeSession(session)
+    }
   })
 })

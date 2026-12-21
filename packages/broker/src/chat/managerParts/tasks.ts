@@ -49,6 +49,7 @@ import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 export type { TaskArchiveInternalInput }
 
 const MAX_COMPLETED_OPS = 200
+const CANCEL_SETUP_WAIT_TIMEOUT_MS = 15_000
 
 export interface TaskOpHandlers {
   handleTaskCreate(body: unknown): Promise<TaskCreateResponse>
@@ -565,6 +566,15 @@ export function createTaskOpHandlers(
     entry.cancelRequested = true
     entry.controller.abort()
     killChildGroup(entry.child)
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        entry.promise.catch(() => undefined),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, CANCEL_SETUP_WAIT_TIMEOUT_MS); timer.unref?.() }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
     return { cancelled: true }
   }
 

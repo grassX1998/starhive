@@ -243,6 +243,7 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
       record.killTimer = null
       if (!record.finished) signalProcessGroup(record, 'SIGKILL')
     }, killGraceMs)
+    record.killTimer.unref?.()
   }
 
   function start(input: StartExecInput): void {
@@ -303,6 +304,7 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
         record.killReason ??= 'timeout'
         terminate(record)
       }, timeoutMs)
+      record.timeoutTimer.unref?.()
     }
   }
 

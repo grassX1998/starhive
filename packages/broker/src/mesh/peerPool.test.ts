@@ -1,4 +1,4 @@
-import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { Agent as HttpsAgent, createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -708,6 +708,204 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     expect(res).toEqual({})
     expect(receivedOps).toEqual(['broker.directUpdate'])
     expect(legacy1002Count).toBe(0)
+  })
+
+  it('pauses reconnect while 403 revoke proof verification is pending (including syncDirectory) and handles invalid vs verified proof', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-403-race-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('self-403')
+    const peerId = generateDeviceIdentity('peer-403')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    let attemptCount = 0
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (_req, res) => { res.writeHead(404).end() },
+    )
+    server.on('upgrade', (_req, socket) => {
+      attemptCount += 1
+      socket.write(
+        `HTTP/1.1 403 Forbidden\r\n${REVOKE_PROOF_HEADER}: signed-proof-${attemptCount}\r\nConnection: close\r\n\r\n`,
+      )
+      socket.destroy()
+    })
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    const resolvers: Array<(verified: boolean) => void> = []
+    let selfRevokedCount = 0
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      reconnectMinMs: 25,
+      reconnectMaxMs: 50,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+        onRevokeProof: () => new Promise<boolean>(resolve => { resolvers.push(resolve) }),
+        onSelfRevoked: () => { selfRevokedCount += 1 },
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    const doc: PeerDirectoryDocument = {
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'peer-403',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.135.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    }
+
+    pool.setActive(true)
+    pool.syncDirectory(doc)
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1), { timeout: 2_000 })
+
+    // 慢验签期间即便超过 reconnectMinMs 且多次触发 syncDirectory，也不得二次重连
+    await new Promise(r => setTimeout(r, 80))
+    pool.syncDirectory(doc)
+    await new Promise(r => setTimeout(r, 50))
+    expect(attemptCount).toBe(1)
+    expect(selfRevokedCount).toBe(0)
+
+    // 第一次验签返回 false：恢复退避重连，发起第 2 次连接
+    resolvers[0]!(false)
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2), { timeout: 2_000 })
+    expect(attemptCount).toBe(2)
+
+    // 第二次验签返回 true：触发 onSelfRevoked 且不再重连
+    resolvers[1]!(true)
+    await vi.waitFor(() => expect(selfRevokedCount).toBe(1), { timeout: 2_000 })
+    await new Promise(r => setTimeout(r, 90))
+    expect(attemptCount).toBe(2)
+  })
+
+  it('destroys HttpsAgent on websocket close and refreshPeerInfo completion', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-agent-destroy-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('self-destroy')
+    const peerId = generateDeviceIdentity('peer-destroy')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (req, res) => {
+        if (req.url === '/peer/info') {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({
+            device: {
+              deviceId: peerId.deviceId,
+              hostname: 'peer-destroy',
+              os: 'linux',
+              arch: 'x64',
+              version: '0.135.0',
+              status: 'online',
+              lastSeenAt: new Date().toISOString(),
+              caps: [],
+            },
+          }))
+          return
+        }
+        res.writeHead(404).end()
+      },
+    )
+    const wss = new WebSocketServer({ server, path: '/ws/peer' })
+    cleanups.push(async () => {
+      wss.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    const destroySpy = vi.spyOn(HttpsAgent.prototype, 'destroy')
+    cleanups.push(() => destroySpy.mockRestore())
+
+    let refreshed = false
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerInfoRefreshed: () => { refreshed = true },
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'peer-destroy',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.135.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    expect(await pool.ensureConnected(peerId.deviceId, 3_000)).toBe(true)
+    await vi.waitFor(() => expect(refreshed).toBe(true), { timeout: 2_000 })
+    const afterRefreshCalls = destroySpy.mock.calls.length
+    expect(afterRefreshCalls).toBeGreaterThanOrEqual(1)
+
+    pool.close()
+    await vi.waitFor(() => expect(destroySpy.mock.calls.length).toBeGreaterThan(afterRefreshCalls), { timeout: 2_000 })
   })
 
   it('PeerServer attaches persistent runtime error listener after listening', async () => {

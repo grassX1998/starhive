@@ -70,6 +70,7 @@ export function createPeerHttpsAgent(
     cert: tls.certPem,
     key: tls.keyPem,
     rejectUnauthorized: true,
+    keepAlive: false,
     // 强制核验远端证书的 SPIFFE URI 等于目标 deviceId，杜绝合法证书跨设备冒充！
     checkServerIdentity: (_host, cert) => {
       const pem = cert.raw

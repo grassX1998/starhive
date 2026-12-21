@@ -241,6 +241,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         runtime.connectWaiters = runtime.connectWaiters.filter(item => item.timer !== timer)
         reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务未能连接 broker'))
       }, connectTimeoutMs)
+      timer.unref?.()
       runtime.connectWaiters.push({ resolve, reject, timer })
     })
   }
@@ -509,6 +510,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
           reject(new ChatOpError('TIMEOUT', `chat host op ${op} timed out`))
         }
       }, effectiveTimeoutMs)
+      timer.unref?.()
       runtime.pendingOps.set(id, { resolve, reject, timer })
       if (!sendHostMessage(runtime, { t: 'op', id, op, body, deadlineMs })) {
         runtime.pendingOps.delete(id)
@@ -563,6 +565,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         pending.catch(() => undefined),
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
         }),
       ])
     } finally {
