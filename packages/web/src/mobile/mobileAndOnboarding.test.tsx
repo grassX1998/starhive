@@ -306,6 +306,13 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         arch: 'x64',
         version: '0.26.0',
         status: 'online',
+        engines: {
+          agy: { status: 'ready', activeVersion: '1.0.0' },
+          claude: { status: 'ready', activeVersion: '1.0.0' },
+          codex: { status: 'missing' },
+          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
+        },
         lastSeenAt: '2026-12-02T00:00:00.000Z',
       },
       {
@@ -315,6 +322,12 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         arch: 'x64',
         version: '0.26.0',
         status: 'online',
+        engines: {
+          claude: { status: 'missing' },
+          codex: { status: 'ready', activeVersion: '1.0.0' },
+          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
+        },
         lastSeenAt: '2026-12-02T00:00:00.000Z',
       },
     ]
@@ -373,10 +386,15 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const cards = screen.getAllByRole('button').filter(b => b.className.includes('m-card'))
     expect(cards[0]?.textContent).toContain('待审批部署任务')
 
-    // Open FAB Bottom Sheet -> default engine is agy, pressing Android back button MUST close sheet first!
+    // Open FAB Bottom Sheet -> default engine is agy, filtered by device.engines; switching device falls back to its ready engine
     fireEvent.click(screen.getByTestId('mobile-fab-new'))
     expect(screen.getByRole('dialog', { name: '新建任务 / 对话' })).toBeTruthy()
-    expect((screen.getByLabelText('选择引擎') as HTMLSelectElement).value).toBe('agy')
+    const engineSelect = screen.getByLabelText('选择引擎') as HTMLSelectElement
+    expect(engineSelect.value).toBe('agy')
+    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['agy', 'claude'])
+    fireEvent.change(screen.getByLabelText('选择设备'), { target: { value: 'dev-win' } })
+    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['codex'])
+    expect(engineSelect.value).toBe('codex')
     expect(registeredBack).not.toBeNull()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {

@@ -251,4 +251,110 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
       expect(onOpenProjectChat).toHaveBeenCalledWith('dev-1\u0000/repo/demo', 'miss-1')
     })
   })
+
+  it('quickApproveChat 对高危命令执行层二次拦截，拒绝静默放行并跳转对话内确认', async () => {
+    const approveChat = vi.fn(async () => undefined)
+    const getBoard = vi.fn(async () => ({
+      board: {
+        activeTasks: [],
+        pendingDecisions: [
+          {
+            chatId: 'chat-danger-1',
+            taskTitle: '强推分支',
+            projectPath: '/repo/demo',
+            kind: 'approval' as const,
+            requestId: 'req-danger-1',
+            summary: '强制推送远程分支',
+            tool: 'Bash',
+            command: 'git push origin main --force',
+          },
+        ],
+        pendingTaskConfirmations: [],
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+    }))
+    const connection = {
+      subscribe: vi.fn(() => () => undefined),
+      approveChat,
+      hostAgent: {
+        listProposals: vi.fn(async () => ({ proposals: [] })),
+        get: getBoard,
+      },
+    } as unknown as UiConnection
+    const onOpenProjectChat = vi.fn()
+    const onToast = vi.fn()
+    const api = {
+      getWorkspaceStatus: vi.fn(async () => ({ canWrite: true, isRoot: true, pendingRequests: [] })),
+    } as unknown as ApiClient
+    const devices = [DEVICE]
+    const dangerChat = {
+      chatId: 'chat-danger-1',
+      engine: 'claude' as const,
+      cwd: '/repo/demo',
+      mode: 'default' as const,
+      title: '强推分支',
+      turnState: 'idle' as const,
+      pendingApprovals: 1,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:00:00.000Z',
+      lastSeq: 2,
+    }
+    const chatsByDevice = { 'dev-1': [dangerChat] }
+
+    function DangerHarness() {
+      const inbox = useHostAgentInbox({
+        api,
+        auth: 'authed',
+        connection,
+        connectionOpen: true,
+        devices,
+        chatsByDevice,
+        onOpenProjectChat,
+        onToast,
+      })
+      const preview = inbox.approvalPreviewsByChat['dev-1\u0000chat-danger-1']
+      return (
+        <div>
+          <span data-testid="danger-cmd">{preview?.command ?? ''}</span>
+          <button
+            type="button"
+            data-testid="danger-approve-btn"
+            onClick={() =>
+              void inbox.quickApproveChat(
+                {
+                  hotkeyId: 'chat-danger-1',
+                  projectKey: 'dev-1\u0000/repo/demo',
+                  projectName: 'demo',
+                  projectPath: '/repo/demo',
+                  duplicateProject: false,
+                  device: DEVICE,
+                  offline: false,
+                  chat: dangerChat,
+                  bucket: 'attention',
+                  attentionKind: 'waiting',
+                  merged: false,
+                  unread: false,
+                  promotedSession: false,
+                },
+                'once',
+              )
+            }
+          >
+            允许
+          </button>
+        </div>
+      )
+    }
+
+    render(<DangerHarness />)
+    await waitFor(() =>
+      expect(screen.getByTestId('danger-cmd').textContent).toBe('git push origin main --force'),
+    )
+    fireEvent.click(screen.getByTestId('danger-approve-btn'))
+    await waitFor(() => {
+      expect(approveChat).not.toHaveBeenCalled()
+      expect(onOpenProjectChat).toHaveBeenCalledWith('dev-1\u0000/repo/demo', 'chat-danger-1')
+      expect(onToast).toHaveBeenCalledWith('高风险操作请在对话内确认')
+    })
+  })
 })

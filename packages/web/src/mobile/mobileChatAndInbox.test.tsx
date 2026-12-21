@@ -22,6 +22,9 @@ import {
   type HostAttentionExplicitItem,
 } from './MobileInboxView'
 import { MobileShell } from './MobileShell'
+import { countMobilePendingApprovals } from './mobileShellHelpers'
+import { MobileTasksView } from './MobileTasksView'
+import { quickApproveMobileChat } from './useMobileHostConfirmations'
 
 afterEach(() => {
   cleanup()
@@ -329,6 +332,15 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         projects={[]}
         chatsByDevice={{ 'dev-1': [urgentChat] }}
         attentionItems={attentionItems}
+        chatApprovalPreviews={{
+          'dev-1\u0000c-urgent': {
+            requestId: 'req-safe-1',
+            kind: 'approval',
+            tool: 'Bash',
+            command: 'pnpm test',
+            summary: '运行发布前检查',
+          },
+        }}
         canWrite
         now={Date.now()}
         connectionPhase="open"
@@ -339,6 +351,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       />,
     )
 
+    expect(screen.getByTestId('mobile-approval-summary-c-urgent')).toHaveTextContent('Bash: pnpm test')
     fireEvent.click(screen.getByTestId('mobile-inline-approve-join-req-m1'))
     await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-m1', 'Phone-X'))
 
@@ -591,5 +604,228 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     await waitFor(() => expect(openTailscaleApp).toHaveBeenCalledTimes(1))
 
     delete window.__STARHIVE_ANDROID__
+  })
+
+  it('移动端 Inbox / Tasks / quickApproveMobileChat 对高危与无摘要审批执行双重 Fail-Closed 门禁', async () => {
+    const onOpenChat = vi.fn()
+    const onQuickApproveChat = vi.fn(async () => undefined)
+    const highRiskChat: ChatSummary = {
+      chatId: 'c-high-cmd',
+      engine: 'claude',
+      cwd: '/repo',
+      mode: 'default',
+      title: '清理磁盘',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 3,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    }
+    const noPreviewChat: ChatSummary = {
+      ...highRiskChat,
+      chatId: 'c-no-preview',
+      title: '未知审批',
+    }
+    const previews = {
+      'dev-1\u0000c-high-cmd': {
+        requestId: 'req-rm',
+        kind: 'approval' as const,
+        tool: 'Bash',
+        command: 'rm -rf /var/data',
+        summary: '删除数据目录',
+      },
+    }
+
+    render(
+      <MobileInboxView
+        devices={[DEV]}
+        projects={[]}
+        chatsByDevice={{ 'dev-1': [highRiskChat, noPreviewChat] }}
+        chatApprovalPreviews={previews}
+        canWrite
+        now={Date.now()}
+        connectionPhase="open"
+        onOpenChat={onOpenChat}
+        onCreateChat={vi.fn(async () => undefined)}
+        onQuickApproveChat={onQuickApproveChat}
+      />,
+    )
+
+    // 高危审批：展示摘要与高风险徽标，禁用原地「允许本次」，改为「进入详情确认」并保留「拒绝」
+    expect(screen.getByTestId('mobile-approval-summary-c-high-cmd')).toHaveTextContent('rm -rf /var/data')
+    expect(screen.getByTestId('mobile-approval-high-risk-c-high-cmd')).toHaveTextContent('高风险')
+    expect(screen.queryByTestId('mobile-inline-approve-chat-c-high-cmd')).toBeNull()
+    expect(screen.getByTestId('mobile-inline-open-detail-c-high-cmd')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-inline-reject-chat-c-high-cmd')).toBeInTheDocument()
+    // 无预览摘要：Fail-Closed 禁用原地「允许本次」
+    expect(screen.queryByTestId('mobile-inline-approve-chat-c-no-preview')).toBeNull()
+    expect(screen.getByTestId('mobile-inline-open-detail-c-no-preview')).toBeInTheDocument()
+
+    // MobileTasksView 同样拦截高危命令
+    cleanup()
+    render(
+      <MobileTasksView
+        devices={[DEV]}
+        projects={[]}
+        chatsByDevice={{ 'dev-1': [highRiskChat] }}
+        chatApprovalPreviews={previews}
+        canWrite
+        now={Date.now()}
+        onOpenChat={onOpenChat}
+        onCreateChat={vi.fn(async () => undefined)}
+        onQuickApproveChat={onQuickApproveChat}
+      />,
+    )
+    expect(screen.getByTestId('mobile-task-high-risk-c-high-cmd')).toHaveTextContent('高风险')
+    expect(screen.getByTestId('mobile-task-approval-summary-c-high-cmd')).toHaveTextContent('rm -rf /var/data')
+    expect(screen.queryByTestId('mobile-task-approve-chat-c-high-cmd')).toBeNull()
+    expect(screen.getByTestId('mobile-task-open-detail-c-high-cmd')).toBeInTheDocument()
+
+    // 执行层 quickApproveMobileChat 二次拦截高危 once
+    const approveChat = vi.fn(async () => undefined)
+    const onToast = vi.fn()
+    const onOpenMobileChat = vi.fn()
+    let listener: ((ev: unknown) => void) | null = null
+    const conn = {
+      subscribe: vi.fn((fn: (ev: unknown) => void) => {
+        listener = fn
+        return () => {
+          listener = null
+        }
+      }),
+      subscribeChat: vi.fn(async () => {
+        listener?.({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: 'c-high-cmd',
+          seq: 1,
+          event: {
+            type: 'snapshot',
+            pending: [
+              {
+                type: 'approval_req',
+                requestId: 'req-rm',
+                kind: 'command',
+                tool: 'Bash',
+                command: 'rm -rf /var/data',
+                summary: '删除数据目录',
+                choices: ['once', 'reject'],
+              },
+            ],
+          },
+        })
+        return { subscriptionId: 'sub-1', replayTo: 1 }
+      }),
+      unsubscribeChat: vi.fn(async () => undefined),
+      approveChat,
+    } as unknown as UiConnection
+
+    await quickApproveMobileChat({
+      connection: conn,
+      deviceId: 'dev-1',
+      chat: highRiskChat,
+      decision: 'once',
+      bridge: { haptic: vi.fn() } as never,
+      onOpenChat: onOpenMobileChat,
+      onRefreshChats: vi.fn(),
+      onToast,
+    })
+    expect(approveChat).not.toHaveBeenCalled()
+    expect(onOpenMobileChat).toHaveBeenCalledTimes(1)
+    expect(onToast).toHaveBeenCalledWith('高风险操作请在对话内确认')
+  })
+
+  it('countMobilePendingApprovals 与 countBadgeAttentionItems 口径一致，且 MobileShell host_attention 路由正确', () => {
+    const planEntry: UnifiedAttentionItem = {
+      kind: 'plan_approval',
+      id: 'plan:high-1',
+      priority: 2,
+      updatedAtMs: 1000,
+      severity: 'high',
+      item: {
+        hotkeyId: 'h1',
+        projectKey: 'dev-1\u0000/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: DEV,
+        offline: false,
+        chat: {
+          chatId: 'plan-1',
+          engine: 'claude',
+          cwd: '/repo',
+          mode: 'default',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          lastSeq: 1,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:00:00Z',
+        },
+        bucket: 'review',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const fixingCiEntry: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:fix-ci',
+      priority: 4,
+      updatedAtMs: 900,
+      item: {
+        ...planEntry.item,
+        chat: {
+          ...planEntry.item.chat,
+          chatId: 'fix-ci',
+          remoteStatus: {
+            ci: { state: 'failed' },
+            delivery: { phase: 'fixing_ci' },
+          } as ChatSummary['remoteStatus'],
+        },
+        bucket: 'attention',
+        attentionKind: 'ci_failed',
+      },
+    }
+    const hostAttentionEntry: UnifiedAttentionItem = {
+      kind: 'host_attention',
+      id: 'host:dev-1',
+      priority: 1,
+      updatedAtMs: 1200,
+      attention: {
+        id: 'host:dev-1',
+        sourceKind: 'host',
+        targetId: 'dev-1',
+        label: 'box-1 Host',
+        pendingDecisionsCount: 1,
+        unconfirmedTasksCount: 0,
+        updatedAtMs: 1200,
+      },
+    }
+
+    // high plan_approval + host_attention(pendingDecisionsCount=1) = 2；fixing_ci 静默不计入
+    expect(countMobilePendingApprovals({}, [planEntry, fixingCiEntry, hostAttentionEntry])).toBe(2)
+
+    render(
+      <MobileShell
+        api={{ getWorkspaceStatus: vi.fn().mockRejectedValue(new Error('skip')) } as unknown as ApiClient}
+        connection={null}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        unifiedAttention={[hostAttentionEntry]}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+    // 无匹配项目时点击 host_attention 降级切换至「节点」Tab
+    fireEvent.click(screen.getByTestId('mobile-attention-host-host:dev-1'))
+    expect(screen.getByTestId('mobile-devices-view')).toBeInTheDocument()
   })
 })

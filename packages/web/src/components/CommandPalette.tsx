@@ -25,9 +25,13 @@ import { isMac } from '../hooks/useHotkeys'
 import { OverlayPortal } from '../layout'
 import type { PrefsPane } from '../state/appState'
 import { keyForProject } from '../state/workspaceState'
-import type {
-  InboxHostAttentionItem,
-  InboxJoinRequestItem,
+import {
+  isAutoFixingCi,
+  isBadgeAttentionItem,
+  resolveApprovalChatId,
+  type InboxHostAttentionItem,
+  type InboxJoinRequestItem,
+  type UnifiedAttentionItem,
 } from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -50,6 +54,7 @@ export interface CommandPaletteProps {
   projectChats?: Record<string, ChatSummary[]>
   bots?: readonly BotDefinition[]
   offlineBotIds?: ReadonlySet<string>
+  unifiedAttention?: readonly UnifiedAttentionItem[]
   pendingHostAttention?: readonly InboxHostAttentionItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   connection: ConnectionPhase
@@ -102,6 +107,93 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
 
     const attentionItems: PaletteItem[] = []
     const chatTaskItems: PaletteItem[] = []
+    const attentionChatIds = new Set<string>()
+
+    if (props.unifiedAttention !== undefined) {
+      for (const entry of props.unifiedAttention) {
+        if (!isBadgeAttentionItem(entry)) continue
+        if (entry.kind === 'chat') {
+          const { item } = entry
+          const targetChatId =
+            item.attentionKind === 'waiting'
+              ? resolveApprovalChatId(item) ?? item.chat.chatId
+              : item.attentionKind === 'mission_attention' && item.boundMission !== undefined
+                ? item.boundMission.chatId
+                : item.chat.chatId
+          attentionChatIds.add(item.chat.chatId)
+          attentionChatIds.add(targetChatId)
+          const projLabel = `${item.projectName}@${item.device.hostname}`
+          const statusLabel =
+            item.attentionKind === 'waiting'
+              ? '待审批'
+              : item.attentionKind === 'ci_failed'
+                ? 'CI 失败'
+                : item.attentionKind === 'mission_attention'
+                  ? 'Mission 待处理'
+                  : item.attentionKind === 'pr_closed_unmerged'
+                    ? 'PR已关闭'
+                    : item.attentionKind === 'recycle_stalled'
+                      ? '滞留>24h'
+                      : '子任务待处理'
+          attentionItems.push({
+            group: '待处理决策',
+            icon: item.chat.engine,
+            title: item.chat.title ?? KIND_LABEL[item.chat.engine],
+            meta: `${projLabel} · ${statusLabel}`,
+            run: () => {
+              if (props.onOpenProjectChat !== undefined) {
+                props.onOpenProjectChat(item.projectKey, targetChatId)
+              } else {
+                props.onActivateProject?.(item.projectKey)
+              }
+            },
+          })
+        } else if (entry.kind === 'plan_approval') {
+          const { item, severity } = entry
+          attentionChatIds.add(item.chat.chatId)
+          const projLabel = `${item.projectName}@${item.device.hostname}`
+          const sevLabel = severity === 'critical' ? '紧急' : '高危'
+          attentionItems.push({
+            group: '待处理决策',
+            icon: 'agent',
+            title: item.chat.title ?? KIND_LABEL[item.chat.engine],
+            meta: `${projLabel} · 方案待审·${sevLabel}`,
+            run: () => {
+              if (props.onOpenProjectChat !== undefined) {
+                props.onOpenProjectChat(item.projectKey, item.chat.chatId)
+              } else {
+                props.onActivateProject?.(item.projectKey)
+              }
+            },
+          })
+        } else if (entry.kind === 'host_attention') {
+          const { attention: hostAtt } = entry
+          const summaryParts: string[] = []
+          if (hostAtt.pendingDecisionsCount > 0) summaryParts.push(`${hostAtt.pendingDecisionsCount} 项待拍板`)
+          if (hostAtt.unconfirmedTasksCount > 0) summaryParts.push(`${hostAtt.unconfirmedTasksCount} 项待确认`)
+          attentionItems.push({
+            group: '待处理决策',
+            icon: 'agent',
+            title: `待确认 · ${hostAtt.label}`,
+            meta: `${hostAtt.sourceKind === 'bot' ? '场景助手' : '节点'} · ${summaryParts.join(' · ')}`,
+            run: () => {
+              if (hostAtt.sourceKind === 'bot') props.onOpenBot?.(hostAtt.targetId)
+              else if (hostAtt.projectKey !== undefined) props.onActivateProject?.(hostAtt.projectKey)
+              else props.onOpenDevice?.(hostAtt.targetId)
+            },
+          })
+        } else if (entry.kind === 'join_request') {
+          const { request: req } = entry
+          attentionItems.push({
+            group: '待处理决策',
+            icon: 'shield',
+            title: `入域审批 · ${req.hostname}`,
+            meta: `SAS ${req.sasCode} · ${req.os}/${req.arch}`,
+            run: () => props.onSettings('workspace'),
+          })
+        }
+      }
+    }
 
     if (props.projectChats !== undefined) {
       for (const [pKey, chats] of Object.entries(props.projectChats)) {
@@ -114,11 +206,15 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         const offline = dev !== undefined && dev.status !== 'online'
         for (const chat of chats) {
           if (chat.archived === true) continue
+          if (attentionChatIds.has(chat.chatId)) continue
           const title = chat.title ?? KIND_LABEL[chat.engine]
           const isAttention =
+            props.unifiedAttention === undefined &&
             !offline &&
             (chat.pendingApprovals > 0 ||
-              (chat.turnState !== 'running' && chat.remoteStatus?.ci.state === 'failed'))
+              (chat.turnState !== 'running' &&
+                chat.remoteStatus?.ci.state === 'failed' &&
+                !isAutoFixingCi(chat)))
           const statusLabel =
             chat.pendingApprovals > 0
               ? '待审批'
@@ -144,32 +240,34 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       }
     }
 
-    for (const hostAtt of props.pendingHostAttention ?? []) {
-      if (hostAtt.pendingDecisionsCount <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
-      const summaryParts: string[] = []
-      if (hostAtt.pendingDecisionsCount > 0) summaryParts.push(`${hostAtt.pendingDecisionsCount} 项待拍板`)
-      if (hostAtt.unconfirmedTasksCount > 0) summaryParts.push(`${hostAtt.unconfirmedTasksCount} 项待确认`)
-      attentionItems.push({
-        group: '待处理决策',
-        icon: 'agent',
-        title: `待确认 · ${hostAtt.label}`,
-        meta: `${hostAtt.sourceKind === 'bot' ? '场景助手' : '节点'} · ${summaryParts.join(' · ')}`,
-        run: () => {
-          if (hostAtt.sourceKind === 'bot') props.onOpenBot?.(hostAtt.targetId)
-          else if (hostAtt.projectKey !== undefined) props.onActivateProject?.(hostAtt.projectKey)
-          else props.onOpenDevice?.(hostAtt.targetId)
-        },
-      })
-    }
+    if (props.unifiedAttention === undefined) {
+      for (const hostAtt of props.pendingHostAttention ?? []) {
+        if (hostAtt.pendingDecisionsCount <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
+        const summaryParts: string[] = []
+        if (hostAtt.pendingDecisionsCount > 0) summaryParts.push(`${hostAtt.pendingDecisionsCount} 项待拍板`)
+        if (hostAtt.unconfirmedTasksCount > 0) summaryParts.push(`${hostAtt.unconfirmedTasksCount} 项待确认`)
+        attentionItems.push({
+          group: '待处理决策',
+          icon: 'agent',
+          title: `待确认 · ${hostAtt.label}`,
+          meta: `${hostAtt.sourceKind === 'bot' ? '场景助手' : '节点'} · ${summaryParts.join(' · ')}`,
+          run: () => {
+            if (hostAtt.sourceKind === 'bot') props.onOpenBot?.(hostAtt.targetId)
+            else if (hostAtt.projectKey !== undefined) props.onActivateProject?.(hostAtt.projectKey)
+            else props.onOpenDevice?.(hostAtt.targetId)
+          },
+        })
+      }
 
-    for (const req of props.pendingJoinRequests ?? []) {
-      attentionItems.push({
-        group: '待处理决策',
-        icon: 'shield',
-        title: `入域审批 · ${req.hostname}`,
-        meta: `SAS ${req.sasCode} · ${req.os}/${req.arch}`,
-        run: () => props.onSettings('workspace'),
-      })
+      for (const req of props.pendingJoinRequests ?? []) {
+        attentionItems.push({
+          group: '待处理决策',
+          icon: 'shield',
+          title: `入域审批 · ${req.hostname}`,
+          meta: `SAS ${req.sasCode} · ${req.os}/${req.arch}`,
+          run: () => props.onSettings('workspace'),
+        })
+      }
     }
 
     result.push(...attentionItems, ...chatTaskItems)

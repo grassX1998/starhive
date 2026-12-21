@@ -205,4 +205,105 @@ describe('CommandPalette 快捷入口', () => {
     fireEvent.click(pill)
     expect(onNextAttention).toHaveBeenCalledTimes(1)
   })
+
+  it('消费 unifiedAttention 时与 countBadgeAttentionItems 同口径：含高危 plan_approval、过滤 fixing_ci 且 AI 任务去重', () => {
+    const pKey = keyForProject(PROJECT)
+    const onOpenProjectChat = vi.fn()
+    const planChat: ChatSummary = {
+      chatId: 'c-plan-high',
+      engine: 'claude',
+      cwd: PROJECT.path,
+      mode: 'default',
+      kind: 'task',
+      taskIntent: 'plan',
+      title: '高危巡检修复方案',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T08:00:00Z',
+      updatedAt: '2026-12-10T08:00:00Z',
+    }
+    const fixingCiChat: ChatSummary = {
+      chatId: 'c-fixing-ci',
+      engine: 'codex',
+      cwd: PROJECT.path,
+      mode: 'default',
+      kind: 'task',
+      title: '自动修复 CI 任务',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T08:00:00Z',
+      updatedAt: '2026-12-10T08:00:00Z',
+      remoteStatus: {
+        ci: { state: 'failed' },
+        delivery: { phase: 'fixing_ci' },
+      } as ChatSummary['remoteStatus'],
+    }
+    const baseQueueItem = (chat: ChatSummary, attentionKind?: 'ci_failed') => ({
+      hotkeyId: `chat:${pKey}\u0000${chat.chatId}`,
+      projectKey: pKey,
+      projectName: 'starhive',
+      projectPath: PROJECT.path,
+      duplicateProject: false,
+      device: DEVICE,
+      offline: false,
+      chat,
+      bucket: 'attention' as const,
+      ...(attentionKind !== undefined ? { attentionKind } : {}),
+      merged: false,
+      unread: false,
+      promotedSession: false,
+    })
+
+    render(
+      <CommandPalette
+        devices={[DEVICE]}
+        sessions={{}}
+        projects={[PROJECT]}
+        projectChats={{ [pKey]: [planChat, fixingCiChat] }}
+        unifiedAttention={[
+          {
+            kind: 'plan_approval',
+            id: 'plan:c-plan-high',
+            priority: 2,
+            updatedAtMs: 2000,
+            severity: 'high',
+            item: baseQueueItem(planChat),
+          },
+          {
+            kind: 'chat',
+            id: 'chat:c-fixing-ci',
+            priority: 4,
+            updatedAtMs: 1500,
+            item: baseQueueItem(fixingCiChat, 'ci_failed'),
+          },
+        ]}
+        connection="open"
+        activeDeviceId="dev-1"
+        onClose={vi.fn()}
+        onOpenProjectChat={onOpenProjectChat}
+        onOpenSession={vi.fn()}
+        onQuickCreate={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onRunPanel={vi.fn()}
+        onAddDevice={vi.fn()}
+        onSettings={vi.fn()}
+        onAgentConfig={vi.fn()}
+        onToggleSidebar={vi.fn()}
+        onLogout={vi.fn()}
+        onDeviceInfo={vi.fn()}
+      />,
+    )
+
+    // 高危 plan_approval 进入「待处理决策」且不在「AI 任务」重复出现
+    const planOptions = screen.getAllByRole('option', { name: /高危巡检修复方案/ })
+    expect(planOptions).toHaveLength(1)
+    expect(planOptions[0]).toHaveTextContent('方案待审·高危')
+    // fixing_ci 仅保留在普通 AI 任务中，不进入「待处理决策」
+    const fixingOption = screen.getByRole('option', { name: /自动修复 CI 任务/ })
+    expect(fixingOption).toBeInTheDocument()
+    fireEvent.click(planOptions[0]!)
+    expect(onOpenProjectChat).toHaveBeenCalledWith(pKey, 'c-plan-high')
+  })
 })

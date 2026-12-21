@@ -12,6 +12,7 @@ import {
 import { KIND_LABEL } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
+import { classifyApprovalRisk, RISK_LABEL } from '../chat/approvalRisk'
 import { writeChatSeenSeq } from '../chat/chatCache'
 import { formatMissionBadge } from '../chat/MissionBoard'
 import {
@@ -236,6 +237,16 @@ export function SidebarAttentionInbox({
           : undefined
       const approvalSummary =
         approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
+      const approvalRisk =
+        approvalPreview !== undefined
+          ? classifyApprovalRisk({
+              kind: approvalPreview.kind,
+              command: approvalPreview.command,
+              target: approvalPreview.target,
+              summary: approvalPreview.summary,
+            })
+          : null
+      const highRiskApproval = approvalRisk === 'high'
       const showQuickApprove =
         canWrite &&
         approvalChatId !== undefined &&
@@ -246,7 +257,7 @@ export function SidebarAttentionInbox({
           key={entry.id}
           role="listitem"
           tabIndex={0}
-          className="ainbox-card chat"
+          className={`ainbox-card chat${highRiskApproval ? ' high' : ''}`}
           data-testid={`attention-item-chat-${item.chat.chatId}`}
           onClick={activate}
           onKeyDown={event => {
@@ -260,6 +271,14 @@ export function SidebarAttentionInbox({
           <div className="ainbox-row">
             <Icon name={item.chat.engine} className="ainbox-ico" />
             <span className="ainbox-title">{title}</span>
+            {highRiskApproval ? (
+              <span
+                className="ainbox-pill err"
+                data-testid={`attention-high-risk-${item.chat.chatId}`}
+              >
+                {RISK_LABEL.high}
+              </span>
+            ) : null}
             <span
               className={`ainbox-pill ${(showMissionBadge && missionBadge.tone === 'err') || item.attentionKind === 'ci_failed' ? 'err' : 'warn'}`}
               data-testid={
@@ -286,18 +305,32 @@ export function SidebarAttentionInbox({
           </div>
           {showQuickApprove ? (
             <div className="ainbox-acts">
-              <button
-                type="button"
-                className="btn xs pri"
-                disabled={busyIds?.has(`chat:${approvalChatId}`) === true}
-                data-testid={`attention-quick-approve-${item.chat.chatId}`}
-                onClick={e => {
-                  e.stopPropagation()
-                  onQuickApproveChat(item, 'once')
-                }}
-              >
-                允许本次
-              </button>
+              {highRiskApproval ? (
+                <button
+                  type="button"
+                  className="btn xs pri"
+                  data-testid={`attention-open-detail-${item.chat.chatId}`}
+                  onClick={e => {
+                    e.stopPropagation()
+                    activate()
+                  }}
+                >
+                  进入详情确认
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn xs pri"
+                  disabled={busyIds?.has(`chat:${approvalChatId}`) === true}
+                  data-testid={`attention-quick-approve-${item.chat.chatId}`}
+                  onClick={e => {
+                    e.stopPropagation()
+                    onQuickApproveChat(item, 'once')
+                  }}
+                >
+                  允许本次
+                </button>
+              )}
               <button
                 type="button"
                 className="btn xs"
@@ -555,8 +588,13 @@ export function SidebarAttentionInbox({
           <span
             className={`tq-badge ${badgeCount > 0 ? 'warn' : 'muted'}`}
             data-testid="attention-inbox-count"
+            title={
+              items.length > badgeCount
+                ? `含 ${items.length - badgeCount} 项低优先级/自动修复中条目`
+                : undefined
+            }
           >
-            {items.length}
+            {badgeCount}
           </span>
         </button>
       </div>

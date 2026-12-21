@@ -312,6 +312,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     }
 
     let body: ReactNode
+    let canOpenChanges = false
     if (!chatCapable) {
       body = (
         <ChatOldDeviceEmpty
@@ -417,6 +418,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       })
       const showTaskContextBar =
         df.contextBarChat.kind === 'task' || (subtaskRollup !== undefined && subtaskRollup.total > 0)
+      canOpenChanges = !df.renderMissionFace
       body = (
         <>
           {showTaskContextBar ? (
@@ -603,6 +605,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           current={current}
           currentTitle={currentTitle}
           lastEngine={lastEngine}
+          chats={activeChats}
+          titles={titles}
+          canCreate={ready}
+          canOpenChanges={canOpenChanges}
+          onSelectChat={chatId => {
+            setDraftOpen(false)
+            props.onPatch({ activeChatId: chatId })
+          }}
+          onNewChat={() => setDraftOpen(true)}
+          onOpenChanges={() => setSheet('changes')}
           onShowSidebar={props.onShowSidebar}
           onCollapse={() => props.onPatch({ layout: { chatCollapsed: true } })}
         />

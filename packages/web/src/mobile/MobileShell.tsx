@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { BotForwardContext, useBotForwardController } from '../components/chat/BotForwardContext'
+import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge } from '../lib/clientBridge'
@@ -62,6 +63,8 @@ export interface MobileShellProps {
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds?: ReadonlySet<string>
   unifiedAttention?: readonly UnifiedAttentionItem[]
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   /** 可选：测试或上层预注入的待确认明细映射。 */
   initialConfirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   /** 可选：测试或上层预注入的 Mission 阶段数据映射。 */
@@ -476,6 +479,12 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 {...(props.unifiedAttention !== undefined
                   ? { attentionItems: props.unifiedAttention }
                   : {})}
+                {...(props.chatApprovalPreviews !== undefined
+                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
+                  : {})}
+                {...(props.enabledEnginesByDevice !== undefined
+                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+                  : {})}
                 confirmationsByAttentionId={confirmationsByAttentionId}
                 canWrite={props.canWrite}
                 now={props.now}
@@ -514,6 +523,12 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 connectionOpen={props.connectionPhase === 'open'}
                 {...(props.initialMissionDataByChatId !== undefined
                   ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+                  : {})}
+                {...(props.chatApprovalPreviews !== undefined
+                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
+                  : {})}
+                {...(props.enabledEnginesByDevice !== undefined
+                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
                   : {})}
                 canWrite={props.canWrite}
                 now={props.now}

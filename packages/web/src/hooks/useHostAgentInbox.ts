@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ApiClient } from '../api/client'
+import { classifyApprovalRisk } from '../components/chat/approvalRisk'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import {
   resolveApprovalChatId,
@@ -338,6 +339,19 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
           onRefreshDeviceChats?.(deviceId)
           onOpenProjectChat?.(item.projectKey, chatId)
           onToast('请在该会话中查看并回复待处理请求')
+          return
+        }
+        if (
+          decision === 'once' &&
+          classifyApprovalRisk({
+            kind: preview.kind,
+            command: preview.command,
+            target: preview.target,
+            summary: preview.summary,
+          }) === 'high'
+        ) {
+          onOpenProjectChat?.(item.projectKey, chatId)
+          onToast('高风险操作请在对话内确认')
           return
         }
         await connection.approveChat(deviceId, chatId, preview.requestId, decision)
