@@ -115,14 +115,14 @@ async function bootstrap(): Promise<void> {
   await app.whenReady()
   await clearStaleAuthCookies()
 
-  // 仅对本应用 starhive-app://app 放行剪贴板读写；摄像头、麦克风、地理位置等其余权限一律拒绝。
+  // 仅对 starhive-app://app 与运行时绑定的本地回环代理隧道源（proxyOrigin）审慎放行白名单权限，其余一律拒绝。
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     const url = details?.requestingUrl || wc.getURL()
-    callback(isAllowedDesktopPermission(permission, url))
+    callback(isAllowedDesktopPermission(permission, url, { proxyOrigin: getActiveTarget()?.proxyOrigin ?? null }))
   })
   session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
     const url = details?.requestingUrl || (requestingOrigin && requestingOrigin !== 'null' ? requestingOrigin : wc?.getURL() ?? '')
-    return isAllowedDesktopPermission(permission, url)
+    return isAllowedDesktopPermission(permission, url, { proxyOrigin: getActiveTarget()?.proxyOrigin ?? null })
   })
 
   const userDataDir = app.getPath('userData')

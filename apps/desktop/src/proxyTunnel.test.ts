@@ -1,9 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { createServer as createHttpServer, type IncomingHttpHeaders } from 'node:http'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer as createHttpServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
 import { connect as netConnect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { generateDeviceIdentity } from '../../../packages/broker/src/workspace/crypto.js'
+import { computeCertSpkiPin } from '../../../packages/broker/src/workspace/pairing.js'
+import { ensureWorkspaceSelfSignedTls } from '../../../packages/broker/src/workspace/tls.js'
 import { connectPinnedLoopbackTls } from './localBrokerProbe.js'
 import { startPinnedWsTunnel, type LocalBrokerUpstream } from './localBrokerTunnel.js'
 import {
@@ -11,6 +19,7 @@ import {
   DESKTOP_APP_ORIGIN,
   DESKTOP_SESSION_COOKIE,
   handleDesktopProtocolRequest,
+  isAllowedDesktopPermission,
   readDesktopProxyCookies,
 } from './protocolHandler.js'
 import {
@@ -379,5 +388,198 @@ describe('Desktop loopback /proxy/* tunnel, CSP & health cookie forwarding', () 
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(seenCookie).toBe(`${DESKTOP_SESSION_COOKIE}=host-secret; dsh-auth-mba=tok-ok`)
     expect(await res.json()).toMatchObject({ id: 'dsh-mba', online: true, authRequired: false })
+  })
+
+  it('handles HTTPS pinned-TLS tunnel end-to-end: concurrent GET, gzip combo bundle, upstream abort cleanup, POST, and WS 401 distinction', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'starhive-https-tunnel-'))
+    cleanups.push(() => rmSync(tmpDir, { recursive: true, force: true }))
+
+    const identity = generateDeviceIdentity('dev-https-test')
+    const tlsMat = ensureWorkspaceSelfSignedTls({
+      stateDir: join(tmpDir, 'state'),
+      identity,
+      persistKey: false,
+    })
+    const serverPin = computeCertSpkiPin(tlsMat.certPem)
+
+    const comboRaw = '/* dsh combo bundle */\n' + 'console.log("plugin");\n'.repeat(8_000)
+    const comboGz = gzipSync(Buffer.from(comboRaw, 'utf8'))
+    let hostSession = 'https-sess-1'
+    let refreshCalls = 0
+    let hostRejectAllWs = false
+    const upgradedSockets = new Set<import('node:stream').Duplex>()
+
+    const httpsSrv = createHttpsServer({ key: tlsMat.keyPem, cert: tlsMat.certPem }, (req, res) => {
+      const cookie = String(req.headers.cookie ?? '')
+      if (!cookie.includes(`starhive_session=${hostSession}`)) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED' } }))
+        return
+      }
+      if (req.url?.startsWith('/proxy/dsh-fam/plugins/??')) {
+        if (req.headers['if-none-match'] === '"combo-v1"') {
+          res.writeHead(304, { etag: '"combo-v1"', 'cache-control': 'public, max-age=3600' })
+          res.end()
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'application/javascript; charset=utf-8',
+          'content-encoding': 'gzip',
+          vary: 'Accept-Encoding',
+          etag: '"combo-v1"',
+          'cache-control': 'public, max-age=3600',
+          'x-accel-buffering': 'no',
+        })
+        res.end(comboGz)
+        return
+      }
+      if (req.url === '/proxy/dsh-fam/hang-midstream') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '10000' })
+        res.write('partial-chunk')
+        setTimeout(() => req.socket.destroy(), 20)
+        return
+      }
+      if (req.url === '/proxy/dsh-fam/post-echo' && req.method === 'POST') {
+        const chunks: Buffer[] = []
+        req.on('data', (c: Buffer) => chunks.push(c))
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ echoed: Buffer.concat(chunks).toString('utf8') }))
+        })
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, url: req.url }))
+    })
+
+    httpsSrv.on('upgrade', (req, socket) => {
+      const cookie = String(req.headers.cookie ?? '')
+      if (hostRejectAllWs || !cookie.includes(`starhive_session=${hostSession}`)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      if (req.url === '/proxy/dsh-fam/ws-upstream-401') {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nX-Starhive-Proxy-Upstream: 1\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      const key = String(req.headers['sec-websocket-key'] ?? '')
+      const accept = createHash('sha1').update(`${key}${WS_MAGIC_GUID}`).digest('base64')
+      upgradedSockets.add(socket)
+      socket.once('close', () => upgradedSockets.delete(socket))
+      socket.once('error', () => upgradedSockets.delete(socket))
+      const handshake = Buffer.from(
+        `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+        'ascii',
+      )
+      socket.write(Buffer.concat([handshake, encodeSmallTextFrame('tls-mux-ok')]))
+    })
+
+    await new Promise<void>(r => httpsSrv.listen(0, '127.0.0.1', r))
+    const backendPort = (httpsSrv.address() as { port: number }).port
+    cleanups.push(
+      () =>
+        new Promise<void>(r => {
+          for (const s of upgradedSockets) s.destroy()
+          upgradedSockets.clear()
+          httpsSrv.closeAllConnections()
+          httpsSrv.close(() => r())
+        }),
+    )
+
+    let upstream: LocalBrokerUpstream = {
+      port: backendPort,
+      origin: `https://127.0.0.1:${backendPort}`,
+      backendProtocol: 'https:',
+      cookieHeader: `starhive_session=${hostSession}`,
+      serverPin,
+    }
+
+    const tunnel = await startPinnedWsTunnel({
+      getUpstream: () => upstream,
+      refreshUpstream: async () => {
+        refreshCalls += 1
+        hostSession = `https-sess-${refreshCalls + 1}`
+        upstream = { ...upstream, cookieHeader: `starhive_session=${hostSession}` }
+        return upstream
+      },
+      connectPinnedTls: connectPinnedLoopbackTls,
+      wsSecret: 'tls-ws-secret',
+    })
+    cleanups.push(() => tunnel.close())
+
+    const base = `http://127.0.0.1:${tunnel.port}`
+
+    // 1. 并发 GET 请求经 Pinned-TLS 隧道全部成功
+    const concurrentResults = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => fetch(`${base}/proxy/dsh-fam/ping?n=${i}`).then(r => r.json())),
+    )
+    expect(concurrentResults).toHaveLength(6)
+    expect(concurrentResults[5]).toEqual({ ok: true, url: '/proxy/dsh-fam/ping?n=5' })
+
+    // 2. gzip 压缩大包（含 plugins/??...&rev=...）原始流式透传与 304 协商缓存
+    const rawGet = (path: string, headers: Record<string, string>) =>
+      new Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        const req = httpRequest({ hostname: '127.0.0.1', port: tunnel.port, path, headers }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }))
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+    const comboPath = '/proxy/dsh-fam/plugins/??@deepseek-ai/a.js,@deepseek-ai/b.js&rev=123'
+    const comboRes = await rawGet(comboPath, { 'accept-encoding': 'gzip, deflate' })
+    expect(comboRes.status).toBe(200)
+    expect(comboRes.headers['content-encoding']).toBe('gzip')
+    expect(comboRes.headers.vary).toBe('Accept-Encoding')
+    expect(comboRes.headers.etag).toBe('"combo-v1"')
+    expect(gunzipSync(comboRes.body).toString('utf8')).toBe(comboRaw)
+
+    const combo304 = await rawGet(comboPath, { 'if-none-match': '"combo-v1"' })
+    expect(combo304.status).toBe(304)
+
+    // 3. 上游中途断流时快速收口，不永久 Pending
+    await expect(fetch(`${base}/proxy/dsh-fam/hang-midstream`).then(r => r.text())).rejects.toThrow()
+
+    // 4. POST 经 HTTPS 隧道正常转发
+    const postRes = await fetch(`${base}/proxy/dsh-fam/post-echo`, { method: 'POST', body: 'hello-tls' })
+    expect(postRes.status).toBe(200)
+    expect(await postRes.json()).toEqual({ echoed: 'hello-tls' })
+
+    // 5. WS /api/remote.mux 经 HTTPS 隧道升级成功
+    const okWs = await openRawWs({ port: tunnel.port, path: '/proxy/dsh-fam/api/remote.mux', origin: base })
+    cleanups.push(() => okWs.close())
+    expect(okWs.status).toBe(101)
+    expect(okWs.firstMsg).toBe('tls-mux-ok')
+
+    // 6. 上游 401（带 X-Starhive-Proxy-Upstream: 1）不触发 refreshUpstream 且原样返回 401
+    const beforeUpstream401 = refreshCalls
+    const upstream401Ws = await openRawWs({ port: tunnel.port, path: '/proxy/dsh-fam/ws-upstream-401', origin: base })
+    expect(upstream401Ws.status).toBe(401)
+    expect(refreshCalls).toBe(beforeUpstream401)
+
+    // 7. 宿主 401 触发 refreshUpstream；重试后仍 401 保留原 401 不吞为 502
+    hostRejectAllWs = true
+    const host401Ws = await openRawWs({ port: tunnel.port, path: '/proxy/dsh-fam/api/remote.mux', origin: base })
+    expect(host401Ws.status).toBe(401)
+    expect(refreshCalls).toBe(beforeUpstream401 + 1)
+  })
+
+  it('grants clipboard permissions only to exact bound proxyOrigin and denies wildcard ports or sensitive permissions', () => {
+    const proxyOrigin = 'http://127.0.0.1:60463'
+    expect(isAllowedDesktopPermission('clipboard-write', `${proxyOrigin}/proxy/dsh-fam/`, { proxyOrigin })).toBe(true)
+    expect(isAllowedDesktopPermission('clipboard-read', proxyOrigin, { proxyOrigin })).toBe(true)
+    expect(isAllowedDesktopPermission('clipboard-sanitized-write', `${proxyOrigin}/proxy/dsh-fam/`, { proxyOrigin })).toBe(true)
+    // 不同端口、无 proxyOrigin、非剪贴板权限、外部源一律拒绝
+    expect(isAllowedDesktopPermission('clipboard-write', 'http://127.0.0.1:60464/proxy/dsh-fam/', { proxyOrigin })).toBe(false)
+    expect(isAllowedDesktopPermission('clipboard-write', `${proxyOrigin}/proxy/dsh-fam/`, { proxyOrigin: null })).toBe(false)
+    expect(isAllowedDesktopPermission('media', `${proxyOrigin}/proxy/dsh-fam/`, { proxyOrigin })).toBe(false)
+    expect(isAllowedDesktopPermission('notifications', `${proxyOrigin}/proxy/dsh-fam/`, { proxyOrigin })).toBe(false)
+    expect(isAllowedDesktopPermission('clipboard-write', 'https://evil.example/', { proxyOrigin })).toBe(false)
+    // 主应用 starhive-app://app 保持原有授权
+    expect(isAllowedDesktopPermission('clipboard-write', `${DESKTOP_APP_ORIGIN}/`, { proxyOrigin: null })).toBe(true)
   })
 })
