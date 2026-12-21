@@ -40,7 +40,12 @@ export class VerifyingPeerHttpsAgent extends HttpsAgent {
         return
       }
       if (!this.verifyServerCert(this.expectedDeviceId, peerCert)) {
-        socket.destroy(new Error(`peer certificate rejected for ${this.expectedDeviceId}`))
+        const actualDeviceId = extractDeviceIdFromCert(peerCert)
+        socket.destroy(
+          new Error(
+            `peer certificate rejected for ${this.expectedDeviceId} (got ${actualDeviceId ?? 'none'})`,
+          ),
+        )
       }
     })
     return socket

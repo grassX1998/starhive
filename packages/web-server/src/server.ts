@@ -43,7 +43,11 @@ import {
   sendJson,
   statusForCode,
 } from './http/helpers.js'
-import { MultiHostListener, type MultiHostListenResult } from './http/listen.js'
+import {
+  MultiHostListener,
+  type MultiHostListenResult,
+  type MultiHostReconcileResult,
+} from './http/listen.js'
 import { SlidingWindowRateLimiter, clientIpOf } from './http/rateLimit.js'
 import { serveStaticAsset } from './http/static.js'
 import {
@@ -91,6 +95,7 @@ export interface MeshWebServerDeps {
 
 export interface MeshWebServer {
   listen(hosts: readonly string[], port: number): Promise<MultiHostListenResult>
+  reconcileHosts(hosts: readonly string[]): Promise<MultiHostReconcileResult>
   reloadTls(material: WebTlsMaterial): void
   disconnectDeviceSessions(deviceId: string, reason?: string): number
   close(): Promise<void>
@@ -580,6 +585,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
 
   return {
     listen: (hosts, port) => listener.listen(hosts, port),
+    reconcileHosts: hosts => listener.reconcileHosts(hosts),
     reloadTls: material => listener.reloadTls(material),
     disconnectDeviceSessions: (deviceId, reason) => deps.uiHub.disconnectByDeviceId(deviceId, reason),
     async close(): Promise<void> {

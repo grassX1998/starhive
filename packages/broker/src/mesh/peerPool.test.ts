@@ -944,4 +944,107 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     expect(() => server!.emit('error', new Error('simulated peer runtime error'))).not.toThrow()
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('simulated peer runtime error'))
   })
+
+  it('nudgeReconnect breaks long backoff immediately and logs expected vs actual deviceId on cert mismatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-nudge-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('nudge-self')
+    const peerId = generateDeviceIdentity('nudge-peer')
+    const wrongId = generateDeviceIdentity('nudge-wrong')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+    const wrongTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'wrong'), identity: wrongId, persistKey: false })
+
+    // 1. Verify cert rejection error includes expected vs actual deviceId
+    const wrongSrv = createHttpsServer({ key: wrongTls.keyPem, cert: wrongTls.certPem, requestCert: true, rejectUnauthorized: false })
+    const wrongWss = new WebSocketServer({ server: wrongSrv, path: '/ws/peer' })
+    cleanups.push(async () => { wrongWss.close(); await new Promise<void>(r => wrongSrv.close(() => r())) })
+    await new Promise<void>(r => wrongSrv.listen(0, '127.0.0.1', () => r()))
+    const wrongPort = (wrongSrv.address() as { port: number }).port
+
+    const debugLogs: string[] = []
+    const mismatchPool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => false,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port: wrongPort }),
+      reconnectMinMs: 10_000,
+      reconnectMaxMs: 15_000,
+      logger: { debug: m => debugLogs.push(m), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      callbacks: {
+        onDeviceChanged: () => undefined, onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined, onExecExit: () => undefined, onFsChanged: () => undefined,
+        onChatEvent: () => undefined, onTaskSetupProgress: () => undefined, onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined, onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined, onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => mismatchPool.close())
+    mismatchPool.setActive(true)
+    mismatchPool.syncDirectory({
+      version: 1, epoch: 1, generatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [{ deviceId: peerId.deviceId, hostname: 'peer', os: 'linux', arch: 'x64', version: '0.60.0', peerPort: wrongPort, webEnabled: false, features: ['mesh.v1'], caps: [], lastSeenAt: null }],
+    })
+    await vi.waitFor(() => {
+      expect(debugLogs.some(m => m.includes(`peer certificate rejected for ${peerId.deviceId} (got ${wrongId.deviceId})`))).toBe(true)
+    }, { timeout: 2_000 })
+    mismatchPool.close()
+
+    // 2. Verify nudgeReconnect breaks a 15s backoff timer immediately once peer starts listening
+    const probeSrv = createHttpsServer({ key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false })
+    await new Promise<void>(r => probeSrv.listen(0, '127.0.0.1', () => r()))
+    const targetPort = (probeSrv.address() as { port: number }).port
+    await new Promise<void>(r => probeSrv.close(() => r()))
+
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port: targetPort }),
+      reconnectMinMs: 15_000,
+      reconnectMaxMs: 15_000,
+      callbacks: {
+        onDeviceChanged: () => undefined, onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined, onExecExit: () => undefined, onFsChanged: () => undefined,
+        onChatEvent: () => undefined, onTaskSetupProgress: () => undefined, onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined, onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined, onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1, epoch: 1, generatedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [{ deviceId: peerId.deviceId, hostname: 'peer', os: 'linux', arch: 'x64', version: '0.60.0', peerPort: targetPort, webEnabled: false, features: ['mesh.v1'], caps: [], lastSeenAt: null }],
+    })
+    // Wait until initial dial fails and enters 15s backoff timer
+    await vi.waitFor(() => {
+      const links = (pool as unknown as { links: Map<string, { reconnectTimer: unknown }> }).links
+      expect(links.get(peerId.deviceId)?.reconnectTimer).not.toBeNull()
+    }, { timeout: 2_000 })
+
+    // Now start the peer server on targetPort and call nudgeReconnect()
+    const realSrv = createHttpsServer({ key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false })
+    const realWss = new WebSocketServer({ server: realSrv, path: '/ws/peer' })
+    cleanups.push(async () => {
+      pool.close()
+      realWss.close()
+      await new Promise<void>(r => {
+        realSrv.close(() => r())
+        realSrv.closeAllConnections()
+      })
+    })
+    await new Promise<void>(r => realSrv.listen(targetPort, '127.0.0.1', () => r()))
+
+    const t0 = Date.now()
+    pool.nudgeReconnect()
+    await vi.waitFor(() => expect(pool.isOnline(peerId.deviceId)).toBe(true), { timeout: 2_000 })
+    expect(Date.now() - t0).toBeLessThan(3_000)
+  })
 })

@@ -96,6 +96,24 @@ export function extractCertSanIps(certPem: string): string[] {
   }
 }
 
+export function resolveLocalWebListenHosts(
+  bind: NodeWebConfig['bind'],
+  tailnetIp: string | undefined,
+  certPem: string | undefined,
+): string[] {
+  const hosts = ['127.0.0.1']
+  if (bind !== 'tailnet') return hosts
+  if (tailnetIp !== undefined && tailnetIp !== '' && tailnetIp !== '127.0.0.1' && !hosts.includes(tailnetIp)) {
+    hosts.push(tailnetIp)
+  }
+  if (certPem !== undefined) {
+    for (const sanIp of extractCertSanIps(certPem)) {
+      if (!hosts.includes(sanIp)) hosts.push(sanIp)
+    }
+  }
+  return hosts
+}
+
 /**
  * 若 `<root>/state/tls/{device.key,device.crt,ca.crt}` 存在且未过期（例如受系统钥匙串信任的私有 CA 签发证书），
  * 本地 Web 服务优先复用该证书，使浏览器在 Zero-Hub 切换后依然零告警直接访问。

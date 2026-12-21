@@ -27,11 +27,11 @@ import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from 
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
-  extractCertSanIps,
   isAddrInUseError,
   loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
   persistStoredNodeConfig,
+  resolveLocalWebListenHosts,
   tlsPublicInfoOf,
 } from './localWebHelpers.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -326,6 +326,21 @@ export class LocalWebService implements WebConfigController {
     this.server?.reloadTls(material)
   }
 
+  /** Tailnet 网卡晚就绪或 IP 变更时，仅在 `bind === 'tailnet'` 且非临时回环兜底态下动态补绑并更新 `boundHosts`。 */
+  syncTailnetIp(tailnetIp?: string): Promise<void> {
+    return this.enqueueOp(async () => {
+      if (this.closing || this.server === null || this.ephemeralFallback || this.config.bind !== 'tailnet') return
+      const tls = this.resolveWebTls()
+      if (tls !== null) this.server.reloadTls(tls)
+      const hosts = resolveLocalWebListenHosts('tailnet', tailnetIp ?? this.options.getTailnetIp?.(), tls?.certPem)
+      const res = await this.server.reconcileHosts(hosts)
+      this.boundHosts = res.bound
+      if (res.added.length > 0 || res.removed.length > 0) {
+        this.logger.info(`local web service reconciled hosts: ${this.currentUrls().join(', ')}`)
+      }
+    })
+  }
+
   setPeerPort(port: number): void {
     if (Number.isInteger(port) && port > 0) this.activePeerPort = port
   }
@@ -547,14 +562,7 @@ export class LocalWebService implements WebConfigController {
     }
     const effectiveBind = runtimeOverride?.bind ?? this.config.bind
     const effectivePort = runtimeOverride?.port ?? this.config.port
-    const hosts = ['127.0.0.1']
-    if (effectiveBind === 'tailnet') {
-      const tip = this.options.getTailnetIp?.()
-      if (tip !== undefined && tip !== '127.0.0.1' && !hosts.includes(tip)) hosts.push(tip)
-      for (const sanIp of extractCertSanIps(tls.certPem)) {
-        if (!hosts.includes(sanIp)) hosts.push(sanIp)
-      }
-    }
+    const hosts = resolveLocalWebListenHosts(effectiveBind, this.options.getTailnetIp?.(), tls.certPem)
 
     const ws = this.options.workspace ?? null
     const server = createMeshWebServer({

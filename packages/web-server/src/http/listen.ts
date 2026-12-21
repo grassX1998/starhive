@@ -15,6 +15,14 @@ export interface MultiHostListenResult {
   pending: string[]
 }
 
+export interface MultiHostReconcileResult {
+  port: number
+  bound: string[]
+  pending: string[]
+  added: string[]
+  removed: string[]
+}
+
 export interface MultiHostListenerOptions {
   tls?: WebTlsMaterial
   logger: WebLogger
@@ -44,6 +52,7 @@ export class MultiHostListener {
   private readonly retryAttempts = new Map<string, number>()
   private readonly retryBaseMs: number
   private currentTls: WebTlsMaterial | undefined
+  private boundPort = 0
   private closing = false
 
   constructor(private readonly options: MultiHostListenerOptions) {
@@ -102,8 +111,97 @@ export class MultiHostListener {
     if (bound.length === 0) {
       throw firstError instanceof Error ? firstError : new Error(String(firstError))
     }
+    this.boundPort = actualPort
     for (const host of pending) this.scheduleRetry(host, actualPort)
     return { port: actualPort, bound, pending }
+  }
+
+  /**
+   * 运行中动态对账监听地址集合：
+   * - 新增尚未监听的 host（遇到 EADDRNOTAVAIL 时转入后台指数退避重试）；
+   * - 优雅摘除不再需要的旧 host（仅 `server.close()` 停止接收新连接，不断开已有活连接，且至少保留 1 个活跃监听）。
+   */
+  async reconcileHosts(hosts: readonly string[]): Promise<MultiHostReconcileResult> {
+    if (this.closing || this.boundPort === 0) {
+      return {
+        port: this.boundPort,
+        bound: [...this.servers.keys()],
+        pending: [...this.retryTimers.keys()],
+        added: [],
+        removed: [],
+      }
+    }
+    const unique = [...new Set(hosts.map(h => h.trim()).filter(h => h.length > 0))]
+    if (unique.length === 0) {
+      return {
+        port: this.boundPort,
+        bound: [...this.servers.keys()],
+        pending: [...this.retryTimers.keys()],
+        added: [],
+        removed: [],
+      }
+    }
+    const desired = new Set(unique)
+    for (const [host, timer] of [...this.retryTimers]) {
+      if (!desired.has(host)) {
+        clearTimeout(timer)
+        this.retryTimers.delete(host)
+        this.retryAttempts.delete(host)
+      }
+    }
+
+    const added: string[] = []
+    for (const host of unique) {
+      if (this.servers.has(host)) continue
+      const existingTimer = this.retryTimers.get(host)
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer)
+        this.retryTimers.delete(host)
+      }
+      try {
+        await this.listenOn(host, this.boundPort)
+        this.retryAttempts.delete(host)
+        added.push(host)
+        this.options.logger.info(
+          `mesh web bound additional address ${formatAddress(host, this.boundPort)}`,
+        )
+      } catch (error) {
+        if (isAddressUnavailable(error)) {
+          this.options.logger.warn(
+            `mesh web address ${formatAddress(host, this.boundPort)} is unavailable; will retry in background`,
+          )
+          this.scheduleRetry(host, this.boundPort)
+        } else {
+          this.options.logger.warn(
+            `mesh web failed to bind additional address ${formatAddress(host, this.boundPort)}: ${String(error)}`,
+          )
+        }
+      }
+    }
+
+    const removed: string[] = []
+    for (const [host, server] of [...this.servers]) {
+      if (desired.has(host)) continue
+      if (this.servers.size <= 1) break
+      this.servers.delete(host)
+      removed.push(host)
+      try {
+        server.close()
+      } catch {
+        // ignore
+      }
+      this.options.logger.info(
+        `mesh web stopped listening on stale address ${formatAddress(host, this.boundPort)}`,
+      )
+    }
+
+    return {
+      port: this.boundPort,
+      bound: [...this.servers.keys()],
+      pending: [...this.retryTimers.keys()],
+      added,
+      removed,
+    }
   }
 
   reloadTls(material: WebTlsMaterial): void {
@@ -124,6 +222,7 @@ export class MultiHostListener {
     this.retryAttempts.clear()
     const all = [...this.servers.values()]
     this.servers.clear()
+    this.boundPort = 0
     await Promise.all(
       all.map(
         server =>

@@ -156,30 +156,10 @@ export class MtlsPeerPool {
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PEER_PING_INTERVAL_MS
     this.logger = options.logger ?? silentLogger
   }
-
-  /** 注册额外的事件监听者（与构造期 callbacks 并行派发，支持随时注销）。 */
-  addEventListener(listener: PeerPoolEventListener): () => void {
-    return this.eventHub.add(listener)
-  }
-
-  /** 按需申请保活原因（多消费者引用计数，关闭本地 Web 不影响后台远端任务追踪）。 */
-  acquireKeepAlive(reason: string): void {
-    if (this.closed) return
-    this.keepAliveReasons.add(reason)
-    this.syncActiveState()
-  }
-
-  /** 释放指定保活原因；仅当全部原因均释放时休眠自动重连。 */
-  releaseKeepAlive(reason: string): void {
-    this.keepAliveReasons.delete(reason)
-    this.syncActiveState()
-  }
-
-  /** 按需激活或休眠连接池（兼容旧单源调用，映射到 default 保活原因）。 */
-  setActive(nextActive: boolean): void {
-    if (nextActive) this.acquireKeepAlive('default')
-    else this.releaseKeepAlive('default')
-  }
+  addEventListener(listener: PeerPoolEventListener): () => void { return this.eventHub.add(listener) }
+  acquireKeepAlive(reason: string): void { if (!this.closed) { this.keepAliveReasons.add(reason); this.syncActiveState() } }
+  releaseKeepAlive(reason: string): void { this.keepAliveReasons.delete(reason); this.syncActiveState() }
+  setActive(nextActive: boolean): void { if (nextActive) this.acquireKeepAlive('default'); else this.releaseKeepAlive('default') }
 
   private syncActiveState(): void {
     if (this.closed) return
@@ -359,17 +339,24 @@ export class MtlsPeerPool {
   /** 主动断开并移除指定设备连接（例如收到 NS1 吊销通知）。 */
   disconnectPeer(deviceId: string): void {
     const link = this.links.get(deviceId)
-    if (link !== undefined) {
-      this.teardownLink(link)
-      this.links.delete(deviceId)
+    if (link !== undefined) { this.teardownLink(link); this.links.delete(deviceId) }
+  }
+
+  /** Tailnet 网卡就绪后即时打破退避等待，加速双向 Peer 重连恢复。 */
+  nudgeReconnect(): void {
+    if (this.closed || !this.active || this.isRevoked(this.selfDeviceId)) return
+    for (const entry of this.directoryEntries.values()) {
+      const link = this.links.get(entry.deviceId)
+      if (link === undefined) { this.ensureLink(entry); continue }
+      if (link.connected || link.closing || link.verifyingRevokeProof || link.ws !== null || this.isRevoked(link.deviceId)) continue
+      if (link.reconnectTimer !== null) { clearTimeout(link.reconnectTimer); link.reconnectTimer = null }
+      link.reconnectDelay = this.reconnectMinMs
+      this.connectLink(link)
     }
   }
 
   close(): void {
-    this.closed = true
-    this.active = false
-    this.keepAliveReasons.clear()
-    this.eventHub.clear()
+    this.closed = true; this.active = false; this.keepAliveReasons.clear(); this.eventHub.clear()
     for (const link of this.links.values()) this.teardownLink(link)
     this.links.clear()
   }
