@@ -50,6 +50,7 @@ import {
 } from './http/listen.js'
 import { SlidingWindowRateLimiter, clientIpOf } from './http/rateLimit.js'
 import { serveStaticAsset } from './http/static.js'
+import { ProxyAuthCache } from './proxy/proxyAuthCache.js'
 import {
   parseProxyPath,
   proxyHttpRequest,
@@ -195,6 +196,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     maxPayload: MAX_TEXT_FRAME_BYTES,
     perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
   })
+  const proxyAuthCache = new ProxyAuthCache({ router: deps.router, logger: deps.logger })
 
   const listener = new MultiHostListener({
     tls: deps.tls,
@@ -251,7 +253,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         rejectUpgrade(socket, 404, 'Not Found')
         return
       }
-      proxyWebSocketUpgrade(
+      void proxyWebSocketUpgrade(
         req,
         socket,
         head,
@@ -260,7 +262,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url.search,
         listener.tls !== undefined,
         deps.logger,
-      )
+        proxyAuthCache,
+      ).catch(err => {
+        deps.logger.warn(`proxy websocket upgrade error (${target.config.id}): ${String(err)}`)
+        rejectUpgrade(socket, 502, 'Bad Gateway')
+      })
       return
     }
     if (url.pathname !== '/ws/ui') {
@@ -357,6 +363,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         url.search,
         listener.tls !== undefined,
         deps.logger,
+        proxyAuthCache,
       )
       return
     }
@@ -544,6 +551,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         pathname,
         method,
         ...(deps.getProxyTargets !== undefined ? { getProxyTargets: deps.getProxyTargets } : {}),
+        authCache: proxyAuthCache,
       })
     ) {
       return

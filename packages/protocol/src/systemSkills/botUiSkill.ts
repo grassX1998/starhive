@@ -16,7 +16,7 @@ export const STARHIVE_BOT_UI_SKILL: SystemSkillDefinition = {
 - 目录布局：\`ui/pages.json\`（页面清单）、\`ui/<pageId>/\`（单页静态 Bundle）、\`data/\`（L2a 数据，仅限 \`.json/.md/.csv/.txt\`，单文件 \`≤ 1 MiB\`）。
 - 预算限制：最多 \`12\` 页；单页 \`≤ 32\` 文件、单文件 \`≤ 2 MiB\`、总计 \`≤ 8 MiB\`；\`bot_ui_read\` 单次读取 \`≤ 256 KiB\`。
 - \`pageId\` 须匹配 \`/^[a-z0-9][a-z0-9-]{0,47}$/\`，**严禁使用保留 ID \`"overview"\`**（系统默认状态页不可覆写或删除）。
-- 受控内网反代嵌入页：设置 \`kind: "proxy-embed"\` 与 \`proxyTargets?: string[]\`（仅引用服务端 \`node-config.json\` 的 \`web.proxyTargets\` 白名单 ID，禁止传入任意 URL；无需创建静态 \`ui/<pageId>/\` 目录，通用沙箱零放宽）。
+- 受控内网反代嵌入页：设置 \`kind: "proxy-embed"\` 与 \`proxyTargets?: string[]\`（仅引用服务端 \`node-config.json\` 的 \`web.proxyTargets\` 白名单 ID，禁止传入任意 URL；\`kind: "dsh"\` 默认经 Broker RPC 自动免密授权并在失败时降级手工 Token，可配 \`auth: { type: "none" }\` 关闭；无需创建静态 \`ui/<pageId>/\` 目录，通用沙箱零放宽）。
 
 \`\`\`json
 {

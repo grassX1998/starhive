@@ -254,4 +254,66 @@ describe('BotProxyEmbedView', () => {
       expect(screen.getByTestId('proxy-embed-token-btn')).not.toHaveAttribute('data-auth-required')
     })
   })
+
+  it('shows auto-auth green status and only highlights manual token fallback when degraded to 401', async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/api/proxy/targets') {
+        return new Response(
+          JSON.stringify({
+            targets: [
+              { id: 'dsh-mba-m4', label: 'mba-m4', kind: 'dsh', mountPath: '/proxy/dsh-mba-m4/', autoAuth: true },
+              { id: 'dsh-grass-fam', label: 'GRASS-FAM', kind: 'dsh', mountPath: '/proxy/dsh-grass-fam/', autoAuth: true },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/dsh-mba-m4/health') {
+        return new Response(
+          JSON.stringify({
+            id: 'dsh-mba-m4',
+            online: true,
+            statusCode: 200,
+            authRequired: false,
+            latencyMs: 9,
+            checkedAt: new Date().toISOString(),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/dsh-grass-fam/health') {
+        return new Response(
+          JSON.stringify({
+            id: 'dsh-grass-fam',
+            online: true,
+            statusCode: 401,
+            authRequired: true,
+            latencyMs: 18,
+            checkedAt: new Date().toISOString(),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    render(<BotProxyEmbedView botId="bot:auto" page={PAGE_DEF} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-embed-health-badge')).toHaveTextContent('在线（自动免密 · 9ms）')
+    })
+    const tokenBtn = screen.getByTestId('proxy-embed-token-btn')
+    expect(tokenBtn).toHaveAttribute('data-auto-auth', 'true')
+    expect(tokenBtn).not.toHaveAttribute('data-auth-required')
+    expect(tokenBtn).toHaveTextContent('Token 授权')
+
+    // 切到降级 401 的实例：高亮突出手工 Token 兜底入口
+    fireEvent.change(screen.getByTestId('proxy-embed-target-select'), { target: { value: 'dsh-grass-fam' } })
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-embed-health-badge')).toHaveTextContent('在线（需授权 · 18ms）')
+      expect(screen.getByTestId('proxy-embed-token-btn')).toHaveAttribute('data-auth-required', 'true')
+      expect(screen.getByTestId('proxy-embed-token-btn')).toHaveTextContent('需 Token 授权')
+    })
+  })
 })

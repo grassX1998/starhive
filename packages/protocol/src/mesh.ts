@@ -102,6 +102,18 @@ export type WebProxyTargetId = z.infer<typeof webProxyTargetIdSchema>
 export const webProxyTargetKindSchema = z.enum(['dsh', 'generic'])
 export type WebProxyTargetKind = z.infer<typeof webProxyTargetKindSchema>
 
+export const webProxyTargetAuthSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('none') }).strict(),
+  z
+    .object({
+      type: z.literal('dsh-broker'),
+      deviceId: nonEmptyStringSchema.optional(),
+      dshHome: nonEmptyStringSchema.max(512).optional(),
+    })
+    .strict(),
+])
+export type WebProxyTargetAuth = z.infer<typeof webProxyTargetAuthSchema>
+
 export const webProxyTargetSchema = z
   .object({
     id: webProxyTargetIdSchema,
@@ -115,9 +127,22 @@ export const webProxyTargetSchema = z
         'targetUrl must use http/https and point to loopback, RFC1918 private, Tailscale 100.64.0.0/10, or IPv6 ULA address',
       ),
     healthPath: z.string().startsWith('/').max(256).default('/'),
+    auth: webProxyTargetAuthSchema.optional(),
   })
   .strict()
 export type WebProxyTarget = z.infer<typeof webProxyTargetSchema>
+
+/**
+ * 解析反代目标的有效上游鉴权策略：
+ * - 显式配置了 `auth` 时以显式配置为准（`{ type: 'none' }` 可关闭自动授权）；
+ * - 省略 `auth` 且 `kind === 'dsh'` 时默认启用 `{ type: 'dsh-broker' }`（零配置免密，失败静默降级）。
+ */
+export function effectiveProxyTargetAuth(
+  target: Pick<WebProxyTarget, 'kind' | 'auth'>,
+): WebProxyTargetAuth {
+  if (target.auth !== undefined) return target.auth
+  return target.kind === 'dsh' ? { type: 'dsh-broker' } : { type: 'none' }
+}
 
 export const webProxyPublicTargetSchema = z
   .object({
@@ -125,6 +150,7 @@ export const webProxyPublicTargetSchema = z
     label: z.string().trim().min(1).max(64),
     kind: webProxyTargetKindSchema,
     mountPath: z.string().startsWith('/proxy/').endsWith('/'),
+    autoAuth: z.boolean().optional(),
   })
   .strict()
 export type WebProxyPublicTarget = z.infer<typeof webProxyPublicTargetSchema>
@@ -403,6 +429,26 @@ export const brokerDirectUpdateBodySchema = z
   .strict()
 
 export type BrokerDirectUpdateBody = z.infer<typeof brokerDirectUpdateBodySchema>
+
+/** 目标节点原地签发上游反代短效鉴权凭据 RPC 请求体（原始密钥永不离机）。 */
+export const proxyIssueUpstreamAuthBodySchema = z
+  .object({
+    kind: z.literal('dsh'),
+    authority: nonEmptyStringSchema.max(256),
+    dshHome: nonEmptyStringSchema.max(512).optional(),
+  })
+  .strict()
+export type ProxyIssueUpstreamAuthBody = z.infer<typeof proxyIssueUpstreamAuthBodySchema>
+
+/** 目标节点原地签发上游反代短效鉴权凭据 RPC 响应体。 */
+export const proxyIssueUpstreamAuthResponseSchema = z
+  .object({
+    cookieName: z.string().regex(/^dsh-auth-[A-Za-z0-9_-]{1,128}$/),
+    cookieValue: z.string().min(1).max(2048),
+    expiresAt: timestampSchema,
+  })
+  .strict()
+export type ProxyIssueUpstreamAuthResponse = z.infer<typeof proxyIssueUpstreamAuthResponseSchema>
 
 /** 辅助：把单设备本地项目列表转为带 deviceId 的 Project 数组。 */
 export function peerProjectsToProjects(
