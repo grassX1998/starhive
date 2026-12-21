@@ -523,18 +523,11 @@ class ClaudeEngineAdapter implements EngineAdapter {
       maybeStartEngineTurn: () => this.maybeStartEngineTurn(),
       enqueueResultFrame: run => {
         this.resultsInFlight += 1
-        this.resultChain = this.resultChain.then(run).finally(() => {
-          this.resultsInFlight -= 1
-        })
+        this.chainResult('result_frame', run, () => { this.resultsInFlight -= 1 })
       },
       runAfterResults: run => {
-        if (this.resultsInFlight > 0) {
-          this.resultChain = this.resultChain.then(() => {
-            if (!this.closed && !this.exitedSent) run()
-          })
-          return
-        }
-        run()
+        if (this.resultsInFlight > 0) this.chainResult('after_results', () => { if (!this.closed && !this.exitedSent) run() })
+        else run()
       },
       getCompactionActive: () => this.compactionActive,
       setCompactionActive: value => {
@@ -553,9 +546,19 @@ class ClaudeEngineAdapter implements EngineAdapter {
     }
   }
 
+  private chainResult(stage: string, run: () => void | Promise<void>, onFinally?: () => void): void {
+    const next = this.resultChain.then(run).catch(error => this.handleResultChainError(stage, error))
+    this.resultChain = onFinally !== undefined ? next.finally(onFinally) : next
+  }
+
+  private handleResultChainError(stage: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error)
+    console.warn(`[claude-adapter] resultChain ${stage} failed: ${this.redact(message)}`)
+  }
+
   private maybeStartEngineTurn(): void {
     if (this.resultsInFlight > 0) {
-      this.resultChain = this.resultChain.then(() => this.startEngineTurn())
+      this.chainResult('engine_turn', () => this.startEngineTurn())
       return
     }
     this.startEngineTurn()

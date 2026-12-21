@@ -801,4 +801,69 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     expect(updatedMeta?.workspace?.autoMergeLocalStrategy).toBeUndefined()
     expect(changed).toContain(chatId)
   })
+
+  it('stop() blocks subsequent pollOnce, triggerForRepo, triggerAll and aborts in-flight repo trigger', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-monitor-stop-'))
+    const repoDir = join(brokerRoot, 'repo')
+    dirs.push(brokerRoot)
+    await mkdir(repoDir, { recursive: true })
+
+    await writeChatMeta(brokerRoot, {
+      chatId: 'task-stop-guard',
+      engine: 'claude',
+      cwd: repoDir,
+      mode: 'default',
+      kind: 'task',
+      projectPath: repoDir,
+      worktree: { path: repoDir, branch: 'feat/stop-guard', baseBranch: 'main', managed: true },
+      createdAt: '2026-12-09T00:00:00.000Z',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const gate: { resolveMainRoot: ((value: string) => void) | null } = { resolveMainRoot: null }
+    let scmPollCalls = 0
+    const fakeScm = {
+      resolveTaskRemote: async () => {
+        scmPollCalls += 1
+        return null
+      },
+      pollTaskRemote: async () => {
+        scmPollCalls += 1
+        throw new Error('should not poll after stop')
+      },
+      fetchFailedCheckLog: async () => {
+        throw new Error('unused')
+      },
+    } as unknown as ReturnType<typeof createScmManager>
+
+    const fakeGit = {
+      resolveMainRepoRoot: () => new Promise<string>(resolve => { gate.resolveMainRoot = resolve }),
+    } as unknown as ReturnType<typeof createGitManager>
+
+    const monitor = createTaskMonitor({
+      brokerRoot,
+      scm: fakeScm,
+      getGit: () => fakeGit,
+      sendTaskRemoteStatus: () => true,
+    })
+
+    // 1. triggerForRepo 进行中时调用 stop()，放行后不得触发任何 SCM 轮询
+    monitor.triggerForRepo(repoDir)
+    await new Promise(r => setTimeout(r, 20))
+    monitor.stop()
+    gate.resolveMainRoot?.(repoDir)
+    await new Promise(r => setTimeout(r, 30))
+    expect(scmPollCalls).toBe(0)
+
+    // 2. stop() 之后再次调用 pollOnce / triggerAll / triggerForRepo 均应立即被拦截
+    await monitor.pollOnce()
+    monitor.triggerAll()
+    monitor.triggerForRepo(repoDir)
+    await new Promise(r => setTimeout(r, 30))
+    expect(scmPollCalls).toBe(0)
+  })
 })

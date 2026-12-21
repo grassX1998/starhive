@@ -941,4 +941,66 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const worktrees = (await gitMgr.worktreeList({ root: repo })).worktrees
     expect(worktrees.some(w => w.branch === 'task/stop-abort')).toBe(false)
   }, 15_000)
+
+  it('waits for worktree and branch rollback before task.cancelSetup returns so immediate retry with same branch succeeds', async () => {
+    const brokerRoot = await newDir('starhive-task-cancel-wait-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const progress: BrokerEvtBody<'task.setupProgress'>[] = []
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      sink: {
+        sendEvent: () => true,
+        sendTaskSetupProgress: body => {
+          progress.push(body)
+          return true
+        },
+      },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const createPromise = manager.dispatch('task.create', {
+      opId: 'cancel-wait-op-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'feat/cancel-wait-retry',
+      setupCommand: 'sleep 15',
+      clientProto: 3,
+    })
+    createPromise.catch(() => undefined)
+
+    await waitFor(
+      () => progress.some(p => p.stages.some(s => s.id === 'setup-script' && s.status === 'running')),
+      5_000,
+      'setup-script running',
+    )
+
+    const cancelRes = await manager.dispatch('task.cancelSetup', { opId: 'cancel-wait-op-1' })
+    expect(cancelRes).toEqual({ cancelled: true })
+
+    // cancelSetup 返回时回滚已完成，无需再等待 createPromise 即可立刻同分支重新创建
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+    expect((await gitMgr.branches({ root: repo })).branches.some(b => b.name === 'feat/cancel-wait-retry')).toBe(false)
+
+    const retried = (await manager.dispatch('task.create', {
+      opId: 'cancel-wait-op-2',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'feat/cancel-wait-retry',
+      clientProto: 3,
+    })) as TaskCreateResponse
+    expect(retried.worktree?.branch).toBe('feat/cancel-wait-retry')
+    await expect(createPromise).rejects.toThrow()
+  }, 15_000)
 })

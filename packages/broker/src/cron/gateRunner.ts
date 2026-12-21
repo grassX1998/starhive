@@ -98,6 +98,7 @@ function runProcessGroupCmd(
       stderr += `\n[gate timeout after ${timeoutMs}ms]`
       finish(124)
     }, timeoutMs)
+    timer.unref?.()
 
     child.on('error', err => {
       stderr += err.message

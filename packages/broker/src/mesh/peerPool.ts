@@ -112,6 +112,7 @@ interface PeerLink {
   reconnectDelay: number
   stopHeartbeat: (() => void) | null
   closing: boolean
+  verifyingRevokeProof: boolean
 }
 
 /**
@@ -379,7 +380,7 @@ export class MtlsPeerPool {
     const existing = this.links.get(entry.deviceId)
     if (existing !== undefined) {
       if (existing.host === endpoint.host && existing.port === endpoint.port) {
-        if (!existing.connected && existing.ws === null && existing.reconnectTimer === null) {
+        if (!existing.connected && existing.ws === null && existing.reconnectTimer === null && !existing.verifyingRevokeProof) {
           this.connectLink(existing)
         }
         return
@@ -404,13 +405,26 @@ export class MtlsPeerPool {
       reconnectDelay: this.reconnectMinMs,
       stopHeartbeat: null,
       closing: false,
+      verifyingRevokeProof: false,
     }
     this.links.set(entry.deviceId, link)
     this.connectLink(link)
   }
 
+  private scheduleReconnect(link: PeerLink): void {
+    if (
+      link.verifyingRevokeProof || this.isRevoked(this.selfDeviceId) || this.closed ||
+      link.closing || !this.active || this.isRevoked(link.deviceId) ||
+      link.ws !== null || link.reconnectTimer !== null
+    ) return
+    const delay = link.reconnectDelay
+    link.reconnectDelay = Math.min(this.reconnectMaxMs, link.reconnectDelay * 2)
+    link.reconnectTimer = setTimeout(() => { link.reconnectTimer = null; this.connectLink(link) }, delay)
+    link.reconnectTimer.unref()
+  }
+
   private connectLink(link: PeerLink): void {
-    if (this.closed || link.closing || this.isRevoked(this.selfDeviceId) || this.isRevoked(link.deviceId)) return
+    if (this.closed || link.closing || link.verifyingRevokeProof || this.isRevoked(this.selfDeviceId) || this.isRevoked(link.deviceId)) return
     const tls = this.getTls()
     if (tls === null) return
 
@@ -418,9 +432,7 @@ export class MtlsPeerPool {
     const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
     const ws = new WebSocket(url, {
       agent,
-      headers: {
-        [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES),
-      },
+      headers: { [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES) },
       maxPayload: MAX_TEXT_FRAME_BYTES,
     })
 
@@ -469,6 +481,7 @@ export class MtlsPeerPool {
         const rawHeader = res.headers[REVOKE_PROOF_HEADER]
         const proofHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
         if (typeof proofHeader === 'string' && proofHeader.length > 0 && this.callbacks.onRevokeProof !== undefined) {
+          link.verifyingRevokeProof = true
           void Promise.resolve(this.callbacks.onRevokeProof(link.deviceId, proofHeader))
             .then(verified => {
               if (verified) {
@@ -483,10 +496,12 @@ export class MtlsPeerPool {
             .catch(() => {
               this.logger.warn(`peer ${link.deviceId} revoke proof verification failed; ignoring`)
             })
+            .finally(() => {
+              link.verifyingRevokeProof = false
+              if (!revokedByPeer) this.scheduleReconnect(link)
+            })
         } else {
-          this.logger.warn(
-            `peer ${link.deviceId} rejected handshake with unverified 403; backing off without self-revoking`,
-          )
+          this.logger.warn(`peer ${link.deviceId} rejected handshake with unverified 403; backing off without self-revoking`)
         }
       }
       ws.terminate()
@@ -494,6 +509,7 @@ export class MtlsPeerPool {
 
     ws.on('close', (code, reasonBuf) => {
       heartbeat?.stop()
+      agent.destroy()
       if (link.ws !== ws) return
       link.stopHeartbeat = null
       link.ws = null
@@ -536,28 +552,13 @@ export class MtlsPeerPool {
           )
         }
       }
-      if (
-        !revokedByPeer &&
-        !this.isRevoked(this.selfDeviceId) &&
-        !this.closed &&
-        !link.closing &&
-        this.active &&
-        !this.isRevoked(link.deviceId)
-      ) {
-        const delay = link.reconnectDelay
-        link.reconnectDelay = Math.min(this.reconnectMaxMs, link.reconnectDelay * 2)
-        link.reconnectTimer = setTimeout(() => {
-          link.reconnectTimer = null
-          this.connectLink(link)
-        }, delay)
-        link.reconnectTimer.unref()
-      }
+      if (!revokedByPeer) this.scheduleReconnect(link)
     })
   }
 
   private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial): Promise<void> {
+    const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
     try {
-      const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
       const info = await fetchPeerInfo(link.host, link.port, agent)
       if (!link.connected || info.device === undefined) return
       link.caps = new Set(info.device.caps ?? [])
@@ -573,6 +574,8 @@ export class MtlsPeerPool {
       this.eventHub.emit('onDeviceChanged', link.summary)
     } catch (error) {
       this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
+    } finally {
+      agent.destroy()
     }
   }
 

@@ -317,10 +317,11 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   async function pollOnce(): Promise<void> {
-    if (polling) return
+    if (stopped || polling) return
     polling = true
     try {
       const metas = await listChatMetas(deps.brokerRoot).catch(() => [] as ChatMeta[])
+      if (stopped) return
       const activeTasks = metas.filter(
         meta =>
           meta.kind === 'task' &&
@@ -355,7 +356,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
       const workers = Array.from(
         { length: Math.min(maxConcurrentPolls, due.length) },
         async () => {
-          while (cursor < due.length) {
+          while (cursor < due.length && !stopped) {
             const target = due[cursor++]!
             try {
               await pollMeta(target, { force: false, respectConfigDisabled: true })
@@ -463,12 +464,16 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function triggerForRepo(repoRoot: string): void {
+    if (stopped) return
     void (async () => {
       const resolvedRoot = resolve(repoRoot)
       const mainRoot =
         (await deps.getGit()?.resolveMainRepoRoot?.(resolvedRoot).catch(() => null)) ?? resolvedRoot
+      if (stopped) return
       const metas = await listChatMetas(deps.brokerRoot).catch(() => [] as ChatMeta[])
+      if (stopped) return
       for (const meta of metas) {
+        if (stopped) return
         if (meta.kind !== 'task' || meta.archived === true || meta.closedAt !== undefined) continue
         const matchesWorktree =
           meta.worktree !== undefined && resolve(meta.worktree.path) === resolvedRoot
@@ -482,6 +487,7 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
   }
 
   function triggerAll(): void {
+    if (stopped) return
     for (const [chatId, entry] of entries.entries()) {
       entries.set(chatId, { ...entry, nextDueAt: 0 })
     }
