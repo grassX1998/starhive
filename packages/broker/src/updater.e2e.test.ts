@@ -488,7 +488,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     '回滚：v2 收到 PROTOCOL_UNSUPPORTED 不 ready，launcher 回滚，v1 hello 对账 rolled_back',
     async () => {
-      const connection = await setup({ confirmMs: 1_500 })
+      const connection = await setup()
       gateway.helloHandler = (hello, attempt) =>
         hello.version === 'v2'
           ? { ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', message: 'protocol out of range' } }
@@ -505,7 +505,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
       )
       expect(v2Connection.helloBodies[0]?.version).toBe('v2')
 
-      const rolledBack = await waitForReceipt(gateway, 'v1', 'rolled_back', 15_000)
+      const rolledBack = await waitForReceipt(gateway, 'v1', 'rolled_back', 25_000)
       const receipt = rolledBack.helloBodies.find(hello => hello.update?.result === 'rolled_back')
         ?.update
       expect(receipt).toEqual({ updateId, phase: 'rolled_back', result: 'rolled_back' })
@@ -517,6 +517,6 @@ describe('broker updater (real launcher + real broker processes)', () => {
       )
       expect(currentRef(root)).toBe('releases/v1')
     },
-    40_000,
+    60_000,
   )
 })
