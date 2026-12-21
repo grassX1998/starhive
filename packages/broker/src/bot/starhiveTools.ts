@@ -212,6 +212,19 @@ export class StarhiveOnboardingService {
       `starhive-member-${req.deviceId}-${randomBytes(6).toString('hex')}.json`,
     )
 
+    let approvedDeviceId: string | null = null
+    const rollbackApprovedMember = async (reason: string): Promise<string | undefined> => {
+      if (approvedDeviceId === null) return undefined
+      const deviceIdToRevoke = approvedDeviceId
+      approvedDeviceId = null
+      try {
+        await this.deps.workspace.revokeDevice(deviceIdToRevoke, reason)
+        return undefined
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err)
+      }
+    }
+
     try {
       const exported = await exportMemberBundleFromRuntime(this.deps.workspace, {
         brokerRoot: this.deps.brokerRoot,
@@ -219,6 +232,7 @@ export class StarhiveOnboardingService {
         label: req.label,
         role: req.role,
         outPath: localBundlePath,
+        ...(req.dryRun === true ? { dryRun: true } : {}),
       })
 
       if (req.dryRun === true) {
@@ -233,6 +247,7 @@ export class StarhiveOnboardingService {
           summary: `已完成预演签发 Member Bundle（${exported.deviceId}，角色：${exported.role}），并已立即销毁本地临时包。`,
         }
       }
+      approvedDeviceId = exported.deviceId
 
       const bundleJson = readFileSync(localBundlePath, 'utf8')
       const remoteBundlePath = `/tmp/starhive-bundle-${randomBytes(8).toString('hex')}.json`
@@ -257,6 +272,8 @@ export class StarhiveOnboardingService {
       })
 
       if (res.exitCode !== 0) {
+        const rollbackErr = await rollbackApprovedMember(`onboarding_failed:exit_${res.exitCode}`)
+        const baseError = res.stderr.trim().slice(0, 500) || `SSH exited with code ${res.exitCode}`
         return {
           ok: false,
           deviceId: exported.deviceId,
@@ -266,8 +283,14 @@ export class StarhiveOnboardingService {
           bundleCleaned: true,
           serviceStarted: false,
           ...(res.authFailed ? { needsCredential: true } : {}),
-          summary: `远端部署失败（exit=${res.exitCode}）`,
-          error: res.stderr.trim().slice(0, 500) || `SSH exited with code ${res.exitCode}`,
+          summary:
+            rollbackErr === undefined
+              ? `远端部署失败（exit=${res.exitCode}），已自动吊销临时成员资格`
+              : `远端部署失败（exit=${res.exitCode}），自动回滚成员资格失败：${rollbackErr}`,
+          error:
+            rollbackErr === undefined
+              ? baseError
+              : `${baseError} (rollback failed: ${rollbackErr})`,
         }
       }
 
@@ -281,6 +304,9 @@ export class StarhiveOnboardingService {
         serviceStarted: true,
         summary: `节点「${req.label}」(${exported.deviceId}) 已完成 Member Bundle 入域并清理临时凭据，角色：${exported.role}。`,
       }
+    } catch (err) {
+      await rollbackApprovedMember('onboarding_exception')
+      throw err
     } finally {
       scrubAndUnlink(localBundlePath)
       if (req.target.credentialTicketId !== undefined) {

@@ -1,10 +1,14 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { applyMemberBundle, exportMemberBundleFromRoot } from './memberBundle.js'
+import {
+  applyMemberBundle,
+  exportMemberBundleFromRoot,
+  exportMemberBundleFromRuntime,
+} from './memberBundle.js'
 import { WorkspaceRuntime } from './runtime.js'
 
 describe('workspace memberBundle export & apply', () => {
@@ -114,5 +118,52 @@ describe('workspace memberBundle export & apply', () => {
     expect(replica.store.getNs1().members['dev-worker']?.data.signPubKey).toBe(
       rotatedWorker.data.signPubKey,
     )
+  })
+
+  it('supports dryRun with zero NS1 mutation and rejects revoked deviceIds', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'starhive-mb-dry-root-'))
+    temps.push(rootDir)
+
+    const { runtime: root } = WorkspaceRuntime.initRoot({
+      root: rootDir,
+      label: 'root-node',
+      webPassphrase: 'dev-password',
+    })
+    const beforeNs1 = root.store.getNs1()
+    const beforeEpoch = beforeNs1.checkpoint.data.epoch
+    const dryOut = join(rootDir, 'dry-member.json')
+
+    const res = await exportMemberBundleFromRuntime(root, {
+      brokerRoot: rootDir,
+      deviceId: 'dev-dry-1',
+      label: 'dry-1',
+      outPath: dryOut,
+      dryRun: true,
+    })
+    expect(res.deviceId).toBe('dev-dry-1')
+    expect(existsSync(dryOut)).toBe(true)
+    expect(statSync(dryOut).mode & 0o777).toBe(0o600)
+    const afterNs1 = root.store.getNs1()
+    expect(afterNs1.members['dev-dry-1']).toBeUndefined()
+    expect(afterNs1.revoked['dev-dry-1']).toBeUndefined()
+    expect(afterNs1.checkpoint.data.epoch).toBe(beforeEpoch)
+
+    await exportMemberBundleFromRuntime(root, {
+      brokerRoot: rootDir,
+      deviceId: 'dev-revoked-1',
+      label: 'revoked-1',
+      outPath: join(rootDir, 'revoked-1.json'),
+    })
+    await root.revokeDevice('dev-revoked-1', 'test_revoke')
+
+    await expect(
+      exportMemberBundleFromRuntime(root, {
+        brokerRoot: rootDir,
+        deviceId: 'dev-revoked-1',
+        label: 'revoked-1',
+        outPath: join(rootDir, 'revoked-dry.json'),
+        dryRun: true,
+      }),
+    ).rejects.toThrow(/revoked/i)
   })
 })

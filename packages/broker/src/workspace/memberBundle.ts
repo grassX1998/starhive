@@ -55,11 +55,17 @@ export async function exportMemberBundleFromRuntime(
     role?: 'member' | 'trusted' | 'untrusted'
     outPath: string
     force?: boolean
+    dryRun?: boolean
     now?: () => number
   },
 ): Promise<{ workspaceId: string; deviceId: string; role: 'member'; outPath: string }> {
   const ns1 = runtime.store.getNs1()
-  if (ns1.members[options.deviceId] !== undefined && ns1.revoked[options.deviceId] === undefined) {
+  if (ns1.revoked[options.deviceId] !== undefined) {
+    throw new Error(
+      `cannot export member bundle for revoked deviceId ${options.deviceId}; choose a new deviceId instead`,
+    )
+  }
+  if (ns1.members[options.deviceId] !== undefined) {
     if (options.deviceId === ns1.rootDeviceId) {
       throw new Error(
         `cannot export member bundle for root deviceId ${options.deviceId}; choose a new deviceId instead`,
@@ -72,13 +78,15 @@ export async function exportMemberBundleFromRuntime(
     }
   }
   const identity = generateDeviceIdentity(options.deviceId)
-  await runtime.approveDevice({
-    deviceId: identity.deviceId,
-    signPubKey: identity.sign.pubKey,
-    boxPubKey: identity.box.pubKey,
-    role: 'member',
-    label: options.label,
-  })
+  if (options.dryRun !== true) {
+    await runtime.approveDevice({
+      deviceId: identity.deviceId,
+      signPubKey: identity.sign.pubKey,
+      boxPubKey: identity.box.pubKey,
+      role: 'member',
+      label: options.label,
+    })
+  }
   const snapshot = runtime.store.getSnapshot()
   const blobsBase64: Record<string, string> = {}
   for (const entry of Object.values(snapshot.ns2)) {

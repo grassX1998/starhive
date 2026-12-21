@@ -199,4 +199,81 @@ describe('StarhiveOnboardingService end-to-end flow', () => {
     const allDiskContent = collectAllFileContents(rootDir)
     expect(allDiskContent).not.toContain(secretPassword)
   })
+
+  it('keeps NS1 untouched on dryRun and revokes approved member on SSH failure or exception', async () => {
+    const rootDir = makeTempDir('starhive-onboard-rollback-')
+    const { runtime: workspace } = WorkspaceRuntime.initRoot({
+      root: rootDir,
+      deviceId: 'root-node',
+      label: 'Root Server',
+      webPassphrase: 'test-passphrase-1234',
+    })
+    const registry = new WorkspaceBotRegistryService(workspace)
+    const flowStore = new ScenarioFlowStore({
+      brokerRoot: rootDir,
+      getBotStateDir: botId => join(rootDir, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      workspace,
+    })
+
+    const sshRunner = vi.fn()
+    const service = new StarhiveOnboardingService({
+      brokerRoot: rootDir,
+      workspace,
+      registry,
+      flowStore,
+      sshRunner,
+    })
+
+    // 1. dryRun：零 NS1 副作用、不调用 sshRunner、清理凭据
+    const dryTicket = service.credentialStore.issue({ authMode: 'password', password: 'pw-1' })
+    const dryRes = await service.onboardRemoteNode({
+      target: { host: '192.168.1.60', port: 22, username: 'root', credentialTicketId: dryTicket.ticketId },
+      deviceId: 'dry-node',
+      label: 'Dry Node',
+      role: 'member',
+      dryRun: true,
+    })
+    expect(dryRes.ok).toBe(true)
+    expect(dryRes.serviceStarted).toBe(false)
+    expect(dryRes.bundleCleaned).toBe(true)
+    expect(sshRunner).not.toHaveBeenCalled()
+    expect(workspace.store.getNs1().members['dry-node']).toBeUndefined()
+    expect(service.credentialStore.get(dryTicket.ticketId)).toBeUndefined()
+
+    // 2. SSH 非零退出码（鉴权失败）：自动 revokeDevice 回滚已注册成员
+    sshRunner.mockResolvedValueOnce({
+      exitCode: 255,
+      stdout: '',
+      stderr: 'Permission denied (publickey,password).',
+      authFailed: true,
+    })
+    const failTicket = service.credentialStore.issue({ authMode: 'password', password: 'pw-2' })
+    const failRes = await service.onboardRemoteNode({
+      target: { host: '192.168.1.61', port: 22, username: 'root', credentialTicketId: failTicket.ticketId },
+      deviceId: 'fail-node',
+      label: 'Fail Node',
+      role: 'member',
+    })
+    expect(failRes.ok).toBe(false)
+    expect(failRes.needsCredential).toBe(true)
+    expect(failRes.bundleCleaned).toBe(true)
+    expect(workspace.getActiveMemberInfo('fail-node')).toBeUndefined()
+    expect(workspace.store.getNs1().revoked['fail-node']?.data.reason).toBe('onboarding_failed:exit_255')
+    expect(service.credentialStore.get(failTicket.ticketId)).toBeUndefined()
+
+    // 3. SSH 抛出异常：自动 revokeDevice 回滚并清理凭据
+    sshRunner.mockRejectedValueOnce(new Error('ssh transport crashed'))
+    const errTicket = service.credentialStore.issue({ authMode: 'password', password: 'pw-3' })
+    await expect(
+      service.onboardRemoteNode({
+        target: { host: '192.168.1.62', port: 22, username: 'root', credentialTicketId: errTicket.ticketId },
+        deviceId: 'err-node',
+        label: 'Err Node',
+        role: 'member',
+      }),
+    ).rejects.toThrow('ssh transport crashed')
+    expect(workspace.getActiveMemberInfo('err-node')).toBeUndefined()
+    expect(workspace.store.getNs1().revoked['err-node']?.data.reason).toBe('onboarding_exception')
+    expect(service.credentialStore.get(errTicket.ticketId)).toBeUndefined()
+  })
 })
