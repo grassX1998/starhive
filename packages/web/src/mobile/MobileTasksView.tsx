@@ -7,11 +7,16 @@ import type {
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
 import {
   formatStallBadgeLabel,
   formatStallTooltip,
   isStallWarning,
 } from '../components/chat/stallFormat'
+import {
+  formatChatApprovalSummary,
+  type InboxChatApprovalPreview,
+} from '../components/sidebar/SidebarAttentionInbox'
 import type { UiConnection } from '../conn/UiConnection'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
@@ -35,6 +40,8 @@ export interface MobileTasksViewProps {
   connection?: UiConnection | null
   connectionOpen?: boolean
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   canWrite?: boolean
   now: number
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
@@ -208,8 +215,20 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
             const urgent = (chat.pendingApprovals ?? 0) > 0
             const stalled = !urgent && isStallWarning(chat)
             const running = chat.turnState === 'running'
+            const approvalPreview = urgent
+              ? props.chatApprovalPreviews?.[`${device.deviceId}\u0000${chat.chatId}`]
+              : undefined
+            const approvalSummary =
+              approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
+            const approvalRisk =
+              approvalPreview !== undefined ? classifyApprovalRisk(approvalPreview) : null
+            const highRiskApproval = approvalRisk === 'high'
             const canInlineApprove =
               urgent && canWrite && props.onQuickApproveChat !== undefined && device.status === 'online'
+            const allowQuickOnce =
+              canInlineApprove &&
+              approvalPreview?.kind === 'approval' &&
+              !highRiskApproval
             const cardClass = `m-card${urgent ? ' urgent' : stalled ? ' stalled' : ''}`
             return (
               <div
@@ -229,6 +248,14 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                 <div className="m-card-row">
                   <StatusDot tone={urgent || stalled ? 'warn' : running ? 'ok' : 'off'} />
                   <span className="m-card-title">{chatDisplayTitle(chat)}</span>
+                  {highRiskApproval ? (
+                    <span
+                      className="m-badge"
+                      data-testid={`mobile-task-high-risk-${chat.chatId}`}
+                    >
+                      {RISK_LABEL.high}
+                    </span>
+                  ) : null}
                   {urgent ? (
                     <span className="m-badge" data-testid={`mobile-task-pending-badge-${chat.chatId}`}>
                       待审批 {chat.pendingApprovals}
@@ -253,37 +280,68 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                   <span>·</span>
                   <span>{chat.engine}</span>
                 </div>
+                {urgent && approvalSummary !== '' ? (
+                  <div
+                    className="small muted"
+                    style={{
+                      marginTop: 4,
+                      fontFamily: 'var(--mono, monospace)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={approvalSummary}
+                    data-testid={`mobile-task-approval-summary-${chat.chatId}`}
+                  >
+                    {approvalSummary}
+                  </div>
+                ) : null}
                 {canInlineApprove ? (
                   <div
                     className="m-inline-actions"
                     onClick={e => e.stopPropagation()}
                     onKeyDown={e => e.stopPropagation()}
                   >
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      loading={busyActionId === `task:once:${chat.chatId}`}
-                      disabled={busyActionId !== null}
-                      onClick={() =>
-                        void runAction(`task:once:${chat.chatId}`, () =>
-                          props.onQuickApproveChat!(device.deviceId, chat, 'once'),
-                        )
-                      }
-                    >
-                      允许本次
-                    </Button>
-                    <Button
-                      size="sm"
-                      loading={busyActionId === `task:reject:${chat.chatId}`}
-                      disabled={busyActionId !== null}
-                      onClick={() =>
-                        void runAction(`task:reject:${chat.chatId}`, () =>
-                          props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
-                        )
-                      }
-                    >
-                      拒绝
-                    </Button>
+                    {allowQuickOnce ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid={`mobile-task-approve-chat-${chat.chatId}`}
+                        loading={busyActionId === `task:once:${chat.chatId}`}
+                        disabled={busyActionId !== null}
+                        onClick={() =>
+                          void runAction(`task:once:${chat.chatId}`, () =>
+                            props.onQuickApproveChat!(device.deviceId, chat, 'once'),
+                          )
+                        }
+                      >
+                        允许本次
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid={`mobile-task-open-detail-${chat.chatId}`}
+                        onClick={() => props.onOpenChat(device.deviceId, chat)}
+                      >
+                        进入详情确认
+                      </Button>
+                    )}
+                    {approvalPreview?.kind === 'approval' ? (
+                      <Button
+                        size="sm"
+                        data-testid={`mobile-task-reject-chat-${chat.chatId}`}
+                        loading={busyActionId === `task:reject:${chat.chatId}`}
+                        disabled={busyActionId !== null}
+                        onClick={() =>
+                          void runAction(`task:reject:${chat.chatId}`, () =>
+                            props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
+                          )
+                        }
+                      >
+                        拒绝
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -306,6 +364,9 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
         open={newSheetOpen}
         devices={props.devices}
         projects={props.projects}
+        {...(props.enabledEnginesByDevice !== undefined
+          ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+          : {})}
         onClose={() => setNewSheetOpen(false)}
         onCreateChat={props.onCreateChat}
       />

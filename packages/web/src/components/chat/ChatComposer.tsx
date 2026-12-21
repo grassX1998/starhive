@@ -94,7 +94,7 @@ export interface ChatComposerProps {
   usage?: ChatUsageState
   contextLimit?: number
   compaction?: ContextRingCompactionStats
-  /** chat.v3：输入 `/mcp` 或 `/skills` 时打开只读抽屉。 */
+  /** chat.v3：输入 `/mcp`、`/skills` 或 `/changes` 时打开只读抽屉。 */
   onOpenSheet?: (kind: CatalogSheetKind) => void
   /** catalog.features 允许的抽屉；未列出的命令不拦截。 */
   sheetKinds?: readonly CatalogSheetKind[]
@@ -130,7 +130,23 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
   const uploading = images.some(image => image.status === 'uploading')
   const readyImages = images.filter(image => image.status === 'ready').length
   const features = props.features ?? new Set<ChatCatalogFeature>()
-  const commands = features.has('commands') ? (props.catalog?.commands ?? []) : []
+  const catalogCommands = features.has('commands') ? (props.catalog?.commands ?? []) : []
+  const builtinSheetCommands = (() => {
+    const allowed = new Set(props.sheetKinds ?? [])
+    const builtins: Array<{ name: string; description: string }> = []
+    if (allowed.has('changes')) {
+      builtins.push({ name: 'changes', description: '查看当前会话改动与导出' })
+    }
+    if (allowed.has('mcp')) {
+      builtins.push({ name: 'mcp', description: '查看当前会话 MCP 服务' })
+    }
+    if (allowed.has('skills')) {
+      builtins.push({ name: 'skills', description: '查看当前会话已加载 Skills' })
+    }
+    const existing = new Set(catalogCommands.map(cmd => cmd.name))
+    return builtins.filter(cmd => !existing.has(cmd.name))
+  })()
+  const commands = [...catalogCommands, ...builtinSheetCommands]
   const queue = features.has('queue')
     ? (props.queue ?? []).filter(item => item.state === 'queued' || item.state === 'sending')
     : []
@@ -254,6 +270,24 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     if (pop === 'slash') {
       const command = commandMatches[index]
       if (command === undefined) return
+      const sheetKind: CatalogSheetKind | null =
+        command.name === 'mcp'
+          ? 'mcp'
+          : command.name === 'skills'
+            ? 'skills'
+            : command.name === 'changes'
+              ? 'changes'
+              : null
+      if (
+        sheetKind !== null &&
+        props.onOpenSheet !== undefined &&
+        (props.sheetKinds ?? []).includes(sheetKind)
+      ) {
+        props.onOpenSheet(sheetKind)
+        setText('')
+        closePop()
+        return
+      }
       insertText(`/${command.name} `)
       closePop()
       return
@@ -307,7 +341,13 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     const value = text.trim()
     if (!canSend) return
     const sheet: CatalogSheetKind | null =
-      value === '/mcp' ? 'mcp' : value === '/skills' ? 'skills' : null
+      value === '/mcp'
+        ? 'mcp'
+        : value === '/skills'
+          ? 'skills'
+          : value === '/changes'
+            ? 'changes'
+            : null
     if (
       !shell &&
       delivery === undefined &&

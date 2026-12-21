@@ -1,5 +1,6 @@
 import type {
   BotDefinition,
+  ChatEngine,
   ChatSummary,
   DeviceSummary,
   HostAgentSummary,
@@ -17,6 +18,7 @@ import { lazyWithRecovery } from '../../lazy'
 import type { Toast } from '../../state/appState'
 import { Login } from '../Login'
 import { ClientOnboarding } from '../onboarding/ClientOnboarding'
+import type { InboxChatApprovalPreview } from '../sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../sidebar/taskQueue'
 import { ToastList } from '../Toasts'
 
@@ -43,6 +45,8 @@ export interface AppEntryGateProps {
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds?: ReadonlySet<string>
   unifiedAttention?: readonly UnifiedAttentionItem[]
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   canWrite: boolean
   clock: number
   toasts: Toast[]
@@ -113,6 +117,8 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             {...(props.botSummaries !== undefined ? { botSummaries: props.botSummaries } : {})}
             {...(props.offlineBotIds !== undefined ? { offlineBotIds: props.offlineBotIds } : {})}
             {...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {})}
+            {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+            {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
             canWrite={props.canWrite}
             now={props.clock}
             onCreateShell={props.onCreateShell}

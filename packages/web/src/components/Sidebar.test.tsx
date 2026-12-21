@@ -716,8 +716,8 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       />,
     )
 
-    // 选项 A：标题计数与下方展示条目数（2）一致，且高优项驱动 warn 高亮与自动展开
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('2')
+    // 待处理角标统一按 countBadgeAttentionItems（badgeCount=1）计数，与 StatusBar 同口径
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
     expect(screen.getByTestId('attention-inbox-count').className).toContain('warn')
     const highCard = screen.getByTestId('attention-item-plan-plan-high')
     expect(within(highCard).queryByRole('button')).toBeNull()
@@ -792,13 +792,13 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
       />,
     )
 
-    // 选项 A：标题展示全量条目数（1），但 badgeCount === 0 保持 muted 与静默折叠
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    // 统一按 badgeCount 计数：仅低危 plan_approval 时 badgeCount === 0，保持 muted 与静默折叠
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
     expect(screen.getByTestId('attention-inbox-count').className).toContain('muted')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
 
-    // 新增需要角标的待处理项 -> 自动展开，标题显示 2 张卡
+    // 新增需要角标的待处理项 -> 自动展开，角标显示 badgeCount（1）
     rerender(
       <Sidebar
         {...makeProps(dev, {
@@ -806,11 +806,11 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         })}
       />,
     )
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('2')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
     expect(screen.getByTestId('attention-inbox-count').className).toContain('warn')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'true')
 
-    // 审批清零只剩低危提案 -> 自动折叠，标题仍与列表长度一致（1）
+    // 审批清零只剩低危提案 -> 自动折叠，角标归零
     rerender(
       <Sidebar
         {...makeProps(dev, {
@@ -818,7 +818,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         })}
       />,
     )
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
     expect(screen.getByTestId('attention-inbox-count').className).toContain('muted')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
@@ -884,6 +884,72 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     fireEvent.click(screen.getByTestId('attention-quick-approve-chat-approve-1'))
     expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'once')
     fireEvent.click(screen.getByTestId('attention-quick-reject-chat-approve-1'))
+    expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'reject')
+  })
+
+  it('侧栏收件箱对高危审批禁用原地「允许本次」，改为「进入详情确认」并保留「拒绝」', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha' })
+    const onQuickApproveChat = vi.fn()
+    const onActivateProjectChat = vi.fn()
+    const waitingChat = {
+      chatId: 'chat-high-1',
+      engine: 'claude' as const,
+      cwd: '/repo/starhive',
+      mode: 'default' as const,
+      title: '清理临时目录',
+      turnState: 'idle' as const,
+      pendingApprovals: 1,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:01:00.000Z',
+      lastSeq: 3,
+    }
+    const chatItem: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:chat-high-1',
+      priority: 0,
+      updatedAtMs: Date.parse(waitingChat.updatedAt),
+      item: {
+        hotkeyId: 'chat-high-1',
+        projectKey: 'dev-1\u0000/repo/starhive',
+        projectName: 'starhive',
+        projectPath: '/repo/starhive',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: waitingChat,
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [chatItem],
+          chatApprovalPreviews: {
+            'dev-1\u0000chat-high-1': {
+              requestId: 'req-high-1',
+              kind: 'approval',
+              tool: 'Bash',
+              command: 'rm -rf /tmp/starhive-cache',
+              summary: '删除缓存目录',
+            },
+          },
+          onQuickApproveChat,
+          onActivateProjectChat,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('attention-high-risk-chat-high-1')).toHaveTextContent('高风险')
+    expect(screen.queryByTestId('attention-quick-approve-chat-high-1')).toBeNull()
+    fireEvent.click(screen.getByTestId('attention-open-detail-chat-high-1'))
+    expect(onActivateProjectChat).toHaveBeenCalledWith('dev-1\u0000/repo/starhive', 'chat-high-1')
+    expect(onQuickApproveChat).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('attention-quick-reject-chat-high-1'))
     expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'reject')
   })
 

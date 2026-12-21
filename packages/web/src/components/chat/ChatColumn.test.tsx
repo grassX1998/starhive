@@ -130,9 +130,20 @@ describe('ChatColumn：对话列', () => {
     expect(connection.subscribeChat).not.toHaveBeenCalled()
   })
 
-  it('侧栏可见时不渲染多余顶栏；侧栏隐藏时保留恢复侧栏顶栏', async () => {
+  it('侧栏可见时保留 32px 精简顶栏与改动抽屉入口；侧栏隐藏时补齐显示侧栏按钮', async () => {
     const mine = makeSummary()
     const connection = makeConnection([mine])
+    const catalogChat = vi.fn(async () => ({
+      configRev: 1,
+      features: ['chat.v3', 'mcpStatus', 'skills'],
+      commands: [],
+      models: [{ id: 'claude-sonnet', label: 'Claude Sonnet' }],
+      current: { model: 'claude-sonnet' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }))
+    ;(connection as unknown as { catalogChat: typeof catalogChat }).catalogChat = catalogChat
     const props = makeProps({
       connection: connection as unknown as ChatColumnProps['connection'],
       activeChatId: mine.chatId,
@@ -140,7 +151,14 @@ describe('ChatColumn：对话列', () => {
     })
     const { container, rerender } = render(<ChatColumn {...props} />)
     await waitFor(() => expect(connection.listChats).toHaveBeenCalled())
-    expect(container.querySelector('.chead')).toBeNull()
+    expect(container.querySelector('.chead')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: '显示侧栏' })).toBeNull()
+    expect(screen.getByTestId('chat-header-new')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-header-changes')).toBeInTheDocument()
+
+    // 点击顶栏「改动」按钮打开 changes 抽屉
+    fireEvent.click(screen.getByTestId('chat-header-changes'))
+    expect(await screen.findByRole('dialog', { name: CHAT_UI.sheetChangesTitle })).toBeInTheDocument()
 
     rerender(<ChatColumn {...props} sidebarVisible={false} />)
     expect(container.querySelector('.chead')).not.toBeNull()
@@ -191,6 +209,11 @@ describe('ChatColumn：对话列', () => {
     const sheet = await screen.findByRole('dialog', { name: CHAT_UI.sheetMcpTitle })
     expect(within(sheet).getByText('github')).toBeInTheDocument()
     expect(within(sheet).getByText(new RegExp(CHAT_UI.mcpTools(14)))).toBeInTheDocument()
+
+    // /changes 斜杠命令同样支持打开改动抽屉
+    fireEvent.change(input, { target: { value: '/changes' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByRole('dialog', { name: CHAT_UI.sheetChangesTitle })).toBeInTheDocument()
   })
 
   it('catalog 被设备拒绝（旧 broker）时整套 v3 UI 隐藏、不显示限制横幅', async () => {

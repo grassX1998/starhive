@@ -4,25 +4,70 @@ import {
   type ChatSummary,
   type DeviceSummary,
   type HostAgentSummary,
+  type HostAgentTaskConfirmation,
 } from '@starhive/protocol'
 
-import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+import {
+  classifyConfirmationQuickAction,
+  type ConfirmationQuickAction,
+} from '../components/hostAgent/HostAgentConfirmationActions'
+import {
+  countBadgeAttentionItems,
+  type UnifiedAttentionItem,
+} from '../components/sidebar/taskQueue'
+
+export interface HostAttentionExplicitItem {
+  item: HostAgentTaskConfirmation
+  action: Extract<ConfirmationQuickAction, { kind: 'explicit' }>
+}
+
+export interface HostAttentionPrefillItem {
+  item: HostAgentTaskConfirmation
+  action: Extract<ConfirmationQuickAction, { kind: 'plan_prefill_fallback' }>
+}
+
+export interface HostAttentionBatchClassification {
+  explicit: HostAttentionExplicitItem[]
+  prefill: HostAttentionPrefillItem[]
+  blockedCount: number
+}
+
+/**
+ * 严格复用 `classifyConfirmationQuickAction` 的 Fail-Closed 批量分类：
+ * - `tainted === true`、不可推荐分类、`high/critical` 级别 `plan_approval` 一律归入 `blockedCount`，绝不暴露直发；
+ * - 无显式 `recommendedAction` 的普通 `plan_approval` 仅归入 `prefill`，绝不盲发。
+ */
+export function classifyHostAttentionBatchAction(
+  confirmations: readonly HostAgentTaskConfirmation[] | undefined,
+): HostAttentionBatchClassification {
+  const explicit: HostAttentionExplicitItem[] = []
+  const prefill: HostAttentionPrefillItem[] = []
+  let blockedCount = 0
+  for (const item of confirmations ?? []) {
+    if (item.state !== 'pending') continue
+    const action = classifyConfirmationQuickAction(item)
+    if (action.kind === 'explicit') {
+      explicit.push({ item, action })
+    } else if (action.kind === 'plan_prefill_fallback') {
+      prefill.push({ item, action })
+    } else {
+      blockedCount += 1
+    }
+  }
+  return { explicit, prefill, blockedCount }
+}
 
 export function countMobilePendingApprovals(
   chatsByDevice: Record<string, readonly ChatSummary[]>,
   unifiedAttention?: readonly UnifiedAttentionItem[],
 ): number {
+  if (unifiedAttention !== undefined) {
+    return countBadgeAttentionItems(unifiedAttention)
+  }
   let total = 0
   for (const chats of Object.values(chatsByDevice)) {
     for (const c of chats) {
-      if (!c.archived) total += c.pendingApprovals ?? 0
-    }
-  }
-  for (const entry of unifiedAttention ?? []) {
-    if (entry.kind === 'host_attention') {
-      total += entry.attention.pendingDecisionsCount + entry.attention.unconfirmedTasksCount
-    } else if (entry.kind === 'join_request') {
-      total += 1
+      if (!c.archived && (c.pendingApprovals ?? 0) > 0) total += 1
     }
   }
   return total

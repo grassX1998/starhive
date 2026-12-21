@@ -7,58 +7,35 @@ import type {
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
 import {
-  classifyConfirmationQuickAction,
-  type ConfirmationQuickAction,
-} from '../components/hostAgent/HostAgentConfirmationActions'
-import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+  formatChatApprovalSummary,
+  type InboxChatApprovalPreview,
+} from '../components/sidebar/SidebarAttentionInbox'
+import {
+  countBadgeAttentionItems,
+  type InboxHostAttentionItem,
+  type UnifiedAttentionItem,
+} from '../components/sidebar/taskQueue'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import { MobileNewChatSheet } from './MobileNewChatSheet'
+import {
+  classifyHostAttentionBatchAction,
+  type HostAttentionBatchClassification,
+  type HostAttentionExplicitItem,
+  type HostAttentionPrefillItem,
+} from './mobileShellHelpers'
+
+export {
+  classifyHostAttentionBatchAction,
+  type HostAttentionBatchClassification,
+  type HostAttentionExplicitItem,
+  type HostAttentionPrefillItem,
+}
 
 function chatDisplayTitle(chat: ChatSummary): string {
   return chat.title?.trim() || `${chat.engine} 对话`
-}
-
-export interface HostAttentionExplicitItem {
-  item: HostAgentTaskConfirmation
-  action: Extract<ConfirmationQuickAction, { kind: 'explicit' }>
-}
-
-export interface HostAttentionPrefillItem {
-  item: HostAgentTaskConfirmation
-  action: Extract<ConfirmationQuickAction, { kind: 'plan_prefill_fallback' }>
-}
-
-export interface HostAttentionBatchClassification {
-  explicit: HostAttentionExplicitItem[]
-  prefill: HostAttentionPrefillItem[]
-  blockedCount: number
-}
-
-/**
- * 严格复用 `classifyConfirmationQuickAction` 的 Fail-Closed 批量分类：
- * - `tainted === true`、不可推荐分类、`high/critical` 级别 `plan_approval` 一律归入 `blockedCount`，绝不暴露直发；
- * - 无显式 `recommendedAction` 的普通 `plan_approval` 仅归入 `prefill`，绝不盲发。
- */
-export function classifyHostAttentionBatchAction(
-  confirmations: readonly HostAgentTaskConfirmation[] | undefined,
-): HostAttentionBatchClassification {
-  const explicit: HostAttentionExplicitItem[] = []
-  const prefill: HostAttentionPrefillItem[] = []
-  let blockedCount = 0
-  for (const item of confirmations ?? []) {
-    if (item.state !== 'pending') continue
-    const action = classifyConfirmationQuickAction(item)
-    if (action.kind === 'explicit') {
-      explicit.push({ item, action })
-    } else if (action.kind === 'plan_prefill_fallback') {
-      prefill.push({ item, action })
-    } else {
-      blockedCount += 1
-    }
-  }
-  return { explicit, prefill, blockedCount }
 }
 
 export interface MobileInboxEntry {
@@ -72,6 +49,10 @@ export interface MobileInboxViewProps {
   chatsByDevice: Record<string, readonly ChatSummary[]>
   /** 统一待处理收件箱（Host/Bot 待确认、入域审批、巡检 Plan Task 等）。 */
   attentionItems?: readonly UnifiedAttentionItem[]
+  /** 按 `${deviceId}\u0000${chatId}` 索引的待审批预览摘要，用于移动端展示摘要并拦截高危盲批。 */
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
+  /** 按设备过滤的新建对话启用引擎集合。 */
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   /** 按 `host_attention.id` 索引的待确认明细，用于 Fail-Closed 判定原地推荐确认。 */
   confirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   canWrite?: boolean
@@ -169,7 +150,14 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
     [dismissedIds, props.attentionItems],
   )
 
-  const pendingCount = entries.filter(e => isPendingChat(e.chat)).length + extraAttention.length
+  const pendingCount = useMemo(() => {
+    if (props.attentionItems !== undefined) {
+      return countBadgeAttentionItems(
+        props.attentionItems.filter(item => !dismissedIds.has(item.id)),
+      )
+    }
+    return entries.filter(e => isPendingChat(e.chat)).length
+  }, [dismissedIds, entries, props.attentionItems])
   const runningCount = entries.filter(e => isRunningChat(e.chat)).length
 
   const filtered = entries.filter(e => {
@@ -476,11 +464,23 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
           filtered.map(({ device, chat }) => {
             const urgent = isPendingChat(chat)
             const running = isRunningChat(chat)
+            const approvalPreview = urgent
+              ? props.chatApprovalPreviews?.[`${device.deviceId}\u0000${chat.chatId}`]
+              : undefined
+            const approvalSummary =
+              approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
+            const approvalRisk =
+              approvalPreview !== undefined ? classifyApprovalRisk(approvalPreview) : null
+            const highRiskApproval = approvalRisk === 'high'
             const canInlineChatApprove =
               urgent &&
               canWrite &&
               props.onQuickApproveChat !== undefined &&
               device.status === 'online'
+            const allowQuickOnce =
+              canInlineChatApprove &&
+              approvalPreview?.kind === 'approval' &&
+              !highRiskApproval
             return (
               <div
                 key={`${device.deviceId}:${chat.chatId}`}
@@ -498,6 +498,14 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                 <div className="m-card-row">
                   <StatusDot tone={urgent ? 'warn' : running ? 'ok' : 'off'} />
                   <span className="m-card-title">{chatDisplayTitle(chat)}</span>
+                  {highRiskApproval ? (
+                    <span
+                      className="m-badge"
+                      data-testid={`mobile-approval-high-risk-${chat.chatId}`}
+                    >
+                      {RISK_LABEL.high}
+                    </span>
+                  ) : null}
                   <span className="muted" style={{ fontSize: 11 }}>
                     {relativeTime(chat.updatedAt, props.now)}
                   </span>
@@ -512,7 +520,27 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                 {urgent ? (
                   <div className="m-urgent-banner">
                     等待审批 ({chat.pendingApprovals}) ·{' '}
-                    {canInlineChatApprove ? '可原地快审或点击查看详情' : '点击立即处理'}
+                    {highRiskApproval
+                      ? '高风险命令禁止原地盲批，请进入详情确认'
+                      : allowQuickOnce
+                        ? '可原地快审或点击查看详情'
+                        : '点击查看详情后确认'}
+                  </div>
+                ) : null}
+                {urgent && approvalSummary !== '' ? (
+                  <div
+                    className="small muted"
+                    style={{
+                      marginTop: 4,
+                      fontFamily: 'var(--mono, monospace)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={approvalSummary}
+                    data-testid={`mobile-approval-summary-${chat.chatId}`}
+                  >
+                    {approvalSummary}
                   </div>
                 ) : null}
                 {canInlineChatApprove ? (
@@ -521,33 +549,46 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                     onClick={e => e.stopPropagation()}
                     onKeyDown={e => e.stopPropagation()}
                   >
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      data-testid={`mobile-inline-approve-chat-${chat.chatId}`}
-                      loading={busyActionId === `chat:once:${chat.chatId}`}
-                      disabled={busyActionId !== null}
-                      onClick={() =>
-                        void runInlineAction(`chat:once:${chat.chatId}`, () =>
-                          props.onQuickApproveChat!(device.deviceId, chat, 'once'),
-                        )
-                      }
-                    >
-                      允许本次
-                    </Button>
-                    <Button
-                      size="sm"
-                      data-testid={`mobile-inline-reject-chat-${chat.chatId}`}
-                      loading={busyActionId === `chat:reject:${chat.chatId}`}
-                      disabled={busyActionId !== null}
-                      onClick={() =>
-                        void runInlineAction(`chat:reject:${chat.chatId}`, () =>
-                          props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
-                        )
-                      }
-                    >
-                      拒绝
-                    </Button>
+                    {allowQuickOnce ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid={`mobile-inline-approve-chat-${chat.chatId}`}
+                        loading={busyActionId === `chat:once:${chat.chatId}`}
+                        disabled={busyActionId !== null}
+                        onClick={() =>
+                          void runInlineAction(`chat:once:${chat.chatId}`, () =>
+                            props.onQuickApproveChat!(device.deviceId, chat, 'once'),
+                          )
+                        }
+                      >
+                        允许本次
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid={`mobile-inline-open-detail-${chat.chatId}`}
+                        onClick={() => props.onOpenChat(device.deviceId, chat)}
+                      >
+                        进入详情确认
+                      </Button>
+                    )}
+                    {approvalPreview?.kind === 'approval' ? (
+                      <Button
+                        size="sm"
+                        data-testid={`mobile-inline-reject-chat-${chat.chatId}`}
+                        loading={busyActionId === `chat:reject:${chat.chatId}`}
+                        disabled={busyActionId !== null}
+                        onClick={() =>
+                          void runInlineAction(`chat:reject:${chat.chatId}`, () =>
+                            props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
+                          )
+                        }
+                      >
+                        拒绝
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -582,6 +623,9 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
         open={newSheetOpen}
         devices={props.devices}
         projects={props.projects}
+        {...(props.enabledEnginesByDevice !== undefined
+          ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+          : {})}
         onClose={() => setNewSheetOpen(false)}
         onCreateChat={props.onCreateChat}
       />

@@ -6,6 +6,8 @@ import {
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
+import { engineState, pickerEngines } from '../components/chat/chatCache'
+import { KIND_LABEL } from '../copy'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -13,6 +15,7 @@ export interface MobileNewChatSheetProps {
   open: boolean
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   onClose: () => void
   onCreateChat: (
     deviceId: string,
@@ -38,11 +41,21 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
   const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)
   const activeCwd = selectedCwd || deviceProjects[0]?.path || activeDevice?.home || '~'
 
+  const deviceEnabled = activeDevId ? props.enabledEnginesByDevice?.[activeDevId] : undefined
+  const candidates = pickerEngines(activeDevice, deviceEnabled)
+  const availableEngines =
+    activeDevice?.engines !== undefined
+      ? candidates.filter(engine => engineState(activeDevice, engine) === 'ready')
+      : candidates
+  const effectiveEngine: ChatEngine | '' = availableEngines.includes(selectedEngine)
+    ? selectedEngine
+    : (availableEngines[0] ?? '')
+
   const handleSubmit = async (): Promise<void> => {
-    if (!activeDevId || creating) return
+    if (!activeDevId || !effectiveEngine || creating) return
     setCreating(true)
     try {
-      await props.onCreateChat(activeDevId, activeCwd, selectedEngine, firstPrompt.trim())
+      await props.onCreateChat(activeDevId, activeCwd, effectiveEngine, firstPrompt.trim())
       setFirstPrompt('')
       props.onClose()
     } catch {
@@ -110,15 +123,20 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
           </span>
           <select
             aria-label="选择引擎"
-            value={selectedEngine}
+            value={effectiveEngine}
+            disabled={availableEngines.length === 0}
             onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
             style={{ width: '100%', minHeight: 40 }}
           >
-            <option value="agy">Antigravity (AGY)</option>
-            <option value="claude">Claude Code</option>
-            <option value="codex">Codex</option>
-            <option value="opencode">OpenCode</option>
-            <option value="dsh">DeepSeek Harness (DSH)</option>
+            {availableEngines.length === 0 ? (
+              <option value="">当前节点暂无可用引擎</option>
+            ) : (
+              availableEngines.map(engine => (
+                <option key={engine} value={engine}>
+                  {KIND_LABEL[engine]}
+                </option>
+              ))
+            )}
           </select>
         </label>
 
@@ -140,7 +158,7 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
           variant="primary"
           style={{ minHeight: 44 }}
           loading={creating}
-          disabled={!activeDevId}
+          disabled={!activeDevId || !effectiveEngine}
           onClick={() => void handleSubmit()}
         >
           创建并进入对话

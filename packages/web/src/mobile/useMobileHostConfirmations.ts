@@ -1,6 +1,7 @@
 import type { ChatSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { classifyApprovalRisk, type ApprovalRiskInput } from '../components/chat/approvalRisk'
 import {
   buildConfirmationReplyContext,
   classifyConfirmationQuickAction,
@@ -147,7 +148,9 @@ export async function quickApproveMobileChat(params: {
 }): Promise<void> {
   const { connection, deviceId, chat, decision, bridge, onOpenChat, onRefreshChats, onToast } = params
   if (connection === null) return
-  let requestId: string | null = null
+  const pendingState: { current: (ApprovalRiskInput & { requestId: string }) | null } = {
+    current: null,
+  }
   const unsub = connection.subscribe(event => {
     if (
       event.type !== 'chat-event' ||
@@ -156,26 +159,49 @@ export async function quickApproveMobileChat(params: {
     )
       return
     const payload = event.event
-    if (payload.type === 'snapshot' && requestId === null) {
+    if (payload.type === 'snapshot' && pendingState.current === null) {
       const first = payload.pending[0]
-      if (first !== undefined) requestId = first.requestId
-    } else if (payload.type === 'approval_req' && requestId === null) {
-      requestId = payload.requestId
-    } else if (payload.type === 'approval_res' && payload.requestId === requestId) {
-      requestId = null
+      if (first !== undefined) {
+        pendingState.current = {
+          requestId: first.requestId,
+          kind: first.kind,
+          command: first.command,
+          target: first.target,
+          summary: first.summary,
+        }
+      }
+    } else if (payload.type === 'approval_req' && pendingState.current === null) {
+      pendingState.current = {
+        requestId: payload.requestId,
+        kind: payload.kind,
+        command: payload.command,
+        target: payload.target,
+        summary: payload.summary,
+      }
+    } else if (
+      payload.type === 'approval_res' &&
+      payload.requestId === pendingState.current?.requestId
+    ) {
+      pendingState.current = null
     }
   })
   try {
     await connection.subscribeChat(deviceId, chat.chatId, 0)
-    if (requestId === null) {
+    if (pendingState.current === null) {
       await new Promise(resolve => setTimeout(resolve, 180))
     }
-    if (requestId === null) {
+    const req = pendingState.current
+    if (req === null) {
       onOpenChat()
       onToast('该待处理项需在对话内查看上下文后确认')
       return
     }
-    await connection.approveChat(deviceId, chat.chatId, requestId, decision)
+    if (decision === 'once' && classifyApprovalRisk(req) === 'high') {
+      onOpenChat()
+      onToast('高风险操作请在对话内确认')
+      return
+    }
+    await connection.approveChat(deviceId, chat.chatId, req.requestId, decision)
     bridge.haptic(decision === 'once' ? 'success' : 'warning')
     onToast(decision === 'once' ? '已放行本次审批' : '已拒绝该审批')
     onRefreshChats(deviceId)

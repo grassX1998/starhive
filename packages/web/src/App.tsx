@@ -365,7 +365,10 @@ export function App(props: AppProps): ReactNode {
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
     bots: botShell.bots, botSummaries: botShell.summaries,
     offlineBotIds: botShell.offlineBotIds,
-    unifiedAttention, canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
+    unifiedAttention,
+    chatApprovalPreviews: inbox.approvalPreviewsByChat,
+    ...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice }),
+    canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
     onRefreshGatewayInfo: refreshGatewayInfo,
     onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
@@ -553,6 +556,7 @@ export function App(props: AppProps): ReactNode {
             <CommandPalette
               devices={ws.devices} sessions={sessionsMap} projects={ws.projects} projectChats={projectChatsByKey}
               bots={botShell.bots} offlineBotIds={botShell.offlineBotIds}
+              unifiedAttention={unifiedAttention}
               pendingHostAttention={pendingHostAttention}
               pendingJoinRequests={inbox.pendingJoinRequests}
               connection={connectionPhase} activeDeviceId={activeDeviceId}
