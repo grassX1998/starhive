@@ -1,9 +1,10 @@
 import { randomBytes, scryptSync } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { connect as netConnect, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 
 import {
   isAllowedProxyTargetUrl,
@@ -11,18 +12,22 @@ import {
   type AdminAuthVerifier,
   type WebProxyTarget,
 } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
 import { LocalWebAuth } from '../auth/localAuth.js'
 import { createMeshWebServer } from '../server.js'
 import type { PeerRouter, WebLogger } from '../types.js'
 import { MeshUiHub } from '../ui/hub.js'
+import type { ProxyAuthCache } from './proxyAuthCache.js'
 import {
   filterUpstreamCookies,
+  proxyHttpRequest,
+  proxyWebSocketUpgrade,
   rewriteCspFrameAncestors,
   rewriteLocationHeader,
   rewriteSetCookieHeader,
+  type ResolvedProxyTarget,
 } from './reverseProxy.js'
 
 const silentLogger: WebLogger = {
@@ -464,5 +469,170 @@ describe('web-server reverse proxy & SSRF hardening', () => {
     expect(upA.lastWsHeaders.host).toBe(`127.0.0.1:${upA.port}`)
     expect(upA.lastWsHeaders.cookie).toBe('dsh-auth-mba=tok-ta')
     expect(upA.lastWsHeaders.authorization).toBeUndefined()
+  })
+
+  it('forwards compression & cache negotiation headers, keeps SSE identity, invalidates cache on POST 401, and handles WS timeout/401 marker', async () => {
+    const rawBundle = 'export const plugin = ' + JSON.stringify('x'.repeat(32_000)) + ';\n'
+    const gzBundle = gzipSync(Buffer.from(rawBundle, 'utf8'))
+    let postCount = 0
+    let lastBundleReqHeaders: http.IncomingHttpHeaders = {}
+    let lastSseReqHeaders: http.IncomingHttpHeaders = {}
+
+    const upstreamSrv = http.createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (url.pathname === '/plugins/bundle.js') {
+        lastBundleReqHeaders = { ...req.headers }
+        if (req.headers['if-none-match'] === '"rev-42"') {
+          res.writeHead(304, { etag: '"rev-42"', 'cache-control': 'public, max-age=31536000' })
+          res.end()
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'application/javascript; charset=utf-8',
+          'content-encoding': 'gzip',
+          vary: 'Accept-Encoding',
+          etag: '"rev-42"',
+          'last-modified': 'Mon, 21 Dec 2026 00:00:00 GMT',
+          'cache-control': 'public, max-age=31536000',
+        })
+        res.end(gzBundle)
+        return
+      }
+      if (url.pathname === '/events') {
+        lastSseReqHeaders = { ...req.headers }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.end('data: ok\n\n')
+        return
+      }
+      if (url.pathname === '/mutate' && req.method === 'POST') {
+        postCount += 1
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'expired' }))
+        return
+      }
+      res.writeHead(200)
+      res.end('ok')
+    })
+
+    const hangSockets = new Set<import('node:stream').Duplex>()
+    upstreamSrv.on('upgrade', (req, socket) => {
+      if (req.url === '/ws-hang') {
+        hangSockets.add(socket)
+        socket.once('close', () => hangSockets.delete(socket))
+        socket.once('error', () => hangSockets.delete(socket))
+        return // intentionally hang to test handshake timeout
+      }
+      if (req.url === '/ws-401') {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      socket.destroy()
+    })
+
+    await new Promise<void>(r => upstreamSrv.listen(0, '127.0.0.1', r))
+    const upPort = (upstreamSrv.address() as AddressInfo).port
+    closers.push(async () => {
+      for (const s of hangSockets) s.destroy()
+      hangSockets.clear()
+      upstreamSrv.closeAllConnections()
+      await new Promise<void>(r => upstreamSrv.close(() => r()))
+    })
+
+    const target: ResolvedProxyTarget = {
+      config: { id: 'dsh-comp', label: 'Comp', kind: 'dsh', targetUrl: `http://127.0.0.1:${upPort}`, healthPath: '/' },
+      upstream: new URL(`http://127.0.0.1:${upPort}`),
+      mountPath: '/proxy/dsh-comp/',
+    }
+
+    const invalidate = vi.fn()
+    const getCookie = vi.fn(async () => 'dsh-auth-comp=tok-1')
+    const fakeAuthCache = { invalidate, getCookie } as unknown as ProxyAuthCache
+
+    const proxySrv = http.createServer((req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+      void proxyHttpRequest(req, res, target, u.pathname, u.search, false, silentLogger, fakeAuthCache)
+    })
+    proxySrv.on('upgrade', (req, socket, head) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+      void proxyWebSocketUpgrade(req, socket, head, target, u.pathname, u.search, false, silentLogger, fakeAuthCache, 120)
+    })
+    await new Promise<void>(r => proxySrv.listen(0, '127.0.0.1', r))
+    const proxyPort = (proxySrv.address() as AddressInfo).port
+    closers.push(async () => {
+      proxySrv.closeAllConnections()
+      await new Promise<void>(r => proxySrv.close(() => r()))
+    })
+
+    const rawRequest = (path: string, opts: { method?: string; headers?: http.OutgoingHttpHeaders; body?: string } = {}) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        const req = http.request(
+          { hostname: '127.0.0.1', port: proxyPort, path, method: opts.method ?? 'GET', headers: opts.headers },
+          res => {
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }))
+          },
+        )
+        req.on('error', reject)
+        if (opts.body) req.write(opts.body)
+        req.end()
+      })
+
+    // 1. 普通静态 bundle 透传 Accept-Encoding / Content-Encoding / Vary / ETag / Last-Modified / Cache-Control
+    const gzRes = await rawRequest('/plugins/bundle.js?rev=42', {
+      headers: { 'accept-encoding': 'gzip, deflate, br' },
+    })
+    expect(gzRes.status).toBe(200)
+    expect(lastBundleReqHeaders['accept-encoding']).toBe('gzip, deflate, br')
+    expect(gzRes.headers['content-encoding']).toBe('gzip')
+    expect(gzRes.headers.vary).toBe('Accept-Encoding')
+    expect(gzRes.headers.etag).toBe('"rev-42"')
+    expect(gzRes.headers['last-modified']).toBe('Mon, 21 Dec 2026 00:00:00 GMT')
+    expect(gzRes.headers['cache-control']).toBe('public, max-age=31536000')
+    expect(gunzipSync(gzRes.body).toString('utf8')).toBe(rawBundle)
+
+    // 2. If-None-Match / If-Modified-Since 透传并返回 304
+    const notModRes = await rawRequest('/plugins/bundle.js?rev=42', {
+      headers: { 'if-none-match': '"rev-42"', 'if-modified-since': 'Mon, 21 Dec 2026 00:00:00 GMT' },
+    })
+    expect(notModRes.status).toBe(304)
+    expect(lastBundleReqHeaders['if-none-match']).toBe('"rev-42"')
+    expect(lastBundleReqHeaders['if-modified-since']).toBe('Mon, 21 Dec 2026 00:00:00 GMT')
+
+    // 3. SSE 请求仍保持 accept-encoding: identity
+    const sseRes = await rawRequest('/events', {
+      headers: { accept: 'text/event-stream', 'accept-encoding': 'gzip, deflate' },
+    })
+    expect(sseRes.status).toBe(200)
+    expect(lastSseReqHeaders['accept-encoding']).toBe('identity')
+
+    // 4. 非幂等 POST 遇上游 401：失效缓存但不重放 POST
+    const postRes = await rawRequest('/mutate', { method: 'POST', body: '{"a":1}' })
+    expect(postRes.status).toBe(401)
+    expect(postCount).toBe(1)
+    expect(invalidate).toHaveBeenCalledWith('dsh-comp')
+
+    // 5. WS 上游握手超时 -> 504；上游 401 -> 携带 X-Starhive-Proxy-Upstream: 1 标识头
+    const rawWsReq = (path: string) =>
+      new Promise<string>((resolve, reject) => {
+        const sock = netConnect({ host: '127.0.0.1', port: proxyPort })
+        let data = ''
+        sock.once('connect', () => {
+          sock.write(
+            `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${proxyPort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+          )
+        })
+        sock.on('data', chunk => {
+          data += chunk.toString('latin1')
+        })
+        sock.once('end', () => resolve(data))
+        sock.once('error', reject)
+      })
+
+    expect(await rawWsReq('/ws-hang')).toContain('HTTP/1.1 504 Gateway Timeout')
+    const ws401 = await rawWsReq('/ws-401')
+    expect(ws401).toContain('HTTP/1.1 401 Unauthorized')
+    expect(ws401).toContain('X-Starhive-Proxy-Upstream: 1')
   })
 })

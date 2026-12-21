@@ -37,6 +37,7 @@ export {
 }
 
 export const PROXY_HEALTH_TIMEOUT_MS = 2_000
+export const PROXY_WS_UPGRADE_TIMEOUT_MS = 10_000
 const PROXY_HTTP_TIMEOUT_MS = 0 // 禁用全局空闲超时以支持长连接 SSE / 流式输出
 
 export interface ResolvedProxyTarget {
@@ -171,6 +172,12 @@ export async function proxyHttpRequest(
           if (!res.writableEnded) res.destroy()
           finish()
         })
+        upstreamRes.on('close', () => {
+          if (!upstreamRes.complete && !res.writableEnded) {
+            res.destroy()
+          }
+          finish()
+        })
       }
 
       const upstreamReq = transport.request(
@@ -184,38 +191,40 @@ export async function proxyHttpRequest(
           timeout: PROXY_HTTP_TIMEOUT_MS,
         },
         upstreamRes => {
-          if (upstreamRes.statusCode === 401 && allowRetryOn401 && authCache !== undefined) {
-            upstreamRes.pause()
+          if (upstreamRes.statusCode === 401 && autoAuthEnabled && authCache !== undefined) {
             authCache.invalidate(target.config.id)
-            void authCache
-              .getCookie(target, { forceRefresh: true })
-              .then(refreshed => {
-                if (req.destroyed || res.destroyed || res.writableEnded) {
+            if (allowRetryOn401) {
+              upstreamRes.pause()
+              void authCache
+                .getCookie(target, { forceRefresh: true })
+                .then(refreshed => {
+                  if (req.destroyed || res.destroyed || res.writableEnded) {
+                    upstreamRes.resume()
+                    finish()
+                    return
+                  }
+                  if (refreshed !== undefined) {
+                    upstreamRes.resume()
+                    req.off('aborted', abortUpstream)
+                    res.off('close', onResClose)
+                    settled = true
+                    void forwardOnce(refreshed, false).then(resolveProxy)
+                    return
+                  }
+                  pipeUpstreamResponse(upstreamRes)
                   upstreamRes.resume()
-                  finish()
-                  return
-                }
-                if (refreshed !== undefined) {
+                })
+                .catch(() => {
+                  if (req.destroyed || res.destroyed || res.writableEnded) {
+                    upstreamRes.resume()
+                    finish()
+                    return
+                  }
+                  pipeUpstreamResponse(upstreamRes)
                   upstreamRes.resume()
-                  req.off('aborted', abortUpstream)
-                  res.off('close', onResClose)
-                  settled = true
-                  void forwardOnce(refreshed, false).then(resolveProxy)
-                  return
-                }
-                pipeUpstreamResponse(upstreamRes)
-                upstreamRes.resume()
-              })
-              .catch(() => {
-                if (req.destroyed || res.destroyed || res.writableEnded) {
-                  upstreamRes.resume()
-                  finish()
-                  return
-                }
-                pipeUpstreamResponse(upstreamRes)
-                upstreamRes.resume()
-              })
-            return
+                })
+              return
+            }
           }
           pipeUpstreamResponse(upstreamRes)
         },
@@ -257,6 +266,7 @@ export async function proxyWebSocketUpgrade(
   isTls: boolean,
   logger: WebLogger,
   authCache?: ProxyAuthCache,
+  upgradeTimeoutMs = PROXY_WS_UPGRADE_TIMEOUT_MS,
 ): Promise<void> {
   const upstream = target.upstream
   const upstreamPath = joinUpstreamPath(upstream.pathname, subpath, search)
@@ -264,11 +274,30 @@ export async function proxyWebSocketUpgrade(
   const autoAuthEnabled =
     authCache !== undefined && effectiveProxyTargetAuth(target.config).type !== 'none'
 
+  const ignoreClientError = (): void => {
+    // 防止在等待 authCache 期间客户端断开引发未捕获 socket error。
+  }
+  clientSocket.on('error', ignoreClientError)
+
   const initialCookie = autoAuthEnabled ? await authCache.getCookie(target) : undefined
-  if (clientSocket.destroyed) return
+  if (clientSocket.destroyed) {
+    clientSocket.off('error', ignoreClientError)
+    return
+  }
+
+  const writeUpstreamReject = (status: number, reason: string): void => {
+    if (clientSocket.destroyed) return
+    clientSocket.write(
+      `HTTP/1.1 ${status} ${reason}\r\nX-Starhive-Proxy-Upstream: 1\r\nConnection: close\r\n\r\n`,
+    )
+    clientSocket.destroy()
+  }
 
   const attemptUpgrade = (injectedCookie: string | undefined, allowRetryOn401: boolean): void => {
-    if (clientSocket.destroyed) return
+    if (clientSocket.destroyed) {
+      clientSocket.off('error', ignoreClientError)
+      return
+    }
     const headers = buildUpstreamRequestHeaders(req, target, true, injectedCookie)
 
     const upstreamReq = transport.request({
@@ -280,13 +309,40 @@ export async function proxyWebSocketUpgrade(
       headers,
     })
 
+    let settled = false
+    const clearHandshakeTimer = (): void => {
+      clearTimeout(handshakeTimer)
+    }
+
     const onClientError = (): void => {
+      clearHandshakeTimer()
       if (!upstreamReq.destroyed) upstreamReq.destroy()
     }
     clientSocket.on('error', onClientError)
 
-    upstreamReq.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
+    const handshakeTimer = setTimeout(() => {
+      if (settled) return
+      settled = true
       clientSocket.off('error', onClientError)
+      clientSocket.off('error', ignoreClientError)
+      logger.warn(`proxy websocket upgrade timed out (${target.config.id}) after ${upgradeTimeoutMs}ms`)
+      if (!upstreamReq.destroyed) upstreamReq.destroy()
+      if (!clientSocket.destroyed) {
+        clientSocket.write('HTTP/1.1 504 Gateway Timeout\r\nConnection: close\r\n\r\n')
+        clientSocket.destroy()
+      }
+    }, upgradeTimeoutMs)
+    handshakeTimer.unref()
+
+    upstreamReq.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
+      if (settled) {
+        upstreamSocket.destroy()
+        return
+      }
+      settled = true
+      clearHandshakeTimer()
+      clientSocket.off('error', onClientError)
+      clientSocket.off('error', ignoreClientError)
       const lines: string[] = [
         `HTTP/1.1 ${upstreamRes.statusCode ?? 101} ${upstreamRes.statusMessage || 'Switching Protocols'}`,
       ]
@@ -324,6 +380,12 @@ export async function proxyWebSocketUpgrade(
     })
 
     upstreamReq.on('response', upstreamRes => {
+      if (settled) {
+        upstreamRes.resume()
+        return
+      }
+      settled = true
+      clearHandshakeTimer()
       clientSocket.off('error', onClientError)
       const status = upstreamRes.statusCode ?? 502
       const reason = upstreamRes.statusMessage || 'Bad Gateway'
@@ -334,31 +396,34 @@ export async function proxyWebSocketUpgrade(
         void authCache
           .getCookie(target, { forceRefresh: true })
           .then(refreshed => {
-            if (clientSocket.destroyed) return
+            if (clientSocket.destroyed) {
+              clientSocket.off('error', ignoreClientError)
+              return
+            }
             if (refreshed !== undefined) {
               attemptUpgrade(refreshed, false)
               return
             }
-            clientSocket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`)
-            clientSocket.destroy()
+            clientSocket.off('error', ignoreClientError)
+            writeUpstreamReject(status, reason)
           })
           .catch(() => {
-            if (!clientSocket.destroyed) {
-              clientSocket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`)
-              clientSocket.destroy()
-            }
+            clientSocket.off('error', ignoreClientError)
+            writeUpstreamReject(status, reason)
           })
         return
       }
 
-      if (!clientSocket.destroyed) {
-        clientSocket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`)
-        clientSocket.destroy()
-      }
+      clientSocket.off('error', ignoreClientError)
+      writeUpstreamReject(status, reason)
     })
 
     upstreamReq.on('error', err => {
+      if (settled) return
+      settled = true
+      clearHandshakeTimer()
       clientSocket.off('error', onClientError)
+      clientSocket.off('error', ignoreClientError)
       logger.warn(`proxy websocket upgrade failed (${target.config.id}): ${err.message}`)
       if (!clientSocket.destroyed) {
         clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')

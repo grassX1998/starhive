@@ -51,10 +51,14 @@ const MIME_MAP: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 }
 
-const ALLOWED_DESKTOP_PERMISSIONS = new Set([
+const PROXY_EMBED_CLIPBOARD_PERMISSIONS = new Set([
   'clipboard-sanitized-write',
   'clipboard-write',
   'clipboard-read',
+])
+
+const ALLOWED_DESKTOP_PERMISSIONS = new Set([
+  ...PROXY_EMBED_CLIPBOARD_PERMISSIONS,
   'local-network-access',
   'loopback-network',
 ])
@@ -76,12 +80,50 @@ export function isAllowedNavigationUrl(rawUrl: string): boolean {
   }
 }
 
+function isExactLoopbackProxyOriginUrl(rawUrl: string, proxyOrigin: string | null | undefined): boolean {
+  if (!proxyOrigin) return false
+  try {
+    const allowed = new URL(proxyOrigin)
+    if (
+      allowed.protocol !== 'http:' ||
+      allowed.hostname !== '127.0.0.1' ||
+      allowed.port === '' ||
+      allowed.username !== '' ||
+      allowed.password !== ''
+    ) {
+      return false
+    }
+    const parsed = new URL(rawUrl)
+    return (
+      parsed.protocol === 'http:' &&
+      parsed.hostname === '127.0.0.1' &&
+      parsed.port === allowed.port &&
+      parsed.username === '' &&
+      parsed.password === ''
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
- * Electron 权限白名单：仅对主应用 `starhive-app://app` 放行剪贴板读写，
- * 摄像头、麦克风、地理位置、通知等其余敏感权限及任何外部来源一律拒绝。
+ * Electron 权限白名单：
+ * - 对主应用 `starhive-app://app` 放行剪贴板与回环网络权限；
+ * - 对运行时动态绑定的本地回环代理隧道源（`proxyOrigin`）仅放行剪贴板权限，严禁放宽通配端口或其他敏感权限；
+ * - 摄像头、麦克风、地理位置、通知等其余敏感权限及任何外部来源一律拒绝。
  */
-export function isAllowedDesktopPermission(permission: string, requestingUrl: string): boolean {
-  return ALLOWED_DESKTOP_PERMISSIONS.has(permission) && isAllowedNavigationUrl(requestingUrl)
+export function isAllowedDesktopPermission(
+  permission: string,
+  requestingUrl: string,
+  options?: { proxyOrigin?: string | null },
+): boolean {
+  if (ALLOWED_DESKTOP_PERMISSIONS.has(permission) && isAllowedNavigationUrl(requestingUrl)) {
+    return true
+  }
+  return (
+    PROXY_EMBED_CLIPBOARD_PERMISSIONS.has(permission) &&
+    isExactLoopbackProxyOriginUrl(requestingUrl, options?.proxyOrigin)
+  )
 }
 
 /** 安全解析 `starhive-app://app/...` 静态文件路径，严格防御目录穿越与符号链接越界。 */

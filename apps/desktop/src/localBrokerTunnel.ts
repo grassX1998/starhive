@@ -21,7 +21,7 @@ import {
 
 const WS_TUNNEL_COOKIE_NAME = 'starhive_desktop_session'
 const WS_UPGRADE_HEADER_MAX_BYTES = 16 * 1024
-const WS_UPGRADE_TIMEOUT_MS = 5_000
+const WS_UPGRADE_TIMEOUT_MS = 12_000
 const HEADER_END_MARKER = Buffer.from('\r\n\r\n', 'ascii')
 
 export interface LocalBrokerUpstream {
@@ -34,9 +34,17 @@ export interface LocalBrokerUpstream {
 
 type UpstreamUpgradeOutcome =
   | { kind: 'upgraded'; socket: Duplex; headerBuf: Buffer; remainderBuf: Buffer }
-  | { kind: 'unauthorized' }
+  | { kind: 'unauthorized'; headerBuf: Buffer; remainderBuf: Buffer }
   | { kind: 'http_error'; statusCode: number; headerBuf: Buffer; remainderBuf: Buffer }
   | { kind: 'connect_error' }
+
+function isUpstreamProxyResponseHeader(headerBuf: Buffer): boolean {
+  const text = headerBuf.toString('latin1')
+  return (
+    /\r\nx-starhive-proxy-upstream\s*:\s*1(?:\r\n|$)/i.test(text) ||
+    /\r\nx-accel-buffering\s*:\s*no(?:\r\n|$)/i.test(text)
+  )
+}
 
 function parseCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
   if (!cookieHeader) return undefined
@@ -169,8 +177,8 @@ async function dialAndUpgradeUpstream(
         return
       }
       if (!upstreamSocket.destroyed) upstreamSocket.destroy()
-      if (statusCode === 401) {
-        resolveOutcome({ kind: 'unauthorized' })
+      if (statusCode === 401 && !isUpstreamProxyResponseHeader(headerBuf)) {
+        resolveOutcome({ kind: 'unauthorized', headerBuf, remainderBuf })
         return
       }
       if (statusCode > 0) {
@@ -238,18 +246,43 @@ async function forwardProxyHttpOnce(
     } catch {
       return 'connect_error'
     }
+    if (req.destroyed || res.destroyed || res.writableEnded) {
+      if (!verifiedSocket.destroyed) verifiedSocket.destroy()
+      return 'done'
+    }
   }
 
   return new Promise<'done' | 'stale_session' | 'connect_error'>(resolveAttempt => {
     let settled = false
+    let currentUpstreamReq: ReturnType<typeof httpRequest> | undefined
+
     const finish = (outcome: 'done' | 'stale_session' | 'connect_error'): void => {
       if (settled) return
       settled = true
+      req.off('aborted', abortUpstream)
+      res.off('close', onResClose)
       if (verifiedSocket !== undefined && !verifiedSocket.destroyed && outcome !== 'done') {
         verifiedSocket.destroy()
       }
       resolveAttempt(outcome)
     }
+
+    const abortUpstream = (): void => {
+      if (currentUpstreamReq !== undefined && !currentUpstreamReq.destroyed) {
+        currentUpstreamReq.destroy()
+      }
+      if (verifiedSocket !== undefined && !verifiedSocket.destroyed) {
+        verifiedSocket.destroy()
+      }
+      finish('done')
+    }
+
+    const onResClose = (): void => {
+      if (!res.writableEnded) abortUpstream()
+    }
+
+    req.once('aborted', abortUpstream)
+    res.once('close', onResClose)
 
     const upstreamReq = httpRequest(
       {
@@ -282,8 +315,15 @@ async function forwardProxyHttpOnce(
           if (!res.writableEnded) res.destroy()
           finish('done')
         })
+        upstreamRes.on('close', () => {
+          if (!upstreamRes.complete && !res.writableEnded) {
+            res.destroy()
+          }
+          finish('done')
+        })
       },
     )
+    currentUpstreamReq = upstreamReq
 
     upstreamReq.on('error', () => {
       if (!res.headersSent && allowRetryOnStaleSession) {
@@ -298,15 +338,6 @@ async function forwardProxyHttpOnce(
         res.destroy()
       }
       finish('done')
-    })
-
-    const abortUpstream = (): void => {
-      if (!upstreamReq.destroyed) upstreamReq.destroy()
-      finish('done')
-    }
-    req.once('aborted', abortUpstream)
-    res.once('close', () => {
-      if (!res.writableEnded) abortUpstream()
     })
 
     if (method === 'GET' || method === 'HEAD') {
@@ -477,7 +508,7 @@ export async function startPinnedWsTunnel(input: {
         return
       }
 
-      if (outcome.kind === 'http_error') {
+      if (outcome.kind === 'http_error' || outcome.kind === 'unauthorized') {
         const safeHeaderBuf = isUiWs
           ? outcome.headerBuf
           : stripStarhiveSetCookieFromRawHeader(outcome.headerBuf)

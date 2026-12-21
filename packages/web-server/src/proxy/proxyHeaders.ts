@@ -213,7 +213,7 @@ export function buildUpstreamRequestHeaders(
       lower === 'origin' ||
       lower === 'referer' ||
       lower === 'sec-fetch-site' ||
-      lower === 'accept-encoding'
+      (isUpgrade && lower === 'accept-encoding')
     ) {
       continue
     }
@@ -229,8 +229,13 @@ export function buildUpstreamRequestHeaders(
   }
   headers['sec-fetch-site'] = 'same-origin'
   if (!isUpgrade) {
-    // 禁用上游压缩，确保 SSE / 流式响应零缓冲透传
-    headers['accept-encoding'] = 'identity'
+    const acceptHeader = req.headers.accept
+    const isSseRequest =
+      typeof acceptHeader === 'string' && acceptHeader.toLowerCase().includes('text/event-stream')
+    if (isSseRequest) {
+      // 仅对 SSE 流式请求禁用上游压缩，确保事件流零缓冲实时推送；普通资源/API 透传压缩协商头。
+      headers['accept-encoding'] = 'identity'
+    }
   } else {
     headers.connection = 'Upgrade'
     if (req.headers.upgrade !== undefined) {
