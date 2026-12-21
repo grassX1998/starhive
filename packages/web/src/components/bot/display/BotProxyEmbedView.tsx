@@ -256,6 +256,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
 
   const activeHealth = health !== null && activeTarget !== null && health.id === activeTarget.id ? health : null
   const isOffline = activeHealth !== null && !activeHealth.online
+  const isAutoAuth = activeTarget?.autoAuth === true
 
   const dotClass =
     activeHealth === null
@@ -275,7 +276,9 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
           ? '离线'
           : activeHealth.authRequired === true
             ? `在线（需授权 · ${activeHealth.latencyMs}ms）`
-            : `在线 · ${activeHealth.latencyMs}ms`
+            : isAutoAuth
+              ? `在线（自动免密 · ${activeHealth.latencyMs}ms）`
+              : `在线 · ${activeHealth.latencyMs}ms`
 
   return (
     <div
@@ -323,9 +326,16 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
           </button>
           <button
             type="button"
-            className={`${styles.actionBtn} ${activeHealth?.authRequired === true ? styles.actionBtnAuthAttention : styles.actionBtnPrimary}`}
+            className={`${styles.actionBtn} ${
+              activeHealth?.authRequired === true
+                ? styles.actionBtnAuthAttention
+                : isAutoAuth
+                  ? ''
+                  : styles.actionBtnPrimary
+            }`.trim()}
             data-testid="proxy-embed-token-btn"
             data-auth-required={activeHealth?.authRequired === true ? 'true' : undefined}
+            data-auto-auth={isAutoAuth ? 'true' : undefined}
             disabled={activeTarget === null || (isDesktop && desktopProxyOrigin === null)}
             onClick={() => setTokenModalOpen(true)}
           >
@@ -444,7 +454,9 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
             <form className={styles.modalCard} onSubmit={handleSubmitToken}>
               <div className={styles.modalTitle}>为「{activeTarget.label}」输入 Launch Token</div>
               <div className={styles.modalHint}>
-                Token 仅用于本次向目标实例换取 HttpOnly 隔离会话 Cookie，提交后立即清空，不会保存在本地或配置文件中。
+                {isAutoAuth
+                  ? '服务端已启用自动免密授权；若自动签发未生效（如目标节点离线或未配置 dsh 凭据），可在此粘贴 Launch Token 兜底换取会话 Cookie（提交后立即清空，绝不落盘）。'
+                  : 'Token 仅用于本次向目标实例换取 HttpOnly 隔离会话 Cookie，提交后立即清空，不会保存在本地或配置文件中。'}
               </div>
               <input
                 ref={tokenInputRef}

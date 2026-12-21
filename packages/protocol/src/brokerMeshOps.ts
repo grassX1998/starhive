@@ -17,6 +17,8 @@ import {
   projectPathBodySchema,
   projectsChangedBodySchema,
   projectsListResponseSchema,
+  proxyIssueUpstreamAuthBodySchema,
+  proxyIssueUpstreamAuthResponseSchema,
 } from './mesh.js'
 import {
   sudoAuditRequestSchema,
@@ -178,5 +180,11 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: telemetryPullClustersBodySchema,
     response: telemetryPullClustersResponseSchema,
+  },
+  'proxy.issueUpstreamAuth': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: proxyIssueUpstreamAuthBodySchema,
+    response: proxyIssueUpstreamAuthResponseSchema,
   },
 } as const

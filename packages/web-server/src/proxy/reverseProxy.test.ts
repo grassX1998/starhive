@@ -329,8 +329,12 @@ describe('web-server reverse proxy & SSRF hardening', () => {
       label: 'mba-m4',
       kind: 'dsh',
       mountPath: '/proxy/dsh-mba/',
+      autoAuth: true,
     })
     expect(targetsBody.targets[0]).not.toHaveProperty('targetUrl')
+    expect(targetsBody.targets[0]).not.toHaveProperty('deviceId')
+    expect(targetsBody.targets[0]).not.toHaveProperty('dshHome')
+    expect(targetsBody.targets[0]).not.toHaveProperty('auth')
 
     // 3. 健康探活：401 -> online + authRequired，携带 dsh-auth-* 后 -> authRequired: false（同时剥离 starhive_*），200 -> online，不可达 -> offline
     const healthA = await (

@@ -12,6 +12,7 @@ import {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
+import { issueDshBrowserCookie } from '../proxy/dshCookieIssuer.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { SudoService } from '../sudo/service.js'
 import { handleTelemetryPullClusters } from '../telemetry/pullServer.js'
@@ -68,6 +69,7 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'sudo.exec',
   'sudo.audit',
   'telemetry.pullClusters',
+  'proxy.issueUpstreamAuth',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -213,6 +215,17 @@ export async function dispatchMeshRequest(
         selfDeviceId,
         ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
         body: frame.body,
+      })
+    }
+    case 'proxy.issueUpstreamAuth': {
+      assertTrustedCaller(ctx, '签发上游反代短效鉴权凭据')
+      const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId ?? 'local'
+      return issueDshBrowserCookie({
+        authority: frame.body.authority,
+        ...(frame.body.dshHome !== undefined ? { dshHome: frame.body.dshHome } : {}),
+        ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
+        brokerRoot: ctx.brokerRoot ?? ctx.workspace?.root ?? null,
+        selfDeviceId,
       })
     }
     default:

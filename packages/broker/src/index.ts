@@ -1,5 +1,7 @@
 export { createBroker } from './bootstrap/createBroker.js'
 export type { Broker, CreateBrokerOptions } from './bootstrap/createBroker.js'
+export { issueDshBrowserCookie } from './proxy/dshCookieIssuer.js'
+export type { IssueDshBrowserCookieInput } from './proxy/dshCookieIssuer.js'
 export { BrokerClient, BrokerRequestError, DEFAULT_CHAT_SUPPORTED, DEFAULT_TIMEOUTS, expandHomeCwd, resolveSessionCwd } from './client.js'
 export type {
   BrokerChatOptions,
