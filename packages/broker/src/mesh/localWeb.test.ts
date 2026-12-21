@@ -367,4 +367,28 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(reconcileDeviceVersion).toHaveBeenCalledTimes(2)
     expect(reconcileDeviceVersion).toHaveBeenLastCalledWith(ws.deviceId, '0.55.0')
   })
+
+  it('syncTailnetIp only reconciles hosts when bind === tailnet and not in ephemeralFallback', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-synctailnet-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { svc } = makeService({ root })
+    await svc.setConfig({ enabled: true, bind: 'loopback', port: 0 })
+    const innerServer = (svc as unknown as { server: { reconcileHosts: (h: readonly string[]) => Promise<unknown> } }).server
+    const loopbackSpy = vi.spyOn(innerServer, 'reconcileHosts')
+    await svc.syncTailnetIp('100.64.0.6')
+    expect(loopbackSpy).not.toHaveBeenCalled()
+
+    await svc.setConfig({ enabled: true, bind: 'tailnet', port: 0 })
+    const tailnetServer = (svc as unknown as { server: { reconcileHosts: (h: readonly string[]) => Promise<{ port: number; bound: string[]; pending: string[]; added: string[]; removed: string[] }> } }).server
+    const reconcileSpy = vi.spyOn(tailnetServer, 'reconcileHosts').mockResolvedValue({
+      port: svc.activePort,
+      bound: ['127.0.0.1', '100.64.0.6'],
+      pending: [],
+      added: ['100.64.0.6'],
+      removed: [],
+    })
+    await svc.syncTailnetIp('100.64.0.6')
+    expect(reconcileSpy).toHaveBeenCalledWith(expect.arrayContaining(['127.0.0.1', '100.64.0.6']))
+    expect(svc.getConfig().urls).toContain(`https://100.64.0.6:${svc.activePort}`)
+  })
 })

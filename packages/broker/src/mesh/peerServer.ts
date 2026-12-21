@@ -83,6 +83,13 @@ export interface PeerListenResult {
   bound: string[]
 }
 
+export interface PeerReconcileHostsResult {
+  bound: string[]
+  added: string[]
+  removed: string[]
+  failed: string[]
+}
+
 interface ActivePeerConn {
   ws: WebSocket
   peerDeviceId: string
@@ -149,13 +156,9 @@ export class PeerServer {
     })
   }
 
-  get port(): number {
-    return this.boundPort
-  }
-
-  get activeConnectionCount(): number {
-    return this.activeConns.size
-  }
+  get port(): number { return this.boundPort }
+  get boundHosts(): string[] { return [...this.servers.keys()] }
+  get activeConnectionCount(): number { return this.activeConns.size }
 
   async listen(hosts: readonly string[], port: number): Promise<PeerListenResult> {
     const unique = [...new Set(hosts.filter(h => h.trim().length > 0))]
@@ -191,11 +194,34 @@ export class PeerServer {
       this.logger.info(`peer server bound additional host ${trimmed}:${this.boundPort} (mTLS)`)
       return true
     } catch (error) {
-      this.logger.warn(
-        `peer server failed to bind additional host ${trimmed}:${this.boundPort}: ${String(error)}`,
-      )
+      this.logger.warn(`peer server failed to bind additional host ${trimmed}:${this.boundPort}: ${String(error)}`)
       return false
     }
+  }
+
+  /** 运行中动态对账监听地址：补绑新地址，并优雅摘除过期旧地址（仅 `server.close()` 不断活连接，至少保留 1 个监听）。 */
+  async reconcileHosts(desiredHosts: readonly string[]): Promise<PeerReconcileHostsResult> {
+    if (this.boundPort === 0) return { bound: [], added: [], removed: [], failed: [] }
+    const unique = [...new Set(desiredHosts.map(h => h.trim()).filter(h => h.length > 0))]
+    if (unique.length === 0) return { bound: this.boundHosts, added: [], removed: [], failed: [] }
+    const desired = new Set(unique)
+    const added: string[] = []
+    const failed: string[] = []
+    for (const host of unique) {
+      if (this.servers.has(host)) continue
+      if (await this.ensureHost(host)) added.push(host)
+      else failed.push(host)
+    }
+    const removed: string[] = []
+    for (const [host, server] of [...this.servers]) {
+      if (desired.has(host)) continue
+      if (this.servers.size <= 1) break
+      this.servers.delete(host)
+      removed.push(host)
+      try { server.close() } catch { /* ignore */ }
+      this.logger.info(`peer server stopped listening on stale host ${host}:${this.boundPort}`)
+    }
+    return { bound: this.boundHosts, added, removed, failed }
   }
 
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
@@ -271,11 +297,7 @@ export class PeerServer {
   async close(): Promise<void> {
     for (const conn of [...this.activeConns]) {
       conn.stopHeartbeat()
-      try {
-        conn.ws.close(1001, 'peer_shutdown')
-      } catch {
-        // 忽略关闭异常。
-      }
+      try { conn.ws.close(1001, 'peer_shutdown') } catch { /* ignore */ }
       await conn.session.close()
     }
     this.activeConns.clear()
@@ -316,11 +338,7 @@ export class PeerServer {
 
       const onError = (error: Error): void => {
         server.off('listening', onListening)
-        try {
-          server.close()
-        } catch {
-          // ignore
-        }
+        try { server.close() } catch { /* ignore */ }
         reject(error)
       }
       const onListening = (): void => {

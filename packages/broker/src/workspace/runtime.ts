@@ -13,6 +13,7 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { isLoopbackIp } from '../tailnet.js'
 import { verifyUtf8Ed25519, type DeviceIdentity } from './crypto.js'
 import {
   applyDeviceCustomNameChange,
@@ -446,6 +447,7 @@ export class WorkspaceRuntime {
       if (member.data.deviceKind === 'client') continue
       const presence = snap.ns4[deviceId]?.data
       const customName = this.getDeviceCustomName(deviceId)
+      const fallbackLanIp = presence?.lanIps?.find(ip => !isLoopbackIp(ip))
       devices.push({
         deviceId,
         hostname: customName ?? presence?.hostname ?? member.data.label,
@@ -455,8 +457,8 @@ export class WorkspaceRuntime {
         ...(presence?.home !== undefined ? { home: presence.home } : {}),
         ...(presence?.tailnetIp !== undefined
           ? { tailnetIp: presence.tailnetIp }
-          : presence?.lanIps?.[0] !== undefined
-            ? { tailnetIp: presence.lanIps[0] }
+          : fallbackLanIp !== undefined
+            ? { tailnetIp: fallbackLanIp }
             : {}),
         ...(presence?.tailnetName !== undefined ? { tailnetName: presence.tailnetName } : {}),
         peerPort: presence?.peerPort ?? 0,

@@ -27,6 +27,7 @@ import type { LocalWebService } from './mesh/localWeb.js'
 import type { MtlsPeerPool } from './mesh/peerPool.js'
 import type { PeerServer } from './mesh/peerServer.js'
 import type { DeviceRuntime, WebConfigController } from './mesh/peerSession.js'
+import type { TailnetWatcher } from './mesh/tailnetWatcher.js'
 import {
   createDeviceRuntimeFromServices,
   dispatchClientRequest,
@@ -88,6 +89,7 @@ export class BrokerClient {
   private localWebService: LocalWebService | null = null
   private subtaskPeerPool: MtlsPeerPool | null = null
   private peerServer: PeerServer | null = null
+  private tailnetWatcher: TailnetWatcher | null = null
   private controlServer: LocalControlServer | null = null
   private webController: WebConfigController | null = null
   private peerStartPromise: Promise<void> | null = null
@@ -469,6 +471,7 @@ export class BrokerClient {
 
   private async releaseListenersForUpdate(): Promise<void> {
     if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
+    this.tailnetWatcher?.stop(); this.tailnetWatcher = null
     const peer = this.peerServer; const ctrl = this.controlServer
     this.peerServer = null; this.controlServer = null
     await Promise.allSettled([peer?.close(), ctrl?.close(), this.localWebService?.close()])
@@ -507,9 +510,8 @@ export class BrokerClient {
       getActivePeerPool: () => this.activePeerPool,
       buildLocalSummary: () => this.buildLocalSummary(),
       requestedFeatures: () => this.requestedFeatures(),
-      onPeerServerCreated: server => {
-        this.peerServer = server
-      },
+      onPeerServerCreated: server => { this.peerServer = server },
+      onTailnetWatcherCreated: watcher => { this.tailnetWatcher?.stop(); this.tailnetWatcher = watcher },
       onZeroHubReady: () => { this.handleBrokerReady({ connGen: 1, configRev: this.configRev }) },
       logger: this.cfg.logger,
     }).finally(() => {
@@ -546,6 +548,7 @@ export class BrokerClient {
   private async doStop(): Promise<void> {
     this.stopping = true
     if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
+    this.tailnetWatcher?.stop(); this.tailnetWatcher = null
     stopBrokerZeroHubServices(this.zh)
     const subtaskPeerPool = this.subtaskPeerPool; const peerServer = this.peerServer; const controlServer = this.controlServer
     this.subtaskPeerPool = null; this.peerServer = null; this.controlServer = null
@@ -636,11 +639,7 @@ export class BrokerClient {
 
   private applyConfig(): void {
     const params = this.configParams
-    if (params.heartbeatIntervalMs !== undefined) {
-      this.heartbeat.setIntervalMs(params.heartbeatIntervalMs)
-    }
-    if (params.maxWsBufferedBytes !== undefined) {
-      this.services.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
-    }
+    if (params.heartbeatIntervalMs !== undefined) this.heartbeat.setIntervalMs(params.heartbeatIntervalMs)
+    if (params.maxWsBufferedBytes !== undefined) this.services.terminal.setMaxBufferedBytes(params.maxWsBufferedBytes)
   }
 }

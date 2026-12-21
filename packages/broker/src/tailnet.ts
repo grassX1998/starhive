@@ -102,6 +102,24 @@ function runCandidate(
 }
 
 /**
+ * 判断 IP 字符串是否为回环地址（127.0.0.0/8、::1、0:0:0:0:0:0:0:1 及 ::ffff:127.*）。
+ * 用于防止冷启动仅监听回环口时把 127.0.0.1 写入 NS4 lanIps 或被目录回退选为跨机拨号地址。
+ */
+export function isLoopbackIp(ip: string): boolean {
+  const trimmed = ip.trim().toLowerCase()
+  if (trimmed === '') return false
+  if (trimmed === '::1' || trimmed === '0:0:0:0:0:0:0:1') return true
+  if (/^127(?:\.\d{1,3}){3}$/.test(trimmed)) return true
+  if (/^(?:::ffff:|0:0:0:0:0:ffff:)127(?:\.\d{1,3}){3}$/.test(trimmed)) return true
+  return false
+}
+
+/** 过滤列表中的回环地址，仅保留可跨机路由的地址。 */
+export function filterNonLoopbackIps(ips: readonly string[]): string[] {
+  return ips.filter(ip => !isLoopbackIp(ip))
+}
+
+/**
  * 读取 `tailscale status --json` 的 Self。
  * 命令不存在、未安装、未入网、超时或输出不可解析时返回 null，绝不让 hello 失败。
  *

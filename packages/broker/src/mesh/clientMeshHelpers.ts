@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import {
   DEFAULT_PEER_PORT,
   sudoExecRequestSchema,
-  toAnnouncedFeatures,
   type BrokerFeature,
   type DeviceSummary,
   type PeerDirectoryDocument,
@@ -47,6 +46,11 @@ import { createWorkspacePeerPool } from './peerPoolFactory.js'
 import { PeerServer } from './peerServer.js'
 import type { DeviceRuntime, WebConfigController } from './peerSession.js'
 import { createNoopPeerPoolCallbacks } from './subtaskTransport.js'
+import {
+  publishBrokerSelfPresence,
+  rebindBrokerOnTailnetChange,
+  TailnetWatcher,
+} from './tailnetWatcher.js'
 
 /** 按配置加载或注入 Zero-Hub WorkspaceRuntime。 */
 export function resolveBrokerWorkspaceRuntime(input: {
@@ -512,27 +516,24 @@ export async function bootstrapBrokerPeerServer(ctx: {
   buildLocalSummary: () => DeviceSummary
   requestedFeatures: () => BrokerFeature[]
   onPeerServerCreated: (server: PeerServer) => void
+  onTailnetWatcherCreated?: (watcher: TailnetWatcher) => void
   onZeroHubReady: () => void
   logger: Logger
 }): Promise<void> {
   if (ctx.workspace === null) return
+  const detect = (): Promise<TailnetInfo | null> =>
+    ctx.tailnetDetector !== undefined
+      ? ctx.tailnetDetector()
+      : detectTailnet({ env: ctx.toolsEnv, timeoutMs: ctx.tailnetTimeoutMs })
   if (ctx.getLastTailnet() === null) {
     try {
-      const detected =
-        ctx.tailnetDetector !== undefined
-          ? await ctx.tailnetDetector()
-          : await detectTailnet({
-              env: ctx.toolsEnv,
-              timeoutMs: ctx.tailnetTimeoutMs,
-            })
-      ctx.setLastTailnet(detected)
+      ctx.setLastTailnet(await detect())
     } catch (error) {
       ctx.logger.warn(`mesh tailnet detection failed: ${(error as Error).message}`)
     }
   }
   const lastTailnet = ctx.getLastTailnet()
   const requestedPort = ctx.meshOptions?.peerPort ?? DEFAULT_PEER_PORT
-  const web = ctx.webController?.getConfig().config
   const material = ctx.workspace.ensureTlsMaterial(lastTailnet?.ip)
   if (ctx.isStopping()) return
 
@@ -579,28 +580,23 @@ export async function bootstrapBrokerPeerServer(ctx: {
     getPeerServer: () => server,
     getPeerPool: ctx.getActivePeerPool,
   })
-  const summary = ctx.buildLocalSummary()
-  await ctx.workspace
-    .updateSelfPresence({
-      ...(lastTailnet !== null
-        ? { tailnetIp: lastTailnet.ip, tailnetName: lastTailnet.name }
-        : {}),
-      lanIps: listenRes.bound,
-      peerPort: listenRes.port,
-      hostname: ctx.hostname,
-      os: ctx.os,
-      arch: ctx.arch,
-      version: ctx.version,
-      home: ctx.home,
-      webEnabled: web?.enabled ?? false,
-      ...(web?.bind !== undefined ? { webBind: web.bind } : {}),
-      ...(web !== undefined && web.port > 0 ? { webPort: web.port } : {}),
-      features: toAnnouncedFeatures(ctx.requestedFeatures()),
-      caps: summary.caps ?? ['fs', 'git'],
-    })
-    .catch(error => {
-      ctx.logger.warn(`workspace initial presence update failed: ${(error as Error).message}`)
-    })
+  await publishBrokerSelfPresence({
+    deviceId: ctx.deviceId,
+    workspace: ctx.workspace,
+    tailnet: lastTailnet,
+    boundHosts: listenRes.bound,
+    peerPort: listenRes.port,
+    hostname: ctx.hostname,
+    os: ctx.os,
+    arch: ctx.arch,
+    version: ctx.version,
+    home: ctx.home,
+    webController: ctx.webController,
+    requestedFeatures: ctx.requestedFeatures,
+    buildLocalSummary: ctx.buildLocalSummary,
+  }).catch(error => {
+    ctx.logger.warn(`workspace initial presence update failed: ${(error as Error).message}`)
+  })
   ctx.getActivePeerPool()?.syncDirectory(ctx.workspace.toPeerDirectoryDocument())
   ctx.getActivePeerPool()?.setActive(true)
   ctx.workspace.startBackgroundSync()
@@ -613,6 +609,24 @@ export async function bootstrapBrokerPeerServer(ctx: {
     await ctx.localWebService.startIfEnabled().catch(error => {
       ctx.logger.warn(`local web autostart failed: ${(error as Error).message}`)
     })
+  }
+  if (ctx.meshOptions?.peerHosts === undefined && !ctx.isStopping()) {
+    const watcher = new TailnetWatcher({
+      initialTailnet: lastTailnet,
+      detect,
+      onTailnetChanged: (next, prev) =>
+        rebindBrokerOnTailnetChange({
+          next, prev, deviceId: ctx.deviceId, hostname: ctx.hostname, os: ctx.os, arch: ctx.arch,
+          version: ctx.version, home: ctx.home, isStopping: ctx.isStopping, workspace: ctx.workspace!,
+          peerServer: server, localWebService: ctx.localWebService, webController: ctx.webController,
+          getActivePeerPool: ctx.getActivePeerPool, setLastTailnet: ctx.setLastTailnet,
+          requestedFeatures: ctx.requestedFeatures, buildLocalSummary: ctx.buildLocalSummary,
+          logger: ctx.logger,
+        }),
+      logger: ctx.logger,
+    })
+    ctx.onTailnetWatcherCreated?.(watcher)
+    watcher.start()
   }
   ctx.logger.info(
     `peer server listening on ${listenRes.bound.join(', ')}:${listenRes.port} (mTLS${ctx.workspace !== null ? ', zero-hub' : ''})`,
