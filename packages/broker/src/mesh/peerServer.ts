@@ -201,11 +201,12 @@ export class PeerServer {
   /** 证书续签后热重载（不断现有 Peer 连接）。 */
   reloadTls(material: DeviceTlsMaterial): void {
     this.tls = material
+    const useCa = this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
     for (const server of this.servers.values()) {
       server.setSecureContext({
         key: material.keyPem,
         cert: material.certPem,
-        ca: material.caPem,
+        ...(useCa ? { ca: material.caPem } : {}),
         minVersion: 'TLSv1.2',
       })
     }
