@@ -31,6 +31,7 @@ import type { UiTerminalManager } from './terminals.js'
 import {
   asProtocolError,
   capabilityForOp,
+  isReadOnlyUiConnection,
   watchKey,
   type UiConnection,
 } from './types.js'
@@ -52,11 +53,6 @@ export interface UiDispatchContext {
     op: BrokerReqOp,
     body: Record<string, unknown>,
   ) => Promise<unknown>
-}
-
-function isReadOnlyUiConnection(conn: UiConnection): boolean {
-  const wsInfo = conn.getWorkspaceInfo?.()
-  return wsInfo !== undefined && !wsInfo.canWrite
 }
 
 function assertUiWriteAllowed(conn: UiConnection, op: string): void {

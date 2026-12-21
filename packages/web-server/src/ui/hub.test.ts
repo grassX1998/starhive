@@ -318,4 +318,45 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
+  it('fails closed on UI WS write ops and terminal binary input when workspaceInfo is undefined', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const sendTerminalMock = vi.fn(() => true)
+    const router = makeRouter({
+      isOnline: () => true,
+      request: requestMock,
+      sendTerminalFrame: sendTerminalMock,
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2'], {
+      principal: { kind: 'local-admin', id: 'local-admin', role: 'admin', authMethod: 'token' },
+      getWorkspaceInfo: () => undefined,
+      requireWorkspaceWrite: true,
+    })
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'req-term-1',
+        op: 'term.open',
+        body: { deviceId: 'dev-1', session: 'main', cols: 80, rows: 24 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'req-term-1',
+        ok: false,
+        error: expect.objectContaining({ code: 'UNAUTHORIZED' }),
+      }),
+    )
+
+    ws.emit('message', Buffer.from([0, 0, 0, 1, 0x61]), true)
+    expect(sendTerminalMock).not.toHaveBeenCalled()
+    hub.close()
+  })
 })

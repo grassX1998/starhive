@@ -46,7 +46,10 @@ export interface DeviceRouteContext {
 }
 
 function assertCanWriteDevice(ctx: DeviceRouteContext, actionLabel: string): void {
-  const cannotWriteWorkspace = ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite
+  const requireWrite = ctx.requireWorkspaceWrite ?? ctx.controller !== undefined
+  const cannotWriteWorkspace = requireWrite
+    ? ctx.workspaceInfo?.canWrite !== true
+    : ctx.workspaceInfo !== undefined && !ctx.workspaceInfo.canWrite
   if (cannotWriteWorkspace) {
     throw new WebHttpError(
       403,

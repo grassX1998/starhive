@@ -7,6 +7,7 @@ import { encodeTerminalFrame, type AdminAuthVerifier } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { LocalWebAuth } from './auth/localAuth.js'
+import { isNoCompressPath, sendJson } from './http/helpers.js'
 import { createMeshWebServer } from './server.js'
 import type { PeerRouter, WebLogger, ZeroHubWebController } from './types.js'
 import { MeshUiHub } from './ui/hub.js'
@@ -257,6 +258,12 @@ describe('Web-Server Security Hardening (Batch 1: P1-1, P1-2, P1-3)', () => {
       putAgentConfig: vi.fn(async () => {
         throw new Error('must not be called')
       }),
+      syncAgentConfigProviderModels: vi.fn(async () => {
+        throw new Error('must not be called')
+      }),
+      applyAgentConfigImport: vi.fn(async () => {
+        throw new Error('must not be called')
+      }),
     }
 
     const server = createMeshWebServer({
@@ -306,6 +313,14 @@ describe('Web-Server Security Hardening (Batch 1: P1-1, P1-2, P1-3)', () => {
       ['POST', '/api/tailnet/policy/publish', { model: { version: 1, groups: {}, rules: [] } }],
       ['POST', '/api/tailnet/policy/rollback', { toRevision: 1 }],
       ['PUT', '/api/agent-config', { baseRev: 1, config: {} }],
+      ['POST', '/api/projects', { deviceId: 'dev-1', path: '/tmp/p' }],
+      ['DELETE', '/api/projects', { deviceId: 'dev-1', path: '/tmp/p' }],
+      ['POST', '/api/devices/dev-1/sessions', { cwd: '/tmp', kind: 'shell' }],
+      ['DELETE', '/api/devices/dev-1/sessions/s1', undefined],
+      ['POST', '/api/devices/dev-1/exec', { cmd: 'echo hi' }],
+      ['POST', '/api/devices/dev-1/exec/exec-1/kill', undefined],
+      ['POST', '/api/agent-config/providers/sync-models', { providerId: 'p1', persist: true }],
+      ['POST', '/api/agent-config/import/apply', { deviceId: 'dev-1', items: [] }],
     ]
     for (const [method, path, body] of writeAttempts) {
       const res = await fetch(`${origin}${path}`, {
@@ -320,5 +335,36 @@ describe('Web-Server Security Hardening (Batch 1: P1-1, P1-2, P1-3)', () => {
     expect(controller.rejectWorkspaceJoin).not.toHaveBeenCalled()
     expect(controller.revokeWorkspaceMember).not.toHaveBeenCalled()
     expect(controller.putAgentConfig).not.toHaveBeenCalled()
+    expect(controller.syncAgentConfigProviderModels).not.toHaveBeenCalled()
+    expect(controller.applyAgentConfigImport).not.toHaveBeenCalled()
+  })
+
+  it('disables response compression on BREACH-sensitive credential routes', () => {
+    expect(isNoCompressPath('/api/onboarding/ssh-credential')).toBe(true)
+    expect(isNoCompressPath('/api/devices/dev-1/engines/login/sess-1/submit')).toBe(true)
+    expect(isNoCompressPath('/api/agent-config/secrets/s1')).toBe(true)
+    expect(isNoCompressPath('/api/devices')).toBe(false)
+
+    const payload = { ok: true, padding: 'x'.repeat(2048) }
+    for (const url of [
+      '/api/onboarding/ssh-credential',
+      '/api/devices/dev-1/engines/login/sess-1/submit',
+    ]) {
+      const headers = new Map<string, string | number>()
+      const res = {
+        statusCode: 0,
+        setHeader(k: string, v: string | number) {
+          headers.set(k.toLowerCase(), v)
+        },
+        end: vi.fn(),
+      }
+      sendJson(
+        { url, method: 'POST', headers: { 'accept-encoding': 'gzip, br' } } as never,
+        res as never,
+        200,
+        payload,
+      )
+      expect(headers.get('content-encoding'), `${url} must not be compressed`).toBeUndefined()
+    }
   })
 })
