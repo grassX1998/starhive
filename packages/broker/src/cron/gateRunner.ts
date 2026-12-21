@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 
 import type { CronJob } from '@starhive/protocol'
 
+import { sanitizeSubprocessEnv } from '../shared/sanitizeEnv.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 
 export interface GateCheckResult {
@@ -15,17 +16,8 @@ export interface GateCheckResult {
   gateCommandOutput?: string
 }
 
-const SENSITIVE_ENV_RE =
-  /(KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|MAGPIE)/i
-
 export function buildSanitizedGateEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue
-    if (SENSITIVE_ENV_RE.test(k)) continue
-    env[k] = v
-  }
-  return env
+  return sanitizeSubprocessEnv(process.env)
 }
 
 function killProcessTree(child: ReturnType<typeof spawn>, isPosix: boolean): void {

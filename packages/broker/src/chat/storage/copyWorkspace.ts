@@ -11,7 +11,8 @@ import {
   unlink,
   utimes,
 } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 
 import {
   MAX_CHAT_TEXT_CHARS,
@@ -20,6 +21,8 @@ import {
   type TaskNonGitDiffResponse,
 } from '@starhive/protocol'
 
+import { isRealPathStrictlyWithin, resolveExistingRealpath } from '../../git/worktree.js'
+import { assertPathAllowed, defaultSensitiveRoots } from '../../shared/sensitivePaths.js'
 import { chatStateDir } from '../socket-path.js'
 import { isSafeTargetPath, isWithinDir } from './nonGitPathSafety.js'
 import {
@@ -64,6 +67,23 @@ export interface CopyBaseManifest {
 
 function copyManifestPath(root: string, chatId: string): string {
   return join(chatStateDir(root, chatId), 'copy-base-manifest.json')
+}
+
+function copyDeniedRoots(root: string): string[] {
+  return defaultSensitiveRoots(homedir(), [resolve(root, 'state')])
+}
+
+async function isAllowedCopyTarget(
+  target: string,
+  deniedRoots: readonly string[],
+  forbidAncestors = false,
+): Promise<boolean> {
+  try {
+    await assertPathAllowed(target, deniedRoots, { forbidAncestors })
+    return true
+  } catch {
+    return false
+  }
 }
 
 function slugifyName(name: string): string {
@@ -376,10 +396,12 @@ export async function applyCopyWorkspaceToProject(
   if (manifest === null) {
     return { applied: false, written: [], deleted: [], conflicts: [] }
   }
-  const diff = await computeCopyWorkspaceDiff(root, chatId, copyPath, { maxFiles: Infinity })
-  const filterSet = options.paths !== undefined ? new Set(options.paths) : null
   const resolvedProject = resolve(manifest.projectPath)
   const resolvedCopy = resolve(copyPath)
+  const deniedRoots = copyDeniedRoots(root)
+  await assertPathAllowed(resolvedProject, deniedRoots)
+  const diff = await computeCopyWorkspaceDiff(root, chatId, copyPath, { maxFiles: Infinity })
+  const filterSet = options.paths !== undefined ? new Set(options.paths) : null
 
   const unsafePaths: string[] = []
   const externalConflicts: string[] = []
@@ -403,6 +425,15 @@ export async function applyCopyWorkspaceToProject(
       continue
     }
     const projAbs = resolve(resolvedProject, file.path)
+    const copyAbs = resolve(resolvedCopy, file.path)
+    if (
+      !(await isRealPathStrictlyWithin(projAbs, resolvedProject)) ||
+      (file.status !== 'deleted' && !(await isRealPathStrictlyWithin(copyAbs, resolvedCopy))) ||
+      !(await isAllowedCopyTarget(projAbs, deniedRoots))
+    ) {
+      unsafePaths.push(file.path)
+      continue
+    }
     const base = manifest.files[file.path]
     const projSha = await sha256File(projAbs).catch(() => null)
 
@@ -439,7 +470,11 @@ export async function applyCopyWorkspaceToProject(
     const projAbs = resolve(resolvedProject, file.path)
     const copyAbs = resolve(resolvedCopy, file.path)
     if (file.status === 'deleted') {
-      if (!(await isSafeTargetPath(resolvedProject, file.path))) {
+      if (
+        !(await isSafeTargetPath(resolvedProject, file.path)) ||
+        !(await isRealPathStrictlyWithin(projAbs, resolvedProject)) ||
+        !(await isAllowedCopyTarget(projAbs, deniedRoots))
+      ) {
         skippedUnsafe.push(file.path)
         continue
       }
@@ -449,7 +484,10 @@ export async function applyCopyWorkspaceToProject(
     } else {
       if (
         !(await isSafeTargetPath(resolvedCopy, file.path)) ||
-        !(await isSafeTargetPath(resolvedProject, file.path))
+        !(await isSafeTargetPath(resolvedProject, file.path)) ||
+        !(await isRealPathStrictlyWithin(copyAbs, resolvedCopy)) ||
+        !(await isRealPathStrictlyWithin(projAbs, resolvedProject)) ||
+        !(await isAllowedCopyTarget(projAbs, deniedRoots))
       ) {
         skippedUnsafe.push(file.path)
         continue
@@ -483,7 +521,7 @@ export async function applyCopyWorkspaceToProject(
   }
 }
 
-/** 安全删除托管的副本隔离目录（先显式断开顶层符号链接，严禁穿透删除软链目标；严格校验位于 `worktreesDir` 内）。 */
+/** 安全删除托管的副本隔离目录（先显式断开顶层符号链接，严禁穿透删除软链目标；严格校验位于 `worktreesDir` 2 级 `copy-*` 目录内且不涉敏感目录）。 */
 export async function removeCopyWorkspace(
   root: string,
   chatId: string | null,
@@ -491,7 +529,33 @@ export async function removeCopyWorkspace(
   copyPath: string,
 ): Promise<boolean> {
   let removed = false
-  if (isWithinDir(copyPath, worktreesDir) && resolve(copyPath) !== resolve(worktreesDir)) {
+  const deniedRoots = copyDeniedRoots(root)
+  const safeToRemove = await (async (): Promise<boolean> => {
+    if (!(await isRealPathStrictlyWithin(copyPath, worktreesDir))) return false
+    let st
+    try {
+      st = await lstat(copyPath)
+    } catch {
+      return false
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) return false
+    const [realWorktreesDir, realCopyPath] = await Promise.all([
+      resolveExistingRealpath(worktreesDir),
+      resolveExistingRealpath(copyPath),
+    ])
+    const rel = relative(realWorktreesDir, realCopyPath)
+    const segments = rel.split(/[\\/]+/).filter(Boolean)
+    if (
+      segments.length !== 2 ||
+      segments.some(seg => seg === '.' || seg === '..') ||
+      !segments[1]!.startsWith('copy-')
+    ) {
+      return false
+    }
+    return isAllowedCopyTarget(copyPath, deniedRoots, true)
+  })()
+
+  if (safeToRemove) {
     await unlinkTopLevelSymlinks(copyPath)
     await rm(copyPath, { recursive: true, force: true })
     removed = true

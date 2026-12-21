@@ -543,4 +543,55 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     expect(observedKeys.length).toBeGreaterThanOrEqual(2)
     expect(new Set(observedKeys)).toEqual(new Set([commonGitDir]))
   })
+
+  it('worktreeRemove rejects 1-level repoSlug parent dir and nested registered worktrees while allowing 2-level orphan removal inside lock', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-git-wt-depth-'))
+    dirs.push(base)
+    const repo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    await initRepo(repo, 'main')
+
+    const gitMgr = createGitManager({ home: base, worktreesDir })
+    const wt = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'task/keep-me',
+      fetchRemote: false,
+    })
+
+    // 1. 拒绝删除 <worktreesDir>/<repoSlug>（1 级父目录），且不能误删其中的合法 worktree
+    const repoSlugDir = join(worktreesDir, 'repo')
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: repoSlugDir, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await expect(lstat(wt.path)).resolves.toBeDefined()
+
+    // 2. 拒绝删除 3 级嵌套目录 <worktreesDir>/<repoSlug>/<leaf>/nested
+    const orphanLeaf = join(repoSlugDir, 'orphan-leaf')
+    const nestedDir = join(orphanLeaf, 'nested')
+    await mkdir(nestedDir, { recursive: true })
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: nestedDir, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await expect(lstat(nestedDir)).resolves.toBeDefined()
+
+    // 3. 允许安全删除合法的 2 级孤儿目录，不影响同目录已登记 worktree
+    await gitMgr.worktreeRemove({ root: repo, path: orphanLeaf, force: true })
+    await expect(lstat(orphanLeaf)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(wt.path)).resolves.toBeDefined()
+
+    // 4. 若 2 级目录内部意外包含已登记 worktree，必须拒绝删除
+    const wrapperDir = join(repoSlugDir, 'wrapper')
+    const innerWt = join(wrapperDir, 'inner-wt')
+    await mkdir(wrapperDir, { recursive: true })
+    await git(repo, ['worktree', 'add', '-b', 'task/nested-wt', innerWt, 'main'])
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: wrapperDir, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    await expect(lstat(innerWt)).resolves.toBeDefined()
+
+    // 清理测试 worktree
+    await gitMgr.worktreeRemove({ root: repo, path: innerWt, force: true })
+    await gitMgr.worktreeRemove({ root: repo, path: wt.path, force: true })
+  })
 })
