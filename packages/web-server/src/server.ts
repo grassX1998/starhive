@@ -282,6 +282,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           const latestPrincipal = authResult.resolvePrincipal() ?? authResult.principal
           return effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), latestPrincipal)
         },
+        requireWorkspaceWrite: deps.getWorkspaceInfo !== undefined || deps.zeroHubControl !== undefined,
       }),
     )
   }

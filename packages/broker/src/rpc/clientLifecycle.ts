@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+
 import {
   protocolError,
   type BrokerEvtBody,
@@ -83,6 +85,7 @@ export async function dispatchClientRequest(
   frame: BrokerRequestFrame,
   ctx: {
     home: string
+    brokerRoot?: string | null
     toolsEnv: NodeJS.ProcessEnv
     logger: Logger
     services: BrokerServices
@@ -109,6 +112,9 @@ export async function dispatchClientRequest(
   const s = ctx.services
   return dispatchBrokerRequest(frame, {
     home: ctx.home,
+    ...(ctx.brokerRoot !== null && ctx.brokerRoot !== undefined
+      ? { deniedRoots: [join(ctx.brokerRoot, 'state')] }
+      : {}),
     toolsEnv: ctx.toolsEnv,
     logger: ctx.logger,
     negotiated: ctx.negotiated,

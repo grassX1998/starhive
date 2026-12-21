@@ -611,6 +611,7 @@ export class BrokerClient {
   private dispatch(frame: BrokerRequestFrame): Promise<unknown> {
     return dispatchClientRequest(frame, {
       home: this.cfg.home,
+      brokerRoot: this.cfg.root,
       toolsEnv: this.cfg.toolsEnv,
       logger: this.cfg.logger,
       services: this.services,

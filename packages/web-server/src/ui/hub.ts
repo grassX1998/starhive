@@ -36,6 +36,7 @@ import {
   capabilityForOp,
   chatKey,
   execTruncationKey,
+  isReadOnlyUiConnection,
   rawDataToBytes,
   type MeshUiHubOptions,
   type UiConnection,
@@ -132,6 +133,9 @@ export class MeshUiHub {
       ...(authContext?.getWorkspaceInfo !== undefined
         ? { getWorkspaceInfo: authContext.getWorkspaceInfo }
         : {}),
+      ...(authContext?.requireWorkspaceWrite !== undefined
+        ? { requireWorkspaceWrite: authContext.requireWorkspaceWrite }
+        : {}),
     }
     this.connections.add(conn)
     this.onActivityChange?.(this.connections.size)
@@ -144,7 +148,7 @@ export class MeshUiHub {
       if (!this.refreshConnectionAuth(conn)) return
       conn.alive = true
       if (isBinary) {
-        if (conn.getWorkspaceInfo?.()?.canWrite === false) {
+        if (isReadOnlyUiConnection(conn)) {
           return
         }
         this.terminals.handleBinary(conn, rawDataToBytes(data))

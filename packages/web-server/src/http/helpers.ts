@@ -25,7 +25,19 @@ export const NO_COMPRESS_PATHS = new Set([
   '/api/workspace/invites',
   '/api/desktop/pair/start',
   '/api/desktop/pair/import-bundle',
+  '/api/onboarding/ssh-credential',
 ])
+
+const ENGINE_LOGIN_SUBMIT_PATH_RE = /^\/api\/devices\/[^/]+\/engines\/login\/[^/]+\/submit$/
+
+/** 判定路径是否命中 BREACH 压缩豁免（含静态路径、Secret 前缀及动态引擎登录提交路径）。 */
+export function isNoCompressPath(pathname: string): boolean {
+  return (
+    NO_COMPRESS_PATHS.has(pathname) ||
+    pathname.startsWith('/api/agent-config/secrets/') ||
+    ENGINE_LOGIN_SUBMIT_PATH_RE.test(pathname)
+  )
+}
 
 export const WS_PER_MESSAGE_DEFLATE = {
   threshold: 1024,
@@ -95,10 +107,7 @@ export function sendJson(
 ): void {
   const raw = Buffer.from(JSON.stringify(body), 'utf8')
   const pathname = req.url?.split('?')[0] ?? ''
-  const allowCompress =
-    raw.byteLength >= COMPRESS_MIN_BYTES &&
-    !NO_COMPRESS_PATHS.has(pathname) &&
-    !pathname.startsWith('/api/agent-config/secrets/')
+  const allowCompress = raw.byteLength >= COMPRESS_MIN_BYTES && !isNoCompressPath(pathname)
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')

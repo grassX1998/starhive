@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import type { CronJob } from '@starhive/protocol'
 
 import { sanitizeSubprocessEnv } from '../shared/sanitizeEnv.js'
+import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 
 export interface GateCheckResult {
   pass: boolean
@@ -394,8 +395,16 @@ export async function runSanitizedShellCheck(options: {
   cwd?: string
   timeoutMs?: number
   signal?: AbortSignal
+  home?: string
+  deniedRoots?: readonly string[]
 }): Promise<{ exitCode: number; stdout: string; stderr: string; durationMs: number }> {
   const started = Date.now()
+  if (options.cwd !== undefined) {
+    await assertPathAllowed(
+      options.cwd,
+      defaultSensitiveRoots(options.home ?? homedir(), options.deniedRoots),
+    )
+  }
   const cwd = options.cwd !== undefined && existsSync(options.cwd) ? options.cwd : homedir()
   const timeoutMs = Math.max(1_000, Math.min(options.timeoutMs ?? 60_000, 300_000))
   const safeEnv = buildSanitizedGateEnv()

@@ -164,12 +164,19 @@ export class MultiHostListener {
       }
       const onListening = (): void => {
         server.off('error', onError)
+        let boundLabel = formatAddress(host, port)
+        server.on('error', err => {
+          this.options.logger.warn(
+            `mesh web server runtime error on ${boundLabel}: ${String(err)}`,
+          )
+        })
         const addr = server.address()
         if (addr === null || typeof addr === 'string') {
           server.close()
           rejectListen(new Error('web server did not bind TCP address'))
           return
         }
+        boundLabel = formatAddress(host, addr.port)
         this.servers.set(host, server)
         resolveListen(addr.port)
       }
