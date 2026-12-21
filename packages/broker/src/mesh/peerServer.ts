@@ -324,12 +324,17 @@ export class PeerServer {
       }
       const onListening = (): void => {
         server.off('error', onError)
+        let boundLabel = `${host}:${port}`
+        server.on('error', err => {
+          this.logger.warn(`peer server runtime error on ${boundLabel}: ${String(err)}`)
+        })
         const addr = server.address()
         if (addr === null || typeof addr === 'string') {
           server.close()
           reject(new Error('peer server did not bind TCP address'))
           return
         }
+        boundLabel = `${host}:${addr.port}`
         this.servers.set(host, server)
         resolve(addr.port)
       }
