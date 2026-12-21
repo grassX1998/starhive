@@ -197,10 +197,12 @@ describe('chatId 与枚举', () => {
     ])
     expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
     expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['orchestrator', 'build', 'plan'])
+    expect(CHAT_ENGINE_MODES.dsh.modes).toEqual(['default', 'bypassPermissions'])
     // 用户 11-21 指定：默认模式放宽限制。
     expect(defaultChatModeFor('claude')).toBe('bypassPermissions')
     expect(defaultChatModeFor('codex')).toBe('full-access')
     expect(defaultChatModeFor('opencode')).toBe('build')
+    expect(defaultChatModeFor('dsh')).toBe('bypassPermissions')
   })
 
   it('isChatModeFor / chatModeSchemaFor 按引擎限制模式', () => {
@@ -211,6 +213,10 @@ describe('chatId 与枚举', () => {
     expect(isChatModeFor('opencode', 'orchestrator')).toBe(true)
     expect(isChatModeFor('opencode', 'build')).toBe(true)
     expect(isChatModeFor('opencode', 'acceptEdits')).toBe(false)
+    expect(isChatModeFor('dsh', 'default')).toBe(true)
+    expect(isChatModeFor('dsh', 'bypassPermissions')).toBe(true)
+    expect(isChatModeFor('dsh', 'accept-edits')).toBe(false)
+    expect(isChatModeFor('dsh', 'plan')).toBe(false)
 
     expect(chatModeSchemaFor('codex').safeParse('read-only').success).toBe(true)
     expect(chatModeSchemaFor('codex').safeParse('plan').success).toBe(false)
@@ -253,6 +259,12 @@ describe('chat.create 的 engine/mode 匹配', () => {
     ).toBe(false)
     expect(
       chatCreateBodySchema.safeParse({ engine: 'opencode', cwd: '/tmp', mode: 'full-access' }).success,
+    ).toBe(false)
+    expect(
+      chatCreateBodySchema.safeParse({ engine: 'dsh', cwd: '/tmp', mode: 'accept-edits' }).success,
+    ).toBe(false)
+    expect(
+      chatCreateBodySchema.safeParse({ engine: 'dsh', cwd: '/tmp', mode: 'plan' }).success,
     ).toBe(false)
   })
 

@@ -38,8 +38,12 @@ const choices = new Map([
 let currentValue = process.env.FAKE_DSH_INIT_VALUE || modelVal('magpie', 'group/ds')
 let lastSessionId = 'dsh-sess-1'
 let heldPromptId = null
+let pendingPerm = null
+let permSeq = 0
 const setConfigCalls = []
 let setModelCalls = 0
+let setModeCalls = 0
+const permDecisions = []
 
 const buildConfigOptions = () => [{
   id: 'model', name: 'Model', category: 'model', type: 'select', currentValue,
@@ -57,6 +61,24 @@ const buildConfigOptions = () => [{
 rl.on('line', line => {
   if (!line.trim()) return
   const msg = JSON.parse(line)
+  if (msg.method === undefined && pendingPerm !== null && msg.id === pendingPerm.reqId) {
+    const optionId = msg.result?.outcome?.optionId ?? msg.result?.outcome?.outcome ?? null
+    permDecisions.push(optionId)
+    const { promptId } = pendingPerm
+    pendingPerm = null
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: lastSessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: JSON.stringify({ setModeCalls, permDecisions }) },
+        },
+      },
+    })
+    return send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } })
+  }
   if (msg.method === 'initialize') {
     return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
   }
@@ -79,9 +101,30 @@ rl.on('line', line => {
     setModelCalls += 1
     return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: '"Method not found": session/set_model' } })
   }
+  if (msg.method === 'session/set_mode') {
+    setModeCalls += 1
+    return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: '"Method not found": session/set_mode' } })
+  }
   if (msg.method === 'session/prompt') {
     const promptText = (msg.params?.prompt || []).map(b => b.text || '').join('\\n')
     if (promptText.includes('hold')) { heldPromptId = msg.id; return }
+    if (promptText.includes('ask-perm')) {
+      const reqId = 'perm-' + (++permSeq)
+      pendingPerm = { reqId, promptId: msg.id }
+      return send({
+        jsonrpc: '2.0',
+        id: reqId,
+        method: 'session/request_permission',
+        params: {
+          sessionId: lastSessionId,
+          toolCall: { toolCallId: 'tc-perm-' + permSeq, title: 'Run shell', kind: 'execute', rawInput: { command: 'rm -rf demo' } },
+          options: [
+            { optionId: 'allow-once', kind: 'allow_once', name: 'Allow once' },
+            { optionId: 'reject-once', kind: 'reject_once', name: 'Reject' },
+          ],
+        },
+      })
+    }
     const notify = update => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: lastSessionId, update } })
     if (promptText.includes('notify-model')) {
       currentValue = modelVal('alt', 'group/ds-v3')
@@ -103,6 +146,8 @@ rl.on('line', line => {
           currentValue,
           setConfigCalls,
           setModelCalls,
+          setModeCalls,
+          permDecisions,
         }),
       },
     })
@@ -298,12 +343,14 @@ describe('DshEngineAdapter ACP flow', () => {
       httpsProxy: string | null
       setConfigCalls: Array<{ configId: string; value: string }>
       setModelCalls: number
+      setModeCalls: number
     }
     expect(payload.argv).toEqual(['--profile', 'acp', '--patch', patchPath])
     expect(payload.allProxy).toBeNull()
     expect(payload.ALL_PROXY).toBeNull()
     expect(payload.httpsProxy).toBe('http://proxy.example:8080')
     expect(payload.setModelCalls).toBe(0)
+    expect(payload.setModeCalls).toBe(0)
     expect(payload.setConfigCalls).toEqual([
       { configId: 'model', value: JSON.stringify(['magpie', 'group/ds-r1']) },
     ])
@@ -600,5 +647,75 @@ rl.on('line', line => {
     await preNamed.close()
     await preReader
     expect(preEvents.some(e => e.type === 'title')).toBe(false)
+  })
+
+  it('never calls session/set_mode, switches default/bypassPermissions locally, and falls back legacy modes to default', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-mode-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+
+    const waitUntil = async (pred: () => boolean) => {
+      const deadline = Date.now() + 5_000
+      while (!pred() && Date.now() < deadline) await new Promise(r => setTimeout(r, 15))
+    }
+
+    // 1) 历史残留 accept-edits / plan 启动时静默保守回退为 default，0 次 session/set_mode
+    for (const legacyMode of ['accept-edits', 'plan'] as const) {
+      const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+      const events: AdapterEvent[] = []
+      const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
+      await adapter.start({
+        chatId: `chat-dsh-${legacyMode}`, cwd: dir, mode: legacyMode, resumeId: 'dsh-legacy-1',
+        signal: new AbortController().signal,
+        runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+      })
+      expect((await adapter.catalog!()).current?.mode).toBe('default')
+      expect(events.some(e => e.type === 'notice' && e.code === 'dsh_mode_restore_failed')).toBe(false)
+      await adapter.close()
+      await reader
+    }
+
+    // 2) 运行时 default ↔ bypassPermissions 切换不发 session/set_mode，并直接控制审批放行/拦截
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const events: AdapterEvent[] = []
+    const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
+    await adapter.start({
+      chatId: 'chat-dsh-mode-live', cwd: dir, mode: 'bypassPermissions',
+      signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+    })
+
+    await expect(adapter.setMode('accept-edits')).rejects.toThrow(/not supported by dsh/)
+    await expect(adapter.setMode('plan')).rejects.toThrow(/not supported by dsh/)
+
+    // bypassPermissions 下自动放行 allow-once，无 approval 事件
+    await adapter.send({ text: 'ask-perm' })
+    await waitUntil(() => events.filter(e => e.type === 'turn_finished').length >= 1)
+    expect(events.some(e => e.type === 'approval')).toBe(false)
+
+    // 切到 default：推送 catalog，触发 approval 等待人工决策
+    await adapter.setMode('default')
+    expect((await adapter.catalog!()).current?.mode).toBe('default')
+    await adapter.send({ text: 'ask-perm' })
+    await waitUntil(() => events.some(e => e.type === 'approval'))
+    const approval = events.find(e => e.type === 'approval') as Extract<AdapterEvent, { type: 'approval' }>
+    await adapter.answer(approval.nativeRef, 'reject')
+    await waitUntil(() => events.filter(e => e.type === 'turn_finished').length >= 2)
+
+    // 切回 bypassPermissions：再次自动放行
+    await adapter.setMode('bypassPermissions')
+    expect((await adapter.catalog!()).current?.mode).toBe('bypassPermissions')
+    await adapter.send({ text: 'ask-perm' })
+    await waitUntil(() => events.filter(e => e.type === 'turn_finished').length >= 3)
+
+    await adapter.close()
+    await reader
+
+    const lastMsg = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'assistant_message' }> => e.type === 'assistant_message')
+      .at(-1)!
+    const payload = JSON.parse(lastMsg.text) as { setModeCalls: number; permDecisions: string[] }
+    expect(payload.setModeCalls).toBe(0)
+    expect(payload.permDecisions).toEqual(['allow-once', 'reject-once', 'allow-once'])
   })
 })

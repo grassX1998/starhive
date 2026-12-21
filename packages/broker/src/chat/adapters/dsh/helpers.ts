@@ -27,8 +27,7 @@ export const DSH_SIGTERM_GRACE_MS = 1_000
 export const DSH_STDERR_TAIL_CHARS = 4_096
 export const DSH_QUEUE_PREVIEW_LIMIT = 500
 
-export const DSH_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
-export const DSH_MODES = [...DSH_NATIVE_MODES, 'bypassPermissions'] as const
+export const DSH_MODES = ['default', 'bypassPermissions'] as const
 
 export const DSH_FEATURES = [
   'usage',
@@ -79,8 +78,9 @@ export function isDshMode(mode: string): mode is ChatMode {
   return (DSH_MODES as readonly string[]).includes(mode)
 }
 
-export function isDshNativeMode(mode: string): mode is ChatMode {
-  return (DSH_NATIVE_MODES as readonly string[]).includes(mode)
+/** 历史残留的旧 dsh 模式（如 accept-edits / plan）保守回退为 default（逐项确认），避免静默提权。 */
+export function normalizeDshMode(mode: string): ChatMode {
+  return isDshMode(mode) ? mode : 'default'
 }
 
 /**
@@ -352,11 +352,6 @@ export function applyDshConfigOptions(
 
 export function resolveDshModelValue(state: DshModelState, modelId: string): string {
   return state.modelValues.get(modelId) ?? modelId
-}
-
-export function parseDshMode(result: unknown): string | undefined {
-  if (!isRecord(result) || !isRecord(result.modes)) return undefined
-  return typeof result.modes.currentModeId === 'string' ? result.modes.currentModeId : undefined
 }
 
 export function buildDshCatalogSnapshot(state: {

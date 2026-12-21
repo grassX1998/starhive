@@ -530,7 +530,7 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     plan: '规划',
   },
   agy: ACP_MODE_LABELS,
-  dsh: ACP_MODE_LABELS,
+  dsh: { default: '默认（逐项确认）', bypassPermissions: '全部放行' },
 }
 
 const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
@@ -557,7 +557,7 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
     plan: '只规划与分析，不修改代码',
   },
   agy: ACP_MODE_DESCRIPTIONS,
-  dsh: ACP_MODE_DESCRIPTIONS,
+  dsh: { default: '敏感操作逐项确认', bypassPermissions: '自动批准全部工具权限请求' },
 }
 
 /** Task / Worktree 隔离与延迟创建文案。 */

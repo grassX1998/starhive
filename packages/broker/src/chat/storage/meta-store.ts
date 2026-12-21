@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 import {
   CHAT_ENGINES, TASK_INTENTS, TASK_RECYCLE_POLICIES, chatWorktreeSchema, chatTaskWorkspaceSchema,
-  isSystemEngine, linkedSubtaskRefSchema, parentTaskLinkSchema, taskOrchestratorRefSchema,
+  isChatModeFor, isSystemEngine, linkedSubtaskRefSchema, parentTaskLinkSchema, taskOrchestratorRefSchema,
   type ChatEngine, type LinkedSubtaskRef, type TaskIntent, type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
@@ -448,11 +448,13 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   const pendingNativeConfirms = Array.isArray(record.pendingNativeConfirms)
     ? record.pendingNativeConfirms.filter((item): item is string => typeof item === 'string')
     : []
+  const rawMode = record.mode as string
+  const mode = engine === 'dsh' && !isChatModeFor('dsh', rawMode) ? 'default' : rawMode
   const meta: ChatMeta = {
     chatId: record.chatId as string,
     engine: engine as ChatEngine,
     cwd: record.cwd as string,
-    mode: record.mode as string,
+    mode,
     createdAt: record.createdAt as string,
     updatedAt: record.updatedAt as string,
     configRev: typeof record.configRev === 'number' ? record.configRev : 0,

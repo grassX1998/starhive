@@ -65,6 +65,8 @@ export type ChatEngine = EngineName
  *   `bypassPermissions` 是适配层模式：引擎无原生对应，不发 `session/set_mode`，
  *   由适配器对 `session/request_permission` 直接回 allow（等价 CLI
  *   `--dangerously-skip-permissions` 的"自动批准全部工具权限请求"）。
+ * - dsh：`@deepseek-ai/dsh-acp` 未实现 `session/set_mode`，仅支持 `default`（逐项弹窗确认）
+ *   与 `bypassPermissions`（适配层自动放行 `session/request_permission`，默认），不发模式 RPC。
  *
  * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`；
  * agy `bypassPermissions` 由用户 11-22 指定。
@@ -87,7 +89,7 @@ export const CHAT_ENGINE_MODES = {
     default: 'bypassPermissions',
   },
   dsh: {
-    modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
+    modes: ['default', 'bypassPermissions'],
     default: 'bypassPermissions',
   },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>

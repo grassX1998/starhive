@@ -38,7 +38,7 @@ import {
   buildDshSendText,
   createDshModelState,
   isDshMode,
-  isDshNativeMode,
+  normalizeDshMode,
   resolveDshSpawnSpec,
   stripSocksProxyEnv,
   terminateWindowsProcessTree,
@@ -112,7 +112,6 @@ class DshEngineAdapter implements EngineAdapter {
   private turnCounter = 0
   private sessionId: string | undefined
   private mode: ChatMode = 'bypassPermissions'
-  private engineMode: ChatMode = 'default'
   private readonly modelState = createDshModelState()
   private commands: ChatCatalogCommand[] = []
   private mcpServers: ChatCatalogMcp[] = []
@@ -173,7 +172,7 @@ class DshEngineAdapter implements EngineAdapter {
     this.firstUserPrompt = undefined
     this.titleGenerator.reset()
     if (options.initialTitle !== undefined) this.titleGenerator.markPreNamed(options.initialTitle)
-    this.mode = options.mode
+    this.mode = normalizeDshMode(options.mode)
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       proxyUrls: [options.runtime.providerProxyUrl],
     })
@@ -288,12 +287,6 @@ class DshEngineAdapter implements EngineAdapter {
   async setMode(mode: ChatMode): Promise<void> {
     if (!isDshMode(mode)) throw new Error(`mode ${mode} is not supported by dsh`)
     if (mode === this.mode) return
-    if (this.sessionId !== undefined && isDshNativeMode(mode) && mode !== this.engineMode) {
-      await this.request('session/set_mode', { sessionId: this.sessionId, modeId: mode })
-      this.engineMode = mode
-      this.mode = mode
-      return
-    }
     this.mode = mode
     if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
   }
@@ -595,10 +588,6 @@ class DshEngineAdapter implements EngineAdapter {
       getSessionId: () => this.sessionId,
       setSessionId: id => { this.sessionId = id },
       getFirstUserPrompt: () => this.firstUserPrompt,
-      getMode: () => this.mode,
-      setModeValue: mode => { this.mode = mode },
-      getEngineMode: () => this.engineMode,
-      setEngineMode: mode => { this.engineMode = mode },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
       getCommands: () => this.commands,
       setCommands: commands => { this.commands = commands },
