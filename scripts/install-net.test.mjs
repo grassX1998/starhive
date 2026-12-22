@@ -352,6 +352,12 @@ describe('systemd and sshd renderers', () => {
     expect(tunnel).toContain('-R 0.0.0.0:${TUNNEL_PORT}:127.0.0.1:${FRONT_PORT}')
     expect(tunnel).toContain('ExitOnForwardFailure=yes')
     expect(tunnel).toContain('Restart=always')
+    expect(tunnel).toContain('RestartSec=2')
+    expect(tunnel).toMatch(/\[Unit\][\s\S]*?StartLimitIntervalSec=0[\s\S]*?\[Service\]/)
+    expect(tunnel).toContain('-o ConnectTimeout=10')
+    expect(tunnel).toContain('-o TCPKeepAlive=yes')
+    expect(tunnel).toContain('-o ServerAliveInterval=10')
+    expect(tunnel).toContain('-o ServerAliveCountMax=2')
 
     // 所有 user unit 均使用 WantedBy=default.target，严禁同时声明 After=default.target 形成开机依赖环
     const headscale = unitHeadscale({ binPath: '/n/headscale', configPath: '/n/config.yaml' })
