@@ -18,6 +18,7 @@ import type {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createGitManager } from '../git/runner.js'
+import { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { silentLogger } from '../log.js'
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createScmManager } from '../scm/manager.js'
@@ -774,6 +775,112 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       })
       expect(pruned.prunedPaths).toContain(orphanRo.path)
       await expect(lstat(orphanRo.path)).rejects.toThrow()
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('HostTaskBridge.createTask preserves workspaceMode=auto for explore/plan and triggers readonly detached worktree on behind main dir or cronScout', async () => {
+    const brokerRoot = await makeDir('sh-broker-bridge-ro-')
+    const wtRoot = await makeDir('sh-wt-bridge-ro-')
+    const repo = await makeDir('sh-repo-bridge-ro-')
+    const bare = await makeDir('sh-bare-bridge-ro-')
+    await git(bare, ['init', '--bare', '-b', 'master'])
+    await git(repo, ['init', '-b', 'master'])
+    await writeFile(join(repo, 'version.txt'), 'v0\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'v0'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'master'])
+    await git(repo, ['remote', 'set-head', 'origin', 'master'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    const bridge = new HostTaskBridge({
+      brokerRoot,
+      getChat: () => h.chat,
+      getGit: () => h.gitMgr,
+      getScm: () => h.scmMgr,
+      listManagedProjects: () => [repo],
+      countEnabledCrons: () => 0,
+    })
+
+    try {
+      // 1. Healthy main dir on latest origin/master: interactive plan stays inplace
+      const healthyPlan = await bridge.createTask({
+        projectPath: repo,
+        title: 'Healthy Plan',
+        prompt: 'review design',
+        engine: 'claude',
+        taskIntent: 'plan',
+      })
+      expect(healthyPlan.workspaceMode).toBe('inplace')
+      const healthyMeta = await readChatMeta(brokerRoot, healthyPlan.chatId)
+      expect(healthyMeta?.workspace?.mode).toBe('inplace')
+      expect(healthyMeta?.workspace?.readonly).toBe(true)
+      expect(healthyMeta?.worktree).toBeUndefined()
+      await h.chat.dispatch('task.archive', { chatId: healthyPlan.chatId, force: true })
+
+      // 2. Healthy main dir + cronScout=true (unattended scheduled scout): mounts readonly detached worktree
+      const cronScout = await bridge.createTask({
+        projectPath: repo,
+        title: 'Scheduled Scout',
+        prompt: 'daily code review',
+        engine: 'claude',
+        taskIntent: 'explore',
+        workspaceMode: 'auto',
+        cronScout: true,
+        cronActionMode: 'plan',
+      })
+      expect(cronScout.workspaceMode).toBe('worktree')
+      const cronMeta = await readChatMeta(brokerRoot, cronScout.chatId)
+      expect(cronMeta?.cronScout).toBe(true)
+      expect(cronMeta?.cronActionMode).toBe('plan')
+      expect(cronMeta?.workspace?.readonly).toBe(true)
+      expect(cronMeta?.workspace?.detachedWorktree).toBe(true)
+      expect(cronMeta?.worktree?.detached).toBe(true)
+      await h.chat.dispatch('task.archive', { chatId: cronScout.chatId, force: false })
+
+      // 3. Advance origin/master while main dir stays behind on master (commit v0)
+      const secondClone = await makeDir('sh-repo-bridge-push-')
+      await git(secondClone, ['clone', bare, '.'])
+      await git(secondClone, ['config', 'user.email', 'test@example.com'])
+      await git(secondClone, ['config', 'user.name', 'Test'])
+      await writeFile(join(secondClone, 'version.txt'), 'v2\n')
+      await git(secondClone, ['add', 'version.txt'])
+      await git(secondClone, ['commit', '-m', 'v2'])
+      await git(secondClone, ['push', 'origin', 'master'])
+      await git(repo, ['fetch', 'origin'])
+      const latestOriginSha = (await git(repo, ['rev-parse', 'origin/master'])).trim()
+
+      // Interactive plan via HostTaskBridge on behind main dir -> auto-mounts readonly detached worktree at origin/master
+      const behindPlan = await bridge.createTask({
+        projectPath: repo,
+        title: 'Behind Main Plan',
+        prompt: 'analyze latest code',
+        engine: 'claude',
+        taskIntent: 'plan',
+        workspaceMode: 'auto',
+        readonly: true,
+      })
+      expect(behindPlan.workspaceMode).toBe('worktree')
+      const behindMeta = await readChatMeta(brokerRoot, behindPlan.chatId)
+      expect(behindMeta?.workspace?.detachedWorktree).toBe(true)
+      expect(behindMeta?.workspace?.baseCommitSha).toBe(latestOriginSha)
+      expect(await readFile(join(behindMeta!.worktree!.path, 'version.txt'), 'utf8')).toBe('v2\n')
+      expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+      await h.chat.dispatch('task.archive', { chatId: behindPlan.chatId, force: false })
+
+      // 4. Explicit workspaceMode='inplace' still honors inplace even when behind
+      const explicitInplace = await bridge.createTask({
+        projectPath: repo,
+        title: 'Explicit Inplace',
+        prompt: 'read local checkout',
+        engine: 'claude',
+        taskIntent: 'plan',
+        workspaceMode: 'inplace',
+      })
+      expect(explicitInplace.workspaceMode).toBe('inplace')
+      await h.chat.dispatch('task.archive', { chatId: explicitInplace.chatId, force: true })
     } finally {
       await h.cleanup()
     }
