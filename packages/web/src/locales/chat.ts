@@ -109,6 +109,7 @@ export const CHAT_UI = {
   toolRunning: '处理中',
   toolSucceeded: '已完成',
   toolFailed: '失败',
+  toolCancelled: '已结束',
   toolDone: '完成',
   toolExitCode: (code: number): string => `退出码 ${code}`,
   toolSeconds: (seconds: number): string => formatDurationSeconds(seconds),

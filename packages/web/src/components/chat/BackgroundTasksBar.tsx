@@ -138,18 +138,28 @@ export function BackgroundTasksBar({
 
   const statsByToolId = useMemo(() => {
     const map = new Map<string, SubagentActivityStats>()
-    if (allItems === undefined || tasks.length === 0) return map
+    if (tasks.length === 0) return map
     const parentIds = new Set(tasks.map(task => task.toolId))
     const childrenByParent = new Map<string, ChatToolItem[]>()
-    for (const item of allItems) {
-      if (item.kind !== 'tool' || item.parentId === undefined) continue
-      if (!parentIds.has(item.parentId)) continue
-      const list = childrenByParent.get(item.parentId)
-      if (list === undefined) childrenByParent.set(item.parentId, [item])
-      else list.push(item)
+    if (allItems !== undefined) {
+      for (const item of allItems) {
+        if (item.kind !== 'tool' || item.parentId === undefined) continue
+        if (!parentIds.has(item.parentId)) continue
+        const list = childrenByParent.get(item.parentId)
+        if (list === undefined) childrenByParent.set(item.parentId, [item])
+        else list.push(item)
+      }
     }
-    for (const [parentId, children] of childrenByParent) {
-      map.set(parentId, summarizeSubagentChildren(children))
+    for (const task of tasks) {
+      const children = childrenByParent.get(task.toolId) ?? []
+      const stats = summarizeSubagentChildren(children, task.detail)
+      if (
+        stats.stepCount > 0 ||
+        stats.activeToolSummary !== undefined ||
+        stats.lastToolSummary !== undefined
+      ) {
+        map.set(task.toolId, stats)
+      }
     }
     return map
   }, [allItems, tasks])

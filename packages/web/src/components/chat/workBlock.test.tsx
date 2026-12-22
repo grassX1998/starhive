@@ -1,10 +1,12 @@
 import type { ChatCatalogFeature } from '@starhive/protocol'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
+import { MobileChatMessageItem } from '../../mobile/MobileChatMessageItem'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
 import { MessageList, computeVisualBlockStarts } from './MessageList'
+import type { BlobLoader } from './ToolBlobOutput'
 
 function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -251,5 +253,88 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(childrenBox).not.toBeNull()
     expect(childrenBox?.querySelectorAll('.ctool-group')).toHaveLength(1)
     expect(screen.getByText(CHAT_UI.toolGroupSummary(2, 1, 0, 0, 0, 0, 0))).toBeInTheDocument()
+  })
+
+  it('update_steps 作为紧凑独立步骤条渲染（不被吞进 ToolGroup），支持五态展开、v3 inputRef 懒加载与移动端渲染', async () => {
+    const stepsInput = JSON.stringify({
+      steps: [
+        { title: '调研源码', status: 'done' },
+        { title: '实现修复', status: 'in_progress' },
+        { title: '跳过旧逻辑', status: 'skipped' },
+        { title: '失败检查', status: 'failed' },
+        { title: '提交 PR', status: 'pending' },
+      ],
+    })
+    const items: ChatItem[] = [
+      tool({ id: 'r1', toolId: 'r1', name: 'Read', toolKind: 'read', summary: '读取 a.ts' }),
+      tool({ id: 'r2', toolId: 'r2', name: 'Read', toolKind: 'read', summary: '读取 b.ts' }),
+      tool({
+        id: 'steps-1',
+        toolId: 'steps-1',
+        name: 'update_steps',
+        toolKind: undefined, // 兼容历史消息（无 kind，仅按 name 兜底）
+        status: 'succeeded',
+        summary: '调用工具 update_steps',
+        input: stepsInput,
+      }),
+      tool({ id: 'r3', toolId: 'r3', name: 'Read', toolKind: 'read', summary: '读取 c.ts' }),
+    ]
+
+    const { container } = render(<MessageList items={items} v3 features={FEATURES_V3} />)
+    expect(container.querySelectorAll('.csteps')).toHaveLength(1)
+    expect(screen.getByText('执行步骤 · 1/5 · 实现修复')).toBeInTheDocument()
+    // 默认折叠，点击展开五态步骤清单
+    expect(screen.queryByText('跳过旧逻辑')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /执行步骤 · 1\/5 · 实现修复/ }))
+    expect(screen.getByText('调研源码')).toBeInTheDocument()
+    expect(screen.getByText('跳过旧逻辑')).toBeInTheDocument()
+    expect(screen.getByText('失败检查')).toBeInTheDocument()
+    expect(screen.getByText('已跳过')).toBeInTheDocument()
+    expect(screen.getByText('待开始')).toBeInTheDocument()
+
+    // v3 inputRef 懒加载
+    const loadBlob = vi.fn<BlobLoader>().mockResolvedValue(stepsInput)
+    const { container: lazyContainer } = render(
+      <MessageList
+        items={[
+          tool({
+            id: 'steps-lazy',
+            toolId: 'steps-lazy',
+            name: 'update_steps',
+            toolKind: 'steps',
+            status: 'succeeded',
+            summary: '执行步骤 · 1/5',
+            inputRef: { blobId: 'blob-steps-1', bytes: 256, sha256: 'c'.repeat(64), mime: 'application/json' },
+          }),
+        ]}
+        v3
+        features={FEATURES_V3}
+        loadBlob={loadBlob}
+      />,
+    )
+    fireEvent.click(lazyContainer.querySelector('.csteps-head')!)
+    await waitFor(() => expect(loadBlob).toHaveBeenCalledTimes(1))
+
+    // 移动端同样使用紧凑步骤条渲染且支持 cancelled 委派中性态
+    const { container: mobileContainer } = render(
+      <>
+        <MobileChatMessageItem item={items[2]!} />
+        <MobileChatMessageItem
+          item={tool({
+            id: 'm-cancel',
+            toolId: 'm-cancel',
+            name: 'invoke_subagent',
+            toolKind: 'task',
+            status: 'cancelled',
+            summary: '委派子任务 Worker',
+          })}
+        />
+      </>,
+    )
+    expect(mobileContainer.querySelector('.csteps.compact')).not.toBeNull()
+    const mobileDeleg = mobileContainer.querySelector('details[data-tool-id="m-cancel"]')
+    expect(mobileDeleg).not.toBeNull()
+    expect(mobileDeleg?.hasAttribute('open')).toBe(false)
+    expect(mobileDeleg?.textContent).toContain('已结束')
   })
 })
