@@ -356,7 +356,7 @@ export class HostRemoteRpcHandler {
       body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
         ? body.carryUncommitted
         : undefined
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     const res = await this.deps.taskBridge.promoteTaskWorkspace({
       chatId,
       scope: { kind: 'device' },
@@ -388,7 +388,7 @@ export class HostRemoteRpcHandler {
     const chatId = String(body.chatId ?? '')
     const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const force = body.force === true
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     if (force && origin === 'event') {
       throw new BrokerRequestError(
         'UNAUTHORIZED',

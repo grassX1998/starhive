@@ -81,9 +81,9 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
 }
 
 /**
- * 外部 T2 / Taint 硬门禁：
+ * 外部 T2 / Taint 硬门禁（Fail-Closed）：
  * 对携带外部污点的任务，`task.setIntent` / `task.promoteWorkspace` / 从该 Plan Task 建 Mission
- * 一律拒绝后台事件轮次或 `humanConfirmed === false` 的非人工自动调用。
+ * 仅在非后台事件轮次且显式 `humanConfirmed === true` 时放行；缺省（`undefined`）或 `false` 一律拒绝。
  */
 export function assertTaintedTaskHumanConfirmed(
   meta: ChatMeta,
@@ -91,7 +91,7 @@ export function assertTaintedTaskHumanConfirmed(
   options: { humanConfirmed?: boolean; fromEventTurn?: boolean } = {},
 ): void {
   if (!isTaintedTaskSource(meta)) return
-  if (options.fromEventTurn === true || options.humanConfirmed === false) {
+  if (options.fromEventTurn === true || options.humanConfirmed !== true) {
     throw new ChatOpError(
       'UNAUTHORIZED',
       `任务 ${meta.chatId} 携带外部不可信来源污点（${meta.sourceTrust ?? 'untrusted'}），禁止在后台事件轮次或未经人工确认时执行 ${actionLabel}`,

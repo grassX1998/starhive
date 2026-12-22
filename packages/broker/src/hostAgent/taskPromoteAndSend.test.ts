@@ -265,5 +265,25 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     })
     expect(promoted).toMatchObject({ ok: true, promoted: true, taskIntent: 'execute' })
     expect(onBoardMutated).toHaveBeenCalledWith(fx.projectPath)
+
+    // 省略 origin 时 remoteRpcHandler 默认降级为 'event'（Fail-Closed）：
+    // 1. taskPromote 传给底层 humanConfirmed: false
+    fx.dispatchCalls.length = 0
+    await handler.dispatch(
+      'hostAgent.remote.taskPromote',
+      { chatId: fx.chatId },
+      { peer: { deviceId: 'dev-root', role: 'root' } },
+    )
+    expect(fx.dispatchCalls[0]?.op).toBe('task.promoteWorkspace')
+    expect(fx.dispatchCalls[0]?.body).toMatchObject({ humanConfirmed: false })
+
+    // 2. taskArchive 省略 origin 且 force: true 时拒绝
+    await expect(
+      handler.dispatch(
+        'hostAgent.remote.taskArchive',
+        { chatId: fx.chatId, force: true },
+        { peer: { deviceId: 'dev-root', role: 'root' } },
+      ),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 })
