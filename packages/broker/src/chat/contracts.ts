@@ -187,6 +187,8 @@ export interface EngineStartOptions {
   planDir?: string
   /** 会话创建时已确定的初始标题（用于跳过引擎兜底标题生成的额外 LLM 调用）。 */
   initialTitle?: string
+  /** 是否携带外部不可信来源污点（sourceTrust === 'untrusted' 或非空 taintSources）；为 true 时 Adapter 须 Fail-Closed 禁用轮次自动重试。 */
+  tainted?: boolean
 }
 
 /**

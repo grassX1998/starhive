@@ -2,27 +2,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { homedir } from 'node:os'
 
 import type {
-  ChatApprovalDecision,
-  ChatCatalogCommand,
-  ChatCatalogMcp,
-  ChatCatalogModel,
-  ChatCatalogSkill,
-  ChatChildHistoryResponse,
-  ChatEngine,
-  ChatMode,
+  ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatCatalogModel,
+  ChatCatalogSkill, ChatChildHistoryResponse, ChatEngine, ChatMode,
 } from '@starhive/protocol'
 
 import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../shared/agyAuth.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
-  AdapterCatalog,
-  AdapterEvent,
-  AdapterQuestionAnswer,
-  EngineAdapter,
-  EngineStartOptions,
-  QueueEditRequest,
-  SendPayload,
-  SetModelRequest,
+  AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter,
+  EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest,
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import {
@@ -74,6 +62,7 @@ import {
   redactSecrets,
   redactToolDetail,
 } from './shared/redactor.js'
+import { TransientTurnRetryBudget, type TransientTurnRetryBudgetOptions } from './shared/transientTurnRetry.js'
 
 export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 
@@ -84,6 +73,7 @@ export interface AgyAdapterOptions {
   interruptTimeoutMs?: number
   retryDelaysMs?: readonly number[]
   turnRetryDelaysMs?: readonly number[]
+  turnRetryBudget?: TransientTurnRetryBudgetOptions
   coldStartRetryDelaysMs?: readonly number[]
 }
 
@@ -107,10 +97,9 @@ class AgyEngineAdapter implements EngineAdapter {
     dispatchSend: payload => this.dispatchSend(payload),
     emitEvent: event => this.queue.push(event),
   })
-  private readonly pendingQueue = new AdapterPendingQueue({
-    engineLabel: 'agy',
-    previewLimit: QUEUE_PREVIEW_LIMIT,
-  })
+  private readonly pendingQueue = new AdapterPendingQueue({ engineLabel: 'agy', previewLimit: QUEUE_PREVIEW_LIMIT })
+  private readonly turnRetryBudget: TransientTurnRetryBudget
+  private tainted = false
 
   private child: ChildProcessWithoutNullStreams | null = null
   private stderrTail = ''
@@ -162,6 +151,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
     this.tools = new AgyToolTracker(options.subagentPollMs)
+    this.turnRetryBudget = new TransientTurnRetryBudget(options.turnRetryBudget)
   }
 
   async start(options: EngineStartOptions): Promise<void> {
@@ -175,6 +165,8 @@ class AgyEngineAdapter implements EngineAdapter {
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     this.mode = options.mode
+    this.tainted = options.tainted === true
+    this.turnRetryBudget.reset()
     this.secretValues = collectSecretValues(options.runtime.env, [], { proxyUrls: [options.runtime.providerProxyUrl] })
     this.redactionGuard.reset()
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
@@ -588,6 +580,8 @@ class AgyEngineAdapter implements EngineAdapter {
       setReady: ready => { this.ready = ready },
       isClosed: () => this.closed,
       isExitEmitted: () => this.exitEmitted,
+      isTainted: () => this.tainted,
+      consumeTurnRetryBudget: () => this.turnRetryBudget.consume(),
       getActiveTurn: () => this.active,
       setActiveTurn: turn => { this.active = turn },
       getAutoDrainPaused: () => this.autoDrainPaused,
