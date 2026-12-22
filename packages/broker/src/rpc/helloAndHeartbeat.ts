@@ -7,6 +7,7 @@ import {
   type DeviceCap,
   type DeviceSummary,
   type DeviceTools,
+  type Metrics,
   type NodeWebConfig,
   type TailnetInfo,
   type WebBindMode,
@@ -154,6 +155,7 @@ export function buildBrokerLocalSummary(input: {
   hasTailnetPolicy: boolean
   tailnet: TailnetInfo | null
   engines: EngineManager | null
+  metrics?: Metrics
   peerPort: number
   web?: NodeWebConfig
 }): DeviceSummary {
@@ -169,7 +171,8 @@ export function buildBrokerLocalSummary(input: {
     version: input.version,
     protocol: PROTOCOL_VERSION,
     status: 'online',
-    lastSeenAt: new Date().toISOString(),
+    lastSeenAt: input.metrics?.sampledAt ?? new Date().toISOString(),
+    ...(input.metrics !== undefined ? { metrics: input.metrics } : {}),
     home: input.home,
     caps,
     ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),

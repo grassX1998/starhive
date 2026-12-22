@@ -206,6 +206,20 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         status: d.status,
         os: d.os,
         arch: d.arch,
+        version: d.version,
+        lastSeenAt: d.lastSeenAt,
+        ...(d.tailnet !== undefined
+          ? {
+              tailnet: {
+                ip: d.tailnet.ip,
+                dnsName: d.tailnet.name,
+                online: d.status === 'online',
+              },
+            }
+          : {}),
+        ...(d.engines !== undefined ? { engines: d.engines } : {}),
+        ...(d.linkMode !== undefined ? { linkMode: d.linkMode } : {}),
+        ...(d.metrics !== undefined ? { metrics: d.metrics } : {}),
       })),
       scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
       memorySummary: props.memorySummary ?? '',
