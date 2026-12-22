@@ -559,7 +559,12 @@ export class BotManager {
       const bridge = this.deps.getLocalTaskBridge()
       if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
-        const created = await bridge.createTask(common)
+        const created = await bridge.createTask({
+          ...common,
+          ...(input.autoRecycleWorktree === true
+            ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' }
+            : {}),
+        })
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),
