@@ -162,6 +162,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           ...(options.commands !== undefined ? { commands: options.commands } : {}),
           managedBinDir: join(root, 'engines', 'bin'),
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
         })
       : createTmuxManager({
           socket: options.tmuxSocket,
