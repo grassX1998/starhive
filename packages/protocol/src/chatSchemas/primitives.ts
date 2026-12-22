@@ -157,7 +157,7 @@ export const chatTurnReasonSchema = z.enum(CHAT_TURN_REASONS)
 
 export type ChatTurnReason = z.infer<typeof chatTurnReasonSchema>
 
-export const CHAT_TOOL_STATUSES = ['started', 'running', 'succeeded', 'failed'] as const
+export const CHAT_TOOL_STATUSES = ['started', 'running', 'succeeded', 'failed', 'cancelled'] as const
 
 export const chatToolStatusSchema = z.enum(CHAT_TOOL_STATUSES)
 
@@ -354,6 +354,8 @@ export const chatToolTaskDetailSchema = z
   .object({
     description: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
     subagentType: nonEmptyStringSchema.max(128).optional(),
+    /** 子代理累计执行的工具调用总数（来自子会话 transcript 的权威计数）。 */
+    stepCount: z.number().int().nonnegative().optional(),
   })
   .strict()
 

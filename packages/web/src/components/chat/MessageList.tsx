@@ -20,6 +20,7 @@ import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
 import { SendMessageCard } from './SendMessageCard'
+import { StepsToolCard } from './StepsToolCard'
 import type { BlobLoader } from './ToolBlobOutput'
 import { ToolCard } from './ToolCard'
 import { ToolGroup } from './ToolGroup'
@@ -384,6 +385,15 @@ export const MessageList = memo(function MessageList({
     const item = displayTool(source)
     const children = childrenByParent.get(item.toolId) ?? []
     const nested = children.length === 0 ? undefined : renderNestedTools(children)
+    if (toolKindOf(item, v3) === 'steps') {
+      return (
+        <StepsToolCard
+          item={item}
+          {...(loadBlob === undefined ? {} : { loadBlob })}
+          v3={v3}
+        />
+      )
+    }
     if (toolKindOf(item, v3) === 'message') {
       return (
         <SendMessageCard
@@ -400,7 +410,12 @@ export const MessageList = memo(function MessageList({
         />
       )
     }
-    const childStats = children.length === 0 ? undefined : summarizeSubagentChildren(children)
+    const detailStepCount =
+      item.detail !== undefined && 'stepCount' in item.detail ? (item.detail.stepCount ?? 0) : 0
+    const childStats =
+      children.length === 0 && detailStepCount === 0
+        ? undefined
+        : summarizeSubagentChildren(children, item.detail)
     if (isDelegationToolItem(item, v3)) {
       return (
         <DelegationToolCard

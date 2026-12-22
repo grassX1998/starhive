@@ -481,9 +481,8 @@ export function AgentInspectorPanel({
                 if (stat.lastToolSummary !== undefined) lastToolSummary = stat.lastToolSummary
               }
               const activity = activeToolSummary ?? lastToolSummary
-              const metaParts: string[] = [
-                active ? '运行中' : sub.status === 'failed' ? '失败' : '已完成',
-              ]
+              const statusLabel = active ? '运行中' : sub.status === 'failed' ? '失败' : sub.status === 'cancelled' ? '已结束' : '已完成'
+              const metaParts: string[] = [statusLabel]
               if (dur !== '') metaParts.push(dur)
               if (stepCount > 0) metaParts.push(`${stepCount} 步`)
               if (entry.runs > 1) metaParts.push(`${entry.runs} 轮`)
@@ -507,6 +506,8 @@ export function AgentInspectorPanel({
                     </span>
                   ) : sub.status === 'failed' ? (
                     <Icon name="alert" className="err" />
+                  ) : sub.status === 'cancelled' ? (
+                    <Icon name="stop" className="muted" />
                   ) : (
                     <Icon name="check" className="ok" />
                   )}
