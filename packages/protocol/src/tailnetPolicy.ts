@@ -18,6 +18,14 @@ export type TailnetNodeKind = z.infer<typeof tailnetNodeKindSchema>
 export const tailnetControlModeSchema = z.enum(['database', 'file', 'unavailable'])
 export type TailnetControlMode = z.infer<typeof tailnetControlModeSchema>
 
+export const tailnetPolicyDriftKindSchema = z.enum([
+  'none',
+  'unmanaged_live_policy',
+  'external_modification',
+  'unparseable_live_policy',
+])
+export type TailnetPolicyDriftKind = z.infer<typeof tailnetPolicyDriftKindSchema>
+
 export const tailnetProtocolSchema = z.enum(['tcp', 'udp', 'any'])
 export type TailnetProtocol = z.infer<typeof tailnetProtocolSchema>
 
@@ -164,6 +172,9 @@ export const tailnetPolicyStateResponseSchema = z.object({
   providerKind: z.enum(['headscale', 'gateway']).optional(),
   relayConverged: z.boolean(),
   driftDetected: z.boolean(),
+  driftKind: tailnetPolicyDriftKindSchema.optional(),
+  unmanagedAcls: z.array(tailnetRawAclRuleSchema).optional(),
+  driftSummary: z.string().optional(),
   livePolicySha256: z.string().optional(),
   livePolicyRaw: z.string().optional(),
   revision: z.number().int().nonnegative(),
@@ -205,6 +216,7 @@ export const tailnetPolicyPublishRequestSchema = z.object({
   message: z.string().trim().min(1).max(200).optional(),
   expectedRevision: z.number().int().nonnegative().optional(),
   forceOverrideDrift: z.boolean().optional(),
+  expectedLivePolicySha256: z.string().trim().min(1).max(128).optional(),
 })
 export type TailnetPolicyPublishRequest = z.infer<typeof tailnetPolicyPublishRequestSchema>
 

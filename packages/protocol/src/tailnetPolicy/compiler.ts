@@ -202,7 +202,23 @@ export function compileTailnetPolicy(input: {
   const tests: CompiledPolicyTest[] = []
   const hubNode = nodes.find(n => n.kind === 'hub' && n.primaryIp !== undefined)
   const deviceNodes = nodes.filter(n => n.kind === 'device' && n.primaryIp !== undefined)
-  const relayNode = nodes.find(n => n.kind === 'relay' && n.primaryIp !== undefined)
+  for (const node of nodes) {
+    if (
+      node.sysTags.includes(TAG_RELAY) &&
+      (node.sysTags.includes(TAG_ADMIN) || node.sysTags.includes(TAG_HUB))
+    ) {
+      warnings.push(
+        `节点「${node.hostname}」同时携带 ${TAG_RELAY} 与高权限系统标签（${node.sysTags.join(', ')}），已跳过将其作为纯中继拒绝测试样本`,
+      )
+    }
+  }
+  const relayNode = nodes.find(
+    n =>
+      n.kind === 'relay' &&
+      n.primaryIp !== undefined &&
+      !n.sysTags.includes(TAG_ADMIN) &&
+      !n.sysTags.includes(TAG_HUB),
+  )
   const firstDev = deviceNodes[0]
   const secondDev = deviceNodes[1]
 
@@ -212,18 +228,29 @@ export function compileTailnetPolicy(input: {
       `${hubNode.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`,
     ]
     if (secondDev !== undefined) accept.push(`${secondDev.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`)
-    tests.push({ src: firstDev.hostAlias, accept })
+    tests.push({ src: firstDev.hostAlias, proto: 'tcp', accept })
   } else if (firstDev !== undefined && secondDev !== undefined) {
-    tests.push({ src: firstDev.hostAlias, accept: [`${secondDev.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`] })
+    tests.push({
+      src: firstDev.hostAlias,
+      proto: 'tcp',
+      accept: [`${secondDev.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`],
+    })
   }
   if (hubNode !== undefined && relayNode !== undefined) {
-    tests.push({ src: hubNode.hostAlias, accept: [`${relayNode.hostAlias}:${TAILNET_EGRESS_PROXY_PORT}`] })
+    tests.push({
+      src: hubNode.hostAlias,
+      proto: 'tcp',
+      accept: [`${relayNode.hostAlias}:${TAILNET_EGRESS_PROXY_PORT}`],
+    })
   }
   if (relayNode !== undefined) {
     const deny: string[] = []
     if (firstDev !== undefined) deny.push(`${firstDev.hostAlias}:22`)
     if (hubNode !== undefined) deny.push(`${hubNode.hostAlias}:${TAILNET_DEFAULT_HUB_PORT}`)
-    if (deny.length > 0) tests.push({ src: relayNode.hostAlias, deny })
+    if (deny.length > 0) {
+      tests.push({ src: relayNode.hostAlias, proto: 'tcp', deny })
+      tests.push({ src: relayNode.hostAlias, proto: 'udp', deny })
+    }
   }
 
   const policy: CompiledHeadscalePolicy = {
