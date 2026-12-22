@@ -21,4 +21,9 @@ export {
   type HeadscaleNodeLike,
 } from './tailnetPolicy/baseline.js'
 export { compileTailnetPolicy, summarizePolicyChanges } from './tailnetPolicy/compiler.js'
+export {
+  analyzeTailnetPolicyDrift,
+  type TailnetPolicyDriftAnalysis,
+  type TailnetPolicyDriftInput,
+} from './tailnetPolicy/drift.js'
 export { simulateTailnetConnectivity } from './tailnetPolicy/simulator.js'

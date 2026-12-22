@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  analyzeTailnetPolicyDrift,
   buildNodeViews,
   compileTailnetPolicy,
   createEmptyTailnetPolicyModel,
@@ -64,6 +65,14 @@ export interface WorkspaceTailnetPolicyRecord {
 
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex')
+}
+
+function formatPolicyForDiff(raw: string): string {
+  try {
+    return `${JSON.stringify(JSON.parse(raw), null, 2)}\n`
+  } catch {
+    return raw
+  }
 }
 
 export interface BrokerTailnetPolicyServiceOptions {
@@ -253,12 +262,14 @@ export class BrokerTailnetPolicyService {
 
     const liveNorm = livePolicyRaw !== undefined ? normalizePolicyJson(livePolicyRaw) : ''
     const livePolicySha256 = liveNorm !== '' ? sha256Hex(liveNorm) : undefined
-    const driftDetected =
-      controlMode === 'database' &&
-      stored.revision > 0 &&
-      livePolicySha256 !== undefined &&
-      stored.compiledSha256 !== undefined &&
-      livePolicySha256 !== stored.compiledSha256
+    const drift = analyzeTailnetPolicyDrift({
+      controlMode,
+      revision: stored.revision,
+      ...(livePolicyRaw !== undefined ? { livePolicyRaw } : {}),
+      ...(livePolicySha256 !== undefined ? { livePolicySha256 } : {}),
+      ...(stored.compiledSha256 !== undefined ? { storedCompiledSha256: stored.compiledSha256 } : {}),
+      compiledPolicy: compiled.serialized,
+    })
 
     const relayConverged =
       livePolicyRaw !== undefined && livePolicyRaw.trim() !== ''
@@ -273,7 +284,10 @@ export class BrokerTailnetPolicyService {
       providerHostname: this.hostname,
       providerKind: 'headscale',
       relayConverged,
-      driftDetected,
+      driftDetected: drift.driftDetected,
+      driftKind: drift.driftKind,
+      ...(drift.unmanagedAcls.length > 0 ? { unmanagedAcls: drift.unmanagedAcls } : {}),
+      ...(drift.summary !== undefined ? { driftSummary: drift.summary } : {}),
       ...(livePolicySha256 !== undefined ? { livePolicySha256 } : {}),
       ...(livePolicyRaw !== undefined ? { livePolicyRaw } : {}),
       revision: stored.revision,
@@ -360,6 +374,11 @@ export class BrokerTailnetPolicyService {
       })
     }
 
+    const previousCompiledPolicy =
+      state.driftDetected && state.livePolicyRaw !== undefined && state.livePolicyRaw.trim() !== ''
+        ? formatPolicyForDiff(state.livePolicyRaw)
+        : state.compiledPolicy
+
     return {
       valid: errors.length === 0 && gates.every(g => g.ok),
       errors,
@@ -367,7 +386,7 @@ export class BrokerTailnetPolicyService {
       gates,
       changes,
       compiledPolicy: compiled.serialized,
-      previousCompiledPolicy: state.compiledPolicy,
+      previousCompiledPolicy,
     }
   }
 
@@ -412,11 +431,42 @@ export class BrokerTailnetPolicyService {
         `策略版本已更新（当前 v${state.revision}，提交基线 v${req.expectedRevision}），请刷新后重试`,
       )
     }
-    if (state.driftDetected && req.forceOverrideDrift !== true) {
+    if (
+      req.expectedLivePolicySha256 !== undefined &&
+      req.expectedLivePolicySha256 !== state.livePolicySha256
+    ) {
       throw new BrokerRequestError(
         'CONFLICT',
-        '检测到 Headscale 实际策略与上次发布版本存在外部漂移，请确认后再选择覆盖发布',
+        'Headscale 现网策略指纹已发生变化（expectedLivePolicySha256 不匹配），请刷新审阅后再发布',
       )
+    }
+    if (state.driftDetected && req.forceOverrideDrift !== true) {
+      if (state.revision === 0 && state.driftKind === 'unmanaged_live_policy') {
+        const candidateCompiled = compileTailnetPolicy({
+          model: req.model,
+          nodes: state.nodes,
+          user: this.client.user,
+        })
+        const postDrift = analyzeTailnetPolicyDrift({
+          controlMode: state.controlMode,
+          revision: 0,
+          ...(state.livePolicyRaw !== undefined ? { livePolicyRaw: state.livePolicyRaw } : {}),
+          compiledPolicy: candidateCompiled.serialized,
+        })
+        if (postDrift.driftDetected) {
+          const detail = postDrift.summary ?? '本次发布将覆盖或清空 Headscale 现网未纳管规则'
+          throw new BrokerRequestError(
+            'CONFLICT',
+            `${detail}；请先将现网规则完整纳入模型，或确认删除后显式传 forceOverrideDrift: true`,
+          )
+        }
+      } else {
+        throw new BrokerRequestError(
+          'CONFLICT',
+          state.driftSummary ??
+            '检测到 Headscale 实际策略与上次发布版本存在外部漂移，请确认后再选择覆盖发布',
+        )
+      }
     }
 
     const validation = await this.validate(req.model)

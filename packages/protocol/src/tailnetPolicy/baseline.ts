@@ -87,6 +87,7 @@ export interface CompiledAclRule {
 
 export interface CompiledPolicyTest {
   src: string
+  proto?: string
   accept?: string[]
   deny?: string[]
 }
