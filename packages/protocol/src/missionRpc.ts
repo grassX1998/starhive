@@ -123,6 +123,8 @@ export const missionCreateBodySchema = z
     maxStageFailures: z.number().int().min(1).max(10).optional(),
     budget: missionBudgetInputSchema.optional(),
     ownerPlanChatId: opaqueIdSchema.optional(),
+    /** 是否来自人工显式操作；对携带外部 Taint 的 ownerPlanChatId 仅 true 时放行，缺省或 false 一律拒绝。 */
+    humanConfirmed: z.boolean().optional(),
     autoStart: z.boolean().optional(),
   })
   .strict()
