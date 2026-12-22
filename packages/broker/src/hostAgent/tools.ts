@@ -290,7 +290,7 @@ export function buildHostControlTools(
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description: '列出集群计算节点状态、角色、引擎及任务统计。',
+      description: '列出集群计算节点状态、角色、引擎、资源指标、内网地址及任务统计。',
       inputSchema: {
         type: 'object',
         properties: {

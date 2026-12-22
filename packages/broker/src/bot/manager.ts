@@ -205,6 +205,11 @@ export class BotManager {
     this.telemetryAggregator = telemetryAggregator
   }
 
+  /** 将节点资源指标百分比上报给 ScenarioFlowEngine（未挂载流引擎时静默返回空数组）。 */
+  reportMetric(deviceId: string, metric: 'cpu' | 'mem' | 'disk', value: number): Promise<unknown[]> {
+    return this.flowEngine?.reportMetric(deviceId, metric, value) ?? Promise.resolve([])
+  }
+
   private delegationDeps(): BotDelegationDeps {
     return {
       brokerRoot: this.deps.brokerRoot,
