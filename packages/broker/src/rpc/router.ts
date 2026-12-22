@@ -138,10 +138,11 @@ export async function dispatchBrokerRequest(
       if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
         throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
       }
+      const resolvedCwd = await assertCwdAllowed(ctx, frame.body.cwd)
       return {
         session: await ctx.tmux.create({
           ...frame.body,
-          cwd: ctx.resolveCwd(frame.body.cwd),
+          cwd: resolvedCwd,
         }),
       }
     }
