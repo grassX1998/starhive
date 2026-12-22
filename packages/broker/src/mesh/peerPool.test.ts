@@ -3,11 +3,18 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { FEATURE_HEADER, type DeviceSummary, type PeerDirectoryDocument } from '@starhive/protocol'
+import {
+  FEATURE_HEADER,
+  hasTelemetryPullV1,
+  type BrokerFeature,
+  type DeviceSummary,
+  type PeerDirectoryDocument,
+} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
 import { HierarchicalMemoryStore } from '../memory/store.js'
+import { buildBrokerRequestedFeatures } from '../rpc/helloAndHeartbeat.js'
 import { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { TelemetryFindingInboxStore } from '../telemetry/findingInboxStore.js'
@@ -1046,5 +1053,122 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     pool.nudgeReconnect()
     await vi.waitFor(() => expect(pool.isOnline(peerId.deviceId)).toBe(true), { timeout: 2_000 })
     expect(Date.now() - t0).toBeLessThan(3_000)
+  })
+
+  it('negotiates telemetry.pull.v1 between PeerServer (using buildBrokerRequestedFeatures) and MtlsPeerPool and serves telemetry.pullClusters', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-telemetry-pull-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('tp-self')
+    const peerId = generateDeviceIdentity('tp-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    const prodFeatures = buildBrokerRequestedFeatures({
+      hasAgentConfig: true,
+      hasEngines: true,
+      hasChat: true,
+      hasScm: true,
+      hasUsage: true,
+      hasRoot: true,
+      hasWorkspace: true,
+    })
+
+    let serverNegotiated: readonly BrokerFeature[] = []
+    const fakeRuntime: DeviceRuntime = {
+      createSession: ({ negotiated }: { negotiated: readonly BrokerFeature[] }) => {
+        serverNegotiated = negotiated
+        return {
+          sessionId: 'sess-telemetry-pull-1',
+          negotiated,
+          dispatch: async (frame: { op: string }) => {
+            if (frame.op === 'telemetry.pullClusters') {
+              if (!hasTelemetryPullV1(negotiated)) {
+                throw new Error('UNSUPPORTED_BY_DEVICE')
+              }
+              return { sourceDeviceId: peerId.deviceId, clusters: [] }
+            }
+            return {}
+          },
+          writeTerminal: () => undefined,
+          close: async () => undefined,
+        } as unknown as PeerSession
+      },
+    } as unknown as DeviceRuntime
+
+    const peerServer = new PeerServer({
+      runtime: fakeRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => selfId.deviceId,
+      supportedFeatures: () => prodFeatures,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-telemetry',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.138.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: ['fs', 'git', 'chat'],
+      }),
+      pingIntervalMs: 0,
+    })
+    cleanups.push(() => peerServer.close())
+    const { port } = await peerServer.listen(['127.0.0.1'], 0)
+
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      pingIntervalMs: 0,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'peer-telemetry',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.138.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: ['fs', 'git', 'chat'],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    expect(await pool.ensureConnected(peerId.deviceId, 3_000)).toBe(true)
+    expect(pool.hasFeature(peerId.deviceId, 'telemetry.pull.v1')).toBe(true)
+    expect(hasTelemetryPullV1(serverNegotiated)).toBe(true)
+
+    const res = await pool.request(peerId.deviceId, 'telemetry.pullClusters', { limit: 10 })
+    expect(res).toEqual({ sourceDeviceId: peerId.deviceId, clusters: [] })
   })
 })
