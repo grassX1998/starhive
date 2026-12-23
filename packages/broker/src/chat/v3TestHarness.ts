@@ -146,7 +146,7 @@ export function useChatV3Harness(rootPrefix = 'starhive-v3-') {
       launcher,
       sink,
       logger: silentLogger,
-      hostConnectTimeoutMs: 500,
+      hostConnectTimeoutMs: launcher instanceof NoopLauncher ? 500 : 5_000,
       hostOpTimeoutMs: 5_000,
     })
     managers.push(manager)
