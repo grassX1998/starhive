@@ -33,7 +33,7 @@ import {
   probeEndpointReachability,
   submitPairRequestToPeer,
 } from '../workspace/pairClient.js'
-import { decodePairingToken } from '../workspace/pairing.js'
+import { collectPairingEndpoints, decodePairingToken } from '../workspace/pairing.js'
 import { WorkspaceRuntime, workspaceSnapshotPath } from '../workspace/runtime.js'
 import { ClientOnlyPeerRouter } from './clientOnlyRouter.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -369,7 +369,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       const token = decodePairingToken(req.pairingToken)
       // 预检至少一个端点可达，若未连上 Tailnet 给出明确提示。
       let anyReachable = false
-      for (const ep of token.endpoints) {
+      for (const ep of collectPairingEndpoints(token)) {
         const probe = await probeEndpointReachability(ep, 3_000)
         if (seq !== pairSeq || closing) return buildDesktopStatus()
         if (probe.reachable) {

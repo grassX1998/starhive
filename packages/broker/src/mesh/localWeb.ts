@@ -28,8 +28,9 @@ import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from 
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
+  buildPairingEndpoints,
+  collectLanIpv4Hosts,
   isAddrInUseError,
-  isLoopbackAdvertiseHost,
   loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
   persistStoredNodeConfig,
@@ -65,6 +66,7 @@ export interface LocalWebServiceOptions {
   onMetricsUpdated?: (deviceId: string, metrics: Metrics) => void
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
+  getLanIps?: () => readonly string[]
   getPeerPort?: () => number
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   initialConfig?: Partial<NodeWebConfig>
@@ -513,18 +515,18 @@ export class LocalWebService implements WebConfigController {
     const peerPort =
       this.activePeerPort > 0 ? this.activePeerPort : (this.options.getPeerPort?.() ?? 8445)
     if (peerPort <= 0) return undefined
-    const hosts: string[] = []
-    const tip = this.options.getTailnetIp?.()?.trim()
-    if (tip !== undefined && tip !== '' && !isLoopbackAdvertiseHost(tip)) hosts.push(tip)
-    if (hosts.length === 0) hosts.push('127.0.0.1')
     const webPort = this.boundPort > 0 ? this.boundPort : undefined
+    const { endpoints, lanEndpoints } = buildPairingEndpoints({
+      ...(this.options.getTailnetIp?.() !== undefined ? { tailnetIp: this.options.getTailnetIp() } : {}),
+      lanIps: this.options.getLanIps !== undefined ? this.options.getLanIps() : collectLanIpv4Hosts(),
+      peerPort,
+      ...(webPort !== undefined ? { webPort } : {}),
+      boundHosts: this.boundHosts,
+    })
     const webMat = this.resolveWebTls()
     return {
-      endpoints: hosts.map(host => ({
-        host,
-        port: peerPort,
-        ...(webPort !== undefined && this.boundHosts.includes(host) ? { webPort } : {}),
-      })),
+      endpoints,
+      ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
       serverPin: computeCertSpkiPin(peerTls.certPem),
       ...(webMat !== null ? { webServerPin: computeCertSpkiPin(webMat.certPem) } : {}),
     }

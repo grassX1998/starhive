@@ -222,6 +222,8 @@ export function createBrokerTailnetPolicy(input: {
   if (provider === null) return null
   return new BrokerTailnetPolicyService({
     root: input.root,
+    home: input.home,
+    ...(provider.control !== undefined ? { controlMetadata: provider.control } : {}),
     selfDeviceId: input.deviceId,
     hostname: input.hostname,
     client: new BrokerHeadscaleClient({
