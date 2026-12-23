@@ -11,6 +11,22 @@ const SECRET_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bAKIA[0-9A-Z]{16}\b/g, REDACTED],
   [/\b([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+):([^/\s@]{4,})@/gi, `$1:${REDACTED}@`],
   [
+    /((?:密码|口令|密钥|私钥|令牌|凭据|password|passwd|passphrase|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|cookie|secret|token)\s*(?:(?:为|是)\s*)?[:：=]?\s*)([`"'])([^\r\n`"']{3,200})\2/gi,
+    `$1$2${REDACTED}$2`,
+  ],
+  [
+    /((?:密码|口令|密钥|私钥|令牌|凭据|password|passwd|passphrase|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|cookie|secret|token)\s*(?:(?:为|是)\s*)?[:：=]?\s*)「([^\r\n」]{3,200})」/gi,
+    `$1「${REDACTED}」`,
+  ],
+  [
+    /((?:密码|口令|密钥|私钥|令牌|凭据|password|passwd|passphrase|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|session[_-]?token|cookie|secret|token)\s*(?:(?:为|是)\s*)?[:：=]?\s*)『([^\r\n』]{3,200})』/gi,
+    `$1『${REDACTED}』`,
+  ],
+  [
+    /((?:密码|口令|密钥|私钥|令牌|password|passwd|passphrase|cookie)(?:\s*[:：=]\s*|\s*(?:为|是)\s*))([A-Za-z0-9!@#$%^&*_+\-=~.?/:|\\{}<>]{4,200})(?=$|[\s,，。；;、)）\]】"'`])/gi,
+    `$1${REDACTED}`,
+  ],
+  [
     /((?:api[_-]?key|access[_-]?token|auth[_-]?token|device[_-]?secret|client[_-]?secret|headscale[_-]?api[_-]?key|password|passwd|secret)\s*[:=]\s*["']?)([^\s"',;]{8,})(["']?)/gi,
     `$1${REDACTED}$3`,
   ],
