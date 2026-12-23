@@ -11,6 +11,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inflateRawSync } from 'node:zlib'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const androidDir = resolve(scriptDir, '..')
@@ -21,7 +22,8 @@ export const DEFAULT_AAR_PATH = join(androidDir, 'android/app/libs/tsnet-go.aar'
 export const TSNET_ANDROID_TARGET = 'android/arm64'
 export const TSNET_ANDROID_API = '26'
 export const TSNET_JAVA_PKG = 'dev.starhive.app.tsnet'
-export const TSNET_LDFLAGS = '-s -w'
+export const TSNET_LDFLAGS = '-s -w -extldflags=-Wl,-z,max-page-size=16384'
+export const MIN_ELF_PAGE_ALIGN = 16384
 
 /**
  * 裁剪掉纯用户态 Android Client 不需要的 Tailscale 模块以显著缩小单 ABI AAR 体积，
@@ -59,6 +61,7 @@ export function parseBuildTsnetArgs(argv) {
   const opts = {
     out: DEFAULT_AAR_PATH,
     force: false,
+    verifyOnly: null,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -75,11 +78,163 @@ export function parseBuildTsnetArgs(argv) {
     }
     if (flag === '--out') {
       opts.out = resolve(repoRoot, val)
+    } else if (flag === '--verify-elf-16k') {
+      opts.verifyOnly = resolve(repoRoot, val)
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
   }
   return opts
+}
+
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46])
+const PT_LOAD = 1
+
+export function parseElfLoadAlignments(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 52 || !buf.subarray(0, 4).equals(ELF_MAGIC)) {
+    throw new Error('Invalid ELF header: missing \\x7fELF magic')
+  }
+  const eiClass = buf[4]
+  const eiData = buf[5]
+  if (eiData !== 1 && eiData !== 2) {
+    throw new Error(`Unsupported ELF endianness: ${eiData}`)
+  }
+  const le = eiData === 1
+  const readU16 = off => (le ? buf.readUInt16LE(off) : buf.readUInt16BE(off))
+  const readU32 = off => (le ? buf.readUInt32LE(off) : buf.readUInt32BE(off))
+  const readU64 = off => Number(le ? buf.readBigUInt64LE(off) : buf.readBigUInt64BE(off))
+
+  let elfClass
+  let phoff
+  let phentsize
+  let phnum
+  if (eiClass === 2) {
+    if (buf.length < 64) throw new Error('Truncated ELF64 header')
+    elfClass = 64
+    phoff = readU64(32)
+    phentsize = readU16(54)
+    phnum = readU16(56)
+  } else if (eiClass === 1) {
+    elfClass = 32
+    phoff = readU32(28)
+    phentsize = readU16(42)
+    phnum = readU16(44)
+  } else {
+    throw new Error(`Unsupported ELF class: ${eiClass}`)
+  }
+
+  const minPhent = elfClass === 64 ? 56 : 32
+  if (phentsize < minPhent || phnum === 0 || phoff + phentsize * phnum > buf.length) {
+    throw new Error(`Invalid ELF${elfClass} program header table (phoff=${phoff}, phentsize=${phentsize}, phnum=${phnum})`)
+  }
+
+  const loadAlignments = []
+  for (let i = 0; i < phnum; i += 1) {
+    const base = phoff + i * phentsize
+    const pType = readU32(base)
+    if (pType !== PT_LOAD) continue
+    const pAlign = elfClass === 64 ? readU64(base + 48) : readU32(base + 28)
+    loadAlignments.push(pAlign)
+  }
+  if (loadAlignments.length === 0) {
+    throw new Error(`ELF${elfClass} contains no PT_LOAD segments`)
+  }
+  return { elfClass, loadAlignments }
+}
+
+export function verifyElf16kAlignment(buf, label = 'ELF') {
+  const { elfClass, loadAlignments } = parseElfLoadAlignments(buf)
+  const bad = loadAlignments
+    .map((align, idx) => ({ idx, align }))
+    .filter(seg => seg.align < MIN_ELF_PAGE_ALIGN)
+  if (bad.length > 0) {
+    const details = bad.map(s => `PT_LOAD[${s.idx}]=0x${s.align.toString(16)}`).join(', ')
+    throw new Error(
+      `${label} failed 16 KB ELF page alignment check (required >= 0x${MIN_ELF_PAGE_ALIGN.toString(16)}, found ${details})`,
+    )
+  }
+  return { elfClass, loadAlignments }
+}
+
+function extractZipEntries(zipBuf, filterFn) {
+  if (zipBuf.length < 22) {
+    throw new Error('Archive is too small to be a valid ZIP/AAR/APK')
+  }
+  const minOffset = Math.max(0, zipBuf.length - 65557)
+  let eocdOffset = -1
+  for (let off = zipBuf.length - 22; off >= minOffset; off -= 1) {
+    if (zipBuf.readUInt32LE(off) === 0x06054b50) {
+      eocdOffset = off
+      break
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error('ZIP End of Central Directory (EOCD) signature not found')
+  }
+
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10)
+  const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16)
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error('ZIP64 archives are not supported by built-in ELF alignment verifier')
+  }
+
+  const entries = []
+  let pos = cdOffset
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (pos + 46 > zipBuf.length || zipBuf.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error(`Invalid ZIP Central Directory header at offset ${pos}`)
+    }
+    const method = zipBuf.readUInt16LE(pos + 10)
+    const compressedSize = zipBuf.readUInt32LE(pos + 20)
+    const nameLen = zipBuf.readUInt16LE(pos + 28)
+    const extraLen = zipBuf.readUInt16LE(pos + 30)
+    const commentLen = zipBuf.readUInt16LE(pos + 32)
+    const localHeaderOffset = zipBuf.readUInt32LE(pos + 42)
+    const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8')
+    pos += 46 + nameLen + extraLen + commentLen
+
+    if (!filterFn(name)) continue
+    if (localHeaderOffset + 30 > zipBuf.length || zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`Invalid ZIP Local File Header for ${name}`)
+    }
+    const localNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26)
+    const localExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28)
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    const raw = zipBuf.subarray(dataStart, dataStart + compressedSize)
+    let data
+    if (method === 0) {
+      data = raw
+    } else if (method === 8) {
+      data = inflateRawSync(raw)
+    } else {
+      throw new Error(`Unsupported ZIP compression method ${method} for ${name}`)
+    }
+    entries.push({ name, data })
+  }
+  return entries
+}
+
+export function verifyArchiveElf16kAlignment(archivePath, options = {}) {
+  const fullPath = resolve(archivePath)
+  const requiredEntrySuffix = options.requiredEntrySuffix ?? null
+  const zipBuf = readFileSync(fullPath)
+  const soEntries = extractZipEntries(zipBuf, name => name.toLowerCase().endsWith('.so'))
+  if (soEntries.length === 0) {
+    throw new Error(`No native .so libraries found in ${fullPath}`)
+  }
+  if (requiredEntrySuffix) {
+    const matched = soEntries.some(e => e.name.endsWith(requiredEntrySuffix))
+    if (!matched) {
+      throw new Error(
+        `Required native library ending with "${requiredEntrySuffix}" not found in ${fullPath}`,
+      )
+    }
+  }
+  const checked = soEntries.map(entry => ({
+    name: entry.name,
+    ...verifyElf16kAlignment(entry.data, `${fullPath}!/${entry.name}`),
+  }))
+  return { archivePath: fullPath, checked }
 }
 
 function collectSourceFiles(dir) {
@@ -164,6 +319,14 @@ export async function buildTsnetAar(options = {}) {
     throw new Error(`Expected gomobile AAR output not found: ${outPath}`)
   }
 
+  // Enforce Android 15+ 16 KB ELF page alignment gate on the built AAR before caching it.
+  try {
+    verifyArchiveElf16kAlignment(outPath, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' })
+  } catch (err) {
+    await rm(outPath, { force: true })
+    throw err
+  }
+
   // gomobile emits a companion *-sources.jar alongside the AAR; remove it so libs/ stays clean.
   const sourcesJar = outPath.replace(/\.aar$/i, '-sources.jar')
   if (sourcesJar !== outPath && existsSync(sourcesJar)) {
@@ -183,8 +346,18 @@ if (isCli) {
   const parsed = parseBuildTsnetArgs(process.argv.slice(2))
   if (parsed === undefined) {
     process.stdout.write(
-      'Usage: node apps/android/scripts/build-tsnet-aar.mjs [--out <path>] [--force]\n',
+      'Usage: node apps/android/scripts/build-tsnet-aar.mjs [--out <path>] [--force] [--verify-elf-16k <aar-or-apk>]\n',
     )
+    process.exit(0)
+  }
+  if (parsed.verifyOnly) {
+    const res = verifyArchiveElf16kAlignment(parsed.verifyOnly, {
+      requiredEntrySuffix: 'arm64-v8a/libgojni.so',
+    })
+    const summary = res.checked
+      .map(c => `${c.name}(${c.loadAlignments.map(a => `0x${a.toString(16)}`).join(',')})`)
+      .join(' ')
+    process.stdout.write(`[build-tsnet-aar] 16KB ELF alignment OK: ${summary}\n`)
     process.exit(0)
   }
   const result = await buildTsnetAar(parsed)

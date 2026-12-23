@@ -98,6 +98,31 @@ class StarhiveBridgePlugin(
             return sourceOrigin == "http://127.0.0.1:$expectedPort"
         }
 
+        internal fun <T> launchTailscaleIntent(
+            launchIntent: T?,
+            startActivity: (T) -> Unit,
+            playStoreIntentFactory: () -> T,
+        ): Result<Unit> {
+            if (launchIntent != null) {
+                return runCatching { startActivity(launchIntent) }.fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { err ->
+                        Result.failure(
+                            IllegalStateException("无法打开 Tailscale 应用，请手动切换或检查应用权限", err),
+                        )
+                    },
+                )
+            }
+            return runCatching { startActivity(playStoreIntentFactory()) }.fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { err ->
+                    Result.failure(
+                        IllegalStateException("未安装 Tailscale 且无法打开应用商店，请手动安装 Tailscale", err),
+                    )
+                },
+            )
+        }
+
         internal fun parseWebMessage(rawMessage: String?): ParsedBridgeMessage? {
             if (rawMessage.isNullOrBlank()) return null
             return runCatching {
@@ -352,21 +377,34 @@ class StarhiveBridgePlugin(
                 }
             }
             "probeTailnet" -> ioExecutor.execute {
-                resolveJs(callId, true, runTailnetProbe().toString())
+                val payload = try {
+                    runTailnetProbe()
+                } catch (_: Throwable) {
+                    JSONObject()
+                        .put("checked", true)
+                        .put("reachable", false)
+                        .put("mode", "none")
+                        .put("embeddedAvailable", false)
+                        .put("hint", "网络诊断异常，请稍后重试")
+                }
+                resolveJs(callId, true, payload.toString())
             }
             "openTailscaleApp" -> {
                 activity.runOnUiThread {
-                    val launchIntent = activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
-                    val ok = if (launchIntent != null) {
-                        activity.startActivity(launchIntent)
-                        true
+                    val launchIntent = runCatching {
+                        activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+                    }.getOrNull()
+                    val result = launchTailscaleIntent(
+                        launchIntent = launchIntent,
+                        startActivity = { intent -> activity.startActivity(intent) },
+                        playStoreIntentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)) },
+                    )
+                    if (result.isSuccess) {
+                        resolveJs(callId, true, "true")
                     } else {
-                        runCatching {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)))
-                            true
-                        }.getOrDefault(false)
+                        val errMsg = result.exceptionOrNull()?.message ?: "无法打开 Tailscale 应用，请手动前往系统应用列表打开"
+                        resolveJs(callId, false, JSONObject().put("error", errMsg).toString())
                     }
-                    resolveJs(callId, true, ok.toString())
                 }
             }
             "openExternal" -> {

@@ -518,3 +518,98 @@ func TestStatusJsonWhenStopped(t *testing.T) {
 		t.Fatalf("expected stopped status, got %+v", st)
 	}
 }
+
+func TestSanitizeLogTextRedactsSecrets(t *testing.T) {
+	raw := `authKey="hskey-secret-12345" preAuthKey=tskey-auth-999 controlPin=sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= token: my-poll-tok Authorization: Bearer superSecretBearer123`
+	clean := sanitizeLogText(raw)
+	for _, forbidden := range []string{
+		"hskey-secret-12345",
+		"tskey-auth-999",
+		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"my-poll-tok",
+		"superSecretBearer123",
+	} {
+		if strings.Contains(clean, forbidden) {
+			t.Fatalf("expected %q to be redacted in %q", forbidden, clean)
+		}
+	}
+	if !strings.Contains(clean, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] placeholder in %q", clean)
+	}
+}
+
+func TestPanicRecoveryAndConcurrentStopSafety(t *testing.T) {
+	var captured []string
+	logSinkMu.Lock()
+	origSink := logSink
+	logSink = func(level, tag, msg string) {
+		captured = append(captured, level+":"+tag+":"+msg)
+	}
+	logSinkMu.Unlock()
+	t.Cleanup(func() {
+		logSinkMu.Lock()
+		logSink = origSink
+		logSinkMu.Unlock()
+		_ = Stop()
+	})
+
+	// 1. recoverAsError converts a panic into a sanitized error.
+	var err error
+	func() {
+		defer recoverAsError("Start", &err)
+		panic("boom authKey=hskey-panic-secret")
+	}()
+	if err == nil || !strings.Contains(err.Error(), "panic in Start") {
+		t.Fatalf("expected recovered panic error, got %v", err)
+	}
+	if strings.Contains(err.Error(), "hskey-panic-secret") {
+		t.Fatalf("panic error leaked secret: %v", err)
+	}
+
+	// 2. runServerUp recovers panics in srv.Up goroutine and marks inst.state = "error".
+	upCtx, upCancel := context.WithCancel(context.Background())
+	inst := &runtimeInstance{
+		cfg:      tsnetConfig{ControlHost: "control.hive.internal"},
+		state:    "starting",
+		opCtx:    upCtx,
+		cancelUp: upCancel,
+	}
+	rtMu.Lock()
+	rt = inst
+	rtMu.Unlock()
+
+	runServerUp(inst, upCtx, time.Second, func(context.Context) error {
+		panic("simulated up crash token=secret-tok-77")
+	})
+
+	var st tsnetStatus
+	if err := json.Unmarshal([]byte(StatusJson()), &st); err != nil {
+		t.Fatalf("StatusJson invalid JSON after Up panic: %v", err)
+	}
+	if st.State != "error" || !strings.Contains(st.LastError, "panic in tsnet Up") {
+		t.Fatalf("expected error state after Up panic, got %+v", st)
+	}
+	if strings.Contains(st.LastError, "secret-tok-77") {
+		t.Fatalf("lastError leaked secret: %q", st.LastError)
+	}
+
+	// 3. Stop() marks instance closed and Rebind()/StatusJson() remain safe after Stop().
+	if err := Stop(); err != nil {
+		t.Fatalf("Stop() failed: %v", err)
+	}
+	if err := Rebind(); err == nil {
+		t.Fatalf("expected Rebind() error when stopped")
+	}
+	if err := NotifyNetworkChanged(); err == nil {
+		t.Fatalf("expected NotifyNetworkChanged() error when stopped")
+	}
+	if err := json.Unmarshal([]byte(StatusJson()), &st); err != nil {
+		t.Fatalf("StatusJson invalid after Stop: %v", err)
+	}
+	if st.Running || st.State != "stopped" {
+		t.Fatalf("expected stopped status after Stop, got %+v", st)
+	}
+	if len(captured) == 0 {
+		t.Fatalf("expected sanitized lifecycle/error logs to be captured")
+	}
+}

@@ -249,7 +249,14 @@ class PairingClient(
             decodePairingTokenPayload(rawToken, now)
     }
 
-    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "starhive-pair-poll").apply { isDaemon = true }
+    }
+    // Dedicated background executor for post-LAN tsnet warmup (up to 25s) so it never blocks
+    // the single-thread pairing approval status polling scheduler.
+    private val tsnetWarmupExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "starhive-pair-tsnet-warmup").apply { isDaemon = true }
+    }
     private val pairSeq = AtomicInteger(0)
     private val pollLock = Any()
 
@@ -323,13 +330,15 @@ class PairingClient(
                             proxyConfig = null,
                         )
                         // If pair-v2 carried private Tailnet bootstrap credentials, warm up embedded tsnet
-                        // in the background so subsequent roaming off Wi-Fi stays seamlessly connected.
+                        // on a dedicated background thread so it never blocks approval status polling.
                         val tn = parsed.tailnetBootstrap
                         val controller = tsnetController
                         if (tn != null && controller != null && controller.isNativeAvailable()) {
-                            scheduler.execute {
-                                runCatching {
-                                    controller.startWithBootstrap(tn, label.ifBlank { "starhive-android" })
+                            runCatching {
+                                tsnetWarmupExecutor.execute {
+                                    runCatching {
+                                        controller.startWithBootstrap(tn, label.ifBlank { "starhive-android" })
+                                    }
                                 }
                             }
                         }
@@ -346,7 +355,7 @@ class PairingClient(
             // Phase 2: Embedded tsnet auto-bootstrap + Tailnet endpoints (with external Tailnet fallback)
             if (remoteTailnetEndpoints.isNotEmpty()) {
                 var embeddedProxy: TsnetProxyConfig? = null
-                var tsnetError: Exception? = null
+                var tsnetError: Throwable? = null
                 val tn = parsed.tailnetBootstrap
                 val controller = tsnetController
                 if (tn != null && controller != null && controller.isNativeAvailable()) {
@@ -356,8 +365,9 @@ class PairingClient(
                             tn = tn,
                             hostname = label.ifBlank { "starhive-android" },
                         )
-                    } catch (e: Exception) {
-                        tsnetError = e
+                    } catch (t: Throwable) {
+                        if (t is OutOfMemoryError) throw t
+                        tsnetError = t
                     }
                 } else {
                     embeddedProxy = controller?.activeProxyConfig()
@@ -520,6 +530,7 @@ class PairingClient(
     fun shutdown() {
         cancelPairing()
         scheduler.shutdownNow()
+        tsnetWarmupExecutor.shutdownNow()
     }
 
     private fun cancelPollOnly() {

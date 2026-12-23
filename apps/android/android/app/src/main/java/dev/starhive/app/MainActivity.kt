@@ -273,7 +273,7 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         vault = IdentityVault(applicationContext)
-        tsnetController = TsnetController(vault)
+        tsnetController = TsnetController(vault, applicationContext)
         if (vault.isPaired()) {
             tsnetController.ensureStartedFromVaultAsync()
         }

@@ -122,4 +122,89 @@ class TsnetEngineTest {
             assertTrue(err.message!!.contains("AAR"))
         }
     }
+
+    @Test
+    fun reflectionBridgeCatchesLinkageErrorAndCachesFailure() {
+        val bridge = ReflectionTsnetNativeBridge(FailingNativeBridgeFixture::class.java.name)
+        val engine = TsnetEngine(bridge)
+
+        // First call triggers <clinit> UnsatisfiedLinkError -> ExceptionInInitializerError (java.lang.Error)
+        assertFalse(engine.isNativeAvailable())
+        // Second call must hit cached failure instead of re-throwing NoClassDefFoundError
+        assertFalse(engine.isNativeAvailable())
+
+        val reason = engine.loadFailureReason()
+        assertTrue(reason != null && reason.contains("UnsatisfiedLinkError"))
+        assertFalse(reason!!.contains("hskey-secret-value"))
+
+        assertFalse(engine.status().running)
+        engine.stop()
+
+        try {
+            engine.start(
+                TsnetStartConfig(
+                    stateDir = "/tmp/tsnet",
+                    controlHost = "control.hive.internal",
+                ),
+            )
+            fail("Expected IllegalStateException rather than LinkageError")
+        } catch (err: IllegalStateException) {
+            assertTrue(err.message!!.contains("UnsatisfiedLinkError"))
+        }
+    }
+
+    @Test
+    fun reflectionBridgeInitializesGoSeqContextSafely() {
+        FakeGoSeqFixture.lastContext = null
+        val sentinelCtx = "fake-app-context"
+        val bridge = ReflectionTsnetNativeBridge(
+            className = "dev.starhive.app.tsnet.NonExistentBridge",
+            appContext = sentinelCtx,
+            seqClassName = FakeGoSeqFixture::class.java.name,
+        )
+        assertFalse(bridge.isAvailable())
+        assertEquals(sentinelCtx, FakeGoSeqFixture.lastContext)
+    }
+
+    @Test
+    fun openTailscaleIntentCatchesStartActivityFailures() {
+        val failedInstalled = StarhiveBridgePlugin.launchTailscaleIntent(
+            launchIntent = "tailscale-intent",
+            startActivity = { throw SecurityException("blocked by ROM") },
+            playStoreIntentFactory = { "play-store-intent" },
+        )
+        assertTrue(failedInstalled.isFailure)
+        assertTrue(failedInstalled.exceptionOrNull()!!.message!!.contains("无法打开 Tailscale"))
+
+        val failedStore = StarhiveBridgePlugin.launchTailscaleIntent<String>(
+            launchIntent = null,
+            startActivity = { throw IllegalStateException("no store installed") },
+            playStoreIntentFactory = { "play-store-intent" },
+        )
+        assertTrue(failedStore.isFailure)
+        assertTrue(failedStore.exceptionOrNull()!!.message!!.contains("未安装 Tailscale"))
+
+        val okInstalled = StarhiveBridgePlugin.launchTailscaleIntent(
+            launchIntent = "tailscale-intent",
+            startActivity = {},
+            playStoreIntentFactory = { "play-store-intent" },
+        )
+        assertTrue(okInstalled.isSuccess)
+    }
+}
+
+internal object FailingNativeBridgeFixture {
+    init {
+        throw UnsatisfiedLinkError("dlopen failed: 16KB page alignment mismatch authKey=hskey-secret-value")
+    }
+}
+
+internal object FakeGoSeqFixture {
+    @JvmField
+    var lastContext: Any? = null
+
+    @JvmStatic
+    fun setContext(ctx: Any) {
+        lastContext = ctx
+    }
 }
