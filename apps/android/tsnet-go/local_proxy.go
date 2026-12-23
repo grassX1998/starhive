@@ -25,28 +25,28 @@ const (
 	proxyDialTimeout      = 20 * time.Second
 )
 
-// DialFunc matches tsnet.Server.Dial.
-type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+// dialFunc matches tsnet.Server.Dial.
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
-// LocalProxy exposes an authenticated loopback-only HTTP CONNECT + SOCKS5 proxy
+// localProxy exposes an authenticated loopback-only HTTP CONNECT + SOCKS5 proxy
 // on 127.0.0.1:0 that forwards TCP tunnels through tsnet.Server.Dial.
-type LocalProxy struct {
+type localProxy struct {
 	listener net.Listener
 	user     string
 	password string
-	dial     DialFunc
+	dial     dialFunc
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu       sync.Mutex
-	closed   bool
-	conns    map[net.Conn]struct{}
-	wg       sync.WaitGroup
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
+	wg     sync.WaitGroup
 }
 
-// StartLocalProxy binds 127.0.0.1:0 with a fresh random one-time credential.
-func StartLocalProxy(dial DialFunc) (*LocalProxy, error) {
+// startLocalProxy binds 127.0.0.1:0 with a fresh random one-time credential.
+func startLocalProxy(dial dialFunc) (*localProxy, error) {
 	if dial == nil {
 		return nil, errors.New("proxy dial function is required")
 	}
@@ -60,7 +60,7 @@ func StartLocalProxy(dial DialFunc) (*LocalProxy, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &LocalProxy{
+	p := &localProxy{
 		listener: ln,
 		user:     proxyUsername,
 		password: hex.EncodeToString(secret[:]),
@@ -74,8 +74,8 @@ func StartLocalProxy(dial DialFunc) (*LocalProxy, error) {
 	return p, nil
 }
 
-// Addr returns host and port of the loopback listener.
-func (p *LocalProxy) Addr() (string, int) {
+// addr returns host and port of the loopback listener.
+func (p *localProxy) addr() (string, int) {
 	tcpAddr, ok := p.listener.Addr().(*net.TCPAddr)
 	if !ok {
 		return "127.0.0.1", 0
@@ -83,13 +83,13 @@ func (p *LocalProxy) Addr() (string, int) {
 	return tcpAddr.IP.String(), tcpAddr.Port
 }
 
-// Credentials returns the generated username and password.
-func (p *LocalProxy) Credentials() (string, string) {
+// credentials returns the generated username and password.
+func (p *localProxy) credentials() (string, string) {
 	return p.user, p.password
 }
 
-// Close stops accepting new connections, closes active tunnels, and waits for workers to exit.
-func (p *LocalProxy) Close() error {
+// close stops accepting new connections, closes active tunnels, and waits for workers to exit.
+func (p *localProxy) close() error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -107,7 +107,7 @@ func (p *LocalProxy) Close() error {
 	return err
 }
 
-func (p *LocalProxy) trackConn(c net.Conn) bool {
+func (p *localProxy) trackConn(c net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -117,13 +117,13 @@ func (p *LocalProxy) trackConn(c net.Conn) bool {
 	return true
 }
 
-func (p *LocalProxy) untrackConn(c net.Conn) {
+func (p *localProxy) untrackConn(c net.Conn) {
 	p.mu.Lock()
 	delete(p.conns, c)
 	p.mu.Unlock()
 }
 
-func (p *LocalProxy) acceptLoop() {
+func (p *localProxy) acceptLoop() {
 	defer p.wg.Done()
 	for {
 		conn, err := p.listener.Accept()
@@ -144,13 +144,13 @@ func (p *LocalProxy) acceptLoop() {
 	}
 }
 
-func (p *LocalProxy) verifyCredentials(user, pass string) bool {
+func (p *localProxy) verifyCredentials(user, pass string) bool {
 	uOK := subtle.ConstantTimeCompare([]byte(user), []byte(p.user)) == 1
 	pOK := subtle.ConstantTimeCompare([]byte(pass), []byte(p.password)) == 1
 	return uOK && pOK
 }
 
-func (p *LocalProxy) handleClient(client net.Conn) {
+func (p *localProxy) handleClient(client net.Conn) {
 	_ = client.SetDeadline(time.Now().Add(proxyHandshakeTimeout))
 	br := bufio.NewReader(client)
 	first, err := br.Peek(1)
@@ -164,7 +164,7 @@ func (p *LocalProxy) handleClient(client net.Conn) {
 	p.handleHTTPConnect(client, br)
 }
 
-func (p *LocalProxy) handleHTTPConnect(client net.Conn, br *bufio.Reader) {
+func (p *localProxy) handleHTTPConnect(client net.Conn, br *bufio.Reader) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		_, _ = io.WriteString(client, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
@@ -211,7 +211,7 @@ func (p *LocalProxy) handleHTTPConnect(client net.Conn, br *bufio.Reader) {
 	p.pipeBidirectional(client, br, upstream)
 }
 
-func (p *LocalProxy) handleSOCKS5(client net.Conn, br *bufio.Reader) {
+func (p *localProxy) handleSOCKS5(client net.Conn, br *bufio.Reader) {
 	// 1. Greeting: VER(1) NMETHODS(1) METHODS(1..255)
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(br, header); err != nil || header[0] != 0x05 {
@@ -334,7 +334,7 @@ func (p *LocalProxy) handleSOCKS5(client net.Conn, br *bufio.Reader) {
 	p.pipeBidirectional(client, br, upstream)
 }
 
-func (p *LocalProxy) pipeBidirectional(client net.Conn, clientReader io.Reader, upstream net.Conn) {
+func (p *localProxy) pipeBidirectional(client net.Conn, clientReader io.Reader, upstream net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(upstream, clientReader)

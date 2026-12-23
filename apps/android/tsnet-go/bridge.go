@@ -15,8 +15,8 @@ import (
 
 type runtimeInstance struct {
 	server     *tsnet.Server
-	proxy      *LocalProxy
-	cfg        Config
+	proxy      *localProxy
+	cfg        tsnetConfig
 	caCertPath string
 	state      string
 	lastError  string
@@ -31,14 +31,14 @@ var (
 // Start initializes and starts the embedded userspace tsnet.Server (zero VpnService)
 // together with an authenticated loopback proxy on 127.0.0.1:0.
 func Start(configJson string) error {
-	cfg, err := ParseAndValidateConfig(configJson)
+	cfg, err := parseAndValidateConfig(configJson)
 	if err != nil {
 		return err
 	}
 
 	// Ensure Android 11+ SELinux-safe interface getter & private control host resolver are active.
-	RegisterAndroidInterfaceGetter()
-	InstallGlobalControlResolver()
+	registerAndroidInterfaceGetter()
+	installGlobalControlResolver()
 
 	// Disable Tailscale telemetry log uploads on embedded Android clients.
 	_ = os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
@@ -48,7 +48,7 @@ func Start(configJson string) error {
 		if err != nil {
 			return fmt.Errorf("invalid controlIp: %w", err)
 		}
-		if err := globalControlResolver.SetHost(cfg.ControlHost, ip); err != nil {
+		if err := globalControlResolver.setHost(cfg.ControlHost, ip); err != nil {
 			return err
 		}
 	}
@@ -61,7 +61,7 @@ func Start(configJson string) error {
 	initCtx, initCancel := context.WithTimeout(context.Background(), time.Duration(cfg.StartupTimeoutMs)*time.Millisecond)
 	defer initCancel()
 
-	caPath, _, err := ResolveAndInstallCA(initCtx, cfg)
+	caPath, _, err := resolveAndInstallCA(initCtx, cfg)
 	if err != nil {
 		return fmt.Errorf("CA trust setup failed: %w", err)
 	}
@@ -81,7 +81,7 @@ func Start(configJson string) error {
 		return fmt.Errorf("failed to start tsnet server: %w", err)
 	}
 
-	proxy, err := StartLocalProxy(srv.Dial)
+	proxy, err := startLocalProxy(srv.Dial)
 	if err != nil {
 		_ = srv.Close()
 		return fmt.Errorf("failed to start local loopback proxy: %w", err)
@@ -138,7 +138,7 @@ func Stop() error {
 
 	var errs []error
 	if inst.proxy != nil {
-		if err := inst.proxy.Close(); err != nil {
+		if err := inst.proxy.close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -182,10 +182,10 @@ func StatusJson() string {
 	inst := rt
 	if inst == nil {
 		rtMu.Unlock()
-		b, _ := json.Marshal(Status{Running: false, State: "stopped"})
+		b, _ := json.Marshal(tsnetStatus{Running: false, State: "stopped"})
 		return string(b)
 	}
-	status := Status{
+	status := tsnetStatus{
 		Running:    true,
 		State:      inst.state,
 		ControlURL: inst.cfg.ControlURL,
@@ -193,8 +193,8 @@ func StatusJson() string {
 		LastError:  inst.lastError,
 	}
 	if inst.proxy != nil {
-		status.ProxyHost, status.ProxyPort = inst.proxy.Addr()
-		status.ProxyUser, status.ProxyPassword = inst.proxy.Credentials()
+		status.ProxyHost, status.ProxyPort = inst.proxy.addr()
+		status.ProxyUser, status.ProxyPassword = inst.proxy.credentials()
 	}
 	srv := inst.server
 	rtMu.Unlock()

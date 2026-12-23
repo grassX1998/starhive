@@ -20,22 +20,22 @@ const (
 	dnsClassIN  = 1
 )
 
-// ControlHostResolver maps private control plane hostnames (e.g. control.hive.internal)
+// controlHostResolver maps private control plane hostnames (e.g. control.hive.internal)
 // directly to their configured IP without modifying /etc/hosts, while forwarding all
 // other hostnames to the OS/system resolver.
-type ControlHostResolver struct {
+type controlHostResolver struct {
 	mu             sync.RWMutex
 	hosts          map[string][]netip.Addr
 	fallbackLookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 var (
-	globalControlResolver = NewControlHostResolver(nil)
+	globalControlResolver = newControlHostResolver(nil)
 	installResolverOnce   sync.Once
 )
 
-// NewControlHostResolver constructs a resolver with an optional fallback lookup func.
-func NewControlHostResolver(fallback func(ctx context.Context, host string) ([]netip.Addr, error)) *ControlHostResolver {
+// newControlHostResolver constructs a resolver with an optional fallback lookup func.
+func newControlHostResolver(fallback func(ctx context.Context, host string) ([]netip.Addr, error)) *controlHostResolver {
 	if fallback == nil {
 		sysResolver := &net.Resolver{PreferGo: false}
 		fallback = func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -52,7 +52,7 @@ func NewControlHostResolver(fallback func(ctx context.Context, host string) ([]n
 			return out, nil
 		}
 	}
-	return &ControlHostResolver{
+	return &controlHostResolver{
 		hosts:          make(map[string][]netip.Addr),
 		fallbackLookup: fallback,
 	}
@@ -62,8 +62,8 @@ func normalizeHostname(host string) string {
 	return strings.ToLower(strings.TrimSpace(strings.TrimSuffix(host, ".")))
 }
 
-// SetHost registers or updates a static hostname -> IP mapping.
-func (r *ControlHostResolver) SetHost(host string, ip netip.Addr) error {
+// setHost registers or updates a static hostname -> IP mapping.
+func (r *controlHostResolver) setHost(host string, ip netip.Addr) error {
 	h := normalizeHostname(host)
 	if h == "" {
 		return errors.New("hostname cannot be empty")
@@ -77,15 +77,15 @@ func (r *ControlHostResolver) SetHost(host string, ip netip.Addr) error {
 	return nil
 }
 
-// Clear removes all static hostname mappings.
-func (r *ControlHostResolver) Clear() {
+// clear removes all static hostname mappings.
+func (r *controlHostResolver) clear() {
 	r.mu.Lock()
 	clear(r.hosts)
 	r.mu.Unlock()
 }
 
-// Lookup returns mapped IPs if the hostname is registered statically.
-func (r *ControlHostResolver) Lookup(host string) ([]netip.Addr, bool) {
+// lookup returns mapped IPs if the hostname is registered statically.
+func (r *controlHostResolver) lookup(host string) ([]netip.Addr, bool) {
 	h := normalizeHostname(host)
 	r.mu.RLock()
 	ips, ok := r.hosts[h]
@@ -98,25 +98,25 @@ func (r *ControlHostResolver) Lookup(host string) ([]netip.Addr, bool) {
 	return out, true
 }
 
-// NetResolver returns a *net.Resolver backed by an in-memory DNS responder that
+// netResolver returns a *net.Resolver backed by an in-memory DNS responder that
 // resolves mapped control hosts directly and delegates other names to the fallback.
-func (r *ControlHostResolver) NetResolver() *net.Resolver {
+func (r *controlHostResolver) netResolver() *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial:     r.dialDNS,
 	}
 }
 
-// InstallGlobal wires the global control host resolver into Tailscale's dnscache.
-func InstallGlobalControlResolver() {
+// installGlobalControlResolver wires the global control host resolver into Tailscale's dnscache.
+func installGlobalControlResolver() {
 	installResolverOnce.Do(func() {
-		dnscache.Get().Forward = globalControlResolver.NetResolver()
+		dnscache.Get().Forward = globalControlResolver.netResolver()
 	})
 }
 
-// ControlDialContext wraps baseDial so connections to a mapped controlHost are dialed
+// controlDialContext wraps baseDial so connections to a mapped controlHost are dialed
 // directly against its mapped IP while preserving SNI/HTTP Host semantics.
-func (r *ControlHostResolver) ControlDialContext(
+func (r *controlHostResolver) controlDialContext(
 	baseDial func(ctx context.Context, network, addr string) (net.Conn, error),
 ) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if baseDial == nil {
@@ -126,7 +126,7 @@ func (r *ControlHostResolver) ControlDialContext(
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(addr)
 		if err == nil {
-			if ips, ok := r.Lookup(host); ok && len(ips) > 0 {
+			if ips, ok := r.lookup(host); ok && len(ips) > 0 {
 				return baseDial(ctx, network, net.JoinHostPort(ips[0].String(), port))
 			}
 		}
@@ -134,7 +134,7 @@ func (r *ControlHostResolver) ControlDialContext(
 	}
 }
 
-func (r *ControlHostResolver) dialDNS(ctx context.Context, _, _ string) (net.Conn, error) {
+func (r *controlHostResolver) dialDNS(ctx context.Context, _, _ string) (net.Conn, error) {
 	clientConn, serverConn := net.Pipe()
 	// Because net.Pipe() does not implement net.PacketConn, Go's net.Resolver.exchange
 	// always uses dnsStreamRoundTrip (2-byte big-endian length-prefixed DNS framing).
@@ -142,7 +142,7 @@ func (r *ControlHostResolver) dialDNS(ctx context.Context, _, _ string) (net.Con
 	return clientConn, nil
 }
 
-func (r *ControlHostResolver) serveDNSConn(ctx context.Context, conn net.Conn) {
+func (r *controlHostResolver) serveDNSConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
 
 	var lenBuf [2]byte
@@ -167,7 +167,7 @@ func (r *ControlHostResolver) serveDNSConn(ctx context.Context, conn net.Conn) {
 	_, _ = conn.Write(resp)
 }
 
-func (r *ControlHostResolver) buildDNSResponse(ctx context.Context, query []byte) []byte {
+func (r *controlHostResolver) buildDNSResponse(ctx context.Context, query []byte) []byte {
 	qname, qtype, qclass, qEnd, err := parseDNSQuestion(query)
 	if err != nil {
 		return nil
@@ -175,7 +175,7 @@ func (r *ControlHostResolver) buildDNSResponse(ctx context.Context, query []byte
 
 	var ips []netip.Addr
 	var lookupErr error
-	if mapped, ok := r.Lookup(qname); ok {
+	if mapped, ok := r.lookup(qname); ok {
 		ips = mapped
 	} else if r.fallbackLookup != nil {
 		ips, lookupErr = r.fallbackLookup(ctx, qname)
