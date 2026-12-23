@@ -15,6 +15,7 @@ import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
 import { MobileChatPage } from './MobileChatPage'
 import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
 import { MobileInboxView } from './MobileInboxView'
+import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
 import { applyTerminalModifiers, MobileTerminalKeybar } from './MobileTerminalKeybar'
 import { MobileTerminalPage } from './MobileTerminalPage'
@@ -737,5 +738,130 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
     expect((inbox.getByRole('button', { name: '创建并进入对话' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('Android ClientOnboarding skips external Tailscale gate, renders 2-step QR flow, and accepts starhive-pair-v2', async () => {
+    const startDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-v2',
+        sasCode: '619204',
+        workspaceId: 'ws_android_v2',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    })
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.160.0', wsBaseUrl: null, mode: 'unpaired' }),
+      scanQrCode: async () => ({ text: '  STARHIVE-PAIR-V2:eyJ2IjoyfQ \n' }),
+      probeTailnet: async () => ({
+        checked: true,
+        reachable: false,
+        mode: 'none',
+        embeddedAvailable: true,
+        hint: '已内置安全网络引擎，扫码即可一键直连或自动入网',
+      }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing,
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    // Never blocked by external Tailscale step on Android
+    expect(screen.queryByTestId('onboarding-step-network')).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开 Tailscale' })).toBeNull()
+    expect(screen.getByTestId('onboarding-stepper').textContent).toContain('1. 扫码配对')
+    expect(screen.getByTestId('onboarding-stepper').textContent).toContain('2. 核对确认码')
+
+    fireEvent.click(screen.getByTestId('onboarding-scan-qr-btn'))
+    const sasEl = await screen.findByTestId('sas-code-display')
+    expect(sasEl.textContent).toBe('619 204')
+    expect(startDesktopPairing).toHaveBeenCalledWith({
+      pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
+    })
+  })
+
+  it('MobileSettingsView displays LAN / embedded / external connection modes and hides external Tailscale button when embedded or LAN', async () => {
+    const probeTailnet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'lan',
+        embeddedAvailable: true,
+        activeNodeLabel: 'Mac Studio',
+        latencyMs: 3,
+        hint: '当前通过局域网直连，低延迟免中继',
+      })
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'embedded',
+        embeddedAvailable: true,
+        tailnetIp: '100.64.0.77',
+        activeNodeLabel: 'Mac Studio',
+        latencyMs: 24,
+        hint: '已通过内嵌安全网络接入集群，无需安装外部 Tailscale',
+      })
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'external',
+        embeddedAvailable: false,
+        tailnetIp: '100.64.0.88',
+        activeNodeLabel: 'Linux Hub',
+        latencyMs: 31,
+        hint: '已通过外部 Tailscale 网络接入',
+      })
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.160.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet,
+      openTailscaleApp: async () => true,
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+    const api = {
+      getWorkspaceStatus: vi.fn().mockRejectedValue(new Error('skip')),
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={api}
+        gatewayInfo={undefined}
+        canWrite={true}
+        now={Date.now()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('mobile-connection-mode')).toHaveTextContent('局域网直连')
+    expect(screen.getByTestId('mobile-tailnet-latency')).toHaveTextContent('3ms')
+    expect(screen.queryByTestId('mobile-open-tailscale-btn')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('mobile-tailnet-probe-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-connection-mode')).toHaveTextContent('内嵌安全网络')
+    })
+    expect(screen.queryByTestId('mobile-open-tailscale-btn')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('mobile-tailnet-probe-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-connection-mode')).toHaveTextContent('外部 Tailnet')
+    })
+    expect(screen.getByTestId('mobile-open-tailscale-btn')).toBeTruthy()
   })
 })

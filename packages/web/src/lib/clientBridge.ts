@@ -28,13 +28,18 @@ export interface DesktopAttentionNotificationPayload {
   badgeCount?: number
 }
 
+export type ConnectionMode = 'lan' | 'embedded' | 'external' | 'none'
+
 export interface TailnetProbeInfo {
   checked: boolean
   reachable: boolean
+  mode?: ConnectionMode
+  embeddedAvailable?: boolean
   tailnetIp?: string
   activeNodeLabel?: string
   latencyMs?: number
   hint?: string
+  pairingProgress?: string
 }
 
 interface RawDesktopBridge {
