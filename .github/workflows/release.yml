@@ -489,7 +489,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK (API 35)
+      - name: Setup Go 1.27.4 (for embedded tsnet AAR)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: apps/android/tsnet-go/go.sum
+
+      - name: Setup Android SDK (API 35) & NDK
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -504,13 +511,38 @@ jobs:
             echo "Android sdkmanager not found under $SDK_ROOT" >&2
             exit 1
           fi
+          NDK_VERSION="27.2.12479018"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           { yes || true; } | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
             "platforms;android-35" \
-            "build-tools;35.0.0"
+            "build-tools;35.0.0" \
+            "ndk;$NDK_VERSION"
+
+      - name: Cache gomobile toolchain
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/bin
+            ~/.cache/gomobile
+          key: gomobile-linux-go1.27.4-ndk27.2.12479018-${{ hashFiles('apps/android/tsnet-go/go.sum') }}
+          restore-keys: |
+            gomobile-linux-go1.27.4-ndk27.2.12479018-
+
+      - name: Install & initialize gomobile
+        shell: bash
+        run: |
+          GOPATH_BIN="$(go env GOPATH)/bin"
+          echo "$GOPATH_BIN" >> "$GITHUB_PATH"
+          export PATH="$GOPATH_BIN:$PATH"
+          if ! command -v gomobile >/dev/null 2>&1 || ! command -v gobind >/dev/null 2>&1; then
+            go install golang.org/x/mobile/cmd/gomobile@latest
+            go install golang.org/x/mobile/cmd/gobind@latest
+          fi
+          gomobile init
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -519,6 +551,16 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Run Go tsnet unit tests
+        working-directory: apps/android/tsnet-go
+        run: go test -race ./...
+
+      - name: Build embedded tsnet Android AAR (arm64-v8a)
+        shell: bash
+        run: |
+          node apps/android/scripts/build-tsnet-aar.mjs
+          ls -lh apps/android/android/app/libs/tsnet-go.aar
 
       - name: Run Android Kotlin JVM unit tests
         working-directory: apps/android/android
@@ -555,6 +597,12 @@ jobs:
             ARGS+=(--unsigned)
           fi
           node "${ARGS[@]}"
+          ls -lh dist/android/*.apk
+          for apk in dist/android/*.apk; do
+            APK_BYTES=$(stat -c%s "$apk")
+            APK_MB=$(awk "BEGIN { printf \"%.2f\", $APK_BYTES / 1048576 }")
+            printf '### Android APK Size\n- `%s`: `%s MB` (`%s` bytes)\n' "$(basename "$apk")" "$APK_MB" "$APK_BYTES" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Upload Android APK artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

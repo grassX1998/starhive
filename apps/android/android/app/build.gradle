@@ -88,6 +88,12 @@ dependencies {
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'com.google.zxing:core:3.5.3'
 
+    // Embedded userspace tsnet AAR (built by apps/android/scripts/build-tsnet-aar.mjs; optional for pure JVM tests)
+    def tsnetAarFile = file('libs/tsnet-go.aar')
+    if (tsnetAarFile.exists()) {
+        implementation files(tsnetAarFile)
+    }
+
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }
