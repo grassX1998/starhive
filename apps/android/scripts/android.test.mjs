@@ -433,4 +433,69 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(releaseYml).not.toContain('runs-on: macos-14')
     expect(releaseYml).toContain('runs-on: macos-15')
   })
+
+  it('ships unified Orbital Eclipse app icons (Android/macOS/Windows), 24dp notification icon, and light/night status bar styles', () => {
+    const manifest = readFileSync(join(androidDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('android:icon="@mipmap/ic_launcher"')
+    expect(manifest).toContain('android:roundIcon="@mipmap/ic_launcher_round"')
+    expect(manifest).not.toContain('sym_def_app_icon')
+
+    const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
+    expect(notifKt).toContain('.setSmallIcon(R.drawable.ic_stat_starhive)')
+    expect(notifKt).not.toContain('ic_dialog_info')
+
+    const resDir = join(androidDir, 'android/app/src/main/res')
+    for (const rel of [
+      'mipmap-anydpi-v26/ic_launcher.xml',
+      'mipmap-anydpi-v26/ic_launcher_round.xml',
+      'drawable/ic_launcher_background.xml',
+      'drawable/ic_launcher_foreground.xml',
+      'drawable/ic_launcher_monochrome.xml',
+      'drawable/ic_stat_starhive.xml',
+    ]) {
+      expect(existsSync(join(resDir, rel)), `missing Android icon resource ${rel}`).toBe(true)
+    }
+
+    const adaptiveXml = readFileSync(join(resDir, 'mipmap-anydpi-v26/ic_launcher.xml'), 'utf8')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_background')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_foreground')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_monochrome')
+
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+      for (const name of ['ic_launcher.png', 'ic_launcher_round.png']) {
+        const p = join(resDir, `mipmap-${density}/${name}`)
+        expect(existsSync(p), `missing ${p}`).toBe(true)
+        const buf = readFileSync(p)
+        expect(buf.subarray(0, 4).equals(pngMagic)).toBe(true)
+      }
+    }
+
+    // Desktop macOS & Windows icon binary headers
+    const desktopBuild = join(repoRoot, 'apps/desktop/build')
+    expect(readFileSync(join(desktopBuild, 'icon.png')).subarray(0, 4).equals(pngMagic)).toBe(true)
+    expect(readFileSync(join(desktopBuild, 'icon.icns')).subarray(0, 4).toString('ascii')).toBe('icns')
+    expect(
+      readFileSync(join(desktopBuild, 'icon.ico'))
+        .subarray(0, 4)
+        .equals(Buffer.from([0x00, 0x00, 0x01, 0x00])),
+    ).toBe(true)
+
+    // Android status bar & navigation bar light/night theme styles + MainActivity fallback sync
+    const lightStyle = readFileSync(join(resDir, 'values/styles.xml'), 'utf8')
+    const lightV27Style = readFileSync(join(resDir, 'values-v27/styles.xml'), 'utf8')
+    const nightStyle = readFileSync(join(resDir, 'values-night/styles.xml'), 'utf8')
+    const nightV27Style = readFileSync(join(resDir, 'values-night-v27/styles.xml'), 'utf8')
+    expect(lightStyle).toContain('#F5F5F6')
+    expect(lightStyle).toContain('<item name="android:windowLightStatusBar">true</item>')
+    expect(lightV27Style).toContain('<item name="android:windowLightNavigationBar">true</item>')
+    expect(nightStyle).toContain('#181818')
+    expect(nightStyle).toContain('<item name="android:windowLightStatusBar">false</item>')
+    expect(nightV27Style).toContain('<item name="android:windowLightNavigationBar">false</item>')
+
+    const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKt).toContain('applySystemBarAppearance(')
+    expect(mainKt).toContain('Configuration.UI_MODE_NIGHT_MASK')
+    expect(mainKt).toContain('document.documentElement.dataset.scheme')
+  })
 })

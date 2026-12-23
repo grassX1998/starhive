@@ -363,17 +363,38 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
           </p>
         ) : (
           <>
-            <Meter label="CPU 负载" value={metrics.cpuLoad.load1.toFixed(2)} />
+            {metrics.cpuPercent !== undefined ? (
+              <Meter
+                label="CPU"
+                value={`${metrics.cpuPercent.toFixed(1)}%${
+                  metrics.cpuCores !== undefined ? `（${metrics.cpuCores} 核）` : ''
+                }${metrics.cpuLoad.load1 > 0 ? ` · 负载 ${metrics.cpuLoad.load1.toFixed(2)}` : ''}`}
+                ratio={Math.max(0, Math.min(100, Math.round(metrics.cpuPercent)))}
+              />
+            ) : (
+              <Meter label="CPU 负载" value={metrics.cpuLoad.load1.toFixed(2)} />
+            )}
             <Meter
               label="内存"
               value={`${formatGigabytes(metrics.mem.usedBytes)} / ${formatGigabytes(metrics.mem.totalBytes)}`}
               ratio={percent(metrics.mem.usedBytes, metrics.mem.totalBytes)}
             />
-            <Meter
-              label="磁盘"
-              value={`${formatGigabytes(metrics.disk.usedBytes)} / ${formatGigabytes(metrics.disk.totalBytes)}`}
-              ratio={percent(metrics.disk.usedBytes, metrics.disk.totalBytes)}
-            />
+            {metrics.disks !== undefined && metrics.disks.length > 0 ? (
+              metrics.disks.map(disk => (
+                <Meter
+                  key={disk.mount}
+                  label={metrics.disks!.length === 1 ? '磁盘' : `磁盘 (${disk.mount})`}
+                  value={`${formatGigabytes(disk.usedBytes)} / ${formatGigabytes(disk.totalBytes)}`}
+                  ratio={percent(disk.usedBytes, disk.totalBytes)}
+                />
+              ))
+            ) : (
+              <Meter
+                label="磁盘"
+                value={`${formatGigabytes(metrics.disk.usedBytes)} / ${formatGigabytes(metrics.disk.totalBytes)}`}
+                ratio={percent(metrics.disk.usedBytes, metrics.disk.totalBytes)}
+              />
+            )}
           </>
         )}
         {updateSection}
@@ -523,6 +544,12 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
             </dd>
             <dt>最近见到</dt>
             <dd>{formatDateTime(device.lastSeenAt)}</dd>
+            {metrics?.sampledAt !== undefined ? (
+              <>
+                <dt>指标采样</dt>
+                <dd>{formatDateTime(metrics.sampledAt)}</dd>
+              </>
+            ) : null}
           </dl>
         </details>
       </div>

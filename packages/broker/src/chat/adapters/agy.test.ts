@@ -314,6 +314,25 @@ rl.on('line', function (line) {
       transientFailuresLeft -= 1
       const kind = process.env.FAKE_AGY_FAIL_KIND || '404'
       const prefix = process.env.FAKE_AGY_FAIL_PREFIX || ''
+      if (process.env.FAKE_AGY_FAIL_WITH_TOOL === '1') {
+        tool('tool_call', 'call_tr_1', { name: 'run_command', kind: 'execute', status: 'in_progress', title: 'echo hi', rawInput: { CommandLine: 'echo hi' } })
+        tool('tool_call_update', 'call_tr_1', { name: 'run_command', kind: 'execute', status: 'completed', title: 'echo hi' })
+      }
+      if (kind === 'rpc-stream-timeout') {
+        if (prefix) chunk('agent_message_chunk', prefix)
+        send({
+          id: message.id,
+          error: {
+            code: -32603,
+            message: 'agent executor error: generating and executing: stream reading error: stream idle timeout (5m0s): context deadline exceeded',
+          },
+        })
+        return
+      }
+      if (kind === 'rpc-401') {
+        send({ id: message.id, error: { code: -32000, message: 'HTTP 401 Unauthorized' } })
+        return
+      }
       const warning = kind === 'network'
         ? '\n⚠ There was a network issue connecting to the server, please try again.\n'
         : '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n'
@@ -398,6 +417,7 @@ async function startAdapter(
     mode?: string
     resumeId?: string
     model?: string
+    tainted?: boolean
     runtime?: Partial<EngineRuntime>
     adapterOptions?: Parameters<typeof createAgyAdapter>[0]
   } = {},
@@ -411,6 +431,7 @@ async function startAdapter(
     runtime: runtimeFor(context, options.runtime),
     ...(options.resumeId !== undefined ? { resumeId: options.resumeId } : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
+    ...(options.tainted === true ? { tainted: true } : {}),
     signal: new AbortController().signal,
   })
   return adapter
@@ -1575,6 +1596,100 @@ describe('agy 引擎适配器', () => {
     const prompts = paramsOf(await readMessages(context), 'session/prompt')
     expect(prompts).toHaveLength(2)
     expect(JSON.stringify(prompts[1]?.prompt)).toContain('user-steer')
+  })
+
+  it('JSON-RPC stream idle timeout：零副作用原样重发，有工具活动改发带幂等约束续跑提示词；黑名单/污点/滑窗上限严格拦截', async () => {
+    // 1) 零副作用阶段 JSON-RPC stream idle timeout → 原样重发原始 promptBlocks，无 error 事件
+    const zeroCtx = await newFakeContext()
+    const zeroAdapter = await startAdapter(zeroCtx, {
+      runtime: {
+        env: { FAKE_AGY_LOG: zeroCtx.logPath, FAKE_AGY_FAIL_TURNS: '1', FAKE_AGY_FAIL_KIND: 'rpc-stream-timeout' },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 20] },
+    })
+    const zeroCursor = eventCursor(zeroAdapter)
+    await zeroCursor.until('catalog')
+    await zeroAdapter.send({ text: 'zero-side-effect-task' })
+    const zeroEvents = await zeroCursor.until('turn_finished')
+    expect(findEvent(zeroEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(zeroEvents, 'error')).toEqual([])
+    expect(filterEvents(zeroEvents, 'notice').filter(n => n.code === 'agy_turn_retry')).toHaveLength(1)
+    const zeroPrompts = paramsOf(await readMessages(zeroCtx), 'session/prompt')
+    expect(zeroPrompts).toHaveLength(2)
+    expect(zeroPrompts[1]?.prompt).toEqual(zeroPrompts[0]?.prompt)
+
+    // 2) 有工具活动阶段 JSON-RPC stream idle timeout → 带幂等约束续跑提示词
+    const toolCtx = await newFakeContext()
+    const toolAdapter = await startAdapter(toolCtx, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: toolCtx.logPath,
+          FAKE_AGY_FAIL_TURNS: '1',
+          FAKE_AGY_FAIL_KIND: 'rpc-stream-timeout',
+          FAKE_AGY_FAIL_WITH_TOOL: '1',
+        },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 20] },
+    })
+    const toolCursor = eventCursor(toolAdapter)
+    await toolCursor.until('catalog')
+    await toolAdapter.send({ text: 'tool-side-effect-task' })
+    const toolEvents = await toolCursor.until('turn_finished')
+    expect(findEvent(toolEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(toolEvents, 'error')).toEqual([])
+    const toolPrompts = paramsOf(await readMessages(toolCtx), 'session/prompt')
+    expect(toolPrompts).toHaveLength(2)
+    const retryText = JSON.stringify(toolPrompts[1]?.prompt)
+    expect(retryText).not.toContain('tool-side-effect-task')
+    expect(retryText).toContain('核查')
+    expect(retryText).toContain('切勿重复')
+
+    // 3) 外部污点任务（tainted: true）Fail-Closed：0 次重试直接失败
+    const taintedCtx = await newFakeContext()
+    const taintedAdapter = await startAdapter(taintedCtx, {
+      tainted: true,
+      runtime: {
+        env: { FAKE_AGY_LOG: taintedCtx.logPath, FAKE_AGY_FAIL_TURNS: '1', FAKE_AGY_FAIL_KIND: 'rpc-stream-timeout' },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 20] },
+    })
+    const taintedCursor = eventCursor(taintedAdapter)
+    await taintedCursor.until('catalog')
+    await taintedAdapter.send({ text: 'untrusted-work' })
+    const taintedEvents = await taintedCursor.until('turn_finished')
+    expect(findEvent(taintedEvents, 'turn_finished')).toMatchObject({ state: 'failed' })
+    expect(filterEvents(taintedEvents, 'notice').filter(n => n.code === 'agy_turn_retry')).toEqual([])
+    expect(paramsOf(await readMessages(taintedCtx), 'session/prompt')).toHaveLength(1)
+
+    // 4) 黑名单错误（401）不重试；会话级滑窗上限耗尽后停止重试
+    const authCtx = await newFakeContext()
+    const authAdapter = await startAdapter(authCtx, {
+      runtime: {
+        env: { FAKE_AGY_LOG: authCtx.logPath, FAKE_AGY_FAIL_TURNS: '1', FAKE_AGY_FAIL_KIND: 'rpc-401' },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 20] },
+    })
+    const authCursor = eventCursor(authAdapter)
+    await authCursor.until('catalog')
+    await authAdapter.send({ text: 'auth-fail' })
+    const authEvents = await authCursor.until('turn_finished')
+    expect(findEvent(authEvents, 'turn_finished')).toMatchObject({ state: 'failed' })
+    expect(paramsOf(await readMessages(authCtx), 'session/prompt')).toHaveLength(1)
+
+    const budgetCtx = await newFakeContext()
+    const budgetAdapter = await startAdapter(budgetCtx, {
+      runtime: {
+        env: { FAKE_AGY_LOG: budgetCtx.logPath, FAKE_AGY_FAIL_TURNS: '5', FAKE_AGY_FAIL_KIND: 'rpc-stream-timeout' },
+      },
+      adapterOptions: { turnRetryDelaysMs: [10, 10], turnRetryBudget: { maxSessionRetries: 1 } },
+    })
+    const budgetCursor = eventCursor(budgetAdapter)
+    await budgetCursor.until('catalog')
+    await budgetAdapter.send({ text: 'budget-capped' })
+    const budgetEvents = await budgetCursor.until('turn_finished')
+    expect(findEvent(budgetEvents, 'turn_finished')).toMatchObject({ state: 'failed' })
+    expect(filterEvents(budgetEvents, 'notice').filter(n => n.code === 'agy_turn_retry')).toHaveLength(1)
+    expect(paramsOf(await readMessages(budgetCtx), 'session/prompt')).toHaveLength(2)
   })
 
   it('interrupt 超时无响应时强制收尾并回收假死子进程；正常及时响应时不误杀后续轮次', async () => {

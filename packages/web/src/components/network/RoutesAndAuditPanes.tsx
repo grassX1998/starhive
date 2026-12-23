@@ -5,7 +5,7 @@ import {
   type TailnetPolicyRevisionSummary,
   type TailnetPolicySimulateResponse,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { formatDateTime } from '../../copy'
 import { copyTextToClipboard } from '../../lib/clipboard'
@@ -383,8 +383,14 @@ export function PreviewPane(props: {
   onToast: (msg: string) => void
 }): ReactNode {
   const { compiledPolicy, livePolicyRaw, driftDetected, model, readOnly } = props
-  const [rawText, setRawText] = useState(() => JSON.stringify(model.rawAppendAcls, null, 2))
+  const serializedRawAcls = JSON.stringify(model.rawAppendAcls, null, 2)
+  const [rawText, setRawText] = useState(serializedRawAcls)
   const [rawError, setRawError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setRawText(serializedRawAcls)
+    setRawError(null)
+  }, [serializedRawAcls])
 
   const applyRaw = (): void => {
     try {

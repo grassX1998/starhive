@@ -20,7 +20,7 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
   - \`GET /api/tailnet/policy\`（\`tailnet.policy.get\`）
   - \`POST /api/tailnet/policy/validate\`（\`tailnet.policy.validate\`）
   - \`POST /api/tailnet/policy/simulate\`（\`tailnet.policy.simulate\`）
-  - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇外部漂移 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`）
+  - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`，覆盖前建议附带 \`expectedLivePolicySha256\` 防并发变更；\`revision=0\` 首次纳管若模型完整覆盖现网未纳管规则可无损直通升至 \`v1\`）
   - \`POST /api/tailnet/policy/rollback\`（回滚历史版本）
 - **运维脚本**：\`node scripts/install-net.mjs {init | relay add <alias> ... | policy migrate-db | macos}\`（幂等，支持 \`--dry-run\`）
 

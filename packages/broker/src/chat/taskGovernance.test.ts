@@ -15,7 +15,7 @@ import {
   telemetryStagingDraftAuditLogPath,
 } from '../hostAgent/stagingDraftExecutor.js'
 import { silentLogger } from '../log.js'
-import { MissionService } from '../mission/missionService.js'
+import { dispatchMissionRpc, MissionService } from '../mission/missionService.js'
 import { FindingDedupeStore, scopeKeyForProjectPath } from '../telemetry/findingDedupeStore.js'
 import { parseTaskGovernanceMetaFields } from './storage/paths.js'
 import { createChatRuntime } from './managerParts/replay.js'
@@ -186,11 +186,26 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
       } as unknown as ChatManagerOpsContext['git'],
     })
 
+    // 省略 humanConfirmed（undefined）与显式 false 一律 Fail-Closed 拒绝
+    await expect(
+      handleTaskSetIntentOp(ctx, {
+        chatId: meta.chatId,
+        taskIntent: 'execute',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
     await expect(
       handleTaskSetIntentOp(ctx, {
         chatId: meta.chatId,
         taskIntent: 'execute',
         humanConfirmed: false,
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    await expect(
+      handleTaskPromoteWorkspaceOp(ctx, {
+        chatId: meta.chatId,
+        targetMode: 'worktree',
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
@@ -215,18 +230,23 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     expect(updated?.findingMeta?.adoptedAt).toBe('2026-12-16T04:00:00.000Z')
   })
 
-  it('Gate 3: blocks non-human / event-turn mission creation from tainted Plan Task', async () => {
+  it('Gate 3: blocks non-human / omitted humanConfirmed / event-turn mission creation from tainted Plan Task, allows explicit humanConfirmed: true', async () => {
     const root = makeTempDir('starhive-gov-mission-')
     const projectDir = makeTempDir('starhive-gov-mproj-')
     const meta = makeTaintedPlanMeta(projectDir)
     await writeChatMeta(root, meta)
 
+    const createdMissionId = 'miss00000001'
     const missionService = new MissionService({
       brokerRoot: root,
       runner: { startMission: vi.fn() } as never,
-      getChat: () => null,
+      getChat: () =>
+        ({
+          dispatch: vi.fn(async () => ({ chatId: createdMissionId })),
+        }) as never,
     })
 
+    // 1. 后台事件轮次拒绝
     await expect(
       missionService.createMission({
         goal: 'Fix issue 42',
@@ -236,12 +256,40 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
+    // 2. 直接调用省略 humanConfirmed（undefined）Fail-Closed 拒绝
+    await expect(
+      missionService.createMission({
+        goal: 'Fix issue 42',
+        stages: [{ id: 's1', title: 'Stage 1', projectPath: projectDir, prompt: 'fix issue 42' }],
+        ownerPlanChatId: meta.chatId,
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 3. 经 mission.create RPC 省略 humanConfirmed Fail-Closed 拒绝
+    await expect(
+      dispatchMissionRpc(missionService, 'mission.create', {
+        goal: 'Fix issue 42',
+        stages: [{ id: 's1', title: 'Stage 1', projectPath: projectDir, prompt: 'fix issue 42' }],
+        ownerPlanChatId: meta.chatId,
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 4. Plan Task 无用户授权令牌 propose_mission 拒绝
     await expect(
       handleProposeMission(root, missionService, meta.chatId, meta, {
         goal: 'Fix issue 42',
         stages: [{ id: 's1', title: 'Stage 1', projectPath: projectDir, prompt: 'fix issue 42' }],
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 5. 经 mission.create RPC 显式传入 humanConfirmed: true 时放行
+    const created = (await dispatchMissionRpc(missionService, 'mission.create', {
+      goal: 'Fix issue 42',
+      stages: [{ id: 's1', title: 'Stage 1', projectPath: projectDir, prompt: 'fix issue 42' }],
+      ownerPlanChatId: meta.chatId,
+      humanConfirmed: true,
+    })) as { chatId: string }
+    expect(created.chatId).toBe(createdMissionId)
   })
 
   it('writes dismissed finding fingerprint when archiving task with dismissFindingPermanently: true', async () => {

@@ -16,6 +16,11 @@ import type {
 import { isRecord, nonNegativeInt, positiveInt } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import {
+  formatTransientTurnRetryNotice,
+  isRetryableTransientTurnError,
+  selectTransientTurnRetryPrompt,
+} from '../shared/transientTurnRetry.js'
+import {
   AgyStartError,
   CLIENT_INFO,
   PROTOCOL_VERSION,
@@ -40,12 +45,10 @@ import {
   usageFromResult,
 } from './protocol.js'
 import {
-  AGY_AUTO_CONTINUE_PROMPT,
   AGY_COLD_START_RETRY_DELAYS_MS,
   AGY_TURN_RETRY_DELAYS_MS,
   formatAgyColdStartRetryNotice,
   formatAgyRetryNotice,
-  formatAgyTurnRetryNotice,
   isAgyColdStartModelWarning,
   isAgyTransientTurnWarning,
   requestAgyWithRetry,
@@ -79,6 +82,8 @@ export interface AgySessionOpsHost {
   setReady(ready: boolean): void
   isClosed(): boolean
   isExitEmitted(): boolean
+  isTainted(): boolean
+  consumeTurnRetryBudget(): boolean
   getActiveTurn(): ActiveTurn | null
   setActiveTurn(turn: ActiveTurn | null): void
   getAutoDrainPaused(): boolean
@@ -462,33 +467,27 @@ export function finishAgyTurn(
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
 
-  if (
-    error === undefined &&
-    stopReason !== 'cancelled' &&
-    stopReason !== 'refusal' &&
-    !host.isClosed() &&
-    !host.getInterruptingForSend()
-  ) {
-    const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
-    if (trailing !== null) {
-      const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
-      const isZeroSideEffectStartup =
-        trailing.prefix.length === 0 &&
-        !turn.hasToolActivity &&
-        turn.hasEmittedAssistantMessage !== true &&
-        usage === undefined
-      if (
-        isZeroSideEffectStartup &&
-        isAgyColdStartModelWarning(trailing.warning) &&
-        turn.autoRetryCount < coldStartDelaysMs.length
-      ) {
-        scheduleAgyColdStartModelRetry(host, turn, trailing.warning, coldStartDelaysMs)
+  if (!host.isClosed() && !host.getInterruptingForSend() && !host.isTainted()) {
+    const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
+    if (error !== undefined) {
+      if (isRetryableTransientTurnError(error) && turn.autoRetryCount < delaysMs.length && host.consumeTurnRetryBudget()) {
+        scheduleAgyTurnAutoRetry(host, turn, { reason: error.message, prefix: turn.text }, usage, delaysMs)
         return
       }
-      const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
-      if (isAgyTransientTurnWarning(trailing.warning) && turn.autoRetryCount < delaysMs.length) {
-        scheduleAgyTurnAutoRetry(host, turn, trailing, usage, delaysMs)
-        return
+    } else if (stopReason !== 'cancelled' && stopReason !== 'refusal') {
+      const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
+      if (trailing !== null) {
+        const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
+        const isZeroSideEffectStartup =
+          trailing.prefix.length === 0 && !turn.hasToolActivity && turn.hasEmittedAssistantMessage !== true && usage === undefined
+        if (isZeroSideEffectStartup && isAgyColdStartModelWarning(trailing.warning) && turn.autoRetryCount < coldStartDelaysMs.length) {
+          scheduleAgyColdStartModelRetry(host, turn, trailing.warning, coldStartDelaysMs)
+          return
+        }
+        if (isAgyTransientTurnWarning(trailing.warning) && turn.autoRetryCount < delaysMs.length && host.consumeTurnRetryBudget()) {
+          scheduleAgyTurnAutoRetry(host, turn, { reason: trailing.warning, prefix: trailing.prefix }, usage, delaysMs)
+          return
+        }
       }
     }
   }
@@ -588,11 +587,11 @@ function scheduleAgyRetryPrompt(
   })
 }
 
-/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动续跑。 */
+/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动重试/续跑。 */
 function scheduleAgyTurnAutoRetry(
   host: AgySessionOpsHost,
   turn: ActiveTurn,
-  trailing: { warning: string; prefix: string },
+  failure: { reason: string; prefix: string },
   usage: ReturnType<typeof usageFromResult>,
   delaysMs: readonly number[],
 ): void {
@@ -602,15 +601,20 @@ function scheduleAgyTurnAutoRetry(
     const currentModel = host.getCurrentModel()
     host.emitEvent({ type: 'usage', ...usage, ...(currentModel !== undefined ? { model: currentModel } : {}) })
   }
-  if (trailing.prefix.length > 0) {
-    host.emitEvent({ type: 'assistant_message', text: trailing.prefix })
+  if (failure.prefix.length > 0) {
+    host.emitEvent({ type: 'assistant_message', text: failure.prefix })
     turn.hasEmittedAssistantMessage = true
   }
+  const { mode, prompt } = selectTransientTurnRetryPrompt({
+    hasToolActivity: turn.hasToolActivity,
+    hasEmittedAssistantMessage: turn.hasEmittedAssistantMessage === true,
+    originalPromptBlocks: turn.promptBlocks,
+  })
   scheduleAgyRetryPrompt(host, turn, {
     delaysMs,
     noticeCode: 'agy_turn_retry',
-    formatNotice: info => formatAgyTurnRetryNotice(trailing.warning, info),
-    prompt: [{ type: 'text', text: AGY_AUTO_CONTINUE_PROMPT }],
+    formatNotice: info => formatTransientTurnRetryNotice(failure.reason, { ...info, mode }),
+    prompt,
   })
 }
 

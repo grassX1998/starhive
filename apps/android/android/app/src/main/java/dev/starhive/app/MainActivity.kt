@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.journeyapps.barcodescanner.ScanContract
@@ -250,10 +252,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySystemBarAppearance(isLight: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNightMode =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applySystemBarAppearance(isLight = !isNightMode)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         vault = IdentityVault(applicationContext)
@@ -388,12 +399,23 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageFinished = true
+                val isAllowedLoopback = isAllowedLoopbackUri(url?.let { Uri.parse(it) })
                 val script = lastInsetsScript
-                if (script != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (script != null && isAllowedLoopback) {
                     view?.evaluateJavascript(script, null)
                 }
+                if (isAllowedLoopback) {
+                    // Fallback sync for older WebViews without DOCUMENT_START_SCRIPT so status bar
+                    // contrast always matches the active web scheme on onboarding & main views.
+                    view?.evaluateJavascript("document.documentElement.dataset.scheme || ''") { raw ->
+                        val scheme = raw?.trim()?.trim('"')
+                        if (scheme == "light" || scheme == "dark") {
+                            applySystemBarAppearance(isLight = scheme == "light")
+                        }
+                    }
+                }
                 val queuedTarget = pendingNotificationTargetJson
-                if (queuedTarget != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (queuedTarget != null && isAllowedLoopback) {
                     pendingNotificationTargetJson = null
                     bridge.dispatchNotificationClickToJs(queuedTarget)
                 }

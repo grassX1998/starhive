@@ -15,6 +15,7 @@ export const DEFAULT_CONFLICT_STRATEGY: TaskConflictStrategy = 'merge'
 export const DEFAULT_MAX_CI_FIX_ROUNDS = 6
 export const DEFAULT_MAX_CONFLICT_ROUNDS = 5
 export const DEFAULT_MAX_TRANSIENT_MERGE_RETRIES = 3
+export const DEFAULT_TRANSIENT_MERGE_BACKOFF_MS: readonly number[] = [3_000, 6_000, 12_000]
 export const DEFAULT_MAX_UNKNOWN_MERGE_STATE_RETRIES = 3
 export const DEFAULT_MAX_UNKNOWN_MERGE_STATE_WAIT_MS = 60_000
 export const DEFAULT_UNKNOWN_MERGE_BACKOFF_MS: readonly number[] = [3_000, 6_000, 12_000]
@@ -39,9 +40,46 @@ export interface DeliveryPolicyOverrides {
   maxConflictRounds?: number
 }
 
-export function isTransientMergeError(message: string): boolean {
-  return /base branch was modified|head branch was modified|try the merge again|mergeability|sha does not match/i.test(
-    message,
+const LOCAL_PROXY_CONFIG_ERROR_RE =
+  /未配置\s*http_proxy|未配置.*proxy|unsupported(?:\s+\w+)*\s+proxy|invalid(?:\s+\w+)*\s+proxy/i
+
+const TRANSIENT_CONCURRENT_MERGE_ERROR_RE =
+  /base branch was modified|head branch was modified|try the merge again|mergeability|sha does not match/i
+
+const TRANSIENT_NETWORK_MERGE_ERROR_RE =
+  /timed out|timeout|etimedout|econnreset|econnrefused|epipe|ehostunreach|enetunreach|eai_again|enotfound|socket hang up|closed prematurely|tls.*disconnect|network error|temporarily unavailable|service unavailable|bad gateway|gateway timeout|rate limit|too many requests|\b(?:429|500|502|503|504)\b/i
+
+export function isTransientMergeError(error: unknown): boolean {
+  const message =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : String(error)
+  if (LOCAL_PROXY_CONFIG_ERROR_RE.test(message)) return false
+  if (error instanceof ScmError) {
+    if (error.code === 'UNAUTHORIZED' || error.code === 'NOT_FOUND') return false
+    if (error.httpStatus !== undefined) {
+      if (error.httpStatus === 429 || error.httpStatus >= 500) return true
+      if (
+        error.httpStatus === 401 ||
+        error.httpStatus === 403 ||
+        error.httpStatus === 404 ||
+        error.httpStatus === 405 ||
+        error.httpStatus === 406 ||
+        error.httpStatus === 422
+      ) {
+        return false
+      }
+      if (error.httpStatus === 409) {
+        return TRANSIENT_CONCURRENT_MERGE_ERROR_RE.test(message)
+      }
+    }
+    if (error.code === 'SERVICE_UNAVAILABLE') return true
+  }
+  return (
+    TRANSIENT_CONCURRENT_MERGE_ERROR_RE.test(message) ||
+    TRANSIENT_NETWORK_MERGE_ERROR_RE.test(message)
   )
 }
 
@@ -66,7 +104,7 @@ export function isMergeConflictError(error: unknown): boolean {
     }
   }
   const message = error instanceof Error ? error.message : String(error)
-  if (isTransientMergeError(message)) return false
+  if (isTransientMergeError(error)) return false
   if (NON_CONFLICT_MERGE_ERROR_RE.test(message)) return false
   if (EXPLICIT_MERGE_CONFLICT_ERROR_RE.test(message)) return true
   if (
@@ -289,7 +327,7 @@ export function consumeTransientMergeRetry(
 ): { canRetry: boolean; count: number } {
   const prev = retries.get(chatId)
   const count = prev?.key === retryKey ? prev.count + 1 : 1
-  if (count < maxRetries) {
+  if (count <= maxRetries) {
     retries.set(chatId, { key: retryKey, count })
     return { canRetry: true, count }
   }

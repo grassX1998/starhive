@@ -72,6 +72,34 @@ describe('sanitizeMemoryText & Taint Filter', () => {
     expect(clean).toContain('[REDACTED_PATH]')
   })
 
+  it('redacts Chinese/English natural-language credentials and backticked values without false positives', () => {
+    const raw = [
+      '代理密码：`ProxyPass123!`',
+      '已更新密码 `BacktickPass9` 与口令「CnQuotePass」',
+      '密码为 "TopSecret99"，代理密码：Abc#9876，password=\'Short1\'',
+      'cookie: sid_987654, passphrase=my_pass_key, token `tok_abcd123`',
+    ].join('\n')
+
+    const clean = sanitizeMemoryText(raw)
+    for (const secret of [
+      'ProxyPass123!',
+      'BacktickPass9',
+      'CnQuotePass',
+      'TopSecret99',
+      'Abc#9876',
+      'Short1',
+      'sid_987654',
+      'my_pass_key',
+      'tok_abcd123',
+    ]) {
+      expect(clean).not.toContain(secret)
+    }
+    expect(sanitizeMemoryText(clean)).toBe(clean)
+
+    const safe = '密码校验通过，已重置密码；token 消耗 2048，PR#88 / chatId=task-pay-88，密码为纯数字'
+    expect(sanitizeMemoryText(safe)).toBe(safe)
+  })
+
   it('detects tainted transcript entries and inbox notes from untrusted sources or prompt injections', () => {
     const taintedEvent: HostAgentTranscriptEntry = {
       seq: 1,

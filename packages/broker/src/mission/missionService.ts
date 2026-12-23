@@ -169,7 +169,7 @@ export class MissionService {
         assertEligibleOwnerPlanMeta(planMeta, ownerPlanChatId)
         if (
           isTaintedTaskSource(planMeta) &&
-          (input.fromEventTurn === true || input.humanConfirmed === false)
+          (input.fromEventTurn === true || input.humanConfirmed !== true)
         ) {
           throw new BrokerRequestError(
             'UNAUTHORIZED',
@@ -556,6 +556,7 @@ export async function dispatchMissionRpc(
       ...(req.maxStageFailures !== undefined ? { maxStageFailures: req.maxStageFailures } : {}),
       ...(req.budget !== undefined ? { budget: req.budget } : {}),
       ...(req.ownerPlanChatId !== undefined ? { ownerPlanChatId: req.ownerPlanChatId } : {}),
+      ...(req.humanConfirmed !== undefined ? { humanConfirmed: req.humanConfirmed } : {}),
       // 受控 mission.create RPC 默认 Draft-First（phase: 'planning'），需显式 autoStart: true 且非 Plan 提议才启动。
       autoStart: req.autoStart ?? false,
     })

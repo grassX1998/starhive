@@ -14,8 +14,10 @@ import { createSubtaskIpcServer } from '../chat/subtaskIpc.js'
 import { createGitManager } from '../git/runner.js'
 import { createDeliveryAutopilot } from './deliveryAutopilot.js'
 import { writeTaskDeliveryState } from './deliveryStore.js'
+import { ScmError } from './errors.js'
 import { createGitHubAdapter } from './github.js'
 import { createGitLabAdapter } from './gitlab.js'
+import type { ScmHttpRequest } from './httpClient.js'
 import type { ScmManager } from './manager.js'
 import { computeRateLimitUntil } from './monitorUtils.js'
 import { readTaskRemoteStatus, writeTaskRemoteStatus } from './remoteStatusStore.js'
@@ -1017,4 +1019,242 @@ describe('SCM Autopilot, TaskMonitor, Pagination, and IPC hardening (P0-7 / P1-2
       expect(warnings).toHaveLength(0)
     },
   )
+
+  it('broker_fallback merge retries transient timeout with [3s, 6s, 12s] backoff, pauses after 4th failure, and never retries 403', async () => {
+    const passed = makeStatus({
+      ci: {
+        state: 'passed',
+        total: 1,
+        passed: 1,
+        failed: 0,
+        pending: 0,
+        checks: [{ id: '1', name: 'ci', status: 'completed', conclusion: 'success' }],
+      },
+    })
+
+    // 1) 前 3 次超时按 [3_000, 6_000, 12_000] 退避重试，第 4 次成功合入
+    const { root: okRoot, chatId: okChat } = await setupChat('mergetmo01')
+    const okScheduled: number[] = []
+    let okAttempt = 0
+    const okMergePr = vi.fn(async () => {
+      okAttempt += 1
+      if (okAttempt <= 3) {
+        throw new ScmError('SERVICE_UNAVAILABLE', 'HTTP request timed out after 30000ms')
+      }
+      return { merged: true, sha: 'merged-ok' }
+    })
+    const okAutopilot = createDeliveryAutopilot({
+      brokerRoot: okRoot,
+      scm: makeMockScm({ mergePr: okMergePr }),
+      getGit: () => undefined,
+      getChatBridge: () => null,
+      sendTaskRemoteStatus: () => true,
+      scheduleRefresh: (_id, delayMs) => okScheduled.push(delayMs),
+    })
+    await okAutopilot.configureAfterPr(okChat, { autoMerge: true, prNumber: 42, headSha: 'sha-100' })
+    for (let i = 0; i < 3; i += 1) {
+      expect((await okAutopilot.onRemoteStatus(okChat, passed)).delivery?.phase).toBe('watching')
+    }
+    expect(okScheduled).toEqual([3_000, 6_000, 12_000])
+    const okMerged = await okAutopilot.onRemoteStatus(okChat, passed)
+    expect(okMerged.delivery?.phase).toBe('merged')
+    expect(okMergePr).toHaveBeenCalledTimes(4)
+
+    // 2) 连续 4 次超时且远端仍未合并 -> 耗尽熔断暂停
+    const { root: failRoot, chatId: failChat } = await setupChat('mergetmo02')
+    const failScheduled: number[] = []
+    const failMergePr = vi.fn(async () => {
+      throw new ScmError('SERVICE_UNAVAILABLE', 'HTTP request timed out after 30000ms')
+    })
+    const failPoll = vi.fn(async () => ({ status: passed }))
+    const failAutopilot = createDeliveryAutopilot({
+      brokerRoot: failRoot,
+      scm: makeMockScm({ mergePr: failMergePr, pollTaskRemote: failPoll }),
+      getGit: () => undefined,
+      getChatBridge: () => null,
+      sendTaskRemoteStatus: () => true,
+      scheduleRefresh: (_id, delayMs) => failScheduled.push(delayMs),
+    })
+    await failAutopilot.configureAfterPr(failChat, {
+      autoMerge: true,
+      prNumber: 42,
+      headSha: 'sha-100',
+    })
+    for (let i = 0; i < 3; i += 1) {
+      expect((await failAutopilot.onRemoteStatus(failChat, passed)).delivery?.phase).toBe('watching')
+    }
+    const exhausted = await failAutopilot.onRemoteStatus(failChat, passed)
+    expect(failScheduled).toEqual([3_000, 6_000, 12_000])
+    expect(failMergePr).toHaveBeenCalledTimes(4)
+    expect(failPoll).toHaveBeenCalledTimes(1)
+    expect(exhausted.delivery?.phase).toBe('paused')
+    expect(exhausted.delivery?.pausedReason).toContain('timed out')
+
+    // 3) 403 权限错误严禁重试，首次即暂停且不调度退避刷新
+    const { root: forbRoot, chatId: forbChat } = await setupChat('mergetmo03')
+    const forbScheduled: number[] = []
+    const forbMergePr = vi.fn(async () => {
+      throw new ScmError('UNAUTHORIZED', 'GitHub 鉴权或权限不足：Forbidden', 403)
+    })
+    const forbAutopilot = createDeliveryAutopilot({
+      brokerRoot: forbRoot,
+      scm: makeMockScm({ mergePr: forbMergePr, pollTaskRemote: vi.fn(async () => ({ status: passed })) }),
+      getGit: () => undefined,
+      getChatBridge: () => null,
+      sendTaskRemoteStatus: () => true,
+      scheduleRefresh: (_id, delayMs) => forbScheduled.push(delayMs),
+    })
+    await forbAutopilot.configureAfterPr(forbChat, {
+      autoMerge: true,
+      prNumber: 42,
+      headSha: 'sha-100',
+    })
+    const forbRes = await forbAutopilot.onRemoteStatus(forbChat, passed)
+    expect(forbMergePr).toHaveBeenCalledTimes(1)
+    expect(forbScheduled).toEqual([])
+    expect(forbRes.delivery?.phase).toBe('paused')
+  })
+
+  it.each([
+    {
+      label: '405 Pull Request is not mergeable',
+      error: new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：Pull Request is not mergeable', 405),
+      attemptsBeforeReconcile: 1,
+    },
+    {
+      label: '405 Pull Request is already merged',
+      error: new ScmError('BAD_REQUEST', '合并 GitHub Pull Request 失败：Pull Request is already merged', 405),
+      attemptsBeforeReconcile: 1,
+    },
+    {
+      label: 'transient timeout exhausted after remote merged',
+      error: new ScmError('SERVICE_UNAVAILABLE', 'HTTP request timed out after 30000ms'),
+      attemptsBeforeReconcile: 4,
+    },
+  ])(
+    'broker_fallback merge reconciles remote merged state on $label without conflict resolution or pause',
+    async ({ label, error, attemptsBeforeReconcile }) => {
+      const { root, chatId } = await setupChat(`recon${label.replace(/[^a-z0-9]/gi, '').slice(0, 7)}`)
+      const passed = makeStatus({
+        ci: {
+          state: 'passed',
+          total: 1,
+          passed: 1,
+          failed: 0,
+          pending: 0,
+          checks: [{ id: '1', name: 'ci', status: 'completed', conclusion: 'success' }],
+        },
+      })
+      const remoteMerged = makeStatus({
+        mergedIntoBase: true,
+        pr: {
+          ...passed.pr!,
+          state: 'merged',
+          mergedAt: '2026-11-26T10:05:00.000Z',
+        },
+      })
+      const sendAutopilotPrompt = vi.fn(async () => undefined)
+      const pollTaskRemote = vi.fn(async () => ({ status: remoteMerged }))
+      const mergePr = vi.fn(async () => {
+        throw error
+      })
+      const autopilot = createDeliveryAutopilot({
+        brokerRoot: root,
+        scm: makeMockScm({ mergePr, pollTaskRemote }),
+        getGit: () => undefined,
+        getChatBridge: () => ({ isChatIdleAndReady: async () => true, sendAutopilotPrompt }),
+        sendTaskRemoteStatus: () => true,
+      })
+      await autopilot.configureAfterPr(chatId, {
+        autoMerge: true,
+        autoResolveConflict: true,
+        prNumber: 42,
+        headSha: 'sha-100',
+      })
+
+      let last = passed
+      for (let i = 0; i < attemptsBeforeReconcile; i += 1) {
+        last = await autopilot.onRemoteStatus(chatId, passed)
+      }
+      expect(mergePr).toHaveBeenCalledTimes(attemptsBeforeReconcile)
+      expect(pollTaskRemote).toHaveBeenCalledTimes(1)
+      expect(sendAutopilotPrompt).not.toHaveBeenCalled()
+      expect(last.mergedIntoBase).toBe(true)
+      expect(last.pr?.state).toBe('merged')
+      expect(last.delivery?.phase).toBe('merged')
+      expect(last.delivery?.pausedReason).toBeUndefined()
+    },
+  )
+
+  it('GitHub and GitLab mergePr pass timeoutMs=30_000 while regular queries keep default timeout', async () => {
+    const requests: ScmHttpRequest[] = []
+    const mockHttp = vi.fn(async (req: ScmHttpRequest) => {
+      requests.push(req)
+      if (req.url.endsWith('/user')) {
+        return {
+          status: 200,
+          headers: {},
+          text: '{"login":"u","username":"u"}',
+          json: { login: 'u', username: 'u' },
+        }
+      }
+      return {
+        status: 200,
+        headers: {},
+        text: '{"merged":true,"state":"merged","sha":"s1","merge_commit_sha":"s1"}',
+        json: { merged: true, state: 'merged', sha: 's1', merge_commit_sha: 's1' },
+      }
+    })
+
+    const gh = createGitHubAdapter(mockHttp)
+    const ghAcc = {
+      accountId: 'gh',
+      provider: 'github' as const,
+      name: 'gh',
+      host: 'github.com',
+      apiBaseUrl: 'https://api.github.com',
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-26T00:00:00.000Z',
+    }
+    await gh.testAccount({ account: ghAcc, token: 'tok' })
+    await gh.mergePr({
+      account: ghAcc,
+      token: 'tok',
+      ownerRepo: 'org/repo',
+      prNumber: 42,
+      headSha: 'sha-1',
+      mergeMethod: 'squash',
+    })
+
+    const gl = createGitLabAdapter(mockHttp)
+    const glAcc = {
+      accountId: 'gl',
+      provider: 'gitlab' as const,
+      name: 'gl',
+      host: 'gitlab.example.com',
+      apiBaseUrl: 'https://gitlab.example.com/api/v4',
+      tokenSet: true,
+      proxyMode: 'direct' as const,
+      updatedAt: '2026-11-26T00:00:00.000Z',
+    }
+    await gl.testAccount({ account: glAcc, token: 'gltok' })
+    await gl.mergePr({
+      account: glAcc,
+      token: 'gltok',
+      ownerRepo: 'team/app',
+      prNumber: 9,
+      headSha: 'sha-2',
+      mergeMethod: 'squash',
+    })
+
+    const ghMergeReq = requests.find(r => r.url.includes('/pulls/42/merge'))
+    const ghUserReq = requests.find(r => r.url === 'https://api.github.com/user')
+    const glMergeReq = requests.find(r => r.url.includes('/merge_requests/9/merge'))
+    const glUserReq = requests.find(r => r.url === 'https://gitlab.example.com/api/v4/user')
+    expect(ghMergeReq?.timeoutMs).toBe(30_000)
+    expect(ghUserReq?.timeoutMs).toBeUndefined()
+    expect(glMergeReq?.timeoutMs).toBe(30_000)
+    expect(glUserReq?.timeoutMs).toBeUndefined()
+  })
 })

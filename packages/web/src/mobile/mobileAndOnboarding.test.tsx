@@ -5,7 +5,7 @@ import type { ChatSummary, DeviceSummary, Project, WorkspaceStatusResponse } fro
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ApiClient } from '../api/client'
+import { ApiError, type ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { SubtaskViewer } from '../components/editor/SubtaskViewer'
 import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
@@ -304,6 +304,28 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
 
     fireEvent.click(screen.getByRole('button', { name: '取消配对' }))
     await waitFor(() => expect(cancelDesktopPairing).toHaveBeenCalled())
+  })
+
+  it('ClientOnboarding renders 502 BAD_GATEWAY Chinese network error directly without mislabeling as bad request', async () => {
+    const netMsg = '无法连接到配对节点 100.64.0.42:8445，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet'
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing: vi.fn().mockRejectedValue(new ApiError(502, 'BAD_GATEWAY', netMsg, netMsg)),
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    const textarea = await screen.findByLabelText('配对令牌')
+    expect(textarea.style.resize).toBe('none')
+    expect(textarea.style.boxSizing).toBe('border-box')
+    fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
+    fireEvent.click(screen.getByRole('button', { name: '提交配对申请' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(netMsg)
   })
 
   it('SettingsWorkspacePane displays QR code modal (closable via Escape) and client deviceKind badge', async () => {

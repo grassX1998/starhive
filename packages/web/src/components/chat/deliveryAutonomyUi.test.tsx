@@ -422,6 +422,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
       expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
         chatId: 'task-auto-1',
         taskIntent: 'execute',
+        humanConfirmed: true,
       }),
     )
     expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'execute')

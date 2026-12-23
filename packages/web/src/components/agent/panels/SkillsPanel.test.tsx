@@ -516,5 +516,67 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
     fireEvent.click(switchBtns[1]!)
     expect(onChangeScope).toHaveBeenCalledWith('global')
   })
+
+  it('resets SkillScopeSection explicitSelected state when switching skills or clearing targets', () => {
+    const config: AgentConfig = {
+      ...emptyAgentConfig('2026-04-01T00:00:00.000Z'),
+      skills: [
+        {
+          id: 'sk-selected',
+          name: 'sk-selected',
+          description: 'restricted skill',
+          body: 'a',
+          files: [],
+          engines: ENGINES_ALL,
+          onlyDevices: ['dev-a'],
+        },
+        {
+          id: 'sk-all',
+          name: 'sk-all',
+          description: 'global skill',
+          body: 'b',
+          files: [],
+          engines: ENGINES_ALL,
+        },
+        {
+          id: 'sk-all-2',
+          name: 'sk-all-2',
+          description: 'second global skill',
+          body: 'c',
+          files: [],
+          engines: ENGINES_ALL,
+        },
+      ],
+    }
+
+    // 1. 选中仅限指定设备的 Skill 后，切换到全局所有设备 Skill 不残留「指定设备」态
+    const { rerender } = render(<SkillsPanel {...makeCtx(config, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all')} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    // 2. 在无可用设备时显式点击「指定设备」触发 explicitSelected，再切到另一 Skill 应重置为「所有设备」
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all', { devices: [] })} />)
+    fireEvent.click(screen.getByRole('button', { name: '指定设备' }))
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all-2', { devices: [] })} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    // 3. 同一 Skill 外部清空 onlyDevices（如放弃修改/重载）后也应回落到「所有设备」
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+    const clearedConfig: AgentConfig = {
+      ...config,
+      skills: config.skills.map(s => (s.id === 'sk-selected' ? { ...s, onlyDevices: undefined } : s)),
+    }
+    rerender(<SkillsPanel {...makeCtx(clearedConfig, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
+  })
 })
 

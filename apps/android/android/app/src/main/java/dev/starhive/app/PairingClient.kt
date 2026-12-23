@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 data class PairingEndpoint(val host: String, val port: Int, val webPort: Int?)
 
+class PairingNetworkException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
 data class PairingTokenPayload(
     val workspaceId: String,
     val inviteCode: String,
@@ -82,6 +84,26 @@ class PairingClient(
         private const val MAX_TOKEN_CHARS = 4096
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        internal const val LOOPBACK_ONLY_MESSAGE =
+            "配对码仅包含本机回环地址，请确认电脑端已连接 Tailnet 后重新生成"
+
+        internal fun isLoopbackHost(host: String): Boolean {
+            val normalized = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+            return normalized == "localhost" ||
+                normalized == "::1" ||
+                normalized == "0:0:0:0:0:0:0:1" ||
+                normalized == "127.0.0.1" ||
+                normalized.startsWith("127.")
+        }
+
+        internal fun filterRemoteEndpoints(endpoints: List<PairingEndpoint>): List<PairingEndpoint> =
+            endpoints.filterNot { isLoopbackHost(it.host) }
+
+        internal fun formatNetworkFailureMessage(endpoint: PairingEndpoint): String =
+            "无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet"
+
+        private fun formatHost(host: String): String =
+            if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
 
         internal fun normalizePairingToken(rawToken: String): String {
             val compact = rawToken.replace(WHITESPACE_REGEX, "")
@@ -181,6 +203,16 @@ class PairingClient(
         cancelPollOnly()
 
         val parsed = decodePairingToken(rawToken)
+        val remoteEndpoints = filterRemoteEndpoints(parsed.endpoints)
+        if (remoteEndpoints.isEmpty()) {
+            synchronized(pollLock) {
+                if (pairSeq.get() == seq) {
+                    state = DesktopPairingState.Failed(LOOPBACK_ONLY_MESSAGE)
+                }
+            }
+            throw IllegalArgumentException(LOOPBACK_ONLY_MESSAGE)
+        }
+
         val (signedRequest, sasCode) = vault.buildSignedJoinRequest(
             workspaceId = parsed.workspaceId,
             inviteCode = parsed.inviteCode,
@@ -192,8 +224,9 @@ class PairingClient(
             .put("request", signedRequest)
 
         val client = CryptoUtils.getPinnedOkHttpClient(parsed.serverPin)
+        var firstNetworkFailure: Pair<PairingEndpoint, Exception>? = null
         var lastError: Exception? = null
-        for (ep in parsed.endpoints) {
+        for (ep in remoteEndpoints) {
             try {
                 val url = "https://${formatHost(ep.host)}:${ep.port}/peer/pair/request"
                 val req = Request.Builder()
@@ -204,7 +237,15 @@ class PairingClient(
                     val text = res.body?.string().orEmpty()
                     if (!res.isSuccessful) {
                         val errMsg = extractBrokerErrorMessage(text) ?: "配对提交失败 (HTTP ${res.code})"
-                        throw IllegalStateException(errMsg)
+                        if (res.code in 400..499) {
+                            synchronized(pollLock) {
+                                if (pairSeq.get() == seq) {
+                                    state = DesktopPairingState.Failed(errMsg)
+                                }
+                            }
+                            throw IllegalArgumentException(errMsg)
+                        }
+                        throw PairingNetworkException(errMsg)
                     }
                     val resJson = JSONObject(text)
                     val requestId = resJson.getString("requestId")
@@ -225,7 +266,7 @@ class PairingClient(
                         }
                     }
                     if (shouldSchedule) {
-                        val webHints = parsed.endpoints.mapNotNull { candidate ->
+                        val webHints = remoteEndpoints.mapNotNull { candidate ->
                             val wp = candidate.webPort ?: return@mapNotNull null
                             PairingWebHint(
                                 host = candidate.host,
@@ -237,17 +278,23 @@ class PairingClient(
                     }
                     return nextState
                 }
+            } catch (e: IllegalArgumentException) {
+                throw e
             } catch (e: Exception) {
+                if (firstNetworkFailure == null) {
+                    firstNetworkFailure = ep to e
+                }
                 lastError = e
             }
         }
-        val errMsg = lastError?.message ?: "无法连接到配对节点，请确认已开启 Tailscale 并处于同一 Tailnet"
+        val errMsg = firstNetworkFailure?.let { (ep, _) -> formatNetworkFailureMessage(ep) }
+            ?: "无法连接到配对节点，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet"
         synchronized(pollLock) {
             if (pairSeq.get() == seq) {
                 state = DesktopPairingState.Failed(errMsg)
             }
         }
-        throw IllegalStateException(errMsg, lastError)
+        throw PairingNetworkException(errMsg, firstNetworkFailure?.second ?: lastError)
     }
 
     fun cancelPairing() {
@@ -416,7 +463,4 @@ class PairingClient(
                 ?: obj.optString("message").takeIf { it.isNotBlank() }
         }.getOrNull()
     }
-
-    private fun formatHost(host: String): String =
-        if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
 }

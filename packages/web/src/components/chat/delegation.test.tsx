@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI, DELEGATION_UI } from '../../copy'
-import type { ChatItem, ChatToolItem } from '../../state/chatStore'
+import type { ChatItem, ChatState, ChatToolItem } from '../../state/chatStore'
+import { BackgroundTasksBar } from './BackgroundTasksBar'
+import { buildAgentRuntimeSnapshot } from './buildAgentRuntimeSnapshot'
 import { DelegationToolCard } from './DelegationToolCard'
 import {
   classifyDelegationToolName,
@@ -13,7 +15,7 @@ import {
 } from './delegationTool'
 import { MessageList, computeVisualBlockStarts } from './MessageList'
 import type { BlobLoader } from './ToolBlobOutput'
-import { inferToolKind } from './toolKind'
+import { inferToolKind, summarizeSubagentChildren } from './toolKind'
 
 function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -289,5 +291,82 @@ describe('消息流分组拆分与独立委派卡片渲染', () => {
     fireEvent.click(screen.getByRole('button', { name: /纠偏任务/ }))
     await waitFor(() => expect(screen.getByText('请把错误提示改成中文')).toBeInTheDocument())
     expect(screen.getByText('#chat_target_7')).toBeInTheDocument()
+  })
+
+  it('cancelled 态渲染中性灰样式且默认不展开，4 处步数口径统一取 Math.max(detail.stepCount, children.length)', () => {
+    const cancelledSub = tool({
+      id: 'sub-cancel',
+      toolId: 'sub-cancel',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'cancelled',
+      summary: '委派子任务 Worker 1',
+      childRef: 'conv-worker-1',
+      detail: { description: 'Worker 1', subagentType: 'worker', stepCount: 9 },
+      output: '已完成调研并发布到讨论板',
+    })
+    const childTool = tool({
+      id: 'sub-child-1',
+      toolId: 'sub-child-1',
+      parentId: 'sub-cancel',
+      name: 'Read',
+      toolKind: 'read',
+      status: 'succeeded',
+      summary: '读取 a.ts',
+    })
+
+    // 1. summarizeSubagentChildren
+    expect(summarizeSubagentChildren([childTool], cancelledSub.detail).stepCount).toBe(9)
+    expect(summarizeSubagentChildren([childTool, childTool], { description: 'x', stepCount: 1 }).stepCount).toBe(2)
+
+    // 2. MessageList + DelegationToolCard（中性灰 tone-muted，默认折叠不展示正文，底部显示 9 步）
+    const { container } = render(
+      <MessageList
+        items={[cancelledSub, childTool]}
+        v3
+        features={FEATURES_V3}
+        onOpenChildSession={() => undefined}
+      />,
+    )
+    expect(container.querySelector('.cdeleg.tone-muted')).not.toBeNull()
+    expect(container.querySelector('.cdeleg.tone-err')).toBeNull()
+    expect(screen.getByText(DELEGATION_UI.statusCancelled)).toBeInTheDocument()
+    expect(screen.getByText('子会话已结束 · 共 9 步')).toBeInTheDocument()
+    expect(screen.queryByText('已完成调研并发布到讨论板')).not.toBeInTheDocument()
+
+    // 3. buildAgentRuntimeSnapshot
+    const runningSub = { ...cancelledSub, id: 'sub-run', toolId: 'sub-run', status: 'running' as const }
+    const snapshot = buildAgentRuntimeSnapshot({
+      deviceId: 'dev-1',
+      chatId: 'chat12345678',
+      engine: 'agy',
+      summary: {
+        chatId: 'chat12345678',
+        engine: 'agy',
+        cwd: '/tmp/repo',
+        mode: 'bypassPermissions',
+        turnState: 'running',
+        pendingApprovals: 0,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+        lastSeq: 1,
+      },
+      state: {
+        items: [runningSub],
+        approvals: [],
+        turnState: 'running',
+        lastSeq: 1,
+      } as unknown as ChatState,
+      catalog: null,
+      v3Ready: true,
+      synced: true,
+      connectionOpen: true,
+      deviceOnline: true,
+    })
+    expect(snapshot.subagentStats?.['sub-run']?.stepCount).toBe(9)
+
+    // 4. BackgroundTasksBar
+    render(<BackgroundTasksBar tasks={[runningSub]} allItems={[runningSub]} v3 />)
+    expect(screen.getByText(CHAT_UI.bgTaskSteps(9))).toBeInTheDocument()
   })
 })

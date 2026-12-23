@@ -5,6 +5,7 @@ import {
   sudoExecRequestSchema,
   type BrokerFeature,
   type DeviceSummary,
+  type Metrics,
   type PeerDirectoryDocument,
   type TailnetInfo,
   type WorkspaceDelta,
@@ -249,6 +250,7 @@ export function createBrokerMeshEndpoints(input: {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
   onPeerOnlineForAutoUpdate?: (deviceId: string) => void
+  onMetricsUpdated?: (deviceId: string, metrics: Metrics) => void
   meshOptions: BrokerClientOptions['mesh']
   getSelfSummary: () => DeviceSummary
   getTailnetIp: () => string | undefined
@@ -275,9 +277,8 @@ export function createBrokerMeshEndpoints(input: {
       workspace: input.workspace,
       workspaceAgentConfig: input.workspaceAgentConfig,
       directReleases: input.directReleases,
-      ...(input.onPeerOnlineForAutoUpdate !== undefined
-        ? { onPeerOnlineForAutoUpdate: input.onPeerOnlineForAutoUpdate }
-        : {}),
+      ...(input.onPeerOnlineForAutoUpdate !== undefined ? { onPeerOnlineForAutoUpdate: input.onPeerOnlineForAutoUpdate } : {}),
+      ...(input.onMetricsUpdated !== undefined ? { onMetricsUpdated: input.onMetricsUpdated } : {}),
       getSelfSummary: input.getSelfSummary,
       getTailnetIp: input.getTailnetIp,
       ...(input.meshOptions.resolvePeerEndpoint !== undefined
@@ -290,10 +291,16 @@ export function createBrokerMeshEndpoints(input: {
   }
 
   if (input.meshOptions?.peerEnabled === true || input.zeroHub) {
+    const callbacks = createNoopPeerPoolCallbacks()
+    if (input.onMetricsUpdated !== undefined) {
+      callbacks.onDeviceChanged = summary => {
+        if (summary.status === 'online' && summary.metrics !== undefined) input.onMetricsUpdated!(summary.deviceId, summary.metrics)
+      }
+    }
     const subtaskPeerPool = createWorkspacePeerPool({
       selfDeviceId: input.deviceId,
       workspace: input.workspace,
-      callbacks: createNoopPeerPoolCallbacks(),
+      callbacks,
       ...(input.meshOptions?.resolvePeerEndpoint !== undefined
         ? { resolveEndpoint: input.meshOptions.resolvePeerEndpoint }
         : {}),

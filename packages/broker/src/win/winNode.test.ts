@@ -519,4 +519,60 @@ describe('M5: Windows native Hub/Broker primitives', () => {
       expect.objectContaining({ stdio: 'ignore', windowsHide: true }),
     )
   })
+
+  it('WindowsConPtySessionManager injects resolveEngineEnv for non-shell sessions, filters unsafe keys/PATH, and tolerates resolver errors', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-win-pty-env-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const endpoint = resolvePtyHostEndpoint(root, 'linux')
+    const binDir = join(root, 'engines', 'bin')
+    mkdirSync(binDir, { recursive: true })
+
+    const spawnCalls: Array<{ file: string; env: Record<string, string> }> = []
+    let nextPid = 6000
+    const host = new WindowsPtyHostServer({
+      endpoint,
+      spawnPty: input => {
+        spawnCalls.push({ file: input.file, env: input.env })
+        return createFakePty(++nextPid).pty
+      },
+    })
+    await host.listen()
+    cleanups.push(() => host.close(true))
+
+    const resolveEngineEnv = vi.fn(async (kind: string) => {
+      if (kind === 'claude') {
+        return {
+          SKILL_API_KEY: 'secret-123',
+          PATH: '/evil',
+          Path: 'C:\\evil',
+          'BAD-KEY': 'nope',
+          MULTILINE_KEY: 'line1\nline2',
+        }
+      }
+      if (kind === 'codex') throw new Error('env unavailable')
+      return null
+    })
+
+    const mgr = new WindowsConPtySessionManager({
+      root,
+      endpoint,
+      managedBinDir: binDir,
+      resolveEngineEnv,
+    })
+
+    await mgr.create({ kind: 'shell', cwd: root, name: 'sh-env-1' })
+    expect(resolveEngineEnv).not.toHaveBeenCalled()
+    expect(spawnCalls[0]?.env['SKILL_API_KEY']).toBeUndefined()
+
+    await mgr.create({ kind: 'claude', cwd: root, name: 'cl-env-1' })
+    expect(resolveEngineEnv).toHaveBeenCalledWith('claude')
+    expect(spawnCalls[1]?.env['SKILL_API_KEY']).toBe('secret-123')
+    expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
+    expect(spawnCalls[1]?.env['BAD-KEY']).toBeUndefined()
+    expect(spawnCalls[1]?.env['MULTILINE_KEY']).toBeUndefined()
+
+    await mgr.create({ kind: 'codex', cwd: root, name: 'cx-env-1' })
+    expect(resolveEngineEnv).toHaveBeenCalledWith('codex')
+    expect(spawnCalls[2]?.file).toBe('codex')
+  })
 })

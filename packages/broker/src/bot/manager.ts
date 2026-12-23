@@ -205,6 +205,11 @@ export class BotManager {
     this.telemetryAggregator = telemetryAggregator
   }
 
+  /** 将节点资源指标百分比上报给 ScenarioFlowEngine（未挂载流引擎时静默返回空数组）。 */
+  reportMetric(deviceId: string, metric: 'cpu' | 'mem' | 'disk', value: number): Promise<unknown[]> {
+    return this.flowEngine?.reportMetric(deviceId, metric, value) ?? Promise.resolve([])
+  }
+
   private delegationDeps(): BotDelegationDeps {
     return {
       brokerRoot: this.deps.brokerRoot,
@@ -559,7 +564,12 @@ export class BotManager {
       const bridge = this.deps.getLocalTaskBridge()
       if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
-        const created = await bridge.createTask(common)
+        const created = await bridge.createTask({
+          ...common,
+          ...(input.autoRecycleWorktree === true
+            ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' }
+            : {}),
+        })
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),

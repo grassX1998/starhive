@@ -1,10 +1,48 @@
 import type { DesktopStatusResponse } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 
 import { isApiError, type ApiClient } from '../../api/client'
 import { getClientBridge, type TailnetProbeInfo } from '../../lib/clientBridge'
 import { humanError } from '../../lib/errors'
 import { Button } from '../../ui'
+
+const ONBOARDING_TEXTAREA_STYLE: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  resize: 'none',
+  padding: '8px 10px',
+  minHeight: 76,
+  height: 'auto',
+  lineHeight: 1.5,
+  border: '1px solid var(--line-strong)',
+  borderRadius: 7,
+  background: 'var(--card)',
+  color: 'var(--text)',
+  fontFamily: 'monospace',
+  fontSize: 12,
+  wordBreak: 'break-all',
+}
+
+const ONBOARDING_INPUT_STYLE: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  height: 38,
+  padding: '8px 10px',
+  lineHeight: 1.5,
+  border: '1px solid var(--line-strong)',
+  borderRadius: 7,
+  background: 'var(--card)',
+  color: 'var(--text)',
+  fontSize: 13,
+}
 
 function formatLocalAttachError(raw: string | undefined): string {
   const msg = raw?.trim() ?? ''
@@ -447,12 +485,13 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 配对码（在已登录的 Starhive「设置 → 工作区与角色 → 生成入域邀请码」中获取）
               </span>
               <textarea
+                className="input"
                 aria-label="配对令牌"
                 rows={3}
                 value={pairingToken}
                 onChange={e => setPairingToken(e.target.value)}
                 placeholder="粘贴复制的配对码（以 starhive-pair-v1: 开头）"
-                style={{ width: '100%', fontFamily: 'monospace', fontSize: 12 }}
+                style={ONBOARDING_TEXTAREA_STYLE}
               />
             </label>
 
@@ -461,12 +500,13 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 设备备注名（可选）
               </span>
               <input
+                className="input"
                 aria-label="设备备注名"
                 type="text"
                 value={deviceLabel}
                 onChange={e => setDeviceLabel(e.target.value)}
                 placeholder="例如：MacBook Pro / 办公 Windows / Pixel 9"
-                style={{ width: '100%' }}
+                style={ONBOARDING_INPUT_STYLE}
               />
             </label>
 
@@ -491,12 +531,13 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
               {showAdvanced ? (
                 <div style={{ marginTop: 2 }}>
                   <textarea
+                    className="input"
                     aria-label="离线成员包 JSON"
                     rows={4}
                     value={bundleJson}
                     onChange={e => setBundleJson(e.target.value)}
                     placeholder="粘贴 member-bundle.json 全文"
-                    style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, marginBottom: 8 }}
+                    style={{ ...ONBOARDING_TEXTAREA_STYLE, minHeight: 96, marginBottom: 8 }}
                   />
                   <Button size="sm" loading={busy} onClick={() => void handleImportBundle()}>
                     导入配置并激活
