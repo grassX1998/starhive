@@ -84,6 +84,24 @@ class LocalProxyServer(
                 lower.contains("not a member") ||
                 lower.contains("unknown device")
         }
+
+        internal fun mapDesktopApiException(e: Exception): Triple<Int, String, String> = when (e) {
+            is PairingNetworkException -> Triple(
+                502,
+                "BAD_GATEWAY",
+                e.message ?: "无法连接到配对节点，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet",
+            )
+            is IllegalArgumentException -> Triple(
+                400,
+                "BAD_REQUEST",
+                e.message ?: "desktop api error",
+            )
+            else -> Triple(
+                400,
+                "BAD_REQUEST",
+                e.message ?: "desktop api error",
+            )
+        }
     }
 
     private val startedAtIso = Instant.now().toString()
@@ -368,7 +386,8 @@ class LocalProxyServer(
                 else -> LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "unknown desktop api route")
             }
         } catch (e: Exception) {
-            LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", e.message ?: "desktop api error")
+            val (status, code, message) = mapDesktopApiException(e)
+            LoopbackHttpIo.writeApiError(output, status, code, message)
         }
     }
 

@@ -29,6 +29,7 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
   isAddrInUseError,
+  isLoopbackAdvertiseHost,
   loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
   persistStoredNodeConfig,
@@ -513,9 +514,9 @@ export class LocalWebService implements WebConfigController {
       this.activePeerPort > 0 ? this.activePeerPort : (this.options.getPeerPort?.() ?? 8445)
     if (peerPort <= 0) return undefined
     const hosts: string[] = []
-    const tip = this.options.getTailnetIp?.()
-    if (tip !== undefined && tip !== '' && tip !== '127.0.0.1') hosts.push(tip)
-    if (!hosts.includes('127.0.0.1')) hosts.push('127.0.0.1')
+    const tip = this.options.getTailnetIp?.()?.trim()
+    if (tip !== undefined && tip !== '' && !isLoopbackAdvertiseHost(tip)) hosts.push(tip)
+    if (hosts.length === 0) hosts.push('127.0.0.1')
     const webPort = this.boundPort > 0 ? this.boundPort : undefined
     const webMat = this.resolveWebTls()
     return {

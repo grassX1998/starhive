@@ -27,6 +27,8 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     initialConfig?: { enabled?: boolean; bind?: 'loopback' | 'tailnet'; port?: number }
     persistedConfig?: { enabled: boolean; bind: 'loopback' | 'tailnet'; port: number }
     directReleases?: BrokerDirectReleaseService
+    getTailnetIp?: () => string | undefined
+    getPeerPort?: () => number
   }) {
     const webDir = join(opts.root, 'web')
     mkdirSync(webDir, { recursive: true })
@@ -86,6 +88,8 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       }),
       ...(opts.initialConfig !== undefined ? { initialConfig: opts.initialConfig } : {}),
       ...(opts.directReleases !== undefined ? { directReleases: opts.directReleases } : {}),
+      ...(opts.getTailnetIp !== undefined ? { getTailnetIp: opts.getTailnetIp } : {}),
+      ...(opts.getPeerPort !== undefined ? { getPeerPort: opts.getPeerPort } : {}),
       logger: silentLogger,
     })
     cleanups.push(() => svc.close())
@@ -390,5 +394,35 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     await svc.syncTailnetIp('100.64.0.6')
     expect(reconcileSpy).toHaveBeenCalledWith(expect.arrayContaining(['127.0.0.1', '100.64.0.6']))
     expect(svc.getConfig().urls).toContain(`https://100.64.0.6:${svc.activePort}`)
+  })
+
+  it('resolvePairingAdvertiseInfo omits 127.0.0.1 when a valid Tailnet IP is present and keeps loopback fallback otherwise', () => {
+    const rootWithTailnet = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-tailnet-'))
+    cleanups.push(() => rmSync(rootWithTailnet, { recursive: true, force: true }))
+    const { svc: svcWithTailnet } = makeService({
+      root: rootWithTailnet,
+      getTailnetIp: () => '100.64.0.42',
+      getPeerPort: () => 8445,
+    })
+    const infoWithTailnet = (
+      svcWithTailnet as unknown as {
+        resolvePairingAdvertiseInfo: () => { endpoints: Array<{ host: string; port: number }> } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoWithTailnet?.endpoints).toEqual([{ host: '100.64.0.42', port: 8445 }])
+
+    const rootLoopbackOnly = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-loopback-'))
+    cleanups.push(() => rmSync(rootLoopbackOnly, { recursive: true, force: true }))
+    const { svc: svcLoopbackOnly } = makeService({
+      root: rootLoopbackOnly,
+      getTailnetIp: () => undefined,
+      getPeerPort: () => 8445,
+    })
+    const infoLoopbackOnly = (
+      svcLoopbackOnly as unknown as {
+        resolvePairingAdvertiseInfo: () => { endpoints: Array<{ host: string; port: number }> } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoLoopbackOnly?.endpoints).toEqual([{ host: '127.0.0.1', port: 8445 }])
   })
 })

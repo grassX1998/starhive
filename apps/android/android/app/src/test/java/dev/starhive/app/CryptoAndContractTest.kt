@@ -287,4 +287,48 @@ class CryptoAndContractTest {
         assertNull(LocalNotificationHelper.parsePayload("not-json"))
         assertTrue(LocalNotificationHelper.notificationIdFor("att-1") > 0)
     }
+
+    @Test
+    fun pairingFiltersLoopbackEndpointsAndMapsNetworkErrorsTo502() {
+        assertTrue(PairingClient.isLoopbackHost("127.0.0.1"))
+        assertTrue(PairingClient.isLoopbackHost("127.0.1.1"))
+        assertTrue(PairingClient.isLoopbackHost("localhost"))
+        assertTrue(PairingClient.isLoopbackHost("LOCALHOST"))
+        assertTrue(PairingClient.isLoopbackHost("::1"))
+        assertTrue(PairingClient.isLoopbackHost("[::1]"))
+        assertFalse(PairingClient.isLoopbackHost("100.64.0.42"))
+
+        val filtered = PairingClient.filterRemoteEndpoints(
+            listOf(
+                PairingEndpoint("100.64.0.42", 8445, 8443),
+                PairingEndpoint("127.0.0.1", 8445, 8443),
+                PairingEndpoint("localhost", 8445, null),
+                PairingEndpoint("::1", 8445, null),
+            ),
+        )
+        assertEquals(listOf(PairingEndpoint("100.64.0.42", 8445, 8443)), filtered)
+        assertTrue(
+            PairingClient.filterRemoteEndpoints(
+                listOf(PairingEndpoint("127.0.0.1", 8445, null), PairingEndpoint("::1", 8445, null)),
+            ).isEmpty(),
+        )
+
+        val netMsg = PairingClient.formatNetworkFailureMessage(PairingEndpoint("100.64.0.42", 8445, 8443))
+        assertTrue(netMsg.contains("100.64.0.42:8445"))
+        assertTrue(netMsg.contains("Tailscale"))
+
+        val (badReqStatus, badReqCode, badReqMsg) = LocalProxyServer.mapDesktopApiException(
+            IllegalArgumentException(PairingClient.LOOPBACK_ONLY_MESSAGE),
+        )
+        assertEquals(400, badReqStatus)
+        assertEquals("BAD_REQUEST", badReqCode)
+        assertEquals(PairingClient.LOOPBACK_ONLY_MESSAGE, badReqMsg)
+
+        val (netStatus, netCode, mappedNetMsg) = LocalProxyServer.mapDesktopApiException(
+            PairingNetworkException(netMsg),
+        )
+        assertEquals(502, netStatus)
+        assertEquals("BAD_GATEWAY", netCode)
+        assertEquals(netMsg, mappedNetMsg)
+    }
 }
