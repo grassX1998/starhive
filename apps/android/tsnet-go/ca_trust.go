@@ -58,8 +58,8 @@ func parseSHA256Digest(raw string) ([]byte, error) {
 	return nil, errors.New("expected 32-byte SHA-256 digest in hex, base64url, or base64")
 }
 
-// ParseSPKIPin validates and decodes a "sha256//<base64>" SPKI pin into its 32-byte digest.
-func ParseSPKIPin(pin string) ([]byte, error) {
+// parseSPKIPin validates and decodes a "sha256//<base64>" SPKI pin into its 32-byte digest.
+func parseSPKIPin(pin string) ([]byte, error) {
 	trimmed := strings.TrimSpace(pin)
 	if !spkiPinPattern.MatchString(trimmed) {
 		return nil, fmt.Errorf("invalid SPKI pin format: %q", pin)
@@ -75,14 +75,14 @@ func ParseSPKIPin(pin string) ([]byte, error) {
 	return decoded, nil
 }
 
-// ComputeCertSPKIPin computes the canonical "sha256//<base64>" SPKI pin of an X.509 certificate.
-func ComputeCertSPKIPin(cert *x509.Certificate) string {
+// computeCertSPKIPin computes the canonical "sha256//<base64>" SPKI pin of an X.509 certificate.
+func computeCertSPKIPin(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// ParseCACertPool parses one or more PEM-encoded X.509 certificates into a CertPool.
-func ParseCACertPool(pemBytes []byte) (*x509.CertPool, []*x509.Certificate, error) {
+// parseCACertPool parses one or more PEM-encoded X.509 certificates into a CertPool.
+func parseCACertPool(pemBytes []byte) (*x509.CertPool, []*x509.Certificate, error) {
 	if len(pemBytes) == 0 {
 		return nil, nil, errors.New("CA certificate PEM is empty")
 	}
@@ -111,14 +111,14 @@ func ParseCACertPool(pemBytes []byte) (*x509.CertPool, []*x509.Certificate, erro
 	return pool, certs, nil
 }
 
-// VerifyCAFingerprint validates that pemBytes contains valid X.509 certificate(s) and
+// verifyCAFingerprint validates that pemBytes contains valid X.509 certificate(s) and
 // matches expectedSha256 (either the X.509 DER SHA-256 of a certificate or the raw PEM SHA-256).
-func VerifyCAFingerprint(pemBytes []byte, expectedSha256 string) (*x509.CertPool, error) {
+func verifyCAFingerprint(pemBytes []byte, expectedSha256 string) (*x509.CertPool, error) {
 	expected, err := parseSHA256Digest(expectedSha256)
 	if err != nil {
 		return nil, fmt.Errorf("invalid expected caSha256: %w", err)
 	}
-	pool, certs, err := ParseCACertPool(pemBytes)
+	pool, certs, err := parseCACertPool(pemBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -136,10 +136,10 @@ func VerifyCAFingerprint(pemBytes []byte, expectedSha256 string) (*x509.CertPool
 	return nil, errors.New("CA certificate SHA-256 fingerprint mismatch")
 }
 
-// BuildPinnedTLSConfig creates a tls.Config that strictly enforces leaf SPKI pinning
+// buildPinnedTLSConfig creates a tls.Config that strictly enforces leaf SPKI pinning
 // via VerifyPeerCertificate without trusting unpinned certificates.
-func BuildPinnedTLSConfig(serverName, controlPin string) (*tls.Config, error) {
-	expectedSPKI, err := ParseSPKIPin(controlPin)
+func buildPinnedTLSConfig(serverName, controlPin string) (*tls.Config, error) {
+	expectedSPKI, err := parseSPKIPin(controlPin)
 	if err != nil {
 		return nil, err
 	}
@@ -170,14 +170,14 @@ func BuildPinnedTLSConfig(serverName, controlPin string) (*tls.Config, error) {
 	return cfg, nil
 }
 
-// FetchBootstrapCA downloads /bootstrap/ca.crt over an SPKI-pinned TLS connection
+// fetchBootstrapCA downloads /bootstrap/ca.crt over an SPKI-pinned TLS connection
 // and verifies its SHA-256 fingerprint before returning the PEM bytes.
-func FetchBootstrapCA(ctx context.Context, cfg Config) ([]byte, *x509.CertPool, error) {
+func fetchBootstrapCA(ctx context.Context, cfg tsnetConfig) ([]byte, *x509.CertPool, error) {
 	if cfg.ControlPin == "" || cfg.CASha256 == "" {
 		return nil, nil, errors.New("controlPin and caSha256 are required to fetch bootstrap CA")
 	}
 
-	tlsCfg, err := BuildPinnedTLSConfig(cfg.ControlHost, cfg.ControlPin)
+	tlsCfg, err := buildPinnedTLSConfig(cfg.ControlHost, cfg.ControlPin)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -228,16 +228,16 @@ func FetchBootstrapCA(ctx context.Context, cfg Config) ([]byte, *x509.CertPool, 
 		return nil, nil, errors.New("bootstrap CA response exceeds maximum allowed size")
 	}
 
-	pool, err := VerifyCAFingerprint(pemBytes, cfg.CASha256)
+	pool, err := verifyCAFingerprint(pemBytes, cfg.CASha256)
 	if err != nil {
 		return nil, nil, err
 	}
 	return pemBytes, pool, nil
 }
 
-// ResolveAndInstallCA ensures a verified CA certificate is persisted on disk and
+// resolveAndInstallCA ensures a verified CA certificate is persisted on disk and
 // injects it into Go's crypto/x509 trust store via SSL_CERT_FILE.
-func ResolveAndInstallCA(ctx context.Context, cfg Config) (string, *x509.CertPool, error) {
+func resolveAndInstallCA(ctx context.Context, cfg tsnetConfig) (string, *x509.CertPool, error) {
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return "", nil, fmt.Errorf("failed to create stateDir: %w", err)
 	}
@@ -251,9 +251,9 @@ func ResolveAndInstallCA(ctx context.Context, cfg Config) (string, *x509.CertPoo
 	if raw, err := os.ReadFile(targetPath); err == nil && len(raw) > 0 {
 		var pool *x509.CertPool
 		if cfg.CASha256 != "" {
-			pool, err = VerifyCAFingerprint(raw, cfg.CASha256)
+			pool, err = verifyCAFingerprint(raw, cfg.CASha256)
 		} else {
-			pool, _, err = ParseCACertPool(raw)
+			pool, _, err = parseCACertPool(raw)
 		}
 		if err == nil {
 			if err := os.Setenv("SSL_CERT_FILE", targetPath); err != nil {
@@ -271,7 +271,7 @@ func ResolveAndInstallCA(ctx context.Context, cfg Config) (string, *x509.CertPoo
 
 	// 2. Fetch via SPKI-pinned TLS + SHA-256 verification when bootstrap credentials are provided.
 	if cfg.ControlPin != "" && cfg.CASha256 != "" {
-		pemBytes, pool, err := FetchBootstrapCA(ctx, cfg)
+		pemBytes, pool, err := fetchBootstrapCA(ctx, cfg)
 		if err != nil {
 			return "", nil, err
 		}

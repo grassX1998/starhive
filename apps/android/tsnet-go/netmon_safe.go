@@ -10,9 +10,9 @@ import (
 	"tailscale.com/net/netmon"
 )
 
-// AndroidInterfaceDescriptor allows Kotlin (via ConnectivityManager/NetworkInterface)
+// androidInterfaceDescriptor allows Kotlin (via ConnectivityManager/NetworkInterface)
 // to optionally push active interface metadata when Android 11+ SELinux blocks netlink.
-type AndroidInterfaceDescriptor struct {
+type androidInterfaceDescriptor struct {
 	Name  string   `json:"name"`
 	Index int      `json:"index"`
 	MTU   int      `json:"mtu"`
@@ -28,12 +28,12 @@ var (
 )
 
 func init() {
-	RegisterAndroidInterfaceGetter()
+	registerAndroidInterfaceGetter()
 }
 
-// RegisterAndroidInterfaceGetter installs a safe netmon interface getter that
+// registerAndroidInterfaceGetter installs a safe netmon interface getter that
 // avoids Android 11+ (targetSdk 35) SELinux "netlinkrib: permission denied" crashes.
-func RegisterAndroidInterfaceGetter() {
+func registerAndroidInterfaceGetter() {
 	registerNetmonOnce.Do(func() {
 		netmon.RegisterInterfaceGetter(safeGetInterfaces)
 	})
@@ -50,7 +50,7 @@ func SetInterfacesJson(interfacesJson string) error {
 		return nil
 	}
 
-	var descs []AndroidInterfaceDescriptor
+	var descs []androidInterfaceDescriptor
 	if err := json.Unmarshal([]byte(trimmed), &descs); err != nil {
 		return fmt.Errorf("invalid interfaces JSON: %w", err)
 	}

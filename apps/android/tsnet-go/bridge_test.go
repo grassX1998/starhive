@@ -33,7 +33,7 @@ import (
 
 func TestParseAndValidateConfig(t *testing.T) {
 	t.Run("valid config derives controlUrl", func(t *testing.T) {
-		cfg, err := ParseAndValidateConfig(`{
+		cfg, err := parseAndValidateConfig(`{
 			"stateDir": "/tmp/tsnet-test",
 			"controlHost": "control.hive.internal",
 			"controlIp": "198.51.100.10",
@@ -51,7 +51,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 	})
 
 	t.Run("valid config extracts host and port from controlUrl", func(t *testing.T) {
-		cfg, err := ParseAndValidateConfig(`{
+		cfg, err := parseAndValidateConfig(`{
 			"stateDir": "/tmp/tsnet-test",
 			"controlUrl": "https://control.hive.internal:9444"
 		}`)
@@ -81,7 +81,7 @@ func TestParseAndValidateConfig(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ParseAndValidateConfig(tc.raw); err == nil {
+			if _, err := parseAndValidateConfig(tc.raw); err == nil {
 				t.Fatalf("expected error for case %q, got nil", tc.name)
 			}
 		})
@@ -136,7 +136,7 @@ func TestAndroidNetmonInterfaceGetterFallbackAndInjection(t *testing.T) {
 
 func TestControlHostResolverAndDialer(t *testing.T) {
 	var fallbackCalled atomic.Bool
-	resolver := NewControlHostResolver(func(_ context.Context, host string) ([]netip.Addr, error) {
+	resolver := newControlHostResolver(func(_ context.Context, host string) ([]netip.Addr, error) {
 		fallbackCalled.Store(true)
 		if host == "public.example" {
 			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
@@ -144,18 +144,18 @@ func TestControlHostResolverAndDialer(t *testing.T) {
 		return nil, os.ErrNotExist
 	})
 
-	if err := resolver.SetHost("control.unit-test.internal", netip.MustParseAddr("198.51.100.42")); err != nil {
-		t.Fatalf("SetHost failed: %v", err)
+	if err := resolver.setHost("control.unit-test.internal", netip.MustParseAddr("198.51.100.42")); err != nil {
+		t.Fatalf("setHost failed: %v", err)
 	}
-	if err := resolver.SetHost("control.hive.internal", netip.MustParseAddr("198.51.100.42")); err != nil {
-		t.Fatalf("SetHost failed: %v", err)
+	if err := resolver.setHost("control.hive.internal", netip.MustParseAddr("198.51.100.42")); err != nil {
+		t.Fatalf("setHost failed: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	// 1. Mapped private control host resolves directly without /etc/hosts or fallback.
-	addrs, err := resolver.NetResolver().LookupHost(ctx, "control.unit-test.internal")
+	addrs, err := resolver.netResolver().LookupHost(ctx, "control.unit-test.internal")
 	if err != nil {
 		t.Fatalf("LookupHost(control.unit-test.internal) failed: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestControlHostResolverAndDialer(t *testing.T) {
 	}
 
 	// 2. Non-mapped host delegates to fallback resolver.
-	pubAddrs, err := resolver.NetResolver().LookupHost(ctx, "public.example")
+	pubAddrs, err := resolver.netResolver().LookupHost(ctx, "public.example")
 	if err != nil {
 		t.Fatalf("LookupHost(public.example) failed: %v", err)
 	}
@@ -175,9 +175,9 @@ func TestControlHostResolverAndDialer(t *testing.T) {
 		t.Fatalf("expected fallback result [203.0.113.7], got %v", pubAddrs)
 	}
 
-	// 3. ControlDialContext rewrites controlHost:port -> controlIp:port.
+	// 3. controlDialContext rewrites controlHost:port -> controlIp:port.
 	var dialedAddr string
-	dialFn := resolver.ControlDialContext(func(_ context.Context, _, addr string) (net.Conn, error) {
+	dialFn := resolver.controlDialContext(func(_ context.Context, _, addr string) (net.Conn, error) {
 		dialedAddr = addr
 		c1, c2 := net.Pipe()
 		_ = c2.Close()
@@ -257,17 +257,17 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 	caHex := hex.EncodeToString(derSum[:])
 	pemB64Url := base64.RawURLEncoding.EncodeToString(pemSum[:])
 
-	if _, err := VerifyCAFingerprint(caPEM, caB64Url); err != nil {
+	if _, err := verifyCAFingerprint(caPEM, caB64Url); err != nil {
 		t.Fatalf("DER base64url fingerprint should pass: %v", err)
 	}
-	if _, err := VerifyCAFingerprint(caPEM, caHex); err != nil {
+	if _, err := verifyCAFingerprint(caPEM, caHex); err != nil {
 		t.Fatalf("DER hex fingerprint should pass: %v", err)
 	}
-	if _, err := VerifyCAFingerprint(caPEM, pemB64Url); err != nil {
+	if _, err := verifyCAFingerprint(caPEM, pemB64Url); err != nil {
 		t.Fatalf("PEM base64url fingerprint should pass: %v", err)
 	}
 	wrongHash := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0xAB}, 32))
-	if _, err := VerifyCAFingerprint(caPEM, wrongHash); err == nil {
+	if _, err := verifyCAFingerprint(caPEM, wrongHash); err == nil {
 		t.Fatalf("expected fingerprint mismatch error")
 	}
 
@@ -289,7 +289,7 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 		t.Fatalf("split listener addr: %v", err)
 	}
 	port, _ := strconv.Atoi(portStr)
-	validPin := ComputeCertSPKIPin(srvLeaf)
+	validPin := computeCertSPKIPin(srvLeaf)
 
 	origSSL := os.Getenv("SSL_CERT_FILE")
 	t.Cleanup(func() {
@@ -301,7 +301,7 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 	})
 
 	stateDir := t.TempDir()
-	cfg := Config{
+	cfg := tsnetConfig{
 		StateDir:    stateDir,
 		ControlHost: "control.hive.internal",
 		ControlIP:   "127.0.0.1",
@@ -309,14 +309,14 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 		ControlPin:  validPin,
 		CASha256:    caB64Url,
 	}
-	if err := cfg.NormalizeAndValidate(); err != nil {
+	if err := cfg.normalizeAndValidate(); err != nil {
 		t.Fatalf("config normalize failed: %v", err)
 	}
 
 	// 1. Valid SPKI pin + valid CA SHA-256 persists ca.crt and sets SSL_CERT_FILE.
-	caPath, pool, err := ResolveAndInstallCA(context.Background(), cfg)
+	caPath, pool, err := resolveAndInstallCA(context.Background(), cfg)
 	if err != nil {
-		t.Fatalf("ResolveAndInstallCA failed: %v", err)
+		t.Fatalf("resolveAndInstallCA failed: %v", err)
 	}
 	if pool == nil || caPath != filepath.Join(stateDir, managedCACertSuffix) {
 		t.Fatalf("unexpected caPath=%q pool=%v", caPath, pool)
@@ -329,7 +329,7 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 	badPinCfg := cfg
 	badPinCfg.StateDir = t.TempDir()
 	badPinCfg.ControlPin = "sha256//" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
-	if _, _, err := ResolveAndInstallCA(context.Background(), badPinCfg); err == nil {
+	if _, _, err := resolveAndInstallCA(context.Background(), badPinCfg); err == nil {
 		t.Fatalf("expected SPKI pin mismatch error, got nil")
 	}
 
@@ -337,7 +337,7 @@ func TestCAFingerprintAndPinnedBootstrapFetch(t *testing.T) {
 	badCACfg := cfg
 	badCACfg.StateDir = t.TempDir()
 	badCACfg.CASha256 = wrongHash
-	if _, _, err := ResolveAndInstallCA(context.Background(), badCACfg); err == nil {
+	if _, _, err := resolveAndInstallCA(context.Background(), badCACfg); err == nil {
 		t.Fatalf("expected CA SHA-256 mismatch error, got nil")
 	}
 	if _, statErr := os.Stat(filepath.Join(badCACfg.StateDir, managedCACertSuffix)); !os.IsNotExist(statErr) {
@@ -366,21 +366,21 @@ func TestLocalProxyAuthAndShutdownCleanup(t *testing.T) {
 	}()
 
 	var dialedTarget string
-	proxy, err := StartLocalProxy(func(ctx context.Context, network, addr string) (net.Conn, error) {
+	proxy, err := startLocalProxy(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dialedTarget = addr
 		var d net.Dialer
 		return d.DialContext(ctx, network, backendLn.Addr().String())
 	})
 	if err != nil {
-		t.Fatalf("StartLocalProxy failed: %v", err)
+		t.Fatalf("startLocalProxy failed: %v", err)
 	}
-	defer proxy.Close()
+	defer proxy.close()
 
-	host, port := proxy.Addr()
+	host, port := proxy.addr()
 	if host != "127.0.0.1" || port <= 0 {
 		t.Fatalf("expected 127.0.0.1:<port>, got %s:%d", host, port)
 	}
-	user, pass := proxy.Credentials()
+	user, pass := proxy.credentials()
 	if user == "" || len(pass) < 32 {
 		t.Fatalf("expected strong random proxy credentials, got user=%q len(pass)=%d", user, len(pass))
 	}
@@ -493,12 +493,12 @@ func TestLocalProxyAuthAndShutdownCleanup(t *testing.T) {
 		}
 	})
 
-	// 5. Close shuts down listener and is idempotent.
-	if err := proxy.Close(); err != nil {
-		t.Fatalf("proxy.Close failed: %v", err)
+	// 5. close shuts down listener and is idempotent.
+	if err := proxy.close(); err != nil {
+		t.Fatalf("proxy.close failed: %v", err)
 	}
-	if err := proxy.Close(); err != nil {
-		t.Fatalf("second proxy.Close should be idempotent, got: %v", err)
+	if err := proxy.close(); err != nil {
+		t.Fatalf("second proxy.close should be idempotent, got: %v", err)
 	}
 	if conn, err := net.DialTimeout("tcp", proxyAddr, 300*time.Millisecond); err == nil {
 		_ = conn.Close()
@@ -510,7 +510,7 @@ func TestStatusJsonWhenStopped(t *testing.T) {
 	if err := Stop(); err != nil {
 		t.Fatalf("Stop() when already stopped should succeed: %v", err)
 	}
-	var st Status
+	var st tsnetStatus
 	if err := json.Unmarshal([]byte(StatusJson()), &st); err != nil {
 		t.Fatalf("StatusJson returned invalid JSON: %v", err)
 	}

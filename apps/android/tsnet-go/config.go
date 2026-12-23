@@ -25,8 +25,8 @@ var (
 	spkiPinPattern = regexp.MustCompile(`^sha256//[A-Za-z0-9+/]{43}=?$`)
 )
 
-// Config defines the JSON configuration passed to Start(configJson).
-type Config struct {
+// tsnetConfig defines the JSON configuration passed to Start(configJson).
+type tsnetConfig struct {
 	StateDir         string `json:"stateDir"`
 	Hostname         string `json:"hostname,omitempty"`
 	ControlHost      string `json:"controlHost,omitempty"`
@@ -41,8 +41,8 @@ type Config struct {
 	StartupTimeoutMs int    `json:"startupTimeoutMs,omitempty"`
 }
 
-// Status is serialized and returned by StatusJson().
-type Status struct {
+// tsnetStatus is serialized and returned by StatusJson().
+type tsnetStatus struct {
 	Running       bool     `json:"running"`
 	State         string   `json:"state"`
 	ProxyHost     string   `json:"proxyHost,omitempty"`
@@ -57,24 +57,24 @@ type Status struct {
 	LastError     string   `json:"lastError,omitempty"`
 }
 
-// ParseAndValidateConfig decodes and validates a Start() JSON payload.
-func ParseAndValidateConfig(raw string) (Config, error) {
+// parseAndValidateConfig decodes and validates a Start() JSON payload.
+func parseAndValidateConfig(raw string) (tsnetConfig, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return Config{}, errors.New("tsnet config JSON is required")
+		return tsnetConfig{}, errors.New("tsnet config JSON is required")
 	}
-	var cfg Config
+	var cfg tsnetConfig
 	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
-		return Config{}, fmt.Errorf("invalid tsnet config JSON: %w", err)
+		return tsnetConfig{}, fmt.Errorf("invalid tsnet config JSON: %w", err)
 	}
-	if err := cfg.NormalizeAndValidate(); err != nil {
-		return Config{}, err
+	if err := cfg.normalizeAndValidate(); err != nil {
+		return tsnetConfig{}, err
 	}
 	return cfg, nil
 }
 
-// NormalizeAndValidate fills safe defaults and validates every security-relevant field.
-func (c *Config) NormalizeAndValidate() error {
+// normalizeAndValidate fills safe defaults and validates every security-relevant field.
+func (c *tsnetConfig) normalizeAndValidate() error {
 	c.StateDir = strings.TrimSpace(c.StateDir)
 	if c.StateDir == "" {
 		return errors.New("stateDir is required")
