@@ -325,10 +325,11 @@ class PairingClient(
                         // If pair-v2 carried private Tailnet bootstrap credentials, warm up embedded tsnet
                         // in the background so subsequent roaming off Wi-Fi stays seamlessly connected.
                         val tn = parsed.tailnetBootstrap
-                        if (tn != null && tsnetController != null && tsnetController.isNativeAvailable()) {
+                        val controller = tsnetController
+                        if (tn != null && controller != null && controller.isNativeAvailable()) {
                             scheduler.execute {
                                 runCatching {
-                                    tsnetController.startWithBootstrap(tn, label.ifBlank { "starhive-android" })
+                                    controller.startWithBootstrap(tn, label.ifBlank { "starhive-android" })
                                 }
                             }
                         }
@@ -347,10 +348,11 @@ class PairingClient(
                 var embeddedProxy: TsnetProxyConfig? = null
                 var tsnetError: Exception? = null
                 val tn = parsed.tailnetBootstrap
-                if (tn != null && tsnetController != null && tsnetController.isNativeAvailable()) {
+                val controller = tsnetController
+                if (tn != null && controller != null && controller.isNativeAvailable()) {
                     progressMessage = "正在接入集群网络…"
                     try {
-                        embeddedProxy = tsnetController.startWithBootstrap(
+                        embeddedProxy = controller.startWithBootstrap(
                             tn = tn,
                             hostname = label.ifBlank { "starhive-android" },
                         )
@@ -358,7 +360,7 @@ class PairingClient(
                         tsnetError = e
                     }
                 } else {
-                    embeddedProxy = tsnetController?.activeProxyConfig()
+                    embeddedProxy = controller?.activeProxyConfig()
                 }
 
                 progressMessage = "正在提交配对请求…"
