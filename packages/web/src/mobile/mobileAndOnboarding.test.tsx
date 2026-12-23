@@ -263,6 +263,52 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     }
   })
 
+  it('encodes realistic starhive-pair-v2 tokens (with and without tn) into ISO-valid QR matrices that decode back identically', () => {
+    const basePayload = {
+      v: 2,
+      workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
+      endpoints: [{ host: '100.64.0.2', port: 8445, webPort: 8443 }],
+      lanEndpoints: [{ host: '192.168.1.100', port: 8445, webPort: 8443 }],
+      serverPin: `sha256//${'A'.repeat(43)}=`,
+      inviteCode: 'AbCdEf0123456789-_AbCd',
+      expiresAt: '2026-12-23T13:00:00.000Z',
+    }
+    const lanOnlyToken = `starhive-pair-v2:${btoa(JSON.stringify(basePayload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+    expect(lanOnlyToken.length).toBeLessThanOrEqual(520)
+    const lanMatrix = encodeQrMatrix(lanOnlyToken)
+    expect(lanMatrix.size).toBeLessThanOrEqual(77) // ≤ V15
+    expect(buildQrSvgData(lanOnlyToken).path).toContain('M')
+
+    const fullPayload = {
+      ...basePayload,
+      tn: {
+        h: 'control.hive.internal',
+        ip: '203.0.113.10',
+        p: 8444,
+        pin: `sha256//${'B'.repeat(43)}=`,
+        ca: 'C'.repeat(43),
+        k: 'hskey-auth-0123456789abcdef0123456789abcdef0123456789ab',
+      },
+    }
+    const fullToken = `starhive-pair-v2:${btoa(JSON.stringify(fullPayload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+    expect(fullToken.length).toBeLessThanOrEqual(858) // ≤ V20
+    const fullMatrix = encodeQrMatrix(fullToken)
+    expect(fullMatrix.size).toBe(93) // Version 19: 19*4 + 17 = 93
+    expect(
+      verifyAndDecodeQrMatrix(
+        fullMatrix,
+        [6, 30, 58, 86],
+        [
+          [3, 113],
+          [4, 114],
+        ],
+      ),
+    ).toBe(fullToken)
+    const fullSvg = buildQrSvgData(fullToken)
+    expect(fullSvg.viewBoxSize).toBe(fullMatrix.size + 8)
+    expect(fullSvg.path).toContain('M')
+  })
+
   it('ClientOnboarding submits pairing token, renders big 6-digit SAS code, and supports cancel', async () => {
     const startDesktopPairing = vi.fn().mockResolvedValue({
       mode: 'unpaired',

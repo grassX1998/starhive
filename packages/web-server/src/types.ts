@@ -190,7 +190,7 @@ export interface WebTlsPublicInfo {
  */
 export interface ZeroHubWebController {
   getWorkspaceStatus(): WorkspaceStatusResponse
-  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse
+  createWorkspaceInvite(ttlMs?: number): WorkspaceInviteResponse | Promise<WorkspaceInviteResponse>
   approveWorkspaceJoin(
     requestId: string,
     body: WorkspaceApproveJoinRequest,

@@ -5,6 +5,7 @@ import {
   resolveRefToken,
   SYSTEM_TAG_SET,
   TAG_ADMIN,
+  TAG_CLIENT,
   TAG_DEVICE,
   TAG_HUB,
   TAG_RELAY,
@@ -45,6 +46,7 @@ export function compileTailnetPolicy(input: {
     [TAG_DEVICE]: [owner],
     [TAG_ADMIN]: [owner],
     [TAG_RELAY]: [owner],
+    [TAG_CLIENT]: [owner],
   }
   const definedCustomTags = new Set<string>()
   for (const tag of model.customTags) {
@@ -77,6 +79,14 @@ export function compileTailnetPolicy(input: {
       src: [TAG_DEVICE],
       dst: [`${TAG_DEVICE}:${TAILNET_DEFAULT_PEER_PORT}`, `${TAG_HUB}:${TAILNET_DEFAULT_PEER_PORT}`],
     },
+    {
+      action: 'accept',
+      src: [TAG_CLIENT],
+      dst: [
+        `${TAG_DEVICE}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}`,
+        `${TAG_HUB}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}`,
+      ],
+    },
     { action: 'accept', src: [TAG_ADMIN], dst: ['*:*'] },
     { action: 'accept', src: [TAG_HUB], dst: [`${TAG_DEVICE}:*`] },
     { action: 'accept', src: [TAG_HUB], dst: [`${TAG_RELAY}:${TAILNET_EGRESS_PROXY_PORT}`] },
@@ -84,7 +94,7 @@ export function compileTailnetPolicy(input: {
       action: 'accept',
       proto: 'icmp',
       src: [TAG_RELAY],
-      dst: [TAG_DEVICE, TAG_HUB, TAG_ADMIN, TAG_RELAY].map(tag => `${tag}:*`),
+      dst: [TAG_DEVICE, TAG_HUB, TAG_ADMIN, TAG_RELAY, TAG_CLIENT].map(tag => `${tag}:*`),
     },
   ]
 
@@ -250,6 +260,40 @@ export function compileTailnetPolicy(input: {
     if (deny.length > 0) {
       tests.push({ src: relayNode.hostAlias, proto: 'tcp', deny })
       tests.push({ src: relayNode.hostAlias, proto: 'udp', deny })
+    }
+  }
+  const clientNode = nodes.find(
+    n =>
+      n.kind === 'client' &&
+      n.primaryIp !== undefined &&
+      !n.sysTags.includes(TAG_ADMIN) &&
+      !n.sysTags.includes(TAG_HUB) &&
+      !n.sysTags.includes(TAG_DEVICE),
+  )
+  if (clientNode !== undefined) {
+    const accept: string[] = []
+    const deny: string[] = []
+    if (firstDev !== undefined) {
+      accept.push(
+        `${firstDev.hostAlias}:${TAILNET_DEFAULT_HUB_PORT}`,
+        `${firstDev.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`,
+      )
+      deny.push(`${firstDev.hostAlias}:22`)
+    }
+    if (hubNode !== undefined) {
+      accept.push(
+        `${hubNode.hostAlias}:${TAILNET_DEFAULT_HUB_PORT}`,
+        `${hubNode.hostAlias}:${TAILNET_DEFAULT_PEER_PORT}`,
+      )
+      deny.push(`${hubNode.hostAlias}:22`)
+    }
+    if (accept.length > 0 || deny.length > 0) {
+      tests.push({
+        src: clientNode.hostAlias,
+        proto: 'tcp',
+        ...(accept.length > 0 ? { accept } : {}),
+        ...(deny.length > 0 ? { deny } : {}),
+      })
     }
   }
 

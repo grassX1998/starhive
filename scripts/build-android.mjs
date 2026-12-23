@@ -11,11 +11,12 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { buildTsnetAar } from '../apps/android/scripts/build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from '../apps/android/scripts/sync-web.mjs'
 import { runPnpm } from './lib/common.mjs'
 
@@ -31,6 +32,7 @@ export function parseAndroidBuildArgs(argv) {
     out: 'dist/android',
     unsigned: false,
     skipWebBuild: false,
+    skipTsnetBuild: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -41,6 +43,10 @@ export function parseAndroidBuildArgs(argv) {
     }
     if (arg === '--skip-web-build') {
       opts.skipWebBuild = true
+      continue
+    }
+    if (arg === '--skip-tsnet-build') {
+      opts.skipTsnetBuild = true
       continue
     }
     const eq = arg.indexOf('=')
@@ -136,6 +142,14 @@ export async function runAndroidBuild(options) {
   }
   await syncAndroidWebAssets()
 
+  if (!options.skipTsnetBuild) {
+    const aar = await buildTsnetAar()
+    const aarMb = (aar.sizeBytes / (1024 * 1024)).toFixed(2)
+    process.stdout.write(
+      `[build-android] tsnet AAR ${aar.cached ? 'cached' : 'built'}: ${aar.outPath} (${aarMb} MB)\n`,
+    )
+  }
+
   const gradleCmd = existsSync(join(androidProjectDir, 'gradlew'))
     ? join(androidProjectDir, 'gradlew')
     : 'gradle'
@@ -183,9 +197,10 @@ export async function runAndroidBuild(options) {
   const { apkName, sha256Name } = resolveAndroidArtifactNames(version, options.unsigned)
   const destApk = join(outDir, apkName)
   await copyFile(builtApk, destApk)
+  const apkSizeBytes = statSync(destApk).size
   const sha = createHash('sha256').update(await readFile(destApk)).digest('hex')
   await writeFile(join(outDir, sha256Name), `${sha}  ${apkName}\n`, 'utf8')
-  return { version, versionCode, destApk, sha256: sha, unsigned: options.unsigned }
+  return { version, versionCode, destApk, apkSizeBytes, sha256: sha, unsigned: options.unsigned }
 }
 
 const isCli =
@@ -196,10 +211,13 @@ if (isCli) {
   const parsed = parseAndroidBuildArgs(process.argv.slice(2))
   if (parsed === undefined) {
     process.stdout.write(
-      'Usage: node scripts/build-android.mjs --version <semver> [--out dist/android] [--unsigned] [--skip-web-build]\n',
+      'Usage: node scripts/build-android.mjs --version <semver> [--out dist/android] [--unsigned] [--skip-web-build] [--skip-tsnet-build]\n',
     )
     process.exit(0)
   }
   const result = await runAndroidBuild(parsed)
-  process.stdout.write(`[build-android] built ${result.destApk} (sha256 ${result.sha256})\n`)
+  const apkMb = (result.apkSizeBytes / (1024 * 1024)).toFixed(2)
+  process.stdout.write(
+    `[build-android] built ${result.destApk} (${apkMb} MB / ${result.apkSizeBytes} bytes, sha256 ${result.sha256})\n`,
+  )
 }

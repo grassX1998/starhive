@@ -4,6 +4,7 @@ import { createEmptyTailnetPolicyModel, type TailnetRawAclRule } from '../tailne
 import {
   buildNodeViews,
   TAG_ADMIN,
+  TAG_CLIENT,
   TAG_DEVICE,
   TAG_HUB,
   TAG_RELAY,
@@ -14,6 +15,7 @@ import {
 } from './baseline.js'
 import { compileTailnetPolicy } from './compiler.js'
 import { analyzeTailnetPolicyDrift } from './drift.js'
+import { simulateTailnetConnectivity } from './simulator.js'
 
 const BASE_NODES: HeadscaleNodeLike[] = [
   {
@@ -107,11 +109,20 @@ describe('compileTailnetPolicy', () => {
     })
 
     expect(compiled.errors).toEqual([])
+    expect(compiled.policy.tagOwners[TAG_CLIENT]).toEqual(['starhive@'])
+    expect(compiled.policy.acls).toContainEqual({
+      action: 'accept',
+      src: [TAG_CLIENT],
+      dst: [
+        `${TAG_DEVICE}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}`,
+        `${TAG_HUB}:${TAILNET_DEFAULT_HUB_PORT},${TAILNET_DEFAULT_PEER_PORT}`,
+      ],
+    })
     expect(compiled.policy.acls).toContainEqual({
       action: 'accept',
       proto: 'icmp',
       src: [TAG_RELAY],
-      dst: [TAG_DEVICE, TAG_HUB, TAG_ADMIN, TAG_RELAY].map(tag => `${tag}:*`),
+      dst: [TAG_DEVICE, TAG_HUB, TAG_ADMIN, TAG_RELAY, TAG_CLIENT].map(tag => `${tag}:*`),
     })
 
     const tests = compiled.policy.tests ?? []
@@ -158,6 +169,57 @@ describe('compileTailnetPolicy', () => {
       proto: 'tcp',
       deny: ['glu-research:22', `hub-node:${TAILNET_DEFAULT_HUB_PORT}`],
     })
+  })
+
+  it('emits client-minimal policy tests and restricts tag:starhive-client to 8443/8445 in simulator', () => {
+    const withClient: HeadscaleNodeLike[] = [
+      ...BASE_NODES,
+      {
+        id: '5',
+        name: 'android-pixel',
+        givenName: 'android-pixel',
+        ipAddresses: ['100.64.0.9'],
+        online: true,
+        tags: [TAG_CLIENT],
+        availableRoutes: [],
+        approvedRoutes: [],
+        subnetRoutes: [],
+      },
+    ]
+    const nodes = buildNodeViews(withClient, [])
+    expect(nodes.find(n => n.nodeId === '5')?.kind).toBe('client')
+
+    const model = createEmptyTailnetPolicyModel()
+    const compiled = compileTailnetPolicy({ model, nodes, user: 'starhive' })
+    expect(compiled.errors).toEqual([])
+    expect(compiled.policy.tests).toContainEqual({
+      src: 'android-pixel',
+      proto: 'tcp',
+      accept: [
+        `glu-research:${TAILNET_DEFAULT_HUB_PORT}`,
+        `glu-research:${TAILNET_DEFAULT_PEER_PORT}`,
+        `hub-node:${TAILNET_DEFAULT_HUB_PORT}`,
+        `hub-node:${TAILNET_DEFAULT_PEER_PORT}`,
+      ],
+      deny: ['glu-research:22', 'hub-node:22'],
+    })
+
+    // 仿真器：允许 8443 / 8445，拒绝 22 与任意业务端口
+    expect(
+      simulateTailnetConnectivity({ model, nodes, srcNodeId: '5', dstNodeId: '2', port: 8443, proto: 'tcp' }).allowed,
+    ).toBe(true)
+    expect(
+      simulateTailnetConnectivity({ model, nodes, srcNodeId: '5', dstNodeId: '2', port: 8445, proto: 'tcp' }).allowed,
+    ).toBe(true)
+    expect(
+      simulateTailnetConnectivity({ model, nodes, srcNodeId: '5', dstNodeId: '1', port: 8443, proto: 'tcp' }).allowed,
+    ).toBe(true)
+    expect(
+      simulateTailnetConnectivity({ model, nodes, srcNodeId: '5', dstNodeId: '2', port: 22, proto: 'tcp' }).allowed,
+    ).toBe(false)
+    expect(
+      simulateTailnetConnectivity({ model, nodes, srcNodeId: '5', dstNodeId: '4', port: 10808, proto: 'tcp' }).allowed,
+    ).toBe(false)
   })
 
   it('warns and skips relay+admin hybrid node as pure relay deny sample', () => {

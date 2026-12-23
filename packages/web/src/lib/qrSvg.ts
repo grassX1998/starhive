@@ -1,7 +1,7 @@
 /**
- * 零外部依赖轻量 ISO/IEC 18004 QR Code 编码器（Byte 模式，ECC-L，Version 1–20）：
- * - 最大支持 858 字节载荷，完整覆盖多 endpoint `starhive-pair-v1:<base64url>` 配对令牌；
- * - 输出纯 SVG 路径字符串与布尔矩阵，供管理端设置页弹窗渲染给 Android 扫码入域。
+ * 零外部依赖轻量 ISO/IEC 18004 QR Code 编码器（Byte 模式，ECC-L，Version 1–22）：
+ * - 最大支持 1003 字节载荷，完整覆盖 `starhive-pair-v2:<base64url>`（含紧凑 `tn` + `lanEndpoints`）与 `v1` 配对令牌；
+ * - 输出纯 SVG 路径字符串与布尔矩阵，供管理端设置页与添加设备弹窗渲染给桌面/Android 扫码入域。
  */
 
 interface QrVersionSpec {
@@ -12,7 +12,7 @@ interface QrVersionSpec {
   alignment: readonly number[]
 }
 
-// ISO/IEC 18004 Table 9 (ECC Level L, Versions 1..20)
+// ISO/IEC 18004 Table 9 (ECC Level L, Versions 1..22)
 const QR_SPECS: readonly QrVersionSpec[] = [
   { version: 1, totalDataBytes: 19, ecPerBlock: 7, blocks: [[1, 19]], alignment: [] },
   { version: 2, totalDataBytes: 34, ecPerBlock: 10, blocks: [[1, 34]], alignment: [6, 18] },
@@ -34,6 +34,8 @@ const QR_SPECS: readonly QrVersionSpec[] = [
   { version: 18, totalDataBytes: 721, ecPerBlock: 30, blocks: [[5, 120], [1, 121]], alignment: [6, 30, 56, 82] },
   { version: 19, totalDataBytes: 795, ecPerBlock: 28, blocks: [[3, 113], [4, 114]], alignment: [6, 30, 58, 86] },
   { version: 20, totalDataBytes: 861, ecPerBlock: 28, blocks: [[3, 107], [5, 108]], alignment: [6, 34, 62, 90] },
+  { version: 21, totalDataBytes: 932, ecPerBlock: 28, blocks: [[4, 116], [4, 117]], alignment: [6, 28, 50, 72, 94] },
+  { version: 22, totalDataBytes: 1006, ecPerBlock: 28, blocks: [[2, 111], [7, 112]], alignment: [6, 26, 50, 74, 98] },
 ]
 
 // GF(256) with primitive polynomial 0x11d

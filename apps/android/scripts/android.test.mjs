@@ -28,6 +28,14 @@ import {
   resolveAndroidArtifactNames,
   validateAndroidSigningEnv,
 } from '../../../scripts/build-android.mjs'
+import { TAILSCALE_VERSION } from '../../../scripts/net/constants.mjs'
+import {
+  TSNET_OMIT_TAGS,
+  buildGomobileBindArgs,
+  buildTsnetAar,
+  computeTsnetSourceHash,
+  parseBuildTsnetArgs,
+} from './build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from './sync-web.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -78,7 +86,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       out: 'dist/apk',
       unsigned: true,
       skipWebBuild: false,
+      skipTsnetBuild: false,
     })
+    expect(parseAndroidBuildArgs(['--skip-tsnet-build'])?.skipTsnetBuild).toBe(true)
     expect(() => parseAndroidBuildArgs(['--version', 'not-semver'])).toThrow(/invalid --version/)
     expect(() => parseAndroidBuildArgs(['--unknown', '1'])).toThrow(/unknown option/)
 
@@ -497,5 +507,57 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('applySystemBarAppearance(')
     expect(mainKt).toContain('Configuration.UI_MODE_NIGHT_MASK')
     expect(mainKt).toContain('document.documentElement.dataset.scheme')
+  })
+
+  it('pins tsnet-go to TAILSCALE_VERSION, validates AAR build script caching, and wires CI/Gradle', async () => {
+    const goMod = readFileSync(join(androidDir, 'tsnet-go/go.mod'), 'utf8')
+    expect(goMod).toContain(`tailscale.com v${TAILSCALE_VERSION}`)
+
+    const parsed = parseBuildTsnetArgs(['--out', 'tmp/out.aar', '--force'])
+    expect(parsed?.force).toBe(true)
+    expect(parsed?.out.endsWith('tmp/out.aar')).toBe(true)
+    expect(() => parseBuildTsnetArgs(['--bogus', '1'])).toThrow(/unknown option/)
+
+    const bindArgs = buildGomobileBindArgs('/tmp/tsnet-go.aar')
+    expect(bindArgs).toContain('-target=android/arm64')
+    expect(bindArgs).toContain('-androidapi=26')
+    expect(bindArgs).toContain('-ldflags=-s -w')
+    expect(bindArgs.some(arg => arg.startsWith('-tags=') && arg.includes('ts_omit_ssh'))).toBe(true)
+    expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_netstack')
+    expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_bakedroots')
+
+    // Verify source-hash cache short-circuits rebuild when AAR and stamp match
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-tsnet-cache-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+    const fakeGoDir = join(tmp, 'go-src')
+    mkdirSync(fakeGoDir, { recursive: true })
+    writeFileSync(join(fakeGoDir, 'go.mod'), 'module example.com/test\n')
+    writeFileSync(join(fakeGoDir, 'bridge.go'), 'package tsnetbridge\n')
+    const outAar = join(tmp, 'tsnet-go.aar')
+    const hash = computeTsnetSourceHash(fakeGoDir)
+    writeFileSync(outAar, 'fake-aar-bytes')
+    writeFileSync(`${outAar}.input-sha256`, `${hash}\n`)
+
+    const cachedResult = await buildTsnetAar({ goDir: fakeGoDir, out: outAar })
+    expect(cachedResult.cached).toBe(true)
+    expect(cachedResult.inputHash).toBe(hash)
+
+    // Gradle optional AAR wiring & ProGuard keep rules & Kotlin wrapper
+    const buildGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')
+    expect(buildGradle).toContain("file('libs/tsnet-go.aar')")
+    expect(buildGradle).toContain('if (tsnetAarFile.exists())')
+
+    const proguard = readFileSync(join(androidDir, 'android/app/proguard-rules.pro'), 'utf8')
+    expect(proguard).toContain('-keep class dev.starhive.app.tsnet.**')
+    expect(proguard).toContain('-keep class go.**')
+
+    const engineKt = readFileSync(join(kotlinDir, 'TsnetEngine.kt'), 'utf8')
+    expect(engineKt).toContain('dev.starhive.app.tsnet.tsnetbridge.Tsnetbridge')
+    expect(engineKt).toContain('fun notifyNetworkChanged()')
+
+    const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseYml).toContain('apps/android/scripts/build-tsnet-aar.mjs')
+    expect(releaseYml).toContain('gomobile init')
+    expect(releaseYml).toContain('Android APK Size')
   })
 })

@@ -157,15 +157,23 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     }
   }, [isPending, refreshStatus])
 
+  const normalizePairingPrefix = (compact: string): string | null => {
+    const lower = compact.toLowerCase()
+    for (const prefix of ['starhive-pair-v2:', 'starhive-pair-v1:']) {
+      if (lower.startsWith(prefix)) {
+        return `${prefix}${compact.slice(prefix.length)}`
+      }
+    }
+    return null
+  }
+
   const submitToken = async (rawToken: string): Promise<void> => {
     const compact = rawToken.replace(/\s+/g, '')
     if (!compact) {
       setErrorText('请先粘贴已登录设备生成的配对码')
       return
     }
-    const normalized = compact.toLowerCase().startsWith('starhive-pair-v1:')
-      ? `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
-      : compact
+    const normalized = normalizePairingPrefix(compact) ?? compact
     setBusy(true)
     setErrorText(null)
     try {
@@ -190,11 +198,11 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
       const scanned = await bridge.scanQrCode()
       if (!scanned) return
       const compact = scanned.replace(/\s+/g, '')
-      if (!compact.toLowerCase().startsWith('starhive-pair-v1:')) {
+      const normalized = normalizePairingPrefix(compact)
+      if (normalized === null) {
         setErrorText('未识别到有效的 Starhive 配对二维码，请扫描主节点「添加设备」中的配对二维码')
         return
       }
-      const normalized = `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
       setPairingToken(normalized)
       await submitToken(normalized)
     } catch (error) {

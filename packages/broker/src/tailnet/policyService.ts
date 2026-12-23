@@ -17,6 +17,8 @@ import {
   type DeviceSummary,
   type HeadscaleNodeLike,
   type TailnetControlMode,
+  type TailnetIssueClientPreAuthKeyRequest,
+  type TailnetIssueClientPreAuthKeyResponse,
   type TailnetNodeView,
   type TailnetPolicyCheckGate,
   type TailnetPolicyModel,
@@ -34,7 +36,8 @@ import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
-import { BrokerHeadscaleClient, BrokerHeadscaleError } from './headscaleClient.js'
+import { issueClientTailnetPreAuthKey } from './clientPreAuth.js'
+import { BrokerHeadscaleClient, BrokerHeadscaleError, type TailnetControlMetadata } from './headscaleClient.js'
 
 export const WORKSPACE_TAILNET_POLICY_KEY = 'tailnet.policy'
 const MAX_HISTORY_REVISIONS = 50
@@ -77,6 +80,8 @@ function formatPolicyForDiff(raw: string): string {
 
 export interface BrokerTailnetPolicyServiceOptions {
   root: string
+  home?: string
+  controlMetadata?: TailnetControlMetadata
   selfDeviceId: string
   hostname: string
   client: BrokerHeadscaleClient
@@ -94,6 +99,9 @@ export interface BrokerTailnetPolicyServiceOptions {
  * - 复用 `@starhive/protocol` 统一编译器与四道安全门禁，发布后同步回写 Workspace NS2 供全网对等节点共享。
  */
 export class BrokerTailnetPolicyService {
+  private readonly root: string
+  private readonly home?: string
+  private readonly explicitControlMetadata?: TailnetControlMetadata
   private readonly historyPath: string
   private readonly selfDeviceId: string
   private readonly hostname: string
@@ -106,6 +114,9 @@ export class BrokerTailnetPolicyService {
   private mutationChain: Promise<void> = Promise.resolve()
 
   constructor(options: BrokerTailnetPolicyServiceOptions) {
+    this.root = options.root
+    this.home = options.home
+    this.explicitControlMetadata = options.controlMetadata
     this.historyPath = join(options.root, 'state', 'tailnet-policy-history.json')
     this.selfDeviceId = options.selfDeviceId
     this.hostname = options.hostname
@@ -612,6 +623,19 @@ export class BrokerTailnetPolicyService {
       dstNodeId: req.dstNodeId,
       port: req.port,
       proto: req.proto,
+    })
+  }
+
+  /** 签发绑定 `tag:starhive-client` 的一次性 preAuthKey 与控制面元数据（仅限已入域活跃节点）。 */
+  issueClientPreAuthKey(
+    req: TailnetIssueClientPreAuthKeyRequest,
+    callerDeviceId: string,
+  ): Promise<TailnetIssueClientPreAuthKeyResponse> {
+    return issueClientTailnetPreAuthKey({
+      client: this.client, root: this.root, workspace: this.workspace, callerDeviceId, now: this.now, logger: this.logger,
+      ...(this.home !== undefined ? { home: this.home } : {}),
+      ...(this.explicitControlMetadata !== undefined ? { explicitControlMetadata: this.explicitControlMetadata } : {}),
+      ...(req.ttlMs !== undefined ? { ttlMs: req.ttlMs } : {}),
     })
   }
 }

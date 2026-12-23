@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
-import { portSchema } from './common.js'
+import { portSchema, timestampSchema } from './common.js'
+import { spkiPinSchema } from './workspaceRest.js'
 
 /** 系统保留身份标签（只读锁定，不可移除或覆盖）。 */
 export const TAILNET_SYSTEM_TAGS = [
@@ -8,11 +9,12 @@ export const TAILNET_SYSTEM_TAGS = [
   'tag:starhive-device',
   'tag:starhive-admin',
   'tag:starhive-relay',
+  'tag:starhive-client',
 ] as const
 
 export type TailnetSystemTag = (typeof TAILNET_SYSTEM_TAGS)[number]
 
-export const tailnetNodeKindSchema = z.enum(['hub', 'device', 'admin', 'relay', 'other'])
+export const tailnetNodeKindSchema = z.enum(['hub', 'device', 'admin', 'relay', 'client', 'other'])
 export type TailnetNodeKind = z.infer<typeof tailnetNodeKindSchema>
 
 export const tailnetControlModeSchema = z.enum(['database', 'file', 'unavailable'])
@@ -250,6 +252,34 @@ export const tailnetPolicySimulateResponseSchema = z.object({
   matchedRule: z.string(),
 })
 export type TailnetPolicySimulateResponse = z.infer<typeof tailnetPolicySimulateResponseSchema>
+
+/** 跨节点受控 RPC `tailnet.issueClientPreAuthKey` 请求体（标签强制服务端锁定为 `tag:starhive-client`，拒绝调用方指定）。 */
+export const tailnetIssueClientPreAuthKeyRequestSchema = z
+  .object({
+    /** 可选过期时长（毫秒），服务端强制钳制 ≤ 15 分钟。 */
+    ttlMs: z.number().int().positive().max(15 * 60_000).optional(),
+  })
+  .strict()
+export type TailnetIssueClientPreAuthKeyRequest = z.infer<
+  typeof tailnetIssueClientPreAuthKeyRequestSchema
+>
+
+/** 跨节点受控 RPC `tailnet.issueClientPreAuthKey` 响应体（含控制面元数据与一次性 preAuthKey）。 */
+export const tailnetIssueClientPreAuthKeyResponseSchema = z
+  .object({
+    controlHost: z.string().min(1).max(255),
+    controlIp: z.string().min(1).max(64),
+    controlPort: portSchema,
+    controlPin: spkiPinSchema,
+    /** 私有 CA X.509 DER SHA-256（32B base64url，无填充）。 */
+    caSha256: z.string().regex(/^[A-Za-z0-9_-]{43,44}$/),
+    preAuthKey: z.string().min(1).max(512),
+    expiresAt: timestampSchema,
+  })
+  .strict()
+export type TailnetIssueClientPreAuthKeyResponse = z.infer<
+  typeof tailnetIssueClientPreAuthKeyResponseSchema
+>
 
 export function createEmptyTailnetPolicyModel(): TailnetPolicyModel {
   return {
