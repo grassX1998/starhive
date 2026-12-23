@@ -159,7 +159,7 @@ export const proxyUrlSchema = z
 export const portSchema = z.number().int().min(1).max(65535)
 
 /** 标准 `{ ok: true }` 确认响应体。 */
-export const okResponseSchema = z.object({ ok: z.literal(true) }).strict()
+export const okResponseSchema = z.object({ ok: z.literal(true) })
 
 /**
  * 标准 base64（含 padding）且编码后长度不超过分块预算。

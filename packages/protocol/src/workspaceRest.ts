@@ -96,55 +96,49 @@ export const workspacePairingTokenPayloadSchema = z.union([
 export type WorkspacePairingTokenPayload = z.infer<typeof workspacePairingTokenPayloadSchema>
 
 /** Workspace 成员展示项（GET /api/workspace/status）。 */
-export const workspaceMemberViewSchema = z
-  .object({
-    deviceId: nonEmptyStringSchema,
-    label: nonEmptyStringSchema,
-    role: workspaceRoleSchema,
-    deviceKind: deviceKindSchema.optional(),
-    revoked: z.boolean(),
-    approvedAt: timestampSchema,
-    approvedBy: nonEmptyStringSchema,
-  })
-  .strict()
+export const workspaceMemberViewSchema = z.object({
+  deviceId: nonEmptyStringSchema,
+  label: nonEmptyStringSchema,
+  role: workspaceRoleSchema,
+  deviceKind: deviceKindSchema.optional(),
+  revoked: z.boolean(),
+  approvedAt: timestampSchema,
+  approvedBy: nonEmptyStringSchema,
+})
 
 export type WorkspaceMemberView = z.infer<typeof workspaceMemberViewSchema>
 
 /** Workspace 待审批入域请求展示项（NS3）。 */
-export const workspacePendingJoinViewSchema = z
-  .object({
-    requestId: nonEmptyStringSchema,
-    deviceId: nonEmptyStringSchema,
-    hostname: nonEmptyStringSchema,
-    os: nonEmptyStringSchema,
-    arch: nonEmptyStringSchema,
-    deviceKind: deviceKindSchema.optional(),
-    sasCode: z.string().regex(/^\d{6}$/),
-    signPubKey: nonEmptyStringSchema,
-    boxPubKey: nonEmptyStringSchema,
-    createdAt: timestampSchema,
-    expiresAt: timestampSchema,
-  })
-  .strict()
+export const workspacePendingJoinViewSchema = z.object({
+  requestId: nonEmptyStringSchema,
+  deviceId: nonEmptyStringSchema,
+  hostname: nonEmptyStringSchema,
+  os: nonEmptyStringSchema,
+  arch: nonEmptyStringSchema,
+  deviceKind: deviceKindSchema.optional(),
+  sasCode: z.string().regex(/^\d{6}$/),
+  signPubKey: nonEmptyStringSchema,
+  boxPubKey: nonEmptyStringSchema,
+  createdAt: timestampSchema,
+  expiresAt: timestampSchema,
+})
 
 export type WorkspacePendingJoinView = z.infer<typeof workspacePendingJoinViewSchema>
 
 /** GET /api/workspace/status：当前节点 Zero-Hub 工作区成员、角色与待审批队列。 */
-export const workspaceStatusResponseSchema = z
-  .object({
-    workspaceId: workspaceIdSchema,
-    deviceId: nonEmptyStringSchema,
-    role: z.enum(['root', 'member', 'revoked', 'unknown']),
-    canWrite: z.boolean(),
-    isRoot: z.boolean(),
-    configEpoch: z.number().int().positive(),
-    memberCount: z.number().int().nonnegative(),
-    revokedCount: z.number().int().nonnegative(),
-    pendingJoinCount: z.number().int().nonnegative(),
-    members: z.array(workspaceMemberViewSchema),
-    pendingRequests: z.array(workspacePendingJoinViewSchema),
-  })
-  .strict()
+export const workspaceStatusResponseSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  deviceId: nonEmptyStringSchema,
+  role: z.enum(['root', 'member', 'revoked', 'unknown']),
+  canWrite: z.boolean(),
+  isRoot: z.boolean(),
+  configEpoch: z.number().int().positive(),
+  memberCount: z.number().int().nonnegative(),
+  revokedCount: z.number().int().nonnegative(),
+  pendingJoinCount: z.number().int().nonnegative(),
+  members: z.array(workspaceMemberViewSchema),
+  pendingRequests: z.array(workspacePendingJoinViewSchema),
+})
 
 export type WorkspaceStatusResponse = z.infer<typeof workspaceStatusResponseSchema>
 
@@ -155,19 +149,17 @@ export const workspaceInviteRequestSchema = z
   })
   .strict()
 
-export const workspaceInviteResponseSchema = z
-  .object({
-    workspaceId: workspaceIdSchema,
-    inviteCode: boundedSecretSchema,
-    inviteHash: boundedSecretSchema,
-    expiresAt: timestampSchema,
-    /** 一体化配对令牌（`starhive-pair-v2:<base64url>`，兼容 `v1`），可直接复制或渲染二维码供桌面/Android 配对。 */
-    pairingToken: boundedTokenSchema.optional(),
-    serverPin: spkiPinSchema.optional(),
-    endpoints: z.array(pairingEndpointSchema).max(8).optional(),
-    lanEndpoints: z.array(pairingEndpointSchema).max(8).optional(),
-  })
-  .strict()
+export const workspaceInviteResponseSchema = z.object({
+  workspaceId: workspaceIdSchema,
+  inviteCode: boundedSecretSchema,
+  inviteHash: boundedSecretSchema,
+  expiresAt: timestampSchema,
+  /** 一体化配对令牌（`starhive-pair-v2:<base64url>`，兼容 `v1`），可直接复制或渲染二维码供桌面/Android 配对。 */
+  pairingToken: boundedTokenSchema.optional(),
+  serverPin: spkiPinSchema.optional(),
+  endpoints: z.array(pairingEndpointSchema).max(8).optional(),
+  lanEndpoints: z.array(pairingEndpointSchema).max(8).optional(),
+})
 
 export type WorkspaceInviteResponse = z.infer<typeof workspaceInviteResponseSchema>
 
@@ -181,87 +173,69 @@ export const workspacePairSubmitRequestSchema = z
 
 export type WorkspacePairSubmitRequest = z.infer<typeof workspacePairSubmitRequestSchema>
 
-export const workspacePairSubmitResponseSchema = z
-  .object({
-    requestId: z.string().min(1).max(128),
-    sasCode: z.string().regex(/^\d{6}$/),
-    status: z.literal('pending'),
-    expiresAt: timestampSchema,
-    pollToken: boundedSecretSchema,
-  })
-  .strict()
+export const workspacePairSubmitResponseSchema = z.object({
+  requestId: z.string().min(1).max(128),
+  sasCode: z.string().regex(/^\d{6}$/),
+  status: z.literal('pending'),
+  expiresAt: timestampSchema,
+  pollToken: boundedSecretSchema,
+})
 
 export type WorkspacePairSubmitResponse = z.infer<typeof workspacePairSubmitResponseSchema>
 
 /** GET /peer/pair/status/:requestId（凭 Bearer pollToken 轮询审批结果，approved 时一次性下发快照）。 */
 export const workspacePairStatusResponseSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('pending'),
-      sasCode: z.string().regex(/^\d{6}$/),
-      expiresAt: timestampSchema,
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('rejected'),
-      reason: z.string().max(256).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('expired'),
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('approved'),
-      role: z.enum(['member', 'trusted', 'untrusted']),
-      snapshot: workspaceSnapshotSchema,
-      trustKeys: z.array(nonEmptyStringSchema),
-    })
-    .strict(),
+  z.object({
+    status: z.literal('pending'),
+    sasCode: z.string().regex(/^\d{6}$/),
+    expiresAt: timestampSchema,
+  }),
+  z.object({
+    status: z.literal('rejected'),
+    reason: z.string().max(256).optional(),
+  }),
+  z.object({
+    status: z.literal('expired'),
+  }),
+  z.object({
+    status: z.literal('approved'),
+    role: z.enum(['member', 'trusted', 'untrusted']),
+    snapshot: workspaceSnapshotSchema,
+    trustKeys: z.array(nonEmptyStringSchema),
+  }),
 ])
 
 export type WorkspacePairStatusResponse = z.infer<typeof workspacePairStatusResponseSchema>
 
 /** 桌面/移动宿主配对向导本地状态（GET /api/desktop/status）。 */
 export const desktopPairingStateSchema = z.discriminatedUnion('phase', [
-  z.object({ phase: z.literal('idle') }).strict(),
-  z
-    .object({
-      phase: z.literal('pending'),
-      requestId: nonEmptyStringSchema,
-      sasCode: z.string().regex(/^\d{6}$/),
-      workspaceId: workspaceIdSchema,
-      expiresAt: timestampSchema,
-    })
-    .strict(),
-  z
-    .object({
-      phase: z.literal('approved'),
-      workspaceId: workspaceIdSchema,
-      deviceId: nonEmptyStringSchema,
-      role: workspaceRoleSchema,
-    })
-    .strict(),
-  z
-    .object({
-      phase: z.literal('failed'),
-      message: nonEmptyStringSchema,
-    })
-    .strict(),
+  z.object({ phase: z.literal('idle') }),
+  z.object({
+    phase: z.literal('pending'),
+    requestId: nonEmptyStringSchema,
+    sasCode: z.string().regex(/^\d{6}$/),
+    workspaceId: workspaceIdSchema,
+    expiresAt: timestampSchema,
+  }),
+  z.object({
+    phase: z.literal('approved'),
+    workspaceId: workspaceIdSchema,
+    deviceId: nonEmptyStringSchema,
+    role: workspaceRoleSchema,
+  }),
+  z.object({
+    phase: z.literal('failed'),
+    message: nonEmptyStringSchema,
+  }),
 ])
 
 export type DesktopPairingState = z.infer<typeof desktopPairingStateSchema>
 
-export const desktopStatusResponseSchema = z
-  .object({
-    mode: z.enum(['paired', 'unpaired', 'attached']),
-    localBrokerAvailable: z.boolean(),
-    pairing: desktopPairingStateSchema,
-  })
-  .strict()
+export const desktopStatusResponseSchema = z.object({
+  mode: z.enum(['paired', 'unpaired', 'attached']),
+  localBrokerAvailable: z.boolean(),
+  pairing: desktopPairingStateSchema,
+})
 
 export type DesktopStatusResponse = z.infer<typeof desktopStatusResponseSchema>
 
@@ -300,13 +274,11 @@ export const workspaceApproveJoinRequestSchema = z
 
 export type WorkspaceApproveJoinRequest = z.infer<typeof workspaceApproveJoinRequestSchema>
 
-export const workspaceApproveJoinResponseSchema = z
-  .object({
-    approved: z.literal(true),
-    deviceId: nonEmptyStringSchema,
-    role: z.literal('member'),
-  })
-  .strict()
+export const workspaceApproveJoinResponseSchema = z.object({
+  approved: z.literal(true),
+  deviceId: nonEmptyStringSchema,
+  role: z.literal('member'),
+})
 
 export type WorkspaceApproveJoinResponse = z.infer<typeof workspaceApproveJoinResponseSchema>
 
@@ -317,12 +289,10 @@ export const workspaceRejectJoinRequestSchema = z
   })
   .strict()
 
-export const workspaceRejectJoinResponseSchema = z
-  .object({
-    rejected: z.literal(true),
-    requestId: nonEmptyStringSchema,
-  })
-  .strict()
+export const workspaceRejectJoinResponseSchema = z.object({
+  rejected: z.literal(true),
+  requestId: nonEmptyStringSchema,
+})
 
 export type WorkspaceRejectJoinResponse = z.infer<typeof workspaceRejectJoinResponseSchema>
 
@@ -333,11 +303,9 @@ export const workspaceRevokeMemberRequestSchema = z
   })
   .strict()
 
-export const workspaceRevokeMemberResponseSchema = z
-  .object({
-    revoked: z.literal(true),
-    deviceId: nonEmptyStringSchema,
-  })
-  .strict()
+export const workspaceRevokeMemberResponseSchema = z.object({
+  revoked: z.literal(true),
+  deviceId: nonEmptyStringSchema,
+})
 
 export type WorkspaceRevokeMemberResponse = z.infer<typeof workspaceRevokeMemberResponseSchema>
