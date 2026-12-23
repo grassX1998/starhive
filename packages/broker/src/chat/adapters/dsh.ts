@@ -494,7 +494,7 @@ class DshEngineAdapter implements EngineAdapter {
     const sig = JSON.stringify(items)
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig
-    this.queue.push({ type: 'todo', items })
+    this.emit({ type: 'todo', items })
   }
 
   private flushReasoning(): void {
@@ -525,7 +525,7 @@ class DshEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`dsh 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.emit({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
@@ -571,10 +571,10 @@ class DshEngineAdapter implements EngineAdapter {
     if (!this.closing && (code === null || code !== 0)) {
       const suffix = tail.length > 0 ? `：${tail}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({
+      this.emit({
         type: 'error',
         kind: 'engine',
-        message: this.redact(`dsh 引擎异常退出（code ${label}）${suffix}`),
+        message: `dsh 引擎异常退出（code ${label}）${suffix}`,
       })
     }
     this.queue.push({ type: 'exited', code })

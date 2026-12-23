@@ -98,7 +98,7 @@ class CodexEngineAdapter implements EngineAdapter {
     getMode: () => this.mode,
     isActive: () => !this.closed && !this.exitEmitted,
     request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.pushEvent(event),
   })
   private readonly titles: CodexTitleGenerator
   private readonly childHistoryReader = new CodexChildHistoryReader((childThreadId, includeTurns) =>
@@ -151,7 +151,7 @@ class CodexEngineAdapter implements EngineAdapter {
       getModel: () => this.model,
       isActive: () => !this.closed && !this.exitEmitted,
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
-      emitEvent: event => this.queue.push(event),
+      emitEvent: event => this.pushEvent(event),
       ...(options.titleFallbackDelayMs !== undefined ? { fallbackDelayMs: options.titleFallbackDelayMs } : {}),
       ...(options.titleGenerateTimeoutMs !== undefined ? { generateTimeoutMs: options.titleGenerateTimeoutMs } : {}),
     })
@@ -454,10 +454,10 @@ class CodexEngineAdapter implements EngineAdapter {
       this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
-        this.queue.push({
+        this.pushEvent({
           type: 'error',
           kind: 'engine',
-          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
+          message: `排队消息发送失败：${(error as Error).message}`,
         })
       }
       return
@@ -487,7 +487,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`codex 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.pushEvent({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
@@ -521,10 +521,10 @@ class CodexEngineAdapter implements EngineAdapter {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({
+      this.pushEvent({
         type: 'error',
         kind: 'engine',
-        message: this.redact(`codex 引擎异常退出（code ${label}）${suffix}`),
+        message: `codex 引擎异常退出（code ${label}）${suffix}`,
       })
     }
     this.queue.push({ type: 'exited', code })
@@ -597,7 +597,7 @@ class CodexEngineAdapter implements EngineAdapter {
             startedAt: Date.now(),
           }
         }
-        this.queue.push({
+        this.pushEvent({
           type: 'reasoning_delta',
           text: delta,
           blockId: this.activeReasoning.blockId,

@@ -95,7 +95,7 @@ class AgyEngineAdapter implements EngineAdapter {
     writeLine: message => this.rpc.writeLine(message),
     writeLineAwait: message => this.rpc.writeLineAwait(message),
     dispatchSend: payload => this.dispatchSend(payload),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.redactionGuard.emit(event),
   })
   private readonly pendingQueue = new AdapterPendingQueue({ engineLabel: 'agy', previewLimit: QUEUE_PREVIEW_LIMIT })
   private readonly turnRetryBudget: TransientTurnRetryBudget
@@ -441,7 +441,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.interruptingForSend = false
     this.flushReasoning()
     if (turn.text.length > 0) {
-      this.queue.push({ type: 'assistant_message', text: turn.text })
+      this.redactionGuard.emit({ type: 'assistant_message', text: turn.text })
       turn.text = ''
       turn.hasEmittedAssistantMessage = true
     }
@@ -476,7 +476,7 @@ class AgyEngineAdapter implements EngineAdapter {
       this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
-        this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`排队消息发送失败：${(error as Error).message}`) })
+        this.redactionGuard.emit({ type: 'error', kind: 'engine', message: `排队消息发送失败：${(error as Error).message}` })
       }
       return
     }
@@ -509,7 +509,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`agy 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.redactionGuard.emit({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void { this.rpc.flushStdout(); this.emitExit(code) }
@@ -546,7 +546,7 @@ class AgyEngineAdapter implements EngineAdapter {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`agy 引擎异常退出（code ${label}）${suffix}`) })
+      this.redactionGuard.emit({ type: 'error', kind: 'engine', message: `agy 引擎异常退出（code ${label}）${suffix}` })
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
@@ -603,7 +603,7 @@ class AgyEngineAdapter implements EngineAdapter {
         if (this.activeReasoning === null) {
           this.activeReasoning = { blockId: `think-${++this.reasoningCounter}`, startedAt: Date.now() }
         }
-        this.queue.push({ type: 'reasoning_delta', text, blockId: this.activeReasoning.blockId })
+        this.redactionGuard.emit({ type: 'reasoning_delta', text, blockId: this.activeReasoning.blockId })
       },
       flushReasoning: () => this.flushReasoning(),
       emitTodo: items => this.emitTodo(items),
@@ -630,7 +630,7 @@ class AgyEngineAdapter implements EngineAdapter {
     const sig = JSON.stringify(items)
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig
-    this.queue.push({ type: 'todo', items })
+    this.redactionGuard.emit({ type: 'todo', items })
   }
 
   private redact(text: string): string { return redactSecrets(text, this.secretValues) }
