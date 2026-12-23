@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 偏心日食铂金光环（严格位于 66dp 安全圆内） -->
+    <path android:pathData="M 80.638 47.169 A 27.5 27.5 0 1 1 60.831 27.362 A 21.5 21.5 0 1 0 80.638 47.169 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="26.5"
+                android:startY="81.5"
+                android:endX="81.5"
+                android:endY="26.5">
+                <item android:color="#FF64748B" android:offset="0.0" />
+                <item android:color="#FFE2E8F0" android:offset="0.45" />
+                <item android:color="#FFFFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 细微完整轨道暗线 -->
+    <path
+        android:pathData="M54,26.8A27.2,27.2 0 1,1 54,81.2A27.2,27.2 0 1,1 54,26.8Z"
+        android:strokeWidth="1"
+        android:strokeColor="#29FFFFFF" />
+    <!-- 右上悬浮冷蓝高光主星 -->
+    <path android:pathData="M69.5,30.7A7.8,7.8 0 1,1 69.5,46.3A7.8,7.8 0 1,1 69.5,30.7Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="67.16"
+                android:centerY="36.16"
+                android:gradientRadius="10.14">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFBAE6FD" android:offset="0.6" />
+                <item android:color="#FF38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

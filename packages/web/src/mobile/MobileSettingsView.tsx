@@ -3,18 +3,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
+import { useResolvedScheme } from '../hooks/useScheme'
 import {
   getClientBridge,
   type DesktopUpdateState,
   type TailnetProbeInfo,
 } from '../lib/clientBridge'
-import {
-  DEFAULT_DARK_THEME_ID,
-  DEFAULT_LIGHT_THEME_ID,
-  applyThemeToDocument,
-  resolveActiveTheme,
-  selectTheme,
-} from '../theme'
+import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
 
 export interface MobileSettingsViewProps {
@@ -33,10 +28,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
   const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
   const [probingTailnet, setProbingTailnet] = useState(false)
-  const [appearance, setAppearance] = useState<'dark' | 'light'>(() => {
-    const scheme = document.documentElement.dataset['scheme']
-    return scheme === 'light' ? 'light' : 'dark'
-  })
+  const appearance = useResolvedScheme()
 
   const runTailnetProbe = useCallback(async (): Promise<void> => {
     setProbingTailnet(true)
@@ -59,10 +51,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   }, [runTailnetProbe])
 
   const handleTheme = (next: 'dark' | 'light'): void => {
-    setAppearance(next)
-    selectTheme(next, next === 'dark' ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID)
-    applyThemeToDocument(resolveActiveTheme(next))
-    bridge.syncStatusBarTheme(next)
+    setSchemePref(next)
     props.onToast(`已切换为${next === 'dark' ? '深色' : '浅色'}主题`)
   }
 

@@ -84,7 +84,9 @@ describe('SettingsThemeSection 外观与主题插件界面', () => {
     expect(localStorage.getItem('starhive.iconTheme')).toBe('luminous')
     const favicon = document.getElementById('starhive-favicon') as HTMLLinkElement | null
     expect(favicon?.href).toContain('data:image/svg+xml')
-    expect(decodeURIComponent(favicon?.href ?? '')).toContain('#2b2152')
+    const decodedFavicon = decodeURIComponent(favicon?.href ?? '')
+    expect(decodedFavicon).toContain('#141e3b')
+    expect(decodedFavicon).toContain('#38bdf8')
     expectNoForbiddenWords()
   })
 })

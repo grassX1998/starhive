@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   getActiveTheme,
@@ -230,4 +230,52 @@ describe('主题插件引擎（L0）', () => {
     expect(document.documentElement.dataset.theme).toBe(DEFAULT_DARK_THEME_ID)
     expect(document.documentElement.style.getPropertyValue('--pri')).toBe('#0078d4')
   })
+
+  it('appearance.ts 在初始化、手动切换与跟随系统变更时均自动同步 Android 状态栏明暗', () => {
+    const syncStatusBarTheme = vi.fn().mockResolvedValue(undefined)
+    let mediaListener: ((event: MediaQueryListEvent) => void) | undefined
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: '(prefers-color-scheme: dark)',
+      addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        mediaListener = cb
+      },
+      removeEventListener: vi.fn(),
+    }) as unknown as typeof window.matchMedia
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(),
+      scanQrCode: vi.fn(),
+      probeTailnet: vi.fn(),
+      openExternal: vi.fn(),
+      syncStatusBarTheme,
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+    }
+
+    try {
+      resetAppearanceForTests()
+      window.localStorage.removeItem('starhive.appearance')
+      initAppearance()
+      expect(syncStatusBarTheme).toHaveBeenLastCalledWith('light')
+
+      setSchemePref('dark')
+      expect(syncStatusBarTheme).toHaveBeenLastCalledWith('dark')
+
+      setSchemePref('system')
+      expect(syncStatusBarTheme).toHaveBeenLastCalledWith('light')
+
+      mediaListener?.({ matches: true } as MediaQueryListEvent)
+      expect(syncStatusBarTheme).toHaveBeenLastCalledWith('dark')
+    } finally {
+      window.matchMedia = origMatchMedia
+      delete window.__STARHIVE_ANDROID__
+      resetAppearanceForTests()
+    }
+  })
+})
+
+afterEach(() => {
+  delete window.__STARHIVE_ANDROID__
 })

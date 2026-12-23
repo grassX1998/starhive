@@ -1,9 +1,16 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { Icon } from '../icons'
 import { initAppearance, setIconTheme } from '../state/appearance'
-import { buildFaviconDataUrl, buildFaviconSvg } from '../theme/favicon'
+import {
+  ORBITAL_ECLIPSE_CRESCENT_PATH,
+  buildFaviconDataUrl,
+  buildFaviconSvg,
+} from '../theme/favicon'
 import {
   CometTaskGlyph,
   PlanetProjectGlyph,
@@ -56,14 +63,21 @@ describe('CelestialIcons 两套天体图标主题', () => {
     expect(container.querySelector('svg.i[data-icon-theme="orbital"]')).not.toBeNull()
   })
 
-  it('buildFaviconSvg 按图标主题与明暗外观生成合法静态 SVG Data URL', () => {
+  it('buildFaviconSvg 与 index.html 均使用 09 · 银翼星环单一矢量源生成合法静态 SVG Data URL', () => {
     const orbitalLight = buildFaviconSvg('orbital', 'light')
     const orbitalDark = buildFaviconSvg('orbital', 'dark')
     const luminousDark = buildFaviconSvg('luminous', 'dark')
 
-    expect(orbitalLight).toContain('fill="#27272c"')
-    expect(orbitalDark).toContain('fill="#332e29"')
-    expect(luminousDark).toContain('#2b2152')
-    expect(buildFaviconDataUrl('orbital', 'light').startsWith('data:image/svg+xml,')).toBe(true)
+    expect(orbitalLight).toContain('#141e3b')
+    expect(orbitalLight).toContain(ORBITAL_ECLIPSE_CRESCENT_PATH)
+    expect(orbitalDark).toContain('#1d2a4d')
+    expect(luminousDark).toContain('#141e3b')
+    expect(luminousDark).toContain('#38bdf8')
+
+    const expectedDataUrl = buildFaviconDataUrl('orbital', 'light')
+    expect(expectedDataUrl.startsWith('data:image/svg+xml,')).toBe(true)
+
+    const indexHtml = readFileSync(resolve(process.cwd(), 'packages/web/index.html'), 'utf8')
+    expect(indexHtml).toContain(`href="${expectedDataUrl}"`)
   })
 })
