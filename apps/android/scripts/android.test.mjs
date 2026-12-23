@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { deflateRawSync } from 'node:zlib'
+
 import {
   WORKSPACE_DOMAIN_SEP,
   buildDeviceLoginSigningPayload,
@@ -30,11 +32,16 @@ import {
 } from '../../../scripts/build-android.mjs'
 import { TAILSCALE_VERSION } from '../../../scripts/net/constants.mjs'
 import {
+  MIN_ELF_PAGE_ALIGN,
+  TSNET_LDFLAGS,
   TSNET_OMIT_TAGS,
   buildGomobileBindArgs,
   buildTsnetAar,
   computeTsnetSourceHash,
   parseBuildTsnetArgs,
+  parseElfLoadAlignments,
+  verifyArchiveElf16kAlignment,
+  verifyElf16kAlignment,
 } from './build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from './sync-web.mjs'
 
@@ -516,12 +523,16 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const parsed = parseBuildTsnetArgs(['--out', 'tmp/out.aar', '--force'])
     expect(parsed?.force).toBe(true)
     expect(parsed?.out.endsWith('tmp/out.aar')).toBe(true)
+    expect(parsed?.verifyOnly).toBeNull()
+    const verifyParsed = parseBuildTsnetArgs(['--verify-elf-16k', 'dist/app.apk'])
+    expect(verifyParsed?.verifyOnly?.endsWith('dist/app.apk')).toBe(true)
     expect(() => parseBuildTsnetArgs(['--bogus', '1'])).toThrow(/unknown option/)
 
     const bindArgs = buildGomobileBindArgs('/tmp/tsnet-go.aar')
     expect(bindArgs).toContain('-target=android/arm64')
     expect(bindArgs).toContain('-androidapi=26')
-    expect(bindArgs).toContain('-ldflags=-s -w')
+    expect(TSNET_LDFLAGS).toContain('-extldflags=-Wl,-z,max-page-size=16384')
+    expect(bindArgs).toContain(`-ldflags=${TSNET_LDFLAGS}`)
     expect(bindArgs.some(arg => arg.startsWith('-tags=') && arg.includes('ts_omit_ssh'))).toBe(true)
     expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_netstack')
     expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_bakedroots')
@@ -554,11 +565,19 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const engineKt = readFileSync(join(kotlinDir, 'TsnetEngine.kt'), 'utf8')
     expect(engineKt).toContain('dev.starhive.app.tsnet.tsnetbridge.Tsnetbridge')
     expect(engineKt).toContain('fun notifyNetworkChanged()')
+    expect(engineKt).toContain('catch (t: Throwable)')
+    expect(engineKt).toContain('DEFAULT_SEQ_CLASS = "go.Seq"')
+    expect(engineKt).toContain('fun loadFailureReason()')
 
     const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(releaseYml).toContain('apps/android/scripts/build-tsnet-aar.mjs')
+    expect(releaseYml).toContain('--verify-elf-16k')
     expect(releaseYml).toContain('gomobile init')
     expect(releaseYml).toContain('Android APK Size')
+
+    const bridgeGo = readFileSync(join(androidDir, 'tsnet-go/bridge.go'), 'utf8')
+    expect(bridgeGo).toContain('recoverAsError(')
+    expect(bridgeGo).toContain('runServerUp(')
 
     // Stage 3 seamless onboarding contracts: TsnetController, pair-v2, LAN-first failover & roaming
     const controllerKt = readFileSync(join(kotlinDir, 'TsnetController.kt'), 'utf8')
@@ -577,6 +596,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(pairingKt).toContain('starhive-pair-v2:')
     expect(pairingKt).toContain('starhive-pair-v1:')
     expect(pairingKt).toContain('正在接入集群网络…')
+    expect(pairingKt).toContain('tsnetWarmupExecutor')
 
     const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
     expect(proxyKt).toContain('orderCandidateNodes(')
@@ -587,9 +607,120 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('ConnectivityManager.NetworkCallback')
     expect(mainKt).toContain('tsnetController.rebind()')
     expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+    expect(mainKt).toContain('TsnetController(vault, applicationContext)')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
     expect(bridgeKt).toContain('mode = "embedded"')
     expect(bridgeKt).toContain('mode = "lan"')
+    expect(bridgeKt).toContain('launchTailscaleIntent(')
+  })
+
+  it('enforces 16 KB ELF PT_LOAD alignment gate for raw ELF64 buffers and ZIP/AAR/APK archives', () => {
+    const buildSyntheticElf64 = alignments => {
+      const phoff = 64
+      const phentsize = 56
+      const buf = Buffer.alloc(phoff + phentsize * alignments.length)
+      buf[0] = 0x7f
+      buf[1] = 0x45
+      buf[2] = 0x4c
+      buf[3] = 0x46
+      buf[4] = 2 // ELF64
+      buf[5] = 1 // little-endian
+      buf.writeBigUInt64LE(BigInt(phoff), 32)
+      buf.writeUInt16LE(phentsize, 54)
+      buf.writeUInt16LE(alignments.length, 56)
+      alignments.forEach((align, idx) => {
+        const base = phoff + idx * phentsize
+        buf.writeUInt32LE(1, base) // PT_LOAD
+        buf.writeBigUInt64LE(BigInt(align), base + 48)
+      })
+      return buf
+    }
+
+    const buildZip = files => {
+      const localParts = []
+      const cdParts = []
+      let offset = 0
+      for (const file of files) {
+        const nameBuf = Buffer.from(file.name, 'utf8')
+        const method = file.deflate ? 8 : 0
+        const payload = file.deflate ? deflateRawSync(file.data) : file.data
+        const local = Buffer.alloc(30 + nameBuf.length)
+        local.writeUInt32LE(0x04034b50, 0)
+        local.writeUInt16LE(20, 4)
+        local.writeUInt16LE(method, 8)
+        local.writeUInt32LE(payload.length, 18)
+        local.writeUInt32LE(file.data.length, 22)
+        local.writeUInt16LE(nameBuf.length, 26)
+        nameBuf.copy(local, 30)
+        localParts.push(local, payload)
+
+        const cd = Buffer.alloc(46 + nameBuf.length)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(method, 10)
+        cd.writeUInt32LE(payload.length, 20)
+        cd.writeUInt32LE(file.data.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        nameBuf.copy(cd, 46)
+        cdParts.push(cd)
+        offset += local.length + payload.length
+      }
+      const cdBuf = Buffer.concat(cdParts)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localParts, cdBuf, eocd])
+    }
+
+    const elf16k = buildSyntheticElf64([MIN_ELF_PAGE_ALIGN, 0x10000])
+    const elf4k = buildSyntheticElf64([MIN_ELF_PAGE_ALIGN, 0x1000])
+
+    expect(parseElfLoadAlignments(elf16k)).toEqual({
+      elfClass: 64,
+      loadAlignments: [16384, 65536],
+    })
+    expect(() => verifyElf16kAlignment(elf16k, 'good.so')).not.toThrow()
+    expect(() => verifyElf16kAlignment(elf4k, 'bad.so')).toThrow(/16 KB ELF page alignment/)
+
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-elf-align-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+
+    const goodAar = join(tmp, 'good.aar')
+    writeFileSync(
+      goodAar,
+      buildZip([
+        { name: 'classes.jar', data: Buffer.from('jar'), deflate: true },
+        { name: 'jni/arm64-v8a/libgojni.so', data: elf16k, deflate: true },
+      ]),
+    )
+    const verified = verifyArchiveElf16kAlignment(goodAar, {
+      requiredEntrySuffix: 'arm64-v8a/libgojni.so',
+    })
+    expect(verified.checked).toHaveLength(1)
+    expect(verified.checked[0].loadAlignments).toEqual([16384, 65536])
+
+    const badApk = join(tmp, 'bad.apk')
+    writeFileSync(
+      badApk,
+      buildZip([{ name: 'lib/arm64-v8a/libgojni.so', data: elf4k, deflate: false }]),
+    )
+    expect(() =>
+      verifyArchiveElf16kAlignment(badApk, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' }),
+    ).toThrow(/PT_LOAD\[1\]=0x1000/)
+
+    const missingSoAar = join(tmp, 'missing.aar')
+    writeFileSync(
+      missingSoAar,
+      buildZip([{ name: 'jni/arm64-v8a/other.so', data: elf16k, deflate: false }]),
+    )
+    expect(() =>
+      verifyArchiveElf16kAlignment(missingSoAar, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' }),
+    ).toThrow(/arm64-v8a\/libgojni\.so/)
   })
 })

@@ -41,7 +41,9 @@ func registerAndroidInterfaceGetter() {
 
 // SetInterfacesJson optionally updates the fallback interface snapshot from Kotlin.
 // Passing an empty string or "[]" clears injected interfaces and reverts to the synthetic fallback.
-func SetInterfacesJson(interfacesJson string) error {
+func SetInterfacesJson(interfacesJson string) (retErr error) {
+	defer recoverAsError("SetInterfacesJson", &retErr)
+
 	trimmed := string([]byte(interfacesJson))
 	if trimmed == "" || trimmed == "[]" {
 		netmonMu.Lock()

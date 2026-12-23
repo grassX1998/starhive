@@ -37,7 +37,8 @@ class TsnetController(
 ) {
     constructor(
         vault: IdentityVault,
-        engine: TsnetEngine = TsnetEngine(),
+        appContext: Any? = null,
+        engine: TsnetEngine = TsnetEngine(ReflectionTsnetNativeBridge(appContext = appContext)),
     ) : this(
         stateDir = vault.tsnetStateDir(),
         readStoredConfig = vault::readTsnetConfig,
@@ -103,7 +104,7 @@ class TsnetController(
     }
     private val lastRebindAtMs = AtomicLong(0L)
 
-    fun isNativeAvailable(): Boolean = engine.isNativeAvailable()
+    fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
 
     fun caCertFile(): File = File(stateDir, CA_FILE_NAME)
 
@@ -213,10 +214,12 @@ class TsnetController(
      * control-plane metadata was previously persisted.
      */
     fun ensureStartedFromVaultAsync(hostname: String = defaultHostname()) {
-        if (!engine.isNativeAvailable()) return
-        bgExecutor.execute {
-            runCatching {
-                ensureStartedFromVaultBlocking(hostname)
+        if (!isNativeAvailable()) return
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    ensureStartedFromVaultBlocking(hostname)
+                }
             }
         }
     }
@@ -260,12 +263,14 @@ class TsnetController(
 
     /** Triggers immediate Tailscale socket rebind when returning to foreground. */
     fun rebind() {
-        if (!engine.isNativeAvailable()) return
+        if (!isNativeAvailable()) return
         if (!tryConsumeRebindWindow()) return
-        bgExecutor.execute {
-            runCatching {
-                if (engine.status().running) {
-                    engine.rebind()
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    if (engine.status().running) {
+                        engine.rebind()
+                    }
                 }
             }
         }
@@ -273,12 +278,14 @@ class TsnetController(
 
     /** Triggered by Android `ConnectivityManager.NetworkCallback` on Wi-Fi / 5G transitions. */
     fun notifyNetworkChanged() {
-        if (!engine.isNativeAvailable()) return
+        if (!isNativeAvailable()) return
         if (!tryConsumeRebindWindow()) return
-        bgExecutor.execute {
-            runCatching {
-                if (engine.status().running) {
-                    engine.notifyNetworkChanged()
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    if (engine.status().running) {
+                        engine.notifyNetworkChanged()
+                    }
                 }
             }
         }

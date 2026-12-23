@@ -599,6 +599,7 @@ jobs:
           node "${ARGS[@]}"
           ls -lh dist/android/*.apk
           for apk in dist/android/*.apk; do
+            node apps/android/scripts/build-tsnet-aar.mjs --verify-elf-16k "$apk"
             APK_BYTES=$(stat -c%s "$apk")
             APK_MB=$(awk "BEGIN { printf \"%.2f\", $APK_BYTES / 1048576 }")
             printf '### Android APK Size\n- `%s`: `%s MB` (`%s` bytes)\n' "$(basename "$apk")" "$APK_MB" "$APK_BYTES" >> "$GITHUB_STEP_SUMMARY"

@@ -230,7 +230,7 @@ class LocalProxyServer(
         pairingClient.cancelPairing()
         upstreamCookies.clear()
         activeNode = null
-        tsnetController?.stopAndWipeState()
+        runCatching { tsnetController?.stopAndWipeState() }
         vault.wipeAllIdentityAndWorkspace()
         onRevokedCallback(reason)
     }
@@ -425,6 +425,9 @@ class LocalProxyServer(
         } catch (e: Exception) {
             val (status, code, message) = mapDesktopApiException(e)
             LoopbackHttpIo.writeApiError(output, status, code, message)
+        } catch (t: Throwable) {
+            if (t is OutOfMemoryError) throw t
+            LoopbackHttpIo.writeApiError(output, 500, "INTERNAL_ERROR", "desktop api internal error")
         }
     }
 
