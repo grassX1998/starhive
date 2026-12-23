@@ -129,6 +129,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
     scm: deps.scm,
     getGit: deps.getGit,
     getChatBridge: deps.getChatBridge,
+    ...(deps.scheduleRefresh !== undefined ? { scheduleRefresh: deps.scheduleRefresh } : {}),
     now,
     logger,
   }

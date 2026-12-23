@@ -608,7 +608,7 @@ describe('DeliveryAutopilot & TaskBridge', () => {
     expect(third.delivery?.phase).toBe('merged')
     expect(third.mergedIntoBase).toBe(true)
 
-    // 若连续 3 次都遇瞬时错误则暂停
+    // 若连续 4 次（首次 + 3 次重试）都遇瞬时错误则暂停
     const { root: root2, chatId: chatId2 } = await createTempBroker()
     const alwaysFail = vi
       .fn()
@@ -638,6 +638,7 @@ describe('DeliveryAutopilot & TaskBridge', () => {
       headSha: 'sha-222',
     })
     const passed2 = { ...passedStatus, headSha: 'sha-222' }
+    expect((await autopilot2.onRemoteStatus(chatId2, passed2)).delivery?.phase).toBe('watching')
     expect((await autopilot2.onRemoteStatus(chatId2, passed2)).delivery?.phase).toBe('watching')
     expect((await autopilot2.onRemoteStatus(chatId2, passed2)).delivery?.phase).toBe('watching')
     const paused = await autopilot2.onRemoteStatus(chatId2, passed2)
