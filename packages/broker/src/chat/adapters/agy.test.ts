@@ -199,6 +199,25 @@ rl.on('line', function (line) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
     }
+    if (text.indexOf('leak-events') >= 0) {
+      update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think ' + secret } })
+      update({
+        sessionUpdate: 'plan',
+        entries: [{ id: 'p-sec', content: 'rotate ' + secret, status: 'inProgress' }],
+      })
+      tool('tool_call', 'call_ask_sec', {
+        name: 'ask_question',
+        kind: 'other',
+        status: 'in_progress',
+        title: 'Ask',
+        rawInput: {
+          questions: [{ question: 'use ' + secret + '?', options: ['opt ' + secret] }],
+        },
+      })
+      chunk('agent_message_chunk', 'reply ' + secret)
+      endTurn(message.id)
+      return
+    }
     if (text.indexOf('plan-steps') >= 0) {
       update({
         sessionUpdate: 'plan',
@@ -1776,5 +1795,26 @@ describe('agy 引擎适配器', () => {
     expect(findEvent(sideEffectEvents, 'turn_finished')).toMatchObject({ state: 'failed' })
     expect(filterEvents(sideEffectEvents, 'notice').some(n => n.code === 'agy_cold_start_model_retry')).toBe(false)
     expect(paramsOf(await readMessages(sideEffectCtx), 'session/prompt')).toHaveLength(1)
+  })
+
+  it('text_delta/assistant_message/reasoning_delta/question/todo 均经 redactionGuard 脱敏无旁路泄漏', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'leak-events' })
+    const events = await cursor.until('turn_finished')
+
+    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(findEvent(events, 'reasoning_delta')?.text).toBe('think [REDACTED]')
+    expect(findEvent(events, 'text_delta')?.text).toBe('reply [REDACTED]')
+    expect(findEvent(events, 'assistant_message')?.text).toBe('reply [REDACTED]')
+    expect(findEvent(events, 'todo')?.items).toEqual([
+      { id: 'p-sec', text: 'rotate [REDACTED]', status: 'in_progress' },
+    ])
+    const q = findEvent(events, 'question')
+    expect(q?.questions[0]?.question).toBe('use [REDACTED]?')
+    expect(q?.questions[0]?.options[0]?.label).toBe('opt [REDACTED]')
   })
 })

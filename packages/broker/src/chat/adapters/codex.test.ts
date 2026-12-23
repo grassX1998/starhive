@@ -476,6 +476,28 @@ rl.on('line', function (line) {
       complete(turnId)
       return
     }
+    if (text.indexOf('leak-events') >= 0) {
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'rs-leak', delta: 'think ' + secret } })
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-leak', delta: 'delta ' + secret } })
+      send({ method: 'turn/plan/updated', params: { threadId, turnId, plan: [{ step: 'step ' + secret, status: 'inProgress' }] } })
+      send({
+        method: 'item/completed',
+        params: {
+          threadId,
+          turnId,
+          item: {
+            type: 'fileChange',
+            id: 'fc-leak',
+            status: 'completed',
+            changes: [{ path: 'src/a.ts', diff: '@@ -1 +1 @@\n+' + secret + '\n' }],
+          },
+        },
+      })
+      send({ method: 'thread/name/updated', params: { threadId, threadName: 'title ' + secret } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg-leak', text: 'final ' + secret } } })
+      complete(turnId)
+      return
+    }
     if (text.indexOf('rich-stream') >= 0) {
       send({ method: 'item/started', params: { threadId, turnId, item: { type: 'commandExecution', id: 'cmd-rich', command: 'pnpm test', commandActions: [], cwd: '/tmp/work', status: 'inProgress' } } })
       send({ method: 'item/commandExecution/outputDelta', params: { threadId, turnId, itemId: 'cmd-rich', delta: 'line1 ' + secret + '\n' } })
@@ -1583,5 +1605,29 @@ describe('codex 引擎适配器', () => {
       developerInstructions: '## Starhive Task 交付\n确认后执行 starhive-task push',
     })
     await adapter.close()
+  })
+
+  it('reasoning_delta/text_delta/assistant_message/file_diff/todo/title 均经 redactionGuard 脱敏无旁路泄漏', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 60_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'leak-events' })
+    const events = await cursor.until('turn_finished')
+
+    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(events.find(e => e.type === 'reasoning_delta')).toMatchObject({ text: 'think [REDACTED]' })
+    expect(events.find(e => e.type === 'text_delta')).toMatchObject({ text: 'delta [REDACTED]' })
+    expect(events.find(e => e.type === 'assistant_message')).toMatchObject({ text: 'final [REDACTED]' })
+    expect(events.find(e => e.type === 'file_diff')).toMatchObject({
+      path: 'src/a.ts',
+      patch: '@@ -1 +1 @@\n+[REDACTED]\n',
+    })
+    expect(events.find(e => e.type === 'todo')).toMatchObject({
+      items: [{ text: 'step [REDACTED]', status: 'in_progress' }],
+    })
+    expect(events.find(e => e.type === 'title')).toEqual({ type: 'title', title: 'title [REDACTED]' })
   })
 })

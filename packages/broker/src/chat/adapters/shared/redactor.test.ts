@@ -98,6 +98,167 @@ describe('redactor: proxy credential extraction & tool event redaction', () => {
     expect(webDetail).toEqual({ url: 'https://example.com?token=[REDACTED]' })
   })
 
+  it('redactAdapterEvent 覆盖 text_delta/assistant_message/reasoning_delta/file_diff/approval/question/todo/title 脱敏且不破坏正常格式', () => {
+    const secrets = collectSecretValues(
+      {
+        OPENAI_API_KEY: 'sk-test-provider-key-9999',
+        STARHIVE_SECRET_DEPLOY: 'starhive-secret-deploy-7777',
+      },
+      [],
+      { proxyUrls: ['http://bot:ProxyPassSecret88@proxy.internal:8080'] },
+    )
+    const redact = (text: string): string => redactSecrets(text, secrets)
+
+    const textDelta = redactAdapterEvent(
+      { type: 'text_delta', text: 'key=sk-test-provider-key-9999\nnormal line' },
+      redact,
+    )
+    expect(textDelta).toEqual({ type: 'text_delta', text: 'key=[REDACTED]\nnormal line' })
+
+    const assistantMsg = redactAdapterEvent(
+      { type: 'assistant_message', text: 'deploy=starhive-secret-deploy-7777 ok' },
+      redact,
+    )
+    expect(assistantMsg).toEqual({ type: 'assistant_message', text: 'deploy=[REDACTED] ok' })
+
+    const reasoning = redactAdapterEvent(
+      { type: 'reasoning_delta', blockId: 'think-1', text: 'via http://bot:ProxyPassSecret88@proxy.internal:8080' },
+      redact,
+    )
+    expect(reasoning).toEqual({ type: 'reasoning_delta', blockId: 'think-1', text: 'via [REDACTED]' })
+
+    const fileDiff = redactAdapterEvent(
+      {
+        type: 'file_diff',
+        path: 'src/config.ts',
+        added: 1,
+        removed: 0,
+        patch: '@@ -1,1 +1,2 @@\n+const token = "sk-test-provider-key-9999"\n',
+      },
+      redact,
+    )
+    expect(fileDiff).toEqual({
+      type: 'file_diff',
+      path: 'src/config.ts',
+      added: 1,
+      removed: 0,
+      patch: '@@ -1,1 +1,2 @@\n+const token = "[REDACTED]"\n',
+    })
+
+    const approval = redactAdapterEvent(
+      {
+        type: 'approval',
+        nativeRef: 'req-1',
+        kind: 'edit',
+        tool: 'Edit',
+        summary: 'edit with sk-test-provider-key-9999',
+        target: 'http://bot:ProxyPassSecret88@proxy.internal:8080',
+        command: 'curl -H starhive-secret-deploy-7777',
+        choices: ['once', 'reject'],
+        proposal: {
+          path: 'src/app.ts',
+          tool: 'Edit',
+          added: 1,
+          removed: 0,
+          patch: '+sk-test-provider-key-9999',
+          preview: 'preview ProxyPassSecret88',
+          baseState: 'present',
+          baseHash: 'abc123',
+          editable: false,
+        },
+        plan: {
+          text: '1. use starhive-secret-deploy-7777',
+          path: '/tmp/plan.md',
+          editable: true,
+        },
+      },
+      redact,
+    )
+    expect(approval.type).toBe('approval')
+    if (approval.type === 'approval') {
+      expect(approval.summary).toBe('edit with [REDACTED]')
+      expect(approval.target).toBe('[REDACTED]')
+      expect(approval.command).toBe('curl -H [REDACTED]')
+      expect(approval.proposal?.path).toBe('src/app.ts')
+      expect(approval.proposal?.patch).toBe('+[REDACTED]')
+      expect(approval.proposal?.preview).toBe('preview [REDACTED]')
+      expect(approval.plan?.text).toBe('1. use [REDACTED]')
+      expect(approval.plan?.path).toBe('/tmp/plan.md')
+    }
+
+    const question = redactAdapterEvent(
+      {
+        type: 'question',
+        nativeRef: 'q-1',
+        ownerRef: 'sess-1',
+        questions: [
+          {
+            key: 'env',
+            header: 'Token sk-test-provider-key-9999',
+            question: 'Confirm starhive-secret-deploy-7777?',
+            multiSelect: false,
+            allowOther: true,
+            required: true,
+            options: [
+              {
+                value: 'use-ProxyPassSecret88',
+                label: 'Proxy http://bot:ProxyPassSecret88@proxy.internal:8080',
+                description: 'with sk-test-provider-key-9999',
+              },
+            ],
+          },
+        ],
+      },
+      redact,
+    )
+    expect(question).toEqual({
+      type: 'question',
+      nativeRef: 'q-1',
+      ownerRef: 'sess-1',
+      questions: [
+        {
+          key: 'env',
+          header: 'Token [REDACTED]',
+          question: 'Confirm [REDACTED]?',
+          multiSelect: false,
+          allowOther: true,
+          required: true,
+          options: [
+            {
+              value: 'use-[REDACTED]',
+              label: 'Proxy [REDACTED]',
+              description: 'with [REDACTED]',
+            },
+          ],
+        },
+      ],
+    })
+
+    const todo = redactAdapterEvent(
+      {
+        type: 'todo',
+        items: [
+          { id: '1', text: 'rotate sk-test-provider-key-9999', status: 'in_progress' },
+          { id: '2', text: 'normal task item', status: 'pending' },
+        ],
+      },
+      redact,
+    )
+    expect(todo).toEqual({
+      type: 'todo',
+      items: [
+        { id: '1', text: 'rotate [REDACTED]', status: 'in_progress' },
+        { id: '2', text: 'normal task item', status: 'pending' },
+      ],
+    })
+
+    const title = redactAdapterEvent(
+      { type: 'title', title: 'Fix starhive-secret-deploy-7777 leak' },
+      redact,
+    )
+    expect(title).toEqual({ type: 'title', title: 'Fix [REDACTED] leak' })
+  })
+
   it('不误伤 worktree 等非敏感环境变量值，同时严格脱敏显式密钥与含密码连接串', () => {
     const secrets = collectSecretValues({
       STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
