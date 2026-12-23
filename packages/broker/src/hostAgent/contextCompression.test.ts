@@ -25,6 +25,7 @@ import { HostAgentManager } from './manager.js'
 import {
   buildDeterministicSpanSummary,
   findUncoveredSeqRanges,
+  mergeCompressionSpan,
   summarizeSpanWithLlm,
 } from './spanSummarizer.js'
 import {
@@ -735,5 +736,96 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       entries: all,
       hasMore: false,
     })
+  })
+
+  it('sanitizes credentials across LLM summary, deterministic fallback, error reason, and mergeCompressionSpan', async () => {
+    const secrets = [
+      'ghp_mock_test_1234567890abcdef',
+      'sk-ant-mock-test-1234567890abcd',
+      'ProxyPass123!',
+      'TopSecret99',
+      'Abc#9876',
+      'BareProxyPwd777',
+    ]
+    const entries: HostAgentTranscriptEntry[] = [
+      {
+        seq: 1,
+        at: '2026-12-23T01:00:00.000Z',
+        kind: 'user',
+        text: '配置代理 http://proxyuser:ProxyPass123!@proxy.internal:8080，密码 `ProxyPass123!`，代理密码：Abc#9876',
+      },
+      {
+        seq: 2,
+        at: '2026-12-23T01:00:05.000Z',
+        kind: 'assistant',
+        text: '已验证 ghp_mock_test_1234567890abcdef 与 sk-ant-mock-test-1234567890abcd，password="TopSecret99"，密码校验通过、token 消耗 2048、PR#88 / chatId=task-pay-88',
+        origin: 'user',
+      },
+    ]
+    const proxyEnv = {
+      HTTP_PROXY: 'http://proxyuser:BareProxyPwd777@proxy.internal:8080',
+      NO_PROXY: 'localhost,127.0.0.1',
+    }
+
+    let capturedReq: LlmStreamRequest | undefined
+    const llmRes = await summarizeSpanWithLlm({
+      entries,
+      startSeq: 1,
+      endSeq: 2,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async (_route, req) => {
+        capturedReq = req
+        return {
+          text: '已完成代理配置，密码 `ProxyPass123!`，代理密码：Abc#9876，password="TopSecret99"，Token ghp_mock_test_1234567890abcdef / sk-ant-mock-test-1234567890abcd，裸值 BareProxyPwd777，localhost 可达，密码校验通过，PR#88 / chatId=task-pay-88。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 40 },
+        }
+      },
+    })
+
+    expect(capturedReq?.systemPrefix).toContain('严禁在摘要中保留任何密码')
+    const sentPrompt = capturedReq?.messages[0]?.role === 'user' ? capturedReq.messages[0].content : ''
+    for (const secret of secrets) {
+      expect(sentPrompt).not.toContain(secret)
+      expect(llmRes.summary).not.toContain(secret)
+    }
+    expect(llmRes.source).toBe('llm')
+    expect(llmRes.summary).toContain('localhost')
+    expect(llmRes.summary).toContain('密码校验通过')
+    expect(llmRes.summary).toContain('PR#88 / chatId=task-pay-88')
+
+    // 降级路径与 fallbackReason 脱敏
+    const fallbackRes = await summarizeSpanWithLlm({
+      entries,
+      startSeq: 1,
+      endSeq: 2,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async () => {
+        throw new Error('connect failed via http://proxyuser:BareProxyPwd777@proxy.internal:8080')
+      },
+    })
+    expect(fallbackRes.source).toBe('deterministic')
+    expect(fallbackRes.fallbackReason).not.toContain('BareProxyPwd777')
+    for (const secret of secrets) {
+      expect(fallbackRes.summary).not.toContain(secret)
+      expect(buildDeterministicSpanSummary(entries, 1, 2)).not.toContain(secret)
+    }
+    expect(fallbackRes.summary).toContain('token 消耗 2048')
+
+    // mergeCompressionSpan 兜底封堵 compress_history / micro_span_concat 旁路写入
+    const merged = mergeCompressionSpan([], {
+      startSeq: 1,
+      endSeq: 2,
+      summary: '主动压缩：密码 `ProxyPass123!`，代理密码：Abc#9876，已重置密码，PR#88',
+      createdAt: '2026-12-23T01:01:00.000Z',
+      fallbackReason: 'proxy error http://u:TopSecret99@proxy:8080',
+    })
+    expect(merged[0]?.summary).not.toContain('ProxyPass123!')
+    expect(merged[0]?.summary).not.toContain('Abc#9876')
+    expect(merged[0]?.summary).toContain('已重置密码，PR#88')
+    expect(merged[0]?.fallbackReason).not.toContain('TopSecret99')
   })
 })
