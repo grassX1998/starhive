@@ -166,6 +166,103 @@ describe('ApprovalBar', () => {
       ['med-1', 'reject'],
     ])
   })
+
+  const mediumAllChoicesReq: Extract<ChatEvent, { type: 'approval_req' }> = {
+    type: 'approval_req',
+    requestId: 'guard-1',
+    kind: 'command',
+    tool: 'bash',
+    summary: '运行单元测试',
+    command: 'pnpm test',
+    choices: ['once', 'session', 'reject'],
+  }
+
+  it.each([
+    ['display: none 祖先（保活隐藏工作区）', { style: { display: 'none' as const } }],
+    ['visibility: hidden 祖先', { style: { visibility: 'hidden' as const } }],
+    ['opacity: 0 祖先', { style: { opacity: '0' } }],
+    ['hidden 属性祖先', { hidden: true }],
+    ['aria-hidden="true" 祖先', { 'aria-hidden': 'true' as const }],
+  ])('容器位于 %s 中时不响应 Y/A/N，恢复可见后正常生效', (_label, wrapperProps) => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { rerender } = render(
+      <div {...wrapperProps}>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </div>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    rerender(
+      <div>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </div>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    expect(onDecide).toHaveBeenCalledWith('guard-1', 'once')
+  })
+
+  it('原生 checkVisibility 返回 false 或真实布局引擎下零几何尺寸时拦截快捷键', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { container } = render(
+      <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />,
+    )
+    const bar = container.querySelector<HTMLDivElement>('.capprove')
+    expect(bar).not.toBeNull()
+
+    const checkVisibility = vi.fn(() => false)
+    Object.defineProperty(bar, 'checkVisibility', { configurable: true, value: checkVisibility })
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    expect(checkVisibility).toHaveBeenCalledWith({ checkOpacity: true, checkVisibilityCSS: true })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    checkVisibility.mockReturnValue(true)
+    const rootRectSpy = vi
+      .spyOn(document.documentElement, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 1280, 720))
+    try {
+      // jsdom 中未覆写 getClientRects 时长度为 0，真实布局引擎分支应拦截
+      fireEvent.keyDown(window, { code: 'KeyA' })
+      expect(onDecide).not.toHaveBeenCalled()
+    } finally {
+      rootRectSpy.mockRestore()
+    }
+  })
+
+  it('可见模态框打开或事件已被 defaultPrevented 消费时拦截快捷键，隐藏模态框不误伤', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { rerender } = render(
+      <>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+        <div role="dialog" aria-modal="true">
+          前景弹窗
+        </div>
+      </>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    // 隐藏态模态框不应阻断当前可见 ApprovalBar
+    rerender(
+      <>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+        <div role="dialog" aria-modal="true" style={{ display: 'none' }}>
+          隐藏弹窗
+        </div>
+      </>,
+    )
+    const consumedEvent = new KeyboardEvent('keydown', { code: 'KeyY', cancelable: true })
+    consumedEvent.preventDefault()
+    window.dispatchEvent(consumedEvent)
+    expect(onDecide).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).toHaveBeenCalledWith('guard-1', 'reject')
+  })
 })
 
 describe('ChatComposer', () => {
