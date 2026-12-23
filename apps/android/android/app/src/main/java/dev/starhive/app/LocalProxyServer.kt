@@ -41,6 +41,7 @@ class LocalProxyServer(
     private val context: Context,
     private val vault: IdentityVault,
     private val pairingClient: PairingClient,
+    private val tsnetController: TsnetController? = null,
     private val onRevokedCallback: (reason: String) -> Unit,
 ) {
     companion object {
@@ -89,7 +90,7 @@ class LocalProxyServer(
             is PairingNetworkException -> Triple(
                 502,
                 "BAD_GATEWAY",
-                e.message ?: "无法连接到配对节点，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet",
+                e.message ?: "无法连接到配对节点，请确认与电脑在同一局域网或网络连接正常",
             )
             is IllegalArgumentException -> Triple(
                 400,
@@ -101,6 +102,39 @@ class LocalProxyServer(
                 "BAD_REQUEST",
                 e.message ?: "desktop api error",
             )
+        }
+
+        /**
+         * Orders candidate upstream nodes for multi-node failover:
+         * 1. Currently healthy active endpoint first (avoids unnecessary switching);
+         * 2. Remaining LAN endpoints (low-latency direct path);
+         * 3. Remaining Tailnet endpoints (embedded tsnet or external Tailscale).
+         */
+        internal fun orderCandidateNodes(
+            all: List<UpstreamNodeEndpoint>,
+            active: UpstreamNodeEndpoint?,
+        ): List<UpstreamNodeEndpoint> {
+            val lan = ArrayList<UpstreamNodeEndpoint>()
+            val tailnet = ArrayList<UpstreamNodeEndpoint>()
+            var activeMatch: UpstreamNodeEndpoint? = null
+            for (node in all) {
+                if (active != null &&
+                    node.deviceId == active.deviceId &&
+                    node.host == active.host &&
+                    node.webPort == active.webPort
+                ) {
+                    activeMatch = node
+                } else if (node.isLan) {
+                    lan.add(node)
+                } else {
+                    tailnet.add(node)
+                }
+            }
+            val result = ArrayList<UpstreamNodeEndpoint>(all.size)
+            if (activeMatch != null) result.add(activeMatch)
+            result.addAll(lan)
+            result.addAll(tailnet)
+            return result
         }
     }
 
@@ -136,6 +170,8 @@ class LocalProxyServer(
         activeNode?.let { return it }
         return vault.listOnlineWebNodes().firstOrNull()
     }
+
+    fun pairingProgressMessage(): String? = pairingClient.currentProgressMessage()
 
     fun start(): Int {
         if (!running.compareAndSet(false, true)) return port
@@ -189,11 +225,12 @@ class LocalProxyServer(
         wsExecutor.shutdownNow()
     }
 
-    /** Wipes workspace + rotates device identity so a revoked client can re-pair cleanly. */
+    /** Wipes workspace + embedded tsnet state + rotates device identity so a revoked client can re-pair cleanly. */
     fun handleRevocation(reason: String) {
         pairingClient.cancelPairing()
         upstreamCookies.clear()
         activeNode = null
+        tsnetController?.stopAndWipeState()
         vault.wipeAllIdentityAndWorkspace()
         onRevokedCallback(reason)
     }
@@ -458,6 +495,24 @@ class LocalProxyServer(
         LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", lastError ?: "all workspace nodes unreachable")
     }
 
+    private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): okhttp3.OkHttpClient {
+        if (node.isLan) {
+            return CryptoUtils.getPinnedOkHttpClient(
+                expectedSpkiPin = node.spkiPin,
+                wsMode = wsMode,
+                proxyConfig = null,
+                connectTimeoutSec = if (wsMode) 4L else 3L,
+            )
+        }
+        val proxyConfig = tsnetController?.activeProxyConfig()
+        return CryptoUtils.getPinnedOkHttpClient(
+            expectedSpkiPin = node.spkiPin,
+            wsMode = wsMode,
+            proxyConfig = proxyConfig,
+            connectTimeoutSec = 8L,
+        )
+    }
+
     private fun forwardOnceToNode(
         node: UpstreamNodeEndpoint,
         method: String,
@@ -467,7 +522,7 @@ class LocalProxyServer(
         allowReauth: Boolean,
     ): Triple<Int, String, ByteArray>? {
         val cookie = ensureUpstreamCookie(node)
-        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val client = resolveClientForNode(node, wsMode = false)
         val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
         val reqBuilder = Request.Builder()
             .url("$baseOrigin$fullTarget")
@@ -513,7 +568,7 @@ class LocalProxyServer(
                 attempt += 1
                 try {
                     val cookie = ensureUpstreamCookie(node)
-                    val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = true)
+                    val client = resolveClientForNode(node, wsMode = true)
                     val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
                     val wsUrl = "wss://${formatHost(node.host)}:${node.webPort}$fullTarget"
                     socket.soTimeout = 0
@@ -573,7 +628,7 @@ class LocalProxyServer(
         upstreamCookies[node.deviceId]?.let { return it }
         val wsId = vault.getWorkspaceId() ?: throw IllegalStateException("unpaired")
         val deviceId = vault.getDeviceId()
-        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val client = resolveClientForNode(node, wsMode = false)
         val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
 
         val chReq = Request.Builder()
@@ -616,11 +671,8 @@ class LocalProxyServer(
         }
     }
 
-    private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> {
-        val all = vault.listOnlineWebNodes()
-        val current = activeNode ?: return all
-        return all.sortedByDescending { it.deviceId == current.deviceId }
-    }
+    private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> =
+        orderCandidateNodes(vault.listOnlineWebNodes(), activeNode)
 
     private fun serveStaticAsset(rawPath: String, output: OutputStream) {
         val clean = rawPath.removePrefix("/").ifEmpty { "index.html" }

@@ -1,6 +1,7 @@
 package dev.starhive.app
 
 import okhttp3.ConnectionPool
+import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
 import org.bouncycastle.crypto.generators.X25519KeyPairGenerator
@@ -13,9 +14,13 @@ import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -23,6 +28,16 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+
+data class TsnetProxyConfig(
+    val host: String,
+    val port: Int,
+    val username: String,
+    val password: String,
+) {
+    fun cacheKey(): String =
+        "$host:$port:$username:${CryptoUtils.sha256Hex(password).take(16)}"
+}
 
 /**
  * Pure cryptographic & protocol helpers matching `@starhive/protocol` and `@starhive/broker`
@@ -34,6 +49,9 @@ object CryptoUtils {
 
     /** Matches `spkiPinSchema` in `packages/protocol/src/workspaceRest.ts` (`sha256//<base64>`). */
     val SPKI_PIN_REGEX = Regex("^sha256//[A-Za-z0-9+/]{43}=?$")
+
+    /** Matches `pairingTailnetBootstrapSchema.ca` in `packages/protocol/src/workspaceRest.ts`. */
+    val CA_SHA256_B64URL_REGEX = Regex("^[A-Za-z0-9_-]{43,44}$")
 
     private const val BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
 
@@ -258,6 +276,41 @@ object CryptoUtils {
 
     fun isValidSpkiPin(pin: String): Boolean = SPKI_PIN_REGEX.matches(pin)
 
+    fun isValidCaSha256(caSha256: String): Boolean = CA_SHA256_B64URL_REGEX.matches(caSha256.trim())
+
+    /**
+     * Decodes a 32-byte SHA-256 digest encoded in base64url, standard base64, or 64-char hex.
+     */
+    fun decodeSha256Digest(raw: String): ByteArray? {
+        val cleaned = raw.trim().removePrefix("sha256:").removePrefix("SHA256:")
+        if (cleaned.isEmpty()) return null
+        if (cleaned.length == 64 && cleaned.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return runCatching { hexToBytes(cleaned) }.getOrNull()?.takeIf { it.size == 32 }
+        }
+        val candidates = listOf(
+            runCatching { Base64.getUrlDecoder().decode(cleaned) }.getOrNull(),
+            runCatching { Base64.getDecoder().decode(cleaned) }.getOrNull(),
+        )
+        return candidates.firstOrNull { it != null && it.size == 32 }
+    }
+
+    /**
+     * Strictly verifies that `pemBytes` parses into one or more valid X.509 certificates and
+     * matches `expectedSha256` (either certificate DER SHA-256 or raw PEM SHA-256) in constant time.
+     */
+    fun verifyCaCertSha256(pemBytes: ByteArray, expectedSha256: String): Boolean {
+        if (pemBytes.isEmpty()) return false
+        val expected = decodeSha256Digest(expectedSha256) ?: return false
+        val certs = runCatching {
+            val cf = CertificateFactory.getInstance("X.509")
+            cf.generateCertificates(ByteArrayInputStream(pemBytes))
+                .filterIsInstance<X509Certificate>()
+        }.getOrNull() ?: return false
+        if (certs.isEmpty()) return false
+        if (MessageDigest.isEqual(sha256(pemBytes), expected)) return true
+        return certs.any { cert -> MessageDigest.isEqual(sha256(cert.encoded), expected) }
+    }
+
     fun constantTimeEquals(a: String, b: String): Boolean =
         MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 
@@ -269,14 +322,19 @@ object CryptoUtils {
 
     /**
      * Returns a cached, pool-sharing OkHttpClient that enforces strict leaf SPKI SHA-256 pinning
-     * (`sha256//<base64>`). Prevents per-request thread/pool leaks while blocking MITM attacks.
+     * (`sha256//<base64>`). Optionally tunnels traffic through the embedded userspace `tsnet`
+     * loopback HTTP CONNECT proxy with per-session Basic credentials.
      */
     fun getPinnedOkHttpClient(
         expectedSpkiPin: String,
         wsMode: Boolean = false,
+        proxyConfig: TsnetProxyConfig? = null,
+        connectTimeoutSec: Long = 8L,
     ): OkHttpClient {
         require(isValidSpkiPin(expectedSpkiPin)) { "invalid SPKI pin format: $expectedSpkiPin" }
-        val cacheKey = "${if (wsMode) "ws" else "http"}|$expectedSpkiPin"
+        val safeTimeout = connectTimeoutSec.coerceIn(1L, 30L)
+        val proxyKey = proxyConfig?.cacheKey() ?: "direct"
+        val cacheKey = "${if (wsMode) "ws" else "http"}|$safeTimeout|$expectedSpkiPin|$proxyKey"
         return pinnedClientCache.computeIfAbsent(cacheKey) {
             val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -300,17 +358,34 @@ object CryptoUtils {
             val sslContext = SSLContext.getInstance("TLS")
             sslContext.init(null, arrayOf<TrustManager>(trustManager), secureRandom)
 
-            sharedBaseClient.newBuilder()
+            val builder = sharedBaseClient.newBuilder()
                 .sslSocketFactory(sslContext.socketFactory, trustManager)
                 .hostnameVerifier { _, session ->
                     val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
                         ?: return@hostnameVerifier false
                     constantTimeEquals(spkiPinFromCert(leaf), expectedSpkiPin)
                 }
-                .connectTimeout(8, TimeUnit.SECONDS)
+                .connectTimeout(safeTimeout, TimeUnit.SECONDS)
                 .readTimeout(if (wsMode) 0L else 20L, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
-                .build()
+
+            if (proxyConfig != null) {
+                val credential = Credentials.basic(proxyConfig.username, proxyConfig.password)
+                builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyConfig.host, proxyConfig.port)))
+                builder.proxyAuthenticator { _, response ->
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        null
+                    } else {
+                        response.request.newBuilder()
+                            .header("Proxy-Authorization", credential)
+                            .build()
+                    }
+                }
+            } else {
+                builder.proxy(Proxy.NO_PROXY)
+            }
+
+            builder.build()
         }
     }
 

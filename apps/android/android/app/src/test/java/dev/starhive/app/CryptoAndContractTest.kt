@@ -1,5 +1,6 @@
 package dev.starhive.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -12,6 +13,8 @@ import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.security.ProviderException
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.time.Instant
 import java.util.Base64
 
@@ -379,5 +382,179 @@ class CryptoAndContractTest {
         assertEquals(502, netStatus)
         assertEquals("BAD_GATEWAY", netCode)
         assertEquals(netMsg, mappedNetMsg)
+    }
+
+    @Test
+    fun decodePairingTokenSupportsPairV2WithLanAndTailnetBootstrapAndLegacyV1() {
+        val futureIso = Instant.now().plusSeconds(600).toString()
+        val serverPin = "sha256//${"A".repeat(43)}="
+        val controlPin = "sha256//${"B".repeat(43)}="
+        val caSha = "C".repeat(43)
+
+        val v2Json = JSONObject()
+            .put("v", 2)
+            .put("workspaceId", "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .put("endpoints", JSONArray().put(JSONObject().put("host", "100.64.0.2").put("port", 8445).put("webPort", 8443)))
+            .put("lanEndpoints", JSONArray().put(JSONObject().put("host", "192.168.1.50").put("port", 8445).put("webPort", 8443)))
+            .put("serverPin", serverPin)
+            .put("inviteCode", "inv_v2_secret")
+            .put("expiresAt", futureIso)
+            .put(
+                "tn",
+                JSONObject()
+                    .put("h", "control.hive.internal")
+                    .put("ip", "203.0.113.10")
+                    .put("p", 8444)
+                    .put("pin", controlPin)
+                    .put("ca", caSha)
+                    .put("k", "hskey-test-one-time"),
+            )
+        val v2Token = "  STARHIVE-PAIR-V2:" +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(v2Json.toString().toByteArray(Charsets.UTF_8)) +
+            "\n"
+        val decodedV2 = PairingClient.decodePairingToken(v2Token)
+        assertEquals(2, decodedV2.version)
+        assertEquals("ws_aaaaaaaaaaaaaaaaaaaaaaaaaa", decodedV2.workspaceId)
+        assertEquals(1, decodedV2.lanEndpoints.size)
+        assertEquals("192.168.1.50", decodedV2.lanEndpoints[0].host)
+        assertEquals(1, decodedV2.endpoints.size)
+        assertEquals("100.64.0.2", decodedV2.endpoints[0].host)
+        assertNotNull(decodedV2.tailnetBootstrap)
+        assertEquals("control.hive.internal", decodedV2.tailnetBootstrap?.host)
+        assertEquals("203.0.113.10", decodedV2.tailnetBootstrap?.ip)
+        assertEquals(8444, decodedV2.tailnetBootstrap?.port)
+        assertEquals(controlPin, decodedV2.tailnetBootstrap?.pin)
+        assertEquals(caSha, decodedV2.tailnetBootstrap?.caSha256)
+        assertEquals("hskey-test-one-time", decodedV2.tailnetBootstrap?.preAuthKey)
+
+        // Legacy v1 compatibility
+        val v1Json = JSONObject()
+            .put("v", 1)
+            .put("workspaceId", "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .put("endpoints", JSONArray().put(JSONObject().put("host", "100.64.0.9").put("port", 8445).put("webPort", 8443)))
+            .put("serverPin", serverPin)
+            .put("inviteCode", "inv_v1_secret")
+            .put("expiresAt", futureIso)
+        val v1Token = "starhive-pair-v1:" +
+            Base64.getUrlEncoder().withoutPadding().encodeToString(v1Json.toString().toByteArray(Charsets.UTF_8))
+        val decodedV1 = PairingClient.decodePairingToken(v1Token)
+        assertEquals(1, decodedV1.version)
+        assertTrue(decodedV1.lanEndpoints.isEmpty())
+        assertNull(decodedV1.tailnetBootstrap)
+        assertEquals("100.64.0.9", decodedV1.endpoints[0].host)
+
+        // Invalid prefix rejected
+        try {
+            PairingClient.decodePairingToken("starhive-pair-v9:abc")
+            fail("expected IllegalArgumentException for unsupported prefix")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun buildOrderedOnlineWebNodesAndFailoverPrioritizeLanOverTailnet() {
+        val pair = CryptoUtils.generateEd25519KeyPair()
+        val pin = "sha256//${"D".repeat(43)}="
+        val snap = JSONObject()
+            .put(
+                "ns1",
+                JSONObject()
+                    .put("workspaceId", "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+                    .put(
+                        "members",
+                        JSONObject().put(
+                            "dev_node1",
+                            JSONObject().put(
+                                "data",
+                                JSONObject()
+                                    .put("deviceKind", "node")
+                                    .put("signPubKey", pair.pubKey)
+                                    .put("label", "Mac Studio"),
+                            ),
+                        ),
+                    )
+                    .put("revoked", JSONObject()),
+            )
+            .put(
+                "ns4",
+                JSONObject().put(
+                    "dev_node1",
+                    JSONObject().put(
+                        "data",
+                        JSONObject()
+                            .put("webEnabled", true)
+                            .put("webBind", "tailnet")
+                            .put("webPort", 8443)
+                            .put("webServerPin", pin)
+                            .put("tailnetIp", "100.64.0.2")
+                            .put("lanIps", JSONArray().put("127.0.0.1").put("192.168.1.88")),
+                    ),
+                ),
+            )
+
+        val nodes = IdentityVault.buildOrderedOnlineWebNodes(
+            snap = snap,
+            selfId = "dev_self_android",
+            hints = listOf(
+                PairingWebHint("192.168.1.99", 8443, pin, isLan = true),
+                PairingWebHint("100.64.0.3", 8443, pin, isLan = false),
+            ),
+        )
+        assertEquals(4, nodes.size)
+        // All LAN endpoints come before Tailnet endpoints, and loopback is excluded
+        assertTrue(nodes[0].isLan)
+        assertEquals("192.168.1.88", nodes[0].host)
+        assertTrue(nodes[1].isLan)
+        assertEquals("192.168.1.99", nodes[1].host)
+        assertFalse(nodes[2].isLan)
+        assertEquals("100.64.0.2", nodes[2].host)
+        assertFalse(nodes[3].isLan)
+        assertEquals("100.64.0.3", nodes[3].host)
+
+        // Active node stays pinned first, followed by remaining LAN, then remaining Tailnet
+        val reordered = LocalProxyServer.orderCandidateNodes(nodes, active = nodes[2])
+        assertEquals("100.64.0.2", reordered[0].host)
+        assertEquals("192.168.1.88", reordered[1].host)
+        assertEquals("192.168.1.99", reordered[2].host)
+        assertEquals("100.64.0.3", reordered[3].host)
+    }
+
+    @Test
+    fun verifyCaCertSha256AcceptsMatchingDerAndPemAndRejectsMismatch() {
+        val pemBytes = TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(pemBytes)) as X509Certificate
+        val derShaB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(CryptoUtils.sha256(cert.encoded))
+        val pemShaB64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(CryptoUtils.sha256(pemBytes))
+
+        assertTrue(CryptoUtils.verifyCaCertSha256(pemBytes, derShaB64Url))
+        assertTrue(CryptoUtils.verifyCaCertSha256(pemBytes, pemShaB64Url))
+        assertFalse(CryptoUtils.verifyCaCertSha256(pemBytes, "A".repeat(43)))
+        assertFalse(CryptoUtils.verifyCaCertSha256("not-a-cert".toByteArray(), derShaB64Url))
+    }
+
+    companion object {
+        internal val TEST_CA_PEM = """
+            -----BEGIN CERTIFICATE-----
+            MIIDITCCAgmgAwIBAgIUa/4KqH5JgaQ0ZhsNnfJVW+0P2b0wDQYJKoZIhvcNAQEL
+            BQAwIDEeMBwGA1UEAwwVc3RhcmhpdmUtdW5pdC10ZXN0LWNhMB4XDTI2MTIyMzA1
+            MzMwMVoXDTM2MTIyMDA1MzMwMVowIDEeMBwGA1UEAwwVc3RhcmhpdmUtdW5pdC10
+            ZXN0LWNhMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1FELIlhiYWTG
+            ppBtg/mWQDJ4sohO0DEgAzJ4CQA+xJRyvGYWPRBu18n3vTW5Mxtmvfd5e3Q8Jaeg
+            8ZMe0G3zr3WOrx395/iIFgH6fKtB8USVYwwQP50lUBB+dfvuqmkymhEqFRcaXLD9
+            ki8FNrJPpiptPxK7GdGsrmiktyHE/CzcFn9zHSPo7QUEUzwkFmNK3A1mnabiw0KQ
+            ZWouWB20RCi7x2ff0CbbNwMZ64T9mIivd0GWnStTkSnmGWXIjuGWJAK0PbJY+piN
+            G1oZOFmGVdc2AjI4RDesNpLJBC2grQq3gDaCRIYCZKYPDHk/ek2CNA8b2EY5zV7s
+            DfbekDI2UQIDAQABo1MwUTAdBgNVHQ4EFgQUnm/oFKuYD/2OXCIVVSTVbAsBC/Aw
+            HwYDVR0jBBgwFoAUnm/oFKuYD/2OXCIVVSTVbAsBC/AwDwYDVR0TAQH/BAUwAwEB
+            /zANBgkqhkiG9w0BAQsFAAOCAQEAU9zeUu3RTIm4hQf0cYbo+ydvflttl3wQnnKN
+            GN2QpWRHtMhHJjkg9lt0X++N3r5g8SkNRYJqQ0vEt3o/T3MvuccXUdN0FHbPoPyj
+            +oZk7bQ7Of2X0SCMohbYQR2fvsrSSBW0X/ukb6un8H6yKjcQaRkJOlBvcuhqtxrq
+            4inCHbX3U3dyIySV7XiEnfpJYWkLUOVJS20+MP2+Dv5T7p8nJ5DhPNnDk+hBTMsw
+            gXVe6A82zD8CDAAK32jim/jzRnob6Rj2U22JG/hnIt4mMHgwMYtSCwdEjrc+smGa
+            XMgqvhdJOiBreX5g7xEiL1tk6LZ/0q+Bkp/8PH8cVHB/p8SsuQ==
+            -----END CERTIFICATE-----
+        """.trimIndent() + "\n"
     }
 }

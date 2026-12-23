@@ -72,15 +72,34 @@ function remainingSeconds(expiresAt: string, nowMs: number): number {
   return Number.isFinite(ms) ? Math.max(0, Math.ceil(ms / 1000)) : 0
 }
 
+function normalizePairingToken(raw: string): string {
+  const compact = raw.replace(/\s+/g, '')
+  const lower = compact.toLowerCase()
+  if (lower.startsWith('starhive-pair-v2:')) {
+    return `starhive-pair-v2:${compact.slice('starhive-pair-v2:'.length)}`
+  }
+  if (lower.startsWith('starhive-pair-v1:')) {
+    return `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
+  }
+  return compact
+}
+
+function hasValidPairingPrefix(normalized: string): boolean {
+  return normalized.startsWith('starhive-pair-v2:') || normalized.startsWith('starhive-pair-v1:')
+}
+
 /**
  * 桌面端（macOS / Windows）与 Android 共用的无密码连接引导页：
  * - 检测到本机常驻 Broker 时，首屏仅展示「一键接入本机」主卡；
- * - 远程配对拆分为 3 步向导：1. 检查私有网络 → 2. 扫码或粘贴配对码 → 3. 核对 6 位确认码；
+ * - Android 端内置纯用户态安全网络与局域网直连优先，首屏跳过外部 Tailscale 阻断，
+ *   直达「1. 扫码或粘贴配对码 → 2. 核对 6 位确认码」；
+ * - 桌面端远程配对保持 3 步向导：1. 检查私有网络 → 2. 输入配对码 → 3. 核对 6 位确认码；
  * - 兜底支持离线导入成员配置文件（member-bundle.json）。
  */
 export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const { api, onPaired, onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
+  const isAndroid = bridge.kind === 'android'
   const onPairedRef = useRef(onPaired)
   onPairedRef.current = onPaired
   const pairedNotifiedRef = useRef(false)
@@ -99,6 +118,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const [bundleJson, setBundleJson] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [progressText, setProgressText] = useState<string | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -157,24 +177,35 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     }
   }, [isPending, refreshStatus])
 
-  const normalizePairingPrefix = (compact: string): string | null => {
-    const lower = compact.toLowerCase()
-    for (const prefix of ['starhive-pair-v2:', 'starhive-pair-v1:']) {
-      if (lower.startsWith(prefix)) {
-        return `${prefix}${compact.slice(prefix.length)}`
-      }
+  // Android 提交配对期间轮询原生进度文案（局域网探测 → 接入集群网络 → 提交配对请求）
+  useEffect(() => {
+    if (!busy || !isAndroid) return
+    let active = true
+    const timer = setInterval(() => {
+      void bridge
+        .probeTailnet()
+        .then(info => {
+          if (!active) return
+          if (info.pairingProgress) setProgressText(info.pairingProgress)
+        })
+        .catch(() => undefined)
+    }, 700)
+    return () => {
+      active = false
+      clearInterval(timer)
     }
-    return null
-  }
+  }, [busy, isAndroid, bridge])
 
   const submitToken = async (rawToken: string): Promise<void> => {
-    const compact = rawToken.replace(/\s+/g, '')
-    if (!compact) {
+    const normalized = normalizePairingToken(rawToken)
+    if (!normalized) {
       setErrorText('请先粘贴已登录设备生成的配对码')
       return
     }
-    const normalized = normalizePairingPrefix(compact) ?? compact
     setBusy(true)
+    setProgressText(
+      isAndroid ? '正在接入集群网络并提交配对请求…' : '正在提交配对请求…',
+    )
     setErrorText(null)
     try {
       const next = await props.api.startDesktopPairing({
@@ -189,6 +220,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
       setErrorText(humanError(error))
     } finally {
       setBusy(false)
+      setProgressText(null)
     }
   }
 
@@ -197,9 +229,8 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     try {
       const scanned = await bridge.scanQrCode()
       if (!scanned) return
-      const compact = scanned.replace(/\s+/g, '')
-      const normalized = normalizePairingPrefix(compact)
-      if (normalized === null) {
+      const normalized = normalizePairingToken(scanned)
+      if (!hasValidPairingPrefix(normalized)) {
         setErrorText('未识别到有效的 Starhive 配对二维码，请扫描主节点「添加设备」中的配对二维码')
         return
       }
@@ -340,28 +371,58 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   }
 
   const needsNetworkStep =
-    pending === null && tailnet !== null && tailnet.checked && !tailnet.reachable && !networkStepDismissed
+    !isAndroid &&
+    pending === null &&
+    tailnet !== null &&
+    tailnet.checked &&
+    !tailnet.reachable &&
+    !networkStepDismissed
   const activeStep: 1 | 2 | 3 = pending !== null ? 3 : needsNetworkStep ? 1 : 2
-  const steps: ReadonlyArray<{ num: 1 | 2 | 3; label: string }> = [
-    { num: 1, label: '检查网络' },
-    { num: 2, label: '输入配对码' },
-    { num: 3, label: '核对确认码' },
-  ]
+  const steps: ReadonlyArray<{ num: 1 | 2 | 3; displayNum: number; label: string }> = isAndroid
+    ? [
+        { num: 2, displayNum: 1, label: '扫码配对' },
+        { num: 3, displayNum: 2, label: '核对确认码' },
+      ]
+    : [
+        { num: 1, displayNum: 1, label: '检查网络' },
+        { num: 2, displayNum: 2, label: '输入配对码' },
+        { num: 3, displayNum: 3, label: '核对确认码' },
+      ]
+
+  const networkBannerText = isAndroid
+    ? tailnet === null
+      ? '支持局域网直连或扫码自动接入集群安全网络'
+      : tailnet.mode === 'lan'
+        ? '已就绪：局域网直连模式'
+        : tailnet.mode === 'embedded'
+          ? `内嵌安全网络就绪${tailnet.tailnetIp ? `（${tailnet.tailnetIp}）` : '，无需安装外部 Tailscale'}`
+          : tailnet.mode === 'external' && tailnet.reachable
+            ? `外部 Tailnet 已就绪${tailnet.tailnetIp ? `（${tailnet.tailnetIp}）` : ''}`
+            : (tailnet.hint ?? '扫码即可自动接入局域网或集群安全网络')
+    : tailnet === null
+      ? '正在检查私有网络…'
+      : tailnet.reachable
+        ? `私有网络已就绪${tailnet.tailnetIp ? `（${tailnet.tailnetIp}）` : ''}`
+        : !tailnet.checked
+          ? '请确认已连接私有网络（Tailscale）'
+          : '已跳过网络预检'
 
   return (
     <div className="login" data-testid="client-onboarding">
       <div className="card" style={{ maxWidth: 480, width: '100%', padding: 24 }}>
         <h2 style={{ margin: '0 0 6px' }}>连接 Starhive 工作区</h2>
         <p className="muted small" style={{ margin: '0 0 16px' }}>
-          密钥保存在本机安全钥匙串中，确认 6 位验证码后即可加密直连你的开发设备。
+          {isAndroid
+            ? '扫码即可自动接入集群网络，核对 6 位验证码后即可加密直连你的开发设备。'
+            : '密钥保存在本机安全钥匙串中，确认 6 位验证码后即可加密直连你的开发设备。'}
         </p>
 
-        {/* 3 步向导进度条 */}
+        {/* 向导进度条（Android 2 步直达，桌面端 3 步） */}
         <div
           data-testid="onboarding-stepper"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
+            gridTemplateColumns: `repeat(${steps.length}, 1fr)`,
             gap: 6,
             marginBottom: 16,
             fontSize: 12,
@@ -384,7 +445,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                   background: current ? 'color-mix(in srgb, var(--pri, #6366f1) 10%, transparent)' : 'transparent',
                 }}
               >
-                {done ? '✓ ' : `${step.num}. `}
+                {done ? '✓ ' : `${step.displayNum}. `}
                 {step.label}
               </div>
             )
@@ -394,6 +455,17 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
         {errorText !== null ? (
           <div className="mark-err" role="alert" style={{ marginBottom: 12, fontSize: 13 }}>
             {errorText}
+          </div>
+        ) : null}
+
+        {progressText !== null ? (
+          <div
+            className="grp"
+            role="status"
+            data-testid="onboarding-progress-banner"
+            style={{ marginBottom: 12, padding: '8px 12px', fontSize: 13 }}
+          >
+            {progressText}
           </div>
         ) : null}
 
@@ -464,23 +536,20 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
               }}
             >
               <span className="muted" style={{ flex: 1 }}>
-                {tailnet === null
-                  ? '正在检查私有网络…'
-                  : tailnet.reachable
-                    ? `私有网络已就绪${tailnet.tailnetIp ? `（${tailnet.tailnetIp}）` : ''}`
-                    : !tailnet.checked
-                      ? '请确认已连接私有网络（Tailscale）'
-                      : '已跳过网络预检'}
+                {networkBannerText}
               </span>
-              <Button size="sm" onClick={() => void runNetworkCheck()}>
-                重检
-              </Button>
+              {!isAndroid ? (
+                <Button size="sm" onClick={() => void runNetworkCheck()}>
+                  重检
+                </Button>
+              ) : null}
             </div>
 
             {bridge.supportsQrScan ? (
               <Button
                 variant="primary"
-                style={{ width: '100%', minHeight: 44, marginBottom: 12 }}
+                data-testid="onboarding-scan-qr-btn"
+                style={{ width: '100%', minHeight: 46, fontSize: 15, fontWeight: 600, marginBottom: 12 }}
                 loading={busy}
                 onClick={() => void handleScanQr()}
               >
@@ -490,7 +559,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
 
             <label style={{ display: 'block', marginBottom: 10 }}>
               <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-                配对码（在已登录的 Starhive「设置 → 工作区与角色 → 生成入域邀请码」中获取）
+                配对码（在已登录的 Starhive「添加设备 → 桌面 / 手机客户端」中获取）
               </span>
               <textarea
                 className="input"
@@ -498,7 +567,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 rows={3}
                 value={pairingToken}
                 onChange={e => setPairingToken(e.target.value)}
-                placeholder="粘贴复制的配对码（以 starhive-pair-v1: 开头）"
+                placeholder="粘贴复制的配对码（以 starhive-pair-v2: 或 starhive-pair-v1: 开头）"
                 style={ONBOARDING_TEXTAREA_STYLE}
               />
             </label>

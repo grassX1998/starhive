@@ -1,0 +1,211 @@
+package dev.starhive.app
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.nio.file.Files
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import java.util.Base64
+
+class TsnetControllerTest {
+    private class FakeBridge : TsnetNativeBridge {
+        var available = true
+        var running = false
+        var lastStartJson: String? = null
+        var stopCount = 0
+        var rebindCount = 0
+
+        override fun isAvailable(): Boolean = available
+
+        override fun start(configJson: String) {
+            lastStartJson = configJson
+            running = true
+        }
+
+        override fun stop() {
+            stopCount += 1
+            running = false
+        }
+
+        override fun rebind() {
+            rebindCount += 1
+        }
+
+        override fun notifyNetworkChanged() {
+            rebindCount += 1
+        }
+
+        override fun statusJson(): String {
+            if (!running) return """{"running":false,"state":"stopped"}"""
+            return """{
+                "running": true,
+                "state": "running",
+                "proxyHost": "127.0.0.1",
+                "proxyPort": 49152,
+                "proxyUser": "starhive",
+                "proxyPassword": "secret-password",
+                "tailnetIp": "100.64.0.77",
+                "tailnetIps": ["100.64.0.77"],
+                "backendState": "Running"
+            }"""
+        }
+
+        override fun setInterfacesJson(interfacesJson: String) = Unit
+    }
+
+    private fun testCaSha256B64Url(): String {
+        val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(pemBytes)) as X509Certificate
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(CryptoUtils.sha256(cert.encoded))
+    }
+
+    @Test
+    fun fetchCaVerifiesSha256PersistsAtomicallyAndCaches() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-test").toFile()
+        try {
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val expectedSha = testCaSha256B64Url()
+            val controlPin = "sha256//${"E".repeat(43)}="
+            var fetchCalls = 0
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { null },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(FakeBridge()),
+                caFetcher = { url, hostHeader, pin ->
+                    fetchCalls += 1
+                    assertEquals("https://203.0.113.10:8444/bootstrap/ca.crt", url)
+                    assertEquals("control.hive.internal", hostHeader)
+                    assertEquals(controlPin, pin)
+                    pemBytes
+                },
+            )
+
+            val file1 = controller.fetchAndPersistVerifiedCa(
+                controlHost = "control.hive.internal",
+                controlIp = "203.0.113.10",
+                controlPort = 8444,
+                controlPin = controlPin,
+                caSha256 = expectedSha,
+            )
+            assertTrue(file1.exists())
+            assertEquals(1, fetchCalls)
+
+            // Second call reuses verified on-disk CA without fetching again
+            val file2 = controller.fetchAndPersistVerifiedCa(
+                controlHost = "control.hive.internal",
+                controlIp = "203.0.113.10",
+                controlPort = 8444,
+                controlPin = controlPin,
+                caSha256 = expectedSha,
+            )
+            assertEquals(file1.absolutePath, file2.absolutePath)
+            assertEquals(1, fetchCalls)
+
+            // Mismatched fingerprint fails closed with SecurityException
+            val mismatchDir = Files.createTempDirectory("starhive-tsnet-ctl-mismatch").toFile()
+            try {
+                val badController = TsnetController(
+                    stateDir = mismatchDir,
+                    readStoredConfig = { null },
+                    saveStoredConfig = {},
+                    wipeStoredConfig = {},
+                    engine = TsnetEngine(FakeBridge()),
+                    caFetcher = { _, _, _ -> pemBytes },
+                )
+                try {
+                    badController.fetchAndPersistVerifiedCa(
+                        controlHost = "control.hive.internal",
+                        controlIp = "203.0.113.10",
+                        controlPort = 8444,
+                        controlPin = controlPin,
+                        caSha256 = "F".repeat(43),
+                    )
+                    fail("expected SecurityException on CA SHA-256 mismatch")
+                } catch (_: SecurityException) {
+                    assertFalse(badController.caCertFile().exists())
+                }
+            } finally {
+                mismatchDir.deleteRecursively()
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun startWithBootstrapColdStartAndRevocationWipeWorkEndToEnd() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-e2e").toFile()
+        try {
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val expectedSha = testCaSha256B64Url()
+            val controlPin = "sha256//${"G".repeat(43)}="
+            val bridge = FakeBridge()
+            var stored: TsnetStoredConfig? = null
+            var wiped = false
+
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { stored },
+                saveStoredConfig = { stored = it },
+                wipeStoredConfig = {
+                    wiped = true
+                    stored = null
+                },
+                engine = TsnetEngine(bridge),
+                caFetcher = { _, _, _ -> pemBytes },
+            )
+
+            val proxy = controller.startWithBootstrap(
+                tn = PairingTailnetBootstrap(
+                    host = "control.hive.internal",
+                    ip = "203.0.113.10",
+                    port = 8444,
+                    pin = controlPin,
+                    caSha256 = expectedSha,
+                    preAuthKey = "hskey-one-time-123",
+                ),
+                hostname = "Pixel 9 Pro",
+                timeoutMs = 5_000L,
+            )
+            assertEquals("127.0.0.1", proxy.host)
+            assertEquals(49152, proxy.port)
+            assertEquals("starhive", proxy.username)
+            assertNotNull(stored)
+            assertEquals("control.hive.internal", stored?.controlHost)
+            assertTrue(controller.caCertFile().exists())
+
+            val startJson = JSONObject(bridge.lastStartJson!!)
+            assertEquals("hskey-one-time-123", startJson.getString("authKey"))
+            assertEquals(controller.caCertFile().absolutePath, startJson.getString("caCertPath"))
+            assertEquals("pixel-9-pro", startJson.getString("hostname"))
+
+            // Simulate cold start after process restart (engine stopped, stored metadata present)
+            bridge.running = false
+            assertTrue(controller.ensureStartedFromVaultBlocking("Pixel 9 Pro"))
+            assertTrue(bridge.running)
+            val coldStartJson = JSONObject(bridge.lastStartJson!!)
+            assertFalse(coldStartJson.has("authKey"))
+            assertEquals(controller.caCertFile().absolutePath, coldStartJson.getString("caCertPath"))
+
+            // Revocation wipe stops engine, clears stored metadata, and removes stateDir/ca.crt
+            controller.stopAndWipeState()
+            assertTrue(wiped)
+            assertNull(stored)
+            assertFalse(bridge.running)
+            assertFalse(tmpDir.exists())
+            assertTrue(bridge.stopCount >= 1)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+}

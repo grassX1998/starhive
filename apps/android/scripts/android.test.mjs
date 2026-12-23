@@ -559,5 +559,37 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(releaseYml).toContain('apps/android/scripts/build-tsnet-aar.mjs')
     expect(releaseYml).toContain('gomobile init')
     expect(releaseYml).toContain('Android APK Size')
+
+    // Stage 3 seamless onboarding contracts: TsnetController, pair-v2, LAN-first failover & roaming
+    const controllerKt = readFileSync(join(kotlinDir, 'TsnetController.kt'), 'utf8')
+    expect(controllerKt).toContain('/bootstrap/ca.crt')
+    expect(controllerKt).toContain('CryptoUtils.verifyCaCertSha256(')
+    expect(controllerKt).toContain('fun startWithBootstrap(')
+    expect(controllerKt).toContain('fun stopAndWipeState(')
+
+    const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')
+    expect(vaultKt).toContain('tsnet-config.enc')
+    expect(vaultKt).toContain('fun saveTsnetConfig(')
+    expect(vaultKt).toContain('fun wipeTsnetState(')
+    expect(vaultKt).toContain('buildOrderedOnlineWebNodes(')
+
+    const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    expect(pairingKt).toContain('starhive-pair-v2:')
+    expect(pairingKt).toContain('starhive-pair-v1:')
+    expect(pairingKt).toContain('正在接入集群网络…')
+
+    const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
+    expect(proxyKt).toContain('orderCandidateNodes(')
+    expect(proxyKt).toContain('resolveClientForNode(')
+    expect(proxyKt).toContain('tsnetController?.stopAndWipeState()')
+
+    const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(mainKt).toContain('tsnetController.rebind()')
+    expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+
+    const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
+    expect(bridgeKt).toContain('mode = "embedded"')
+    expect(bridgeKt).toContain('mode = "lan"')
   })
 })

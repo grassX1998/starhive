@@ -6,6 +6,9 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -85,10 +88,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var vault: IdentityVault
+    private lateinit var tsnetController: TsnetController
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
     private lateinit var bridge: StarhiveBridgePlugin
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
@@ -268,7 +273,12 @@ class MainActivity : AppCompatActivity() {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         vault = IdentityVault(applicationContext)
-        pairingClient = PairingClient(vault) {
+        tsnetController = TsnetController(vault)
+        if (vault.isPaired()) {
+            tsnetController.ensureStartedFromVaultAsync()
+        }
+        registerNetworkRoamingCallback()
+        pairingClient = PairingClient(vault, tsnetController) {
             runOnUiThread {
                 if (::webView.isInitialized) webView.reload()
             }
@@ -277,6 +287,7 @@ class MainActivity : AppCompatActivity() {
             context = applicationContext,
             vault = vault,
             pairingClient = pairingClient,
+            tsnetController = tsnetController,
             onRevokedCallback = { reason ->
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
                 if (::bridge.isInitialized) bridge.dispatchRevokedToJs(reason)
@@ -304,6 +315,7 @@ class MainActivity : AppCompatActivity() {
             webView = webView,
             vault = vault,
             proxyServer = proxyServer,
+            tsnetController = tsnetController,
             launchQrScanner = { callback ->
                 startQrScanFlow(callback)
             },
@@ -494,12 +506,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun registerNetworkRoamingCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                tsnetController.notifyNetworkChanged()
+            }
+
+            override fun onLost(network: Network) {
+                tsnetController.notifyNetworkChanged()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                tsnetController.notifyNetworkChanged()
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkRoamingCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (::tsnetController.isInitialized) tsnetController.rebind()
         if (::bridge.isInitialized) bridge.dispatchResumeToJs()
     }
 
     override fun onDestroy() {
+        unregisterNetworkRoamingCallback()
         cancelPendingFileChooser()
         pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null
@@ -508,6 +551,7 @@ class MainActivity : AppCompatActivity() {
         if (::bridge.isInitialized) bridge.shutdown()
         if (::pairingClient.isInitialized) pairingClient.shutdown()
         if (::proxyServer.isInitialized) proxyServer.stop()
+        if (::tsnetController.isInitialized) tsnetController.shutdown()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
