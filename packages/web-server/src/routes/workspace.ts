@@ -96,6 +96,7 @@ function mapControllerError(error: unknown): never {
   if (
     code === 'UNAUTHORIZED' ||
     code === 'ACTIVE_MEMBER_REQUIRED' ||
+    code === 'NOT_A_MEMBER' ||
     code === 'TRUSTED_DEVICE_REQUIRED' ||
     code === 'ROOT_KEY_REQUIRED'
   ) {

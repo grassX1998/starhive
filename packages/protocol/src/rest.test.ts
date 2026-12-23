@@ -487,9 +487,9 @@ describe('Agent 配置中心 REST DTO', () => {
       }).success,
     ).toBe(false)
     expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true }).success).toBe(true)
-    expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true, extra: 1 }).success).toBe(
-      false,
-    )
+    expect(agentConfigImportApplyResponseSchema.parse({ ok: true, extra: 1 })).toEqual({
+      ok: true,
+    })
   })
 
   it('设备引擎安装状态与策略', () => {

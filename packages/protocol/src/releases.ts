@@ -16,22 +16,20 @@ export const MIN_RELEASE_POLL_INTERVAL_MS = 60 * 1000
 export const MAX_RELEASE_POLL_INTERVAL_MS = 24 * 60 * 60 * 1000
 
 /** 对外返回的 GitHub 发布源配置（绝不回显明文 token）。 */
-export const releaseSourceConfigSchema = z
-  .object({
-    enabled: z.boolean(),
-    repo: githubRepoSchema,
-    apiBaseUrl: httpUrlSchema,
-    pollIntervalMs: z
-      .number()
-      .int()
-      .min(MIN_RELEASE_POLL_INTERVAL_MS)
-      .max(MAX_RELEASE_POLL_INTERVAL_MS),
-    includePrerelease: z.boolean(),
-    proxyUrl: proxyUrlSchema.optional(),
-    fallbackProxyUrls: z.array(proxyUrlSchema).max(4).optional(),
-    hasToken: z.boolean(),
-  })
-  .strict()
+export const releaseSourceConfigSchema = z.object({
+  enabled: z.boolean(),
+  repo: githubRepoSchema,
+  apiBaseUrl: httpUrlSchema,
+  pollIntervalMs: z
+    .number()
+    .int()
+    .min(MIN_RELEASE_POLL_INTERVAL_MS)
+    .max(MAX_RELEASE_POLL_INTERVAL_MS),
+  includePrerelease: z.boolean(),
+  proxyUrl: proxyUrlSchema.optional(),
+  fallbackProxyUrls: z.array(proxyUrlSchema).max(4).optional(),
+  hasToken: z.boolean(),
+})
 
 export type ReleaseSourceConfig = z.infer<typeof releaseSourceConfigSchema>
 
@@ -56,64 +54,54 @@ export const releaseSourceUpdateRequestSchema = z
 
 export type ReleaseSourceUpdateRequest = z.infer<typeof releaseSourceUpdateRequestSchema>
 
-export const releaseSourceUpdateResponseSchema = z
-  .object({
-    source: releaseSourceConfigSchema,
-  })
-  .strict()
+export const releaseSourceUpdateResponseSchema = z.object({
+  source: releaseSourceConfigSchema,
+})
 
 export type ReleaseSourceUpdateResponse = z.infer<typeof releaseSourceUpdateResponseSchema>
 
 /** GitHub Release 中可识别的制品三件套摘要。 */
-export const githubReleaseAssetSummarySchema = z
-  .object({
-    kind: artifactKindSchema,
-    platform: nonEmptyStringSchema,
-    version: nonEmptyStringSchema,
-    sizeBytes: z.number().int().nonnegative(),
-    downloaded: z.boolean(),
-  })
-  .strict()
+export const githubReleaseAssetSummarySchema = z.object({
+  kind: artifactKindSchema,
+  platform: nonEmptyStringSchema,
+  version: nonEmptyStringSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  downloaded: z.boolean(),
+})
 
 export type GitHubReleaseAssetSummary = z.infer<typeof githubReleaseAssetSummarySchema>
 
 /** 单条 GitHub Release（含 Changelog Markdown 正文与三件套状态）。 */
-export const githubReleaseItemSchema = z
-  .object({
-    tagName: nonEmptyStringSchema,
-    version: nonEmptyStringSchema,
-    name: nonEmptyStringSchema,
-    body: z.string(),
-    htmlUrl: httpUrlSchema,
-    publishedAt: timestampSchema,
-    prerelease: z.boolean(),
-    assets: z.array(githubReleaseAssetSummarySchema),
-  })
-  .strict()
+export const githubReleaseItemSchema = z.object({
+  tagName: nonEmptyStringSchema,
+  version: nonEmptyStringSchema,
+  name: nonEmptyStringSchema,
+  body: z.string(),
+  htmlUrl: httpUrlSchema,
+  publishedAt: timestampSchema,
+  prerelease: z.boolean(),
+  assets: z.array(githubReleaseAssetSummarySchema),
+})
 
 export type GitHubReleaseItem = z.infer<typeof githubReleaseItemSchema>
 
 /** Hub 与各设备的自动更新开关状态（默认均为 false）。 */
-export const autoUpdatePolicyStateSchema = z
-  .object({
-    gateway: z.boolean(),
-    devices: z.record(nonEmptyStringSchema, z.boolean()),
-  })
-  .strict()
+export const autoUpdatePolicyStateSchema = z.object({
+  gateway: z.boolean(),
+  devices: z.record(nonEmptyStringSchema, z.boolean()),
+})
 
 export type AutoUpdatePolicyState = z.infer<typeof autoUpdatePolicyStateSchema>
 
 /** GET /api/releases/github 响应：发布源 + 同步状态 + Release/Changelog 列表 + 自动更新开关。 */
-export const githubReleasesResponseSchema = z
-  .object({
-    source: releaseSourceConfigSchema,
-    syncing: z.boolean(),
-    lastSyncedAt: timestampSchema.optional(),
-    lastError: z.string().optional(),
-    releases: z.array(githubReleaseItemSchema),
-    autoUpdate: autoUpdatePolicyStateSchema,
-  })
-  .strict()
+export const githubReleasesResponseSchema = z.object({
+  source: releaseSourceConfigSchema,
+  syncing: z.boolean(),
+  lastSyncedAt: timestampSchema.optional(),
+  lastError: z.string().optional(),
+  releases: z.array(githubReleaseItemSchema),
+  autoUpdate: autoUpdatePolicyStateSchema,
+})
 
 export type GitHubReleasesResponse = z.infer<typeof githubReleasesResponseSchema>
 
@@ -128,13 +116,11 @@ export const githubSyncRequestSchema = z
 export type GitHubSyncRequest = z.infer<typeof githubSyncRequestSchema>
 
 /** POST /api/releases/sync 响应：同步后的完整快照 + 本次新入库制品数。 */
-export const githubSyncResponseSchema = z
-  .object({
-    importedCount: z.number().int().nonnegative(),
-    notModified: z.boolean(),
-    state: githubReleasesResponseSchema,
-  })
-  .strict()
+export const githubSyncResponseSchema = z.object({
+  importedCount: z.number().int().nonnegative(),
+  notModified: z.boolean(),
+  state: githubReleasesResponseSchema,
+})
 
 export type GitHubSyncResponse = z.infer<typeof githubSyncResponseSchema>
 
@@ -148,10 +134,8 @@ export const autoUpdateSetRequestSchema = z
 
 export type AutoUpdateSetRequest = z.infer<typeof autoUpdateSetRequestSchema>
 
-export const autoUpdateSetResponseSchema = z
-  .object({
-    autoUpdate: autoUpdatePolicyStateSchema,
-  })
-  .strict()
+export const autoUpdateSetResponseSchema = z.object({
+  autoUpdate: autoUpdatePolicyStateSchema,
+})
 
 export type AutoUpdateSetResponse = z.infer<typeof autoUpdateSetResponseSchema>

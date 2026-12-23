@@ -405,4 +405,64 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
       expect(parsedDegraded.lanEndpoints).toEqual([{ host: '192.168.1.20', port: 8445, webPort: 8443 }])
     }
   })
+
+  it('degrades to plain invite code with warn log when pairing advertise or token encoding throws', async () => {
+    const issued = {
+      workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
+      inviteCode: 'plain-invite-code-1',
+      inviteHash: 'f'.repeat(64),
+      expiresAt: '2026-12-23T13:00:00.000Z',
+    }
+    const workspace = {
+      root: makeTempDir('starhive-ctrl-degrade-'),
+      isTrusted: true,
+      isRoot: false,
+      issueInviteCode: () => issued,
+    } as unknown as WorkspaceRuntime
+    const router = {
+      selfDeviceId: 'dev-local',
+      hasCap: () => false,
+      listSummaries: () => [],
+      request: vi.fn(),
+    } as unknown as PeerRouter
+    const warn = vi.fn()
+    const logger = { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }
+
+    // 1. getPairingAdvertiseInfo 抛错时降级返回纯文本邀请码
+    const ctrlThrowAdv = createZeroHubWebController({
+      workspace,
+      agentConfig: null,
+      directReleases: null,
+      router,
+      uiHub: {} as MeshUiHub,
+      logger,
+      getPairingAdvertiseInfo: () => {
+        throw new Error('network interface probe failed')
+      },
+    })
+    const res1 = await ctrlThrowAdv.createWorkspaceInvite()
+    expect(res1).toEqual(issued)
+    expect(res1.pairingToken).toBeUndefined()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('network interface probe failed')
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(issued.inviteCode)
+
+    // 2. encodePairingToken 因非法 serverPin 抛错时降级返回纯文本邀请码
+    const ctrlBadPin = createZeroHubWebController({
+      workspace,
+      agentConfig: null,
+      directReleases: null,
+      router,
+      uiHub: {} as MeshUiHub,
+      logger,
+      getPairingAdvertiseInfo: () => ({
+        endpoints: [{ host: '100.64.0.2', port: 8445, webPort: 8443 }],
+        serverPin: 'invalid-pin',
+      }),
+    })
+    const res2 = await ctrlBadPin.createWorkspaceInvite()
+    expect(res2).toEqual(issued)
+    expect(res2.pairingToken).toBeUndefined()
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
 })

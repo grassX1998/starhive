@@ -383,12 +383,10 @@ export const nodeWebConfigSetBodySchema = z
 
 export type NodeWebConfigSetBody = z.infer<typeof nodeWebConfigSetBodySchema>
 
-export const nodeWebConfigResponseSchema = z
-  .object({
-    config: nodeWebConfigSchema,
-    urls: z.array(nonEmptyStringSchema),
-  })
-  .strict()
+export const nodeWebConfigResponseSchema = z.object({
+  config: nodeWebConfigSchema,
+  urls: z.array(nonEmptyStringSchema),
+})
 
 export type NodeWebConfigResponse = z.infer<typeof nodeWebConfigResponseSchema>
 

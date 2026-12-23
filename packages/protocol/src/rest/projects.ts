@@ -22,7 +22,7 @@ export const projectPathSchema = z
   })
 
 /** GET /api/projects：全部设备的项目列表。 */
-export const projectListResponseSchema = z.object({ projects: z.array(projectSchema) }).strict()
+export const projectListResponseSchema = z.object({ projects: z.array(projectSchema) })
 
 export type ProjectListResponse = z.infer<typeof projectListResponseSchema>
 
@@ -37,7 +37,7 @@ export const projectRequestSchema = z
 export type ProjectRequest = z.infer<typeof projectRequestSchema>
 
 /** POST /api/projects：幂等，已存在时返回原记录。 */
-export const createProjectResponseSchema = z.object({ project: projectSchema }).strict()
+export const createProjectResponseSchema = z.object({ project: projectSchema })
 
 export type CreateProjectResponse = z.infer<typeof createProjectResponseSchema>
 
