@@ -22,14 +22,16 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
   - \`POST /api/tailnet/policy/simulate\`（\`tailnet.policy.simulate\`）
   - \`POST /api/tailnet/policy/publish\` / \`PUT /api/tailnet/policy\`（须带 \`expectedRevision\`；遇 \`driftDetected\` 时不可盲目传 \`forceOverrideDrift: true\`，覆盖前建议附带 \`expectedLivePolicySha256\` 防并发变更；\`revision=0\` 首次纳管若模型完整覆盖现网未纳管规则可无损直通升至 \`v1\`）
   - \`POST /api/tailnet/policy/rollback\`（回滚历史版本）
+  - 跨节点 Peer RPC \`tailnet.issueClientPreAuthKey\`（任意活跃 \`root\`/\`member\` 生成配对码时路由至 \`tailnet-admin\` 签发一次性、不可复用、TTL ≤ 15m 且强制绑定 \`tag:starhive-client\` 的 \`preAuthKey\` 与控制面引导元数据；原始 API key 永不离机，失败静默降级）
 - **运维脚本**：\`node scripts/install-net.mjs {init | relay add <alias> ... | policy migrate-db | macos}\`（幂等，支持 \`--dry-run\`）
 
 ## 2. ACL / 端口放行标准流程
 
 1. **检查策略模式**：确认 Headscale 为 \`policy.mode=database\`；若仍为 \`file\`，先用 \`node scripts/install-net.mjs policy migrate-db --dry-run\` 演练再迁移。
 2. **只读校验与模拟**：通过 \`GET /api/tailnet/policy\` 读取当前基线，使用 \`validate\` 与 \`simulate\` 验证目标 \`nodePolicies.exposures\` / \`globalRules\` / \`routes\`。
-3. **5 条不可覆盖系统基线**：
+3. **6 条不可覆盖系统基线**：
    - \`mesh-p2p\`：\`tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445\`
+   - \`client-minimal\`：\`tag:starhive-client -> tag:starhive-device:8443,8445, tag:starhive-hub:8443,8445\`（客户端最小权限，禁横向访问其他端口）
    - \`admin-guard\`：\`tag:starhive-admin -> *:*\`（防管理员自锁）
    - \`relay-minimal\`：\`tag:starhive-relay -> icmp\`（严禁放宽中继横向 TCP/UDP）
    - \`device-hub\` / \`hub-manage\`（兼容基线）
@@ -40,14 +42,14 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
 - **代理隔离**：宿主机存在代理环境变量时，访问内网或 Tailnet（\`100.64.0.0/10\`）\`curl\` 必须加 \`--noproxy '*'\`。
 - **\`net-front\` 边界**：仅放行 \`GET /key\`、\`GET /health\`、\`HEAD /machine/ping-response\`、\`GET /bootstrap/*\` 与 \`POST /ts2021\`（Upgrade），其余路径（含 \`/api/*\`）一律 404；改动 \`controlFront.ts\` 须重启 \`starhive-net-front.service\`。
 - **DERP 修改**：一律通过 \`scripts/install-net.mjs\` 维护 \`derp.yaml\`（键名全小写，IP 自签证书带 \`certname: sha256-raw:<DER sha256>\`）。
-- **新设备入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v1\`）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）；macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
-- **Tailscale 版本强对齐（红线）**：全集群统一钉扎 \`1.104.4\`（见 \`scripts/net/constants.mjs\` \`TAILSCALE_VERSION\` 与 \`scripts/install-win.ps1\` \`$ExpectedTailscaleVersion\`）；严禁混用 \`1.106.x\`（默认后量子 \`hybrid\` WireGuard 握手会导致 \`Received invalid initiation message\` 全量丢包）。Linux 由 \`join.sh\` 安装钉扎版 \`/usr/local/bin/tailscaled\`，Windows 安装对应官方 MSI。
+- **新设备与 Android 入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v2\`，兼容 \`v1\`，含 \`lanEndpoints\` 与可选 \`tn\` 引导载荷）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）。Android 内嵌纯用户态 Go \`tsnet\` AAR（零 \`VpnService\` 冲突），局域网直连优先、跨网经 SPKI 钉扎拉取 \`/bootstrap/ca.crt\`（校验 \`SHA-256 == tn.ca\`）后走本机回环代理隧道回连 \`:8443\`/\`:8445\`；排障核查 \`tailnet-admin\` 在线态、\`client-minimal\` ACL 与 \`net-front\` \`/bootstrap/ca.crt\`。macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
+- **Tailscale 版本强对齐（红线）**：全集群统一钉扎 \`1.104.4\`（见 \`scripts/net/constants.mjs\` \`TAILSCALE_VERSION\`、\`scripts/install-win.ps1\` \`$ExpectedTailscaleVersion\` 与 \`apps/android/tsnet-go/go.mod\`）；严禁混用 \`1.106.x\`（默认后量子 \`hybrid\` WireGuard 握手会导致 \`Received invalid initiation message\` 全量丢包）。Linux 由 \`join.sh\` 安装钉扎版 \`/usr/local/bin/tailscaled\`，Windows 安装对应官方 MSI，Android 升级后须重跑 \`node apps/android/scripts/build-tsnet-aar.mjs\`。
 
 ## 4. 安全红线
 
-- 严禁读取或回显 \`~/.local/share/starhive-net/headscale-api-key\`、CA 私钥或中继 SSH 私钥。
+- 严禁读取或回显 \`~/.local/share/starhive-net/headscale-api-key\`、一次性 \`preAuthKey\`、CA 私钥或中继 SSH 私钥。
 - 严禁审批前缀 \`< /8\` 或与 \`100.64.0.0/10\`、\`127.0.0.0/8\`、\`169.254.0.0/16\`、\`fd7a:115c:a1e0::/48\` 重叠的危险子网路由。
-- 严禁手写 HuJSON 注释进 \`acl.json\` 或覆盖系统保留标签（\`tag:starhive-{hub,device,admin,relay}\`）。
+- 严禁手写 HuJSON 注释进 \`acl.json\` 或覆盖系统保留标签（\`tag:starhive-{hub,device,admin,relay,client}\`）。
 `,
   renderBrief(): string {
     return ''
@@ -76,7 +78,7 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
 - **成员与入域（\`starhive-broker\` CLI）**：
   - \`workspace status\` / \`workspace members\` / \`workspace invite\` / \`workspace revoke <deviceId>\`
   - 离线成员包：\`workspace export-member <deviceId> --out <bundle.json> [--force]\`（既有 \`deviceId\` 默认拒绝覆写，传 \`--force\` 须在 Root 节点走 \`WorkspaceRootKey\` 轮换公钥）与 \`workspace apply-bundle <bundle.json> [--force] [--enable-web]\`
-  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`（审批统一签发 \`member\`）
+  - Web API：\`/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:id/revoke}\`（审批统一签发 \`member\`；配对码 \`starhive-pair-v2\` 含 \`lanEndpoints\` 并按需经 \`tailnet.issueClientPreAuthKey\` 附带 \`tag:starhive-client\` 一次性引导载荷）
 - **节点本地 Web 热启停（不中断 tmux 会话）**：
   - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
 - **托管项目注册**：Bot 控制面 \`register_project(projectPath, name?, initGit?, deviceId?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
