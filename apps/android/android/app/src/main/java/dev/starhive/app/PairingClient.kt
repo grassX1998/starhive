@@ -87,6 +87,7 @@ class PairingClient(
         private const val TOKEN_V1_PREFIX = "starhive-pair-v1:"
         private const val TOKEN_V2_PREFIX = "starhive-pair-v2:"
         private const val MAX_TOKEN_CHARS = 4096
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         internal const val LOOPBACK_ONLY_MESSAGE =
             "配对码仅包含本机回环地址，请确认电脑端已连接网络后重新生成"
@@ -113,14 +114,46 @@ class PairingClient(
         private fun formatHost(host: String): String =
             if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
 
+        internal fun normalizePairingToken(rawToken: String): String {
+            val compact = rawToken.replace(WHITESPACE_REGEX, "")
+            require(compact.isNotEmpty()) { "配对令牌为空，请重新扫描或粘贴" }
+            require(compact.length <= MAX_TOKEN_CHARS) { "配对令牌长度超出上限" }
+            return when {
+                compact.startsWith(TOKEN_V2_PREFIX, ignoreCase = true) ->
+                    TOKEN_V2_PREFIX + compact.substring(TOKEN_V2_PREFIX.length)
+                compact.startsWith(TOKEN_V1_PREFIX, ignoreCase = true) ->
+                    TOKEN_V1_PREFIX + compact.substring(TOKEN_V1_PREFIX.length)
+                else -> throw IllegalArgumentException(
+                    "配对令牌格式无效（必须以 starhive-pair-v2: 或 starhive-pair-v1: 开头）",
+                )
+            }
+        }
+
+        internal fun decodeBase64UrlFlexible(encoded: String): ByteArray {
+            require(encoded.isNotEmpty()) { "配对令牌内容为空，请重新扫描或复制" }
+            val normalized = encoded
+                .replace('+', '-')
+                .replace('/', '_')
+                .trimEnd('=')
+            return try {
+                Base64.getUrlDecoder().decode(normalized)
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("配对令牌编码损坏，请重新扫描或复制")
+            }
+        }
+
         private fun parseEndpointsArray(arr: org.json.JSONArray?): List<PairingEndpoint> {
             if (arr == null) return emptyList()
             val out = ArrayList<PairingEndpoint>()
             for (i in 0 until arr.length()) {
                 val ep = arr.optJSONObject(i) ?: continue
-                val host = ep.optString("host").trim()
+                val host = if (ep.isNull("host")) "" else ep.optString("host").trim()
                 val port = ep.optInt("port", 0)
-                val webPort = ep.optInt("webPort", 0).takeIf { it in 1..65535 }
+                val webPort = if (ep.isNull("webPort")) {
+                    null
+                } else {
+                    ep.optInt("webPort", 0).takeIf { it in 1..65535 }
+                }
                 if (host.isNotEmpty() && port in 1..65535) {
                     out.add(PairingEndpoint(host, port, webPort))
                 }
@@ -129,37 +162,40 @@ class PairingClient(
         }
 
         /**
-         * Parses both `starhive-pair-v2:<base64url>` and legacy `starhive-pair-v1:<base64url>`.
+         * Parses both `starhive-pair-v2:<base64url>` and legacy `starhive-pair-v1:<base64url>`,
+         * tolerating whitespace, mixed-case prefix, standard base64 padding, and explicit JSON nulls.
          */
-        fun decodePairingToken(rawToken: String, now: Instant = Instant.now()): PairingTokenPayload {
-            val compact = rawToken.replace(Regex("\\s+"), "")
-            require(compact.length <= MAX_TOKEN_CHARS) { "配对令牌长度超出上限" }
-            val lower = compact.lowercase()
-            val (expectedVersion, b64) = when {
-                lower.startsWith(TOKEN_V2_PREFIX) -> 2 to compact.substring(TOKEN_V2_PREFIX.length)
-                lower.startsWith(TOKEN_V1_PREFIX) -> 1 to compact.substring(TOKEN_V1_PREFIX.length)
-                else -> throw IllegalArgumentException("配对令牌格式无效（必须以 starhive-pair-v2: 或 starhive-pair-v1: 开头）")
+        internal fun decodePairingTokenPayload(
+            rawToken: String,
+            now: Instant = Instant.now(),
+        ): PairingTokenPayload {
+            val normalized = normalizePairingToken(rawToken)
+            val (expectedVersion, b64) = if (normalized.startsWith(TOKEN_V2_PREFIX)) {
+                2 to normalized.removePrefix(TOKEN_V2_PREFIX)
+            } else {
+                1 to normalized.removePrefix(TOKEN_V1_PREFIX)
             }
-            require(b64.isNotEmpty()) { "配对令牌内容为空" }
-            val jsonText = runCatching {
-                String(Base64.getUrlDecoder().decode(b64), Charsets.UTF_8)
-            }.getOrElse {
-                throw IllegalArgumentException("配对令牌编码无效，请重新扫码或完整复制")
-            }
-            val obj = runCatching { JSONObject(jsonText) }.getOrElse {
-                throw IllegalArgumentException("配对令牌 JSON 格式无效")
+            val jsonText = String(decodeBase64UrlFlexible(b64), Charsets.UTF_8)
+            val obj = try {
+                JSONObject(jsonText)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("配对令牌内容格式错误，请重新扫描或复制")
             }
             val version = obj.optInt("v", 0)
             require(version == expectedVersion) { "不支持的配对令牌版本" }
 
-            val workspaceId = obj.optString("workspaceId")
-            val inviteCode = obj.optString("inviteCode")
-            val serverPin = obj.optString("serverPin")
-            val webServerPin = obj.optString("webServerPin").takeIf { it.isNotBlank() }
-            val expiresAt = obj.optString("expiresAt")
+            val workspaceId = if (obj.isNull("workspaceId")) "" else obj.optString("workspaceId").trim()
+            val inviteCode = if (obj.isNull("inviteCode")) "" else obj.optString("inviteCode").trim()
+            val serverPin = if (obj.isNull("serverPin")) "" else obj.optString("serverPin").trim()
+            val webServerPin = if (obj.isNull("webServerPin")) {
+                null
+            } else {
+                obj.optString("webServerPin").trim().takeIf { it.isNotBlank() }
+            }
+            val expiresAt = if (obj.isNull("expiresAt")) "" else obj.optString("expiresAt").trim()
 
             require(workspaceId.startsWith("ws_")) { "无效的 workspaceId" }
-            require(inviteCode.isNotBlank()) { "配对令牌缺少邀请码" }
+            require(inviteCode.isNotEmpty()) { "配对令牌缺少邀请码 inviteCode" }
             require(CryptoUtils.isValidSpkiPin(serverPin)) { "无效的证书指纹 serverPin（需为 sha256//...）" }
             if (webServerPin != null) {
                 require(CryptoUtils.isValidSpkiPin(webServerPin)) { "无效的 webServerPin" }
@@ -172,14 +208,14 @@ class PairingClient(
             val lanEndpoints = if (version == 2) parseEndpointsArray(obj.optJSONArray("lanEndpoints")) else emptyList()
             require(endpoints.isNotEmpty() || lanEndpoints.isNotEmpty()) { "配对令牌缺少可用节点地址" }
 
-            val tnObj = if (version == 2) obj.optJSONObject("tn") else null
+            val tnObj = if (version == 2 && !obj.isNull("tn")) obj.optJSONObject("tn") else null
             val tailnetBootstrap = if (tnObj != null) {
-                val h = tnObj.optString("h").trim()
-                val ip = tnObj.optString("ip").trim()
+                val h = if (tnObj.isNull("h")) "" else tnObj.optString("h").trim()
+                val ip = if (tnObj.isNull("ip")) "" else tnObj.optString("ip").trim()
                 val p = tnObj.optInt("p", 0)
-                val pin = tnObj.optString("pin").trim()
-                val ca = tnObj.optString("ca").trim()
-                val k = tnObj.optString("k").trim()
+                val pin = if (tnObj.isNull("pin")) "" else tnObj.optString("pin").trim()
+                val ca = if (tnObj.isNull("ca")) "" else tnObj.optString("ca").trim()
+                val k = if (tnObj.isNull("k")) "" else tnObj.optString("k").trim()
                 require(h.isNotEmpty() && ip.isNotEmpty() && p in 1..65535) { "配对令牌控制面地址无效" }
                 require(CryptoUtils.isValidSpkiPin(pin)) { "配对令牌控制面证书指纹无效" }
                 require(CryptoUtils.isValidCaSha256(ca)) { "配对令牌 CA 指纹格式无效" }
@@ -208,6 +244,9 @@ class PairingClient(
                 expiresAt = expiresAt,
             )
         }
+
+        fun decodePairingToken(rawToken: String, now: Instant = Instant.now()): PairingTokenPayload =
+            decodePairingTokenPayload(rawToken, now)
     }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -227,7 +266,8 @@ class PairingClient(
 
     fun currentProgressMessage(): String? = progressMessage
 
-    fun decodePairingToken(rawToken: String): PairingTokenPayload = Companion.decodePairingToken(rawToken)
+    fun decodePairingToken(rawToken: String): PairingTokenPayload =
+        decodePairingTokenPayload(rawToken)
 
     fun startPairing(rawToken: String, label: String): DesktopPairingState {
         val seq = pairSeq.incrementAndGet()

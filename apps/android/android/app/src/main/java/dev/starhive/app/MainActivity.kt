@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
@@ -22,6 +23,7 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -72,6 +74,17 @@ class MainActivity : AppCompatActivity() {
             }
             return if (hasImage) IMAGE_MIME_TYPE else IMAGE_MIME_TYPE
         }
+
+        internal fun buildQrScanOptions(): ScanOptions {
+            return ScanOptions().apply {
+                setCaptureActivity(PortraitCaptureActivity::class.java)
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("")
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setBarcodeImageEnabled(false)
+            }
+        }
     }
 
     private lateinit var vault: IdentityVault
@@ -82,7 +95,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: StarhiveBridgePlugin
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingNotificationTargetJson: String? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -99,10 +112,66 @@ class MainActivity : AppCompatActivity() {
         cb?.invoke(granted)
     }
 
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (pendingQrCallback == null) return@registerForActivityResult
+        if (granted) {
+            launchPortraitQrScanner()
+        } else {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("需要相机权限才能扫描二维码，请在系统设置中授予相机权限"))
+        }
+    }
+
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val cb = pendingQrCallback
         pendingQrCallback = null
-        cb?.invoke(result?.contents)
+        val contents = result?.contents
+        if (contents.isNullOrBlank()) {
+            cb?.invoke(QrScanOutcome.Cancelled)
+        } else {
+            cb?.invoke(QrScanOutcome.Success(contents))
+        }
+    }
+
+    private fun startQrScanFlow(callback: (QrScanOutcome) -> Unit) {
+        // Guard concurrent scan calls so previous Promise never hangs
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
+        pendingQrCallback = null
+
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            callback(QrScanOutcome.Error("当前设备未检测到可用摄像头，请改用复制粘贴配对码"))
+            return
+        }
+
+        pendingQrCallback = callback
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            launchPortraitQrScanner()
+        } else {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Exception) {
+                val cb = pendingQrCallback
+                pendingQrCallback = null
+                cb?.invoke(QrScanOutcome.Error("无法请求相机权限，请在系统设置中开启后重试"))
+            }
+        }
+    }
+
+    private fun launchPortraitQrScanner() {
+        try {
+            qrLauncher.launch(buildQrScanOptions())
+        } catch (_: Exception) {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("无法启动扫码界面，请重试或改用粘贴配对码"))
+        }
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -248,16 +317,7 @@ class MainActivity : AppCompatActivity() {
             proxyServer = proxyServer,
             tsnetController = tsnetController,
             launchQrScanner = { callback ->
-                // Guard concurrent scan calls so previous Promise never hangs
-                pendingQrCallback?.invoke(null)
-                pendingQrCallback = callback
-                val opts = ScanOptions().apply {
-                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    setPrompt("扫描 Starhive 节点配对二维码")
-                    setBeepEnabled(false)
-                    setOrientationLocked(true)
-                }
-                qrLauncher.launch(opts)
+                startQrScanFlow(callback)
             },
             requestNotificationPermission = { callback ->
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -484,7 +544,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         unregisterNetworkRoamingCallback()
         cancelPendingFileChooser()
-        pendingQrCallback?.invoke(null)
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null
         pendingNotificationPermissionCallback?.invoke(false)
         pendingNotificationPermissionCallback = null

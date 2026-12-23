@@ -6,4 +6,10 @@
         <item name="android:windowBackground">#F5F5F6</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <style name="Theme.Starhive.Scanner" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">#000000</item>
+    </style>
 </resources>

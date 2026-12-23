@@ -553,7 +553,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 loading={busy}
                 onClick={() => void handleScanQr()}
               >
-                一键扫码连接
+                扫描二维码连接
               </Button>
             ) : null}
 

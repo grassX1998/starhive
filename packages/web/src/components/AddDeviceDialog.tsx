@@ -384,8 +384,8 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                   >
                     <svg
                       data-testid="add-device-client-qr"
-                      width={196}
-                      height={196}
+                      width={240}
+                      height={240}
                       viewBox={`0 0 ${clientQrSvg.viewBoxSize} ${clientQrSvg.viewBoxSize}`}
                       shapeRendering="crispEdges"
                       role="img"
@@ -394,6 +394,10 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       <rect width={clientQrSvg.viewBoxSize} height={clientQrSvg.viewBoxSize} fill="#ffffff" />
                       <path d={clientQrSvg.path} fill="#000000" />
                     </svg>
+                  </div>
+                ) : clientInvite.pairingToken ? (
+                  <div className="mark-err small" style={{ marginBottom: 10 }}>
+                    配对令牌超出二维码容量，请点击下方复制配对码粘贴
                   </div>
                 ) : null}
                 <div className="muted small" style={{ marginBottom: 10 }}>
