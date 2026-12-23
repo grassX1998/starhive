@@ -14,6 +14,17 @@ interface StoredNodeConfig {
   web: NodeWebConfig
 }
 
+export function isLoopbackAdvertiseHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    normalized === '127.0.0.1' ||
+    normalized.startsWith('127.')
+  )
+}
+
 export function isAddrInUseError(error: unknown): boolean {
   if (
     error !== null &&

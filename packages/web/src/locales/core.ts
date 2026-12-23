@@ -288,6 +288,10 @@ export function apiErrorText(
     }
     return '请求参数有误，请检查后重试。'
   }
+  if (status === 502 || code === 'BAD_GATEWAY') {
+    if (safeDetail !== undefined && containsCjk(safeDetail)) return safeDetail
+    return '无法连接远程节点，请检查网络后重试。'
+  }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
   if (safeDetail !== undefined) {
     return containsCjk(safeDetail) ? safeDetail : `操作没有成功：${safeDetail}`
