@@ -110,14 +110,46 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
   it('enforces Android security invariants: backup/transfer disabled, Tailscale query & loopback-only cleartext', () => {
     const manifest = readFileSync(join(androidDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('xmlns:tools="http://schemas.android.com/tools"')
     expect(manifest).toContain('android:allowBackup="false"')
     expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"')
     expect(manifest).toContain('<package android:name="com.tailscale.ipn" />')
     expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
     expect(manifest).toContain('android.permission.POST_NOTIFICATIONS')
+    // Portrait-locked QR scanner activity + manifest override against zxing sensorLandscape default
+    expect(manifest).toContain('android:name=".PortraitCaptureActivity"')
+    expect(manifest).toContain('android:screenOrientation="portrait"')
+    expect(manifest).toContain('android:name="com.journeyapps.barcodescanner.CaptureActivity"')
+    expect(manifest).toContain('tools:replace="screenOrientation"')
     // Zero cloud push (FCM) & zero ForegroundService boundary
     expect(manifest).not.toContain('FOREGROUND_SERVICE')
     expect(manifest).not.toContain('com.google.firebase')
+
+    const portraitKt = readFileSync(join(kotlinDir, 'PortraitCaptureActivity.kt'), 'utf8')
+    expect(portraitKt).toContain('class PortraitCaptureActivity : CaptureActivity()')
+    expect(portraitKt).toContain('WindowInsetsCompat.Type.systemBars()')
+    expect(portraitKt).toContain('FEATURE_CAMERA_FLASH')
+    expect(portraitKt).toContain('setTorchOn()')
+    expect(portraitKt).toContain('setTorchOff()')
+
+    const scannerLayout = readFileSync(
+      join(androidDir, 'android/app/src/main/res/layout/activity_portrait_capture.xml'),
+      'utf8',
+    )
+    expect(scannerLayout).toContain('com.journeyapps.barcodescanner.DecoratedBarcodeView')
+    expect(scannerLayout).toContain('@+id/zxing_barcode_scanner')
+    expect(scannerLayout).toContain('@+id/qr_btn_close')
+    expect(scannerLayout).toContain('@+id/qr_btn_torch')
+
+    const mainKtCheck = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKtCheck).toContain('setCaptureActivity(PortraitCaptureActivity::class.java)')
+    expect(mainKtCheck).toContain('Manifest.permission.CAMERA')
+    expect(mainKtCheck).toContain('QrScanOutcome.Error(')
+
+    const pairingKtCheck = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    expect(pairingKtCheck).toContain('fun normalizePairingToken(')
+    expect(pairingKtCheck).toContain('fun decodeBase64UrlFlexible(')
+    expect(pairingKtCheck).toContain('obj.isNull("webServerPin")')
 
     const extractRules = readFileSync(
       join(androidDir, 'android/app/src/main/res/xml/data_extraction_rules.xml'),

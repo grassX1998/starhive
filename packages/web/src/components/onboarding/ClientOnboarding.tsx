@@ -120,16 +120,19 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   }, [isPending, refreshStatus])
 
   const submitToken = async (rawToken: string): Promise<void> => {
-    const trimmed = rawToken.trim()
-    if (!trimmed) {
+    const compact = rawToken.replace(/\s+/g, '')
+    if (!compact) {
       setErrorText('请先粘贴已登录设备生成的配对码')
       return
     }
+    const normalized = compact.toLowerCase().startsWith('starhive-pair-v1:')
+      ? `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
+      : compact
     setBusy(true)
     setErrorText(null)
     try {
       const next = await props.api.startDesktopPairing({
-        pairingToken: trimmed,
+        pairingToken: normalized,
         ...(deviceLabel.trim() ? { label: deviceLabel.trim() } : {}),
       })
       setStatus(next)
@@ -148,10 +151,20 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     try {
       const scanned = await bridge.scanQrCode()
       if (!scanned) return
-      setPairingToken(scanned)
-      await submitToken(scanned)
+      const compact = scanned.replace(/\s+/g, '')
+      if (!compact.toLowerCase().startsWith('starhive-pair-v1:')) {
+        setErrorText('未识别到有效的 Starhive 配对二维码，请扫描主节点「添加设备」中的配对二维码')
+        return
+      }
+      const normalized = `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
+      setPairingToken(normalized)
+      await submitToken(normalized)
     } catch (error) {
-      setErrorText(humanError(error))
+      if (!isApiError(error) && error instanceof Error && error.message.trim().length > 0) {
+        setErrorText(error.message.trim())
+      } else {
+        setErrorText(humanError(error))
+      }
     }
   }
 

@@ -375,8 +375,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       >
                         <svg
                           data-testid="pairing-qr-svg"
-                          width={220}
-                          height={220}
+                          width={240}
+                          height={240}
                           viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
                           shapeRendering="crispEdges"
                           role="img"

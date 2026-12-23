@@ -80,7 +80,85 @@ class PairingClient(
     companion object {
         private const val TOKEN_PREFIX = "starhive-pair-v1:"
         private const val MAX_TOKEN_CHARS = 4096
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        internal fun normalizePairingToken(rawToken: String): String {
+            val compact = rawToken.replace(WHITESPACE_REGEX, "")
+            require(compact.isNotEmpty()) { "配对令牌为空，请重新扫描或粘贴" }
+            require(compact.length <= MAX_TOKEN_CHARS) { "配对令牌长度超出上限" }
+            require(compact.startsWith(TOKEN_PREFIX, ignoreCase = true)) {
+                "配对令牌格式无效（必须以 starhive-pair-v1: 开头）"
+            }
+            return TOKEN_PREFIX + compact.substring(TOKEN_PREFIX.length)
+        }
+
+        internal fun decodeBase64UrlFlexible(encoded: String): ByteArray {
+            require(encoded.isNotEmpty()) { "配对令牌内容为空，请重新扫描或复制" }
+            val normalized = encoded
+                .replace('+', '-')
+                .replace('/', '_')
+                .trimEnd('=')
+            return try {
+                Base64.getUrlDecoder().decode(normalized)
+            } catch (_: IllegalArgumentException) {
+                throw IllegalArgumentException("配对令牌编码损坏，请重新扫描或复制")
+            }
+        }
+
+        internal fun decodePairingTokenPayload(
+            rawToken: String,
+            now: Instant = Instant.now(),
+        ): PairingTokenPayload {
+            val normalized = normalizePairingToken(rawToken)
+            val b64 = normalized.removePrefix(TOKEN_PREFIX)
+            val jsonText = String(decodeBase64UrlFlexible(b64), Charsets.UTF_8)
+            val obj = try {
+                JSONObject(jsonText)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("配对令牌内容格式错误，请重新扫描或复制")
+            }
+            require(obj.optInt("v", 0) == 1) { "不支持的配对令牌版本" }
+
+            val workspaceId = if (obj.isNull("workspaceId")) "" else obj.optString("workspaceId").trim()
+            val inviteCode = if (obj.isNull("inviteCode")) "" else obj.optString("inviteCode").trim()
+            val serverPin = if (obj.isNull("serverPin")) "" else obj.optString("serverPin").trim()
+            val webServerPin = if (obj.isNull("webServerPin")) {
+                null
+            } else {
+                obj.optString("webServerPin").trim().takeIf { it.isNotBlank() }
+            }
+            val expiresAt = if (obj.isNull("expiresAt")) "" else obj.optString("expiresAt").trim()
+
+            require(workspaceId.startsWith("ws_")) { "无效的 workspaceId" }
+            require(inviteCode.isNotEmpty()) { "配对令牌缺少邀请码 inviteCode" }
+            require(CryptoUtils.isValidSpkiPin(serverPin)) { "无效的证书指纹 serverPin（需为 sha256//...）" }
+            if (webServerPin != null) {
+                require(CryptoUtils.isValidSpkiPin(webServerPin)) { "无效的 webServerPin" }
+            }
+            val expiryInstant = runCatching { Instant.parse(expiresAt) }.getOrNull()
+                ?: throw IllegalArgumentException("无效的过期时间 expiresAt")
+            require(expiryInstant.isAfter(now)) { "配对令牌已过期，请在主节点重新生成" }
+
+            val epArr = obj.optJSONArray("endpoints")
+                ?: throw IllegalArgumentException("配对令牌缺少可用节点地址")
+            val endpoints = ArrayList<PairingEndpoint>()
+            for (i in 0 until epArr.length()) {
+                val ep = epArr.optJSONObject(i) ?: continue
+                val host = if (ep.isNull("host")) "" else ep.optString("host").trim()
+                val port = ep.optInt("port", 0)
+                val webPort = if (ep.isNull("webPort")) {
+                    null
+                } else {
+                    ep.optInt("webPort", 0).takeIf { it in 1..65535 }
+                }
+                if (host.isNotEmpty() && port in 1..65535) {
+                    endpoints.add(PairingEndpoint(host, port, webPort))
+                }
+            }
+            require(endpoints.isNotEmpty()) { "配对令牌缺少可用节点地址" }
+            return PairingTokenPayload(workspaceId, inviteCode, serverPin, webServerPin, endpoints, expiresAt)
+        }
     }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -95,45 +173,8 @@ class PairingClient(
 
     fun currentState(): DesktopPairingState = state
 
-    fun decodePairingToken(rawToken: String): PairingTokenPayload {
-        val trimmed = rawToken.trim()
-        require(trimmed.length <= MAX_TOKEN_CHARS) { "配对令牌长度超出上限" }
-        require(trimmed.startsWith(TOKEN_PREFIX)) {
-            "配对令牌格式无效（必须以 starhive-pair-v1: 开头）"
-        }
-        val b64 = trimmed.removePrefix(TOKEN_PREFIX)
-        val jsonText = String(Base64.getUrlDecoder().decode(b64), Charsets.UTF_8)
-        val obj = JSONObject(jsonText)
-        require(obj.optInt("v", 0) == 1) { "不支持的配对令牌版本" }
-        val workspaceId = obj.getString("workspaceId")
-        val inviteCode = obj.getString("inviteCode")
-        val serverPin = obj.getString("serverPin")
-        val webServerPin = obj.optString("webServerPin").takeIf { it.isNotBlank() }
-        val expiresAt = obj.getString("expiresAt")
-
-        require(workspaceId.startsWith("ws_")) { "无效的 workspaceId" }
-        require(CryptoUtils.isValidSpkiPin(serverPin)) { "无效的证书指纹 serverPin（需为 sha256//...）" }
-        if (webServerPin != null) {
-            require(CryptoUtils.isValidSpkiPin(webServerPin)) { "无效的 webServerPin" }
-        }
-        val expiryInstant = runCatching { Instant.parse(expiresAt) }.getOrNull()
-            ?: throw IllegalArgumentException("无效的过期时间 expiresAt")
-        require(expiryInstant.isAfter(Instant.now())) { "配对令牌已过期，请在主节点重新生成" }
-
-        val epArr = obj.getJSONArray("endpoints")
-        val endpoints = ArrayList<PairingEndpoint>()
-        for (i in 0 until epArr.length()) {
-            val ep = epArr.getJSONObject(i)
-            val host = ep.getString("host").trim()
-            val port = ep.getInt("port")
-            val webPort = ep.optInt("webPort", 0).takeIf { it in 1..65535 }
-            if (host.isNotEmpty() && port in 1..65535) {
-                endpoints.add(PairingEndpoint(host, port, webPort))
-            }
-        }
-        require(endpoints.isNotEmpty()) { "配对令牌缺少可用节点地址" }
-        return PairingTokenPayload(workspaceId, inviteCode, serverPin, webServerPin, endpoints, expiresAt)
-    }
+    fun decodePairingToken(rawToken: String): PairingTokenPayload =
+        decodePairingTokenPayload(rawToken)
 
     fun startPairing(rawToken: String, label: String): DesktopPairingState {
         val seq = pairSeq.incrementAndGet()
