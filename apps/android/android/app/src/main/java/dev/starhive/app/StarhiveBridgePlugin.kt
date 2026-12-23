@@ -37,12 +37,18 @@ import java.util.concurrent.atomic.AtomicReference
  *   whitelists GitHub HTTPS download hosts, streams APK directly to disk while computing SHA-256
  *   (zero heap OOM), and checks `canRequestPackageInstalls()` before launching FileProvider installer.
  */
+sealed class QrScanOutcome {
+    data class Success(val text: String) : QrScanOutcome()
+    data object Cancelled : QrScanOutcome()
+    data class Error(val message: String) : QrScanOutcome()
+}
+
 class StarhiveBridgePlugin(
     private val activity: Activity,
     private val webView: WebView,
     private val vault: IdentityVault,
     private val proxyServer: LocalProxyServer,
-    private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
+    private val launchQrScanner: (onResult: (QrScanOutcome) -> Unit) -> Unit,
     private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
 ) {
     companion object {
@@ -321,11 +327,25 @@ class StarhiveBridgePlugin(
             }
             "scanQrCode" -> {
                 activity.runOnUiThread {
-                    launchQrScanner { scannedText ->
-                        if (scannedText.isNullOrBlank()) {
-                            resolveJs(callId, true, "null")
-                        } else {
-                            resolveJs(callId, true, JSONObject().put("text", scannedText).toString())
+                    launchQrScanner { outcome ->
+                        when (outcome) {
+                            is QrScanOutcome.Success -> {
+                                if (outcome.text.isBlank()) {
+                                    resolveJs(callId, true, "null")
+                                } else {
+                                    resolveJs(callId, true, JSONObject().put("text", outcome.text).toString())
+                                }
+                            }
+                            is QrScanOutcome.Cancelled -> {
+                                resolveJs(callId, true, "null")
+                            }
+                            is QrScanOutcome.Error -> {
+                                resolveJs(
+                                    callId,
+                                    false,
+                                    JSONObject().put("error", outcome.message).toString(),
+                                )
+                            }
                         }
                     }
                 }

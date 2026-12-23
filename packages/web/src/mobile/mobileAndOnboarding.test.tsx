@@ -179,6 +179,88 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const svg = buildQrSvgData(sampleToken)
     expect(svg.viewBoxSize).toBe(matrix.size + 8)
     expect(svg.path).toContain('M')
+
+    // V20 extra-long multi-endpoint pairing token (~800 bytes) must also encode and decode cleanly
+    const longToken = `starhive-pair-v1:${'AbCdEf0123456789-_'.repeat(44)}`
+    const v20Matrix = encodeQrMatrix(longToken)
+    expect(v20Matrix.size).toBe(97) // Version 20: 20*4 + 17 = 97
+    expect(
+      verifyAndDecodeQrMatrix(
+        v20Matrix,
+        [6, 34, 62, 90],
+        [
+          [3, 107],
+          [5, 108],
+        ],
+      ),
+    ).toBe(longToken)
+  })
+
+  it('ClientOnboarding QR scan normalizes valid tokens, rejects unrelated QR codes, and surfaces camera permission errors', async () => {
+    const startDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-qr-1',
+        sasCode: '123456',
+        workspaceId: 'ws_demo',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    })
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing,
+      cancelDesktopPairing: vi.fn(),
+    } as unknown as ApiClient
+
+    const scanQrCode = vi
+      .fn<() => Promise<{ text: string } | null>>()
+      .mockResolvedValueOnce({ text: 'https://example.com/unrelated' })
+      .mockRejectedValueOnce(new Error('需要相机权限才能扫描二维码'))
+      .mockResolvedValueOnce({ text: '  STARHIVE-PAIR-V1:eyJ2Ijox\nfQ  ' })
+
+    const win = window as unknown as { __STARHIVE_ANDROID__?: Record<string, unknown> }
+    const prevAndroid = win.__STARHIVE_ANDROID__
+    win.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(async () => ({ version: '0.1.0', wsBaseUrl: null, mode: 'unpaired' })),
+      scanQrCode,
+      probeTailnet: vi.fn(async () => ({ checked: true, reachable: true })),
+      openExternal: vi.fn(async () => true),
+      checkForUpdates: vi.fn(async () => ({ status: 'idle' })),
+      installUpdate: vi.fn(async () => undefined),
+    }
+
+    try {
+      render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+      const scanBtn = await screen.findByRole('button', { name: '扫描二维码连接' })
+
+      // 1. Unrelated QR code shows clear error without polluting textarea
+      fireEvent.click(scanBtn)
+      expect(await screen.findByRole('alert')).toHaveTextContent('未识别到有效的 Starhive 配对二维码')
+      expect((screen.getByLabelText('配对令牌') as HTMLTextAreaElement).value).toBe('')
+      expect(startDesktopPairing).not.toHaveBeenCalled()
+
+      // 2. Camera permission rejection surfaces error message
+      fireEvent.click(scanBtn)
+      expect(await screen.findByRole('alert')).toHaveTextContent('需要相机权限才能扫描二维码')
+
+      // 3. Valid QR token with whitespace/uppercase prefix normalizes and submits
+      fireEvent.click(scanBtn)
+      await waitFor(() => {
+        expect(startDesktopPairing).toHaveBeenCalledWith({
+          pairingToken: 'starhive-pair-v1:eyJ2IjoxfQ',
+        })
+      })
+    } finally {
+      if (prevAndroid === undefined) delete win.__STARHIVE_ANDROID__
+      else win.__STARHIVE_ANDROID__ = prevAndroid
+    }
   })
 
   it('encodes realistic starhive-pair-v2 tokens (with and without tn) into ISO-valid QR matrices that decode back identically', () => {

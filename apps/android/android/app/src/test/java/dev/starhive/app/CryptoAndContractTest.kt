@@ -12,6 +12,7 @@ import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.security.ProviderException
+import java.time.Instant
 import java.util.Base64
 
 /**
@@ -286,6 +287,54 @@ class CryptoAndContractTest {
         assertNull(LocalNotificationHelper.parsePayload("""{"id":"att-3","title":"   "}"""))
         assertNull(LocalNotificationHelper.parsePayload("not-json"))
         assertTrue(LocalNotificationHelper.notificationIdFor("att-1") > 0)
+    }
+
+    @Test
+    fun pairingTokenDecoderHandlesWhitespaceCaseNullWebPinAndRejectsInvalidInputs() {
+        val now = Instant.parse("2026-12-23T00:00:00Z")
+        val pin = "sha256//${"A".repeat(43)}="
+        val json = """
+            {
+              "v": 1,
+              "workspaceId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "inviteCode": "inv_123456",
+              "serverPin": "$pin",
+              "webServerPin": null,
+              "expiresAt": "2026-12-23T01:00:00Z",
+              "endpoints": [{"host": "100.64.0.10", "port": 8445, "webPort": 8443}]
+            }
+        """.trimIndent()
+        val b64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
+        val noisyToken = "  STARHIVE-PAIR-V1:${b64Url.chunked(32).joinToString("\n ")}  "
+
+        val parsed = PairingClient.decodePairingTokenPayload(noisyToken, now)
+        assertEquals("ws_aaaaaaaaaaaaaaaaaaaaaaaaaa", parsed.workspaceId)
+        assertEquals("inv_123456", parsed.inviteCode)
+        assertEquals(pin, parsed.serverPin)
+        assertNull(parsed.webServerPin)
+        assertEquals(1, parsed.endpoints.size)
+        assertEquals(8443, parsed.endpoints[0].webPort)
+
+        // Standard base64 with padding should also decode cleanly
+        val stdB64 = Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
+        val parsedStd = PairingClient.decodePairingTokenPayload("starhive-pair-v1:$stdB64", now)
+        assertEquals("inv_123456", parsedStd.inviteCode)
+
+        // Invalid prefix, corrupt base64, and expired token must fail with readable Chinese messages
+        for (bad in listOf("https://example.com", "starhive-pair-v1:!!!not-base64!!!")) {
+            try {
+                PairingClient.decodePairingTokenPayload(bad, now)
+                fail("expected IllegalArgumentException for: $bad")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message?.isNotBlank() == true)
+            }
+        }
+        try {
+            PairingClient.decodePairingTokenPayload("starhive-pair-v1:$b64Url", Instant.parse("2026-12-23T02:00:00Z"))
+            fail("expected expired token error")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message?.contains("已过期") == true)
+        }
     }
 
     @Test
