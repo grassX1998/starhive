@@ -28,6 +28,7 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     persistedConfig?: { enabled: boolean; bind: 'loopback' | 'tailnet'; port: number }
     directReleases?: BrokerDirectReleaseService
     getTailnetIp?: () => string | undefined
+    getLanIps?: () => readonly string[]
     getPeerPort?: () => number
   }) {
     const webDir = join(opts.root, 'web')
@@ -89,6 +90,7 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       ...(opts.initialConfig !== undefined ? { initialConfig: opts.initialConfig } : {}),
       ...(opts.directReleases !== undefined ? { directReleases: opts.directReleases } : {}),
       ...(opts.getTailnetIp !== undefined ? { getTailnetIp: opts.getTailnetIp } : {}),
+      ...(opts.getLanIps !== undefined ? { getLanIps: opts.getLanIps } : {}),
       ...(opts.getPeerPort !== undefined ? { getPeerPort: opts.getPeerPort } : {}),
       logger: silentLogger,
     })
@@ -396,33 +398,62 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(svc.getConfig().urls).toContain(`https://100.64.0.6:${svc.activePort}`)
   })
 
-  it('resolvePairingAdvertiseInfo omits 127.0.0.1 when a valid Tailnet IP is present and keeps loopback fallback otherwise', () => {
+  it('resolvePairingAdvertiseInfo omits 127.0.0.1 when Tailnet or LAN IP is present and populates lanEndpoints', () => {
     const rootWithTailnet = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-tailnet-'))
     cleanups.push(() => rmSync(rootWithTailnet, { recursive: true, force: true }))
     const { svc: svcWithTailnet } = makeService({
       root: rootWithTailnet,
       getTailnetIp: () => '100.64.0.42',
+      getLanIps: () => ['192.168.1.55', '127.0.0.1'],
       getPeerPort: () => 8445,
     })
     const infoWithTailnet = (
       svcWithTailnet as unknown as {
-        resolvePairingAdvertiseInfo: () => { endpoints: Array<{ host: string; port: number }> } | undefined
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
       }
     ).resolvePairingAdvertiseInfo()
     expect(infoWithTailnet?.endpoints).toEqual([{ host: '100.64.0.42', port: 8445 }])
+    expect(infoWithTailnet?.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445 }])
+
+    const rootLanOnly = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-lan-'))
+    cleanups.push(() => rmSync(rootLanOnly, { recursive: true, force: true }))
+    const { svc: svcLanOnly } = makeService({
+      root: rootLanOnly,
+      getTailnetIp: () => undefined,
+      getLanIps: () => ['192.168.1.66'],
+      getPeerPort: () => 8445,
+    })
+    const infoLanOnly = (
+      svcLanOnly as unknown as {
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
+      }
+    ).resolvePairingAdvertiseInfo()
+    expect(infoLanOnly?.endpoints).toEqual([])
+    expect(infoLanOnly?.lanEndpoints).toEqual([{ host: '192.168.1.66', port: 8445 }])
 
     const rootLoopbackOnly = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-loopback-'))
     cleanups.push(() => rmSync(rootLoopbackOnly, { recursive: true, force: true }))
     const { svc: svcLoopbackOnly } = makeService({
       root: rootLoopbackOnly,
       getTailnetIp: () => undefined,
+      getLanIps: () => [],
       getPeerPort: () => 8445,
     })
     const infoLoopbackOnly = (
       svcLoopbackOnly as unknown as {
-        resolvePairingAdvertiseInfo: () => { endpoints: Array<{ host: string; port: number }> } | undefined
+        resolvePairingAdvertiseInfo: () => {
+          endpoints: Array<{ host: string; port: number }>
+          lanEndpoints?: Array<{ host: string; port: number }>
+        } | undefined
       }
     ).resolvePairingAdvertiseInfo()
     expect(infoLoopbackOnly?.endpoints).toEqual([{ host: '127.0.0.1', port: 8445 }])
+    expect(infoLoopbackOnly?.lanEndpoints).toBeUndefined()
   })
 })

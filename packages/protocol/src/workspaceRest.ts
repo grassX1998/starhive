@@ -26,8 +26,28 @@ export const pairingEndpointSchema = z
 
 export type PairingEndpoint = z.infer<typeof pairingEndpointSchema>
 
+/** `starhive-pair-v2` 中可选的紧凑私有 Tailnet 引导载荷（绝不含完整 CA PEM，仅携带 32B 指纹与一次性 preAuthKey）。 */
+export const pairingTailnetBootstrapSchema = z
+  .object({
+    /** 控制面域名（如 `control.hive.internal`）。 */
+    h: z.string().min(1).max(255),
+    /** 控制面或中继入口 IP。 */
+    ip: z.string().min(1).max(64),
+    /** 控制面 HTTPS 端口（如 8444）。 */
+    p: portSchema,
+    /** 控制面证书 SPKI SHA-256 钉扎（`sha256//<44b64>`）。 */
+    pin: spkiPinSchema,
+    /** 私有 CA 证书 DER SHA-256（32B base64url，用于拉取 `/bootstrap/ca.crt` 后校验）。 */
+    ca: z.string().regex(/^[A-Za-z0-9_-]{43,44}$/),
+    /** 一次性、不可复用、绑定 `tag:starhive-client` 的 Headscale preAuthKey。 */
+    k: boundedSecretSchema,
+  })
+  .strict()
+
+export type PairingTailnetBootstrap = z.infer<typeof pairingTailnetBootstrapSchema>
+
 /** `starhive-pair-v1:<base64url>` 解码后的结构化配对载荷（含 SPKI 公钥钉扎防 MITM）。 */
-export const workspacePairingTokenPayloadSchema = z
+export const workspacePairingTokenV1PayloadSchema = z
   .object({
     v: z.literal(1),
     workspaceId: workspaceIdSchema,
@@ -38,6 +58,40 @@ export const workspacePairingTokenPayloadSchema = z
     expiresAt: timestampSchema,
   })
   .strict()
+
+export type WorkspacePairingTokenV1Payload = z.infer<typeof workspacePairingTokenV1PayloadSchema>
+
+/**
+ * `starhive-pair-v2:<base64url>` 解码后的紧凑配对载荷：
+ * - 新增 `lanEndpoints` 局域网候选地址与可选 `tn` 私有 Tailnet 引导载荷；
+ * - 若 `webServerPin === serverPin`，编码端省略 `webServerPin`（客户端默认回退 `serverPin`）。
+ */
+export const workspacePairingTokenV2PayloadSchema = z
+  .object({
+    v: z.literal(2),
+    workspaceId: workspaceIdSchema,
+    endpoints: z.array(pairingEndpointSchema).max(8),
+    lanEndpoints: z.array(pairingEndpointSchema).max(8).optional(),
+    serverPin: spkiPinSchema,
+    webServerPin: spkiPinSchema.optional(),
+    inviteCode: boundedSecretSchema,
+    expiresAt: timestampSchema,
+    tn: pairingTailnetBootstrapSchema.optional(),
+  })
+  .strict()
+  .refine(
+    data =>
+      data.endpoints.length > 0 || (data.lanEndpoints !== undefined && data.lanEndpoints.length > 0),
+    { message: 'at least one endpoint or lanEndpoint is required' },
+  )
+
+export type WorkspacePairingTokenV2Payload = z.infer<typeof workspacePairingTokenV2PayloadSchema>
+
+/** 统一配对载荷联合类型（兼容 `starhive-pair-v1` 与 `starhive-pair-v2`）。 */
+export const workspacePairingTokenPayloadSchema = z.union([
+  workspacePairingTokenV1PayloadSchema,
+  workspacePairingTokenV2PayloadSchema,
+])
 
 export type WorkspacePairingTokenPayload = z.infer<typeof workspacePairingTokenPayloadSchema>
 
@@ -107,10 +161,11 @@ export const workspaceInviteResponseSchema = z
     inviteCode: boundedSecretSchema,
     inviteHash: boundedSecretSchema,
     expiresAt: timestampSchema,
-    /** 一体化配对令牌（`starhive-pair-v1:<base64url>`），可直接复制或渲染二维码供桌面/Android 配对。 */
+    /** 一体化配对令牌（`starhive-pair-v2:<base64url>`，兼容 `v1`），可直接复制或渲染二维码供桌面/Android 配对。 */
     pairingToken: boundedTokenSchema.optional(),
     serverPin: spkiPinSchema.optional(),
     endpoints: z.array(pairingEndpointSchema).max(8).optional(),
+    lanEndpoints: z.array(pairingEndpointSchema).max(8).optional(),
   })
   .strict()
 

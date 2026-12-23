@@ -1,4 +1,4 @@
-import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
+import type { PairingEndpoint, PairingTailnetBootstrap, UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -18,8 +18,29 @@ import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
 
 export interface PairingAdvertiseInfo {
   endpoints: PairingEndpoint[]
+  lanEndpoints?: PairingEndpoint[]
   serverPin: string
   webServerPin?: string
+}
+
+const TAILNET_PREAUTH_RPC_TIMEOUT_MS = 5_000
+const MAX_CLIENT_PREAUTH_TTL_MS = 15 * 60_000
+
+/** 查找集群中具备 `tailnet-admin` 能力的在线节点（优先本机 0 跳，其次任一在线 mTLS Peer）。 */
+function findTailnetAdminPeer(router: PeerRouter): string | undefined {
+  if (router.selfDeviceId !== undefined && router.hasCap(router.selfDeviceId, 'tailnet-admin')) {
+    return router.selfDeviceId
+  }
+  for (const summary of router.listSummaries()) {
+    if (
+      summary.status === 'online' &&
+      (router.hasCap(summary.deviceId, 'tailnet-admin') ||
+        summary.caps?.includes('tailnet-admin') === true)
+    ) {
+      return summary.deviceId
+    }
+  }
+  return undefined
 }
 
 export interface ZeroHubEngineRuntime {
@@ -152,24 +173,63 @@ export function createZeroHubWebController(
       }
     },
 
-    createWorkspaceInvite(ttlMs) {
+    async createWorkspaceInvite(ttlMs) {
       const issued = workspace.issueInviteCode(ttlMs)
       const adv = params.getPairingAdvertiseInfo?.()
-      if (adv === undefined || adv.endpoints.length === 0) return issued
+      const lanEndpoints = adv?.lanEndpoints ?? []
+      if (adv === undefined || (adv.endpoints.length === 0 && lanEndpoints.length === 0)) {
+        return issued
+      }
+
+      let tn: PairingTailnetBootstrap | undefined
+      const providerId = findTailnetAdminPeer(router)
+      if (providerId !== undefined) {
+        try {
+          const reqBody =
+            ttlMs !== undefined ? { ttlMs: Math.min(ttlMs, MAX_CLIENT_PREAUTH_TTL_MS) } : {}
+          const issuedTn = await router.request(
+            providerId,
+            'tailnet.issueClientPreAuthKey',
+            reqBody,
+            TAILNET_PREAUTH_RPC_TIMEOUT_MS,
+          )
+          tn = {
+            h: issuedTn.controlHost,
+            ip: issuedTn.controlIp,
+            p: issuedTn.controlPort,
+            pin: issuedTn.controlPin,
+            ca: issuedTn.caSha256,
+            k: issuedTn.preAuthKey,
+          }
+        } catch (error) {
+          // 无 Tailnet 控制面或签发失败时安全降级，保留局域网/现有配对能力不阻断，且绝不记录敏感凭证。
+          params.logger?.warn(
+            `tailnet.issueClientPreAuthKey via ${providerId} failed, degrading to pair-v2 without tn: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          )
+        }
+      }
+
+      const includeWebPin =
+        adv.webServerPin !== undefined && adv.webServerPin !== adv.serverPin
       const pairingToken = encodePairingToken({
-        v: 1,
+        v: 2,
         workspaceId: issued.workspaceId,
         endpoints: adv.endpoints,
+        ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
         serverPin: adv.serverPin,
-        ...(adv.webServerPin !== undefined ? { webServerPin: adv.webServerPin } : {}),
+        ...(includeWebPin ? { webServerPin: adv.webServerPin } : {}),
         inviteCode: issued.inviteCode,
         expiresAt: issued.expiresAt,
+        ...(tn !== undefined ? { tn } : {}),
       })
       return {
         ...issued,
         pairingToken,
         serverPin: adv.serverPin,
         endpoints: adv.endpoints,
+        ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
       }
     },
 
