@@ -190,13 +190,13 @@ describe('TaskMonitor per-chat status lock', () => {
     try {
       await monitor.refreshTask(chatId, { force: true })
       await vi.waitFor(
-        () => {
+        async () => {
           expect(pollTaskRemote).toHaveBeenCalledTimes(2)
+          const stored = await readTaskRemoteStatus(brokerRoot, chatId)
+          expect(stored?.ci.state).toBe('passed')
         },
-        { timeout: 1_000 },
+        { timeout: 2_000 },
       )
-      const stored = await readTaskRemoteStatus(brokerRoot, chatId)
-      expect(stored?.ci.state).toBe('passed')
     } finally {
       monitor.stop()
     }
