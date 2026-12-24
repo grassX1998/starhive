@@ -1,9 +1,15 @@
 import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { chatIdSchema, type ChatStreamEvent, type ChatTurnState } from '@starhive/protocol'
 
 import { silentLogger } from '../log.js'
+import {
+  DEVICE_WORKSPACE_DIR_NAME,
+  assertPathAllowed,
+  defaultAllowedGitRoots,
+  defaultSensitiveRoots,
+} from '../shared/sensitivePaths.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName } from './launcher.js'
 import {
@@ -52,6 +58,14 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const listSummaryCache = new Map<string, CachedListSummary>()
   const chatsChanged = createChatsChangedNotifier(options.sink.onChatsChanged, () => stopping)
   const notifyChatsChanged = chatsChanged.notify
+  const deniedRoots = defaultSensitiveRoots(options.home, [
+    resolve(root, 'state'),
+    ...(options.deniedRoots ?? []),
+  ])
+  const allowedRoots = defaultAllowedGitRoots(options.home, [
+    resolve(root, 'state', DEVICE_WORKSPACE_DIR_NAME),
+    ...(options.allowedRoots ?? []),
+  ])
 
   function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -65,6 +79,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function resolveChatCwd(cwd: string): Promise<string> {
     const expanded = expandCwd(cwd)
+    await assertPathAllowed(expanded, deniedRoots, {
+      forbidAncestors: false,
+      allowedRoots,
+      createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+    })
     try {
       const info = await stat(expanded)
       if (!info.isDirectory()) throw new ChatOpError('BAD_REQUEST', `不是目录：${expanded}`)
@@ -129,6 +148,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   const { dispatch, subtaskHandlers, cancelAllInFlightTasks } = createChatOpDispatcher({
     root,
+    home: options.home,
+    deniedRoots,
     logger,
     now,
     sink: options.sink,
