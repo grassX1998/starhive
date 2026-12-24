@@ -27,8 +27,11 @@ const MAX_GIT_DIR_WALK_DEPTH = 32
 
 /**
  * 所有 Broker Git 子进程默认注入的安全配置参数：
- * - 禁用不可信仓库通过 `.git/config` 触发的 hooks / fsmonitor / 外部 diff / pager / editor / askPass / ext 协议 / submodule 递归；
- * - 保留 `core.quotepath=false` 以正确输出 UTF-8 中文路径，且不影响正常本地 worktree / commit / push。
+ * - 禁用不可信仓库通过 `.git/config` 触发的 hooks / fsmonitor / 外部 diff / pager / editor / askPass /
+ *   credential.helper / 自定义 core.sshCommand / ext 协议 / submodule 递归；
+ * - 保留 `core.quotepath=false` 以正确输出 UTF-8 中文路径，且不影响正常本地 worktree / commit / push；
+ * - `core.sshCommand=ssh -o BatchMode=yes` 保持读取用户 `~/.ssh/config`，同时阻止恶意 `.git/config` 劫持 SSH 命令；
+ * - `credential.helper=` 清空仓库/全局凭据助手，HTTPS PAT 仍通过 `withGitAuth` 注入的 `GIT_ASKPASS` 正常鉴权。
  */
 export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
   '-c',
@@ -43,6 +46,10 @@ export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
   'core.editor=true',
   '-c',
   'core.askPass=',
+  '-c',
+  'credential.helper=',
+  '-c',
+  'core.sshCommand=ssh -o BatchMode=yes',
   '-c',
   'diff.external=',
   '-c',
