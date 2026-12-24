@@ -290,6 +290,9 @@ export function createTaskOpHandlers(
           stages = updateStageList(stages, 'files', 'running', { detail: '正在创建受控目录副本' })
           pushProgress('running')
           const created = await createCopyWorkspace(worktreesDir, projectPath, {
+            root,
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
             ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
           })
           createdCopyPath = created.copyPath

@@ -23,6 +23,7 @@ import {
 
 import { isRealPathStrictlyWithin, resolveExistingRealpath } from '../../git/worktree.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../../shared/sensitivePaths.js'
+import { ChatOpError } from '../errors.js'
 import { chatStateDir } from '../socket-path.js'
 import { isSafeTargetPath, isWithinDir } from './nonGitPathSafety.js'
 import {
@@ -31,6 +32,7 @@ import {
   canSkipHashByMtime,
   isBinaryFile,
   looksBinary,
+  NON_GIT_IGNORED_DIRS,
   scanNonGitDirectory,
   sha256File,
 } from './nonGitSnapshot.js'
@@ -53,6 +55,12 @@ export interface CopyEligibilityResult {
 export interface CopyWorkspaceCreateOptions {
   /** 是否在副本根目录为被忽略的顶层依赖目录（如 `node_modules`/`.venv`/`venv`）创建指向主目录的符号链接（默认 false）。 */
   symlinkIgnoredDeps?: boolean
+  /** Broker 根目录；提供后自动封锁 `<root>/state` 作为复制源或内部符号链接目标。 */
+  root?: string
+  /** 用户主目录（默认 `os.homedir()`），用于推导默认敏感根目录。 */
+  home?: string
+  /** 额外禁止复制的敏感根目录列表。 */
+  deniedRoots?: readonly string[]
 }
 
 export interface CopyBaseManifest {
@@ -145,6 +153,35 @@ async function copyFilePreferCow(src: string, dest: string): Promise<void> {
   }
 }
 
+async function assertNoSensitiveSymlinksInSource(
+  rootDir: string,
+  deniedRoots: readonly string[],
+): Promise<void> {
+  const stack: string[] = [rootDir]
+  while (stack.length > 0) {
+    const dir = stack.pop()!
+    let items
+    try {
+      items = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const item of items) {
+      const abs = join(dir, item.name)
+      if (item.isSymbolicLink()) {
+        await assertPathAllowed(abs, deniedRoots, {
+          forbidAncestors: false,
+          createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+        })
+        continue
+      }
+      if (item.isDirectory() && !NON_GIT_IGNORED_DIRS.has(item.name)) {
+        stack.push(abs)
+      }
+    }
+  }
+}
+
 /**
  * Phase 3：为小中型非 Git 目录创建隔离副本工作区，并返回基线清单（供后续三方冲突回写）。
  */
@@ -154,6 +191,16 @@ export async function createCopyWorkspace(
   options: CopyWorkspaceCreateOptions = {},
 ): Promise<{ copyPath: string; manifest: CopyBaseManifest }> {
   const resolvedProject = resolve(projectPath)
+  const deniedRoots = defaultSensitiveRoots(options.home ?? homedir(), [
+    ...(options.root !== undefined ? [resolve(options.root, 'state')] : []),
+    ...(options.deniedRoots ?? []),
+  ])
+  await assertPathAllowed(resolvedProject, deniedRoots, {
+    forbidAncestors: false,
+    createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+  })
+  await assertNoSensitiveSymlinksInSource(resolvedProject, deniedRoots)
+
   const eligibility = await evaluateCopyEligibility(resolvedProject)
   if (!eligibility.eligible) {
     throw new Error(eligibility.reason ?? '目录不满足副本隔离条件')
@@ -196,6 +243,10 @@ export async function createCopyWorkspace(
         if (!COPY_SYMLINKABLE_DEP_DIRS.has(item.name)) continue
         if (!item.isDirectory() || item.isSymbolicLink()) continue
         const targetAbs = resolve(resolvedProject, item.name)
+        await assertPathAllowed(targetAbs, deniedRoots, {
+          forbidAncestors: false,
+          createError: msg => new ChatOpError('UNAUTHORIZED', msg),
+        })
         const linkAbs = resolve(copyPath, item.name)
         if (!isWithinDir(linkAbs, copyPath)) continue
         try {
