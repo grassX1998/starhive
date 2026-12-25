@@ -218,6 +218,7 @@ async function executePromoteTaskAction(
         scope: DEVICE_HOST_SCOPE,
         text: message,
         delivery: 'queue',
+        ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
         origin: 'user',
       })
     }
@@ -248,6 +249,7 @@ async function executePromoteTaskAction(
       ...(action.branch !== undefined ? { branch: action.branch } : {}),
       fetchRemote: effectiveFetchRemote,
       ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
+      ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
       ...(action.carryUncommitted !== undefined ? { carryUncommitted: action.carryUncommitted } : {}),
       ...(handoffNotes !== undefined ? { handoffNotes } : {}),
       ...(message !== undefined ? { message } : {}),
@@ -354,10 +356,31 @@ export async function executeDirectTriggerAction(
       ...(action.engine !== undefined ? { engine: action.engine } : {}),
       ...(action.model !== undefined ? { model: action.model } : {}),
       ...(action.workspaceMode !== undefined ? { workspaceMode: action.workspaceMode } : {}),
+      ...(action.taskIntent !== undefined ? { taskIntent: action.taskIntent } : {}),
+      ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
+      ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
+      ...(action.recyclePolicy !== undefined ? { recyclePolicy: action.recyclePolicy } : {}),
     })
+    if (action.ideaId !== undefined) {
+      const link = {
+        chatId: created.chatId,
+        ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
+      }
+      await (
+        backend.ideas?.markPromoted(action.ideaId, link) ??
+        backend.markIdeaPromoted?.(action.ideaId, link)
+      )?.catch(() => undefined)
+    }
+    const branchTag = created.branch ? `（分支 ${created.branch}）` : ''
+    const summary = `已自动创建下游任务 ${created.chatId}（${action.title}）${branchTag}`
     return {
       affectedChatId: created.chatId,
-      summary: `已自动创建下游任务 ${created.chatId}（${action.title}）`,
+      summary,
+      notifyBot: {
+        summary: `上游条件已满足，${summary}`,
+        instruction: `上游条件已满足，${summary}并已开工。请用 1~2 句简洁告知用户当前进展，仅告知无需请求二次确认。`,
+        severity: 'low',
+      },
     }
   }
   if (action.kind === 'stop_task') {

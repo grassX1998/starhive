@@ -192,10 +192,11 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     expect(promoteTool.allowInEventTurn).toBe(false)
 
     const blockedOut = await promoteTool.execute(
-      { chatId: fx.chatId, handoffNotes: '按方案一修复', carryUncommitted: 'drop' },
+      { chatId: fx.chatId, handoffNotes: '按方案一修复', carryUncommitted: 'drop', notifyOn: 'every_turn' },
       { origin: 'user' } as never,
     )
     expect(JSON.parse(blockedOut.text)).toMatchObject({ ok: true, ...dirtyBlocked })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBeUndefined()
     expect(fx.chat.dispatch).toHaveBeenCalledWith(
       'task.promoteWorkspace',
       expect.objectContaining({
@@ -206,6 +207,14 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
         humanConfirmed: true,
       }),
     )
+
+    // 晋升成功时落盘覆写 notifyOn
+    const okOut = await promoteTool.execute(
+      { chatId: fx.chatId, notifyOn: 'every_turn' },
+      { origin: 'user' } as never,
+    )
+    expect(JSON.parse(okOut.text)).toMatchObject({ ok: true, promoted: true })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBe('every_turn')
   })
 
   it('forwards remote promoteTaskWorkspace and remote sendToTask notifyOn/origin through remoteCluster + remoteRpcHandler', async () => {
@@ -261,9 +270,11 @@ describe('sendToTask atomicity/ordering & promote_task_workspace local/remote', 
     const promoted = await cluster.promoteRemoteTask('dev-remote', {
       chatId: fx.chatId,
       handoffNotes: '跨设备已拍板',
+      notifyOn: 'silent',
       origin: 'user',
     })
     expect(promoted).toMatchObject({ ok: true, promoted: true, taskIntent: 'execute' })
+    expect((await readChatMeta(fx.root, fx.chatId))?.notifyOn).toBe('silent')
     expect(onBoardMutated).toHaveBeenCalledWith(fx.projectPath)
 
     // 省略 origin 时 remoteRpcHandler 默认降级为 'event'（Fail-Closed）：

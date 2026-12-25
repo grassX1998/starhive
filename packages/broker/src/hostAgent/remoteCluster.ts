@@ -530,7 +530,7 @@ export class HostRemoteCluster {
     deviceId: string,
     input: {
       chatId: string; targetMode?: TaskPromoteTargetMode; baseRef?: string; branch?: string
-      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; carryUncommitted?: TaskPromoteUncommittedStrategy
+      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; notifyOn?: 'terminal' | 'every_turn' | 'silent'; carryUncommitted?: TaskPromoteUncommittedStrategy
       handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
     },
   ): Promise<HostAgentRemoteTaskPromoteResponse> {
