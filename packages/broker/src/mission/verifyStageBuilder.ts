@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import {
   MAX_MISSION_STAGES,
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
@@ -15,6 +16,7 @@ import {
 import { BrokerRequestError } from '../shared/errors.js'
 import { buildCreateStageTaskInput } from './contextBuilder.js'
 import type { CreateMissionStageTaskInput } from './types.js'
+import { classifyChangedFiles, isUiOrInteractionPath } from './verifyFileClassifier.js'
 
 export const DEFAULT_VERIFY_STAGE_TITLE = '自动测试与方案验收'
 export const DEFAULT_VERIFY_STAGE_DESCRIPTION =
@@ -201,37 +203,32 @@ export function syncVerifyStageOnUpdate(input: {
   return [...incomingStages]
 }
 
-const E2E_PATH_PATTERNS = [
-  /^packages\/web\//,
-  /^apps\//,
-  /^packages\/web-server\/src\//,
-  /^packages\/broker\/src\/(http|ws|web|server)\b/,
-  /^packages\/broker\/src\/chat\/managerParts\/(ops|replay|tasks)\.ts$/,
-]
-
-/** 判断单个变更文件路径是否属于 UI / 页面交互影响面（触发 L3 Playwright E2E）。 */
-export function isE2eTriggerPath(filePath: string): boolean {
-  const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (normalized.endsWith('.md')) return false
-  return E2E_PATH_PATTERNS.some(pattern => pattern.test(normalized))
-}
-
 /**
  * 确定性推导验收分层等级（L1 / L2 / L3）：
  * - 显式 `depth: 'e2e'` → `L3`；
  * - 显式 `depth: 'standard'` → `L2`；
- * - 默认 `auto`：上游变更命中 UI / 交互路径 → `L3`；存在代码变更或 Plan 文档 → `L2`；否则 `L1`。
+ * - 默认 `auto`：存在 `verifyKind === 'ui_e2e'` AC 或上游生产源码命中通用 UI / 交互路径 → `L3`；
+ *   存在非空 `acceptanceCriteria`、`changedFiles` 或 Plan 文档 → `L2`；否则 `L1`。
  */
 export function deriveVerificationTier(input: {
   changedFiles: readonly string[]
   verificationPolicy?: MissionVerificationPolicy
   hasPlanDocs?: boolean
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
 }): MissionVerifyTier {
   const depth = input.verificationPolicy?.depth ?? 'auto'
   if (depth === 'e2e') return 'L3'
   if (depth === 'standard') return 'L2'
-  if (input.changedFiles.some(isE2eTriggerPath)) return 'L3'
-  if (input.changedFiles.length > 0 || input.hasPlanDocs === true) return 'L2'
+  const hasUiE2eAc = input.acceptanceCriteria?.some(ac => ac.verifyKind === 'ui_e2e') === true
+  const classified = classifyChangedFiles(input.changedFiles)
+  if (hasUiE2eAc || classified.productionFiles.some(isUiOrInteractionPath)) return 'L3'
+  if (
+    input.changedFiles.length > 0 ||
+    input.hasPlanDocs === true ||
+    (input.acceptanceCriteria?.length ?? 0) > 0
+  ) {
+    return 'L2'
+  }
   return 'L1'
 }
 
@@ -280,12 +277,16 @@ export function buildVerifyStagePrompt(input: {
   }
 
   const allChangedFiles = [...changedFileSet]
+  const classifiedFiles = classifyChangedFiles(allChangedFiles)
+  const acceptanceCriteria = ledger.acceptanceCriteria ?? []
+  const hasCutoverAc = acceptanceCriteria.some(ac => ac.verifyKind === 'cutover')
   const tier = deriveVerificationTier({
     changedFiles: allChangedFiles,
     ...(ledger.verificationPolicy !== undefined
       ? { verificationPolicy: ledger.verificationPolicy }
       : {}),
     hasPlanDocs: planDocPaths.length > 0,
+    ...(acceptanceCriteria.length > 0 ? { acceptanceCriteria } : {}),
   })
 
   const envNotice =
@@ -306,16 +307,29 @@ export function buildVerifyStagePrompt(input: {
   }
 
   if (allChangedFiles.length > 0) {
-    const shown = allChangedFiles.slice(0, MAX_VERIFY_PROMPT_FILES)
+    const fileSummary = `生产源码 ${classifiedFiles.productionFiles.length} 个 / 测试 ${classifiedFiles.testFiles.length} 个 / 文档配置 ${classifiedFiles.docOrConfigFiles.length} 个`
+    const primaryList =
+      classifiedFiles.productionFiles.length > 0 ? classifiedFiles.productionFiles : allChangedFiles
+    const shown = primaryList.slice(0, MAX_VERIFY_PROMPT_FILES)
     const more =
-      allChangedFiles.length > MAX_VERIFY_PROMPT_FILES
-        ? `\n- …（共 ${allChangedFiles.length} 个文件，已截断展示前 ${MAX_VERIFY_PROMPT_FILES} 个）`
+      primaryList.length > MAX_VERIFY_PROMPT_FILES
+        ? `\n- …（共 ${primaryList.length} 个文件，已截断展示前 ${MAX_VERIFY_PROMPT_FILES} 个）`
         : ''
+    const listLabel =
+      classifiedFiles.productionFiles.length > 0
+        ? `## 聚合生产源码变更清单（${fileSummary}）`
+        : `## 聚合变更文件清单（${fileSummary}）`
+    sections.push('', listLabel, ...shown.map(file => `- \`${file}\``), ...(more.length > 0 ? [more] : []))
+  }
+
+  if (acceptanceCriteria.length > 0) {
     sections.push(
       '',
-      '## 聚合变更文件清单',
-      ...shown.map(file => `- \`${file}\``),
-      ...(more.length > 0 ? [more] : []),
+      '## 需求追踪矩阵（RTM · 必须逐条核验）',
+      ...acceptanceCriteria.map(
+        ac =>
+          `- \`${ac.id}\` | 认领阶段：\`${ac.ownerStageId}\` | 验收类型：\`${ac.verifyKind}\` | ${ac.mandatory !== false ? '**必达（mandatory）**' : '可选（optional）'} | ${ac.summary}`,
+      ),
     )
   }
 
@@ -334,24 +348,35 @@ export function buildVerifyStagePrompt(input: {
   sections.push(
     '',
     `## 分层验收要求（当前推导等级：${tier}）`,
-    '1. **L1 基础构建与测试（必选基线）**：核对全部上游 PR/改动已存在于当前工作区，执行仓库构建、类型检查、Lint 与单元测试（如本仓 `pnpm verify` 或对应项目测试命令），必须给出实际执行命令与结果证据。',
+    '1. **L1 基础构建与测试（必选基线）**：核对全部上游 PR/改动已存在于当前工作区，执行当前仓库对应的构建、类型检查、Lint 与单元测试命令，必须给出实际执行命令与结果证据。',
   )
   if (tier === 'L2' || tier === 'L3') {
     sections.push(
-      '2. **L2 契约与方案 Review**：对照关联设计方案文档与聚合变更文件清单，核验接口契约、边界条件、安全红线、错误兜底与相关文档/Skill 同步。',
+      '2. **L2 契约与方案 Review**：对照关联设计方案文档、RTM 验收标准与聚合变更文件清单，核验接口契约、边界条件、安全红线、错误兜底与相关文档同步。',
+    )
+    if (classifiedFiles.productionFiles.length > 0 || hasCutoverAc) {
+      sections.push(
+        '   - **非测试生产主入口可达性审计（L2 强制项）**：先通过只读命令（如 `git diff --name-status` 或核对上方生产源码清单）识别本次新增或拆分的生产源码文件；对每个新增或拆分文件（排除顶层入口文件如 `main.*` / `cli.*` / `bin/*` 或框架约定入口），**必须执行排除测试目录与测试文件的只读 `rg`/`grep` 检索**，核验至少存在 **1 处非测试生产主入口（或生产模块调用链）引用**。**仅被测试文件引用且无任何非测试生产入口引用的，一律判为 `P0` 死代码/未接通并令 `verdict: "fail"`**，并在 `checks` 中单独输出 `非测试生产主入口可达性审计` 专项证据。',
+      )
+    }
+  }
+  if (hasCutoverAc) {
+    sections.push(
+      '',
+      '## Cutover 入口可达性与只读冒烟安全边界',
+      '- **必须执行（只读范围内）**：',
+      '  1. 逐条对照 `verifyKind === "cutover"` 的 AC，使用排除测试的只读 `rg`/`grep` 证明新实现已接通真实生产主入口且旧旁路未劫持主链路；',
+      '  2. 在当前隔离 detached worktree 内执行无副作用只读冒烟探针（如静态配置校验、`--dry-run`/`--check`、临时隔离端口只读健康检查/查询探针或只读契约回放），并在 `criteriaResults` 与 `checks` 中留下命令与输出证据。',
+      '- **严禁越界（绝对红线）**：严禁在 `__verify__` 内执行任何真实切流或带写副作用的运维操作——禁止修改宿主/生产配置文件、禁止重启线上服务（`systemd`/`launchctl`）、禁止写入生产状态目录或生产数据库、禁止变更远端 ACL/路由/DNS、禁止 `git commit`/`git push`。若发现前置切流动作缺失，请如实将对应 AC 判为 `unmet` 并记 `P0`/`P1` 缺陷。',
     )
   }
   if (tier === 'L3') {
     sections.push(
-      '3. **L3 隔离环境端到端实测（Playwright E2E）**：本次上游改动命中 UI / 页面交互影响面（或策略指定 `depth: "e2e"`），必须在隔离端口拉起本地服务并通过 Playwright 真实浏览器校验核心交互与关键页面表现，不得仅凭单测判定通过。',
+      '3. **L3 隔离环境端到端实测（Playwright E2E）**：本次上游改动命中 UI / 页面交互影响面（或存在 `verifyKind: "ui_e2e"` AC / 策略指定 `depth: "e2e"`），必须在隔离端口拉起本地服务并通过 Playwright 真实浏览器校验核心交互与关键页面表现，不得仅凭单测判定通过。',
     )
   }
 
-  sections.push(
-    '',
-    '## 强制结构化输出契约（Fail-Closed 门禁）',
-    '完成所有实测与核验后，**必须在最终回复末尾**输出如下固定围栏块（严格合法 JSON，禁止多余注释或未声明字段）：',
-    '```starhive-verify-verdict',
+  const verdictTemplateLines = [
     '{',
     '  "verdict": "pass",',
     `  "tier": "${tier}",`,
@@ -359,15 +384,35 @@ export function buildVerifyStagePrompt(input: {
     '  "checks": [',
     '    { "name": "验证项名称", "command": "实际执行命令", "status": "pass", "evidence": "关键输出证据" }',
     '  ],',
+    ...(acceptanceCriteria.length > 0
+      ? [
+          '  "criteriaResults": [',
+          `    { "id": "${acceptanceCriteria[0]!.id}", "status": "met", "evidence": "实测命令、代码引用定位或截图证据" }`,
+          '  ],',
+        ]
+      : []),
     '  "findings": [',
     '    { "severity": "P2", "title": "非阻断建议标题（若无发现可为空数组 []）", "detail": "具体说明", "file": "可选相对路径" }',
     '  ]',
     '}',
+  ]
+
+  sections.push(
+    '',
+    '## 强制结构化输出契约（Fail-Closed 门禁）',
+    '完成所有实测与核验后，**必须在最终回复末尾**输出如下固定围栏块（严格合法 JSON，禁止多余注释或未声明字段）：',
+    '```starhive-verify-verdict',
+    ...verdictTemplateLines,
     '```',
     '',
     '门禁裁决硬规则（Broker 0-Token 严格校验，Fail-Closed）：',
     '- 仅当 JSON 校验通过 + `verdict === "pass"` + `P0`/`P1` 发现数为 `0` + `checks` 至少包含 1 项 `pass` 且无任何 `fail` 时，才判为 **PASS**；',
-    '- 若存在任意 `P0`/`P1` 缺陷或关键检查失败，请如实设 `verdict: "fail"` 并在 `findings` 中列出清晰定位与修复建议。',
+    ...(acceptanceCriteria.length > 0
+      ? [
+          '- **RTM 强制门禁**：`criteriaResults` 必须 100% 覆盖上述全部 AC `id`（不得遗漏、重复或出现未声明 ID），禁止存在任意 `status: "unmet"`；`status: "waived"` 必须附带非空 `waiveReason`，且 `mandatory: true` 的必达 AC **严禁通过 `waived` 自动放行**（仅 `mandatory: false` 允许附理由豁免）；',
+        ]
+      : []),
+    '- 若存在任意 `P0`/`P1` 缺陷、未满足 AC 或关键检查失败，请如实设 `verdict: "fail"` 并在 `findings` / `criteriaResults` 中列出清晰定位与修复建议。',
   )
 
   return sections.join('\n')
