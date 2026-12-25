@@ -20,6 +20,7 @@ import {
   renderSudodSystemdUnit,
   runSudoSetup,
   saveSudoPolicy,
+  saveSudoPolicyToFile,
   startSudodServer,
   SudoBridgeServer,
   SudoService,
@@ -233,6 +234,9 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     const srv = await startSudodServer({
       socketPath: sockPath,
       allowedUid: 1000,
+      policyPath: join(root, 'etc-sudod', 'sudo-policy.json'),
+      auditPath: join(root, 'log-sudod', 'sudo-audit.jsonl'),
+      brokerRoot: root,
       resolvePeerUid: () => reportedPeerUid,
       logger: testLogger,
     })
@@ -242,16 +246,17 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(statSync(sockPath).mode & 0o777).toBe(0o600)
 
     // 未授权对端 UID=2000 被立即断开
-    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(false)
 
     // peerUid=null 时必须 fail-closed 拒绝连接
     reportedPeerUid = null
-    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(false)
     expect(warnLogs.some(m => m.includes('fail-closed'))).toBe(true)
 
-    // 匹配 allowedUid=1000 放行
+    // 匹配 allowedUid=1000 但未携带认证凭据被拒绝，携带凭据则放行
     reportedPeerUid = 1000
-    expect(await pingSudod(sockPath)).toBe(true)
+    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(true)
 
     // 超 1 MiB 单行请求必须立即断连并记审计日志
     await new Promise<void>((resolveDone, rejectDone) => {
@@ -277,15 +282,25 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     if ((process.platform === 'linux' || process.platform === 'darwin') && typeof process.getuid === 'function') {
       const myUid = process.getuid()
       const realSockOk = join(root, 'sudod-real-ok.sock')
-      const realSrvOk = await startSudodServer({ socketPath: realSockOk, allowedUid: myUid })
+      const realSrvOk = await startSudodServer({
+        socketPath: realSockOk,
+        allowedUid: myUid,
+        policyPath: join(root, 'etc-ok', 'sudo-policy.json'),
+        auditPath: join(root, 'log-ok', 'sudo-audit.jsonl'),
+      })
       servers.push(realSrvOk)
-      expect(await pingSudod(realSockOk)).toBe(true)
+      expect(await pingSudod(realSockOk, realSrvOk.authToken)).toBe(true)
 
       if (myUid !== 0) {
         const realSockDeny = join(root, 'sudod-real-deny.sock')
-        const realSrvDeny = await startSudodServer({ socketPath: realSockDeny, allowedUid: myUid + 1 })
+        const realSrvDeny = await startSudodServer({
+          socketPath: realSockDeny,
+          allowedUid: myUid + 1,
+          policyPath: join(root, 'etc-deny', 'sudo-policy.json'),
+          auditPath: join(root, 'log-deny', 'sudo-audit.jsonl'),
+        })
         servers.push(realSrvDeny)
-        expect(await pingSudod(realSockDeny)).toBe(false)
+        expect(await pingSudod(realSockDeny, realSrvDeny.authToken)).toBe(false)
       }
     }
   })
@@ -293,13 +308,21 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
   it('executes via real UDS sudod, redacts secrets, and writes audit log', async () => {
     const root = makeTempRoot()
     const sockPath = join(root, 'sudod.sock')
-    const srv = await startSudodServer({ socketPath: sockPath })
+    const policyPath = join(root, 'etc-sudod', 'sudo-policy.json')
+    const auditPath = join(root, 'log-sudod', 'sudo-audit.jsonl')
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    const srv = await startSudodServer({
+      socketPath: sockPath,
+      policyPath,
+      auditPath,
+      brokerRoot: root,
+    })
     servers.push(srv)
 
-    saveSudoPolicy(root, { enabled: true, allowRemote: true })
     const service = new SudoService({
       root,
       socketPath: sockPath,
+      authToken: srv.authToken,
       detectNoNewPrivs: () => true,
       probeSudoNonInteractive: () => false,
     })
@@ -328,7 +351,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(result.stdout).toContain('https://***@example.com')
     expect(result.stdout).not.toContain('supersecret123')
 
-    const audit = service.listAudit(5)
+    const audit = await service.listAudit(5)
     expect(audit.entries).toHaveLength(1)
     expect(audit.entries[0]?.decision).toBe('allowed')
     expect(audit.entries[0]?.source).toBe('remote')
@@ -381,11 +404,18 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
   it('enforces role and subtask isolation across cluster dispatcher and starhive-sudo bridge CLI', async () => {
     const root = makeTempRoot()
     const sockPath = join(root, 'sudod.sock')
-    const srv = await startSudodServer({ socketPath: sockPath })
+    const policyPath = join(root, 'etc-sudod', 'sudo-policy.json')
+    const auditPath = join(root, 'log-sudod', 'sudo-audit.jsonl')
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    const srv = await startSudodServer({
+      socketPath: sockPath,
+      policyPath,
+      auditPath,
+      brokerRoot: root,
+    })
     servers.push(srv)
-    saveSudoPolicy(root, { enabled: true, allowRemote: true })
 
-    const localService = new SudoService({ root, socketPath: sockPath })
+    const localService = new SudoService({ root, socketPath: sockPath, authToken: srv.authToken })
     const remoteCalls: Array<{ deviceId: string; op: string; body: unknown }> = []
 
     let selfTrusted = true
