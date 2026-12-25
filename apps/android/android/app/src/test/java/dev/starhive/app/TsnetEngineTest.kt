@@ -191,6 +191,28 @@ class TsnetEngineTest {
         )
         assertTrue(okInstalled.isSuccess)
     }
+
+    @Test
+    fun statusDeserializesHealthLastControlErrorAndBuildsDiagnosticSummary() {
+        val status = TsnetStatus.fromJson(
+            """{
+                "running": true,
+                "state": "error",
+                "backendState": "NeedsLogin",
+                "lastError": "context deadline exceeded",
+                "lastControlError": "control: register failed",
+                "health": ["Tailscale is logged out.", "not connected to control"],
+                "clientCapVersion": 135
+            }""",
+        )
+        assertEquals(listOf("Tailscale is logged out.", "not connected to control"), status.health)
+        assertEquals("control: register failed", status.lastControlError)
+        assertEquals(135, status.clientCapVersion)
+        val summary = status.diagnosticSummary()
+        assertTrue(summary.contains("context deadline exceeded"))
+        assertTrue(summary.contains("control: register failed"))
+        assertTrue(summary.contains("Tailscale is logged out."))
+    }
 }
 
 internal object FailingNativeBridgeFixture {

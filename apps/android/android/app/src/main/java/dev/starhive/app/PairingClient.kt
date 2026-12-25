@@ -114,6 +114,9 @@ class PairingClient(
         private fun formatHost(host: String): String =
             if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
 
+        private fun containsCjk(text: String): Boolean =
+            text.any { it in '\u4e00'..'\u9fff' }
+
         internal fun normalizePairingToken(rawToken: String): String {
             val compact = rawToken.replace(WHITESPACE_REGEX, "")
             require(compact.isNotEmpty()) { "配对令牌为空，请重新扫描或粘贴" }
@@ -305,7 +308,8 @@ class PairingClient(
                 .put("request", signedRequest)
 
             val webHints = buildWebHints(remoteLanEndpoints, remoteTailnetEndpoints, parsed)
-            var firstNetworkFailure: Pair<PairingEndpoint, Exception>? = null
+            var lanFailure: Pair<PairingEndpoint, Exception>? = null
+            var tailnetFailure: Pair<PairingEndpoint, Exception>? = null
             var lastError: Exception? = null
 
             // Phase 1: LAN direct first (low-latency, zero relay when on same Wi-Fi/subnet)
@@ -346,7 +350,7 @@ class PairingClient(
                     } catch (e: IllegalArgumentException) {
                         throw e
                     } catch (e: Exception) {
-                        if (firstNetworkFailure == null) firstNetworkFailure = ep to e
+                        if (lanFailure == null) lanFailure = ep to e
                         lastError = e
                     }
                 }
@@ -356,18 +360,23 @@ class PairingClient(
             if (remoteTailnetEndpoints.isNotEmpty()) {
                 var embeddedProxy: TsnetProxyConfig? = null
                 var tsnetError: Throwable? = null
+                var nativeUnavailableReason: String? = null
                 val tn = parsed.tailnetBootstrap
                 val controller = tsnetController
-                if (tn != null && controller != null && controller.isNativeAvailable()) {
-                    progressMessage = "正在接入集群网络…"
-                    try {
-                        embeddedProxy = controller.startWithBootstrap(
-                            tn = tn,
-                            hostname = label.ifBlank { "starhive-android" },
-                        )
-                    } catch (t: Throwable) {
-                        if (t is OutOfMemoryError) throw t
-                        tsnetError = t
+                if (tn != null && controller != null) {
+                    if (controller.isNativeAvailable()) {
+                        progressMessage = "正在接入集群网络…"
+                        try {
+                            embeddedProxy = controller.startWithBootstrap(
+                                tn = tn,
+                                hostname = label.ifBlank { "starhive-android" },
+                            )
+                        } catch (t: Throwable) {
+                            if (t is OutOfMemoryError) throw t
+                            tsnetError = t
+                        }
+                    } else {
+                        nativeUnavailableReason = controller.loadFailureReason()
                     }
                 } else {
                     embeddedProxy = controller?.activeProxyConfig()
@@ -378,7 +387,7 @@ class PairingClient(
                     expectedSpkiPin = parsed.serverPin,
                     wsMode = false,
                     proxyConfig = embeddedProxy,
-                    connectTimeoutSec = 8L,
+                    connectTimeoutSec = 20L,
                 )
                 for (ep in remoteTailnetEndpoints) {
                     try {
@@ -395,13 +404,17 @@ class PairingClient(
                     } catch (e: IllegalArgumentException) {
                         throw e
                     } catch (e: Exception) {
-                        if (firstNetworkFailure == null) firstNetworkFailure = ep to e
+                        if (tailnetFailure == null) tailnetFailure = ep to e
                         lastError = e
                     }
                 }
                 if (tsnetError != null) {
-                    val errMsg = tsnetError.message?.takeIf { it.isNotBlank() }
-                        ?: "内嵌安全网络接入失败，请检查网络连接后重试"
+                    val rawTsnetMsg = tsnetError.message?.trim().orEmpty()
+                    val errMsg = when {
+                        rawTsnetMsg.isEmpty() -> "内嵌安全网络接入失败，请检查网络连接后重试"
+                        containsCjk(rawTsnetMsg) -> rawTsnetMsg
+                        else -> "内嵌安全网络接入失败：${ReflectionTsnetNativeBridge.formatSanitizedFailure(tsnetError)}"
+                    }
                     synchronized(pollLock) {
                         if (pairSeq.get() == seq) {
                             state = DesktopPairingState.Failed(errMsg)
@@ -409,17 +422,35 @@ class PairingClient(
                     }
                     throw PairingNetworkException(errMsg, tsnetError)
                 }
+                if (tn != null && controller != null && !controller.isNativeAvailable()) {
+                    val reasonSuffix = nativeUnavailableReason?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+                    val targetEp = tailnetFailure?.first ?: remoteTailnetEndpoints.first()
+                    val errMsg = "内嵌安全网络引擎不可用$reasonSuffix，且无法直连配对节点 ${formatHost(targetEp.host)}:${targetEp.port}，请确认已开启外部 Tailscale 或更新客户端"
+                    synchronized(pollLock) {
+                        if (pairSeq.get() == seq) {
+                            state = DesktopPairingState.Failed(errMsg)
+                        }
+                    }
+                    throw PairingNetworkException(errMsg, tailnetFailure?.second ?: lanFailure?.second ?: lastError)
+                }
             }
 
             val hasEmbedded = parsed.tailnetBootstrap != null && tsnetController?.isNativeAvailable() == true
-            val errMsg = firstNetworkFailure?.let { (ep, _) -> formatNetworkFailureMessage(ep, hasEmbedded) }
-                ?: "无法连接到配对节点，请确认与电脑在同一局域网或网络连接正常"
+            val primaryFailure = tailnetFailure ?: lanFailure
+            val errMsg = primaryFailure?.let { (ep, cause) ->
+                val detail = cause.message?.trim().orEmpty()
+                if (cause is PairingNetworkException && detail.isNotEmpty() && containsCjk(detail)) {
+                    detail
+                } else {
+                    formatNetworkFailureMessage(ep, hasEmbedded)
+                }
+            } ?: "无法连接到配对节点，请确认与电脑在同一局域网或网络连接正常"
             synchronized(pollLock) {
                 if (pairSeq.get() == seq) {
                     state = DesktopPairingState.Failed(errMsg)
                 }
             }
-            throw PairingNetworkException(errMsg, firstNetworkFailure?.second ?: lastError)
+            throw PairingNetworkException(errMsg, primaryFailure?.second ?: lastError)
         } finally {
             progressMessage = null
         }

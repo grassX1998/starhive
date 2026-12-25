@@ -247,6 +247,8 @@ export function deviceStatusText(
 const INTERNAL_API_ERROR_RE =
   /^(?:request failed:|network request failed|(?:unexpected|incompatible) .+ response|invalid JSON in )/i
 
+const GENERIC_BAD_GATEWAY_RE = /^(?:502\s+)?bad gateway$/i
+
 function sanitizeErrorDetail(detail: string | undefined): string | undefined {
   if (detail === undefined) return undefined
   const firstLine = detail.split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ').trim() ?? ''
@@ -291,7 +293,10 @@ export function apiErrorText(
     return '请求参数有误，请检查后重试。'
   }
   if (status === 502 || code === 'BAD_GATEWAY') {
-    if (safeDetail !== undefined && containsCjk(safeDetail)) return safeDetail
+    if (safeDetail !== undefined) {
+      if (containsCjk(safeDetail)) return safeDetail
+      if (!GENERIC_BAD_GATEWAY_RE.test(safeDetail)) return `无法连接远程节点：${safeDetail}`
+    }
     return '无法连接远程节点，请检查网络后重试。'
   }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'

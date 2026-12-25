@@ -456,4 +456,46 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
     expect(infoLoopbackOnly?.endpoints).toEqual([{ host: '127.0.0.1', port: 8445 }])
     expect(infoLoopbackOnly?.lanEndpoints).toBeUndefined()
   })
+
+  it('filters lanEndpoints by active peerBoundHosts and preserves all LAN IPs for wildcard binds', () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-localweb-pair-bound-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { svc } = makeService({
+      root,
+      getTailnetIp: () => '100.64.0.42',
+      getLanIps: () => ['192.168.1.55', '10.0.0.8'],
+      getPeerPort: () => 8445,
+    })
+    const getInfo = () =>
+      (
+        svc as unknown as {
+          resolvePairingAdvertiseInfo: () => {
+            endpoints: Array<{ host: string; port: number }>
+            lanEndpoints?: Array<{ host: string; port: number }>
+          } | undefined
+        }
+      ).resolvePairingAdvertiseInfo()
+
+    // PeerServer only bound to loopback + Tailnet IP -> unbound LAN IPs are filtered out
+    svc.setPeerPort(8445, ['127.0.0.1', '100.64.0.42'])
+    expect(getInfo()?.endpoints).toEqual([{ host: '100.64.0.42', port: 8445 }])
+    expect(getInfo()?.lanEndpoints).toBeUndefined()
+
+    // PeerServer explicitly bound to one LAN IP -> only that LAN IP is advertised
+    svc.setPeerPort(8445, ['127.0.0.1', '100.64.0.42', '192.168.1.55'])
+    expect(getInfo()?.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445 }])
+
+    // Wildcard IPv4 / IPv6 bindings preserve all LAN IPs
+    svc.setPeerPort(8445, ['0.0.0.0'])
+    expect(getInfo()?.lanEndpoints).toEqual([
+      { host: '192.168.1.55', port: 8445 },
+      { host: '10.0.0.8', port: 8445 },
+    ])
+
+    svc.setPeerPort(8445, ['::'])
+    expect(getInfo()?.lanEndpoints).toEqual([
+      { host: '192.168.1.55', port: 8445 },
+      { host: '10.0.0.8', port: 8445 },
+    ])
+  })
 })

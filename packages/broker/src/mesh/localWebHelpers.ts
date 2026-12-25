@@ -84,6 +84,7 @@ export function buildPairingEndpoints(input: {
   peerPort: number
   webPort?: number
   boundHosts: readonly string[]
+  peerBoundHosts?: readonly string[]
 }): { endpoints: PairingEndpoint[]; lanEndpoints: PairingEndpoint[] } {
   const toEp = (host: string): PairingEndpoint => ({
     host,
@@ -99,11 +100,18 @@ export function buildPairingEndpoints(input: {
     endpoints.push(toEp(tip))
   }
 
+  const peerBound = input.peerBoundHosts?.map(h => h.trim()).filter(h => h !== '')
+  const filterLanByPeerBound =
+    peerBound !== undefined &&
+    !peerBound.includes('0.0.0.0') &&
+    !peerBound.includes('::')
+
   const lanEndpoints: PairingEndpoint[] = []
   const seenLan = new Set<string>(endpoints.map(e => e.host))
   for (const raw of input.lanIps) {
     const ip = raw.trim()
     if (ip === '' || isLoopbackAdvertiseHost(ip) || seenLan.has(ip)) continue
+    if (filterLanByPeerBound && !peerBound.includes(ip)) continue
     seenLan.add(ip)
     lanEndpoints.push(toEp(ip))
   }

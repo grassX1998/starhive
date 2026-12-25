@@ -276,6 +276,7 @@ export async function rebindBrokerOnTailnetChange(input: {
   }
 
   input.setLastTailnet(input.next)
+  input.localWebService?.setPeerPort?.(input.peerServer.port, reconcileRes.bound)
 
   if (input.localWebService !== null) {
     await input.localWebService.syncTailnetIp(nextIp).catch(error => {

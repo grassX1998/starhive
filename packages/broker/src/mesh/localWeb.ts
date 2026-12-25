@@ -99,6 +99,7 @@ export class LocalWebService implements WebConfigController {
   private boundPort = 0
   private boundHosts: string[] = []
   private activePeerPort = 0
+  private activePeerBoundHosts: string[] | undefined = undefined
   private closing = false
 
   constructor(options: LocalWebServiceOptions) {
@@ -348,8 +349,9 @@ export class LocalWebService implements WebConfigController {
     })
   }
 
-  setPeerPort(port: number): void {
+  setPeerPort(port: number, boundHosts?: readonly string[]): void {
     if (Number.isInteger(port) && port > 0) this.activePeerPort = port
+    if (boundHosts !== undefined) this.activePeerBoundHosts = [...boundHosts]
   }
 
   notifyLocalChatsChanged(): void { this.uiHub.chatsChanged(this.options.selfDeviceId) }
@@ -522,6 +524,7 @@ export class LocalWebService implements WebConfigController {
       peerPort,
       ...(webPort !== undefined ? { webPort } : {}),
       boundHosts: this.boundHosts,
+      ...(this.activePeerBoundHosts !== undefined ? { peerBoundHosts: this.activePeerBoundHosts } : {}),
     })
     const webMat = this.resolveWebTls()
     return {
