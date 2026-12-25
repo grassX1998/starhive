@@ -1,6 +1,7 @@
 import {
   isMissionStageSatisfied,
   type ChatSummary,
+  type MissionAcceptanceCriterion,
   type MissionPhase,
   type MissionProgress,
   type MissionStage,
@@ -406,18 +407,27 @@ export function collectMissionDeliverySummary(
   return { prs, mergedCount, skippedCount, completedCount }
 }
 
+export interface MissionVerifyRtmSummary {
+  total: number
+  met: number
+  unmet: number
+  waived: number
+}
+
 export interface MissionVerifyBannerSummary {
   status: 'verified_pass' | 'skipped' | 'standard'
   tier?: MissionVerifyTier
   summary?: string
   p2Count: number
   skipReason?: string
+  rtm?: MissionVerifyRtmSummary
 }
 
 /** 汇总 Mission 终态验收结论（用于 MissionCompletionBanner 区分验收通过/豁免验收/人工待验收）。 */
 export function collectMissionVerifySummary(
   stages: readonly MissionStage[],
   verificationPolicy?: MissionVerificationPolicy,
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[],
 ): MissionVerifyBannerSummary {
   if (verificationPolicy?.mode === 'skip') {
     return {
@@ -434,11 +444,26 @@ export function collectMissionVerifySummary(
   const vr = verifyStage?.artifacts?.verifyResult
   if (vr !== undefined && vr.verdict === 'pass') {
     const p2Count = vr.findings.filter(f => f.severity === 'P2').length
+    const criteriaResults = vr.criteriaResults ?? []
+    const total = Math.max(acceptanceCriteria?.length ?? 0, criteriaResults.length)
+    let rtm: MissionVerifyRtmSummary | undefined
+    if (total > 0) {
+      let met = 0
+      let unmet = 0
+      let waived = 0
+      for (const r of criteriaResults) {
+        if (r.status === 'met') met += 1
+        else if (r.status === 'unmet') unmet += 1
+        else if (r.status === 'waived') waived += 1
+      }
+      rtm = { total, met, unmet, waived }
+    }
     return {
       status: 'verified_pass',
       tier: vr.tier,
       summary: vr.summary,
       p2Count,
+      ...(rtm !== undefined ? { rtm } : {}),
     }
   }
   return { status: 'standard', p2Count: 0 }
