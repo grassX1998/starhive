@@ -313,6 +313,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+          ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
           ...(carry !== undefined ? { carryUncommitted: carry } : {}),
           ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
           ...(input.message !== undefined ? { message: input.message } : {}),

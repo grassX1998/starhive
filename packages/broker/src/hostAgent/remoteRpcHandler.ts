@@ -356,6 +356,10 @@ export class HostRemoteRpcHandler {
       body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
         ? body.carryUncommitted
         : undefined
+    const notifyOn =
+      body.notifyOn === 'terminal' || body.notifyOn === 'every_turn' || body.notifyOn === 'silent'
+        ? body.notifyOn
+        : undefined
     const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     const res = await this.deps.taskBridge.promoteTaskWorkspace({
       chatId,
@@ -367,6 +371,7 @@ export class HostRemoteRpcHandler {
       ...(body.deliveryOverride !== undefined && typeof body.deliveryOverride === 'object' && body.deliveryOverride !== null
         ? { deliveryOverride: body.deliveryOverride as TaskDeliveryOverride }
         : {}),
+      ...(notifyOn !== undefined ? { notifyOn } : {}),
       ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
       ...(typeof body.handoffNotes === 'string' && body.handoffNotes.trim().length > 0 ? { handoffNotes: body.handoffNotes.trim() } : {}),
       ...(typeof body.message === 'string' && body.message.trim().length > 0 ? { message: body.message.trim() } : {}),

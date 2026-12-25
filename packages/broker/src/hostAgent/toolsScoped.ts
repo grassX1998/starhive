@@ -342,6 +342,7 @@ export function buildScopedControlTools(
                 branch: { type: 'string', description: '新分支名（留空自动生成 task/<id>）' },
                 fetchRemote: { type: 'boolean', description: 'Git 远端仓是否先 fetch 最新提交（默认 true）' },
                 deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
+                notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'], description: '可选：晋升后覆写任务汇报唤醒策略' },
                 carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'], description: '遇脏主目录阻断后的处理策略：patch 迁移改动 / drop(none) 基于干净 HEAD 新建' },
                 handoffNotes: { type: 'string', description: '已拍板方案与关键约束（将置顶写入新工作区交接包）' },
                 message: { type: 'string', description: '晋升后立即下发给新工作区 Agent 的补充指令' },
@@ -368,6 +369,7 @@ export function buildScopedControlTools(
                   : undefined
               const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
               if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
+              const notifyOn = asTaskNotifyPolicy(input.notifyOn)
               const res = await backend.promoteTaskWorkspace!({
                 ...(deviceId !== undefined ? { deviceId } : {}),
                 chatId,
@@ -377,6 +379,7 @@ export function buildScopedControlTools(
                 ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
                 ...(typeof input.fetchRemote === 'boolean' ? { fetchRemote: input.fetchRemote } : {}),
                 ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
+                ...(notifyOn !== undefined ? { notifyOn } : {}),
                 ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
                 ...(asString(input.handoffNotes) !== undefined ? { handoffNotes: asString(input.handoffNotes) } : {}),
                 ...(asString(input.message) !== undefined ? { message: asString(input.message) } : {}),

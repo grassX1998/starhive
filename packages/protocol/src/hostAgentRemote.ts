@@ -130,6 +130,7 @@ export const hostAgentRemoteTaskPromoteBodySchema = z
     branch: nonEmptyStringSchema.max(200).optional(),
     fetchRemote: z.boolean().optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
     carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
