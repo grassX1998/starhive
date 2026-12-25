@@ -1,10 +1,14 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { readTxn, setCurrentLink, writeTxn, type TxnPhase } from '@starhive/launcher/txn'
+import { normalizePlatform } from '@starhive/protocol'
+import { generateSigningKey, packTarGz, sha256Hex, signManifest } from '@starhive/release'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { addTrustKey } from './trust.js'
 import { createUpdater, UpdateInProgressError } from './updater.js'
 
 const dirs: string[] = []
@@ -210,5 +214,230 @@ describe('updater clearPreparedTxn safety', () => {
         sigUrl: 'https://example.com/b.sig',
       }),
     ).toBe('started')
+  })
+})
+
+async function createSignedReleaseFixture(root: string, version: string): Promise<{
+  platform: string
+  tgzBytes: Buffer
+  manifestBytes: Buffer
+  sig: string
+}> {
+  await mkdir(join(root, 'releases', '1.0.0'), { recursive: true })
+  await writeFile(join(root, 'releases', '1.0.0', 'main.mjs'), 'export {}\n')
+  setCurrentLink(root, 'releases/1.0.0')
+
+  const keyPath = join(root, 'signing.key')
+  const key = await generateSigningKey(keyPath)
+  await addTrustKey(root, key.publicKeyPem)
+
+  const payloadDir = join(root, 'payload')
+  await mkdir(payloadDir, { recursive: true })
+  await writeFile(join(payloadDir, 'main.mjs'), 'export const version = "next"\n')
+
+  const platform = normalizePlatform(process.platform, process.arch) ?? 'linux-x64'
+  const tgzBytes = await packTarGz({ srcDir: payloadDir })
+  const manifestBytes = Buffer.from(
+    JSON.stringify({
+      name: '@starhive/broker',
+      version,
+      platform,
+      protocol: { min: 1, max: 3 },
+      sha256: sha256Hex(tgzBytes),
+      node: '>=22.22.0',
+    }),
+    'utf8',
+  )
+  const sig = signManifest(manifestBytes, readFileSync(keyPath, 'utf8'))
+  return { platform, tgzBytes, manifestBytes, sig }
+}
+
+describe('updater watchdog abort & switching window guard', () => {
+  it('propagates AbortSignal to in-flight download on watchdog timeout', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-dl-abort-'))
+    dirs.push(root)
+    await mkdir(join(root, 'releases', '1.0.0'), { recursive: true })
+    await writeFile(join(root, 'releases', '1.0.0', 'main.mjs'), '')
+    setCurrentLink(root, 'releases/1.0.0')
+
+    let receivedSignal: AbortSignal | undefined
+    const failedEvents: Array<{ phase: string; detail?: string }> = []
+    let failedResolve!: () => void
+    const failedDone = new Promise<void>(resolve => {
+      failedResolve = resolve
+    })
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      timeouts: { downloadMs: 5_000, downloadIdleMs: 5_000, drainMs: 500, watchdogMs: 50 },
+      send: {
+        progress: () => undefined,
+        failed: body => {
+          failedEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) })
+          failedResolve()
+        },
+      },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          receivedSignal = init?.signal ?? undefined
+          init?.signal?.addEventListener('abort', () => reject(new Error('fetch aborted')), { once: true })
+        }),
+    })
+
+    updater.startDirect({
+      updateId: 'upd-dl-abort',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    await failedDone
+    expect(receivedSignal?.aborted).toBe(true)
+    expect(failedEvents).toHaveLength(1)
+    expect(failedEvents[0]?.phase).toBe('downloading')
+    expect(failedEvents[0]?.detail).toContain('watchdog timeout')
+    expect(updater.isUpdating()).toBe(false)
+    expect(readTxn(root)).toBeNull()
+  })
+
+  it('aborts drain on watchdog timeout without killing execs or allowing concurrent update', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-drain-abort-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+
+    let killAllCalled = 0
+    let drainSignal: AbortSignal | undefined
+    const exitCodes: number[] = []
+    const failedEvents: Array<{ phase: string; detail?: string }> = []
+    let concurrentError: unknown
+    let failedResolve!: () => void
+    const failedDone = new Promise<void>(resolve => {
+      failedResolve = resolve
+    })
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      timeouts: { downloadMs: 5_000, drainMs: 260, pollMs: 15, killWaitMs: 50, watchdogMs: 80 },
+      send: {
+        progress: body => {
+          if (body.phase === 'draining') {
+            try {
+              updater.startDirect({
+                updateId: 'upd-concurrent-blocked',
+                version: '2.0.0',
+                tgzUrl: 'https://example.invalid/a.tgz',
+                manifestUrl: 'https://example.invalid/a.manifest.json',
+                sigUrl: 'https://example.invalid/a.manifest.sig',
+              })
+            } catch (err) {
+              concurrentError = err
+            }
+          }
+        },
+        failed: body => {
+          failedEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) })
+          failedResolve()
+        },
+      },
+      exec: { activeCount: () => 1, killAll: () => { killAllCalled += 1 } },
+      hostAgent: {
+        activeCount: () => 0,
+        drainAndFreeze: ({ signal }) => {
+          drainSignal = signal
+          return new Promise<void>(() => undefined)
+        },
+      },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+        return new Response(fixture.tgzBytes)
+      },
+      exit: code => exitCodes.push(code),
+    })
+
+    updater.startDirect({
+      updateId: 'upd-drain-abort',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    await failedDone
+    // 等待超过 drainMs，确认旧 drain 协程已彻底退出且绝不误杀 exec 或触发 exit(75)
+    await new Promise(resolve => setTimeout(resolve, 280))
+
+    expect(concurrentError).toBeInstanceOf(UpdateInProgressError)
+    expect(drainSignal?.aborted).toBe(true)
+    expect(killAllCalled).toBe(0)
+    expect(exitCodes).toEqual([])
+    expect(failedEvents).toHaveLength(1)
+    expect(failedEvents[0]?.phase).toBe('draining')
+    expect(failedEvents[0]?.detail).toContain('watchdog timeout')
+    expect(updater.isUpdating()).toBe(false)
+    expect(readTxn(root)).toBeNull()
+  })
+
+  it('clears watchdog before switching so slow beforeExit exits 75 without update.failed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-switch-guard-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+
+    const progressPhases: string[] = []
+    const failedEvents: Array<{ phase: string; detail?: string }> = []
+    const exitCodes: number[] = []
+    let exitedResolve!: () => void
+    const exitedDone = new Promise<void>(resolve => {
+      exitedResolve = resolve
+    })
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 30, watchdogMs: 100 },
+      send: {
+        progress: body => progressPhases.push(body.phase),
+        failed: body => failedEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) }),
+      },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      beforeExit: () => new Promise(resolve => setTimeout(resolve, 200)),
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+        return new Response(fixture.tgzBytes)
+      },
+      exit: code => {
+        exitCodes.push(code)
+        exitedResolve()
+      },
+    })
+
+    updater.startDirect({
+      updateId: 'upd-switch-guard',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    await exitedDone
+    expect(progressPhases).toContain('switching')
+    expect(exitCodes).toEqual([75])
+    expect(failedEvents).toEqual([])
+    expect(updater.isUpdating()).toBe(false)
   })
 })

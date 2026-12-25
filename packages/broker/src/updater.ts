@@ -29,19 +29,19 @@ import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
 import { downloadToFile } from './http.js'
 import { silentLogger, type Logger } from './log.js'
-import {
-  fetchBrokerReleaseHttp,
-  redactProxyPassword,
-  redactSecretText,
-} from './releases/httpClient.js'
+import { fetchBrokerReleaseHttp } from './releases/httpClient.js'
 import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import {
   DEFAULT_STALE_PREPARED_TXN_MS,
   downloadDirectWithFetchImpl,
+  downloadGatewayWithFetchImpl,
   parseCurrentLaunchGen,
+  raceWithAbort,
   reclaimStalePreparedTxn,
+  redactDirectDownloadError,
+  sleepWithSignal,
 } from './updaterTxnRecovery.js'
 import { brokerArtifactUrls } from './url.js'
 
@@ -111,7 +111,12 @@ export interface UpdaterSink {
 export interface UpdaterHostAgentDrain {
   activeCount(): number
   isBusy?(): boolean
-  drainAndFreeze(input: { timeoutMs: number; reason: 'broker_updating'; onProgress?: (detail: string) => void }): Promise<void>
+  drainAndFreeze(input: {
+    timeoutMs: number
+    reason: 'broker_updating'
+    signal?: AbortSignal
+    onProgress?: (detail: string) => void
+  }): Promise<void>
 }
 
 export interface UpdaterOptions {
@@ -257,10 +262,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function fail(state: UpdateState, phase: UpdatePhase, detail: string): Promise<void> {
     if (state.finished) return
     state.finished = true
-    current = null
     logger.warn(`update ${state.updateId} failed during ${phase}: ${detail}`)
     await cleanupDownloads(state)
     clearPreparedTxn(state)
+    if (current === state) current = null
     try {
       options.send.failed({ updateId: state.updateId, phase, detail })
     } catch (error) {
@@ -271,8 +276,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function downloadOne(
     url: string,
     dest: string,
+    signal: AbortSignal,
     opts?: { direct?: { proxyUrl?: string } },
   ): Promise<void> {
+    signal.throwIfAborted()
     if (opts?.direct !== undefined) {
       const token = options.getDirectReleaseToken?.()?.trim()
       const headers: Record<string, string> = {
@@ -289,53 +296,38 @@ export function createUpdater(options: UpdaterOptions): Updater {
       }
       const proxyUrl = opts.direct.proxyUrl
       const fallbackProxyUrls = options.getDirectReleaseFallbackProxyUrls?.()
-      const redact = (msg: string): string =>
-        redactSecretText(msg, [
-          token,
-          redactProxyPassword(proxyUrl),
-          ...(fallbackProxyUrls?.map(u => redactProxyPassword(u)) ?? []),
-          ...(['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'] as const).map(
-            k => redactProxyPassword(process.env[k]),
-          ),
-        ])
       try {
         if (fetchImpl !== undefined) {
           await downloadDirectWithFetchImpl({
-            fetchImpl,
-            url,
-            dest,
-            headers,
-            timeoutMs: timeouts.downloadMs,
-            maxBytes: MAX_DOWNLOAD_BYTES,
+            fetchImpl, url, dest, headers, timeoutMs: timeouts.downloadMs, maxBytes: MAX_DOWNLOAD_BYTES, signal,
           })
           return
         }
-      const res = await fetchBrokerReleaseHttp({
-        url, headers, timeoutMs: timeouts.downloadMs,
-        idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
-        maxRetries: 2, retryDelayMs: 2_000, maxBytes: MAX_DOWNLOAD_BYTES,
-        ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
-        ...(fallbackProxyUrls !== undefined && fallbackProxyUrls.length > 0 ? { fallbackProxyUrls } : {}),
-      })
-      if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
-      await writeFile(dest, res.body, { mode: 0o600 })
-      return
+        const res = await fetchBrokerReleaseHttp({
+          url, headers, timeoutMs: timeouts.downloadMs,
+          idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
+          maxRetries: 2, retryDelayMs: 2_000, maxBytes: MAX_DOWNLOAD_BYTES, signal,
+          ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
+          ...(fallbackProxyUrls !== undefined && fallbackProxyUrls.length > 0 ? { fallbackProxyUrls } : {}),
+        })
+        if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
+        signal.throwIfAborted()
+        await writeFile(dest, res.body, { mode: 0o600 })
+        return
       } catch (error) {
-        throw new Error(redact(describeError(error)))
+        throw new Error(redactDirectDownloadError(describeError(error), {
+          ...(token !== undefined ? { token } : {}),
+          ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+          ...(fallbackProxyUrls !== undefined ? { fallbackProxyUrls } : {}),
+        }))
       }
     }
 
     const headers: Record<string, string> = { authorization: authHeader }
     if (fetchImpl !== undefined) {
-      const response = await fetchImpl(url, {
-        headers, redirect: 'follow', signal: AbortSignal.timeout(timeouts.downloadMs),
+      await downloadGatewayWithFetchImpl({
+        fetchImpl, url, dest, headers, timeoutMs: timeouts.downloadMs, maxBytes: MAX_DOWNLOAD_BYTES, signal,
       })
-      if (!response.ok) throw new Error(`GET ${url} returned HTTP ${response.status}`)
-      const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-      if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) throw new Error(`artifact too large: ${declared} bytes`)
-      const body = Buffer.from(await response.arrayBuffer())
-      if (body.byteLength > MAX_DOWNLOAD_BYTES) throw new Error(`artifact too large: ${body.byteLength} bytes`)
-      await writeFile(dest, body, { mode: 0o600 })
       return
     }
     await downloadToFile(url, dest, {
@@ -343,10 +335,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
       ...(options.ca !== undefined ? { ca: options.ca } : {}),
       timeoutMs: timeouts.downloadMs,
       maxBytes: MAX_DOWNLOAD_BYTES,
+      signal,
     })
   }
 
-  async function downloadArtifacts(state: UpdateState): Promise<{
+  async function downloadArtifacts(state: UpdateState, signal: AbortSignal): Promise<{
     tgzPath: string
     manifestBytes: Buffer
     sig: string
@@ -365,9 +358,9 @@ export function createUpdater(options: UpdaterOptions): Updater {
       }
       try {
         // 先顺序下载极小的 manifest 与 sig，再下载大体积 tgz，避免三路并发打满低速 DERP 代理。
-        await downloadOne(state.direct.manifestUrl, manifestPath, directOpts)
-        await downloadOne(state.direct.sigUrl, sigPath, directOpts)
-        await downloadOne(state.direct.tgzUrl, tgzPath, directOpts)
+        await downloadOne(state.direct.manifestUrl, manifestPath, signal, directOpts)
+        await downloadOne(state.direct.sigUrl, sigPath, signal, directOpts)
+        await downloadOne(state.direct.tgzUrl, tgzPath, signal, directOpts)
       } catch (error) {
         throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
       }
@@ -383,7 +376,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
     // 先取 manifest 定版本，再按 version + platform 取 tgz/sig，避免中途有新制品上传时三件对不上。
     const initial = brokerArtifactUrls(options.gatewayUrl, state.version, localPlatform)
     try {
-      await downloadOne(initial.manifest, manifestPath)
+      await downloadOne(initial.manifest, manifestPath, signal)
     } catch (error) {
       throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
     }
@@ -398,7 +391,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         throw new UpdateStepError('downloading', 'manifest is not a valid artifact manifest')
       }
       const urls = brokerArtifactUrls(options.gatewayUrl, parsed.data.version, localPlatform)
-      await Promise.all([downloadOne(urls.tgz, tgzPath), downloadOne(urls.sig, sigPath)])
+      await Promise.all([downloadOne(urls.tgz, tgzPath, signal), downloadOne(urls.sig, sigPath, signal)])
     } catch (error) {
       if (error instanceof UpdateStepError) throw error
       throw new UpdateStepError('downloading', `download failed: ${describeError(error)}`)
@@ -415,13 +408,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
   async function verifyAndExtract(
     state: UpdateState,
     downloaded: { tgzPath: string; manifestBytes: Buffer; sig: string },
+    signal: AbortSignal,
   ): Promise<void> {
+    signal.throwIfAborted()
     let trustedKeys: string[]
     try {
       trustedKeys = await readTrustKeys(options.root)
     } catch (error) {
       throw new UpdateStepError('verifying', `trust store error: ${describeError(error)}`)
     }
+    signal.throwIfAborted()
 
     const verified = await verifyArtifact({
       tgzPath: downloaded.tgzPath,
@@ -429,6 +425,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       sig: downloaded.sig,
       trustedKeys,
     })
+    signal.throwIfAborted()
     if (!verified.ok) throw new UpdateStepError('verifying', `artifact verification failed: ${verified.error.code}: ${verified.error.message}`)
     if (artifactKindOfName(verified.manifest.name) !== 'broker') throw new UpdateStepError('verifying', `manifest kind ${verified.manifest.name} is not a broker artifact`)
     if (verified.manifest.version !== state.version) throw new UpdateStepError('verifying', `manifest version ${verified.manifest.version} does not match requested ${state.version}`)
@@ -484,6 +481,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       if (!(await exists(join(stagingDir, 'main.mjs')))) {
         throw new UpdateStepError('verifying', `release ${state.version} has no main.mjs`)
       }
+      signal.throwIfAborted()
 
       try {
         await rename(stagingDir, target)
@@ -499,32 +497,36 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  async function drain(state: UpdateState): Promise<void> {
+  async function drain(state: UpdateState, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
     state.phase = 'draining'
     progress(state, 'draining')
     const hostDrain = options.hostAgent
       ?.drainAndFreeze({
         timeoutMs: timeouts.drainMs,
         reason: 'broker_updating',
+        signal,
         onProgress: detail => progress(state, 'draining', detail),
       })
       .catch(error => { logger.warn(`hostAgent drain failed: ${describeError(error)}`) })
     const deadline = Date.now() + timeouts.drainMs
-    while (options.exec.activeCount() > 0 && Date.now() < deadline) await sleep(timeouts.pollMs)
+    while (options.exec.activeCount() > 0 && Date.now() < deadline) await sleepWithSignal(timeouts.pollMs, signal)
+    signal.throwIfAborted()
     if (options.exec.activeCount() > 0) {
       logger.info(`drain timeout (${timeouts.drainMs}ms), killing active execs`)
       options.exec.killAll('killed')
       const killDeadline = Date.now() + timeouts.killWaitMs
-      while (options.exec.activeCount() > 0 && Date.now() < killDeadline) await sleep(timeouts.pollMs)
+      while (options.exec.activeCount() > 0 && Date.now() < killDeadline) await sleepWithSignal(timeouts.pollMs, signal)
     }
-    await hostDrain
+    if (hostDrain !== undefined) await raceWithAbort(hostDrain, signal)
   }
 
   async function defer(state: UpdateState, reason: string): Promise<void> {
     if (state.finished) return
-    state.finished = true; current = null
+    state.finished = true
     logger.info(`update ${state.updateId} deferred before drain: ${reason}`)
     await cleanupDownloads(state); clearPreparedTxn(state)
+    if (current === state) current = null
     try { state.onDeferred?.(reason) } catch (error) { logger.warn(`onDeferred callback failed: ${describeError(error)}`) }
   }
 
@@ -534,19 +536,21 @@ export function createUpdater(options: UpdaterOptions): Updater {
 
   async function run(state: UpdateState): Promise<void> {
     const watchdogMs = timeouts.watchdogMs ?? timeouts.downloadMs * 2 + timeouts.drainMs + 60_000
+    const controller = new AbortController()
+    const { signal } = controller
     const watchdogTimer = setTimeout(() => {
-      void fail(state, state.phase, 'update watchdog timeout')
+      controller.abort(new UpdateStepError(state.phase, 'update watchdog timeout'))
     }, Math.max(10, watchdogMs))
     watchdogTimer.unref?.()
     try {
       state.phase = 'downloading'
       progress(state, 'downloading')
-      const downloaded = await downloadArtifacts(state)
-      if (state.finished) return
+      const downloaded = await downloadArtifacts(state, signal)
+      signal.throwIfAborted()
 
       state.phase = 'verifying'
-      await verifyAndExtract(state, downloaded)
-      if (state.finished) return
+      await verifyAndExtract(state, downloaded, signal)
+      signal.throwIfAborted()
       progress(state, 'verifying')
 
       if (state.deferIfHostBusy === true && isHostAgentBusy()) {
@@ -554,17 +558,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
         return
       }
 
-      await drain(state)
-      if (state.finished) return
+      await drain(state, signal)
+      signal.throwIfAborted()
+      // 进入不可逆 switching 前立即清除看门狗，避免 flushMs / beforeExit 窗口双触发 update.failed 与 exit(75)。
+      clearTimeout(watchdogTimer)
 
       state.phase = 'switching'
       // pty 发 term.closed{broker_updating}；tmux session 保留。
       options.terminal.closeAll('broker_updating', { notify: true })
       switchCurrent({
-        root: options.root,
-        from: state.from,
-        to: state.to,
-        txnId: state.updateId,
+        root: options.root, from: state.from, to: state.to, txnId: state.updateId,
         meta: { updateId: state.updateId, version: state.version },
       })
       progress(state, 'switching')
@@ -578,14 +581,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
       }
 
       state.finished = true
-      current = null
+      if (current === state) current = null
       logger.info(`update ${state.updateId} switched to ${state.version}; exiting 75`)
       exit(75)
     } catch (error) {
-      const phase = error instanceof UpdateStepError ? error.phase : state.phase
-      await fail(state, phase, describeError(error))
+      const effective = signal.aborted && signal.reason instanceof Error ? signal.reason : error
+      const phase = effective instanceof UpdateStepError ? effective.phase : state.phase
+      await fail(state, phase, describeError(effective))
     } finally {
       clearTimeout(watchdogTimer)
+      if (current === state) current = null
     }
   }
 

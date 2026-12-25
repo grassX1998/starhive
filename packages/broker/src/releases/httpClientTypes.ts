@@ -41,6 +41,8 @@ export interface BrokerReleaseHttpRequest {
   maxRetries?: number
   /** 首次重试等待毫秒数，后续按指数退避（默认 800ms）。 */
   retryDelayMs?: number
+  /** 可选外部中止信号，触发后立即销毁连接且不再重试或回退。 */
+  signal?: AbortSignal
 }
 
 export interface BrokerReleaseHttpResponse {
@@ -78,6 +80,24 @@ export class BrokerReleaseHttpError extends Error {
     if (options.proxyErrorMessage !== undefined) this.proxyErrorMessage = options.proxyErrorMessage
     if (options.failedProxyUrl !== undefined) this.failedProxyUrl = options.failedProxyUrl
   }
+}
+
+export function abortErrorOf(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error('HTTP request aborted')
+}
+
+export function bindAbortSignal(
+  signal: AbortSignal | undefined,
+  onAbort: (err: Error) => void,
+): () => void {
+  if (signal === undefined) return () => undefined
+  const handler = (): void => onAbort(abortErrorOf(signal))
+  if (signal.aborted) {
+    handler()
+    return () => undefined
+  }
+  signal.addEventListener('abort', handler, { once: true })
+  return () => signal.removeEventListener('abort', handler)
 }
 
 export function redactSecretText(message: string, secrets: readonly (string | undefined)[]): string {
