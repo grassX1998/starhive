@@ -31,6 +31,15 @@ export const DEFAULT_SUDO_TIMEOUT_MS = 60_000
 export const DEFAULT_SUDO_MAX_TIMEOUT_MS = 300_000
 const AUDIT_MAX_BYTES = 5 * 1024 * 1024
 
+/** `starhive-sudod` 系统级 root-only 策略、凭据与审计默认路径。 */
+export const DEFAULT_SUDOD_CONFIG_DIR = '/etc/starhive-sudod'
+export const DEFAULT_SUDOD_POLICY_PATH = '/etc/starhive-sudod/sudo-policy.json'
+export const DEFAULT_SUDOD_AUTH_TOKEN_PATH = '/etc/starhive-sudod/auth.token'
+export const DEFAULT_SUDOD_AUDIT_DIR = '/var/log/starhive-sudod'
+export const DEFAULT_SUDOD_AUDIT_PATH = '/var/log/starhive-sudod/sudo-audit.jsonl'
+export const DEFAULT_SUDOD_SYSTEMD_UNIT_PATH = '/etc/systemd/system/starhive-sudod.service'
+export const DEFAULT_SUDOD_LAUNCHD_PLIST_PATH = '/Library/LaunchDaemons/com.starhive.sudod.plist'
+
 export const DEFAULT_SUDO_POLICY: SudoPolicy = {
   enabled: false,
   allowRemote: true,
@@ -46,8 +55,7 @@ export function sudoAuditFilePath(root: string): string {
   return join(resolve(root), 'state', 'sudo-audit.jsonl')
 }
 
-export function loadSudoPolicy(root: string): SudoPolicy {
-  const filePath = sudoPolicyFilePath(root)
+export function loadSudoPolicyFromFile(filePath: string): SudoPolicy {
   if (!existsSync(filePath)) return { ...DEFAULT_SUDO_POLICY }
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
@@ -64,12 +72,19 @@ export function loadSudoPolicy(root: string): SudoPolicy {
   return { ...DEFAULT_SUDO_POLICY }
 }
 
-export function saveSudoPolicy(root: string, policy: SudoPolicy): SudoPolicy {
+export function loadSudoPolicy(root: string): SudoPolicy {
+  return loadSudoPolicyFromFile(sudoPolicyFilePath(root))
+}
+
+export function saveSudoPolicyToFile(filePath: string, policy: SudoPolicy, mode = 0o600): SudoPolicy {
   const validated = sudoPolicySchema.parse(policy)
-  const filePath = sudoPolicyFilePath(root)
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
-  atomicWriteJsonSync(filePath, validated, 0o600)
+  atomicWriteJsonSync(filePath, validated, mode)
   return validated
+}
+
+export function saveSudoPolicy(root: string, policy: SudoPolicy): SudoPolicy {
+  return saveSudoPolicyToFile(sudoPolicyFilePath(root), policy, 0o600)
 }
 
 export function summarizeSudoPolicy(policy: SudoPolicy): SudoPolicySummary {
@@ -219,8 +234,10 @@ function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): bo
 }
 
 function expandHomePrefix(token: string, home: string): string {
-  if (token === '~') return home
+  if (token === '~' || token === '$HOME' || token === '${HOME}') return home
   if (token.startsWith('~/')) return join(home, token.slice(2))
+  if (token.startsWith('$HOME/')) return join(home, token.slice('$HOME/'.length))
+  if (token.startsWith('${HOME}/')) return join(home, token.slice('${HOME}/'.length))
   return token
 }
 
@@ -345,6 +362,7 @@ export function evaluateSudoPolicy(
   isRemote: boolean,
   brokerRoot: string,
   home: string = homedir(),
+  extraSensitiveDirs: readonly string[] = [],
 ): PolicyEvaluation {
   if (!policy.enabled) {
     return {
@@ -361,11 +379,20 @@ export function evaluateSudoPolicy(
   }
 
   const commandText = formatSudoCommand(req)
-  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, [join(resolve(brokerRoot), 'state')])
+  const protectedExtras = [
+    ...(brokerRoot.trim().length > 0 ? [join(resolve(brokerRoot), 'state')] : []),
+    DEFAULT_SUDOD_CONFIG_DIR,
+    DEFAULT_SUDOD_AUDIT_DIR,
+    DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+    DEFAULT_SUDOD_LAUNCHD_PLIST_PATH,
+    ...extraSensitiveDirs,
+  ]
+  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, protectedExtras)
   if (referencesSensitiveDir(req, commandText, sensitiveDirs, home)) {
     return {
       allowed: false,
-      reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据目录（<root>/state、starhive-net、starhive-hub）',
+      reason:
+        '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据与策略目录（<root>/state、starhive-net、starhive-hub、starhive-sudod）',
     }
   }
 
@@ -402,9 +429,8 @@ export function evaluateSudoPolicy(
   return { allowed: true }
 }
 
-/** 强制追加脱敏后的审计记录至 `<root>/state/sudo-audit.jsonl`，超限自动轮转。 */
-export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
-  const filePath = sudoAuditFilePath(root)
+/** 强制追加脱敏后的审计记录至指定文件，超限自动轮转。 */
+export function appendSudoAuditToFile(filePath: string, entry: SudoAuditEntry): void {
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
   try {
     if (existsSync(filePath) && statSync(filePath).size >= AUDIT_MAX_BYTES) {
@@ -427,9 +453,13 @@ export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
   }
 }
 
-/** 读取最近 N 条审计记录（按时间倒序返回，最新在前）。 */
-export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
-  const filePath = sudoAuditFilePath(root)
+/** 强制追加脱敏后的审计记录至 `<root>/state/sudo-audit.jsonl`，超限自动轮转。 */
+export function appendSudoAudit(root: string, entry: SudoAuditEntry): void {
+  appendSudoAuditToFile(sudoAuditFilePath(root), entry)
+}
+
+/** 读取指定审计文件最近 N 条记录（按时间倒序返回，最新在前）。 */
+export function readSudoAuditFromFile(filePath: string, limit = 20): SudoAuditEntry[] {
   if (!existsSync(filePath)) return []
   const clamped = Math.max(1, Math.min(200, Math.floor(limit)))
   let text = ''
@@ -449,4 +479,9 @@ export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
     }
   }
   return entries
+}
+
+/** 读取最近 N 条审计记录（按时间倒序返回，最新在前）。 */
+export function readSudoAudit(root: string, limit = 20): SudoAuditEntry[] {
+  return readSudoAuditFromFile(sudoAuditFilePath(root), limit)
 }

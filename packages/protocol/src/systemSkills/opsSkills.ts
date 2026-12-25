@@ -166,9 +166,8 @@ Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（�
 ## 2. 权限边界与诊断排查
 
 - **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。
-- **节点自治 Opt-in**：每台节点通过 \`<root>/state/sudo-policy.json\` 独立控制 \`enabled\`（默认 \`false\`）与 \`allowRemote\`（可切为仅本机）；未开启时提示管理员在目标节点执行 \`sudo setup\`。
-- **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS 通信），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
-- **不可跳过审计**：所有允许与被拒绝的 \`sudo\` 调用均脱敏落盘至目标节点 \`<root>/state/sudo-audit.jsonl\`。
+- **节点自治 Opt-in 与 root 侧强校验**：\`starhive-sudod\` 将策略（\`/etc/starhive-sudod/sudo-policy.json\`，默认 \`enabled: false\`）、认证密钥（\`/etc/starhive-sudod/auth.token\`）与审计（\`/var/log/starhive-sudod/sudo-audit.jsonl\`）置于仅 \`root:root\` 可写目录，在 root 侧强制校验 Broker 认证凭据与策略并落盘审计（回退 \`sudo -n\` 模式时沿用 \`<root>/state/sudo-{policy.json,audit.jsonl}\`）。
+- **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS + Broker 专属认证凭据 + \`InaccessiblePaths=\` 隔离敏感目录），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
 
 ## 3. 安全红线
 
