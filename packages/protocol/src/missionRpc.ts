@@ -7,7 +7,9 @@ import {
   timestampSchema,
 } from './common.js'
 import {
+  MAX_MISSION_ACCEPTANCE_CRITERIA,
   MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema,
   missionBudgetInputSchema,
   missionLedgerSchema,
   missionPhaseSchema,
@@ -118,6 +120,10 @@ export const missionCreateBodySchema = z
     title: z.string().max(200).optional(),
     projectPath: filePathSchema.optional(),
     stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    acceptanceCriteria: z
+      .array(missionAcceptanceCriterionSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     autoApplyCopy: z.boolean().optional(),
     verificationPolicy: missionVerificationPolicySchema.optional(),
@@ -147,6 +153,10 @@ export const missionUpdateStagesBodySchema = z
   .object({
     chatId: opaqueIdSchema,
     stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    acceptanceCriteria: z
+      .array(missionAcceptanceCriterionSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     reason: z.string().max(1000).optional(),
   })
   .strict()

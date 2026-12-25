@@ -2,8 +2,8 @@ import { readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  DEFAULT_MISSION_MAX_STAGE_FAILURES, findReadyMissionStages, isMissionStageSatisfied, validateMissionStagesDag,
-  type BrokerEvtBody, type MissionLedger, type MissionProgress, type MissionStage, type MissionStageInput, type TaskRemoteStatus,
+  DEFAULT_MISSION_MAX_STAGE_FAILURES, findReadyMissionStages, isMissionStageSatisfied, validateMissionAcceptanceCriteria, validateMissionStagesDag,
+  type BrokerEvtBody, type MissionAcceptanceCriterionInput, type MissionLedger, type MissionProgress, type MissionStage, type MissionStageInput, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -99,6 +99,8 @@ export class MissionRunner {
       if (stages.length === 0) throw new Error(`Mission ${missionChatId} 未定义多阶段 DAG`)
       const dag = validateMissionStagesDag(stages)
       if (!dag.ok) throw new Error(dag.error)
+      const rtm = validateMissionAcceptanceCriteria(current.acceptanceCriteria, stages)
+      if (!rtm.ok) throw new Error(rtm.error)
       if (current.phase === 'completed' || current.phase === 'cancelled') {
         throw new Error(`Mission ${missionChatId} 已处于终态 (${current.phase})，无法启动`)
       }
@@ -285,6 +287,7 @@ export class MissionRunner {
     missionChatId: string,
     incomingStages: readonly MissionStageInput[],
     options?: {
+      acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
       validateChangedStages?: (changed: readonly MissionStageInput[], ledger: MissionLedger) => void
     },
   ): Promise<{ ledger: MissionLedger; updatedStageIds: string[]; addedStageIds: string[]; removedStageIds: string[] }> {
@@ -292,9 +295,14 @@ export class MissionRunner {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
       const nowIso = this.now().toISOString()
-      const planned = planMissionStageUpdates(current, incomingStages, nowIso)
+      const planned = planMissionStageUpdates(current, incomingStages, nowIso, options?.acceptanceCriteria)
       options?.validateChangedStages?.(planned.changedStagesForAuth, current)
-      const updated = await this.updateLedger(missionChatId, prev => ({ ...prev, stages: planned.nextStages, updatedAt: nowIso }))
+      const updated = await this.updateLedger(missionChatId, prev => {
+        const next: MissionLedger = { ...prev, stages: planned.nextStages, updatedAt: nowIso }
+        if (planned.nextAcceptanceCriteria !== undefined) next.acceptanceCriteria = planned.nextAcceptanceCriteria
+        else delete next.acceptanceCriteria
+        return next
+      })
       for (const id of planned.unbindChatIds) this.taskToStage.delete(id)
       this.reindexMissionStages(missionChatId, updated)
       return { ledger: updated, updatedStageIds: planned.updatedStageIds, addedStageIds: planned.addedStageIds, removedStageIds: planned.removedStageIds }

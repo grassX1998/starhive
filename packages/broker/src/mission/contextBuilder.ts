@@ -155,49 +155,73 @@ export function extractDeliveryAlertFromDetail(
   }
 }
 
-/** 将上游已完成阶段的产出摘要、PR 链接与变更文件注入下游阶段 Prompt 上下文。 */
+/** 构造本执行阶段认领的 RTM 验收标准紧凑清单（仅在非 verify 阶段且存在认领项时注入）。 */
+function buildStageAcceptanceCriteriaHeader(
+  ledger: MissionLedger,
+  stage: MissionStage,
+): string | undefined {
+  if (stage.kind === 'verify') return undefined
+  const criteria = ledger.acceptanceCriteria
+  if (criteria === undefined || criteria.length === 0) return undefined
+  const owned = criteria.filter(ac => ac.ownerStageId === stage.id)
+  if (owned.length === 0) return undefined
+  const lines = owned.map(
+    ac => `- [${ac.id}] (${ac.verifyKind} · ${ac.mandatory ? '必达' : '可选'}) ${ac.summary}`,
+  )
+  return `【本阶段认领的验收标准（RTM）】\n${lines.join('\n')}`
+}
+
+/** 将本阶段认领的 RTM AC 与上游已完成阶段的产出摘要、PR 链接与变更文件注入下游阶段 Prompt 上下文。 */
 export function buildStagePromptWithUpstreamContext(
   ledger: MissionLedger,
   stage: MissionStage,
 ): string {
+  const sections: string[] = []
+  const acHeader = buildStageAcceptanceCriteriaHeader(ledger, stage)
+  if (acHeader !== undefined) sections.push(acHeader)
+
   const stages = ledger.stages ?? []
-  if (stage.dependsOn.length === 0 || stages.length === 0) return stage.prompt
+  if (stage.dependsOn.length > 0 && stages.length > 0) {
+    const byId = new Map<string, MissionStage>()
+    for (const s of stages) byId.set(s.id, s)
 
-  const byId = new Map<string, MissionStage>()
-  for (const s of stages) byId.set(s.id, s)
+    const blocks: string[] = []
+    for (const depId of stage.dependsOn) {
+      const dep = byId.get(depId)
+      if (dep === undefined) continue
+      const lines: string[] = [`- 阶段「${dep.title}」(${dep.id}) | 状态：${dep.status}`]
+      if (dep.chatId !== undefined) lines.push(`  任务 ID：${dep.chatId}`)
+      const art = dep.artifacts
+      if (art?.branch !== undefined) lines.push(`  分支：${art.branch}`)
+      if (art?.prNumber !== undefined) {
+        const prMeta = art.prState !== undefined ? ` (${art.prState})` : ''
+        const prLink = art.prUrl !== undefined ? ` ${art.prUrl}` : ''
+        lines.push(`  PR：#${art.prNumber}${prMeta}${prLink}`)
+      }
+      if (art?.changedFiles !== undefined && art.changedFiles.length > 0) {
+        const preview = art.changedFiles.slice(0, 20).join(', ')
+        const more = art.changedFiles.length > 20 ? ` 等共 ${art.changedFiles.length} 个文件` : ''
+        lines.push(`  变更文件：${preview}${more}`)
+      }
+      const summaryText = dep.summary ?? art?.summary
+      if (summaryText !== undefined && summaryText.length > 0) {
+        lines.push(`  产出摘要：${summaryText.slice(0, 800)}`)
+      }
+      blocks.push(lines.join('\n'))
+    }
 
-  const blocks: string[] = []
-  for (const depId of stage.dependsOn) {
-    const dep = byId.get(depId)
-    if (dep === undefined) continue
-    const lines: string[] = [`- 阶段「${dep.title}」(${dep.id}) | 状态：${dep.status}`]
-    if (dep.chatId !== undefined) lines.push(`  任务 ID：${dep.chatId}`)
-    const art = dep.artifacts
-    if (art?.branch !== undefined) lines.push(`  分支：${art.branch}`)
-    if (art?.prNumber !== undefined) {
-      const prMeta = art.prState !== undefined ? ` (${art.prState})` : ''
-      const prLink = art.prUrl !== undefined ? ` ${art.prUrl}` : ''
-      lines.push(`  PR：#${art.prNumber}${prMeta}${prLink}`)
+    if (blocks.length > 0) {
+      let header = `【上游阶段产出上下文 · Mission: ${ledger.goal.slice(0, 120)}】\n${blocks.join('\n\n')}`
+      if (header.length > MAX_UPSTREAM_CONTEXT_CHARS) {
+        header = `${header.slice(0, MAX_UPSTREAM_CONTEXT_CHARS - 20)}\n…(已截断)`
+      }
+      sections.push(header)
     }
-    if (art?.changedFiles !== undefined && art.changedFiles.length > 0) {
-      const preview = art.changedFiles.slice(0, 20).join(', ')
-      const more = art.changedFiles.length > 20 ? ` 等共 ${art.changedFiles.length} 个文件` : ''
-      lines.push(`  变更文件：${preview}${more}`)
-    }
-    const summaryText = dep.summary ?? art?.summary
-    if (summaryText !== undefined && summaryText.length > 0) {
-      lines.push(`  产出摘要：${summaryText.slice(0, 800)}`)
-    }
-    blocks.push(lines.join('\n'))
   }
 
-  if (blocks.length === 0) return stage.prompt
-
-  let header = `【上游阶段产出上下文 · Mission: ${ledger.goal.slice(0, 120)}】\n${blocks.join('\n\n')}`
-  if (header.length > MAX_UPSTREAM_CONTEXT_CHARS) {
-    header = `${header.slice(0, MAX_UPSTREAM_CONTEXT_CHARS - 20)}\n…(已截断)`
-  }
-  return `${header}\n\n${stage.prompt}`
+  if (sections.length === 0) return stage.prompt
+  sections.push(stage.prompt)
+  return sections.join('\n\n')
 }
 
 /** 构造派发子阶段任务所需的标准化入参。 */

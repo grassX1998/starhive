@@ -1,6 +1,10 @@
 import {
   MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema,
+  validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type MissionAcceptanceCriterion,
+  type MissionAcceptanceCriterionInput,
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
@@ -90,6 +94,7 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
 
 export interface PlannedMissionStagesUpdate {
   nextStages: MissionStage[]
+  nextAcceptanceCriteria?: MissionAcceptanceCriterion[]
   updatedStageIds: string[]
   addedStageIds: string[]
   removedStageIds: string[]
@@ -97,17 +102,80 @@ export interface PlannedMissionStagesUpdate {
   changedStagesForAuth: MissionStageInput[]
 }
 
+function resolveNextAcceptanceCriteria(
+  current: MissionLedger,
+  nextStages: readonly MissionStage[],
+  incomingAcceptanceCriteria?: readonly MissionAcceptanceCriterionInput[],
+): MissionAcceptanceCriterion[] | undefined {
+  if (incomingAcceptanceCriteria === undefined) {
+    const preserved = current.acceptanceCriteria
+    if (preserved !== undefined && preserved.length > 0) {
+      const rtm = validateMissionAcceptanceCriteria(preserved, nextStages)
+      if (!rtm.ok) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          `${rtm.error}；请同步传入修订后的 acceptanceCriteria 重新认领`,
+        )
+      }
+    }
+    return preserved
+  }
+
+  const normalized: MissionAcceptanceCriterion[] = incomingAcceptanceCriteria.map((ac, idx) => {
+    const parsed = missionAcceptanceCriterionSchema.safeParse(ac)
+    if (!parsed.success) {
+      throw new BrokerRequestError(
+        'BAD_REQUEST',
+        `acceptanceCriteria[${idx}] 参数不合法：${parsed.error.message}`,
+      )
+    }
+    return parsed.data
+  })
+
+  if (
+    current.phase === 'paused' &&
+    current.acceptanceCriteria !== undefined &&
+    current.acceptanceCriteria.length > 0
+  ) {
+    const incomingById = new Map<string, MissionAcceptanceCriterion>()
+    for (const ac of normalized) incomingById.set(ac.id, ac)
+    for (const existingAc of current.acceptanceCriteria) {
+      if (!existingAc.mandatory) continue
+      const nextAc = incomingById.get(existingAc.id)
+      if (nextAc === undefined) {
+        throw new BrokerRequestError(
+          'CONFLICT',
+          `paused 态禁止删除已有必达验收标准（mandatory=true）：${existingAc.id}；如需变更该标准，请通过 escalate 转人工决策`,
+        )
+      }
+      if (!nextAc.mandatory) {
+        throw new BrokerRequestError(
+          'CONFLICT',
+          `paused 态禁止将已有必达验收标准（mandatory=true）降级为可选：${existingAc.id}；如需豁免该标准，请通过 escalate 转人工决策`,
+        )
+      }
+    }
+  }
+
+  const rtm = validateMissionAcceptanceCriteria(normalized, nextStages)
+  if (!rtm.ok) {
+    throw new BrokerRequestError('BAD_REQUEST', rtm.error)
+  }
+  return normalized.length > 0 ? normalized : undefined
+}
+
 /**
  * 校验并规划动态改图结果：
  * 1. 仅允许在 `planning` 或 `paused` 阶段执行；
  * 2. 严禁修改或删除任何非 `pending`/`failed` 阶段（如 `running`/`pr_open`/`merged`/`completed`/`paused`/`skipped`）；
  * 3. 修改 `failed` 阶段后自动重置为 `pending` 并解绑旧失败子任务；
- * 4. 完整新拓扑必须满足阶段上限与 DAG 无环约束。
+ * 4. 完整新拓扑必须满足阶段上限、DAG 无环与 RTM 静态认领约束（`paused` 态禁止删除/降级已有 `mandatory` AC）。
  */
 export function planMissionStageUpdates(
   current: MissionLedger,
   incomingStages: readonly MissionStageInput[],
   nowIso: string,
+  incomingAcceptanceCriteria?: readonly MissionAcceptanceCriterionInput[],
 ): PlannedMissionStagesUpdate {
   if (current.phase !== 'planning' && current.phase !== 'paused') {
     throw new BrokerRequestError(
@@ -198,8 +266,15 @@ export function planMissionStageUpdates(
     }
   }
 
+  const nextAcceptanceCriteria = resolveNextAcceptanceCriteria(
+    current,
+    nextStages,
+    incomingAcceptanceCriteria,
+  )
+
   return {
     nextStages,
+    ...(nextAcceptanceCriteria !== undefined ? { nextAcceptanceCriteria } : {}),
     updatedStageIds,
     addedStageIds,
     removedStageIds,
