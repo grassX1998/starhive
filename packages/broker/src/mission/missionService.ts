@@ -380,6 +380,9 @@ export class MissionService {
         }
         ledger = await this.deps.runner.skipStage(input.chatId, input.stageId, input.reason)
         break
+      case 'rerun_verify':
+        ledger = await this.deps.runner.rerunVerify(input.chatId, input.reason)
+        break
     }
     return {
       chatId: input.chatId,

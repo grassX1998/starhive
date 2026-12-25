@@ -327,6 +327,42 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(stopTask).toHaveBeenCalledWith('guard-t-2', undefined)
   })
 
+  it('skipStage stops active running task to release lock and advances ready downstream stage', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-skip-stops-active'
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '跳过运行中阶段必须停任务释锁',
+        stages: [
+          { id: 's1', title: '阶段1', prompt: 'p1', projectPath: '/repo/a' },
+          { id: 's2', title: '阶段2', prompt: 'p2', projectPath: '/repo/a', dependsOn: ['s1'] },
+        ],
+        nowIso: '2026-12-14T10:00:00.000Z',
+      }),
+    )
+
+    let seq = 0
+    const stopTask = vi.fn(async () => undefined)
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => ({ chatId: `skip-t-${++seq}` }),
+      getTaskDetail: async () => null,
+      stopTask,
+    })
+
+    await runner.startMission(missionId)
+    expect(runner.isStageTask('skip-t-1')).toBe(true)
+
+    const afterSkip = await runner.skipStage(missionId, 's1', '释放卡死任务')
+    expect(stopTask).toHaveBeenCalledWith('skip-t-1', undefined)
+    expect(runner.isStageTask('skip-t-1')).toBe(false)
+    expect(afterSkip.stages?.find(s => s.id === 's1')?.status).toBe('skipped')
+    expect(afterSkip.stages?.find(s => s.id === 's2')?.status).toBe('running')
+    expect(afterSkip.stages?.find(s => s.id === 's2')?.chatId).toBe('skip-t-2')
+  })
+
   it('recovers unfinished missions across broker restarts and reconciles offline pr_merged', async () => {
     const root = makeTempRoot()
     const missionId = 'mission-restart-1'
