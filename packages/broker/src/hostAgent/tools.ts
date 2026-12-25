@@ -95,7 +95,7 @@ export function buildHostControlTools(
     {
       name: 'get_task_detail',
       description:
-        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文。',
+        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文（可在同一步并行分页拉取多段）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -108,7 +108,7 @@ export function buildHostControlTools(
           },
           textMaxChars: {
             type: 'number',
-            description: '可选：单次切片最大字符数（上限自动限制为 9000）',
+            description: '可选：单次切片最大字符数（上限自动限制为 11000）',
           },
         },
         additionalProperties: false,

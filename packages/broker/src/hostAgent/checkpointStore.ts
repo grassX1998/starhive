@@ -54,7 +54,7 @@ export interface HostRecoveryState {
 const RECOVERY_FILENAME = 'recovery.json'
 const MAX_PAYLOAD_CHARS = 32_000
 const MAX_PARTIAL_TEXT_CHARS = 64_000
-const MAX_TOOL_CALLS = 64
+const MAX_TOOL_CALLS = 128
 const MAX_PENDING_TURNS = 64
 const MAX_PENDING_EVENTS = 64
 

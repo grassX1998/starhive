@@ -1642,6 +1642,14 @@
   color: var(--muted);
 }
 
+.stopBannerMeta {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.85;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .stopBannerBtn {
   border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--line));
   background: var(--card, var(--panel));

@@ -204,8 +204,10 @@ export interface HostAgentLoopResult {
   usage: HostAgentUsage
   steps: number
   aborted: boolean
-  /** 本轮收尾状态（用于精确区分正常结束、步数上限、循环熔断、输出截断与空正文兜底）。 */
+  /** 本轮收尾状态（用于精确区分正常结束、步数上限、预算超限、循环熔断、输出截断与空正文兜底）。 */
   stopKind: HostAgentStopKind
+  /** 可选：非 normal 收尾细分原因（透传至落盘与前端 Banner 展示）。 */
+  stopDetail?: string
   hasExecutedMutation: boolean
   newMessages: LlmMessage[]
 }

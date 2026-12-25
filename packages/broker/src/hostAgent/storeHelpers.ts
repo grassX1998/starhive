@@ -121,6 +121,7 @@ export type TranscriptEntryDraft =
       origin: 'user' | 'event'
       relatedTasks?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['relatedTasks']
       stopKind?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['stopKind']
+      stopDetail?: string
     }
   | { at: string; kind: 'error'; message: string; sideEffects?: boolean }
 
@@ -526,7 +527,7 @@ const MAX_TRANSCRIPT_USER_CHARS = 32_000
 const MAX_TRANSCRIPT_SYSTEM_SUMMARY_CHARS = 8_000
 const MAX_TRANSCRIPT_ASSISTANT_CHARS = 64_000
 const MAX_TRANSCRIPT_REASONING_CHARS = 32_000
-const MAX_TRANSCRIPT_TOOL_CALLS = 64
+const MAX_TRANSCRIPT_TOOL_CALLS = 128
 const MAX_TRANSCRIPT_ERROR_CHARS = 4_000
 
 export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): TranscriptEntryDraft {
@@ -594,6 +595,10 @@ export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): Transcript
     title: safeSliceChars(ref.title, 200),
     projectPath: normalizeProjectPath(ref.projectPath),
   }))
+  const boundedStopDetail =
+    draft.stopDetail !== undefined && draft.stopDetail.trim().length > 0
+      ? safeSliceChars(draft.stopDetail.trim(), 240)
+      : undefined
   return {
     ...draft,
     text: safeSliceChars(draft.text, MAX_TRANSCRIPT_ASSISTANT_CHARS),
@@ -602,5 +607,6 @@ export function sanitizeTranscriptDraft(draft: TranscriptEntryDraft): Transcript
     ...(boundedRelated !== undefined && boundedRelated.length > 0
       ? { relatedTasks: boundedRelated }
       : {}),
+    ...(boundedStopDetail !== undefined ? { stopDetail: boundedStopDetail } : {}),
   }
 }

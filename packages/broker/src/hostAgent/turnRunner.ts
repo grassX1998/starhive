@@ -503,7 +503,7 @@ export async function executeHostTurn(
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
-      ...(entryStopKind !== undefined ? { stopKind: entryStopKind } : {}),
+      ...(entryStopKind !== undefined ? { stopKind: entryStopKind, ...(loopRes.stopDetail !== undefined ? { stopDetail: loopRes.stopDetail } : {}) } : {}),
     })
     recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
     deps.clearCheckpoint?.(hostId, currentSeq)

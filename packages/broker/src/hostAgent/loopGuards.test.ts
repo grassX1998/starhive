@@ -7,8 +7,17 @@ import {
   accumulateStepUsage,
   appendSoftLimitReminder,
   canonicalizeJson,
+  computeEffectiveTokens,
+  HOST_AGENT_EVENT_MAX_DURATION_MS_ENV,
+  HOST_AGENT_EVENT_MAX_EFFECTIVE_TOKENS_ENV,
+  HOST_AGENT_EVENT_MAX_STEPS_ENV,
   HOST_AGENT_MAX_STEPS_ENV,
+  HOST_AGENT_USER_MAX_DURATION_MS_ENV,
+  HOST_AGENT_USER_MAX_EFFECTIVE_TOKENS_ENV,
+  HOST_AGENT_USER_MAX_STEPS_ENV,
+  isEmptyToolOutput,
   resolveHostAgentMaxSteps,
+  resolveHostAgentTurnBudget,
   resolveTurnFallbackText,
 } from './loopGuards.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -72,7 +81,8 @@ describe('loopGuards 纯函数契约', () => {
 
   it.each([
     ['max_steps', false, '最大步数上限'],
-    ['loop_broken', false, '重复调用或连续工具报错'],
+    ['budget_exceeded', false, '耗时或有效 Token 预算上限'],
+    ['loop_broken', false, '重复调用'],
     ['max_tokens', false, '输出长度上限'],
     ['empty_fallback', false, '未返回正文内容'],
     ['normal', true, '已中止'],
@@ -83,28 +93,87 @@ describe('loopGuards 纯函数契约', () => {
   })
 
   it.each([
-    ['user', {}, 20],
-    ['event', {}, 12],
-    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '' }, 20],
-    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '   ' }, 12],
-    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: 'abc' }, 20],
-    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '15.5' }, 12],
-    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '20px' }, 20],
+    ['user', {}, 50],
+    ['event', {}, 20],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '' }, 50],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '   ' }, 20],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: 'abc' }, 50],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '15.5' }, 20],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '20px' }, 50],
     ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '25' }, 25],
     ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '16' }, 16],
+    ['user', { [HOST_AGENT_USER_MAX_STEPS_ENV]: '75', [HOST_AGENT_MAX_STEPS_ENV]: '25' }, 75],
+    ['event', { [HOST_AGENT_EVENT_MAX_STEPS_ENV]: '30', [HOST_AGENT_MAX_STEPS_ENV]: '25' }, 30],
     ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '4' }, 4],
-    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '40' }, 40],
+    ['user', { [HOST_AGENT_USER_MAX_STEPS_ENV]: '100' }, 100],
     ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '3' }, 4],
     ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '0' }, 4],
     ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '-5' }, 4],
-    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '41' }, 40],
-    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '999' }, 40],
+    ['user', { [HOST_AGENT_USER_MAX_STEPS_ENV]: '120' }, 100],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '999' }, 100],
   ] as const)(
     'resolveHostAgentMaxSteps(%s, %j) => %d',
     (origin, env, expected) => {
       expect(resolveHostAgentMaxSteps(origin, env)).toBe(expected)
     },
   )
+
+  it('resolveHostAgentTurnBudget 解析 user/event 默认预算与环境变量覆盖', () => {
+    const userDefault = resolveHostAgentTurnBudget('user', {})
+    expect(userDefault).toEqual({
+      maxSteps: 50,
+      maxDurationMs: 300_000,
+      durationSoftRemainingMs: 45_000,
+      maxEffectiveTokens: 250_000,
+      maxOutputTokens: 48_000,
+    })
+    const eventDefault = resolveHostAgentTurnBudget('event', {})
+    expect(eventDefault).toEqual({
+      maxSteps: 20,
+      maxDurationMs: 120_000,
+      durationSoftRemainingMs: 25_000,
+      maxEffectiveTokens: 100_000,
+      maxOutputTokens: 20_000,
+    })
+    const overridden = resolveHostAgentTurnBudget('user', {
+      [HOST_AGENT_USER_MAX_DURATION_MS_ENV]: '180000',
+      [HOST_AGENT_USER_MAX_EFFECTIVE_TOKENS_ENV]: '300000',
+    })
+    expect(overridden.maxDurationMs).toBe(180_000)
+    expect(overridden.maxEffectiveTokens).toBe(300_000)
+    const eventOverridden = resolveHostAgentTurnBudget('event', {
+      [HOST_AGENT_EVENT_MAX_DURATION_MS_ENV]: '60000',
+      [HOST_AGENT_EVENT_MAX_EFFECTIVE_TOKENS_ENV]: '80000',
+    })
+    expect(eventOverridden.maxDurationMs).toBe(60_000)
+    expect(eventOverridden.maxEffectiveTokens).toBe(80_000)
+  })
+
+  it('computeEffectiveTokens 按协议准确扣减 cacheReadTokens，避免高缓存命中误杀', () => {
+    // Anthropic: inputTokens 本身不含 cacheReadTokens
+    expect(
+      computeEffectiveTokens(
+        { inputTokens: 10_000, cacheReadTokens: 400_000, cacheWriteTokens: 5_000, outputTokens: 2_000 },
+        'anthropic-messages',
+      ),
+    ).toBe(17_000)
+    // OpenAI / Gemini: inputTokens 包含 cacheReadTokens，需扣减
+    expect(
+      computeEffectiveTokens(
+        { inputTokens: 410_000, cacheReadTokens: 400_000, outputTokens: 2_000 },
+        'openai-chat',
+      ),
+    ).toBe(12_000)
+  })
+
+  it('isEmptyToolOutput 保守识别空结果且不误杀正常内容', () => {
+    expect(isEmptyToolOutput('')).toBe(true)
+    expect(isEmptyToolOutput('[]')).toBe(true)
+    expect(isEmptyToolOutput('{"items":[],"total":0}')).toBe(true)
+    expect(isEmptyToolOutput('未找到匹配记录')).toBe(true)
+    expect(isEmptyToolOutput('{"items":["a"],"total":1}')).toBe(false)
+    expect(isEmptyToolOutput('任务已完成，共修改 3 个文件')).toBe(false)
+  })
 
   it('appendSoftLimitReminder 在 steps === maxSteps - 2 时提示剩余 2 轮工具额度与后续总结规则', () => {
     const blocks = [{ callId: 'c1', name: 'check', content: 'ok' }]
@@ -278,7 +347,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(warn).toHaveBeenCalled()
   })
 
-  it('未传 maxSteps 时按 origin 分级默认（user=20、event=12）执行上限', async () => {
+  it('未传 maxSteps 时按 origin 分级默认（user=50、event=20）执行上限', async () => {
     const runWithOrigin = async (origin: 'user' | 'event') => {
       let step = 0
       return await runHostAgentLoop({
@@ -288,11 +357,16 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
         route: TEST_ROUTE,
         systemPrefix: 'SYS',
         initialMessages: [{ role: 'user', content: 'run' }],
-        tools: [makeReadTool('check', async input => ({ text: `ok-${String(input.id)}` }))],
+        tools: [
+          makeReadTool('check_a', async input => ({ text: `ok-a-${String(input.id)}` })),
+          makeReadTool('check_b', async input => ({ text: `ok-b-${String(input.id)}` })),
+        ],
         signal: new AbortController().signal,
         streamImpl: async (_route, req) => {
           step += 1
-          if (req.tools.length > 0) return toolUseResponse(`c${step}`, 'check', { id: step })
+          if (req.tools.length > 0) {
+            return toolUseResponse(`c${step}`, step % 2 === 0 ? 'check_a' : 'check_b', { id: step })
+          }
           return {
             text: `done-${origin}`,
             toolCalls: [],
@@ -304,19 +378,27 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     }
 
     const prevEnv = process.env[HOST_AGENT_MAX_STEPS_ENV]
+    const prevUserEnv = process.env[HOST_AGENT_USER_MAX_STEPS_ENV]
+    const prevEventEnv = process.env[HOST_AGENT_EVENT_MAX_STEPS_ENV]
     delete process.env[HOST_AGENT_MAX_STEPS_ENV]
+    delete process.env[HOST_AGENT_USER_MAX_STEPS_ENV]
+    delete process.env[HOST_AGENT_EVENT_MAX_STEPS_ENV]
     try {
       const userRes = await runWithOrigin('user')
       const eventRes = await runWithOrigin('event')
       expect(userRes.stopKind).toBe('max_steps')
-      expect(userRes.toolCalls).toHaveLength(20)
-      expect(userRes.steps).toBe(22)
+      expect(userRes.toolCalls).toHaveLength(50)
+      expect(userRes.steps).toBe(52)
       expect(eventRes.stopKind).toBe('max_steps')
-      expect(eventRes.toolCalls).toHaveLength(12)
-      expect(eventRes.steps).toBe(14)
+      expect(eventRes.toolCalls).toHaveLength(20)
+      expect(eventRes.steps).toBe(22)
     } finally {
       if (prevEnv === undefined) delete process.env[HOST_AGENT_MAX_STEPS_ENV]
       else process.env[HOST_AGENT_MAX_STEPS_ENV] = prevEnv
+      if (prevUserEnv === undefined) delete process.env[HOST_AGENT_USER_MAX_STEPS_ENV]
+      else process.env[HOST_AGENT_USER_MAX_STEPS_ENV] = prevUserEnv
+      if (prevEventEnv === undefined) delete process.env[HOST_AGENT_EVENT_MAX_STEPS_ENV]
+      else process.env[HOST_AGENT_EVENT_MAX_STEPS_ENV] = prevEventEnv
     }
   })
 
@@ -448,5 +530,209 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
 
     expect(res.stopKind).toBe('empty_fallback')
     expect(res.tailText).toBe('')
+  })
+
+  it('整轮墙钟耗时预算：临近阈值注入软提醒，超限时在步边界触发 budget_exceeded 无工具收尾', async () => {
+    let clock = 1_000
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'user',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '深度排查' }],
+      tools: [
+        makeReadTool('a', async () => {
+          clock += 260_000
+          return { text: 'part-a' }
+        }),
+        makeReadTool('b', async () => {
+          clock += 50_000
+          return { text: 'part-b' }
+        }),
+      ],
+      signal: new AbortController().signal,
+      nowMs: () => clock,
+      budget: { maxDurationMs: 300_000, durationSoftRemainingMs: 45_000 },
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step === 1) return toolUseResponse('c1', 'a', { i: 1 })
+        if (step === 2) return toolUseResponse('c2', 'b', { i: 2 })
+        expect(req.tools).toEqual([])
+        return {
+          text: '耗时预算收尾总结。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 40 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('budget_exceeded')
+    expect(res.stopDetail).toContain('最大耗时预算')
+    expect(res.usage.durationMs).toBe(310_000)
+    expect(res.text).toBe('耗时预算收尾总结。')
+    // 第 1 步后已耗时 260s（剩余 40s <= 45s），应向第 2 步注入软提醒
+    const step2ToolResult = requests[1]!.messages.find(m => m.role === 'user_tool_results')
+    expect(
+      step2ToolResult?.role === 'user_tool_results' &&
+        step2ToolResult.results[0]?.content.includes('距离耗时预算上限仅剩约'),
+    ).toBe(true)
+  })
+
+  it('累计有效 Token 预算：高缓存命中不误杀，有效 Token 达 80% 软提醒并超限时 budget_exceeded 收尾', async () => {
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const openaiRoute: ResolvedHostLlmRoute = { ...TEST_ROUTE, protocol: 'openai-chat' }
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'user',
+      route: openaiRoute,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '分析全部日志' }],
+      tools: [
+        makeReadTool('t1', async () => ({ text: 'ok1' })),
+        makeReadTool('t2', async () => ({ text: 'ok2' })),
+      ],
+      signal: new AbortController().signal,
+      budget: { maxEffectiveTokens: 100_000, maxOutputTokens: 48_000 },
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step === 1) {
+          // 总输入 500k，但 490k 为缓存命中，有效仅 11k（远未达 80%）
+          return {
+            ...toolUseResponse('c1', 't1', { n: 1 }),
+            usage: { inputTokens: 500_000, cacheReadTokens: 490_000, outputTokens: 1_000 },
+          }
+        }
+        if (step === 2) {
+          // 累计有效达到 85k（85% >= 80% 触发软提醒）
+          return {
+            ...toolUseResponse('c2', 't2', { n: 2 }),
+            usage: { inputTokens: 73_000, cacheReadTokens: 0, outputTokens: 1_000 },
+          }
+        }
+        if (step === 3) {
+          // 累计有效突破 100k -> budget_exceeded
+          return {
+            ...toolUseResponse('c3', 't1', { n: 3 }),
+            usage: { inputTokens: 20_000, cacheReadTokens: 0, outputTokens: 2_000 },
+          }
+        }
+        expect(req.tools).toEqual([])
+        return {
+          text: '有效 Token 超限收尾。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 500, outputTokens: 50 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('budget_exceeded')
+    expect(res.stopDetail).toContain('有效 Token 预算上限')
+    expect(res.text).toBe('有效 Token 超限收尾。')
+    // 第 1 步高缓存命中不应触发软提醒
+    const step2Results = requests[1]!.messages.find(m => m.role === 'user_tool_results')
+    expect(
+      step2Results?.role === 'user_tool_results' &&
+        step2Results.results[0]?.content.includes('有效 Token'),
+    ).toBe(false)
+    // 第 2 步达到 85% 应注入软提醒
+    const step3ToolResults = requests[2]!.messages.filter(m => m.role === 'user_tool_results')
+    const lastStep2Result = step3ToolResults[step3ToolResults.length - 1]
+    expect(
+      lastStep2Result?.role === 'user_tool_results' &&
+        lastStep2Result.results[0]?.content.includes('有效 Token / 输出消耗已达预算'),
+    ).toBe(true)
+  })
+
+  it('换参高频同工具停滞检测：event 连续 4 步软提醒、6 步熔断为 loop_broken', async () => {
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '轮询详情' }],
+      tools: [makeReadTool('get_task_detail', async input => ({ text: `chunk-${String(input.offset)}` }))],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step <= 6) {
+          return toolUseResponse(`c${step}`, 'get_task_detail', { offset: step * 100 })
+        }
+        expect(req.tools).toEqual([])
+        return {
+          text: '换参同工具停滞已收敛。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 30 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('loop_broken')
+    expect(res.stopDetail).toContain('连续 6 步仅调用工具 "get_task_detail"')
+    expect(res.steps).toBe(7)
+    // 第 4 步后（传给第 5 步）应注入软提醒
+    const step5ToolMsgs = requests[4]!.messages.filter(m => m.role === 'user_tool_results')
+    const step4Result = step5ToolMsgs[step5ToolMsgs.length - 1]
+    expect(
+      step4Result?.role === 'user_tool_results' &&
+        step4Result.results[0]?.content.includes('连续 4 步仅调用工具 "get_task_detail"'),
+    ).toBe(true)
+  })
+
+  it('连续空结果停滞检测：event 连续 2 步软提醒、4 步熔断为 loop_broken', async () => {
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '搜索不存在内容' }],
+      tools: [
+        makeReadTool('search_a', async () => ({ text: '[]' })),
+        makeReadTool('search_b', async () => ({ text: '{"matches":[]}' })),
+      ],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step <= 4) {
+          return toolUseResponse(`e${step}`, step % 2 === 0 ? 'search_a' : 'search_b', { q: `k${step}` })
+        }
+        expect(req.tools).toEqual([])
+        return {
+          text: '未检索到匹配结果，已停止。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 150, outputTokens: 25 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('loop_broken')
+    expect(res.stopDetail).toContain('连续 4 步工具查询均返回空结果')
+    expect(res.steps).toBe(5)
+    const step3ToolMsgs = requests[2]!.messages.filter(m => m.role === 'user_tool_results')
+    const step2Result = step3ToolMsgs[step3ToolMsgs.length - 1]
+    expect(
+      step2Result?.role === 'user_tool_results' &&
+        step2Result.results[0]?.content.includes('连续 2 步工具查询返回空结果'),
+    ).toBe(true)
   })
 })
