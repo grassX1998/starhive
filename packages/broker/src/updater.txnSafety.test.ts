@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { readTxn, setCurrentLink, writeTxn, type TxnPhase } from '@starhive/launcher/txn'
 import { normalizePlatform } from '@starhive/protocol'
 import { generateSigningKey, packTarGz, sha256Hex, signManifest } from '@starhive/release'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { addTrustKey } from './trust.js'
 import { createUpdater, UpdateInProgressError } from './updater.js'
@@ -14,6 +14,7 @@ import { createUpdater, UpdateInProgressError } from './updater.js'
 const dirs: string[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true })
   }
@@ -259,9 +260,14 @@ describe('updater watchdog abort & switching window guard', () => {
     await mkdir(join(root, 'releases', '1.0.0'), { recursive: true })
     await writeFile(join(root, 'releases', '1.0.0', 'main.mjs'), '')
     setCurrentLink(root, 'releases/1.0.0')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     let receivedSignal: AbortSignal | undefined
     const failedEvents: Array<{ phase: string; detail?: string }> = []
+    let downloadStartedResolve!: () => void
+    const downloadStarted = new Promise<void>(resolve => {
+      downloadStartedResolve = resolve
+    })
     let failedResolve!: () => void
     const failedDone = new Promise<void>(resolve => {
       failedResolve = resolve
@@ -285,6 +291,7 @@ describe('updater watchdog abort & switching window guard', () => {
         new Promise<Response>((_resolve, reject) => {
           receivedSignal = init?.signal ?? undefined
           init?.signal?.addEventListener('abort', () => reject(new Error('fetch aborted')), { once: true })
+          downloadStartedResolve()
         }),
     })
 
@@ -296,6 +303,8 @@ describe('updater watchdog abort & switching window guard', () => {
       sigUrl: 'https://example.invalid/a.manifest.sig',
     })
 
+    await downloadStarted
+    await vi.advanceTimersByTimeAsync(50)
     await failedDone
     expect(receivedSignal?.aborted).toBe(true)
     expect(failedEvents).toHaveLength(1)
@@ -309,12 +318,17 @@ describe('updater watchdog abort & switching window guard', () => {
     const root = await mkdtemp(join(tmpdir(), 'starhive-updater-drain-abort-'))
     dirs.push(root)
     const fixture = await createSignedReleaseFixture(root, '2.0.0')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     let killAllCalled = 0
     let drainSignal: AbortSignal | undefined
     const exitCodes: number[] = []
     const failedEvents: Array<{ phase: string; detail?: string }> = []
     let concurrentError: unknown
+    let drainingReachedResolve!: () => void
+    const drainingReached = new Promise<void>(resolve => {
+      drainingReachedResolve = resolve
+    })
     let failedResolve!: () => void
     const failedDone = new Promise<void>(resolve => {
       failedResolve = resolve
@@ -352,6 +366,7 @@ describe('updater watchdog abort & switching window guard', () => {
         activeCount: () => 0,
         drainAndFreeze: ({ signal }) => {
           drainSignal = signal
+          drainingReachedResolve()
           return new Promise<void>(() => undefined)
         },
       },
@@ -373,9 +388,11 @@ describe('updater watchdog abort & switching window guard', () => {
       sigUrl: 'https://example.invalid/a.manifest.sig',
     })
 
+    await drainingReached
+    await vi.advanceTimersByTimeAsync(80)
     await failedDone
-    // 等待超过 drainMs，确认旧 drain 协程已彻底退出且绝不误杀 exec 或触发 exit(75)
-    await new Promise(resolve => setTimeout(resolve, 280))
+    // 推进时钟超过 drainMs，确认旧 drain 协程已彻底退出且绝不误杀 exec 或触发 exit(75)
+    await vi.advanceTimersByTimeAsync(280)
 
     expect(concurrentError).toBeInstanceOf(UpdateInProgressError)
     expect(drainSignal?.aborted).toBe(true)
@@ -392,10 +409,19 @@ describe('updater watchdog abort & switching window guard', () => {
     const root = await mkdtemp(join(tmpdir(), 'starhive-updater-switch-guard-'))
     dirs.push(root)
     const fixture = await createSignedReleaseFixture(root, '2.0.0')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 
     const progressPhases: string[] = []
     const failedEvents: Array<{ phase: string; detail?: string }> = []
     const exitCodes: number[] = []
+    let switchingReachedResolve!: () => void
+    const switchingReached = new Promise<void>(resolve => {
+      switchingReachedResolve = resolve
+    })
+    let beforeExitEnteredResolve!: () => void
+    const beforeExitEntered = new Promise<void>(resolve => {
+      beforeExitEnteredResolve = resolve
+    })
     let exitedResolve!: () => void
     const exitedDone = new Promise<void>(resolve => {
       exitedResolve = resolve
@@ -408,12 +434,19 @@ describe('updater watchdog abort & switching window guard', () => {
       platform: fixture.platform,
       timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 30, watchdogMs: 100 },
       send: {
-        progress: body => progressPhases.push(body.phase),
+        progress: body => {
+          progressPhases.push(body.phase)
+          if (body.phase === 'switching') switchingReachedResolve()
+        },
         failed: body => failedEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) }),
       },
       exec: { activeCount: () => 0, killAll: () => undefined },
       terminal: { closeAll: () => undefined },
-      beforeExit: () => new Promise(resolve => setTimeout(resolve, 200)),
+      beforeExit: () =>
+        new Promise(resolve => {
+          beforeExitEnteredResolve()
+          setTimeout(resolve, 200)
+        }),
       fetchImpl: async url => {
         const u = String(url)
         if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
@@ -434,6 +467,10 @@ describe('updater watchdog abort & switching window guard', () => {
       sigUrl: 'https://example.invalid/a.manifest.sig',
     })
 
+    await switchingReached
+    await vi.advanceTimersByTimeAsync(30)
+    await beforeExitEntered
+    await vi.advanceTimersByTimeAsync(200)
     await exitedDone
     expect(progressPhases).toContain('switching')
     expect(exitCodes).toEqual([75])
