@@ -337,7 +337,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const meta = store.ensureMeta({ kind: 'device' }, '2026-12-02T00:00:00.000Z')
-    const manyTools = Array.from({ length: 80 }, (_, idx) => ({
+    const manyTools = Array.from({ length: 150 }, (_, idx) => ({
       callId: `c-${idx}`,
       name: 'list_tasks',
       inputJson: '{}',
@@ -355,7 +355,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       expect(entry.text.length).toBeLessThanOrEqual(64_000)
       const lastCode = entry.text.charCodeAt(entry.text.length - 1)
       expect(lastCode >= 0xd800 && lastCode <= 0xdbff).toBe(false)
-      expect(entry.toolCalls).toHaveLength(64)
+      expect(entry.toolCalls).toHaveLength(128)
     }
 
     const sysEntry = store.appendTranscriptEntry(meta, {
