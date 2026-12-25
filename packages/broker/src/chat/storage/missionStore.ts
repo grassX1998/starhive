@@ -1,8 +1,11 @@
 import {
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
+  missionAcceptanceCriterionSchema,
   missionLedgerSchema,
+  validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type MissionAcceptanceCriterionInput,
   type MissionBudgetInput,
   type MissionLedger,
   type MissionStageInput,
@@ -18,6 +21,7 @@ export interface CreateInitialMissionOptions {
   scopeProjects?: readonly string[]
   budget?: MissionBudgetInput
   stages?: readonly MissionStageInput[]
+  acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
   verificationPolicy?: MissionVerificationPolicy
@@ -61,12 +65,21 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     const dag = validateMissionStagesDag(stages)
     if (!dag.ok) throw new Error(dag.error)
   }
+  const acceptanceCriteria =
+    options.acceptanceCriteria !== undefined && options.acceptanceCriteria.length > 0
+      ? options.acceptanceCriteria.map(ac => missionAcceptanceCriterionSchema.parse(ac))
+      : undefined
+  if (acceptanceCriteria !== undefined) {
+    const rtm = validateMissionAcceptanceCriteria(acceptanceCriteria, stages ?? [])
+    if (!rtm.ok) throw new Error(rtm.error)
+  }
   return missionLedgerSchema.parse({
     schemaVersion: 1,
     goal: options.goal.trim().slice(0, 4000) || '长程编排任务',
     phase: 'planning',
     milestones: [],
     ...(stages !== undefined ? { stages } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
     ...(options.autoApplyCopy !== undefined ? { autoApplyCopy: options.autoApplyCopy } : {}),
     ...(options.verificationPolicy !== undefined

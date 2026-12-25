@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  missionAcceptanceCriterionSchema,
   missionBudgetInputSchema,
   missionStageInputSchema,
   missionVerificationPolicySchema,
   taskDeliveryOverrideSchema,
   type ChatWorkspacePromotionRequestEvent,
+  type MissionAcceptanceCriterion,
   type MissionBudgetInput,
   type MissionStageInput,
   type MissionVerificationPolicy,
@@ -39,6 +41,27 @@ function asOptionalString(value: unknown): string | undefined {
 
 function asOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseOptionalAcceptanceCriteria(
+  raw: unknown,
+): MissionAcceptanceCriterion[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new ChatOpError('BAD_REQUEST', 'acceptanceCriteria 必须为数组')
+  }
+  const criteria: MissionAcceptanceCriterion[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const parsed = missionAcceptanceCriterionSchema.safeParse(raw[i])
+    if (!parsed.success) {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        `acceptanceCriteria[${i}] 参数不合法：${parsed.error.message}`,
+      )
+    }
+    criteria.push(parsed.data)
+  }
+  return criteria
 }
 
 /**
@@ -104,6 +127,7 @@ export async function handleProposeMission(
   const title = asOptionalString(args.title)
   const projectPath = asOptionalString(args.projectPath) ?? parentMeta.projectPath
   const maxStageFailures = asOptionalNumber(args.maxStageFailures)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
 
   assertPlanMissionBudgetGuard({
     stages,
@@ -126,6 +150,7 @@ export async function handleProposeMission(
     humanConfirmed: authorizedByUserToken,
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(verificationPolicy !== undefined ? { verificationPolicy } : {}),
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
@@ -207,10 +232,12 @@ export async function handleUpdateMissionStages(
     stages.push(parsed.data)
   }
   const reason = asOptionalString(args.reason)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
   const res = await missionService.updateMissionStages({
     chatId: missionChatId,
     stages,
     expectedOwnerPlanChatId: parentChatId,
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(reason !== undefined ? { reason } : {}),
   })
   return {
