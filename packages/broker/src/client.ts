@@ -572,7 +572,10 @@ export class BrokerClient {
       peerPort: this.peerPort, webController: this.webController,
       onTailnetDetected: tailnet => {
         this.lastTailnet = tailnet
-        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) void this.peerServer.ensureHost(tailnet.ip)
+        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) {
+          const ps = this.peerServer
+          void ps.ensureHost(tailnet.ip).then(() => this.localWebService?.setPeerPort(ps.port, ps.boundHosts))
+        }
       },
       onHelloState: (connGen, configRev, params) => {
         this.connGen = connGen; this.configRev = configRev; this.configParams = params; this.applyConfig()

@@ -57,10 +57,35 @@ data class TsnetStatus(
     val controlUrl: String,
     val caCertPath: String,
     val lastError: String,
+    val health: List<String> = emptyList(),
+    val lastControlError: String = "",
+    val clientCapVersion: Int = 0,
 ) {
     val hasLoopbackProxy: Boolean
         get() = running && proxyHost == "127.0.0.1" && proxyPort in 1..65535 &&
             proxyUser.isNotEmpty() && proxyPassword.isNotEmpty()
+
+    fun diagnosticSummary(): String {
+        val parts = ArrayList<String>()
+        val err = lastError.trim()
+        if (err.isNotEmpty()) parts.add(err)
+        val ctrlErr = lastControlError.trim()
+        if (ctrlErr.isNotEmpty() && parts.none { it.contains(ctrlErr) }) {
+            parts.add(ctrlErr)
+        }
+        val healthText = health
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(3)
+            .joinToString("; ")
+        if (healthText.isNotEmpty() && parts.none { it.contains(healthText) }) {
+            parts.add(healthText)
+        }
+        if (parts.isEmpty() && backendState.isNotBlank()) {
+            parts.add("backendState=$backendState")
+        }
+        return parts.joinToString(" | ")
+    }
 
     companion object {
         fun stopped(): TsnetStatus = TsnetStatus(
@@ -76,6 +101,9 @@ data class TsnetStatus(
             controlUrl = "",
             caCertPath = "",
             lastError = "",
+            health = emptyList(),
+            lastControlError = "",
+            clientCapVersion = 0,
         )
 
         fun fromJson(raw: String): TsnetStatus {
@@ -88,6 +116,14 @@ data class TsnetStatus(
                 for (i in 0 until ipsArr.length()) {
                     val v = ipsArr.optString(i, "").trim()
                     if (v.isNotEmpty()) ips.add(v)
+                }
+            }
+            val healthArr: JSONArray? = obj.optJSONArray("health")
+            val health = ArrayList<String>()
+            if (healthArr != null) {
+                for (i in 0 until healthArr.length()) {
+                    val v = healthArr.optString(i, "").trim()
+                    if (v.isNotEmpty()) health.add(v)
                 }
             }
             return TsnetStatus(
@@ -103,6 +139,9 @@ data class TsnetStatus(
                 controlUrl = obj.optString("controlUrl", ""),
                 caCertPath = obj.optString("caCertPath", ""),
                 lastError = obj.optString("lastError", ""),
+                health = health,
+                lastControlError = obj.optString("lastControlError", ""),
+                clientCapVersion = obj.optInt("clientCapVersion", 0),
             )
         }
     }

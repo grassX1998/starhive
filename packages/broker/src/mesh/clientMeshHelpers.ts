@@ -581,7 +581,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
     logger: ctx.logger,
   })
   const listenRes = await listenPeerWithRetry(server, hosts, requestedPort, ctx.isStopping, ctx.logger)
-  ctx.localWebService?.setPeerPort(listenRes.port)
+  ctx.localWebService?.setPeerPort(listenRes.port, listenRes.bound)
   ctx.onPeerServerCreated(server)
 
   attachWorkspacePeerTransport({

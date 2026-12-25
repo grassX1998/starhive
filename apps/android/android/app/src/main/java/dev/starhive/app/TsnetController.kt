@@ -50,8 +50,12 @@ class TsnetController(
     companion object {
         private const val MAX_CA_CERT_BYTES = 256 * 1024
         private const val POLL_INTERVAL_MS = 250L
+        private const val AWAIT_READY_BUFFER_MS = 1_500L
         private const val REBIND_DEBOUNCE_MS = 800L
         private const val CA_FILE_NAME = "ca.crt"
+
+        private fun formatSanitizedReason(t: Throwable): String =
+            ReflectionTsnetNativeBridge.formatSanitizedFailure(t)
 
         internal fun sanitizeHostname(raw: String?): String {
             val cleaned = (raw ?: "starhive-android")
@@ -106,6 +110,8 @@ class TsnetController(
 
     fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
 
+    fun loadFailureReason(): String? = runCatching { engine.loadFailureReason() }.getOrNull()
+
     fun caCertFile(): File = File(stateDir, CA_FILE_NAME)
 
     fun status(): TsnetStatus = runCatching { engine.status() }.getOrElse { TsnetStatus.stopped() }
@@ -151,7 +157,20 @@ class TsnetController(
 
         val dialHost = controlIp.ifBlank { controlHost }
         val url = "https://${formatHost(dialHost)}:$controlPort/bootstrap/ca.crt"
-        val pemBytes = caFetcher(url, controlHost, controlPin)
+        val pemBytes = try {
+            caFetcher(url, controlHost, controlPin)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            val existing = e.message?.trim().orEmpty()
+            if (existing.startsWith("拉取私有 CA") || existing.startsWith("私有 CA")) {
+                throw e
+            }
+            throw IllegalStateException(
+                "拉取私有 CA 证书失败（${formatHost(dialHost)}:$controlPort）：${formatSanitizedReason(e)}",
+                e,
+            )
+        }
         if (!CryptoUtils.verifyCaCertSha256(pemBytes, caSha256)) {
             throw SecurityException("私有 CA 证书 SHA-256 指纹校验失败，已拒绝信任")
         }
@@ -187,26 +206,32 @@ class TsnetController(
             ),
         )
 
+        val goStartupTimeoutMs = timeoutMs.coerceIn(5_000L, 60_000L).toInt()
         synchronized(lock) {
             CryptoUtils.clearClientCache()
-            engine.start(
-                TsnetStartConfig(
-                    stateDir = stateDir.absolutePath,
-                    controlHost = tn.host,
-                    controlIp = tn.ip,
-                    controlPort = tn.port,
-                    controlPin = tn.pin,
-                    caSha256 = tn.caSha256,
-                    caCertPath = caFile.absolutePath,
-                    authKey = tn.preAuthKey,
-                    hostname = sanitizeHostname(hostname),
-                    ephemeral = false,
-                    startupTimeoutMs = timeoutMs.coerceIn(5_000L, 60_000L).toInt(),
-                ),
-            )
+            try {
+                engine.start(
+                    TsnetStartConfig(
+                        stateDir = stateDir.absolutePath,
+                        controlHost = tn.host,
+                        controlIp = tn.ip,
+                        controlPort = tn.port,
+                        controlPin = tn.pin,
+                        caSha256 = tn.caSha256,
+                        caCertPath = caFile.absolutePath,
+                        authKey = tn.preAuthKey,
+                        hostname = sanitizeHostname(hostname),
+                        ephemeral = false,
+                        startupTimeoutMs = goStartupTimeoutMs,
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                throw IllegalStateException("启动内嵌安全网络失败：${formatSanitizedReason(t)}", t)
+            }
         }
 
-        return awaitReady(timeoutMs)
+        return awaitReady(goStartupTimeoutMs.toLong() + AWAIT_READY_BUFFER_MS)
     }
 
     /**
@@ -309,13 +334,13 @@ class TsnetController(
         bgExecutor.shutdownNow()
     }
 
-    private fun awaitReady(timeoutMs: Long): TsnetProxyConfig {
+    internal fun awaitReady(timeoutMs: Long): TsnetProxyConfig {
         val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1_000L) * 1_000_000L
         var lastStatus = TsnetStatus.stopped()
         while (System.nanoTime() < deadline) {
             lastStatus = status()
             if (lastStatus.state == "error") {
-                val detail = lastStatus.lastError.ifBlank { "未知错误" }
+                val detail = lastStatus.diagnosticSummary().ifBlank { "未知错误" }
                 throw IllegalStateException("内嵌安全网络接入失败：$detail")
             }
             if (lastStatus.hasLoopbackProxy &&
@@ -337,7 +362,7 @@ class TsnetController(
                 throw IllegalStateException("内嵌安全网络接入已取消")
             }
         }
-        val detail = lastStatus.lastError.takeIf { it.isNotBlank() }
+        val detail = lastStatus.diagnosticSummary().takeIf { it.isNotBlank() }
         throw IllegalStateException(
             if (detail != null) "内嵌安全网络接入超时：$detail"
             else "内嵌安全网络上线超时，请检查网络连接后重试",

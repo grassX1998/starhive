@@ -208,4 +208,82 @@ class TsnetControllerTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun wrapsCaFetchStartAndAwaitReadyFailuresWithChineseStageDiagnostics() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-err").toFile()
+        try {
+            val expectedSha = testCaSha256B64Url()
+            val controlPin = "sha256//${"H".repeat(43)}="
+            val failingCaController = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { null },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(FakeBridge()),
+                caFetcher = { _, _, _ ->
+                    throw java.net.SocketTimeoutException("connect timed out authKey=hskey-leak-123")
+                },
+            )
+            try {
+                failingCaController.fetchAndPersistVerifiedCa(
+                    controlHost = "control.hive.internal",
+                    controlIp = "203.0.113.10",
+                    controlPort = 8444,
+                    controlPin = controlPin,
+                    caSha256 = expectedSha,
+                )
+                fail("expected IllegalStateException for CA fetch timeout")
+            } catch (e: IllegalStateException) {
+                assertTrue(e.message!!.startsWith("拉取私有 CA 证书失败"))
+                assertTrue(e.message!!.contains("SocketTimeoutException"))
+                assertFalse(e.message!!.contains("hskey-leak-123"))
+            }
+
+            val errorBridge = object : TsnetNativeBridge {
+                override fun isAvailable(): Boolean = true
+                override fun start(configJson: String) = Unit
+                override fun stop() = Unit
+                override fun rebind() = Unit
+                override fun notifyNetworkChanged() = Unit
+                override fun setInterfacesJson(interfacesJson: String) = Unit
+                override fun statusJson(): String = """{
+                    "running": true,
+                    "state": "error",
+                    "lastError": "context deadline exceeded",
+                    "lastControlError": "control: unsupported cap version",
+                    "health": ["control plane unreachable"]
+                }"""
+            }
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val errController = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { null },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(errorBridge),
+                caFetcher = { _, _, _ -> pemBytes },
+            )
+            try {
+                errController.startWithBootstrap(
+                    tn = PairingTailnetBootstrap(
+                        host = "control.hive.internal",
+                        ip = "203.0.113.10",
+                        port = 8444,
+                        pin = controlPin,
+                        caSha256 = expectedSha,
+                        preAuthKey = "hskey-test-1",
+                    ),
+                    timeoutMs = 5_000L,
+                )
+                fail("expected IllegalStateException on tsnet error state")
+            } catch (e: IllegalStateException) {
+                assertTrue(e.message!!.startsWith("内嵌安全网络接入失败："))
+                assertTrue(e.message!!.contains("control: unsupported cap version"))
+                assertTrue(e.message!!.contains("control plane unreachable"))
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

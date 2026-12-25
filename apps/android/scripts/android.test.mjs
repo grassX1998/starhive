@@ -42,6 +42,7 @@ import {
   parseElfLoadAlignments,
   verifyArchiveElf16kAlignment,
   verifyElf16kAlignment,
+  verifyTsnetGoTailscaleVersion,
 } from './build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from './sync-web.mjs'
 
@@ -542,7 +543,10 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
     const fakeGoDir = join(tmp, 'go-src')
     mkdirSync(fakeGoDir, { recursive: true })
-    writeFileSync(join(fakeGoDir, 'go.mod'), 'module example.com/test\n')
+    writeFileSync(
+      join(fakeGoDir, 'go.mod'),
+      `module example.com/test\n\nrequire tailscale.com v${TAILSCALE_VERSION}\n`,
+    )
     writeFileSync(join(fakeGoDir, 'bridge.go'), 'package tsnetbridge\n')
     const outAar = join(tmp, 'tsnet-go.aar')
     const hash = computeTsnetSourceHash(fakeGoDir)
@@ -552,6 +556,13 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const cachedResult = await buildTsnetAar({ goDir: fakeGoDir, out: outAar })
     expect(cachedResult.cached).toBe(true)
     expect(cachedResult.inputHash).toBe(hash)
+
+    // Version mismatch in go.mod fails closed before building or using cache
+    const badGoDir = join(tmp, 'go-src-bad')
+    mkdirSync(badGoDir, { recursive: true })
+    writeFileSync(join(badGoDir, 'go.mod'), 'module example.com/test\n\nrequire tailscale.com v1.106.0\n')
+    expect(() => verifyTsnetGoTailscaleVersion(badGoDir)).toThrow(/version mismatch/i)
+    await expect(buildTsnetAar({ goDir: badGoDir, out: outAar })).rejects.toThrow(/version mismatch/i)
 
     // Gradle optional AAR wiring & ProGuard keep rules & Kotlin wrapper
     const buildGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')

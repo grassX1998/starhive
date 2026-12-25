@@ -122,6 +122,25 @@ describe('ApiTransport 与错误文案透传', () => {
       '登录已过期，请重新输入访问令牌。',
     )
   })
+
+  it('502/BAD_GATEWAY 保留中文或非泛化英文诊断信息，过滤泛化 Bad Gateway 与内部噪音', () => {
+    expect(apiErrorText(502, 'BAD_GATEWAY', '内嵌安全网络接入失败：control unreachable')).toBe(
+      '内嵌安全网络接入失败：control unreachable',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'SocketTimeoutException: connect timed out')).toBe(
+      '无法连接远程节点：SocketTimeoutException: connect timed out',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'Bad Gateway')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', '502 Bad Gateway')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'request failed: POST /api/desktop/pair/start')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY')).toBe('无法连接远程节点，请检查网络后重试。')
+  })
 })
 
 describe('ToastList 视觉级别与图标区分', () => {

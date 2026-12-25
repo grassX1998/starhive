@@ -43,18 +43,21 @@ type tsnetConfig struct {
 
 // tsnetStatus is serialized and returned by StatusJson().
 type tsnetStatus struct {
-	Running       bool     `json:"running"`
-	State         string   `json:"state"`
-	ProxyHost     string   `json:"proxyHost,omitempty"`
-	ProxyPort     int      `json:"proxyPort,omitempty"`
-	ProxyUser     string   `json:"proxyUser,omitempty"`
-	ProxyPassword string   `json:"proxyPassword,omitempty"`
-	TailnetIP     string   `json:"tailnetIp,omitempty"`
-	TailnetIPs    []string `json:"tailnetIps,omitempty"`
-	BackendState  string   `json:"backendState,omitempty"`
-	ControlURL    string   `json:"controlUrl,omitempty"`
-	CACertPath    string   `json:"caCertPath,omitempty"`
-	LastError     string   `json:"lastError,omitempty"`
+	Running          bool     `json:"running"`
+	State            string   `json:"state"`
+	ProxyHost        string   `json:"proxyHost,omitempty"`
+	ProxyPort        int      `json:"proxyPort,omitempty"`
+	ProxyUser        string   `json:"proxyUser,omitempty"`
+	ProxyPassword    string   `json:"proxyPassword,omitempty"`
+	TailnetIP        string   `json:"tailnetIp,omitempty"`
+	TailnetIPs       []string `json:"tailnetIps,omitempty"`
+	BackendState     string   `json:"backendState,omitempty"`
+	Health           []string `json:"health,omitempty"`
+	LastControlError string   `json:"lastControlError,omitempty"`
+	ClientCapVersion int      `json:"clientCapVersion,omitempty"`
+	ControlURL       string   `json:"controlUrl,omitempty"`
+	CACertPath       string   `json:"caCertPath,omitempty"`
+	LastError        string   `json:"lastError,omitempty"`
 }
 
 // parseAndValidateConfig decodes and validates a Start() JSON payload.

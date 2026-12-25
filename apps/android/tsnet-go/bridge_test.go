@@ -613,3 +613,79 @@ func TestPanicRecoveryAndConcurrentStopSafety(t *testing.T) {
 		t.Fatalf("expected sanitized lifecycle/error logs to be captured")
 	}
 }
+
+func TestControlLogCollectorAndUpDiagnostics(t *testing.T) {
+	var captured []string
+	logSinkMu.Lock()
+	origSink := logSink
+	logSink = func(level, tag, msg string) {
+		captured = append(captured, level+":"+tag+":"+msg)
+	}
+	logSinkMu.Unlock()
+	t.Cleanup(func() {
+		logSinkMu.Lock()
+		logSink = origSink
+		logSinkMu.Unlock()
+		_ = Stop()
+	})
+
+	collector := newControlLogCollector()
+	collector.recordLog("routine info line without issues")
+	if got := collector.lastError(); got != "" {
+		t.Fatalf("expected empty lastControlError for routine info, got %q", got)
+	}
+	collector.recordLog("control: register failed: capability version 141 unsupported authKey=hskey-secret-abc")
+	gotCtrl := collector.lastError()
+	if !strings.Contains(gotCtrl, "capability version 141 unsupported") {
+		t.Fatalf("expected control error captured, got %q", gotCtrl)
+	}
+	if strings.Contains(gotCtrl, "hskey-secret-abc") {
+		t.Fatalf("lastControlError leaked authKey: %q", gotCtrl)
+	}
+
+	upCtx, upCancel := context.WithCancel(context.Background())
+	inst := &runtimeInstance{
+		cfg:          tsnetConfig{ControlHost: "control.hive.internal"},
+		state:        "starting",
+		logCollector: collector,
+		opCtx:        upCtx,
+		cancelUp:     upCancel,
+	}
+	rtMu.Lock()
+	rt = inst
+	rtMu.Unlock()
+
+	runServerUp(inst, upCtx, 50*time.Millisecond, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	var st tsnetStatus
+	if err := json.Unmarshal([]byte(StatusJson()), &st); err != nil {
+		t.Fatalf("StatusJson invalid JSON: %v", err)
+	}
+	if st.State != "error" {
+		t.Fatalf("expected error state, got %+v", st)
+	}
+	if !strings.Contains(st.LastError, "capability version 141 unsupported") {
+		t.Fatalf("expected lastError to include lastControlError, got %q", st.LastError)
+	}
+	if st.LastControlError != gotCtrl {
+		t.Fatalf("expected lastControlError=%q, got %q", gotCtrl, st.LastControlError)
+	}
+	if st.ClientCapVersion <= 0 {
+		t.Fatalf("expected positive clientCapVersion, got %d", st.ClientCapVersion)
+	}
+
+	formatted := formatUpError(context.DeadlineExceeded, []string{"control plane unreachable"}, "noise: handshake failed")
+	if !strings.Contains(formatted, "control plane unreachable") || !strings.Contains(formatted, "noise: handshake failed") {
+		t.Fatalf("expected health and lastControlError in formatted up error, got %q", formatted)
+	}
+	joinedLogs := strings.Join(captured, "\n")
+	if !strings.Contains(joinedLogs, "control_log") {
+		t.Fatalf("expected control_log in captured logcat output, got %q", joinedLogs)
+	}
+	if strings.Contains(joinedLogs, "hskey-secret-abc") {
+		t.Fatalf("captured logs leaked authKey: %q", joinedLogs)
+	}
+}

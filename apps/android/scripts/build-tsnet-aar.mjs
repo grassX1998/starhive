@@ -13,6 +13,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
+import { TAILSCALE_VERSION } from '../../../scripts/net/constants.mjs'
+
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const androidDir = resolve(scriptDir, '..')
 const repoRoot = resolve(androidDir, '../..')
@@ -290,10 +292,30 @@ export function buildGomobileBindArgs(outPath) {
   ]
 }
 
+export function verifyTsnetGoTailscaleVersion(
+  goDir = TSNET_GO_DIR,
+  expectedVersion = TAILSCALE_VERSION,
+) {
+  const goModPath = join(goDir, 'go.mod')
+  if (!existsSync(goModPath)) {
+    throw new Error(`Missing go.mod at ${goModPath}`)
+  }
+  const content = readFileSync(goModPath, 'utf8')
+  const match = content.match(/^\s*(?:require\s+)?tailscale\.com\s+v([^\s]+)/m)
+  const actual = match?.[1]?.trim() ?? null
+  if (actual !== expectedVersion) {
+    throw new Error(
+      `tsnet-go go.mod tailscale.com version mismatch: expected v${expectedVersion} (TAILSCALE_VERSION in scripts/net/constants.mjs), found ${actual ? `v${actual}` : 'none'} in ${goModPath}`,
+    )
+  }
+  return actual
+}
+
 export async function buildTsnetAar(options = {}) {
   const outPath = resolve(options.out ?? DEFAULT_AAR_PATH)
   const goDir = resolve(options.goDir ?? TSNET_GO_DIR)
   const force = Boolean(options.force)
+  verifyTsnetGoTailscaleVersion(goDir)
   const stampPath = `${outPath}.input-sha256`
   const inputHash = computeTsnetSourceHash(goDir)
 

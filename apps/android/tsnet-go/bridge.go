@@ -7,22 +7,165 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
+const controlLogRingCapacity = 24
+
+type controlLogCollector struct {
+	mu               sync.Mutex
+	ring             []string
+	lastControlError string
+}
+
+func newControlLogCollector() *controlLogCollector {
+	return &controlLogCollector{
+		ring: make([]string, 0, controlLogRingCapacity),
+	}
+}
+
+func isControlErrorLog(line string) bool {
+	lower := strings.ToLower(line)
+	if lower == "" {
+		return false
+	}
+	// Skip benign status messages that mention nil errors.
+	if strings.Contains(lower, "err=<nil>") || strings.Contains(lower, "error: nil") {
+		return false
+	}
+	keywords := []string{
+		"control:",
+		"controlclient",
+		"register",
+		"mapresponse",
+		"maprequest",
+		"noise:",
+		"x509:",
+		"tls:",
+		"certificate",
+		"handshake",
+		"capability",
+		"preauth",
+		"auth key",
+		"authkey",
+		"unauthorized",
+		"forbidden",
+		"invalid key",
+		"expired",
+		"status 4",
+		"status 5",
+		"http 4",
+		"http 5",
+		"connection refused",
+		"i/o timeout",
+		"no such host",
+		"network is unreachable",
+		"failed",
+		"error",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *controlLogCollector) recordLog(format string, args ...any) {
+	if c == nil {
+		return
+	}
+	raw := fmt.Sprintf(format, args...)
+	clean := sanitizeLogText(raw)
+	if clean == "" {
+		return
+	}
+	isErr := isControlErrorLog(clean)
+	c.mu.Lock()
+	if len(c.ring) >= controlLogRingCapacity {
+		copy(c.ring, c.ring[1:])
+		c.ring[len(c.ring)-1] = clean
+	} else {
+		c.ring = append(c.ring, clean)
+	}
+	if isErr {
+		c.lastControlError = clean
+	}
+	c.mu.Unlock()
+	if isErr {
+		logError("control_log", clean)
+	}
+}
+
+func (c *controlLogCollector) lastError() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lastControlError
+}
+
+func sanitizeHealthList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		clean := sanitizeLogText(item)
+		if clean != "" {
+			out = append(out, clean)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func formatUpError(upErr error, health []string, lastControlErr string) string {
+	baseErr := ""
+	if upErr != nil {
+		baseErr = sanitizeLogText(upErr.Error())
+	}
+	diagParts := make([]string, 0, 2)
+	if len(health) > 0 {
+		limit := len(health)
+		if limit > 3 {
+			limit = 3
+		}
+		diagParts = append(diagParts, strings.Join(health[:limit], "; "))
+	}
+	cleanCtrl := sanitizeLogText(lastControlErr)
+	if cleanCtrl != "" && (len(diagParts) == 0 || !strings.Contains(diagParts[0], cleanCtrl)) {
+		diagParts = append(diagParts, cleanCtrl)
+	}
+	if len(diagParts) == 0 {
+		return baseErr
+	}
+	diag := strings.Join(diagParts, " | ")
+	if baseErr == "" || strings.Contains(diag, baseErr) {
+		return sanitizeLogText(diag)
+	}
+	return sanitizeLogText(fmt.Sprintf("%s (%s)", diag, baseErr))
+}
+
 type runtimeInstance struct {
-	server     *tsnet.Server
-	proxy      *localProxy
-	cfg        tsnetConfig
-	caCertPath string
-	state      string
-	lastError  string
-	opCtx      context.Context
-	cancelUp   context.CancelFunc
-	closed     bool
+	server       *tsnet.Server
+	proxy        *localProxy
+	cfg          tsnetConfig
+	caCertPath   string
+	state        string
+	lastError    string
+	logCollector *controlLogCollector
+	opCtx        context.Context
+	cancelUp     context.CancelFunc
+	closed       bool
 }
 
 var (
@@ -56,6 +199,24 @@ func runServerUp(inst *runtimeInstance, upCtx context.Context, timeout time.Dura
 	defer cancel()
 	upErr := upFn(timeoutCtx)
 
+	var health []string
+	var lastCtrlErr string
+	if upErr != nil {
+		if inst.logCollector != nil {
+			lastCtrlErr = inst.logCollector.lastError()
+		}
+		if inst.server != nil {
+			if lc, err := inst.server.LocalClient(); err == nil {
+				stCtx, stCancel := context.WithTimeout(context.Background(), time.Second)
+				st, stErr := lc.StatusWithoutPeers(stCtx)
+				stCancel()
+				if stErr == nil && st != nil {
+					health = sanitizeHealthList(st.Health)
+				}
+			}
+		}
+	}
+
 	rtMu.Lock()
 	defer rtMu.Unlock()
 	if rt != inst || inst.closed {
@@ -63,7 +224,7 @@ func runServerUp(inst *runtimeInstance, upCtx context.Context, timeout time.Dura
 	}
 	if upErr != nil {
 		inst.state = "error"
-		inst.lastError = sanitizeLogText(upErr.Error())
+		inst.lastError = formatUpError(upErr, health, lastCtrlErr)
 		logError("up_failed", inst.lastError)
 		return
 	}
@@ -118,14 +279,15 @@ func Start(configJson string) (retErr error) {
 		return fmt.Errorf("CA trust setup failed: %w", err)
 	}
 
+	collector := newControlLogCollector()
 	srv := &tsnet.Server{
 		Dir:        cfg.StateDir,
 		Hostname:   cfg.Hostname,
 		ControlURL: cfg.ControlURL,
 		AuthKey:    cfg.AuthKey,
 		Ephemeral:  cfg.Ephemeral,
-		Logf:       func(string, ...any) {},
-		UserLogf:   func(string, ...any) {},
+		Logf:       collector.recordLog,
+		UserLogf:   collector.recordLog,
 	}
 
 	if err := srv.Start(); err != nil {
@@ -143,13 +305,14 @@ func Start(configJson string) (retErr error) {
 
 	upCtx, upCancel := context.WithCancel(context.Background())
 	inst := &runtimeInstance{
-		server:     srv,
-		proxy:      proxy,
-		cfg:        cfg,
-		caCertPath: caPath,
-		state:      "starting",
-		opCtx:      upCtx,
-		cancelUp:   upCancel,
+		server:       srv,
+		proxy:        proxy,
+		cfg:          cfg,
+		caCertPath:   caPath,
+		state:        "starting",
+		logCollector: collector,
+		opCtx:        upCtx,
+		cancelUp:     upCancel,
 	}
 
 	rtMu.Lock()
@@ -267,15 +430,21 @@ func StatusJson() (retJson string) {
 	inst := rt
 	if inst == nil || inst.closed {
 		rtMu.Unlock()
-		b, _ := json.Marshal(tsnetStatus{Running: false, State: "stopped"})
+		b, _ := json.Marshal(tsnetStatus{
+			Running:          false,
+			State:            "stopped",
+			ClientCapVersion: int(tailcfg.CurrentCapabilityVersion),
+		})
 		return string(b)
 	}
 	status := tsnetStatus{
-		Running:    true,
-		State:      inst.state,
-		ControlURL: inst.cfg.ControlURL,
-		CACertPath: inst.caCertPath,
-		LastError:  inst.lastError,
+		Running:          true,
+		State:            inst.state,
+		ControlURL:       inst.cfg.ControlURL,
+		CACertPath:       inst.caCertPath,
+		LastError:        inst.lastError,
+		LastControlError: inst.logCollector.lastError(),
+		ClientCapVersion: int(tailcfg.CurrentCapabilityVersion),
 	}
 	if inst.proxy != nil {
 		status.ProxyHost, status.ProxyPort = inst.proxy.addr()
@@ -309,6 +478,7 @@ func StatusJson() (retJson string) {
 			cancel()
 			if stErr == nil && st != nil {
 				status.BackendState = st.BackendState
+				status.Health = sanitizeHealthList(st.Health)
 				if st.BackendState == "Running" && status.State == "starting" {
 					status.State = "running"
 				}
