@@ -75,7 +75,8 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'control_mission',
-      description: '控制 Mission 生命周期（resume 可从失败阶段续跑，skip_stage 需传 stageId）。',
+      description:
+        '控制 Mission 生命周期（resume 可从失败阶段续跑，skip_stage 需传 stageId，rerun_verify 原子跳过未完成 verify-fix-* 并重置重跑 __verify__）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'action'],

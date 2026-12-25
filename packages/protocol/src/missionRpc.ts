@@ -24,6 +24,7 @@ export const MISSION_CONTROL_ACTIONS = [
   'resume',
   'cancel',
   'skip_stage',
+  'rerun_verify',
 ] as const
 
 export const missionControlActionSchema = z.enum(MISSION_CONTROL_ACTIONS)

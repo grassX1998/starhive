@@ -308,7 +308,7 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'control_mission',
     description:
-      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（仅当任务当前意图为 plan 时可调用；支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
+      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（仅当任务当前意图为 plan 时可调用；支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / rerun_verify[原子跳过未完成 verify-fix-* 并重跑验收] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
     inputSchema: {
       type: 'object',
       required: ['action'],
@@ -316,7 +316,7 @@ const PLAN_MISSION_TOOLS = [
         missionChatId: { type: 'string', description: '可选：目标 Mission ID（默认取当前绑定 Mission，不匹配将越权拒绝）' },
         action: {
           type: 'string',
-          enum: ['pause', 'resume', 'skip_stage', 'escalate'],
+          enum: ['pause', 'resume', 'skip_stage', 'rerun_verify', 'escalate'],
           description: '受控控制动作',
         },
         reason: { type: 'string', description: '暂停/跳过/上报人工决策的原因说明（escalate 必填）' },

@@ -93,7 +93,7 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
       '【监护行动指引】',
       '- 可调用 `get_managed_mission` 查看完整账本与阶段依赖；',
       '- 若需修订未执行/失败阶段定义或拆分补丁阶段，请调用 `update_mission_stages`（仅允许修改 `pending`/`failed` 阶段，严禁篡改已运行/已合并阶段）；',
-      '- 修复 DAG 后可调用 `control_mission(action="resume" | "skip_stage")` 继续推进；',
+      '- 修复 DAG 后可调用 `control_mission(action="resume" | "skip_stage" | "rerun_verify")` 继续推进或重跑终态验收；',
       '- 若涉及高风险冲突、方案方向变更或需人工拍板，请调用 `control_mission(action="escalate", reason=...)` 向 HostAgent / 用户上报「需人工决策」摘要。',
     )
     const text = sections.join('\n')
