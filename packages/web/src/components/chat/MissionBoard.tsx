@@ -479,7 +479,7 @@ export function MissionBoard({
           </div>
 
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -512,7 +512,7 @@ export function MissionBoard({
       ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -625,6 +625,7 @@ export function MissionBoard({
           onSelectStage={selectStage}
           onRunControl={runControl}
           onOpenTriggerTask={handleOpenTriggerTask}
+          {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
         ) : null}
