@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import {
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionVerifyResult,
 } from '@starhive/protocol'
@@ -15,6 +16,8 @@ import {
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
 import { MissionRunner, type CreateMissionStageTaskInput } from './index.js'
+import { computeMissionProgress } from './ledgerTransitions.js'
+import { buildOwnerPlanMissionNotice } from './ownerPlanNotify.js'
 import {
   countVerifyAutoFixRounds,
   planRerunVerify,
@@ -390,6 +393,108 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
         nowIso: NOW,
       }),
     ).toEqual({ action: 'pause', reason: '无 P0/P1 但检查失败' })
+  })
+
+  it('triggers auto_fix when findings have no P0/P1 but criteriaResults has unmet AC, and injects RTM section', () => {
+    const acceptanceCriteria: MissionAcceptanceCriterion[] = [
+      { id: 'AC-1', summary: '新模块接通主入口', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+      { id: 'AC-2', summary: '单测全绿', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+    ]
+    const ledger = makeLedgerWithVerify({
+      acceptanceCriteria,
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+    })
+    const verifyStage = ledger.stages!.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult({
+        findings: [],
+        criteriaResults: [
+          { id: 'AC-1', status: 'unmet', evidence: 'rg 未发现主入口引用' },
+          { id: 'AC-2', status: 'met', evidence: 'vitest passed' },
+        ],
+      }),
+      failReason: '存在未满足的 RTM 验收标准（unmet）：AC-1',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+
+    expect(plan.action).toBe('auto_fix')
+    if (plan.action !== 'auto_fix') return
+    expect(plan.fixStage.description).toContain('补齐验收未满足的 1 项 RTM 验收标准')
+    expect(plan.fixStage.prompt).toContain('## 未满足的验收标准（RTM AC）')
+    expect(plan.fixStage.prompt).toContain('**AC-1**')
+    expect(plan.fixStage.prompt).toContain('新模块接通主入口')
+    expect(plan.fixStage.prompt).toContain('rg 未发现主入口引用')
+  })
+
+  it('falls back to pause when no P0/P1 and no unmet AC (e.g. mandatory AC illegally waived)', () => {
+    const ledger = makeLedgerWithVerify({
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '必达项', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      ],
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+    })
+    const verifyStage = ledger.stages!.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult({
+        findings: [],
+        criteriaResults: [{ id: 'AC-1', status: 'waived', waiveReason: '试图绕过' }],
+      }),
+      failReason: '强制必达 AC（mandatory=true）禁止自动豁免放行：AC-1',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+    expect(plan).toEqual({
+      action: 'pause',
+      reason: '强制必达 AC（mandatory=true）禁止自动豁免放行：AC-1',
+    })
+  })
+
+  it('formats RTM coverage stats and gap details in ownerPlanNotify', () => {
+    const ledger = makeLedgerWithVerify({
+      phase: 'paused',
+      pausedReason: 'RTM 验收未通过',
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '必达项 1', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+        { id: 'AC-2', summary: '必达项 2', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+        { id: 'AC-3', summary: '必达项 3', ownerStageId: 's1', verifyKind: 'ui_e2e', mandatory: true },
+      ],
+    })
+    ledger.stages = ledger.stages!.map(s =>
+      s.id === MISSION_VERIFY_STAGE_ID
+        ? {
+            ...s,
+            status: 'failed' as const,
+            artifacts: {
+              verifyResult: makeFailVerifyResult({
+                findings: [],
+                criteriaResults: [
+                  { id: 'AC-1', status: 'unmet', evidence: '缺少断言' },
+                  { id: 'AC-2', status: 'waived', waiveReason: '先跳过' },
+                ],
+              }),
+            },
+          }
+        : s,
+    )
+    const notice = buildOwnerPlanMissionNotice({
+      kind: 'mission_paused',
+      missionChatId: 'mission-rtm-1',
+      stageId: MISSION_VERIFY_STAGE_ID,
+      reason: 'RTM 验收未通过',
+      summary: 'RTM 验收未通过',
+      progress: computeMissionProgress(ledger),
+      ledger,
+      at: NOW,
+    })
+    expect(notice).toContain('RTM 覆盖：met=0 / unmet=1 / waived=1 / missing=1（共声明 3 项）')
+    expect(notice).toContain('[UNMET] AC-1')
+    expect(notice).toContain('[违规 WAIVED] AC-2：必达项禁止自动豁免')
+    expect(notice).toContain('[MISSING] AC-3')
   })
 })
 

@@ -1,4 +1,8 @@
-import type { MissionLedger, MissionStage } from '@starhive/protocol'
+import type {
+  MissionAcceptanceCriterion,
+  MissionLedger,
+  MissionStage,
+} from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import type { Logger } from '../log.js'
@@ -7,7 +11,11 @@ import type { MissionRunnerNotification } from './types.js'
 
 const MAX_NOTICE_CHARS = 6_000
 
-function formatStageLine(stage: MissionStage, verbose: boolean): string {
+function formatStageLine(
+  stage: MissionStage,
+  verbose: boolean,
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[],
+): string {
   const lines: string[] = [
     `- 阶段「${stage.title}」(${stage.id}) | 状态：${stage.status}${stage.failureCount > 0 ? ` | 失败次数：${stage.failureCount}` : ''}`,
   ]
@@ -36,6 +44,47 @@ function formatStageLine(stage: MissionStage, verbose: boolean): string {
       lines.push(`  阻断性缺陷清单（共 ${blocking.length} 项）：`)
       for (const f of blocking.slice(0, 8)) {
         lines.push(`    - [${f.severity}] ${f.title}${f.file ? ` (${f.file})` : ''}：${f.detail.slice(0, 200)}`)
+      }
+    }
+    const criteriaResults = vr.criteriaResults ?? []
+    const declaredCriteria = acceptanceCriteria ?? []
+    if (criteriaResults.length > 0 || declaredCriteria.length > 0) {
+      const declaredById = new Map(declaredCriteria.map(ac => [ac.id, ac]))
+      const metCount = criteriaResults.filter(c => c.status === 'met').length
+      const unmetCount = criteriaResults.filter(c => c.status === 'unmet').length
+      const waivedCount = criteriaResults.filter(c => c.status === 'waived').length
+      const seenIds = new Set(criteriaResults.map(c => c.id))
+      const missingCriteria = declaredCriteria.filter(ac => !seenIds.has(ac.id))
+      const missingPart = missingCriteria.length > 0 ? ` / missing=${missingCriteria.length}` : ''
+      const declaredPart = declaredCriteria.length > 0 ? `（共声明 ${declaredCriteria.length} 项）` : ''
+      lines.push(`  RTM 覆盖：met=${metCount} / unmet=${unmetCount} / waived=${waivedCount}${missingPart}${declaredPart}`)
+
+      const gaps: string[] = []
+      for (const c of criteriaResults) {
+        const declared = declaredById.get(c.id)
+        if (c.status === 'unmet') {
+          const summaryPart = declared ? ` ${declared.summary.slice(0, 120)}` : ''
+          const evidencePart = c.evidence ? `：${c.evidence.slice(0, 160)}` : ''
+          gaps.push(`    - [UNMET] ${c.id}${summaryPart}${evidencePart}`)
+        } else if (c.status === 'waived') {
+          const emptyReason = c.waiveReason === undefined || c.waiveReason.trim().length === 0
+          const illegalMandatory = declared !== undefined && declared.mandatory !== false
+          if (illegalMandatory || emptyReason) {
+            const detail = illegalMandatory
+              ? '必达项禁止自动豁免'
+              : '缺少非空 waiveReason'
+            gaps.push(`    - [违规 WAIVED] ${c.id}：${detail}`)
+          }
+        }
+      }
+      for (const ac of missingCriteria) {
+        gaps.push(`    - [MISSING] ${ac.id}：${ac.summary.slice(0, 140)}`)
+      }
+      if (gaps.length > 0) {
+        lines.push(`  RTM 缺口明细（共 ${gaps.length} 项）：`)
+        for (const g of gaps.slice(0, 8)) {
+          lines.push(g)
+        }
       }
     }
   }
@@ -78,14 +127,14 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
       sections.push(
         '',
         '【触发暂停 / 异常阶段详情】',
-        ...focusStages.map(stage => formatStageLine(stage, true)),
+        ...focusStages.map(stage => formatStageLine(stage, true, ledger?.acceptanceCriteria)),
       )
     }
     if (completedStages.length > 0) {
       sections.push(
         '',
         '【已完成阶段产出】',
-        ...completedStages.map(stage => formatStageLine(stage, false)),
+        ...completedStages.map(stage => formatStageLine(stage, false, ledger?.acceptanceCriteria)),
       )
     }
     sections.push(
@@ -111,7 +160,11 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
     sections.push('', '【完成汇总】', ledger.finalSummary.summary.slice(0, 1200))
   }
   if (stages.length > 0) {
-    sections.push('', '【各阶段交付产出】', ...stages.map(stage => formatStageLine(stage, true)))
+    sections.push(
+      '',
+      '【各阶段交付产出】',
+      ...stages.map(stage => formatStageLine(stage, true, ledger?.acceptanceCriteria)),
+    )
   }
   sections.push(
     '',

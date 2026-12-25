@@ -394,7 +394,7 @@ export class MissionRunner {
     if (signal.event === 'completed' || signal.event === 'archived') {
       if (signal.event === 'completed' && stage.advanceOn === 'completed') {
         if (stage.kind === 'verify') {
-          const verdict = resolveVerifyStageCompletion({ stageTitle: stage.title, detail: mergedDetail, existingArtifacts: extracted.artifacts })
+          const verdict = resolveVerifyStageCompletion({ stageTitle: stage.title, detail: mergedDetail, existingArtifacts: extracted.artifacts, ...(current.acceptanceCriteria !== undefined ? { acceptanceCriteria: current.acceptanceCriteria } : {}) })
           if (verdict.passed) await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', verdict.extracted, nowIso)
           else await this.handleVerifyFailedLocked(missionChatId, current, stage, verdict, nowIso)
           return true
