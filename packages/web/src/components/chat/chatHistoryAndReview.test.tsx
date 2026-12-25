@@ -111,6 +111,32 @@ describe('chat.v3 第三批：计划审阅卡 PlanCard', () => {
     })
   })
 
+  it('手动 loadFullManually 在组件卸载时中断进行中的请求', async () => {
+    let manualSignal: AbortSignal | undefined
+    let resolveManual: ((text: string) => void) | undefined
+    const loadBlob = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first load failed'))
+      .mockImplementationOnce(
+        (_ref, _onProgress, signal?: AbortSignal) =>
+          new Promise<string>(resolve => {
+            manualSignal = signal
+            resolveManual = resolve
+          }),
+      )
+    const { unmount } = render(
+      <PlanCard request={planEvent} disabled={false} loadBlob={loadBlob} onDecide={vi.fn()} />,
+    )
+    expect(await screen.findByText(CHAT_UI.toolOutputFailed)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planLoadFull }))
+    expect(loadBlob).toHaveBeenCalledTimes(2)
+    expect(manualSignal?.aborted).toBe(false)
+    unmount()
+    expect(manualSignal?.aborted).toBe(true)
+    resolveManual?.('stale plan')
+    await Promise.resolve()
+  })
+
   it('PlanCard 执行模式菜单接入 FloatingMenu 支持 Esc 与外部点击关闭，TaskReviewSummaryCard 展示 Diff 规模摘要', () => {
     render(
       <>
