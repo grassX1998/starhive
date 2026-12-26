@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import {
   FEATURE_HEADER,
+  MAX_WS_PAYLOAD_BYTES,
   hasTelemetryPullV1,
   type BrokerFeature,
   type DeviceSummary,
@@ -13,6 +14,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
+import { BotUiWorkspace } from '../bot/uiWorkspace.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import { buildBrokerRequestedFeatures } from '../rpc/helloAndHeartbeat.js'
 import { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
@@ -1283,5 +1285,157 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     )
     expect(changed.some(s => s.metrics?.cpuPercent === 48.5)).toBe(true)
     expect(pool.getSummary(peerId.deviceId)?.lastSeenAt).toBe('2026-12-22T08:15:00.000Z')
+  })
+
+  it('transports ~900 KB escaped JSON via ui.readData and guards oversized WS frames with BAD_REQUEST without disconnecting', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-frame-guard-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('guard-self')
+    const peerId = generateDeviceIdentity('guard-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    const uiWorkspace = new BotUiWorkspace({ brokerRoot: join(dir, 'broker'), homeDir: join(dir, 'home') })
+    const items = Array.from({ length: 14_000 }, (_, i) => ({
+      id: i,
+      text: `row-${i} "quoted" \\path\\to\\file\nline2`,
+    }))
+    const rawLarge = JSON.stringify({ count: items.length, items })
+    expect(Buffer.byteLength(rawLarge, 'utf8')).toBeGreaterThan(850 * 1024)
+    await uiWorkspace.writeDataFile('bot:starhive', 'large.json', rawLarge)
+
+    const warnLogs: string[] = []
+    const fakeRuntime: DeviceRuntime = {
+      createSession: () =>
+        ({
+          sessionId: 'sess-guard-1',
+          negotiated: ['mesh.v1', 'bot.v1'],
+          dispatch: async (frame: { op: string; body: Record<string, unknown> }) => {
+            if (frame.op === 'bot.rpc') {
+              const action = frame.body.action
+              if (action === 'ui.readData') {
+                const key = (frame.body.payload as { key: string }).key
+                return uiWorkspace.readData(String(frame.body.botId), key)
+              }
+              if (action === 'ui.readPageBundle') {
+                return { huge: 'x'.repeat(MAX_WS_PAYLOAD_BYTES + 128 * 1024) }
+              }
+            }
+            if (frame.op === 'projects.list') return { projects: [] }
+            return {}
+          },
+          writeTerminal: () => undefined,
+          close: async () => undefined,
+        }) as unknown as PeerSession,
+    } as unknown as DeviceRuntime
+
+    const peerServer = new PeerServer({
+      runtime: fakeRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => selfId.deviceId,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-guard',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.160.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: ['fs'],
+      }),
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: msg => warnLogs.push(msg),
+        error: () => undefined,
+      },
+      pingIntervalMs: 0,
+    })
+    cleanups.push(() => peerServer.close())
+    const { port } = await peerServer.listen(['127.0.0.1'], 0)
+
+    let disconnectedCount = 0
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      pingIntervalMs: 0,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => { disconnectedCount += 1 },
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'peer-guard',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.160.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1', 'bot.v1'],
+          caps: ['fs'],
+          lastSeenAt: null,
+        },
+      ],
+    })
+    expect(await pool.ensureConnected(peerId.deviceId, 3_000)).toBe(true)
+
+    // 1. ~900 KB 含转义 JSON 经单份 content 成功跨节点传输且不断链
+    const readRes = (await pool.request(peerId.deviceId, 'bot.rpc', {
+      botId: 'bot:starhive',
+      action: 'ui.readData',
+      payload: { key: 'large.json' },
+    })) as { content: string; json?: unknown }
+    expect(readRes.json).toBeUndefined()
+    expect(readRes.content).toBe(rawLarge)
+
+    // 2. 服务端响应 > MAX_WS_PAYLOAD_BYTES 被拦截为 BAD_REQUEST，不触发 close 1009
+    await expect(
+      pool.request(peerId.deviceId, 'bot.rpc', {
+        botId: 'bot:starhive',
+        action: 'ui.readPageBundle',
+        payload: { pageId: 'huge' },
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+    expect(warnLogs.some(m => m.includes('blocked oversized ws response'))).toBe(true)
+
+    // 3. 客户端请求 > MAX_WS_PAYLOAD_BYTES 发送前本地拦截为 BAD_REQUEST
+    await expect(
+      pool.request(peerId.deviceId, 'bot.rpc', {
+        botId: 'bot:starhive',
+        action: 'send',
+        payload: { text: 'y'.repeat(MAX_WS_PAYLOAD_BYTES + 64 * 1024) },
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // 4. 整条 Peer WS 仍保持 OPEN，后续正常 RPC 立即成功
+    expect(disconnectedCount).toBe(0)
+    expect(pool.isOnline(peerId.deviceId)).toBe(true)
+    const projectsRes = await pool.request(peerId.deviceId, 'projects.list', {})
+    expect(projectsRes).toEqual({ projects: [] })
   })
 })

@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   hasBotV1,
   hasScmV1,
   hasTasksV1,
@@ -546,7 +547,29 @@ export class MeshUiHub {
     id: FrameId,
     response: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
   ): void {
-    this.sendJson(conn, { t: 'res', id, ...response })
+    if (this.closing || conn.closed || conn.ws.readyState !== WS_OPEN) return
+    const serialized = JSON.stringify({ t: 'res', id, ...response })
+    const bytes = Buffer.byteLength(serialized, 'utf8')
+    if (bytes > MAX_WS_PAYLOAD_BYTES) {
+      this.logger.warn(
+        `blocked oversized ui ws response (id=${String(id)}, bytes=${bytes}, max=${MAX_WS_PAYLOAD_BYTES})`,
+      )
+      this.sendJson(conn, {
+        t: 'res',
+        id,
+        ok: false,
+        error: protocolError(
+          'BAD_REQUEST',
+          `响应帧体积 ${bytes} 字节超过单帧上限 ${MAX_WS_PAYLOAD_BYTES} 字节`,
+        ),
+      })
+      return
+    }
+    try {
+      conn.ws.send(serialized)
+    } catch (error) {
+      this.logger.warn(`failed to send ui frame: ${String(error)}`)
+    }
   }
 
   private sendEvent<T extends UiEvtOp>(conn: UiConnection, op: T, body: UiEvtBody<T>): void {
