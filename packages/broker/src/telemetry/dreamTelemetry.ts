@@ -4,10 +4,20 @@ import { join } from 'node:path'
 import type { MemoryDreamTrack } from '@starhive/protocol'
 
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
+import { redactUrlCredentials } from '../shared/redact.js'
 import { readTelemetryWatermark } from './clusterGate.js'
 import { readSessionDigests } from './sessionDigest.js'
 
 export const MAX_DREAM_SCHEDULE_TELEMETRY_EVENTS = 100
+export const MAX_DREAM_ERROR_SUMMARY_CHARS = 200
+
+export type DreamScheduleErrorCode =
+  | 'timeout'
+  | 'http_error'
+  | 'parse_error'
+  | 'route_unavailable'
+  | 'unexpected_error'
+  | 'unknown'
 
 export type DreamScheduleTrigger =
   | 'turn_idle'
@@ -30,9 +40,54 @@ export interface DreamScheduleTelemetryEvent {
   outcome: DreamScheduleOutcome
   track?: MemoryDreamTrack | null
   reason?: string
+  errorCode?: DreamScheduleErrorCode
+  errorSummary?: string
   nextPlannedAt?: string
   pendingSilentCount?: number
   idleMs?: number
+}
+
+const VALID_ERROR_CODES: ReadonlySet<string> = new Set<DreamScheduleErrorCode>([
+  'timeout',
+  'http_error',
+  'parse_error',
+  'route_unavailable',
+  'unexpected_error',
+  'unknown',
+])
+
+const BEARER_TOKEN_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/-]+=*/gi
+const KEY_VALUE_SECRET_RE =
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|authorization)\s*([:=])\s*["']?[^\s"',;)}]+["']?/gi
+const KNOWN_SECRET_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g
+
+/** 对 Dreaming 失败摘要执行凭据脱敏、空白折叠与长度截断，严防敏感信息写入遥测文件。 */
+export function sanitizeDreamErrorSummary(raw: string): string {
+  const redacted = redactUrlCredentials(raw)
+    .replace(BEARER_TOKEN_RE, '$1 ***')
+    .replace(KEY_VALUE_SECRET_RE, '$1$2***')
+    .replace(KNOWN_SECRET_PREFIX_RE, '***')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (redacted.length <= MAX_DREAM_ERROR_SUMMARY_CHARS) return redacted
+  return `${redacted.slice(0, MAX_DREAM_ERROR_SUMMARY_CHARS - 1)}…`
+}
+
+/** 将 Dreaming 失败原文归类为稳定枚举，便于按根因筛选统计。 */
+export function classifyDreamErrorCode(raw: string): DreamScheduleErrorCode {
+  if (/TimeoutError|timed?\s*out|超时|ETIMEDOUT/i.test(raw)) return 'timeout'
+  if (/invalid_patch|\bJSON\b|parse|SyntaxError/i.test(raw)) return 'parse_error'
+  if (
+    /\bHTTP\s*[45]\d\d\b|status\s*(?:code)?\s*[:=]?\s*[45]\d\d\b|\b[45]\d\d\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)/i.test(
+      raw,
+    )
+  ) {
+    return 'http_error'
+  }
+  if (/no\s+(?:available\s+)?(?:llm\s+)?route|route\s+unavailable|未配置|模型路由|missing\s+api\s*key/i.test(raw)) {
+    return 'route_unavailable'
+  }
+  return 'unknown'
 }
 
 export function dreamScheduleTelemetryPath(brokerRoot: string): string {
@@ -66,6 +121,12 @@ export function readDreamScheduleTelemetry(
             outcome: parsed.outcome as DreamScheduleOutcome,
             ...(parsed.track !== undefined ? { track: parsed.track } : {}),
             ...(typeof parsed.reason === 'string' ? { reason: parsed.reason } : {}),
+            ...(typeof parsed.errorCode === 'string' && VALID_ERROR_CODES.has(parsed.errorCode)
+              ? { errorCode: parsed.errorCode as DreamScheduleErrorCode }
+              : {}),
+            ...(typeof parsed.errorSummary === 'string' && parsed.errorSummary.length > 0
+              ? { errorSummary: parsed.errorSummary }
+              : {}),
             ...(typeof parsed.nextPlannedAt === 'string'
               ? { nextPlannedAt: parsed.nextPlannedAt }
               : {}),
@@ -94,6 +155,8 @@ export function appendDreamScheduleTelemetry(
   const dir = join(brokerRoot, 'state', 'telemetry')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const existing = readDreamScheduleTelemetry(brokerRoot, MAX_DREAM_SCHEDULE_TELEMETRY_EVENTS)
+  const sanitizedSummary =
+    event.errorSummary !== undefined ? sanitizeDreamErrorSummary(event.errorSummary) : ''
   const sanitized: DreamScheduleTelemetryEvent = {
     at: event.at,
     scope: event.scope,
@@ -101,6 +164,8 @@ export function appendDreamScheduleTelemetry(
     outcome: event.outcome,
     ...(event.track !== undefined ? { track: event.track } : {}),
     ...(event.reason !== undefined ? { reason: event.reason } : {}),
+    ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
+    ...(sanitizedSummary.length > 0 ? { errorSummary: sanitizedSummary } : {}),
     ...(event.nextPlannedAt !== undefined ? { nextPlannedAt: event.nextPlannedAt } : {}),
     ...(event.pendingSilentCount !== undefined
       ? { pendingSilentCount: event.pendingSilentCount }
