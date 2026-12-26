@@ -105,6 +105,35 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
         summary: chatId ? `中止任务 ${chatId}` : '中止运行中任务',
         ...(chatId ? { taskChatId: chatId } : {}),
       }
+    case 'pause_task_delivery':
+      return {
+        category: '交付',
+        summary: chatId ? `暂停任务 ${chatId} 的 PR 交付托管` : '暂停任务 PR 交付托管',
+        ...(chatId ? { taskChatId: chatId } : {}),
+      }
+    case 'resume_task_delivery':
+      return {
+        category: '交付',
+        summary: chatId ? `恢复任务 ${chatId} 的 PR 交付托管` : '恢复任务 PR 交付托管',
+        ...(chatId ? { taskChatId: chatId } : {}),
+      }
+    case 'control_mission': {
+      const action = pickStr(input, 'action')
+      const actionLabels: Record<string, string> = {
+        start: '启动',
+        pause: '暂停',
+        resume: '续跑',
+        cancel: '取消',
+        skip_stage: '跳过阶段',
+        rerun_verify: '重跑验收',
+      }
+      const verb = (action !== undefined ? actionLabels[action] : undefined) ?? '控制'
+      return {
+        category: '编排',
+        summary: chatId ? `${verb} Mission ${chatId}` : `${verb} Mission`,
+        ...(chatId ? { taskChatId: chatId } : {}),
+      }
+    }
     case 'archive_task':
       return {
         category: '回收',

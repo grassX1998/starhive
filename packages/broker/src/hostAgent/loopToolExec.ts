@@ -27,6 +27,9 @@ export function isToolAllowed(
   if (disallowMutationTools && def.resultKind === 'mutation') return false
   if (origin === 'user') return true
   if (def.resultKind === 'mutation') return def.allowInEventTurn === 'l0_guarded'
+  if (def.resultKind === 'safe_mutation') {
+    return def.allowInEventTurn === true || def.allowInEventTurn === 'l0_guarded'
+  }
   return def.allowInEventTurn
 }
 

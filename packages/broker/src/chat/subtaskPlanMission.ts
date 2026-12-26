@@ -172,6 +172,9 @@ export async function handleProposeMission(
     progress: created.progress,
     autoStarted,
     pendingUserApproval: !autoStarted,
+    ...(created.warnings !== undefined && created.warnings.length > 0
+      ? { warnings: created.warnings }
+      : {}),
     message: autoStarted
       ? '已消费用户授权令牌，Mission 已创建并自动启动（phase=running）。'
       : 'Mission 草案已创建（phase=planning），尚未启动任何阶段。请等待用户在界面审阅并批准启动。',

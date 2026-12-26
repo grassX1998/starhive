@@ -48,6 +48,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
             prompt: resolveMissionStagePrompt(s),
             projectPath: s.projectPath,
             dependsOn: s.dependsOn ?? [],
+            ...(s.allowParallelRoot !== undefined ? { allowParallelRoot: s.allowParallelRoot } : {}),
             status: 'pending' as const,
             advanceOn: resolveMissionStageAdvanceOn(s),
             ...(s.timeGate !== undefined ? { timeGate: s.timeGate } : {}),
@@ -65,7 +66,12 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
         })
       : undefined
   if (stages !== undefined) {
-    const dag = validateMissionStagesDag(stages)
+    const dag = validateMissionStagesDag(
+      stages,
+      options.deliveryOverride !== undefined
+        ? { missionDeliveryOverride: options.deliveryOverride }
+        : undefined,
+    )
     if (!dag.ok) throw new Error(dag.error)
   }
   const acceptanceCriteria =

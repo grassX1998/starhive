@@ -284,8 +284,9 @@ export function buildHostControlTools(
     },
   ]
 
+  const turnL0Counter = { used: 0 }
   tools.push(...buildAdminControlTools(backend, options))
-  tools.push(...buildScopedControlTools(scope, backend, options))
+  tools.push(...buildScopedControlTools(scope, backend, { ...options, turnL0Counter }))
 
   if (backend.listDevices !== undefined) {
     tools.push({
@@ -354,7 +355,7 @@ export function buildHostControlTools(
 
   tools.push(...buildBotCollaborationTools(backend, options))
   tools.push(...buildTriggerControlTools(backend))
-  tools.push(...buildMissionControlTools(backend))
+  tools.push(...buildMissionControlTools(backend, { turnL0Counter }))
   tools.push(...buildBotUiTools(backend))
   tools.push(...buildIdeaControlTools(backend, options))
   return tools

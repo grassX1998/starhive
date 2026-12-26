@@ -107,7 +107,10 @@ export class MissionRunner {
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
       const stages = current.stages ?? []
       if (stages.length === 0) throw new Error(`Mission ${missionChatId} 未定义多阶段 DAG`)
-      const dag = validateMissionStagesDag(stages)
+      const dag = validateMissionStagesDag(
+        stages,
+        current.deliveryOverride !== undefined ? { missionDeliveryOverride: current.deliveryOverride } : undefined,
+      )
       if (!dag.ok) throw new Error(dag.error)
       const rtm = validateMissionAcceptanceCriteria(current.acceptanceCriteria, stages)
       if (!rtm.ok) throw new Error(rtm.error)
@@ -310,7 +313,7 @@ export class MissionRunner {
       acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
       validateChangedStages?: (changed: readonly MissionStageInput[], ledger: MissionLedger) => void
     },
-  ): Promise<{ ledger: MissionLedger; updatedStageIds: string[]; addedStageIds: string[]; removedStageIds: string[] }> {
+  ): Promise<{ ledger: MissionLedger; updatedStageIds: string[]; addedStageIds: string[]; removedStageIds: string[]; warnings?: string[] }> {
     return this.withMissionLock(missionChatId, async () => {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
@@ -325,7 +328,7 @@ export class MissionRunner {
       })
       for (const id of planned.unbindChatIds) this.taskToStage.delete(id)
       this.reindexMissionStages(missionChatId, updated)
-      return { ledger: updated, updatedStageIds: planned.updatedStageIds, addedStageIds: planned.addedStageIds, removedStageIds: planned.removedStageIds }
+      return { ledger: updated, updatedStageIds: planned.updatedStageIds, addedStageIds: planned.addedStageIds, removedStageIds: planned.removedStageIds, ...(planned.dagWarnings !== undefined ? { warnings: planned.dagWarnings } : {}) }
     })
   }
 

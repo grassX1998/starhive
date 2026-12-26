@@ -13,6 +13,7 @@ import {
 } from './missionRtm.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
 
+export * from './missionDag.js'
 export * from './missionRtm.js'
 
 /**
@@ -245,6 +246,8 @@ export const missionStageSchema = z
     projectPath: filePathSchema,
     /** 依赖的上游阶段 ID 列表（空数组表示入口阶段；支持串行与并行扇出/扇入 DAG）。 */
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).default([]),
+    /** 是否显式允许作为多阶段 Mission 的非首并行根阶段（dependsOn 为空）。 */
+    allowParallelRoot: z.boolean().optional(),
     status: missionStageStatusSchema.default('pending'),
     /** 阶段完成推进条件：默认 pr_merged（PR 合并后推进），也可设为 completed（任务空闲完成后推进）。 */
     advanceOn: missionStageAdvanceOnSchema.default('pr_merged'),
@@ -300,6 +303,7 @@ export const missionStageInputSchema = z
     prompt: z.string().max(8000).optional(),
     projectPath: filePathSchema,
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
+    allowParallelRoot: z.boolean().optional(),
     advanceOn: missionStageAdvanceOnSchema.optional(),
     timeGate: missionTimeGateSchema.optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
@@ -521,51 +525,6 @@ export function isMissionProgressRunning(mp: MissionProgress | undefined): boole
     return false
   }
   return mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0
-}
-
-/** 校验多阶段 DAG 定义：ID 唯一、依赖存在、无循环依赖。 */
-export function validateMissionStagesDag(
-  stages: ReadonlyArray<Pick<MissionStage, 'id' | 'dependsOn'>>,
-): { ok: true } | { ok: false; error: string } {
-  const byId = new Map<string, Pick<MissionStage, 'id' | 'dependsOn'>>()
-  for (const stage of stages) {
-    if (byId.has(stage.id)) {
-      return { ok: false, error: `存在重复的阶段 ID：${stage.id}` }
-    }
-    byId.set(stage.id, stage)
-  }
-  for (const stage of stages) {
-    for (const dep of stage.dependsOn) {
-      if (dep === stage.id) {
-        return { ok: false, error: `阶段 ${stage.id} 不能依赖自身` }
-      }
-      if (!byId.has(dep)) {
-        return { ok: false, error: `阶段 ${stage.id} 依赖不存在的上游阶段：${dep}` }
-      }
-    }
-  }
-  // 0 = 未访问，1 = 访问中，2 = 已完成
-  const color = new Map<string, number>()
-  const dfs = (id: string): boolean => {
-    const state = color.get(id) ?? 0
-    if (state === 1) return false
-    if (state === 2) return true
-    color.set(id, 1)
-    const node = byId.get(id)
-    if (node !== undefined) {
-      for (const dep of node.dependsOn) {
-        if (!dfs(dep)) return false
-      }
-    }
-    color.set(id, 2)
-    return true
-  }
-  for (const stage of stages) {
-    if (!dfs(stage.id)) {
-      return { ok: false, error: `阶段 DAG 存在循环依赖（涉及阶段 ${stage.id}）` }
-    }
-  }
-  return { ok: true }
 }
 
 /** 找出所有处于 pending 且上游依赖全部满足的就绪阶段（支持串行、并行扇出与扇入汇聚）。 */
