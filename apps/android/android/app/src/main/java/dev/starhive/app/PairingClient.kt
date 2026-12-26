@@ -104,12 +104,11 @@ class PairingClient(
         internal fun filterRemoteEndpoints(endpoints: List<PairingEndpoint>): List<PairingEndpoint> =
             endpoints.filterNot { isLoopbackHost(it.host) }
 
-        internal fun formatNetworkFailureMessage(endpoint: PairingEndpoint, hasEmbeddedTsnet: Boolean = false): String =
-            if (hasEmbeddedTsnet) {
-                "已接入集群网络，但无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请确认服务端 Tailnet ACL 已放行 tag:starhive-client（client-minimal 基线）且系统 VPN 未拦截集群端口"
-            } else {
-                "无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请确认与电脑在同一局域网或已开启 Tailscale"
-            }
+        internal fun formatNetworkFailureMessage(
+            endpoint: PairingEndpoint,
+            hasEmbeddedTsnet: Boolean = false,
+            cause: Throwable? = null,
+        ): String = TlsDiagnostics.formatPairingFailureMessage(endpoint, cause, hasEmbeddedTsnet)
 
         private fun formatHost(host: String): String =
             if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
@@ -315,10 +314,12 @@ class PairingClient(
             // Phase 1: LAN direct first (low-latency, zero relay when on same Wi-Fi/subnet)
             if (remoteLanEndpoints.isNotEmpty()) {
                 progressMessage = "正在尝试局域网直连…"
-                val lanClient = CryptoUtils.getPinnedOkHttpClient(
+                val lanClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
                     expectedSpkiPin = parsed.serverPin,
                     wsMode = false,
-                    proxyConfig = null,
+                    tlsProxyInfo = tsnetController?.ensureTlsProxy(),
+                    useTsnetRoute = false,
+                    fallbackProxyConfig = null,
                     connectTimeoutSec = 3L,
                 )
                 for (ep in remoteLanEndpoints) {
@@ -383,10 +384,12 @@ class PairingClient(
                 }
 
                 progressMessage = "正在提交配对请求…"
-                val tailnetClient = CryptoUtils.getPinnedOkHttpClient(
+                val tailnetClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
                     expectedSpkiPin = parsed.serverPin,
                     wsMode = false,
-                    proxyConfig = embeddedProxy,
+                    tlsProxyInfo = tsnetController?.ensureTlsProxy(),
+                    useTsnetRoute = embeddedProxy != null,
+                    fallbackProxyConfig = embeddedProxy,
                     connectTimeoutSec = 20L,
                 )
                 for (ep in remoteTailnetEndpoints) {
@@ -442,7 +445,7 @@ class PairingClient(
                 if (cause is PairingNetworkException && detail.isNotEmpty() && containsCjk(detail)) {
                     detail
                 } else {
-                    formatNetworkFailureMessage(ep, hasEmbedded)
+                    TlsDiagnostics.formatPairingFailureMessage(ep, cause, hasEmbedded)
                 }
             } ?: "无法连接到配对节点，请确认与电脑在同一局域网或网络连接正常"
             synchronized(pollLock) {
@@ -613,10 +616,12 @@ class PairingClient(
                 } else {
                     null
                 }
-                val client = CryptoUtils.getPinnedOkHttpClient(
+                val client = CryptoUtils.getGoTlsProxiedOkHttpClient(
                     expectedSpkiPin = serverPin,
                     wsMode = false,
-                    proxyConfig = activeProxy,
+                    tlsProxyInfo = tsnetController?.ensureTlsProxy(),
+                    useTsnetRoute = activeProxy != null,
+                    fallbackProxyConfig = activeProxy,
                 )
                 // Exact match with `peerServer.ts`: `Authorization: Bearer <pollToken>`
                 val req = Request.Builder()

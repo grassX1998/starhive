@@ -607,6 +607,24 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(bridgeGo).toContain('runServerUp(')
     expect(bridgeGo).toContain('ensureAndroidSandboxEnv(')
     expect(bridgeGo).toContain('TS_LOGS_DIR')
+    expect(bridgeGo).toContain('func EnsureTlsProxyJson()')
+    expect(bridgeGo).toContain('func StopTlsProxy()')
+
+    const tlsProxyGo = readFileSync(join(androidDir, 'tsnet-go/tls_proxy.go'), 'utf8')
+    expect(tlsProxyGo).toContain('X-Starhive-Proxy-Token')
+    expect(tlsProxyGo).toContain('X-Starhive-Spki-Pin')
+    expect(tlsProxyGo).toContain('SPKI_PIN_MISMATCH')
+    expect(tlsProxyGo).toContain('CERT_EXPIRED')
+    expect(tlsProxyGo).toContain('TSNET_NOT_RUNNING')
+    expect(tlsProxyGo).toContain('handleWebSocket(')
+
+    const goTlsProxyKt = readFileSync(join(kotlinDir, 'GoTlsProxyClient.kt'), 'utf8')
+    expect(goTlsProxyKt).toContain('class GoTlsProxyInterceptor')
+    expect(goTlsProxyKt).toContain('class GoTlsProxyException')
+
+    const tlsDiagnosticsKt = readFileSync(join(kotlinDir, 'TlsDiagnostics.kt'), 'utf8')
+    expect(tlsDiagnosticsKt).toContain('object TlsDiagnostics')
+    expect(tlsDiagnosticsKt).toContain('SPKI_PIN_MISMATCH')
 
     const caTrustGo = readFileSync(join(androidDir, 'tsnet-go/ca_trust.go'), 'utf8')
     expect(caTrustGo).toContain('installCAToBakedRoots(')

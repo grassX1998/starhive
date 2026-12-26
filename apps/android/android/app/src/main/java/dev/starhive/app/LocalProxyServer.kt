@@ -486,7 +486,7 @@ class LocalProxyServer(
                 revokedReason = revoked.message ?: "device_revoked"
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
             } catch (e: Exception) {
-                lastError = e.message
+                lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
             }
         }
@@ -499,19 +499,24 @@ class LocalProxyServer(
     }
 
     private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): okhttp3.OkHttpClient {
+        val tlsProxyInfo = tsnetController?.ensureTlsProxy()
         if (node.isLan) {
-            return CryptoUtils.getPinnedOkHttpClient(
+            return CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = node.spkiPin,
                 wsMode = wsMode,
-                proxyConfig = null,
+                tlsProxyInfo = tlsProxyInfo,
+                useTsnetRoute = false,
+                fallbackProxyConfig = null,
                 connectTimeoutSec = if (wsMode) 4L else 3L,
             )
         }
         val proxyConfig = tsnetController?.activeProxyConfig()
-        return CryptoUtils.getPinnedOkHttpClient(
+        return CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,
-            proxyConfig = proxyConfig,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = proxyConfig != null,
+            fallbackProxyConfig = proxyConfig,
             connectTimeoutSec = 8L,
         )
     }
@@ -565,6 +570,7 @@ class LocalProxyServer(
         }
         val candidates = orderedCandidateNodes()
         var revokedReason: String? = null
+        var lastError: String? = null
         for (node in candidates) {
             var attempt = 0
             while (attempt < 2) {
@@ -605,6 +611,7 @@ class LocalProxyServer(
                             continue
                         }
                         is WsConnectOutcome.Failed -> {
+                            lastError = outcome.reason
                             if (activeNode?.deviceId == node.deviceId) activeNode = null
                             break
                         }
@@ -613,7 +620,8 @@ class LocalProxyServer(
                     revokedReason = revoked.message ?: "device_revoked"
                     if (activeNode?.deviceId == node.deviceId) activeNode = null
                     break
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
                     if (activeNode?.deviceId == node.deviceId) activeNode = null
                     break
                 }
@@ -624,7 +632,7 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 401, "UNAUTHORIZED", "device revoked")
             return
         }
-        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", "unable to connect upstream websocket")
+        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", lastError ?: "unable to connect upstream websocket")
     }
 
     private fun ensureUpstreamCookie(node: UpstreamNodeEndpoint): String {

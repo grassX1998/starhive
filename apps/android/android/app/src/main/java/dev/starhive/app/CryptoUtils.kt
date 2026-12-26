@@ -389,6 +389,50 @@ object CryptoUtils {
         }
     }
 
+    /**
+     * Returns a cached, pool-sharing OkHttpClient routed through the Go `crypto/tls` loopback
+     * terminating proxy when [tlsProxyInfo] is available (supporting Ed25519/ECDSA/RSA server
+     * certificates with strict SPKI pinning), and smoothly falls back to [getPinnedOkHttpClient]
+     * when the native AAR is absent (e.g. pure JVM unit tests).
+     */
+    fun getGoTlsProxiedOkHttpClient(
+        expectedSpkiPin: String,
+        wsMode: Boolean = false,
+        tlsProxyInfo: GoTlsProxyInfo?,
+        useTsnetRoute: Boolean = false,
+        fallbackProxyConfig: TsnetProxyConfig? = null,
+        connectTimeoutSec: Long = 8L,
+    ): OkHttpClient {
+        require(isValidSpkiPin(expectedSpkiPin)) { "invalid SPKI pin format: $expectedSpkiPin" }
+        if (tlsProxyInfo == null || !tlsProxyInfo.isValid) {
+            return getPinnedOkHttpClient(
+                expectedSpkiPin = expectedSpkiPin,
+                wsMode = wsMode,
+                proxyConfig = if (useTsnetRoute) fallbackProxyConfig else null,
+                connectTimeoutSec = connectTimeoutSec,
+            )
+        }
+        val safeTimeout = connectTimeoutSec.coerceIn(1L, 30L)
+        val route = if (useTsnetRoute) GoTlsProxyInterceptor.ROUTE_TSNET else GoTlsProxyInterceptor.ROUTE_DIRECT
+        val cacheKey = "gotls|${if (wsMode) "ws" else "http"}|$safeTimeout|$route|$expectedSpkiPin|${tlsProxyInfo.cacheKey()}"
+        return pinnedClientCache.computeIfAbsent(cacheKey) {
+            sharedBaseClient.newBuilder()
+                .proxy(Proxy.NO_PROXY)
+                .addInterceptor(
+                    GoTlsProxyInterceptor(
+                        proxyInfo = tlsProxyInfo,
+                        expectedSpkiPin = expectedSpkiPin,
+                        route = route,
+                        timeoutMs = safeTimeout * 1_000L,
+                    ),
+                )
+                .connectTimeout(safeTimeout, TimeUnit.SECONDS)
+                .readTimeout(if (wsMode) 0L else (safeTimeout + 15L), TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+    }
+
     fun clearClientCache() {
         pinnedClientCache.clear()
         sharedBaseClient.connectionPool.evictAll()
