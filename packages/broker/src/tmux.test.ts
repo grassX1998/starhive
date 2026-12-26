@@ -5,9 +5,21 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { silentLogger } from './log.js'
+import { silentLogger, type Logger } from './log.js'
 import { disposeTmuxServer, uniqueTmuxSocket } from './test-helpers.js'
-import { TmuxSessionNotFoundError, createTmuxManager, type TmuxManager } from './tmux.js'
+import {
+  TmuxOperationError,
+  TmuxServerUnavailableError,
+  TmuxSessionNotFoundError,
+  createTmuxManager,
+  type TmuxManager,
+} from './tmux.js'
+import {
+  collectSensitiveEnvValues,
+  redactTmuxArgs,
+  redactTmuxError,
+  redactTmuxText,
+} from './tmuxSecurity.js'
 
 const sockets: string[] = []
 const dirs: string[] = []
@@ -205,5 +217,150 @@ describe('TmuxManager', () => {
     }
     expect(captured).toBe('launchd')
     await manager.kill('chat-launchd-env')
+  })
+
+  it('new-session 失败时，logger.warn、logger.debug 与抛出错误均不泄露 resolveEngineEnv 密钥明文', async () => {
+    const cwd = await newDir()
+    const socket = uniqueTmuxSocket()
+    sockets.push(socket)
+
+    const logs = { debug: [] as string[], info: [] as string[], warn: [] as string[], error: [] as string[] }
+    const logger: Logger = {
+      debug: msg => logs.debug.push(msg),
+      info: msg => logs.info.push(msg),
+      warn: msg => logs.warn.push(msg),
+      error: msg => logs.error.push(msg),
+    }
+
+    const sentinelKey = 'sk-test-sentinel-secret-9f8e7d6c'
+    const sentinelToken = 'mcp-test-sentinel-xyz789'
+    const manager = createTmuxManager({
+      socket,
+      logger,
+      commands: { claude: 'sleep 3600' },
+      resolveEngineEnv: () => ({
+        ANTHROPIC_API_KEY: sentinelKey,
+        MCP_AUTH_TOKEN: sentinelToken,
+      }),
+    })
+
+    // 先创建同名会话，第二次 create 稳定触发 tmux duplicate session 失败。
+    await manager.create({ kind: 'claude', cwd, name: 'claude-secret-dup' })
+    const err = await manager.create({ kind: 'claude', cwd, name: 'claude-secret-dup' }).then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+
+    expect(err).toBeInstanceOf(TmuxOperationError)
+    const errMsg = (err as Error).message
+    const allLogs = [...logs.debug, ...logs.info, ...logs.warn, ...logs.error].join('\n')
+
+    expect(logs.warn.length).toBeGreaterThan(0)
+    expect(errMsg).not.toContain(sentinelKey)
+    expect(errMsg).not.toContain(sentinelToken)
+    expect(allLogs).not.toContain(sentinelKey)
+    expect(allLogs).not.toContain(sentinelToken)
+
+    await manager.kill('claude-secret-dup')
+  })
+
+  it('resolveEngineEnv 经 stdin 管道正确注入含特殊字符的环境变量', async () => {
+    const cwd = await newDir()
+    const socket = uniqueTmuxSocket()
+    sockets.push(socket)
+    const outFile = join(cwd, 'engine-env.txt')
+    const sentinelKey = `sk-test-a'b"c$d#e;f\\g h`
+    const manager = createTmuxManager({
+      socket,
+      logger: silentLogger,
+      commands: {
+        claude: `/bin/sh -c 'printf "%s" "$ANTHROPIC_API_KEY" > "${outFile}"; sleep 30'`,
+      },
+      resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
+    })
+
+    const session = await manager.create({ kind: 'claude', cwd, name: 'claude-env-inject' })
+    const { readFile } = await import('node:fs/promises')
+    const deadline = Date.now() + 3_000
+    let captured = ''
+    while (Date.now() < deadline) {
+      captured = await readFile(outFile, 'utf8').catch(() => '')
+      if (captured.length > 0) break
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+    expect(captured).toBe(sentinelKey)
+    await manager.kill(session.name)
+  })
+
+  it('managed 模式 server 未运行时，含 resolveEngineEnv 的 create 仍抛 TmuxServerUnavailableError 且不泄露密钥', async () => {
+    const cwd = await newDir()
+    const socket = uniqueTmuxSocket()
+    sockets.push(socket)
+    const logs: string[] = []
+    const logger: Logger = {
+      debug: msg => logs.push(msg),
+      info: msg => logs.push(msg),
+      warn: msg => logs.push(msg),
+      error: msg => logs.push(msg),
+    }
+    const sentinelKey = 'sk-test-managed-secret-4242'
+    const manager = createTmuxManager({
+      socket,
+      managed: true,
+      logger,
+      commands: { claude: 'sleep 3600' },
+      resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
+    })
+
+    const err = await manager.create({ kind: 'claude', cwd, name: 'claude-no-server' }).then(
+      () => null,
+      (reason: unknown) => reason,
+    )
+    expect(err).toBeInstanceOf(TmuxServerUnavailableError)
+    expect((err as Error).message).not.toContain(sentinelKey)
+    expect(logs.join('\n')).not.toContain(sentinelKey)
+  })
+
+  it.each([
+    [
+      '无引号 -e KEY=VALUE',
+      'Command failed: tmux new-session -e ANTHROPIC_API_KEY=sk-secret-123 -e FOOBAR=xyz',
+      ['sk-secret-123'],
+      'Command failed: tmux new-session -e ANTHROPIC_API_KEY=[REDACTED] -e FOOBAR=[REDACTED]',
+    ],
+    [
+      '单/双引号包裹与裸密钥值',
+      `failed: -e 'API_KEY=sk-quoted-1' -e "TOKEN=tok-2" raw=sk-bare-999999`,
+      ['sk-bare-999999'],
+      `failed: -e 'API_KEY=[REDACTED]' -e "TOKEN=[REDACTED]" raw=[REDACTED]`,
+    ],
+  ])('redactTmuxText 脱敏 %s', (_label, input, secrets, expected) => {
+    expect(redactTmuxText(input, secrets)).toBe(expected)
+  })
+
+  it('redactTmuxError 与 collectSensitiveEnvValues 脱敏敏感值且不误伤短标志位', () => {
+    const secrets = collectSensitiveEnvValues({
+      ANTHROPIC_API_KEY: 'sk-test-12345678',
+      SHORT_FLAG: '1',
+      AUTH_PIN: '9876',
+    })
+    expect(secrets).toContain('sk-test-12345678')
+    expect(secrets).toContain('9876')
+    expect(secrets).not.toContain('1')
+
+    const err = Object.assign(
+      new Error('Command failed: tmux -e ANTHROPIC_API_KEY=sk-test-12345678 (exit code 1)'),
+      {
+        stderr: 'rejected token sk-test-12345678 pin 9876 exit 1',
+        cmd: 'tmux new-session -e ANTHROPIC_API_KEY=sk-test-12345678',
+      },
+    )
+    redactTmuxError(err, secrets)
+    expect(err.message).toBe('Command failed: tmux -e ANTHROPIC_API_KEY=[REDACTED] (exit code 1)')
+    expect(err.stderr).toBe('rejected token [REDACTED] pin [REDACTED] exit 1')
+    expect(err.cmd).toBe('tmux new-session -e ANTHROPIC_API_KEY=[REDACTED]')
+    expect(redactTmuxArgs(['new-session', '-e', 'ANTHROPIC_API_KEY=sk-test-12345678'], secrets)).toBe(
+      'new-session -e ANTHROPIC_API_KEY=[REDACTED]',
+    )
   })
 })
