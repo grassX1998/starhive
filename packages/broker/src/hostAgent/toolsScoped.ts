@@ -17,13 +17,8 @@ import {
 
 import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
 import { BLUEPRINT_REF_TOOL_SCHEMA, parseBlueprintRef } from './blueprintRefPrompt.js'
-import {
-  asEngine,
-  asNonEmptyStringRecord,
-  asString,
-  asTaskNotifyPolicy,
-  type HostToolsBackend,
-} from './toolsShared.js'
+import { formatEngineParamDescription } from './engineGuard.js'
+import { asEngine, asNonEmptyStringRecord, asString, asTaskNotifyPolicy, type HostToolsBackend } from './toolsShared.js'
 import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
 
@@ -89,6 +84,7 @@ export function buildScopedControlTools(
   options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   let turnL0Actions = 0
+  const engineParamDescription = formatEngineParamDescription(backend.getDefaultEngine?.() ?? DEFAULT_ENGINE)
   const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
     if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
       return {
@@ -111,7 +107,7 @@ export function buildScopedControlTools(
           projectPath: { type: 'string', description: '托管项目绝对路径' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
-          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
@@ -227,7 +223,7 @@ export function buildScopedControlTools(
           deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
-          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },

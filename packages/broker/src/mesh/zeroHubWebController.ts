@@ -420,6 +420,7 @@ export function createZeroHubWebController(
     getBot: botId => botRegistry.getBot(botId),
     upsertBot: input => botRegistry.upsertBot(input),
     archiveBot: botId => botRegistry.archiveBot(botId),
+    setBotDefaultEngine: (botId, defaultEngine) => botRegistry.setDefaultEngine(botId, defaultEngine),
     issueOnboardingSshCredential: input => onboarding.credentialStore.issue(input),
     probeOnboardingNode: target => onboarding.probeRemoteNode(target),
     onboardRemoteNode: req => onboarding.onboardRemoteNode(req),
@@ -476,6 +477,8 @@ export function createDelegatingZeroHubWebController(
     getBot: botId => requireMethod('getBot')(botId),
     upsertBot: input => requireMethod('upsertBot')(input),
     archiveBot: botId => requireMethod('archiveBot')(botId),
+    setBotDefaultEngine: (botId, defaultEngine) =>
+      requireMethod('setBotDefaultEngine')(botId, defaultEngine),
     issueOnboardingSshCredential: input => requireMethod('issueOnboardingSshCredential')(input),
     probeOnboardingNode: target => requireMethod('probeOnboardingNode')(target),
     onboardRemoteNode: req => requireMethod('onboardRemoteNode')(req),

@@ -58,6 +58,10 @@ export class MeshUiHub {
   private readonly listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   private readonly resolveBot?: (botId: string) => BotDefinition | undefined
   private readonly listBots?: () => BotDefinition[]
+  private readonly setBotDefaultEngine?: (
+    botId: string,
+    defaultEngine: import('@starhive/protocol').EngineName | null,
+  ) => Promise<BotDefinition>
   private readonly maxBufferedBytes: () => number
   private readonly onActivityChange?: (activeClients: number) => void
   private readonly logger: WebLogger
@@ -74,6 +78,9 @@ export class MeshUiHub {
     this.listUpdates = options.listUpdates ?? (() => [])
     if (options.resolveBot !== undefined) this.resolveBot = options.resolveBot
     if (options.listBots !== undefined) this.listBots = options.listBots
+    if (options.setBotDefaultEngine !== undefined) {
+      this.setBotDefaultEngine = options.setBotDefaultEngine
+    }
     this.maxBufferedBytes = options.maxBufferedBytes ?? (() => MAX_WS_BUFFERED_BYTES)
     this.onActivityChange = options.onActivityChange
     this.logger = options.logger
@@ -458,6 +465,17 @@ export class MeshUiHub {
           listUpdates: this.listUpdates,
           ...(this.resolveBot !== undefined ? { resolveBot: this.resolveBot } : {}),
           ...(this.listBots !== undefined ? { listBots: this.listBots } : {}),
+          ...(this.setBotDefaultEngine !== undefined
+            ? {
+                setBotDefaultEngine: async (botId, defaultEngine) => {
+                  const bot = await this.setBotDefaultEngine!(botId, defaultEngine)
+                  if (this.listBots !== undefined) {
+                    this.botsChanged({ bots: this.listBots() })
+                  }
+                  return bot
+                },
+              }
+            : {}),
           logger: this.logger,
           terminals: this.terminals,
           subscriptions: this.subscriptions,

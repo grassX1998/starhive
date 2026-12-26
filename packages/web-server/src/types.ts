@@ -245,6 +245,7 @@ export interface ZeroHubWebController {
   getBot?(botId: string): BotDefinition | undefined
   upsertBot?(input: BotUpsertInput): Promise<BotDefinition>
   archiveBot?(botId: string): Promise<BotDefinition>
+  setBotDefaultEngine?(botId: string, defaultEngine: EngineName | null): Promise<BotDefinition>
 
   issueOnboardingSshCredential?(input: SshCredentialSubmitInput): SshCredentialTicketResponse
   probeOnboardingNode?(target: SshTargetInput): Promise<RemoteNodeProbeResult>
