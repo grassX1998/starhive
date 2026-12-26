@@ -22,9 +22,9 @@ export const HOST_AGENT_USER_MAX_DURATION_MS_ENV = 'STARHIVE_HOST_AGENT_USER_MAX
 export const HOST_AGENT_EVENT_MAX_DURATION_MS_ENV = 'STARHIVE_HOST_AGENT_EVENT_MAX_DURATION_MS'
 export const HOST_AGENT_MAX_DURATION_MS_ENV = 'STARHIVE_HOST_AGENT_MAX_DURATION_MS'
 
-export const DEFAULT_USER_MAX_EFFECTIVE_TOKENS = 250_000
+export const DEFAULT_USER_MAX_EFFECTIVE_TOKENS = 400_000
 export const DEFAULT_USER_MAX_OUTPUT_TOKENS = 48_000
-export const DEFAULT_EVENT_MAX_EFFECTIVE_TOKENS = 100_000
+export const DEFAULT_EVENT_MAX_EFFECTIVE_TOKENS = 200_000
 export const DEFAULT_EVENT_MAX_OUTPUT_TOKENS = 20_000
 export const TOKEN_BUDGET_SOFT_RATIO = 0.8
 export const MIN_HOST_AGENT_MAX_EFFECTIVE_TOKENS = 10_000
@@ -184,9 +184,12 @@ export function evaluateTurnBudget(params: {
   budget: HostAgentTurnBudget
   durationSoftReminded: boolean
   tokenSoftReminded: boolean
+  /** 当前已完成步数（用于首步冷启动豁免：effective_tokens 硬拦截仅在 steps >= 2 后触发）。 */
+  steps?: number
 }): TurnBudgetEvaluation {
   const effectiveTokens = computeEffectiveTokens(params.usage, params.protocol)
   const { budget, elapsedMs, usage } = params
+  const stepCount = params.steps ?? 2
 
   if (elapsedMs >= budget.maxDurationMs) {
     return {
@@ -197,7 +200,7 @@ export function evaluateTurnBudget(params: {
       effectiveTokens,
     }
   }
-  if (effectiveTokens >= budget.maxEffectiveTokens) {
+  if (stepCount >= 2 && effectiveTokens >= budget.maxEffectiveTokens) {
     return {
       exceeded: true,
       kind: 'effective_tokens',
@@ -226,7 +229,11 @@ export function evaluateTurnBudget(params: {
 
   const effectiveRatio = effectiveTokens / budget.maxEffectiveTokens
   const outputRatio = usage.outputTokens / budget.maxOutputTokens
-  if (
+  if (!params.tokenSoftReminded && effectiveTokens >= budget.maxEffectiveTokens) {
+    softReminders.push(
+      `[系统提醒：本轮首步冷启动有效 Token 已达预算上限（有效 ${formatCompactTokens(effectiveTokens)}/${formatCompactTokens(budget.maxEffectiveTokens)}，输出 ${formatCompactTokens(usage.outputTokens)}/${formatCompactTokens(budget.maxOutputTokens)}），请尽快收敛并输出最终结论。]`,
+    )
+  } else if (
     !params.tokenSoftReminded &&
     (effectiveRatio >= TOKEN_BUDGET_SOFT_RATIO || outputRatio >= TOKEN_BUDGET_SOFT_RATIO)
   ) {
