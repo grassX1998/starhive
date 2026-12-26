@@ -51,11 +51,11 @@ export interface CreateBrokerMissionRunnerInput {
   logger: Logger
 }
 
-function resolveEngine(raw?: string): EngineName {
+function resolveEngine(raw?: string, fallback: EngineName = DEFAULT_ENGINE): EngineName {
   if (raw !== undefined && (ENGINE_NAMES as readonly string[]).includes(raw)) {
     return raw as EngineName
   }
-  return DEFAULT_ENGINE
+  return fallback
 }
 
 function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
@@ -231,7 +231,15 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
-      const engine = resolveEngine(stageInput.engine)
+      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
+        () => null,
+      )
+      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
+      const ownerBotDefaultEngine =
+        ownerBotId !== undefined
+          ? input.getBotManager()?.listHostedBots().find(b => b.id === ownerBotId)?.defaultEngine
+          : undefined
+      const engine = resolveEngine(stageInput.engine, ownerBotDefaultEngine ?? DEFAULT_ENGINE)
       const initialText = `# ${stageInput.title}\n\n${stageInput.prompt}`
       const trimmedModel = stageInput.model?.trim()
       const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -282,11 +290,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
-      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
-        () => null,
-      )
       const selfDeviceId = input.selfDeviceId ?? parentMeta?.orchestrator?.deviceId ?? 'local'
-      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
       const ownerBotName =
         parentMeta?.orchestrator?.botName ??
         (ownerBotId !== undefined
@@ -425,6 +429,10 @@ export function createBrokerMissionService(
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     runner: input.runner,
     getChat: input.getChat,
+    getBotDefaultEngine: botId =>
+      botId !== undefined
+        ? input.getBotManager()?.listHostedBots().find(b => b.id === botId)?.defaultEngine
+        : undefined,
     ...(input.listManagedProjects !== undefined
       ? { listManagedProjects: input.listManagedProjects }
       : {}),

@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  STARHIVE_BOT_ID,
   createGenesisStarhiveBot,
   type BotDefinition,
+  type EngineName,
   type HostAgentSummary,
 } from '@starhive/protocol'
 
@@ -208,5 +212,54 @@ describe('web-server Phase 2: /api/bots 路由与跨宿主 bot.* 透明路由', 
     expect(handled).toBe(true)
     expect(statusCode).toBe(200)
     expect(JSON.parse(bodyText).bots).toHaveLength(2)
+  })
+
+  it('bot.setDefaultEngine 放行 starhive 与 scenario Bot 并受活跃成员写门禁保护', async () => {
+    const altEngine: EngineName = ENGINE_NAMES.find(e => e !== DEFAULT_ENGINE) ?? DEFAULT_ENGINE
+    const starhive = createGenesisStarhiveBot('root-node', 1000)
+    const setBotDefaultEngine = vi.fn(async (botId: string, defaultEngine: EngineName | null) => ({
+      ...starhive,
+      id: botId,
+      ...(defaultEngine !== null ? { defaultEngine } : {}),
+    }))
+
+    const ctx = {
+      router: { isOnline: () => true, hasFeature: () => true } as never,
+      listUpdates: () => [],
+      setBotDefaultEngine,
+      logger: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} },
+      terminals: {} as never,
+      subscriptions: {} as never,
+      updateSubscription: () => {},
+      visibleDevices: () => [],
+      chatsChanged: () => {},
+      forwardOp: vi.fn(),
+    }
+
+    const res = (await dispatchUiRequest(
+      ctx,
+      makeConn(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1']),
+      {
+        t: 'req',
+        id: 'req-eng-1',
+        op: 'bot.setDefaultEngine',
+        body: { botId: STARHIVE_BOT_ID, defaultEngine: altEngine },
+      },
+    )) as { bot: BotDefinition }
+    expect(setBotDefaultEngine).toHaveBeenCalledWith(STARHIVE_BOT_ID, altEngine)
+    expect(res.bot.defaultEngine).toBe(altEngine)
+
+    const roConn: UiConnection = {
+      ...makeConn(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1']),
+      getWorkspaceInfo: () => ({ workspaceId: 'ws-1', deviceId: 'ro-1', role: 'member', canWrite: false }),
+    }
+    await expect(
+      dispatchUiRequest(ctx, roConn, {
+        t: 'req',
+        id: 'req-eng-ro',
+        op: 'bot.setDefaultEngine',
+        body: { botId: STARHIVE_BOT_ID, defaultEngine: null },
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 })

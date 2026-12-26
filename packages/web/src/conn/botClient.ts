@@ -21,6 +21,7 @@ import type {
   BotUiRollbackResponse,
   ChatAttachment,
   CronJobUpsertInput,
+  EngineName,
   HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
@@ -168,6 +169,13 @@ export class BotRpcClient {
 
   listSummaries(): Promise<UiResBody<'bot.listSummaries'>> {
     return this.host.request('bot.listSummaries', {})
+  }
+
+  setDefaultEngine(
+    botId: string,
+    defaultEngine: EngineName | null,
+  ): Promise<UiResBody<'bot.setDefaultEngine'>> {
+    return this.host.request('bot.setDefaultEngine', { botId, defaultEngine })
   }
 
   private rpc<T>(botId: string, action: BotRpcAction, payload?: Record<string, unknown>): Promise<T> {

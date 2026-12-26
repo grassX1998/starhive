@@ -48,6 +48,7 @@ export interface RemoteTaskTrackerDeps {
   onControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated?: () => void
   onRemoteArchived?: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
+  getDefaultEngine?: () => EngineName
   overlayRpcTimeoutMs?: number
   overlayFailureCooldownMs?: number
   now?: () => Date
@@ -520,7 +521,7 @@ export class RemoteTaskTracker {
       activeTasks.push({
         chatId: item.chatId,
         title: item.title,
-        engine: item.engine ?? DEFAULT_ENGINE,
+        engine: item.engine ?? this.deps.getDefaultEngine?.() ?? DEFAULT_ENGINE,
         projectPath: item.projectPath,
         turnState: 'offline',
         deviceId,

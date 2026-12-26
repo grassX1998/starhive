@@ -17,6 +17,7 @@ import {
   type BrokerResBody,
   type ChatAttachment,
   type DeviceSummary,
+  type EngineName,
   type HostAgentSummary,
   type ProtocolError,
   type ResumeResponse,
@@ -41,6 +42,7 @@ export interface UiDispatchContext {
   listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   logger: WebLogger
   terminals: UiTerminalManager
   subscriptions: UiSubscriptionManager
@@ -192,6 +194,17 @@ export async function dispatchUiRequest(
         }),
       )
       return { summaries, offlineBotIds }
+    }
+    case 'bot.setDefaultEngine': {
+      assertUiWriteAllowed(conn, frame.op)
+      if (!hasBotV1(conn.features)) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.setDefaultEngine')
+      }
+      if (ctx.setBotDefaultEngine === undefined) {
+        throw protocolError('UNSUPPORTED_BY_DEVICE', 'bot.setDefaultEngine is unavailable on this node')
+      }
+      const bot = await ctx.setBotDefaultEngine(frame.body.botId, frame.body.defaultEngine)
+      return { bot }
     }
     default: {
       return handleForwardedOp(ctx, conn, frame)

@@ -137,7 +137,7 @@ export function buildScoutPrompt(input: {
   }
 
   if (job.action.mode === 'plan') {
-    sections.push(buildFindingOutputProtocol(DEFAULT_ENGINE))
+    sections.push(buildFindingOutputProtocol(job.action.engine ?? DEFAULT_ENGINE))
   } else if (job.action.mode === 'task') {
     sections.push(`## 输出要求\n请直接完成任务目标并给出精简清晰的执行摘要与验证结果。`)
   } else {

@@ -157,6 +157,7 @@ export interface HostEventAutonomyBridge {
 
 export interface HostToolsBackend {
   listManagedProjects(): string[]
+  getDefaultEngine?: () => EngineName
   eventAutonomy?: HostEventAutonomyBridge
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge

@@ -1,7 +1,8 @@
 import {
+  DEFAULT_ENGINE,
   isHiddenSystemWorkspacePath,
   type BotDefinition, type ChatEngine, type ChatSummary,
-  type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
+  type CronJobUpsertInput, type DeviceSummary, type EngineName, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
@@ -430,6 +431,14 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     writeOnboardingDismissed(next); setOnboardingDismissed(next)
   }, [])
 
+  const handleSelectDefaultEngine = useCallback(async (nextEngine: EngineName | null): Promise<void> => {
+    if (connection === null) { onToast('当前未连接到节点，无法更新默认引擎'); return }
+    try {
+      await connection.bot.setDefaultEngine(bot.id, nextEngine)
+      onToast(nextEngine === null ? `已恢复跟随全局默认引擎 (${DEFAULT_ENGINE})` : `已将默认执行引擎切换为 ${nextEngine}`)
+    } catch (err) { onToast(err instanceof Error ? err.message : '更新默认引擎失败') }
+  }, [bot.id, connection, onToast])
+
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
 
   return (
@@ -497,6 +506,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
               }
               showCronMenu
+              defaultEnginePicker={{ botId: bot.id, ...(bot.defaultEngine !== undefined ? { defaultEngine: bot.defaultEngine } : {}), hostDeviceId: bot.hostDeviceId, devices, canWrite: props.canWrite, disabled: connection === null || !connectionOpen, onSelectEngine: handleSelectDefaultEngine }}
               onOpenGovernance={() => {
                 setActiveDisplayTab('overview')
                 if (narrow) setMobilePane('panel')

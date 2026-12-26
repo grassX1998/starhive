@@ -1,9 +1,10 @@
 import type { DeviceSummary, HostAgentDeviceOverview } from '@starhive/protocol'
-import type { ReactNode, Ref } from 'react'
+import { useEffect, useState, type ReactNode, type Ref } from 'react'
 
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, PROJECT_UI, folderEntryUnavailableText } from '../../copy'
 import { Icon } from '../../icons'
-import { ClusterDevicesPopover } from './ClusterDevicesPopover'
+import { BotDefaultEnginePicker, type BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
+import { ClusterDevicesPanel } from './ClusterDevicesPopover'
 import type { HostDeviceOperations } from './hostDeviceTypes'
 import styles from './HostAgentView.module.css'
 
@@ -24,6 +25,7 @@ export interface HostAgentHeaderProps {
   enabledCronsCount?: number
   cronsCount?: number
   clusterDevices?: readonly HostAgentDeviceOverview[]
+  defaultEnginePicker?: BotDefaultEnginePickerProps
   onOpenCrons?: () => void
 }
 
@@ -45,9 +47,18 @@ export function HostAgentHeader({
   enabledCronsCount,
   cronsCount,
   clusterDevices,
+  defaultEnginePicker,
   onOpenCrons,
 }: HostAgentHeaderProps): ReactNode {
+  const [clusterViewOpen, setClusterViewOpen] = useState(false)
+  useEffect(() => {
+    if (!menuOpen) setClusterViewOpen(false)
+  }, [menuOpen])
+
   const online = device?.status === 'online'
+  const clusterList = clusterDevices ?? []
+  const hasClusterSummary = clusterList.length > 1
+  const clusterOnlineCount = clusterList.filter(d => d.online).length
   const folderReason =
     device !== undefined && deviceOps !== undefined
       ? folderEntryUnavailableText(device, deviceOps.connectionPhase)
@@ -80,15 +91,16 @@ export function HostAgentHeader({
         </button>
       ) : null}
 
-      <div className={styles.headerTitle}>
+      <div className={styles.headerTitle} data-testid="host-agent-header-title">
         <Icon name="agent" />
         <span className={styles.headerName}>{title}</span>
-        <span className={styles.roleTag}>Host Agent</span>
         {isRunning ? <span className={styles.runningDot} title="思考中" /> : null}
       </div>
 
       <div className={styles.headerActions}>
-        <ClusterDevicesPopover devices={clusterDevices ?? []} />
+        {defaultEnginePicker !== undefined ? (
+          <BotDefaultEnginePicker {...defaultEnginePicker} />
+        ) : null}
         {online &&
         deviceOps?.availableVersion !== undefined &&
         deviceOps.onDeviceUpdate !== undefined ? (
@@ -131,10 +143,11 @@ export function HostAgentHeader({
         <button
           type="button"
           className={styles.menuTrigger}
+          data-testid="host-agent-menu-trigger"
           aria-label="Host Agent 选项"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          disabled={!ready || unsupported}
+          disabled={!hasClusterSummary && (!ready || unsupported)}
           onClick={onToggleMenu}
         >
           <span>···</span>
@@ -146,56 +159,91 @@ export function HostAgentHeader({
         </button>
 
         {menuOpen ? (
-          <div className={styles.popover} role="menu" data-testid="host-agent-menu">
-            {onOpenCrons !== undefined ? (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.popoverItem}
-                onClick={() => {
-                  onCloseMenu()
-                  onOpenCrons()
-                }}
-              >
-                <span>定时任务</span>
-                <span className={styles.popoverMeta}>{cronsCount ?? 0}</span>
-              </button>
-            ) : null}
-            {deviceOps !== undefined &&
-            (deviceOps.onNewSession !== undefined || deviceOps.onRunCommand !== undefined) ? (
-              <>
-                <div className={styles.popoverDivider} />
-                {deviceOps.onNewSession !== undefined ? (
+          clusterViewOpen && hasClusterSummary ? (
+            <ClusterDevicesPanel
+              devices={clusterList}
+              onBack={() => setClusterViewOpen(false)}
+            />
+          ) : (
+            <div className={styles.popover} role="menu" data-testid="host-agent-menu">
+              {hasClusterSummary ? (
+                <>
                   <button
                     type="button"
                     role="menuitem"
                     className={styles.popoverItem}
-                    disabled={!online || !deviceOps.canWrite}
-                    onClick={() => {
-                      onCloseMenu()
-                      deviceOps.onNewSession?.()
-                    }}
+                    data-testid="host-agent-cluster-menu-item"
+                    onClick={() => setClusterViewOpen(true)}
                   >
-                    <span>新建独立终端…</span>
+                    <span className={styles.clusterMenuLabel}>
+                      <span
+                        className={`${styles.statusDot} ${
+                          clusterOnlineCount > 0 ? styles.statusDotOnline : styles.statusDotOffline
+                        }`}
+                      />
+                      <span>集群节点态势</span>
+                    </span>
+                    <span className={styles.popoverMeta}>
+                      {clusterOnlineCount}/{clusterList.length} 在线 ›
+                    </span>
                   </button>
-                ) : null}
-                {deviceOps.onRunCommand !== undefined ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.popoverItem}
-                    disabled={!online || !deviceOps.canWrite}
-                    onClick={() => {
-                      onCloseMenu()
-                      deviceOps.onRunCommand?.()
-                    }}
-                  >
-                    <span>运行命令…</span>
-                  </button>
-                ) : null}
-              </>
-            ) : null}
-          </div>
+                  {onOpenCrons !== undefined ||
+                  (deviceOps !== undefined &&
+                    (deviceOps.onNewSession !== undefined || deviceOps.onRunCommand !== undefined)) ? (
+                    <div className={styles.popoverDivider} />
+                  ) : null}
+                </>
+              ) : null}
+              {onOpenCrons !== undefined ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.popoverItem}
+                  onClick={() => {
+                    onCloseMenu()
+                    onOpenCrons()
+                  }}
+                >
+                  <span>定时任务</span>
+                  <span className={styles.popoverMeta}>{cronsCount ?? 0}</span>
+                </button>
+              ) : null}
+              {deviceOps !== undefined &&
+              (deviceOps.onNewSession !== undefined || deviceOps.onRunCommand !== undefined) ? (
+                <>
+                  <div className={styles.popoverDivider} />
+                  {deviceOps.onNewSession !== undefined ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.popoverItem}
+                      disabled={!online || !deviceOps.canWrite}
+                      onClick={() => {
+                        onCloseMenu()
+                        deviceOps.onNewSession?.()
+                      }}
+                    >
+                      <span>新建独立终端…</span>
+                    </button>
+                  ) : null}
+                  {deviceOps.onRunCommand !== undefined ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={styles.popoverItem}
+                      disabled={!online || !deviceOps.canWrite}
+                      onClick={() => {
+                        onCloseMenu()
+                        deviceOps.onRunCommand?.()
+                      }}
+                    >
+                      <span>运行命令…</span>
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          )
         ) : null}
         </div>
       </div>

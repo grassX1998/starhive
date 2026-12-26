@@ -1,6 +1,8 @@
 import {
+  DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
   type BotKind,
+  type EngineName,
   type HostAgentScope,
   type HostAgentStreamEvent,
 } from '@starhive/protocol'
@@ -76,6 +78,7 @@ export interface CreateToolsBackendDeps {
     kind?: BotKind
     name: string
     hostDeviceId?: string
+    getDefaultEngine?: () => EngineName
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
@@ -100,8 +103,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
   const selfDeviceId = deps.remote?.selfDeviceId ?? deps.botContext?.hostDeviceId ?? 'local-self'
   const selfBotId = deps.botContext?.id ?? STARHIVE_BOT_ID
   const selfBotName = deps.botContext?.name ?? 'Starhive'
+  const getDefaultEngine = (): EngineName => deps.botContext?.getDefaultEngine?.() ?? DEFAULT_ENGINE
   const remoteHelperDeps = (): RemoteBackendHelperDeps => ({
     remote: deps.remote!, store: deps.store, confirmations: deps.confirmations, now: deps.now,
+    getDefaultEngine,
     ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, name: deps.botContext.name } } : {}),
     ...(deps.onTaskArchived !== undefined ? { onTaskArchived: deps.onTaskArchived } : {}),
     ...(deps.onTaskCreated !== undefined ? { onTaskCreated: deps.onTaskCreated } : {}),
@@ -110,6 +115,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
 
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
+    getDefaultEngine,
     ...(deps.getMissionService !== undefined
       ? {
           missions: {
@@ -199,12 +205,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         ? dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options))
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
+      const resolvedEngine = input.engine ?? getDefaultEngine()
       if (isRemoteDevice(input.deviceId)) {
         const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
           title: input.title,
           prompt: input.prompt,
-          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          engine: resolvedEngine,
           ...(input.model !== undefined ? { model: input.model } : {}),
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
           ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
@@ -228,20 +235,21 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           chatId: res.chatId,
           projectPath: res.projectPath,
           title: input.title,
-          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          engine: resolvedEngine,
           relation: 'owner',
         })
         const out = { ...res, deviceId: input.deviceId, deviceHostname }
-        deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: input.deviceId, deviceHostname })
+        deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, engine: resolvedEngine, deviceId: input.deviceId, deviceHostname })
         return out
       }
       const safeInput = { ...input }
       delete (safeInput as { delegation?: unknown }).delegation
       const localRes = await deps.taskBridge.createTask({
         ...safeInput,
+        engine: resolvedEngine,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
-      deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
+      deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, engine: resolvedEngine, deviceId: selfDeviceId })
       return localRes
     },
     mergeTaskLocal: async input => {

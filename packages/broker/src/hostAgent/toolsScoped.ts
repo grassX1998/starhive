@@ -16,6 +16,7 @@ import {
 } from '@starhive/protocol'
 
 import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
+import { formatEngineParamDescription } from './engineGuard.js'
 import {
   asEngine,
   asNonEmptyStringRecord,
@@ -88,6 +89,8 @@ export function buildScopedControlTools(
   options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   let turnL0Actions = 0
+  const effectiveDefaultEngine = backend.getDefaultEngine?.() ?? DEFAULT_ENGINE
+  const engineParamDescription = formatEngineParamDescription(effectiveDefaultEngine)
   const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
     if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
       return {
@@ -110,7 +113,7 @@ export function buildScopedControlTools(
           projectPath: { type: 'string', description: '托管项目绝对路径' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
-          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
@@ -222,7 +225,7 @@ export function buildScopedControlTools(
           deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
-          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },

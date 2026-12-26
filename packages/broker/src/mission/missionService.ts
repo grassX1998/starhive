@@ -9,6 +9,7 @@ import {
   missionAcceptanceCriterionSchema,
   validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type EngineName,
   type MissionAcceptanceCriterion,
   type MissionAcceptanceCriterionInput,
   type MissionBudgetInput,
@@ -89,6 +90,7 @@ export interface MissionServiceDeps {
   hostname?: string
   runner: MissionRunner
   getChat: () => ChatManager | null
+  getBotDefaultEngine?: (botId?: string) => EngineName | undefined
   listRelatedTriggers?: (chatIds: ReadonlySet<string>) => TaskTriggerRecord[]
   listManagedProjects?: () => string[]
   assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
@@ -220,7 +222,7 @@ export class MissionService {
       const created = (await chat.dispatch('task.create', {
         opId: `mission-create-${randomUUID().slice(0, 12)}`,
         projectPath: primaryProjectPath,
-        engine: DEFAULT_ENGINE,
+        engine: this.deps.getBotDefaultEngine?.(effectiveOwnerBotId) ?? DEFAULT_ENGINE,
         taskKind: 'orchestrator',
         title,
         missionGoal: goal,

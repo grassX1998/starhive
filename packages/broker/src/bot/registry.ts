@@ -15,6 +15,7 @@ import {
   type BotMemorySnapshot,
   type BotRegistryRecord,
   type BotUpsertInput,
+  type EngineName,
 } from '@starhive/protocol'
 
 import { BrokerRequestError } from '../shared/errors.js'
@@ -136,6 +137,10 @@ export class WorkspaceBotRegistryService {
     }
 
     const nowMs = this.now()
+    const nextDefaultEngine =
+      input.defaultEngine === null
+        ? undefined
+        : input.defaultEngine ?? prev?.defaultEngine
     const nextModel =
       input.modelSelection === null
         ? undefined
@@ -153,6 +158,7 @@ export class WorkspaceBotRegistryService {
       description: input.description ?? prev?.description ?? '',
       personaPrompt: input.personaPrompt ?? prev?.personaPrompt ?? '',
       hostDeviceId: input.hostDeviceId,
+      ...(nextDefaultEngine !== undefined ? { defaultEngine: nextDefaultEngine } : {}),
       ...(nextModel !== undefined ? { modelSelection: nextModel } : {}),
       attentionPolicy: input.attentionPolicy ?? prev?.attentionPolicy ?? {
         notifyMinSeverity: 'high',
@@ -210,6 +216,33 @@ export class WorkspaceBotRegistryService {
       },
     } satisfies BotRegistryRecord)
     return archived
+  }
+
+  /** 快速设置指定 Bot 的默认 Agent 执行引擎（放行 `bot:starhive` 与所有活跃 `scenario` Bot；`null` 恢复跟随全局默认）。 */
+  async setDefaultEngine(botId: string, defaultEngine: EngineName | null): Promise<BotDefinition> {
+    this.assertCanWrite()
+    const record = this.readRegistryRecord()
+    const existing = record.bots[botId]
+    if (existing === undefined || existing.archived === true) {
+      throw new BrokerRequestError('NOT_FOUND', `未找到活跃 Bot "${botId}"`)
+    }
+    const next: BotDefinition = {
+      ...existing,
+      updatedAt: this.now(),
+    }
+    if (defaultEngine === null) {
+      delete next.defaultEngine
+    } else {
+      next.defaultEngine = defaultEngine
+    }
+    await this.workspace.putConfig(WORKSPACE_BOTS_REGISTRY_KEY, {
+      version: 1,
+      bots: {
+        ...record.bots,
+        [botId]: next,
+      },
+    } satisfies BotRegistryRecord)
+    return next
   }
 
   readMemorySnapshot(botId: string): BotMemorySnapshot | undefined {

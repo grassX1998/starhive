@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { eventTurnAutonomyModeSchema, nonEmptyStringSchema } from './common.js'
+import { engineNameSchema } from './engines.js'
 import {
   botMemoryBundleV2Schema,
   botMemorySnapshotSchema,
@@ -92,6 +93,7 @@ export const botDefinitionSchema = z
     personaPrompt: z.string().max(8000).default(''),
     /** 必填：承载该 Bot 运行态与本地持久化数据的宿主设备 ID。 */
     hostDeviceId: nonEmptyStringSchema.max(128),
+    defaultEngine: engineNameSchema.optional(),
     modelSelection: botModelSelectionSchema.optional(),
     attentionPolicy: botAttentionPolicySchema.default(DEFAULT_BOT_ATTENTION_POLICY),
     telemetrySubscriptions: z.array(telemetryDomainSchema).max(8).optional(),
@@ -112,6 +114,7 @@ export const botUpsertInputSchema = z
     description: z.string().max(400).optional(),
     personaPrompt: z.string().max(8000).optional(),
     hostDeviceId: nonEmptyStringSchema.max(128),
+    defaultEngine: engineNameSchema.nullable().optional(),
     modelSelection: botModelSelectionSchema.nullable().optional(),
     attentionPolicy: botAttentionPolicySchema.optional(),
     telemetrySubscriptions: z.array(telemetryDomainSchema).max(8).optional(),
@@ -221,3 +224,20 @@ export const botArchiveResponseSchema = z.object({
   bot: botDefinitionSchema,
 })
 export type BotArchiveResponse = z.infer<typeof botArchiveResponseSchema>
+
+/** UI RPC `bot.setDefaultEngine` 请求体（支持 `bot:starhive` 与所有 `scenario` Bot；`null` 恢复跟随全局默认）。 */
+export const botSetDefaultEngineBodySchema = z
+  .object({
+    botId: botIdSchema,
+    defaultEngine: engineNameSchema.nullable(),
+  })
+  .strict()
+export type BotSetDefaultEngineBody = z.infer<typeof botSetDefaultEngineBodySchema>
+
+/** UI RPC `bot.setDefaultEngine` 响应体。 */
+export const botSetDefaultEngineResponseSchema = z
+  .object({
+    bot: botDefinitionSchema,
+  })
+  .strict()
+export type BotSetDefaultEngineResponse = z.infer<typeof botSetDefaultEngineResponseSchema>

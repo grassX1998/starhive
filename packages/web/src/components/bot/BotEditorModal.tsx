@@ -1,8 +1,10 @@
 import {
   DEFAULT_BOT_ATTENTION_POLICY,
+  DEFAULT_ENGINE,
   type BotDefinition,
   type BotUpsertInput,
   type DeviceSummary,
+  type EngineName,
   type EventTurnAutonomyMode,
   type Project,
   type TelemetryDomain,
@@ -10,6 +12,7 @@ import {
 import { useState, type ReactNode } from 'react'
 
 import { Button } from '../../ui'
+import { getWebAgentPlugin, WEB_AGENT_PLUGINS } from '../agent/plugins/registry'
 import { Modal } from '../Modal'
 
 export interface BotEditorModalProps {
@@ -62,6 +65,9 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const [description, setDescription] = useState(editing?.description ?? '')
   const [personaPrompt, setPersonaPrompt] = useState(editing?.personaPrompt ?? '')
   const [hostDeviceId, setHostDeviceId] = useState(defaultHostId)
+  const [defaultEngine, setDefaultEngine] = useState<EngineName | ''>(
+    editing?.defaultEngine ?? '',
+  )
   const [eventAutonomy, setEventAutonomy] = useState<EventTurnAutonomyMode>(
     editing?.attentionPolicy.eventAutonomy ?? 'l0',
   )
@@ -100,6 +106,11 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         description: description.trim(),
         personaPrompt: personaPrompt.trim(),
         hostDeviceId,
+        ...(defaultEngine !== ''
+          ? { defaultEngine }
+          : editing !== undefined
+            ? { defaultEngine: null }
+            : {}),
         attentionPolicy: {
           ...(editing?.attentionPolicy ?? DEFAULT_BOT_ATTENTION_POLICY),
           eventAutonomy,
@@ -252,6 +263,25 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
             ))}
           </div>
         </div>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span>默认执行引擎</span>
+          <select
+            value={defaultEngine}
+            onChange={e => setDefaultEngine(e.target.value as EngineName | '')}
+            style={{ padding: '6px 8px' }}
+            data-testid="bot-editor-default-engine"
+          >
+            <option value="">
+              跟随全局默认（{getWebAgentPlugin(DEFAULT_ENGINE).descriptor.label}）
+            </option>
+            {WEB_AGENT_PLUGINS.map(plugin => (
+              <option key={plugin.descriptor.id} value={plugin.descriptor.id}>
+                {plugin.descriptor.label}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span>后台事件自动核查（L0 只读）</span>

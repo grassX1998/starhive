@@ -32,6 +32,7 @@
     background: var(--panel, var(--bg));
     flex: none;
     min-width: 0;
+    container-type: inline-size;
   }
 
   .headerColumn {
@@ -1519,22 +1520,216 @@
   background: var(--ok, #16a34a);
 }
 
+.statusDotWarn {
+  background: var(--warn, #f59e0b);
+}
+
 .statusDotOffline {
   background: var(--muted);
   opacity: 0.55;
+}
+
+.enginePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 148px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.enginePill:hover:not(:disabled) {
+  background: var(--bar);
+  border-color: var(--accent);
+}
+
+.enginePill:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.enginePillOpen {
+  border-color: var(--accent);
+}
+
+.enginePillLabelFull {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.enginePillLabelShort {
+  display: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 400px) {
+  .enginePill {
+    max-width: 108px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  .enginePillLabelFull {
+    display: none;
+  }
+  .enginePillLabelShort {
+    display: inline;
+  }
+}
+
+.enginePillChev {
+  color: var(--muted);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.enginePopover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: min(296px, calc(100vw - 24px));
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.enginePopoverHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+
+.enginePopoverHead strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.enginePopoverHead span {
+  color: var(--muted);
+}
+
+.engineOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.engineOption:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.engineOption:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.engineOptionSelected {
+  background: var(--sel, rgba(99, 102, 241, 0.14));
+}
+
+.engineOptionLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.engineOptionMeta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.engineOptionTitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.engineOptionCheck {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.engineOptionSub {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.engineChip {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.engineChipOk {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--ok, #16a34a);
+}
+
+.engineChipWarn {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--warn, #d97706);
+}
+
+.engineChipOff {
+  background: var(--sub);
+  color: var(--muted);
+}
+
+.clusterMenuLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .clusterDropdown {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 40;
+  z-index: 45;
   min-width: 268px;
-  max-width: 340px;
+  max-width: min(340px, calc(100vw - 24px));
   border-radius: 10px;
   border: 1px solid var(--line-strong);
   background: var(--card);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -1542,11 +1737,36 @@
 }
 
 .clusterDropdownHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
   padding: 4px 6px;
   border-bottom: 1px solid var(--line);
+}
+
+.clusterBackBtn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.clusterBackBtn:hover {
+  background: var(--hover);
+}
+
+.clusterHeadCount {
+  margin-left: auto;
+  color: var(--ok, #16a34a);
+  font-weight: 500;
 }
 
 .clusterRow {

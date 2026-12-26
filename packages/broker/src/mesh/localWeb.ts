@@ -257,7 +257,7 @@ export class LocalWebService implements WebConfigController {
     }
     this.uiHub = new MeshUiHub({
       router: this.router,
-      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeArchived: false }) } : {}),
+      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeArchived: false }), setBotDefaultEngine: (botId, engine) => botReg.setDefaultEngine(botId, engine) } : {}),
       listUpdates: ids => {
         const list = options.directReleases?.listUpdates() ?? []
         return ids === undefined ? list : list.filter(u => ids.includes(u.updateId))

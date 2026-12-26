@@ -1,6 +1,7 @@
 import type {
   BotKind,
   CronJob,
+  EngineName,
   HostAgentScope,
   HostAgentStreamEvent,
 } from '@starhive/protocol'
@@ -78,6 +79,7 @@ export function buildDeviceToolsBackend(
       kind?: BotKind
       name: string
       hostDeviceId?: string
+      getDefaultEngine?: () => EngineName
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null
