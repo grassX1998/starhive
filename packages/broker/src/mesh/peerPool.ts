@@ -3,7 +3,7 @@ import type { X509Certificate } from 'node:crypto'
 import {
   BROKER_FEATURES,
   FEATURE_HEADER,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatFeatureHeader,
@@ -33,6 +33,7 @@ import {
   DEFAULT_PEER_PING_INTERVAL_MS,
   pendingKey,
   rawToBuffer,
+  serializeBoundedRequestFrame,
   type PendingRequest,
   type WsHeartbeatHandle,
 } from '../shared/wsFrame.js'
@@ -278,6 +279,12 @@ export class MtlsPeerPool {
     }
     const id = `p${++link.reqSeq}`
     const key = pendingKey(id)
+    let serialized: string
+    try {
+      serialized = serializeBoundedRequestFrame(id, op, body)
+    } catch (error) {
+      return Promise.reject(error)
+    }
     return new Promise<BrokerResBody<T>>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (link.pending.delete(key)) {
@@ -292,7 +299,7 @@ export class MtlsPeerPool {
         timer,
       })
       try {
-        link.ws!.send(JSON.stringify({ t: 'req', id, op, body }))
+        link.ws!.send(serialized)
       } catch (error) {
         clearTimeout(timer)
         link.pending.delete(key)
@@ -420,7 +427,7 @@ export class MtlsPeerPool {
     const ws = new WebSocket(url, {
       agent,
       headers: { [FEATURE_HEADER]: formatFeatureHeader(BROKER_FEATURES) },
-      maxPayload: MAX_TEXT_FRAME_BYTES,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
     })
 
     link.ws = ws

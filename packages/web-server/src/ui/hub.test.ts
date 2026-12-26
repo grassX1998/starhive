@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 
-import type { DeviceSummary } from '@starhive/protocol'
+import { MAX_WS_PAYLOAD_BYTES, type DeviceSummary } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { WebSocket } from 'ws'
 
@@ -357,6 +357,46 @@ describe('MeshUiHub protocol feature gates & events', () => {
 
     ws.emit('message', Buffer.from([0, 0, 0, 1, 0x61]), true)
     expect(sendTerminalMock).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('blocks oversized UI WS response (> MAX_WS_PAYLOAD_BYTES) with BAD_REQUEST without closing socket', async () => {
+    const warnings: string[] = []
+    const router = makeRouter({
+      isOnline: () => true,
+      request: vi.fn(async () => ({
+        entries: [{ name: 'x'.repeat(MAX_WS_PAYLOAD_BYTES + 64 * 1024), type: 'file', size: 1, mtimeMs: 1 }],
+      }) as never),
+    })
+    const hub = new MeshUiHub({
+      router,
+      logger: { info() {}, warn: msg => warnings.push(msg), error() {} },
+      pingIntervalMs: 0,
+    })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'req-oversize',
+        op: 'fs.list',
+        body: { deviceId: 'dev-1', path: '/tmp' },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+    expect(ws.closed).toBe(false)
+    expect(warnings.some(m => m.includes('blocked oversized ui ws response'))).toBe(true)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'req-oversize',
+        ok: false,
+        error: expect.objectContaining({ code: 'BAD_REQUEST' }),
+      }),
+    )
     hub.close()
   })
 })
