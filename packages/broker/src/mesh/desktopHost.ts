@@ -123,6 +123,12 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       workspace !== null
         ? new WorkspaceBotRegistryService(workspace).listBots({ includeArchived: false })
         : [],
+    setBotDefaultEngine: async (botId, defaultEngine) => {
+      if (workspace === null) {
+        throw new BrokerRequestError('CONFLICT', 'workspace not paired')
+      }
+      return new WorkspaceBotRegistryService(workspace).setDefaultEngine(botId, defaultEngine)
+    },
     logger,
   })
 

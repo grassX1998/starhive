@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   areProjectPathsEqual, DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
   isBotUiWorkspacePath, isHiddenSystemWorkspacePath,
-  type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
+  type BrokerEvtBody, type ChatApprovalDecision, type DeviceSummary, type EngineName, type HostAgentPendingDecision,
   type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
   type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef,
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
@@ -20,7 +20,7 @@ import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { buildBlueprintRefPromptBlock } from './blueprintRefPrompt.js'; import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
-import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'; import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
@@ -62,8 +62,7 @@ export interface HostTaskBridgeDeps {
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event', actorDeviceId?: string) => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   sharedBoardCache?: SharedStateBoardCache
-  getAutoRecycleAt?: (chatId: string) => string | undefined
-  getRecycleBlockedReason?: (chatId: string) => string | undefined
+  getAutoRecycleAt?: (chatId: string) => string | undefined; getRecycleBlockedReason?: (chatId: string) => string | undefined; getDefaultEngine?: () => EngineName; getSelfDeviceSummary?: () => DeviceSummary | undefined
   readArchiveDigests?: () => readonly ArchiveDigestRecord[]
   now?: () => Date
 }
@@ -406,7 +405,8 @@ export class HostTaskBridge {
       ? (input.baseRef ?? scmDefaultBranch ?? liveVcs?.defaultBranch ?? (await detectBaseRef(git, normalizedProj)))
       : undefined
     const allowAutoMergeLocal = resolved.taskIntent === 'execute' && !isRemoteRepo && input.autoMergeLocal === true
-    const engine: EngineName = input.engine ?? DEFAULT_ENGINE
+    const engine: EngineName = input.engine ?? this.deps.getDefaultEngine?.() ?? DEFAULT_ENGINE
+    assertTargetDeviceEngineReady(this.deps.getSelfDeviceSummary?.(), engine, this.deps.botOwnership?.hostname)
     const trimmedModel = input.model?.trim()
     const questionToolName = getAgentPlugin(engine).builtinSkillAdapter.questionToolName
     const questionToolLabel =

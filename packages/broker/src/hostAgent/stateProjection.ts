@@ -1,10 +1,12 @@
 import {
+  DEFAULT_ENGINE,
   deriveTaskDeliveryMode,
   hasInplaceBranchDrift,
   isHighPriorityTaskConfirmation,
   projectDisplayName,
   type BotKind,
   type CronJob,
+  type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentScope,
   type HostAgentStateBoard,
@@ -98,6 +100,7 @@ export interface HostAgentBotContext {
   hostDeviceId?: string
   eventAutonomy?: EventTurnAutonomyMode
   getEventAutonomy?: () => EventTurnAutonomyMode
+  getDefaultEngine?: () => EngineName
 }
 
 function formatFallbackMemorySectionTitle(botContext?: HostAgentBotContext): string {
@@ -126,7 +129,12 @@ export function buildLayer0SystemPrefix(input: {
       : input.botContext.kind === 'starhive'
         ? `你是 Starhive 创世总控 Meta-Bot「${input.botContext.name}」(${input.botContext.id})（全集群工程研发与运维控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
         : `你是 Starhive Scenario Bot「${input.botContext.name}」(${input.botContext.id})（场景级工程研发控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
-  const parts: string[] = [`${identityIntro}\n\n${CORE_RULES_PROMPT}`]
+  const effectiveDefaultEngine = input.botContext?.getDefaultEngine?.() ?? DEFAULT_ENGINE
+  const engineHint =
+    input.botContext !== undefined
+      ? `\n当前 Bot 默认执行引擎：${effectiveDefaultEngine}（调用 create_task / create_device_task / create_bot_ui_task 时省略 engine 将自动使用该引擎，仅在用户明确要求更换引擎时传入 engine 参数）。`
+      : ''
+  const parts: string[] = [`${identityIntro}${engineHint}\n\n${CORE_RULES_PROMPT}`]
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }

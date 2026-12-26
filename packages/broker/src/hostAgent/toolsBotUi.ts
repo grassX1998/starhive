@@ -5,6 +5,8 @@ import {
   type EngineName,
 } from '@starhive/protocol'
 
+import { formatEngineParamDescription } from './engineGuard.js'
+
 import {
   BOT_UI_TOOL_DEFAULT_HISTORY_LIMIT,
   BOT_UI_TOOL_MAX_HISTORY_LIMIT,
@@ -90,9 +92,15 @@ function formatError(err: unknown): { text: string; isError: true } {
  * - 6 个写变更工具（`resultKind: 'mutation'`, `allowInEventTurn: false` + execute 入口纵深污点校验）。
  * 工具 Schema 在 user/event 轮次完全一致以保护 Prompt Cache。
  */
-export function buildBotUiTools(backend: { botUi?: HostBotUiBridge }): HostToolDefinition[] {
+export function buildBotUiTools(backend: {
+  botUi?: HostBotUiBridge
+  getDefaultEngine?: () => EngineName
+}): HostToolDefinition[] {
   if (backend.botUi === undefined) return []
   const bridge = backend.botUi
+  const engineParamDescription = formatEngineParamDescription(
+    backend.getDefaultEngine?.() ?? DEFAULT_ENGINE,
+  )
 
   return [
     {
@@ -371,7 +379,7 @@ export function buildBotUiTools(backend: { botUi?: HostBotUiBridge }): HostToolD
         properties: {
           title: { type: 'string', description: '任务标题' },
           prompt: { type: 'string', description: '自包含的页面设计目标、数据契约与验收要求' },
-          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `可选引擎（默认 ${DEFAULT_ENGINE}）` },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string', description: '可选模型覆盖' },
         },
         additionalProperties: false,

@@ -16,6 +16,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import {
   extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
@@ -430,6 +431,10 @@ export class HostRemoteCluster {
       callerBotId?: string; callerBotName?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskCreate', {
       ...input, projectPath: normalizeCrossPlatformPath(input.projectPath), callerHostname: this.deps.getSelfHostname(),
     }, CREATE_RPC_TIMEOUT_MS)
@@ -443,6 +448,10 @@ export class HostRemoteCluster {
       taskIntent?: TaskIntent; idempotencyKey?: string; callerHostId?: string; callerBotId?: string; callerBotName?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     const callerBotId = this.resolveCallerBotId(input.callerBotId)
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.deviceTaskCreate', {
       ...input, ...(callerBotId !== undefined ? { callerBotId } : {}), callerHostname: this.deps.getSelfHostname(),
