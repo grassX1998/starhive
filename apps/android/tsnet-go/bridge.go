@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -233,6 +234,61 @@ func runServerUp(inst *runtimeInstance, upCtx context.Context, timeout time.Dura
 	logInfo("up_ready", fmt.Sprintf("tsnet connected host=%s", inst.cfg.ControlHost))
 }
 
+// ensureAndroidSandboxEnv creates app-private writable subdirectories under stateDir
+// and exports TS_LOGS_DIR, TMPDIR, HOME, and XDG_* variables so Tailscale's
+// logpolicy.LogsDir() and os.TempDir() never panic or fall back to read-only "/" / "/tmp"
+// in Android Zygote-forked app sandboxes.
+func ensureAndroidSandboxEnv(stateDir string) error {
+	cleanState := filepath.Clean(strings.TrimSpace(stateDir))
+	if cleanState == "" || cleanState == "." {
+		return errors.New("stateDir is required for sandbox environment setup")
+	}
+	subdirs := []struct {
+		envKey      string
+		relDir      string
+		alwaysForce bool
+	}{
+		{envKey: "TS_LOGS_DIR", relDir: "logs", alwaysForce: true},
+		{envKey: "TMPDIR", relDir: "tmp"},
+		{envKey: "HOME", relDir: "home"},
+		{envKey: "XDG_CONFIG_HOME", relDir: "config"},
+		{envKey: "XDG_CACHE_HOME", relDir: "cache"},
+		{envKey: "XDG_DATA_HOME", relDir: "data"},
+	}
+
+	for _, item := range subdirs {
+		targetDir := filepath.Join(cleanState, item.relDir)
+		if err := os.MkdirAll(targetDir, 0o700); err != nil {
+			return fmt.Errorf("failed to create sandbox dir %s: %w", item.relDir, err)
+		}
+		if item.alwaysForce || !isDirWritable(os.Getenv(item.envKey)) {
+			if err := os.Setenv(item.envKey, targetDir); err != nil {
+				return fmt.Errorf("failed to set %s: %w", item.envKey, err)
+			}
+		}
+	}
+	return nil
+}
+
+func isDirWritable(dir string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || trimmed == "/" {
+		return false
+	}
+	info, err := os.Stat(trimmed)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	probe, err := os.CreateTemp(trimmed, ".starhive-write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
 // Start initializes and starts the embedded userspace tsnet.Server (zero VpnService)
 // together with an authenticated loopback proxy on 127.0.0.1:0.
 func Start(configJson string) (retErr error) {
@@ -244,6 +300,13 @@ func Start(configJson string) (retErr error) {
 		return err
 	}
 	logInfo("start", fmt.Sprintf("starting tsnet controlHost=%s controlPort=%d hostname=%s", cfg.ControlHost, cfg.ControlPort, cfg.Hostname))
+
+	// Ensure Android sandbox directories & env vars (TS_LOGS_DIR/TMPDIR/HOME/XDG_*) are writable
+	// before Tailscale's NewLocalBackend() evaluates logpolicy.LogsDir().
+	if err := ensureAndroidSandboxEnv(cfg.StateDir); err != nil {
+		logError("start_sandbox_env_failed", err.Error())
+		return fmt.Errorf("failed to prepare sandbox environment: %w", err)
+	}
 
 	// Ensure Android 11+ SELinux-safe interface getter & private control host resolver are active.
 	registerAndroidInterfaceGetter()

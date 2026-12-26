@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 
 	"tailscale.com/net/netmon"
@@ -13,18 +14,22 @@ import (
 // androidInterfaceDescriptor allows Kotlin (via ConnectivityManager/NetworkInterface)
 // to optionally push active interface metadata when Android 11+ SELinux blocks netlink.
 type androidInterfaceDescriptor struct {
-	Name  string   `json:"name"`
-	Index int      `json:"index"`
-	MTU   int      `json:"mtu"`
-	Up    bool     `json:"up"`
-	Addrs []string `json:"addrs"`
+	Name         string   `json:"name"`
+	Index        int      `json:"index"`
+	MTU          int      `json:"mtu"`
+	Up           bool     `json:"up"`
+	Addrs        []string `json:"addrs"`
+	DefaultRoute bool     `json:"defaultRoute,omitempty"`
+	Gateway      string   `json:"gateway,omitempty"`
 }
 
 var (
-	netmonMu           sync.RWMutex
-	injectedInterfaces []netmon.Interface
-	systemNetIfacesFn  = net.Interfaces
-	registerNetmonOnce sync.Once
+	netmonMu               sync.RWMutex
+	injectedInterfaces     []netmon.Interface
+	lastDefaultRouteIfName string
+	lastDefaultGateway     string
+	systemNetIfacesFn      = net.Interfaces
+	registerNetmonOnce     sync.Once
 )
 
 func init() {
@@ -44,11 +49,14 @@ func registerAndroidInterfaceGetter() {
 func SetInterfacesJson(interfacesJson string) (retErr error) {
 	defer recoverAsError("SetInterfacesJson", &retErr)
 
-	trimmed := string([]byte(interfacesJson))
+	trimmed := strings.TrimSpace(interfacesJson)
 	if trimmed == "" || trimmed == "[]" {
 		netmonMu.Lock()
 		injectedInterfaces = nil
+		lastDefaultRouteIfName = ""
+		lastDefaultGateway = ""
 		netmonMu.Unlock()
+		updateAndroidDefaultRoute("", "")
 		return nil
 	}
 
@@ -58,8 +66,13 @@ func SetInterfacesJson(interfacesJson string) (retErr error) {
 	}
 
 	built := make([]netmon.Interface, 0, len(descs))
+	var defaultIfName string
+	var defaultGateway string
+	var fallbackIfName string
+	var fallbackGateway string
 	for i, d := range descs {
-		if d.Name == "" {
+		name := strings.TrimSpace(d.Name)
+		if name == "" {
 			continue
 		}
 		idx := d.Index
@@ -74,7 +87,7 @@ func SetInterfacesJson(interfacesJson string) (retErr error) {
 		if d.Up {
 			flags |= net.FlagUp | net.FlagRunning
 		}
-		if d.Name == "lo" {
+		if name == "lo" {
 			flags = net.FlagUp | net.FlagLoopback | net.FlagRunning
 		}
 		altAddrs := make([]net.Addr, 0, len(d.Addrs))
@@ -98,16 +111,32 @@ func SetInterfacesJson(interfacesJson string) (retErr error) {
 			Interface: &net.Interface{
 				Index: idx,
 				MTU:   mtu,
-				Name:  d.Name,
+				Name:  name,
 				Flags: flags,
 			},
 			AltAddrs: altAddrs,
 		})
+		gw := strings.TrimSpace(d.Gateway)
+		if d.DefaultRoute && name != "lo" {
+			defaultIfName = name
+			defaultGateway = gw
+		} else if fallbackIfName == "" && d.Up && name != "lo" {
+			fallbackIfName = name
+			fallbackGateway = gw
+		}
+	}
+
+	if defaultIfName == "" {
+		defaultIfName = fallbackIfName
+		defaultGateway = fallbackGateway
 	}
 
 	netmonMu.Lock()
 	injectedInterfaces = built
+	lastDefaultRouteIfName = defaultIfName
+	lastDefaultGateway = defaultGateway
 	netmonMu.Unlock()
+	updateAndroidDefaultRoute(defaultIfName, defaultGateway)
 	return nil
 }
 

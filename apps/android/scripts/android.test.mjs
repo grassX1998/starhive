@@ -40,6 +40,7 @@ import {
   computeTsnetSourceHash,
   parseBuildTsnetArgs,
   parseElfLoadAlignments,
+  resolveTargetAbis,
   verifyArchiveElf16kAlignment,
   verifyElf16kAlignment,
   verifyTsnetGoTailscaleVersion,
@@ -523,14 +524,25 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const parsed = parseBuildTsnetArgs(['--out', 'tmp/out.aar', '--force'])
     expect(parsed?.force).toBe(true)
+    expect(parsed?.target).toBe('android/arm64')
     expect(parsed?.out.endsWith('tmp/out.aar')).toBe(true)
     expect(parsed?.verifyOnly).toBeNull()
+    const x86Parsed = parseBuildTsnetArgs(['--target', 'android/amd64'])
+    expect(x86Parsed?.target).toBe('android/amd64')
+    expect(resolveTargetAbis('android/arm64,android/amd64')).toEqual({
+      normalizedTarget: 'android/arm64,android/amd64',
+      abis: ['arm64-v8a', 'x86_64'],
+    })
+    expect(() => parseBuildTsnetArgs(['--target', 'android/386'])).toThrow(/unsupported --target/)
     const verifyParsed = parseBuildTsnetArgs(['--verify-elf-16k', 'dist/app.apk'])
     expect(verifyParsed?.verifyOnly?.endsWith('dist/app.apk')).toBe(true)
     expect(() => parseBuildTsnetArgs(['--bogus', '1'])).toThrow(/unknown option/)
 
     const bindArgs = buildGomobileBindArgs('/tmp/tsnet-go.aar')
     expect(bindArgs).toContain('-target=android/arm64')
+    expect(buildGomobileBindArgs('/tmp/tsnet-go.aar', 'android/amd64')).toContain(
+      '-target=android/amd64',
+    )
     expect(bindArgs).toContain('-androidapi=26')
     expect(TSNET_LDFLAGS).toContain('-extldflags=-Wl,-z,max-page-size=16384')
     expect(bindArgs).toContain(`-ldflags=${TSNET_LDFLAGS}`)
@@ -550,6 +562,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     writeFileSync(join(fakeGoDir, 'bridge.go'), 'package tsnetbridge\n')
     const outAar = join(tmp, 'tsnet-go.aar')
     const hash = computeTsnetSourceHash(fakeGoDir)
+    const x86Hash = computeTsnetSourceHash(fakeGoDir, 'android/amd64')
+    expect(x86Hash).not.toBe(hash)
     writeFileSync(outAar, 'fake-aar-bytes')
     writeFileSync(`${outAar}.input-sha256`, `${hash}\n`)
 
@@ -568,6 +582,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const buildGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')
     expect(buildGradle).toContain("file('libs/tsnet-go.aar')")
     expect(buildGradle).toContain('if (tsnetAarFile.exists())')
+    expect(buildGradle).toContain('STARHIVE_ANDROID_ABIS')
+    expect(buildGradle).toContain('arm64-v8a')
 
     const proguard = readFileSync(join(androidDir, 'android/app/proguard-rules.pro'), 'utf8')
     expect(proguard).toContain('-keep class dev.starhive.app.tsnet.**')
@@ -589,6 +605,15 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const bridgeGo = readFileSync(join(androidDir, 'tsnet-go/bridge.go'), 'utf8')
     expect(bridgeGo).toContain('recoverAsError(')
     expect(bridgeGo).toContain('runServerUp(')
+    expect(bridgeGo).toContain('ensureAndroidSandboxEnv(')
+    expect(bridgeGo).toContain('TS_LOGS_DIR')
+
+    const caTrustGo = readFileSync(join(androidDir, 'tsnet-go/ca_trust.go'), 'utf8')
+    expect(caTrustGo).toContain('installCAToBakedRoots(')
+
+    const netmonAndroidGo = readFileSync(join(androidDir, 'tsnet-go/netmon_android.go'), 'utf8')
+    expect(netmonAndroidGo).toContain('UpdateLastKnownDefaultRouteInterface')
+    expect(netmonAndroidGo).toContain('UpdateLastKnownDefaultGateway')
 
     // Stage 3 seamless onboarding contracts: TsnetController, pair-v2, LAN-first failover & roaming
     const controllerKt = readFileSync(join(kotlinDir, 'TsnetController.kt'), 'utf8')
@@ -596,6 +621,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(controllerKt).toContain('CryptoUtils.verifyCaCertSha256(')
     expect(controllerKt).toContain('fun startWithBootstrap(')
     expect(controllerKt).toContain('fun stopAndWipeState(')
+    expect(controllerKt).toContain('buildInterfacesJsonFromLinkProperties(')
 
     const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')
     expect(vaultKt).toContain('tsnet-config.enc')
@@ -715,6 +741,19 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     })
     expect(verified.checked).toHaveLength(1)
     expect(verified.checked[0].loadAlignments).toEqual([16384, 65536])
+
+    const multiAbiAar = join(tmp, 'multi-abi.aar')
+    writeFileSync(
+      multiAbiAar,
+      buildZip([
+        { name: 'jni/arm64-v8a/libgojni.so', data: elf16k, deflate: true },
+        { name: 'jni/x86_64/libgojni.so', data: elf16k, deflate: true },
+      ]),
+    )
+    const verifiedMulti = verifyArchiveElf16kAlignment(multiAbiAar, {
+      requiredEntrySuffixes: ['arm64-v8a/libgojni.so', 'x86_64/libgojni.so'],
+    })
+    expect(verifiedMulti.checked).toHaveLength(2)
 
     const badApk = join(tmp, 'bad.apk')
     writeFileSync(

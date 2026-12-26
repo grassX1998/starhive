@@ -373,6 +373,7 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
 
     const invite = await ctrl.createWorkspaceInvite(600_000)
     expect(invite.pairingToken?.startsWith('starhive-pair-v2:')).toBe(true)
+    expect(invite.tailnetBootstrapWarning).toBeUndefined()
     const parsed = decodePairingToken(invite.pairingToken!)
     expect(parsed.v).toBe(2)
     if (parsed.v === 2) {
@@ -394,16 +395,24 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
       5_000,
     )
 
-    // 签发失败时安全降级，不阻断邀请码生成
+    // 签发失败时安全降级，不阻断邀请码生成，并附带非敏感中文诊断提示
     routerRequest.mockRejectedValueOnce(new Error('headscale offline'))
     const degraded = await ctrl.createWorkspaceInvite()
     expect(degraded.pairingToken?.startsWith('starhive-pair-v2:')).toBe(true)
+    expect(degraded.tailnetBootstrapWarning).toContain('仅支持局域网')
     const parsedDegraded = decodePairingToken(degraded.pairingToken!)
     expect(parsedDegraded.v).toBe(2)
     if (parsedDegraded.v === 2) {
       expect(parsedDegraded.tn).toBeUndefined()
       expect(parsedDegraded.lanEndpoints).toEqual([{ host: '192.168.1.20', port: 8445, webPort: 8443 }])
     }
+
+    // 现网 ACL 缺少 tag:starhive-client 时给出精准排查提示
+    routerRequest.mockRejectedValueOnce(
+      new Error('invalid tag: tag:starhive-client is not defined in tagOwners'),
+    )
+    const degradedAcl = await ctrl.createWorkspaceInvite()
+    expect(degradedAcl.tailnetBootstrapWarning).toContain('tag:starhive-client')
   })
 
   it('degrades to plain invite code with warn log when pairing advertise or token encoding throws', async () => {

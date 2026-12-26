@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"tailscale.com/net/dnscache"
 )
@@ -110,7 +111,11 @@ func (r *controlHostResolver) netResolver() *net.Resolver {
 // installGlobalControlResolver wires the global control host resolver into Tailscale's dnscache.
 func installGlobalControlResolver() {
 	installResolverOnce.Do(func() {
-		dnscache.Get().Forward = globalControlResolver.netResolver()
+		cache := dnscache.Get()
+		cache.Forward = globalControlResolver.netResolver()
+		// Keep dnscache TTL short so switching clusters/controlIp in the same process never
+		// stays pinned to a stale 10-minute cached entry.
+		cache.TTL = 5 * time.Second
 	})
 }
 

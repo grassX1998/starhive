@@ -159,6 +159,8 @@ export const workspaceInviteResponseSchema = z.object({
   serverPin: spkiPinSchema.optional(),
   endpoints: z.array(pairingEndpointSchema).max(8).optional(),
   lanEndpoints: z.array(pairingEndpointSchema).max(8).optional(),
+  /** 非敏感诊断提示：当 Tailnet 客户端引导凭证签发失败而降级为仅局域网配对时返回。 */
+  tailnetBootstrapWarning: z.string().max(512).optional(),
 })
 
 export type WorkspaceInviteResponse = z.infer<typeof workspaceInviteResponseSchema>

@@ -19,6 +19,7 @@ class TsnetControllerTest {
         var available = true
         var running = false
         var lastStartJson: String? = null
+        var lastInterfacesJson: String? = null
         var stopCount = 0
         var rebindCount = 0
 
@@ -57,7 +58,9 @@ class TsnetControllerTest {
             }"""
         }
 
-        override fun setInterfacesJson(interfacesJson: String) = Unit
+        override fun setInterfacesJson(interfacesJson: String) {
+            lastInterfacesJson = interfacesJson
+        }
     }
 
     private fun testCaSha256B64Url(): String {
@@ -285,5 +288,65 @@ class TsnetControllerTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun buildsAndSyncsAndroidNetworkInterfacesAndAclFailureHints() {
+        val json = TsnetController.buildInterfacesJsonFromLinkProperties(
+            ifName = "rmnet_data0",
+            mtu = 1400,
+            linkAddresses = listOf("198.51.100.56/24", "2001:db8::1/64"),
+            defaultGateway = "198.51.100.1",
+        )
+        val arr = org.json.JSONArray(json)
+        assertEquals(2, arr.length())
+        assertEquals("lo", arr.getJSONObject(0).getString("name"))
+        val active = arr.getJSONObject(1)
+        assertEquals("rmnet_data0", active.getString("name"))
+        assertEquals(1400, active.getInt("mtu"))
+        assertTrue(active.getBoolean("defaultRoute"))
+        assertEquals("198.51.100.1", active.getString("gateway"))
+        assertEquals(2, active.getJSONArray("addrs").length())
+        assertEquals("[]", TsnetController.buildInterfacesJsonFromLinkProperties(null, 0, emptyList(), null))
+
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-iface").toFile()
+        try {
+            val bridge = FakeBridge()
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val expectedSha = testCaSha256B64Url()
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { null },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(bridge),
+                caFetcher = { _, _, _ -> pemBytes },
+                networkInterfacesProvider = { json },
+            )
+            controller.startWithBootstrap(
+                tn = PairingTailnetBootstrap(
+                    host = "control.hive.internal",
+                    ip = "203.0.113.10",
+                    port = 8444,
+                    pin = "sha256//${"K".repeat(43)}=",
+                    caSha256 = expectedSha,
+                    preAuthKey = "hskey-one-time-iface",
+                ),
+                timeoutMs = 5_000L,
+            )
+            assertEquals(json, bridge.lastInterfacesJson)
+
+            controller.notifyNetworkChanged("[]")
+            assertEquals("[]", bridge.lastInterfacesJson)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        val aclHint = PairingClient.formatNetworkFailureMessage(
+            PairingEndpoint("100.64.0.5", 8445, 8443),
+            hasEmbeddedTsnet = true,
+        )
+        assertTrue(aclHint.contains("tag:starhive-client"))
+        assertTrue(aclHint.contains("VPN"))
     }
 }

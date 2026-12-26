@@ -183,6 +183,7 @@ export function createZeroHubWebController(
         }
 
         let tn: PairingTailnetBootstrap | undefined
+        let tailnetBootstrapWarning: string | undefined
         const providerId = findTailnetAdminPeer(router)
         if (providerId !== undefined) {
           try {
@@ -204,11 +205,18 @@ export function createZeroHubWebController(
             }
           } catch (error) {
             // 无 Tailnet 控制面或签发失败时安全降级，保留局域网/现有配对能力不阻断，且绝不记录敏感凭证。
+            const errMsg = error instanceof Error ? error.message : String(error)
             params.logger?.warn(
-              `tailnet.issueClientPreAuthKey via ${providerId} failed, degrading to pair-v2 without tn: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
+              `tailnet.issueClientPreAuthKey via ${providerId} failed, degrading to pair-v2 without tn: ${errMsg}`,
             )
+            const lower = errMsg.toLowerCase()
+            tailnetBootstrapWarning =
+              lower.includes('tag:starhive-client') ||
+              lower.includes('tagowners') ||
+              lower.includes('invalid tag') ||
+              lower.includes('acl')
+                ? 'Tailnet 引导凭证未签发（当前配对码仅支持局域网）：服务端 ACL 缺少 tag:starhive-client 声明，请检查 Tailnet 策略基线'
+                : 'Tailnet 引导凭证未签发（当前配对码仅支持局域网）：控制面签发失败，请检查 Headscale 连接与 ACL 基线配置'
           }
         }
 
@@ -231,6 +239,7 @@ export function createZeroHubWebController(
           serverPin: adv.serverPin,
           endpoints: adv.endpoints,
           ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
+          ...(tailnetBootstrapWarning !== undefined ? { tailnetBootstrapWarning } : {}),
         }
       } catch (error) {
         // 配对地址探测或配对令牌编码异常时安全降级为纯文本邀请码，避免整条邀请码签发返回 500，且绝不记录敏感凭证。
