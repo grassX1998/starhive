@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { ENGINE_NPM_DIST_TAGS } from '../agentPlugins/types.js'
 import {
   filePathSchema,
   httpUrlSchema,
@@ -375,8 +376,16 @@ export const effectiveBuiltinSkillsSchema = z.record(nonEmptyStringSchema.max(12
 
 export type EffectiveBuiltinSkills = z.infer<typeof effectiveBuiltinSkillsSchema>
 
-/** agentConfig.v4：Agent 版本自动热更新与下发策略（缺省关闭）。 */
-export const engineAutoUpdateEngineSchema = z.object({ enabled: z.boolean() }).strict()
+/** agentConfig.v4：Agent 版本自动热更新与下发策略（缺省关闭；开启总开关时默认启用声明了 autoUpdateDefault 的插件）。 */
+export const engineNpmDistTagSchema = z.enum(ENGINE_NPM_DIST_TAGS)
+
+export const engineAutoUpdateEngineSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    /** 支持多通道的 npm-package 托管引擎发布通道（如 dsh 的 latest / next / alpha）。 */
+    distTag: engineNpmDistTagSchema.optional(),
+  })
+  .strict()
 
 export const engineAutoUpdateConfigSchema = z
   .object({

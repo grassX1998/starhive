@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import {
   ENGINE_LOCK,
+  type AgentConfig,
   type DeviceSummary,
   type EngineVersionTarget,
 } from '@starhive/protocol'
@@ -373,6 +374,82 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       autoStart: false,
     })
     expect(updater.getStatus().running).toBe(false)
+    updater.close()
+  })
+
+  it('autoUpdater compares prereleases, defaults to agy/omo/dsh, and backs off failed versions', async () => {
+    expect(compareEngineVersions('0.3.0-rc.4', '0.2.2-alpha.2')).toBe(1)
+    expect(compareEngineVersions('0.3.0-rc.5', '0.3.0-rc.4')).toBe(1)
+    expect(compareEngineVersions('0.4.0-alpha.1', '0.3.0-rc.5')).toBe(1)
+    expect(compareEngineVersions('0.3.0', '0.3.0-rc.5')).toBe(1)
+
+    let now = Date.parse('2026-12-26T10:00:00.000Z')
+    const cfg: AgentConfig = {
+      rev: 1,
+      updatedAt: new Date(now).toISOString(),
+      model: {
+        name: 'test',
+        baseUrl: 'https://example.invalid/v1',
+        keySecret: { secretId: 'provider.test' },
+        defaultModels: {},
+      },
+      instructions: { text: '' },
+      skills: [],
+      mcp: [],
+      agents: [],
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+      },
+      deviceOverrides: {},
+      engineAutoUpdate: { enabled: true },
+    }
+
+    let failDsh = true
+    const attempted: string[] = []
+    const updater = new ZeroHubEngineAutoUpdater({
+      getConfig: () => cfg,
+      canWrite: () => true,
+      clock: () => now,
+      autoStart: false,
+      checkEngineUpdates: async () => ({
+        checkedAt: new Date(now).toISOString(),
+        engines: [
+          { engine: 'agy', lockedVersion: '1.5.18', configuredVersion: '1.5.18', latestVersion: '1.5.18' },
+          { engine: 'omo', lockedVersion: '5.1.193', configuredVersion: '5.1.193', latestVersion: '5.1.193' },
+          { engine: 'dsh', lockedVersion: 'system', configuredVersion: '0.2.2-alpha.2', latestVersion: '0.3.0-rc.4' },
+        ],
+      }),
+      updateEngineVersions: async req => {
+        const key = Object.keys(req.targets)[0] ?? ''
+        attempted.push(key)
+        if (key === 'dsh' && failDsh) throw new Error('npm transient 503')
+        return { rev: 2, updatedAt: new Date(now).toISOString(), dispatched: [] }
+      },
+    })
+
+    // First manual run fails dsh and records backoff
+    const r1 = await updater.runNow('dsh')
+    expect(r1.items.find(i => i.engine === 'dsh')?.status).toBe('failed')
+    expect(attempted).toEqual(['dsh'])
+
+    // Trigger private scheduled path via timer-free check: backoff skips within 15m, retries after 15m
+    const runScheduled = (updater as unknown as {
+      runOnce: (opts: { manual: boolean; engine?: 'dsh' }) => Promise<{ items: Array<{ engine: string; status: string; reason?: string }> }>
+    }).runOnce.bind(updater)
+    const r2 = await runScheduled({ manual: false, engine: 'dsh' })
+    expect(r2.items.find(i => i.engine === 'dsh')?.status).toBe('skipped')
+    expect(r2.items.find(i => i.engine === 'dsh')?.reason).toContain('冷却退避')
+    expect(attempted).toEqual(['dsh'])
+
+    // Advance 16 minutes -> backoff expires and retries cleanly
+    now += 16 * 60_000
+    failDsh = false
+    const r3 = await runScheduled({ manual: false, engine: 'dsh' })
+    expect(r3.items.find(i => i.engine === 'dsh')?.status).toBe('updated')
+    expect(attempted).toEqual(['dsh', 'dsh'])
+
     updater.close()
   })
 })

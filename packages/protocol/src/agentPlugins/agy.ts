@@ -52,6 +52,7 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
         },
       },
     },
+    autoUpdateDefault: true,
     defaultLock: ENGINE_LOCK.agy,
     supportsArbitraryVersion: false,
   },

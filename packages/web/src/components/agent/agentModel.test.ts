@@ -60,11 +60,13 @@ import {
 import {
   builtinSkillStateInScope,
   composeEffectiveInstructionsPreview,
+  engineAutoUpdateSummary,
   subagentsForPlugin,
   withBuiltinSkillDeviceMode,
   withBuiltinSkillToggle,
   withEngineAutoUpdateGlobal,
   withEngineAutoUpdatePluginChoice,
+  withEngineAutoUpdatePluginDistTag,
   withNewPluginSubagent,
   withoutPluginSubagent,
 } from '../../state/agent'
@@ -430,7 +432,11 @@ describe('Agent 配置纯数据', () => {
     const base = sampleConfig()
     const autoOn = withEngineAutoUpdateGlobal(base, { enabled: true, checkIntervalMin: 720 })
     expect(changedKeys(base, autoOn)).toContain('engineAutoUpdate')
-    const agyOff = withEngineAutoUpdatePluginChoice(autoOn, 'agy', 'off')
+    expect(engineAutoUpdateSummary(autoOn).defaultEngines).toEqual(['agy', 'dsh', 'omo'])
+    expect(engineAutoUpdateSummary(autoOn).effectiveFor('dsh')).toBe(true)
+    const dshAlpha = withEngineAutoUpdatePluginDistTag(autoOn, 'dsh', 'alpha')
+    expect(engineAutoUpdateSummary(dshAlpha).distTagFor('dsh')).toBe('alpha')
+    const agyOff = withEngineAutoUpdatePluginChoice(dshAlpha, 'agy', 'off')
     expect(agyOff.engineAutoUpdate?.byEngine?.agy?.enabled).toBe(false)
 
     const skillOff = withBuiltinSkillToggle(base, 'global', 'starhive-plan', {

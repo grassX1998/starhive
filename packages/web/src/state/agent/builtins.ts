@@ -1,14 +1,17 @@
 import {
+  AGENT_PLUGINS,
   ENGINE_NAMES,
-  MANAGED_ENGINES,
   SYSTEM_SKILLS,
+  getAgentPlugin,
+  isDefaultAutoUpdateEngine,
   isEngineAutoUpdateEnabled,
   renderSystemSkillBrief,
+  resolveEngineAutoUpdateDistTag,
   type AgentConfig,
   type BuiltinSkillSetting,
   type EngineAutoUpdateConfig,
   type EngineName,
-  type ManagedEngine,
+  type EngineNpmDistTag,
   type Subagent,
 } from '@starhive/protocol'
 
@@ -179,23 +182,30 @@ export function withBuiltinSkillDeviceMode(
   return { ...config, deviceOverrides: nextOverrides }
 }
 
-/** 读取 Agent 自动热更新配置及单个插件的选择态。 */
+/** 读取 Agent 自动热更新配置及单个插件的选择态与发布通道。 */
 export function engineAutoUpdateSummary(config: AgentConfig): {
   globalEnabled: boolean
   checkIntervalMin: number
+  defaultEngines: readonly EngineName[]
   choiceFor: (engine: EngineName) => PluginAutoUpdateChoice
   effectiveFor: (engine: EngineName) => boolean
+  distTagFor: (engine: EngineName) => EngineNpmDistTag | undefined
 } {
   const auto = config.engineAutoUpdate
+  const defaultEngines = AGENT_PLUGINS.filter(plugin => isDefaultAutoUpdateEngine(plugin.id)).map(
+    plugin => plugin.id,
+  )
   return {
     globalEnabled: auto?.enabled ?? false,
     checkIntervalMin: auto?.checkIntervalMin ?? 360,
+    defaultEngines,
     choiceFor: engine => {
       const explicit = auto?.byEngine?.[engine]?.enabled
       if (explicit === undefined) return 'inherit'
       return explicit ? 'on' : 'off'
     },
     effectiveFor: engine => isEngineAutoUpdateEnabled(config, engine),
+    distTagFor: engine => resolveEngineAutoUpdateDistTag(config, engine),
   }
 }
 
@@ -225,8 +235,47 @@ export function withEngineAutoUpdatePluginChoice(
 ): AgentConfig {
   const current = config.engineAutoUpdate ?? { enabled: false }
   const nextByEngine = { ...(current.byEngine ?? {}) }
-  if (choice === 'inherit') delete nextByEngine[engine]
-  else nextByEngine[engine] = { enabled: choice === 'on' }
+  const existing = nextByEngine[engine]
+  const distTag = existing?.distTag
+  if (choice === 'inherit') {
+    if (distTag !== undefined) nextByEngine[engine] = { distTag }
+    else delete nextByEngine[engine]
+  } else {
+    nextByEngine[engine] = {
+      enabled: choice === 'on',
+      ...(distTag !== undefined ? { distTag } : {}),
+    }
+  }
+  const next: EngineAutoUpdateConfig = {
+    enabled: current.enabled,
+    ...(current.checkIntervalMin !== undefined
+      ? { checkIntervalMin: current.checkIntervalMin }
+      : {}),
+    ...(Object.keys(nextByEngine).length > 0 ? { byEngine: nextByEngine } : {}),
+  }
+  return { ...config, engineAutoUpdate: next }
+}
+
+export function withEngineAutoUpdatePluginDistTag(
+  config: AgentConfig,
+  engine: EngineName,
+  distTag: EngineNpmDistTag,
+): AgentConfig {
+  const spec = getAgentPlugin(engine).lifecycle.npmPackage
+  if (spec === undefined || !spec.distTags.includes(distTag)) return config
+  const current = config.engineAutoUpdate ?? { enabled: false }
+  const nextByEngine = { ...(current.byEngine ?? {}) }
+  const existing = nextByEngine[engine]
+  const enabled = existing?.enabled
+  if (distTag === spec.defaultDistTag) {
+    if (enabled !== undefined) nextByEngine[engine] = { enabled }
+    else delete nextByEngine[engine]
+  } else {
+    nextByEngine[engine] = {
+      ...(enabled !== undefined ? { enabled } : {}),
+      distTag,
+    }
+  }
   const next: EngineAutoUpdateConfig = {
     enabled: current.enabled,
     ...(current.checkIntervalMin !== undefined

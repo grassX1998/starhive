@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { chmod, mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rename, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
 import {
@@ -22,6 +22,11 @@ import { extractTarGzStrict } from '@starhive/release'
 import { silentLogger, type Logger } from '../log.js'
 import { downloadEngineTarball } from './download.js'
 import {
+  DEFAULT_NPM_INSTALL_TIMEOUT_MS,
+  defaultNpmInstallExecutor,
+  type NpmInstallExecutor,
+} from './npmPackageInstall.js'
+import {
   ACTIVE_TARGET_FILE,
   EngineError,
   MIN_DOWNLOAD_LIMIT,
@@ -37,6 +42,7 @@ import {
   isStandaloneExecutableUrl,
   readJsonSafe,
   sanitizeError,
+  syncManagedBinLink,
   validateCustomEngineLockEntry,
   writeJsonAtomic,
 } from './installerFs.js'
@@ -68,6 +74,8 @@ export interface EngineManagerOptions {
   allowTestUrls?: boolean
   /** 代理环境获取器（默认回退 process.env）。 */
   getProxyEnv?: () => Promise<Readonly<Record<string, string | undefined>>>
+  /** 测试可注入的隔离前缀 npm 安装执行器。 */
+  npmInstallImpl?: NpmInstallExecutor
 }
 
 export type EngineStatusListener = (engines: EngineStatusMap) => void
@@ -112,6 +120,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   const downloadTimeoutMs = options.downloadTimeoutMs ?? 10 * 60 * 1000
   const maxDownloadFactor = options.maxDownloadFactor ?? 2
   const allowTestUrls = options.allowTestUrls === true
+  const npmInstallImpl = options.npmInstallImpl ?? defaultNpmInstallExecutor
 
   const states = new Map<EngineName, EngineStatus>()
   for (const engine of ENGINE_NAMES) {
@@ -216,35 +225,13 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   async function syncManagedBinSymlink(engine: EngineName, targetBinPath: string | null): Promise<void> {
-    const binaryName = getAgentPlugin(engine).lifecycle.binary
-    const linkPath = join(binRoot, binaryName)
-    const cmdShimPath = join(binRoot, `${binaryName}.cmd`)
-    if (targetBinPath === null) {
-      await rm(linkPath, { force: true }).catch(() => undefined)
-      await rm(cmdShimPath, { force: true }).catch(() => undefined)
-      return
-    }
-    await mkdir(binRoot, { recursive: true, mode: 0o700 })
-    if (targetOs === 'win32') {
-      const tmpCmd = `${cmdShimPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-      const safeTarget = targetBinPath.replace(/"/g, '""')
-      try {
-        await writeFile(tmpCmd, `@echo off\r\n"${safeTarget}" %*\r\n`, 'utf8')
-        await rename(tmpCmd, cmdShimPath)
-      } catch (error) {
-        await rm(tmpCmd, { force: true }).catch(() => undefined)
-        logger.warn(`failed to update managed bin cmd shim for ${engine}: ${describeError(error)}`)
-      }
-      return
-    }
-    const tmpLink = `${linkPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
-    try {
-      await symlink(targetBinPath, tmpLink)
-      await rename(tmpLink, linkPath)
-    } catch (error) {
-      await rm(tmpLink, { force: true }).catch(() => undefined)
-      logger.warn(`failed to update managed bin symlink for ${engine}: ${describeError(error)}`)
-    }
+    await syncManagedBinLink({
+      binRoot,
+      engine,
+      targetOs,
+      targetBinPath,
+      warn: msg => logger.warn(msg),
+    })
   }
 
   async function readVersionMeta(
@@ -379,61 +366,78 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     const dir = engineDir(engine)
     const finalDir = versionDir(engine, version)
     const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`
-    const tmpName = `${version}.tmp-${suffix}`
+    const isNpmPackage = entry.installKind === 'npm-package'
+    const tmpName = isNpmPackage ? `.staging-${version}-${suffix}` : `${version}.tmp-${suffix}`
     const tmpDir = join(dir, tmpName)
     const tmpTgz = join(dir, `${tmpName}.tgz`)
     const expectedIntegrity = decodeIntegrity(entry.integrity)
     const previous = states.get(engine)
     inflightTmpNames.add(tmpName)
-    inflightTmpNames.add(`${tmpName}.tgz`)
+    if (!isNpmPackage) inflightTmpNames.add(`${tmpName}.tgz`)
 
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const proxyEnv = await mergedProxyEnv()
-      await downloadEngineTarball({
-        engine,
-        entry,
-        destPath: tmpTgz,
-        expectedIntegrity,
-        downloadTimeoutMs,
-        maxDownloadFactor,
-        allowTestUrls,
-        proxyEnv,
-        onProgress: progress => {
-          setStatus(engine, {
-            status: 'installing',
-            targetVersion: version,
-            ...(previous?.activeVersion !== undefined ? { activeVersion: previous.activeVersion } : {}),
-            progress: Math.max(0, Math.min(1, progress)),
-          })
-        },
-        createError: (code, msg) => new EngineError(code, msg),
-      })
-
-      setStatus(engine, {
-        status: 'installing',
-        targetVersion: version,
-        ...(previous?.activeVersion !== undefined ? { activeVersion: previous.activeVersion } : {}),
-        progress: 0.95,
-      })
-
       const tmpBinPath = join(tmpDir, ...entry.bin.split('/'))
-      if (isStandaloneExecutableUrl(entry.tarballUrl)) {
-        await mkdir(dirname(tmpBinPath), { recursive: true, mode: 0o700 })
-        await rename(tmpTgz, tmpBinPath)
-        if (targetOs !== 'win32') {
-          await chmod(tmpBinPath, 0o755)
+      if (isNpmPackage) {
+        const packageName = entry.npmPackage ?? getAgentPlugin(engine).lifecycle.npmPackage?.packageName
+        if (packageName === undefined) {
+          throw new EngineError('INTERNAL', `missing npmPackage metadata for ${engine}`)
         }
-      } else {
-        await extractTarGzStrict({
-          archive: tmpTgz,
-          destDir: tmpDir,
-          limits: {
-            maxTotalBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
-            maxEntries: 100_000,
-            maxFileBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
-          },
+        setStatus(engine, {
+          status: 'installing',
+          targetVersion: version,
+          ...(previous?.activeVersion !== undefined ? { activeVersion: previous.activeVersion } : {}),
+          progress: 0.25,
         })
+        await npmInstallImpl({
+          stagingDir: tmpDir,
+          packageName,
+          version,
+          proxyEnv,
+          timeoutMs: Math.min(downloadTimeoutMs, DEFAULT_NPM_INSTALL_TIMEOUT_MS),
+        })
+      } else {
+        await downloadEngineTarball({
+          engine,
+          entry,
+          destPath: tmpTgz,
+          expectedIntegrity,
+          downloadTimeoutMs,
+          maxDownloadFactor,
+          allowTestUrls,
+          proxyEnv,
+          onProgress: progress => {
+            setStatus(engine, {
+              status: 'installing',
+              targetVersion: version,
+              ...(previous?.activeVersion !== undefined ? { activeVersion: previous.activeVersion } : {}),
+              progress: Math.max(0, Math.min(1, progress)),
+            })
+          },
+          createError: (code, msg) => new EngineError(code, msg),
+        })
+        setStatus(engine, {
+          status: 'installing',
+          targetVersion: version,
+          ...(previous?.activeVersion !== undefined ? { activeVersion: previous.activeVersion } : {}),
+          progress: 0.95,
+        })
+        if (isStandaloneExecutableUrl(entry.tarballUrl)) {
+          await mkdir(dirname(tmpBinPath), { recursive: true, mode: 0o700 })
+          await rename(tmpTgz, tmpBinPath)
+          if (targetOs !== 'win32') await chmod(tmpBinPath, 0o755)
+        } else {
+          await extractTarGzStrict({
+            archive: tmpTgz,
+            destDir: tmpDir,
+            limits: {
+              maxTotalBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
+              maxEntries: 100_000,
+              maxFileBytes: Math.max(entry.unpackedSize * 2, MIN_DOWNLOAD_LIMIT),
+            },
+          })
+        }
       }
 
       await clearMacosQuarantine(tmpBinPath)

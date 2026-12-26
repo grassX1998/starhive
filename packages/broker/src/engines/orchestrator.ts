@@ -10,6 +10,7 @@ import {
   isSystemEngineEnabled,
   normalizePlatform,
   resolveAgentConfig,
+  resolveEngineAutoUpdateDistTag,
   type AgentConfig,
   type AgentConfigSystemEngineUpdateItem,
   type AgentConfigSystemEngineUpdateResponse,
@@ -18,6 +19,7 @@ import {
   type EngineInstallPolicy,
   type EngineLockEntry,
   type EngineName,
+  type EngineNpmDistTag,
   type EnginePlatform,
   type EnginePolicyUpdateResponse,
   type EngineStatusMap,
@@ -480,7 +482,15 @@ export class ZeroHubEngineOrchestrator {
   }
 
   checkEngineUpdates(): Promise<EngineVersionsCheckResponse> {
-    return this.registry.checkLatestVersions(this.currentEngineVersions())
+    const config = this.currentConfig()
+    const distTags: Partial<Record<EngineName, EngineNpmDistTag>> = {}
+    if (config !== undefined) {
+      for (const engine of ENGINE_NAMES) {
+        const tag = resolveEngineAutoUpdateDistTag(config, engine)
+        if (tag !== undefined) distTags[engine] = tag
+      }
+    }
+    return this.registry.checkLatestVersions(this.currentEngineVersions(), distTags)
   }
 
   async updateEngineVersions(

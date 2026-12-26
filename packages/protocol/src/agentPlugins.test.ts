@@ -28,7 +28,9 @@ import {
   getSystemSkill,
   hasAgentConfigV4,
   isBuiltinSkillEnabledInEffective,
+  isDefaultAutoUpdateEngine,
   isEngineAutoUpdateEnabled,
+  resolveEngineAutoUpdateDistTag,
   pluginCompat,
   renderSystemSkillBrief,
   resolveAgentConfig,
@@ -246,8 +248,26 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
     const dev2Eff = resolveAgentConfig(cfg, 'dev-2')
     expect(isBuiltinSkillEnabledInEffective(dev2Eff, 'starhive-cross-task', 'claude')).toBe(false)
 
-    expect(isEngineAutoUpdateEnabled(cfg, 'claude')).toBe(true)
-    expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false)
+    // 全局开启自动更新且未显式覆盖单引擎时，仅默认纳入声明了 autoUpdateDefault 的插件（agy / omo / dsh）
+    expect(isDefaultAutoUpdateEngine('agy')).toBe(true)
+    expect(isDefaultAutoUpdateEngine('omo')).toBe(true)
+    expect(isDefaultAutoUpdateEngine('dsh')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false) // 显式关闭
+    expect(isEngineAutoUpdateEnabled(cfg, 'omo')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'dsh')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'codex')).toBe(false)
+    expect(resolveEngineAutoUpdateDistTag(cfg, 'dsh')).toBe('latest')
+    expect(
+      resolveEngineAutoUpdateDistTag(
+        {
+          engineAutoUpdate: {
+            enabled: true,
+            byEngine: { dsh: { distTag: 'alpha' } },
+          },
+        },
+        'dsh',
+      ),
+    ).toBe('alpha')
   })
 
   it('supports dsh config fields while staying backward-compatible with configs omitting dsh', () => {
