@@ -83,6 +83,11 @@ export const PLAN_MISSION_TOOLS = [
               prompt: { type: 'string', description: '非 time_gate 阶段必填；time_gate 可选占位' },
               projectPath: { type: 'string' },
               dependsOn: { type: 'array', items: { type: 'string' } },
+              allowParallelRoot: {
+                type: 'boolean',
+                description:
+                  '可选：多阶段 Mission 中是否显式允许该非首阶段作为并行根阶段（dependsOn 为空）',
+              },
               advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
               timeGate: TIME_GATE_SCHEMA,
               deliveryOverride: { type: 'object' },
@@ -155,6 +160,11 @@ export const PLAN_MISSION_TOOLS = [
               prompt: { type: 'string' },
               projectPath: { type: 'string' },
               dependsOn: { type: 'array', items: { type: 'string' } },
+              allowParallelRoot: {
+                type: 'boolean',
+                description:
+                  '可选：多阶段 Mission 中是否显式允许该非首阶段作为并行根阶段（dependsOn 为空）',
+              },
               advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
               timeGate: TIME_GATE_SCHEMA,
               deliveryOverride: { type: 'object' },

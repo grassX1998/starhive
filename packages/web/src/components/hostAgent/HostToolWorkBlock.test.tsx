@@ -50,6 +50,28 @@ describe('HostToolWorkBlock 控制面工具语义映射与折叠行为', () => {
       },
       {
         tool: {
+          callId: 'c3b',
+          name: 'pause_task_delivery',
+          inputJson: JSON.stringify({ chatId: 't-brake', reason: '异常先暂停' }),
+          status: 'succeeded',
+        },
+        category: '交付',
+        summary: '暂停任务 t-brake 的 PR 交付托管',
+        taskChatId: 't-brake',
+      },
+      {
+        tool: {
+          callId: 'c3c',
+          name: 'control_mission',
+          inputJson: JSON.stringify({ chatId: 'm-brake', action: 'pause', reason: '紧急刹车' }),
+          status: 'succeeded',
+        },
+        category: '编排',
+        summary: '暂停 Mission m-brake',
+        taskChatId: 'm-brake',
+      },
+      {
+        tool: {
           callId: 'c4',
           name: 'memory_list',
           inputJson: JSON.stringify({ scope: 'project', projectPath: '/workspace/starhive' }),

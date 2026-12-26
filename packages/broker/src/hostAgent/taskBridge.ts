@@ -29,16 +29,10 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
-  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
+  isTaskOwnedByBot, normalizeApprovalDecision, pauseTaskDeliveryImpl, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostPauseTaskDeliveryInput, type HostPauseTaskDeliveryResult, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
-import {
-  promoteTaskWorkspaceImpl,
-  sendToTaskImpl,
-  type HostPromoteTaskWorkspaceInput,
-  type HostPromoteTaskWorkspaceResult,
-  type HostSendToTaskInput,
-} from './taskPromoteBridge.js'
+import { promoteTaskWorkspaceImpl, sendToTaskImpl, type HostPromoteTaskWorkspaceInput, type HostPromoteTaskWorkspaceResult, type HostSendToTaskInput } from './taskPromoteBridge.js'
 import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
 import { applyTaskCopyImpl, getTaskDiffImpl, rollbackTaskChangesImpl, type HostApplyTaskCopyInput, type HostGetTaskDiffInput, type HostRollbackTaskChangesInput } from './taskWorkspaceBridge.js'
 
@@ -622,7 +616,9 @@ export class HostTaskBridge {
     return { ok: true }
   }
 
-  resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, input) }
+  private deliveryControlDeps() { return { brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) } }
+  resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl(this.deliveryControlDeps(), input) }
+  pauseTaskDelivery(input: HostPauseTaskDeliveryInput): Promise<HostPauseTaskDeliveryResult> { return pauseTaskDeliveryImpl(this.deliveryControlDeps(), input) }
   reopenTask(input: HostReopenTaskInput): Promise<HostReopenTaskResult> { return reopenTaskImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, invalidateStateBoardCache: () => this.invalidateStateBoardCache() }, input) }
   private workspaceBridgeDeps() { return { brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, ...(this.deps.checkArchiveOwnership !== undefined ? { checkArchiveOwnership: this.deps.checkArchiveOwnership } : {}), clearTaskEvents: (id: string) => this.events.clearTask(id), invalidateStateBoardCache: () => this.invalidateStateBoardCache() } }
   getTaskDiff(input: HostGetTaskDiffInput) { return getTaskDiffImpl(this.workspaceBridgeDeps(), input) }

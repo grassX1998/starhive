@@ -1,20 +1,23 @@
-import {
-  projectDisplayName,
-  type EventTurnAutonomyMode,
-  type HostAgentScope,
-  type TaskCreateWorkspaceMode,
-  type TaskIntent,
+import type {
+  EventTurnAutonomyMode,
+  HostAgentScope,
+  TaskCreateWorkspaceMode,
+  TaskIntent,
 } from '@starhive/protocol'
 
-import { readChatMeta } from '../chat/log.js'
+import { readChatMeta, readMissionLedger } from '../chat/log.js'
 import type { ScmManager } from '../scm/manager.js'
-import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
-import type { HostControlEvent } from './eventBus.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import { canAccessHostTask } from './botUiWorkspaceAuth.js'
-import { matchesScope, taskProjectOf } from './taskBridgeHelpers.js'
+import { taskProjectOf } from './taskBridgeHelpers.js'
 import type { HostEventAutonomyBridge } from './toolsShared.js'
 import type { HostTurnOrigin, PeerEffectiveRole } from './types.js'
+
+export {
+  collectEventBatchTaintSources,
+  formatEventBatchForPrompt,
+  resolveEventBatchAutoChainDepth,
+} from './eventAutonomyFormat.js'
 
 /** 后台事件链 L0 自动派发/追加深度硬上限（深度 0 的事件可派发深度 1，深度 ≥ 1 禁止再派发）。 */
 export const MAX_EVENT_AUTO_CHAIN_DEPTH = 1
@@ -24,111 +27,13 @@ export const MAX_EVENT_AUTO_ACTIONS_PER_TURN = 2
 export const MAX_EVENT_AUTO_ACTIONS_PER_BOT_HOUR = 5
 export const EVENT_AUTO_BUDGET_WINDOW_MS = 60 * 60 * 1000
 
-const L0_ALLOWED_TOOL_NAMES = new Set(['create_task', 'send_to_task'])
+const L0_ALLOWED_TOOL_NAMES = new Set([
+  'create_task',
+  'send_to_task',
+  'control_mission',
+  'pause_task_delivery',
+])
 const L0_ALLOWED_TASK_INTENTS = new Set<TaskIntent>(['explore', 'plan'])
-
-/**
- * 从一批触发事件中汇总去重后的污点来源：
- * - 透传各事件上的 `taintSources`；
- * - 强制将 `task.ci_failed` 视为 tainted（CI 失败仍由现有 autoFixCi 闭环处理，Bot 不在后台另派任务）。
- */
-export function collectEventBatchTaintSources(
-  events: readonly HostControlEvent[] | undefined,
-): string[] {
-  if (events === undefined || events.length === 0) return []
-  const out: string[] = []
-  const push = (src: string): void => {
-    const trimmed = src.trim()
-    if (trimmed.length > 0 && !out.includes(trimmed)) out.push(trimmed)
-  }
-  for (const ev of events) {
-    if (ev.source === 'task.ci_failed') push('ci_failed')
-    if (ev.taintSources !== undefined) {
-      for (const src of ev.taintSources) push(src)
-    }
-  }
-  return out
-}
-
-/** 从一批触发事件中提取最大的事件链自动派发深度（缺省 0）。 */
-export function resolveEventBatchAutoChainDepth(
-  events: readonly HostControlEvent[] | undefined,
-): number {
-  if (events === undefined || events.length === 0) return 0
-  let maxDepth = 0
-  for (const ev of events) {
-    if (typeof ev.autoChainDepth === 'number' && Number.isFinite(ev.autoChainDepth)) {
-      if (ev.autoChainDepth > maxDepth) maxDepth = Math.trunc(ev.autoChainDepth)
-    }
-  }
-  return maxDepth
-}
-
-function shouldFenceEventSummary(ev: HostControlEvent): boolean {
-  if ((ev.taintSources?.length ?? 0) > 0) return true
-  if (ev.source === 'task.ci_failed') return true
-  if (ev.deviceId !== undefined) return true
-  return (
-    ev.source === 'task.error' ||
-    ev.source === 'task.decision_needed' ||
-    ev.source === 'task.delivery_paused' ||
-    ev.source === 'bot.delegation_completed'
-  )
-}
-
-function eventFenceSource(ev: HostControlEvent): string {
-  if (ev.source === 'task.ci_failed') return 'ci_log'
-  if (ev.deviceId !== undefined) return 'remote_output'
-  if ((ev.taintSources?.length ?? 0) > 0) return 'external_text'
-  return 'external_text'
-}
-
-/**
- * 为 event Turn 构造经过清洗与外部内容围栏隔离的事件摘要，防止 PR 评论、CI 日志、远端输出等夹带 Prompt Injection 劫持控制面。
- */
-export function formatEventBatchForPrompt(
-  events: readonly HostControlEvent[],
-  options: { nonce?: string } = {},
-): { text: string; taintSources: string[]; hasFencedExternalContent: boolean } {
-  const taintSources = collectEventBatchTaintSources(events)
-  let hasFencedExternalContent = false
-  let noticeAttached = false
-
-  const lines = events.map((ev, index) => {
-    const prefix = events.length > 1 ? `${index + 1}. ` : ''
-    const projTag = ev.projectPath !== undefined ? `[${projectDisplayName(ev.projectPath)}] ` : ''
-    const devTag =
-      ev.deviceId !== undefined ? `[远端:${ev.deviceHostname ?? ev.deviceId}] ` : ''
-    const taintTag =
-      ev.source === 'task.ci_failed' || (ev.taintSources?.length ?? 0) > 0
-        ? '[TAINTED] '
-        : ''
-    if (shouldFenceEventSummary(ev)) {
-      hasFencedExternalContent = true
-      const fenced = fenceUntrustedContent(ev.summary, {
-        source: eventFenceSource(ev),
-        label: ev.chatId !== undefined ? `${ev.source}:${ev.chatId}` : ev.source,
-        maxChars: 2000,
-        stripMarkdownInjectionVectors: true,
-        includeNotice: !noticeAttached,
-        ...(options.nonce !== undefined ? { nonce: options.nonce } : {}),
-      })
-      noticeAttached = true
-      return `${prefix}[${ev.source}] ${taintTag}${devTag}${projTag}\n${fenced}`
-    }
-    const cleanSummary = sanitizeUntrustedText(ev.summary, {
-      maxChars: 2000,
-      stripMarkdownInjectionVectors: true,
-    })
-    return `${prefix}[${ev.source}] ${devTag}${projTag}${cleanSummary}`
-  })
-
-  return {
-    text: lines.join('\n'),
-    taintSources,
-    hasFencedExternalContent,
-  }
-}
 
 /**
  * 按 Bot 维护 1 小时滑动窗口内的 L0 自动动作计数（纯内存，支持注入时钟用于单测）。
@@ -186,6 +91,18 @@ export interface EventTurnL0SendToTaskCheck {
   authorizeMissionStart?: boolean
 }
 
+export interface EventTurnL0ControlMissionCheck {
+  action: string
+  exists: boolean
+  isOwnedBySelfBot: boolean
+}
+
+export interface EventTurnL0PauseTaskDeliveryCheck {
+  exists: boolean
+  isOwnedBySelfBot: boolean
+  isTainted?: boolean
+}
+
 export interface EventTurnL0AuthInput {
   origin: HostTurnOrigin
   toolName: string
@@ -200,6 +117,8 @@ export interface EventTurnL0AuthInput {
   botHourlyUsed: number
   createTask?: EventTurnL0CreateTaskCheck
   sendToTask?: EventTurnL0SendToTaskCheck
+  controlMission?: EventTurnL0ControlMissionCheck
+  pauseTaskDelivery?: EventTurnL0PauseTaskDeliveryCheck
 }
 
 export type EventTurnL0AuthDecision =
@@ -356,6 +275,58 @@ export function evaluateEventTurnL0Action(
     return { allowed: true, autoHandled: true }
   }
 
+  if (input.toolName === 'control_mission') {
+    const check = input.controlMission
+    if (check === undefined || check.action !== 'pause') {
+      return {
+        allowed: false,
+        code: 'control_mission_action_denied',
+        reason: `权限拒绝：后台事件 Turn 仅允许对 Mission 执行可逆暂停（action="pause"），禁止执行 "${check?.action ?? ''}"，请放入「待你拍板」`,
+      }
+    }
+    if (!check.exists) {
+      return {
+        allowed: false,
+        code: 'control_mission_not_found',
+        reason: '权限拒绝：后台事件 Turn 无法核验目标 Mission 归属，禁止自动暂停，请放入「待你拍板」',
+      }
+    }
+    if (!check.isOwnedBySelfBot) {
+      return {
+        allowed: false,
+        code: 'control_mission_not_owned',
+        reason: '权限拒绝：后台事件 Turn 仅允许暂停本 Bot 归属的 Mission，禁止跨 Bot 操作，请放入「待你拍板」',
+      }
+    }
+    return { allowed: true, autoHandled: true }
+  }
+
+  if (input.toolName === 'pause_task_delivery') {
+    const check = input.pauseTaskDelivery
+    if (check === undefined || !check.exists) {
+      return {
+        allowed: false,
+        code: 'pause_task_delivery_not_found',
+        reason: '权限拒绝：后台事件 Turn 无法核验目标任务状态，禁止自动暂停交付托管，请放入「待你拍板」',
+      }
+    }
+    if (!check.isOwnedBySelfBot) {
+      return {
+        allowed: false,
+        code: 'pause_task_delivery_not_owned',
+        reason: '权限拒绝：后台事件 Turn 仅允许暂停本 Bot 归属任务的 PR 交付托管，禁止跨 Bot 操作，请放入「待你拍板」',
+      }
+    }
+    if (check.isTainted === true) {
+      return {
+        allowed: false,
+        code: 'pause_task_delivery_tainted_target',
+        reason: '安全拦截：目标任务携带外部污点，禁止在后台事件 Turn 自动暂停交付托管，请放入「待你拍板」',
+      }
+    }
+    return { allowed: true, autoHandled: true }
+  }
+
   return {
     allowed: false,
     code: 'unknown_denied',
@@ -450,6 +421,20 @@ export function createHostEventAutonomyBridge(deps: {
         ...(isTainted ? { isTainted: true } : {}),
       }
     },
+    inspectMissionForEventBrake: async chatId => {
+      const ledger = await readMissionLedger(deps.brokerRoot, chatId).catch(() => null)
+      if (ledger === null) return { exists: false, isOwnedBySelfBot: false }
+      let ownerBotId = ledger.ownerBotId
+      if (ownerBotId === undefined) {
+        const meta = await readChatMeta(deps.brokerRoot, chatId).catch(() => null)
+        ownerBotId = meta?.orchestrator?.botId
+      }
+      return {
+        exists: true,
+        isOwnedBySelfBot: ownerBotId !== undefined && ownerBotId === deps.selfBotId,
+        phase: ledger.phase,
+      }
+    },
     getHourlyUsedCount: () => deps.budgetTracker.countInWindow(deps.selfBotId),
     recordAutoAction: () => deps.budgetTracker.record(deps.selfBotId),
   }
@@ -540,6 +525,79 @@ export async function authorizeEventSendToTask(args: {
       ...(inspected.isTainted === true ? { isTainted: true } : {}),
       ...(args.requestedTaskIntent !== undefined ? { requestedTaskIntent: args.requestedTaskIntent } : {}),
       ...(args.authorizeMissionStart === true ? { authorizeMissionStart: true } : {}),
+    },
+  })
+}
+
+export async function authorizeEventControlMission(args: {
+  ctx: { origin: HostTurnOrigin; taintSources?: readonly string[]; autoChainDepth?: number }
+  eventAutonomy?: HostEventAutonomyBridge
+  turnUsed: number
+  chatId: string
+  action: string
+}): Promise<EventTurnL0AuthDecision> {
+  if (args.ctx.origin !== 'event') return { allowed: true, autoHandled: false }
+  const bridge = args.eventAutonomy
+  const inspected =
+    args.action === 'pause' && bridge?.inspectMissionForEventBrake !== undefined
+      ? await bridge.inspectMissionForEventBrake(args.chatId)
+      : { exists: false, isOwnedBySelfBot: false }
+  return evaluateEventTurnL0Action({
+    origin: args.ctx.origin,
+    toolName: 'control_mission',
+    ...(args.ctx.taintSources !== undefined ? { taintSources: args.ctx.taintSources } : {}),
+    ...(args.ctx.autoChainDepth !== undefined ? { autoChainDepth: args.ctx.autoChainDepth } : {}),
+    botAutonomy: bridge?.getBotAutonomy() ?? 'l0',
+    projectAutonomy: 'l0',
+    targetNode: { isLocal: true, role: 'root' },
+    turnUsed: args.turnUsed,
+    botHourlyUsed: bridge?.getHourlyUsedCount() ?? 0,
+    controlMission: {
+      action: args.action,
+      exists: inspected.exists,
+      isOwnedBySelfBot: inspected.isOwnedBySelfBot,
+    },
+  })
+}
+
+export async function authorizeEventPauseTaskDelivery(args: {
+  ctx: { origin: HostTurnOrigin; taintSources?: readonly string[]; autoChainDepth?: number }
+  eventAutonomy?: HostEventAutonomyBridge
+  turnUsed: number
+  scope: HostAgentScope
+  chatId: string
+  deviceId?: string
+}): Promise<EventTurnL0AuthDecision> {
+  if (args.ctx.origin !== 'event') return { allowed: true, autoHandled: false }
+  const bridge = args.eventAutonomy
+  const targetNode =
+    bridge !== undefined
+      ? bridge.resolveTargetNode(args.deviceId)
+      : args.deviceId !== undefined
+        ? { isLocal: false, role: 'unknown' as const, deviceId: args.deviceId }
+        : { isLocal: true, role: 'root' as const }
+  const inspected =
+    bridge !== undefined
+      ? await bridge.inspectTaskForEventSend(args.chatId, args.scope, args.deviceId)
+      : { exists: false, isOwnedBySelfBot: false }
+  const projectAutonomy =
+    bridge !== undefined && inspected.projectPath !== undefined
+      ? await bridge.getProjectAutonomy(inspected.projectPath, args.deviceId)
+      : 'l0'
+  return evaluateEventTurnL0Action({
+    origin: args.ctx.origin,
+    toolName: 'pause_task_delivery',
+    ...(args.ctx.taintSources !== undefined ? { taintSources: args.ctx.taintSources } : {}),
+    ...(args.ctx.autoChainDepth !== undefined ? { autoChainDepth: args.ctx.autoChainDepth } : {}),
+    botAutonomy: bridge?.getBotAutonomy() ?? 'l0',
+    projectAutonomy,
+    targetNode,
+    turnUsed: args.turnUsed,
+    botHourlyUsed: bridge?.getHourlyUsedCount() ?? 0,
+    pauseTaskDelivery: {
+      exists: inspected.exists,
+      isOwnedBySelfBot: inspected.isOwnedBySelfBot,
+      ...(inspected.isTainted === true ? { isTainted: true } : {}),
     },
   })
 }

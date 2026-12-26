@@ -450,6 +450,32 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
+    pauseTaskDelivery: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return {
+          ok: false,
+          paused: false,
+          chatId: input.chatId,
+          code: 'unavailable',
+          message: '暂不支持跨设备暂停 PR 交付托管，请在本机节点操作',
+        }
+      }
+      const res = await deps.taskBridge.pauseTaskDelivery({
+        chatId: input.chatId,
+        scope: input.scope,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      })
+      if (res.ok && res.paused) {
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: deps.now().toISOString(),
+          kind: 'task',
+          refId: input.chatId,
+          line: `已暂停任务 ${input.chatId} 的 PR 交付托管${input.reason ? `（原因：${input.reason}）` : ''}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+        })
+      }
+      return res
+    },
     setTaskConfirmationState: input =>
       applyTaskConfirmationState(
         {

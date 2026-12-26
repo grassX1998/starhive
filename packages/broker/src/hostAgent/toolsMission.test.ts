@@ -97,7 +97,7 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
 
     expect([...byName.keys()]).toEqual(['get_mission', 'list_missions', 'control_mission'])
     expect(byName.has('create_mission')).toBe(false)
-    expect(byName.get('control_mission')?.allowInEventTurn).toBe(false)
+    expect(byName.get('control_mission')?.allowInEventTurn).toBe('l0_guarded')
     expect(byName.get('get_mission')?.allowInEventTurn).toBe(true)
     expect(byName.get('list_missions')?.allowInEventTurn).toBe(true)
   })
@@ -249,8 +249,45 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     expect(prefix).not.toContain('create_mission')
     expect(prefix).toContain('propose_mission')
     expect(prefix).toContain('authorizeMissionStart')
-    expect(prefix).toContain('control_mission')
+    expect(prefix).toContain('control_mission(action="pause")')
+    expect(prefix).toContain('pause_task_delivery')
+    expect(prefix).toContain('stop_task')
     expect(prefix).toContain('upsert_task_trigger')
+  })
+
+  it('enforces DAG static guardrails in MissionService.createMission (AC-5)', async () => {
+    const { service } = await createFixture()
+    await expect(
+      service.createMission({
+        goal: '并发 inplace 冲突测试',
+        stages: [
+          { id: 'a', title: 'A', prompt: 'p1', projectPath: '/repo/app', workspaceMode: 'inplace' },
+          { id: 'b', title: 'B', prompt: 'p2', projectPath: '/repo/app', workspaceMode: 'inplace', allowParallelRoot: true },
+        ],
+      }),
+    ).rejects.toThrow(/并发 inplace 写阶段/)
+
+    await expect(
+      service.createMission({
+        goal: '敏感并行根未显式声明测试',
+        deliveryOverride: { autoMerge: true },
+        stages: [
+          { id: 'a', title: 'A', prompt: 'p1', projectPath: '/repo/app' },
+          { id: 'b', title: 'B', prompt: 'p2', projectPath: '/repo/app' },
+        ],
+      }),
+    ).rejects.toThrow(/allowParallelRoot/)
+
+    const warned = await service.createMission({
+      goal: '普通非首根告警测试',
+      autoStart: false,
+      stages: [
+        { id: 'a', title: 'A', prompt: 'p1', projectPath: '/repo/app' },
+        { id: 'b', title: 'B', prompt: 'p2', projectPath: '/repo/app' },
+      ],
+    })
+    expect(warned.warnings).toHaveLength(1)
+    expect(warned.warnings?.[0]).toContain('b')
   })
 
   it('inherits ownerBotId/parentTaskId/selfDeviceId on stage tasks, gates 0-Token idle, and forwards parentTaskId in decisions', async () => {

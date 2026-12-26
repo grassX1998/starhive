@@ -116,6 +116,7 @@ const CORE_CONTROL_TOOL_NAMES: readonly string[] = [
   'send_to_task',
   'stop_task',
   'reopen_task',
+  'pause_task_delivery',
   'resume_task_delivery',
   'merge_task_local',
   'list_pending_decisions',

@@ -42,7 +42,10 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
-import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
+import type {
+  HostPauseTaskDeliveryResult,
+  HostResumeTaskDeliveryResult,
+} from './taskBridgeHelpers.js'
 import type { HostPromoteTaskWorkspaceResult } from './taskPromoteBridge.js'
 import type {
   UpsertTaskTriggerContext,
@@ -151,6 +154,11 @@ export interface HostEventAutonomyBridge {
     workspaceMode?: string
     readonly?: boolean
     isTainted?: boolean
+  }>
+  inspectMissionForEventBrake?(chatId: string): Promise<{
+    exists: boolean
+    isOwnedBySelfBot: boolean
+    phase?: string
   }>
   getHourlyUsedCount(): number
   recordAutoAction(): void
@@ -302,6 +310,12 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     reason?: string
   }): Promise<HostResumeTaskDeliveryResult>
+  pauseTaskDelivery?(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    reason?: string
+  }): Promise<HostPauseTaskDeliveryResult>
   setTaskConfirmationState(input: {
     deviceId?: string
     chatId: string

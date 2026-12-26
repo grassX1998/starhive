@@ -18,6 +18,7 @@ import {
 import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
 import { BLUEPRINT_REF_TOOL_SCHEMA, parseBlueprintRef } from './blueprintRefPrompt.js'
 import { formatEngineParamDescription } from './engineGuard.js'
+import { buildDeliveryControlTools } from './toolsDelivery.js'
 import { asEngine, asNonEmptyStringRecord, asString, asTaskNotifyPolicy, type HostToolsBackend } from './toolsShared.js'
 import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
@@ -81,9 +82,9 @@ const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
 export function buildScopedControlTools(
   scope: HostAgentScope,
   backend: HostToolsBackend,
-  options: { isRemoteDelegatedTurn?: boolean } = {},
+  options: { isRemoteDelegatedTurn?: boolean; turnL0Counter?: { used: number } } = {},
 ): HostToolDefinition[] {
-  let turnL0Actions = 0
+  const turnL0Counter = options.turnL0Counter ?? { used: 0 }
   const engineParamDescription = formatEngineParamDescription(backend.getDefaultEngine?.() ?? DEFAULT_ENGINE)
   const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
     if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
@@ -176,7 +177,7 @@ export function buildScopedControlTools(
         const blueprintParsed = parseBlueprintRef(input.blueprintRef)
         if (!blueprintParsed.ok) return { text: blueprintParsed.error, isError: true }
         const l0Auth = await authorizeEventCreateTask({
-          ctx, turnUsed: turnL0Actions, projectPath,
+          ctx, turnUsed: turnL0Counter.used, projectPath,
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
           ...(deviceId !== undefined ? { deviceId } : {}),
           ...(taskIntent !== undefined ? { taskIntent } : {}),
@@ -204,7 +205,7 @@ export function buildScopedControlTools(
           ...(blueprintParsed.value !== undefined ? { blueprintRef: blueprintParsed.value } : {}),
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
-        if (isL0Auto) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
+        if (isL0Auto) { turnL0Counter.used += 1; backend.eventAutonomy?.recordAutoAction() }
         const ideaId = asString(input.ideaId)
         if (ideaId !== undefined) {
           const link = { chatId: res.chatId, ...(res.deviceId !== undefined ? { deviceId: res.deviceId } : {}) }
@@ -307,7 +308,7 @@ export function buildScopedControlTools(
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const taskIntent = asTaskIntent(input.taskIntent)
         const l0Auth = await authorizeEventSendToTask({
-          ctx, turnUsed: turnL0Actions, scope, chatId,
+          ctx, turnUsed: turnL0Counter.used, scope, chatId,
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
           ...(deviceId !== undefined ? { deviceId } : {}),
           ...(taskIntent !== undefined ? { requestedTaskIntent: taskIntent } : {}),
@@ -322,7 +323,7 @@ export function buildScopedControlTools(
           ...(authorizeMissionStart ? { authorizeMissionStart: true } : {}),
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
-        if (isL0Auto && res.ok) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
+        if (isL0Auto && res.ok) { turnL0Counter.used += 1; backend.eventAutonomy?.recordAutoAction() }
         return { text: JSON.stringify(res), ...(isL0Auto && res.ok ? { autoHandled: true } : {}) }
       },
     },
@@ -453,37 +454,7 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
-    {
-      name: 'resume_task_delivery',
-      description: '恢复已暂停（paused）任务的 PR 自动交付托管。',
-      inputSchema: {
-        type: 'object',
-        required: ['chatId'],
-        properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          chatId: { type: 'string' },
-          reason: { type: 'string', description: '恢复原因（用于审计）' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'mutation',
-      allowInEventTurn: false,
-      execute: async input => {
-        const deviceId = asString(input.deviceId)
-        const denied = denyRemoteWrite(deviceId)
-        if (denied !== null) return denied
-        const chatId = asString(input.chatId)
-        if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
-        const reason = asString(input.reason)
-        const res = await backend.resumeTaskDelivery({
-          ...(deviceId !== undefined ? { deviceId } : {}),
-          chatId,
-          scope,
-          ...(reason !== undefined ? { reason } : {}),
-        })
-        return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
-      },
-    },
+    ...buildDeliveryControlTools(scope, backend, { ...options, turnL0Counter }),
     ...buildWorkspaceControlTools(scope, backend, options),
     {
       name: 'answer_task_decision',

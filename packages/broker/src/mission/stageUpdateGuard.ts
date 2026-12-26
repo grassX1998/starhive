@@ -88,6 +88,7 @@ export function isStageDefinitionEqual(
     existing.prompt === resolveMissionStagePrompt(incoming) &&
     existing.projectPath === incoming.projectPath &&
     sameStringArray(existing.dependsOn, incoming.dependsOn ?? []) &&
+    existing.allowParallelRoot === incoming.allowParallelRoot &&
     existing.advanceOn === resolveMissionStageAdvanceOn(incoming) &&
     sameTimeGate(existing.timeGate, incoming.timeGate) &&
     sameDeliveryOverride(existing.deliveryOverride, incoming.deliveryOverride) &&
@@ -110,6 +111,9 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
     prompt: resolveMissionStagePrompt(input),
     projectPath: input.projectPath,
     dependsOn: input.dependsOn ? [...input.dependsOn] : [],
+    ...(input.allowParallelRoot !== undefined
+      ? { allowParallelRoot: input.allowParallelRoot }
+      : {}),
     status: 'pending',
     advanceOn: resolveMissionStageAdvanceOn(input),
     ...(input.timeGate !== undefined ? { timeGate: input.timeGate } : {}),
@@ -134,6 +138,7 @@ export interface PlannedMissionStagesUpdate {
   removedStageIds: string[]
   unbindChatIds: string[]
   changedStagesForAuth: MissionStageInput[]
+  dagWarnings?: string[]
 }
 
 function resolveNextAcceptanceCriteria(
@@ -235,7 +240,20 @@ export function planMissionStageUpdates(
   }
 
   const dag = validateMissionStagesDag(
-    syncedIncoming.map(stage => ({ id: stage.id, dependsOn: stage.dependsOn ?? [] })),
+    syncedIncoming.map(stage => ({
+      id: stage.id,
+      dependsOn: stage.dependsOn ?? [],
+      ...(stage.kind !== undefined ? { kind: stage.kind } : {}),
+      projectPath: stage.projectPath,
+      ...(stage.workspaceMode !== undefined ? { workspaceMode: stage.workspaceMode } : {}),
+      ...(stage.allowParallelRoot !== undefined
+        ? { allowParallelRoot: stage.allowParallelRoot }
+        : {}),
+      ...(stage.deliveryOverride !== undefined ? { deliveryOverride: stage.deliveryOverride } : {}),
+    })),
+    current.deliveryOverride !== undefined
+      ? { missionDeliveryOverride: current.deliveryOverride }
+      : undefined,
   )
   if (!dag.ok) {
     throw new BrokerRequestError('BAD_REQUEST', dag.error)
@@ -314,5 +332,6 @@ export function planMissionStageUpdates(
     removedStageIds,
     unbindChatIds,
     changedStagesForAuth,
+    ...(dag.warnings !== undefined && dag.warnings.length > 0 ? { dagWarnings: dag.warnings } : {}),
   }
 }

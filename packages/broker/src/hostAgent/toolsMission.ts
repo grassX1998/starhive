@@ -5,12 +5,17 @@ import {
   type MissionPhase,
 } from '@starhive/protocol'
 
+import { authorizeEventControlMission } from './eventAutonomy.js'
 import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-export function buildMissionControlTools(backend: HostToolsBackend): HostToolDefinition[] {
+export function buildMissionControlTools(
+  backend: HostToolsBackend,
+  options: { turnL0Counter?: { used: number } } = {},
+): HostToolDefinition[] {
   const bridge = backend.missions
   if (bridge === undefined) return []
+  const turnL0Counter = options.turnL0Counter ?? { used: 0 }
 
   return [
     {
@@ -97,8 +102,8 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
         additionalProperties: false,
       },
       resultKind: 'safe_mutation',
-      allowInEventTurn: false,
-      execute: async input => {
+      allowInEventTurn: 'l0_guarded',
+      execute: async (input, ctx) => {
         const chatId = asString(input.chatId)
         const actionRaw = asString(input.action)
         if (chatId === undefined || actionRaw === undefined) {
@@ -115,6 +120,17 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
         if (action === 'skip_stage' && stageId === undefined) {
           return { text: 'action=skip_stage 时必须提供 stageId', isError: true }
         }
+        const l0Auth = await authorizeEventControlMission({
+          ctx,
+          turnUsed: turnL0Counter.used,
+          chatId,
+          action,
+          ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
+        })
+        if (!l0Auth.allowed) {
+          return { text: l0Auth.reason, isError: true }
+        }
+        const isL0Auto = l0Auth.autoHandled
         const reason = asString(input.reason)
         const retryFailedStages =
           typeof input.retryFailedStages === 'boolean' ? input.retryFailedStages : undefined
@@ -125,7 +141,14 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
           ...(stageId !== undefined ? { stageId } : {}),
           ...(retryFailedStages !== undefined ? { retryFailedStages } : {}),
         })
-        return { text: JSON.stringify({ ok: true, ...res }, null, 2) }
+        if (isL0Auto) {
+          turnL0Counter.used += 1
+          backend.eventAutonomy?.recordAutoAction()
+        }
+        return {
+          text: JSON.stringify({ ok: true, ...res }, null, 2),
+          ...(isL0Auto ? { autoHandled: true } : {}),
+        }
       },
     },
   ]

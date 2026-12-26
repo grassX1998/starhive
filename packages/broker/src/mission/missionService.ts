@@ -40,6 +40,7 @@ import {
   readMissionLedger,
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
+import type { Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { areStageArtifactsEqual, extractStageArtifactsFromDetail } from './contextBuilder.js'
@@ -82,6 +83,7 @@ export interface CreateMissionResult {
   chatId: string
   ledger: MissionLedger
   progress: MissionProgress
+  warnings?: string[]
 }
 
 export interface MissionServiceDeps {
@@ -90,6 +92,7 @@ export interface MissionServiceDeps {
   hostname?: string
   runner: MissionRunner
   getChat: () => ChatManager | null
+  logger?: Logger
   getBotDefaultEngine?: (botId?: string) => EngineName | undefined
   listRelatedTriggers?: (chatIds: ReadonlySet<string>) => TaskTriggerRecord[]
   listManagedProjects?: () => string[]
@@ -147,10 +150,26 @@ export class MissionService {
       primaryProjectPath,
     })
     const dag = validateMissionStagesDag(
-      effectiveStages.map(s => ({ id: s.id, dependsOn: s.dependsOn ?? [] })),
+      effectiveStages.map(s => ({
+        id: s.id,
+        dependsOn: s.dependsOn ?? [],
+        ...(s.kind !== undefined ? { kind: s.kind } : {}),
+        projectPath: s.projectPath,
+        ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+        ...(s.allowParallelRoot !== undefined ? { allowParallelRoot: s.allowParallelRoot } : {}),
+        ...(s.deliveryOverride !== undefined ? { deliveryOverride: s.deliveryOverride } : {}),
+      })),
+      input.deliveryOverride !== undefined
+        ? { missionDeliveryOverride: input.deliveryOverride }
+        : undefined,
     )
     if (!dag.ok) {
       throw new BrokerRequestError('BAD_REQUEST', dag.error)
+    }
+    if (dag.warnings !== undefined && dag.warnings.length > 0) {
+      this.deps.logger?.warn(
+        `mission.create DAG 静态风险告警 (goal=${goal.slice(0, 60)}): ${dag.warnings.join('；')}`,
+      )
     }
     let normalizedAcceptanceCriteria: MissionAcceptanceCriterion[] | undefined
     if (input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0) {
@@ -298,6 +317,7 @@ export class MissionService {
         chatId: created.chatId,
         ledger: finalLedger,
         progress: computeMissionProgress(finalLedger),
+        ...(dag.warnings !== undefined && dag.warnings.length > 0 ? { warnings: dag.warnings } : {}),
       }
     } finally {
       if (ownerPlanChatId !== undefined) {
@@ -449,6 +469,11 @@ export class MissionService {
         }
       },
     })
+    if (updated.warnings !== undefined && updated.warnings.length > 0) {
+      this.deps.logger?.warn(
+        `mission.updateStages DAG 静态风险告警 (chatId=${input.chatId}): ${updated.warnings.join('；')}`,
+      )
+    }
     return {
       chatId: input.chatId,
       ledger: updated.ledger,
