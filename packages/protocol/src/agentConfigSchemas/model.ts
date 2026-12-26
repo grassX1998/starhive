@@ -78,6 +78,7 @@ export const modelCatalogSchema = z
     codex: z.array(modelEntrySchema).max(256).optional(),
     opencode: z.array(modelEntrySchema).max(256).optional(),
     dsh: z.array(modelEntrySchema).max(256).optional(),
+    omo: z.array(modelEntrySchema).max(256).optional(),
   })
   .strict()
 
@@ -133,6 +134,7 @@ export const engineAuthMapSchema = z
     codex: engineAuthConfigSchema.optional(),
     opencode: engineAuthConfigSchema.optional(),
     dsh: engineAuthConfigSchema.optional(),
+    omo: engineAuthConfigSchema.optional(),
   })
   .strict()
 
@@ -162,6 +164,7 @@ export const engineVersionTargetMapSchema = z
     opencode: engineVersionTargetSchema.optional(),
     agy: engineVersionTargetSchema.optional(),
     dsh: engineVersionTargetSchema.optional(),
+    omo: engineVersionTargetSchema.optional(),
   })
   .strict()
 
@@ -199,6 +202,7 @@ export const instructionsObjectSchema = z
         opencode: engineAppendSchema.optional(),
         agy: engineAppendSchema.optional(),
         dsh: engineAppendSchema.optional(),
+        omo: engineAppendSchema.optional(),
       })
       .strict()
       .optional(),
@@ -341,15 +345,11 @@ export type DeviceOverride = z.infer<typeof deviceOverrideSchema>
 /** agentConfig.v4：内置 Skill 按插件开关与启停配置（缺省 = 全部启用）。 */
 export const builtinSkillEngineSettingSchema = z.object({ enabled: z.boolean() }).strict()
 
-export const builtinSkillEnginesMapSchema = z
-  .object({
-    claude: builtinSkillEngineSettingSchema.optional(),
-    codex: builtinSkillEngineSettingSchema.optional(),
-    opencode: builtinSkillEngineSettingSchema.optional(),
-    agy: builtinSkillEngineSettingSchema.optional(),
-    dsh: builtinSkillEngineSettingSchema.optional(),
-  })
-  .strict()
+export const builtinSkillEnginesMapSchema = z.object({
+  claude: builtinSkillEngineSettingSchema.optional(), codex: builtinSkillEngineSettingSchema.optional(),
+  opencode: builtinSkillEngineSettingSchema.optional(), agy: builtinSkillEngineSettingSchema.optional(),
+  dsh: builtinSkillEngineSettingSchema.optional(), omo: builtinSkillEngineSettingSchema.optional(),
+}).strict()
 
 export const builtinSkillSettingSchema = z
   .object({ enabled: z.boolean().optional(), engines: builtinSkillEnginesMapSchema.optional() })
@@ -361,20 +361,13 @@ export const builtinSkillsConfigSchema = z.record(nonEmptyStringSchema.max(128),
 
 export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
 
-export const effectiveBuiltinSkillSchema = z
-  .object({
-    enabled: z.boolean(),
-    engines: z
-      .object({
-        claude: z.boolean().optional(),
-        codex: z.boolean().optional(),
-        opencode: z.boolean().optional(),
-        agy: z.boolean().optional(),
-        dsh: z.boolean().optional(),
-      })
-      .strict(),
-  })
-  .strict()
+export const effectiveBuiltinSkillSchema = z.object({
+  enabled: z.boolean(),
+  engines: z.object({
+    claude: z.boolean().optional(), codex: z.boolean().optional(), opencode: z.boolean().optional(),
+    agy: z.boolean().optional(), dsh: z.boolean().optional(), omo: z.boolean().optional(),
+  }).strict(),
+}).strict()
 
 export type EffectiveBuiltinSkill = z.infer<typeof effectiveBuiltinSkillSchema>
 
@@ -397,6 +390,7 @@ export const engineAutoUpdateConfigSchema = z
         opencode: engineAutoUpdateEngineSchema.optional(),
         agy: engineAutoUpdateEngineSchema.optional(),
         dsh: engineAutoUpdateEngineSchema.optional(),
+        omo: engineAutoUpdateEngineSchema.optional(),
       })
       .strict()
       .optional(),

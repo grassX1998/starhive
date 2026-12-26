@@ -47,35 +47,55 @@ const expectedBins: Record<string, Partial<Record<EnginePlatform, string>>> = {
     'darwin-x64': 'antigravity',
     'win32-x64': 'antigravity.exe',
   },
+  omo: {
+    'linux-x64': 'omo',
+    'darwin-arm64': 'omo',
+    'darwin-x64': 'omo',
+    'win32-x64': 'omo.exe',
+  },
 }
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
-  it('覆盖全部内置锁表引擎 × 对应平台（agy 含 win32-x64，dsh 走系统 CLI 无内置锁表）', () => {
-    expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
+  it('覆盖全部内置锁表引擎 × 对应平台（agy/omo 含 win32-x64，dsh 走系统 CLI 无内置锁表）', () => {
+    expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'])
     expect(DEFAULT_ENGINE).toBe('agy')
-    expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode', 'dsh'])
+    expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode', 'dsh', 'omo'])
     expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'])
-    expect(Object.keys(ENGINE_LOCK)).toEqual(['agy', 'claude', 'codex', 'opencode'])
+    expect(Object.keys(ENGINE_LOCK)).toEqual(['agy', 'claude', 'codex', 'opencode', 'omo'])
     expect(Object.keys(ENGINE_LOCK.agy)).toEqual([...ENGINE_PLATFORMS])
+    expect(Object.keys(ENGINE_LOCK.omo!)).toEqual([...ENGINE_PLATFORMS])
     for (const engine of ['claude', 'codex', 'opencode'] as const) {
       expect(Object.keys(ENGINE_LOCK[engine])).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
       expect(getEngineLockEntry(engine, 'win32-x64')).toBeUndefined()
     }
     expect(getEngineLockEntry('dsh', 'linux-x64')).toBeUndefined()
     expect(getEngineLockEntry('agy', 'win32-x64')).toEqual(ENGINE_LOCK.agy['win32-x64'])
+    expect(getEngineLockEntry('omo', 'linux-x64')).toEqual(ENGINE_LOCK.omo?.['linux-x64'])
+    expect(getEngineLockEntry('omo', 'win32-x64')).toEqual(ENGINE_LOCK.omo?.['win32-x64'])
   })
 
   it('托管/系统引擎判定与 schema', () => {
     expect(isManagedEngine('claude')).toBe(true)
     expect(isManagedEngine('dsh')).toBe(true)
+    expect(isManagedEngine('omo')).toBe(true)
     expect(isManagedEngine('agy')).toBe(false)
     expect(isSystemEngine('agy')).toBe(true)
     expect(isSystemEngine('codex')).toBe(false)
     expect(isSystemEngine('dsh')).toBe(false)
+    expect(isSystemEngine('omo')).toBe(false)
     expect(managedEngineNameSchema.safeParse('agy').success).toBe(false)
     expect(managedEngineNameSchema.safeParse('opencode').success).toBe(true)
     expect(managedEngineNameSchema.safeParse('dsh').success).toBe(true)
+    expect(managedEngineNameSchema.safeParse('omo').success).toBe(true)
+    expect(
+      isAllowedEngineTarballUrl(
+        'omo',
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-linux-x64',
+      ),
+    ).toBe(true)
+    expect(isAllowedEngineTarballUrl('omo', 'https://get.omo.dev/channels/latest')).toBe(true)
+    expect(isAllowedEngineTarballUrl('omo', 'https://evil.example.com/omo')).toBe(false)
     expect(
       engineStatusOf(
         {
@@ -100,7 +120,7 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
     expect(entry.bin).toBe(expectedBins[engine]![platform])
     expect(entry.version).toMatch(/^\d+\.\d+\.\d+$/)
     expect(entry.unpackedSize).toBeGreaterThan(0)
-    expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]+={0,2}$/)
+    expect(entry.integrity).toMatch(/^(sha512|sha256)-[A-Za-z0-9+/]+={0,2}$/)
     expect(isAllowedEngineTarballUrl(engine, entry.tarballUrl)).toBe(true)
   })
 

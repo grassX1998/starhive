@@ -406,4 +406,42 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     expect(manager.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
     expect(manager.installed('claude')).toEqual(managedBin)
   })
+
+  it('支持 sha256- SRI 校验与非 .exe POSIX 单文件原生二进制（chmod 0o755）', async () => {
+    const root = await tempDir()
+    const payload = Buffer.from('#!/bin/sh\necho "omo 5.1.193"\n', 'utf8')
+    const sha256Sri = `sha256-${createHash('sha256').update(payload).digest('base64')}`
+
+    const { baseUrl } = await serveTarballs({
+      '/omo-linux-x64': payload,
+    })
+
+    const lock = {
+      omo: {
+        'linux-x64': {
+          version: '5.1.193',
+          tarballUrl: `${baseUrl}/omo-linux-x64`,
+          integrity: sha256Sri,
+          bin: 'omo',
+          unpackedSize: payload.byteLength,
+        },
+      },
+    }
+
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+
+    await manager.ensure('omo', '5.1.193')
+    await manager.waitForIdle()
+    expect(manager.statusOf('omo')).toEqual({ status: 'ready', activeVersion: '5.1.193' })
+    const installed = manager.installed('omo')
+    expect(installed?.version).toBe('5.1.193')
+    expect(installed?.binPath.endsWith('/omo')).toBe(true)
+    expect(await isExecutable(installed!.binPath)).toBe(true)
+  })
 })

@@ -35,11 +35,12 @@ const MAX_RAW_EXCERPT_CHARS = 4_000
  * 若所有异构引擎均不可用，最后才优雅降级回作者自身引擎并显式标注。
  */
 export const HETEROGENEOUS_ENGINE_PREFERENCE: Record<ChatEngine, readonly ChatEngine[]> = {
-  claude: ['codex', 'agy', 'opencode', 'dsh'],
-  codex: ['claude', 'agy', 'opencode', 'dsh'],
-  agy: ['claude', 'codex', 'opencode', 'dsh'],
-  opencode: ['claude', 'codex', 'agy', 'dsh'],
-  dsh: ['claude', 'codex', 'agy', 'opencode'],
+  claude: ['codex', 'agy', 'opencode', 'dsh', 'omo'],
+  codex: ['claude', 'agy', 'opencode', 'dsh', 'omo'],
+  agy: ['claude', 'codex', 'opencode', 'dsh', 'omo'],
+  opencode: ['claude', 'codex', 'agy', 'dsh', 'omo'],
+  dsh: ['claude', 'codex', 'agy', 'opencode', 'omo'],
+  omo: ['codex', 'agy', 'opencode', 'dsh', 'claude'],
 }
 
 export interface SelectedReviewerEngine {
@@ -90,7 +91,7 @@ function isUnavailable(
 
 /** 为各引擎选择最严格的只读 ChatMode。 */
 export function readOnlyModeForEngine(engine: ChatEngine): ChatMode {
-  return engine === 'codex' ? 'read-only' : 'plan'
+  return engine === 'codex' || engine === 'omo' ? 'read-only' : 'plan'
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   systemSkillsFingerprintData,
   utf8ByteLength,
   type EffectiveAgentConfig,
+  type EngineName,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -88,7 +89,7 @@ function readyEngines(
 function fakeEngines(
   overrides: Partial<
     Record<
-      'claude' | 'codex' | 'opencode' | 'agy' | 'dsh',
+      EngineName,
       { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string; error?: string }
     >
   >,

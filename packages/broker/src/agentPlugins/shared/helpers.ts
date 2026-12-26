@@ -26,7 +26,7 @@ const UNCONFIGURED_FALLBACK_MODEL = {
 /** 为多 Provider（除 legacy magpie 保持旧名外）生成环境变量名。 */
 export function providerEnvKey(
   providerId: string,
-  engine: 'codex' | 'opencode' | 'dsh',
+  engine: 'codex' | 'opencode' | 'dsh' | 'omo',
 ): string {
   if (providerId === 'magpie') return engine === 'opencode' ? 'MAGPIE_KEY' : 'MAGPIE_API_KEY'
   const safe = providerId
@@ -216,7 +216,7 @@ export function resolveProviderBaseUrl(provider: ProviderConfig, engine: Managed
   if (engine === 'codex') {
     return provider.openaiBaseUrl ?? provider.baseUrl
   }
-  if (engine === 'dsh') {
+  if (engine === 'dsh' || engine === 'omo') {
     const protocols = provider.protocols
     if (
       protocols !== undefined &&

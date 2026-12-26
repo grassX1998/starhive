@@ -9,6 +9,7 @@ import { connect as tlsConnect } from 'node:tls'
 import { isAllowedEngineTarballUrl, type EngineLockEntry, type EngineName } from '@starhive/protocol'
 
 import { isNoProxyMatch } from '../shared/httpProxy.js'
+import type { DecodedIntegrity } from './installerFs.js'
 
 const MAX_REDIRECTS = 5
 const MIN_DOWNLOAD_LIMIT = 64 * 1024 * 1024
@@ -16,13 +17,17 @@ const MIN_DOWNLOAD_LIMIT = 64 * 1024 * 1024
 const ALLOWED_REDIRECT_HOSTS = new Set([
   'registry.npmjs.org',
   'storage.googleapis.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'get.omo.dev',
 ])
 
 export interface EngineDownloadOptions {
   engine: EngineName
   entry: EngineLockEntry
   destPath: string
-  expectedSha512: Buffer
+  expectedIntegrity: DecodedIntegrity
   downloadTimeoutMs: number
   maxDownloadFactor: number
   allowTestUrls: boolean
@@ -99,7 +104,7 @@ function connectViaHttpProxy(
 }
 
 /**
- * 流式下载引擎 tarball，边下边算 sha512 并校验 integrity；
+ * 流式下载引擎归档或单文件二进制，边下边算 sha512/sha256 并校验 integrity；
  * 支持 HTTP CONNECT 代理隧道与官方域名白名单内的重定向跟随。
  */
 export async function downloadEngineTarball(
@@ -107,7 +112,7 @@ export async function downloadEngineTarball(
   redirectCount = 0,
   currentUrl = options.entry.tarballUrl,
 ): Promise<void> {
-  const { engine, entry, destPath, expectedSha512, downloadTimeoutMs, maxDownloadFactor, allowTestUrls } =
+  const { engine, entry, destPath, expectedIntegrity, downloadTimeoutMs, maxDownloadFactor, allowTestUrls } =
     options
   const url = new URL(currentUrl)
   if (!allowTestUrls) {
@@ -151,7 +156,7 @@ export async function downloadEngineTarball(
   }
 
   const redirectTarget = await new Promise<string | null>((resolvePromise, rejectPromise) => {
-    const hash = createHash('sha512')
+    const hash = createHash(expectedIntegrity.algorithm)
     const stream = createWriteStream(destPath, { mode: 0o600 })
     let settled = false
     let received = 0
@@ -246,7 +251,10 @@ export async function downloadEngineTarball(
       response.on('end', () => {
         if (settled) return
         const actual = hash.digest()
-        if (actual.length !== expectedSha512.length || !timingSafeEqual(actual, expectedSha512)) {
+        if (
+          actual.length !== expectedIntegrity.digest.length ||
+          !timingSafeEqual(actual, expectedIntegrity.digest)
+        ) {
           stream.destroy()
           fail(
             options.createError('INTERNAL', `engine integrity mismatch for ${engine} ${entry.version}`),

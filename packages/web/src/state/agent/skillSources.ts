@@ -1,13 +1,9 @@
-import type { AgentConfig, EngineUseMap, SkillRepoSource } from '@starhive/protocol'
+import { ENGINE_NAMES, type AgentConfig, type EngineUseMap, type SkillRepoSource } from '@starhive/protocol'
 
 export function defaultSkillSourceEngines(): EngineUseMap {
-  return {
-    claude: { enabled: true },
-    codex: { enabled: true },
-    opencode: { enabled: true },
-    dsh: { enabled: true },
-    agy: { enabled: true },
-  }
+  return Object.fromEntries(
+    ENGINE_NAMES.map(engine => [engine, { enabled: true }]),
+  ) as EngineUseMap
 }
 
 export function skillSourceTokenSecretId(sourceId: string): string {

@@ -48,6 +48,7 @@ function missingEngines(): EngineStatusMap {
     opencode: { status: 'missing' },
     agy: { status: 'missing' },
     dsh: { status: 'missing' },
+    omo: { status: 'missing' },
   }
 }
 
