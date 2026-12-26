@@ -10,6 +10,7 @@ import {
   type HostBridgeSnapshot,
   type PageBridgeHandlers,
 } from './pageBridge'
+import { extractPageBadgeValue } from './useBotUiPages'
 
 function makeSnapshot(): HostBridgeSnapshot {
   return {
@@ -316,5 +317,64 @@ describe('pageBridge', () => {
       'ui.rollback',
       'ui.deletePage',
     ])
+  })
+
+  it('BotRpcClient.ui.readData 本地补全缺失的 json（含 ~900 KB 转义 JSON）并兼容旧 Broker', async () => {
+    const items = Array.from({ length: 15_500 }, (_, i) => ({
+      id: i,
+      note: `item-${i} "quote" \\slash\nnewline`,
+    }))
+    const largeContent = JSON.stringify({ count: items.length, items })
+    expect(largeContent.length).toBeGreaterThan(850 * 1024)
+
+    const legacyParsed = { count: 7, source: 'legacy' }
+    const request = vi.fn(async (_op: string, body: { payload?: { key?: string } }) => {
+      const key = body.payload?.key
+      if (key === 'large.json') {
+        return {
+          key,
+          ext: '.json',
+          content: largeContent,
+          sizeBytes: largeContent.length,
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        }
+      }
+      if (key === 'legacy.json') {
+        return {
+          key,
+          ext: '.json',
+          content: JSON.stringify(legacyParsed),
+          json: legacyParsed,
+          sizeBytes: 30,
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        }
+      }
+      return {
+        key: key ?? 'note.md',
+        ext: '.md',
+        content: '42',
+        sizeBytes: 2,
+        updatedAt: '2026-12-26T00:00:00.000Z',
+      }
+    })
+    const host: ConnChannelHost = {
+      isOpen: () => true,
+      connGen: () => 1,
+      request: request as unknown as ConnChannelHost['request'],
+      emit: vi.fn(),
+    }
+    const client = new BotRpcClient(host)
+
+    const largeRes = await client.ui.readData('bot:starhive', 'large.json')
+    expect(largeRes.content).toBe(largeContent)
+    expect((largeRes.json as { count: number; items: unknown[] }).count).toBe(items.length)
+    expect(extractPageBadgeValue(largeRes)).toBe(items.length)
+
+    const legacyRes = await client.ui.readData('bot:starhive', 'legacy.json')
+    expect(legacyRes.json).toBe(legacyParsed)
+
+    const mdRes = await client.ui.readData('bot:starhive', 'note.md')
+    expect(mdRes.json).toBeUndefined()
+    expect(extractPageBadgeValue(mdRes)).toBe('42')
   })
 })

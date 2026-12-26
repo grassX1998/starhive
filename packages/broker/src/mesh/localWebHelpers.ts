@@ -1,8 +1,14 @@
 import { createHash, X509Certificate } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os'
 import { join } from 'node:path'
 
-import { DEFAULT_WEB_PORT, nodeWebConfigSchema, type NodeWebConfig } from '@starhive/protocol'
+import {
+  DEFAULT_WEB_PORT,
+  nodeWebConfigSchema,
+  type NodeWebConfig,
+  type PairingEndpoint,
+} from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
@@ -12,6 +18,109 @@ const NODE_CONFIG_VERSION = 1
 interface StoredNodeConfig {
   version: number
   web: NodeWebConfig
+}
+
+export function isLoopbackAdvertiseHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return (
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '0:0:0:0:0:0:0:1' ||
+    normalized === '127.0.0.1' ||
+    normalized.startsWith('127.')
+  )
+}
+
+const IGNORED_LAN_IFACE_PATTERN =
+  /^(?:lo\d*|docker\d*|br-|veth|virbr|utun\d*|tailscale\d*|wg\d*|tun\d*|tap\d*|cni|flannel|kube-)/i
+
+function isTailnetCgnatIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  return parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127
+}
+
+function isLinkLocalIpv4(ip: string): boolean {
+  return ip.startsWith('169.254.')
+}
+
+/**
+ * 收集本机可用局域网 IPv4 地址（排除回环、链路本地、Tailnet 100.64.0.0/10 与容器/隧道虚拟网卡），
+ * 最多返回 2 个候选地址以控制二维码载荷体积。
+ */
+export function collectLanIpv4Hosts(
+  ifaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+  maxCount = 2,
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const [name, list] of Object.entries(ifaces)) {
+    if (list === undefined || IGNORED_LAN_IFACE_PATTERN.test(name)) continue
+    for (const info of list) {
+      if (info.internal) continue
+      const family = info.family as string | number
+      if (family !== 'IPv4' && family !== 4) continue
+      const ip = info.address.trim()
+      if (
+        ip === '' ||
+        isLoopbackAdvertiseHost(ip) ||
+        isLinkLocalIpv4(ip) ||
+        isTailnetCgnatIpv4(ip) ||
+        seen.has(ip)
+      ) {
+        continue
+      }
+      seen.add(ip)
+      out.push(ip)
+      if (out.length >= maxCount) return out
+    }
+  }
+  return out
+}
+
+export function buildPairingEndpoints(input: {
+  tailnetIp?: string
+  lanIps: readonly string[]
+  peerPort: number
+  webPort?: number
+  boundHosts: readonly string[]
+  peerBoundHosts?: readonly string[]
+}): { endpoints: PairingEndpoint[]; lanEndpoints: PairingEndpoint[] } {
+  const toEp = (host: string): PairingEndpoint => ({
+    host,
+    port: input.peerPort,
+    ...(input.webPort !== undefined && input.boundHosts.includes(host)
+      ? { webPort: input.webPort }
+      : {}),
+  })
+
+  const endpoints: PairingEndpoint[] = []
+  const tip = input.tailnetIp?.trim()
+  if (tip !== undefined && tip !== '' && !isLoopbackAdvertiseHost(tip)) {
+    endpoints.push(toEp(tip))
+  }
+
+  const peerBound = input.peerBoundHosts?.map(h => h.trim()).filter(h => h !== '')
+  const filterLanByPeerBound =
+    peerBound !== undefined &&
+    !peerBound.includes('0.0.0.0') &&
+    !peerBound.includes('::')
+
+  const lanEndpoints: PairingEndpoint[] = []
+  const seenLan = new Set<string>(endpoints.map(e => e.host))
+  for (const raw of input.lanIps) {
+    const ip = raw.trim()
+    if (ip === '' || isLoopbackAdvertiseHost(ip) || seenLan.has(ip)) continue
+    if (filterLanByPeerBound && !peerBound.includes(ip)) continue
+    seenLan.add(ip)
+    lanEndpoints.push(toEp(ip))
+  }
+
+  // 仅当既无 Tailnet IP 又无任何局域网 IP 时回退 127.0.0.1，避免冗余回环地址占满二维码空间。
+  if (endpoints.length === 0 && lanEndpoints.length === 0) {
+    endpoints.push(toEp('127.0.0.1'))
+  }
+  return { endpoints, lanEndpoints }
 }
 
 export function isAddrInUseError(error: unknown): boolean {

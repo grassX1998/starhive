@@ -16,12 +16,10 @@ import {
 } from '../engines.js'
 
 /** GET /api/devices/:id/engines。 */
-export const deviceEnginesResponseSchema = z
-  .object({
-    policy: engineInstallPolicySchema,
-    engines: engineStatusMapSchema,
-  })
-  .strict()
+export const deviceEnginesResponseSchema = z.object({
+  policy: engineInstallPolicySchema,
+  engines: engineStatusMapSchema,
+})
 
 export type DeviceEnginesResponse = z.infer<typeof deviceEnginesResponseSchema>
 
@@ -30,7 +28,7 @@ export const enginePolicyUpdateRequestSchema = z.object({ policy: engineInstallP
 
 export type EnginePolicyUpdateRequest = z.infer<typeof enginePolicyUpdateRequestSchema>
 
-export const enginePolicyUpdateResponseSchema = z.object({ policy: engineInstallPolicySchema }).strict()
+export const enginePolicyUpdateResponseSchema = z.object({ policy: engineInstallPolicySchema })
 
 export type EnginePolicyUpdateResponse = z.infer<typeof enginePolicyUpdateResponseSchema>
 
@@ -42,12 +40,10 @@ export const engineEnsureRequestSchema = emptyObjectSchema
 
 export type EngineEnsureRequest = z.infer<typeof engineEnsureRequestSchema>
 
-export const engineEnsureResponseSchema = z
-  .object({
-    engine: engineNameSchema,
-    version: z.string().min(1).max(64),
-  })
-  .strict()
+export const engineEnsureResponseSchema = z.object({
+  engine: engineNameSchema,
+  version: z.string().min(1).max(64),
+})
 
 export type EngineEnsureResponse = z.infer<typeof engineEnsureResponseSchema>
 
@@ -59,12 +55,10 @@ export const engineSystemUpdateRequestSchema = emptyObjectSchema
 
 export type EngineSystemUpdateRequest = z.infer<typeof engineSystemUpdateRequestSchema>
 
-export const engineSystemUpdateResponseSchema = z
-  .object({
-    engine: engineNameSchema,
-    accepted: z.literal(true),
-  })
-  .strict()
+export const engineSystemUpdateResponseSchema = z.object({
+  engine: engineNameSchema,
+  accepted: z.literal(true),
+})
 
 export type EngineSystemUpdateResponse = z.infer<typeof engineSystemUpdateResponseSchema>
 
@@ -79,37 +73,31 @@ export type AgentConfigSystemEngineUpdateRequest = z.infer<
   typeof agentConfigSystemEngineUpdateRequestSchema
 >
 
-export const agentConfigSystemEngineUpdateItemSchema = z
-  .object({
-    deviceId: nonEmptyStringSchema,
-    hostname: nonEmptyStringSchema,
-    status: z.enum(['accepted', 'skipped', 'failed']),
-    reason: z.string().min(1).max(500).optional(),
-  })
-  .strict()
+export const agentConfigSystemEngineUpdateItemSchema = z.object({
+  deviceId: nonEmptyStringSchema,
+  hostname: nonEmptyStringSchema,
+  status: z.enum(['accepted', 'skipped', 'failed']),
+  reason: z.string().min(1).max(500).optional(),
+})
 
 export type AgentConfigSystemEngineUpdateItem = z.infer<
   typeof agentConfigSystemEngineUpdateItemSchema
 >
 
-export const agentConfigSystemEngineUpdateResponseSchema = z
-  .object({
-    engine: engineNameSchema,
-    dispatched: z.array(nonEmptyStringSchema),
-    results: z.array(agentConfigSystemEngineUpdateItemSchema),
-  })
-  .strict()
+export const agentConfigSystemEngineUpdateResponseSchema = z.object({
+  engine: engineNameSchema,
+  dispatched: z.array(nonEmptyStringSchema),
+  results: z.array(agentConfigSystemEngineUpdateItemSchema),
+})
 
 export type AgentConfigSystemEngineUpdateResponse = z.infer<
   typeof agentConfigSystemEngineUpdateResponseSchema
 >
 
 /** POST /api/devices/:id/engines/probe-auth：立即探测该设备四引擎官方订阅登录态。 */
-export const deviceEnginesProbeAuthResponseSchema = z
-  .object({
-    engines: engineStatusMapSchema,
-  })
-  .strict()
+export const deviceEnginesProbeAuthResponseSchema = z.object({
+  engines: engineStatusMapSchema,
+})
 
 export type DeviceEnginesProbeAuthResponse = z.infer<typeof deviceEnginesProbeAuthResponseSchema>
 
@@ -122,21 +110,17 @@ export const deviceEngineLoginStartRequestSchema = z
 
 export type DeviceEngineLoginStartRequest = z.infer<typeof deviceEngineLoginStartRequestSchema>
 
-export const deviceEngineLoginStartResponseSchema = z
-  .object({
-    session: engineLoginSessionSnapshotSchema,
-  })
-  .strict()
+export const deviceEngineLoginStartResponseSchema = z.object({
+  session: engineLoginSessionSnapshotSchema,
+})
 
 export type DeviceEngineLoginStartResponse = z.infer<typeof deviceEngineLoginStartResponseSchema>
 
 /** GET /api/devices/:id/engines/login/:sessionId：轮询托管网页登录状态。 */
-export const deviceEngineLoginPollResponseSchema = z
-  .object({
-    session: engineLoginSessionSnapshotSchema,
-    engines: engineStatusMapSchema.optional(),
-  })
-  .strict()
+export const deviceEngineLoginPollResponseSchema = z.object({
+  session: engineLoginSessionSnapshotSchema,
+  engines: engineStatusMapSchema.optional(),
+})
 
 export type DeviceEngineLoginPollResponse = z.infer<typeof deviceEngineLoginPollResponseSchema>
 
@@ -149,11 +133,9 @@ export const deviceEngineLoginSubmitRequestSchema = z
 
 export type DeviceEngineLoginSubmitRequest = z.infer<typeof deviceEngineLoginSubmitRequestSchema>
 
-export const deviceEngineLoginSubmitResponseSchema = z
-  .object({
-    session: engineLoginSessionSnapshotSchema,
-  })
-  .strict()
+export const deviceEngineLoginSubmitResponseSchema = z.object({
+  session: engineLoginSessionSnapshotSchema,
+})
 
 export type DeviceEngineLoginSubmitResponse = z.infer<typeof deviceEngineLoginSubmitResponseSchema>
 
@@ -163,24 +145,20 @@ export const deviceEngineLoginCancelResponseSchema = okResponseSchema
 export type DeviceEngineLoginCancelResponse = z.infer<typeof deviceEngineLoginCancelResponseSchema>
 
 /** GET /api/agent-config/engines/check-updates：检查四引擎官方最新版与当前配置目标版本。 */
-export const engineVersionCheckItemSchema = z
-  .object({
-    engine: engineNameSchema,
-    lockedVersion: z.string().min(1).max(64),
-    configuredVersion: z.string().min(1).max(64),
-    latestVersion: z.string().min(1).max(64).optional(),
-    error: z.string().min(1).max(500).optional(),
-  })
-  .strict()
+export const engineVersionCheckItemSchema = z.object({
+  engine: engineNameSchema,
+  lockedVersion: z.string().min(1).max(64),
+  configuredVersion: z.string().min(1).max(64),
+  latestVersion: z.string().min(1).max(64).optional(),
+  error: z.string().min(1).max(500).optional(),
+})
 
 export type EngineVersionCheckItem = z.infer<typeof engineVersionCheckItemSchema>
 
-export const engineVersionsCheckResponseSchema = z
-  .object({
-    checkedAt: timestampSchema,
-    engines: z.array(engineVersionCheckItemSchema),
-  })
-  .strict()
+export const engineVersionsCheckResponseSchema = z.object({
+  checkedAt: timestampSchema,
+  engines: z.array(engineVersionCheckItemSchema),
+})
 
 export type EngineVersionsCheckResponse = z.infer<typeof engineVersionsCheckResponseSchema>
 
@@ -202,49 +180,41 @@ export const engineVersionsPutRequestSchema = z
 
 export type EngineVersionsPutRequest = z.infer<typeof engineVersionsPutRequestSchema>
 
-export const engineVersionsPutResponseSchema = z
-  .object({
-    rev: z.number().int().nonnegative(),
-    updatedAt: timestampSchema,
-    engineVersions: engineVersionTargetMapSchema.optional(),
-    dispatched: z.array(
-      z
-        .object({
-          deviceId: nonEmptyStringSchema,
-          engine: engineNameSchema,
-          version: z.string().min(1).max(64),
-        })
-        .strict(),
-    ),
-  })
-  .strict()
+export const engineVersionsPutResponseSchema = z.object({
+  rev: z.number().int().nonnegative(),
+  updatedAt: timestampSchema,
+  engineVersions: engineVersionTargetMapSchema.optional(),
+  dispatched: z.array(
+    z.object({
+      deviceId: nonEmptyStringSchema,
+      engine: engineNameSchema,
+      version: z.string().min(1).max(64),
+    }),
+  ),
+})
 
 export type EngineVersionsPutResponse = z.infer<typeof engineVersionsPutResponseSchema>
 
 /** GET /api/agent-config/engines/auto-update & POST /run：Agent 版本自动热更新状态与手动触发。 */
-export const engineAutoUpdateItemSchema = z
-  .object({
-    engine: engineNameSchema,
-    effectiveEnabled: z.boolean(),
-    status: z.enum(['idle', 'updated', 'up-to-date', 'skipped', 'failed']),
-    fromVersion: z.string().min(1).max(64).optional(),
-    toVersion: z.string().min(1).max(64).optional(),
-    dispatchedDevices: z.number().int().nonnegative().optional(),
-    reason: z.string().min(1).max(500).optional(),
-    updatedAt: timestampSchema.optional(),
-  })
-  .strict()
+export const engineAutoUpdateItemSchema = z.object({
+  engine: engineNameSchema,
+  effectiveEnabled: z.boolean(),
+  status: z.enum(['idle', 'updated', 'up-to-date', 'skipped', 'failed']),
+  fromVersion: z.string().min(1).max(64).optional(),
+  toVersion: z.string().min(1).max(64).optional(),
+  dispatchedDevices: z.number().int().nonnegative().optional(),
+  reason: z.string().min(1).max(500).optional(),
+  updatedAt: timestampSchema.optional(),
+})
 
 export type EngineAutoUpdateItem = z.infer<typeof engineAutoUpdateItemSchema>
 
-export const engineAutoUpdateStatusResponseSchema = z
-  .object({
-    running: z.boolean(),
-    lastCheckedAt: timestampSchema.optional(),
-    nextCheckAt: timestampSchema.optional(),
-    items: z.array(engineAutoUpdateItemSchema),
-  })
-  .strict()
+export const engineAutoUpdateStatusResponseSchema = z.object({
+  running: z.boolean(),
+  lastCheckedAt: timestampSchema.optional(),
+  nextCheckAt: timestampSchema.optional(),
+  items: z.array(engineAutoUpdateItemSchema),
+})
 
 export type EngineAutoUpdateStatusResponse = z.infer<typeof engineAutoUpdateStatusResponseSchema>
 
@@ -256,11 +226,9 @@ export const engineAutoUpdateRunRequestSchema = z
 
 export type EngineAutoUpdateRunRequest = z.infer<typeof engineAutoUpdateRunRequestSchema>
 
-export const engineAutoUpdateRunResponseSchema = z
-  .object({
-    checkedAt: timestampSchema,
-    items: z.array(engineAutoUpdateItemSchema),
-  })
-  .strict()
+export const engineAutoUpdateRunResponseSchema = z.object({
+  checkedAt: timestampSchema,
+  items: z.array(engineAutoUpdateItemSchema),
+})
 
 export type EngineAutoUpdateRunResponse = z.infer<typeof engineAutoUpdateRunResponseSchema>

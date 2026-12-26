@@ -61,7 +61,7 @@ export const hostAgentRemoteTaskDetailBodySchema = z
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
     textOffset: z.number().int().min(0).max(10_000_000).optional(),
-    textMaxChars: z.number().int().min(1).max(9_000).optional(),
+    textMaxChars: z.number().int().min(1).max(11_000).optional(),
   })
   .strict()
 
@@ -132,6 +132,7 @@ export const hostAgentRemoteTaskPromoteBodySchema = z
     branch: nonEmptyStringSchema.max(200).optional(),
     fetchRemote: z.boolean().optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
     carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),

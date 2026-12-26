@@ -301,6 +301,9 @@ export async function handleTaskPromoteWorkspaceOp(
         }
       } else if (input.targetMode === 'copy') {
         const created = await createCopyWorkspace(worktreesDir, projectPath, {
+          root: ctx.root,
+          ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+          ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
           ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
         })
         createdCopyPath = created.copyPath

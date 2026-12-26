@@ -245,7 +245,9 @@ export function deviceStatusText(
 }
 
 const INTERNAL_API_ERROR_RE =
-  /^(?:request failed:|network request failed|unexpected .+ response|invalid JSON in )/i
+  /^(?:request failed:|network request failed|(?:unexpected|incompatible) .+ response|invalid JSON in )/i
+
+const GENERIC_BAD_GATEWAY_RE = /^(?:502\s+)?bad gateway$/i
 
 function sanitizeErrorDetail(detail: string | undefined): string | undefined {
   if (detail === undefined) return undefined
@@ -278,7 +280,9 @@ export function apiErrorText(
   if (code === 'CONFLICT' || status === 409) return '有其他更新在进行，完成后再试。'
   if (code === 'NOT_FOUND' || status === 404) return '找不到对应的内容，可能已被移除。'
   if (code === 'TIMEOUT') return '操作超时，请稍后再试。'
-  if (code === 'PROTOCOL_UNSUPPORTED') return 'starhive 版本不兼容，请更新后再试。'
+  if (code === 'PROTOCOL_UNSUPPORTED') {
+    return '客户端版本过旧或与服务协议不兼容，请刷新页面或重启更新客户端。'
+  }
   if (code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新，更新后再试。'
   if (status === 413) return '提交的内容过大，请精简后重试。'
   if (status === 429) return '请求过于频繁，请稍后再试。'
@@ -287,6 +291,13 @@ export function apiErrorText(
       return containsCjk(safeDetail) ? safeDetail : `请求参数有误：${safeDetail}`
     }
     return '请求参数有误，请检查后重试。'
+  }
+  if (status === 502 || code === 'BAD_GATEWAY') {
+    if (safeDetail !== undefined) {
+      if (containsCjk(safeDetail)) return safeDetail
+      if (!GENERIC_BAD_GATEWAY_RE.test(safeDetail)) return `无法连接远程节点：${safeDetail}`
+    }
+    return '无法连接远程节点，请检查网络后重试。'
   }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
   if (safeDetail !== undefined) {

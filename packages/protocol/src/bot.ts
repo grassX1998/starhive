@@ -205,25 +205,19 @@ export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)
 
 /** REST `/api/bots` 列表响应。 */
-export const botListResponseSchema = z
-  .object({
-    bots: z.array(botDefinitionSchema),
-  })
-  .strict()
+export const botListResponseSchema = z.object({
+  bots: z.array(botDefinitionSchema),
+})
 export type BotListResponse = z.infer<typeof botListResponseSchema>
 
 /** REST `POST /api/bots` 创建/更新响应。 */
-export const botUpsertResponseSchema = z
-  .object({
-    bot: botDefinitionSchema,
-  })
-  .strict()
+export const botUpsertResponseSchema = z.object({
+  bot: botDefinitionSchema,
+})
 export type BotUpsertResponse = z.infer<typeof botUpsertResponseSchema>
 
 /** REST `DELETE /api/bots/:botId` 归档响应。 */
-export const botArchiveResponseSchema = z
-  .object({
-    bot: botDefinitionSchema,
-  })
-  .strict()
+export const botArchiveResponseSchema = z.object({
+  bot: botDefinitionSchema,
+})
 export type BotArchiveResponse = z.infer<typeof botArchiveResponseSchema>

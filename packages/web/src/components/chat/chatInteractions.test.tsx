@@ -195,6 +195,42 @@ describe('chat.v3 提案审阅卡', () => {
     expect(onDecide).toHaveBeenCalledWith({ decision: 'reject', proposalId: 'p-1', message: '先补测试' })
   })
 
+  it('loadFull 在卸载时中断进行中的请求并忽略过期响应', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveBlob: ((text: string) => void) | undefined
+    const loadBlob = vi.fn(
+      (_ref, _onProgress, signal?: AbortSignal) =>
+        new Promise<string>(resolve => {
+          capturedSignal = signal
+          resolveBlob = resolve
+        }),
+    )
+    const { unmount } = render(
+      <ProposalCard
+        request={{
+          ...editEvent,
+          proposal: {
+            ...editEvent.proposal!,
+            patchRef: { blobId: 'b-patch', bytes: 16, sha256: 'a'.repeat(64), mime: 'text/plain' },
+          },
+        }}
+        engineLabel="Claude"
+        features={features('proposalReview')}
+        disabled={false}
+        loadBlob={loadBlob}
+        onDecide={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: CHAT_UI.proposalOpenDiff })[0]!)
+    expect(loadBlob).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+    unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+    resolveBlob?.('+stale')
+    await Promise.resolve()
+  })
+
   it('未声明 planReview 能力时 plan 请求仍不给出允许/拒绝按钮', () => {
     let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
     state = chatReducer(state, {

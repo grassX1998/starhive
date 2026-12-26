@@ -4,9 +4,18 @@ import { join } from 'node:path'
 
 import {
   createEmptyTailnetPolicyModel,
+  TAG_ADMIN,
+  TAG_DEVICE,
+  TAG_HUB,
+  TAG_RELAY,
+  TAILNET_DEFAULT_HUB_PORT,
+  TAILNET_DEFAULT_PEER_PORT,
+  TAILNET_EGRESS_PROXY_PORT,
+  type CompiledHeadscalePolicy,
   type DeviceSummary,
   type HeadscaleNodeLike,
   type TailnetPolicyModel,
+  type TailnetRawAclRule,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -111,7 +120,9 @@ function createFixture(options: TestFixtureOptions = {}) {
     user: 'starhive',
     listNodes: vi.fn(async () => TEST_NODES),
     getPolicy: vi.fn(async () => snapshot),
-    checkPolicy: vi.fn(async () => ({ ok: true as const })),
+    checkPolicy: vi.fn<
+      (policy: string) => Promise<{ ok: true } | { ok: false; message: string }>
+    >(async () => ({ ok: true as const })),
     setPolicy: vi.fn(async (policy: string) => {
       snapshot = { policy, updatedAt: '2026-01-01T00:00:00Z' }
       return snapshot
@@ -330,6 +341,227 @@ describe('BrokerTailnetPolicyService', () => {
       const res = await service.publish({ model: makeModel('tag:local') }, 'dev-root')
       expect(res.revision).toBe(1)
       expect(putConfig).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('revision=0 unmanaged live policy drift & lossless bootstrap', () => {
+    const liveFiveRules: TailnetRawAclRule[] = [
+      { action: 'accept', proto: 'tcp', src: [TAG_DEVICE], dst: ['100.64.0.2:17893'] },
+      { action: 'accept', proto: 'tcp', src: ['100.64.0.4/32'], dst: ['100.64.0.2:10808'] },
+      { action: 'accept', proto: 'tcp', src: [TAG_DEVICE], dst: ['100.64.0.2:10808'] },
+      { action: 'accept', proto: 'tcp', src: [TAG_DEVICE], dst: ['100.64.0.1:3425'] },
+      { action: 'accept', proto: 'tcp', src: ['100.64.0.10/32'], dst: ['100.64.0.3:7890'] },
+    ]
+
+    const livePolicyWithFiveRules = JSON.stringify({
+      tagOwners: {
+        [TAG_HUB]: ['starhive@'],
+        [TAG_DEVICE]: ['starhive@'],
+        [TAG_ADMIN]: ['starhive@'],
+        [TAG_RELAY]: ['starhive@'],
+      },
+      acls: [
+        { action: 'accept', src: [TAG_DEVICE], dst: [`${TAG_HUB}:${TAILNET_DEFAULT_HUB_PORT}`] },
+        {
+          action: 'accept',
+          src: [TAG_DEVICE],
+          dst: [`${TAG_DEVICE}:${TAILNET_DEFAULT_PEER_PORT}`, `${TAG_HUB}:${TAILNET_DEFAULT_PEER_PORT}`],
+        },
+        { action: 'accept', src: [TAG_ADMIN], dst: ['*:*'] },
+        {
+          action: 'accept',
+          proto: 'icmp',
+          src: [TAG_RELAY],
+          dst: [TAG_DEVICE, TAG_HUB, TAG_ADMIN, TAG_RELAY].map(tag => `${tag}:*`),
+        },
+        { action: 'accept', src: [TAG_HUB], dst: [`${TAG_DEVICE}:*`] },
+        { action: 'accept', src: [TAG_HUB], dst: [`${TAG_RELAY}:${TAILNET_EGRESS_PROXY_PORT}`] },
+        ...liveFiveRules,
+      ],
+    })
+
+    it('detects unmanaged live rules at revision 0, uses livePolicyRaw for validate diff, and blocks silent wipe', async () => {
+      const { service, clientMock } = createFixture({
+        initialSnapshot: { policy: livePolicyWithFiveRules, updatedAt: '2026-01-01T00:00:00Z' },
+      })
+
+      const state = await service.getState()
+      expect(state.revision).toBe(0)
+      expect(state.driftDetected).toBe(true)
+      expect(state.driftKind).toBe('unmanaged_live_policy')
+      expect(state.unmanagedAcls).toHaveLength(5)
+
+      const validated = await service.validate(createEmptyTailnetPolicyModel())
+      expect(validated.previousCompiledPolicy).toContain('100.64.0.1:3425')
+
+      await expect(service.publish({ model: createEmptyTailnetPolicyModel() }, 'dev-root')).rejects.toMatchObject({
+        code: 'CONFLICT',
+      })
+      expect(clientMock.setPolicy).not.toHaveBeenCalled()
+    })
+
+    it('allows lossless bootstrap when model covers all 5 live rules, and blocks if any rule is missing', async () => {
+      const { service, clientMock } = createFixture({
+        initialSnapshot: { policy: livePolicyWithFiveRules, updatedAt: '2026-01-01T00:00:00Z' },
+      })
+
+      // 缺少 Magpie 100.64.0.1:3425 时仍必须阻断
+      const partialModel: TailnetPolicyModel = {
+        ...createEmptyTailnetPolicyModel(),
+        rawAppendAcls: liveFiveRules.filter(r => !r.dst.includes('100.64.0.1:3425')),
+      }
+      await expect(service.publish({ model: partialModel }, 'dev-root')).rejects.toMatchObject({
+        code: 'CONFLICT',
+      })
+      expect(clientMock.setPolicy).not.toHaveBeenCalled()
+
+      // 完整覆盖全部 5 条规则时，无需 forceOverrideDrift 即可无损升至 v1
+      const fullModel: TailnetPolicyModel = {
+        ...createEmptyTailnetPolicyModel(),
+        rawAppendAcls: liveFiveRules,
+      }
+      const res = await service.publish({ model: fullModel }, 'dev-root')
+      expect(res.revision).toBe(1)
+      expect(res.state.driftDetected).toBe(false)
+      expect(clientMock.setPolicy).toHaveBeenCalledTimes(1)
+      expect(clientMock.setPolicy.mock.calls[0]?.[0]).toContain('100.64.0.1:3425')
+    })
+
+    it('enforces expectedLivePolicySha256 TOCTOU guard on force override', async () => {
+      const { service } = createFixture({
+        initialSnapshot: { policy: livePolicyWithFiveRules, updatedAt: '2026-01-01T00:00:00Z' },
+      })
+      const state = await service.getState()
+      expect(state.livePolicySha256).toBeDefined()
+
+      await expect(
+        service.publish(
+          {
+            model: createEmptyTailnetPolicyModel(),
+            forceOverrideDrift: true,
+            expectedLivePolicySha256: 'stale-sha256',
+          },
+          'dev-root',
+        ),
+      ).rejects.toMatchObject({ code: 'CONFLICT' })
+
+      const ok = await service.publish(
+        {
+          model: createEmptyTailnetPolicyModel(),
+          forceOverrideDrift: true,
+          expectedLivePolicySha256: state.livePolicySha256,
+        },
+        'dev-root',
+      )
+      expect(ok.revision).toBe(1)
+      expect(ok.state.driftDetected).toBe(false)
+    })
+
+    it('validates relay deny tests with Headscale v2 protocol-aware matching semantics', async () => {
+      const { service, clientMock } = createFixture()
+      const relayClusterNodes: HeadscaleNodeLike[] = [
+        {
+          id: '1',
+          name: 'hub-node',
+          givenName: 'hub-node',
+          ipAddresses: ['100.64.0.1'],
+          online: true,
+          tags: [TAG_HUB],
+          availableRoutes: [],
+          approvedRoutes: [],
+          subnetRoutes: [],
+        },
+        {
+          id: '2',
+          name: 'glu-research',
+          givenName: 'glu-research',
+          ipAddresses: ['100.64.0.2'],
+          online: true,
+          tags: [TAG_DEVICE],
+          availableRoutes: [],
+          approvedRoutes: [],
+          subnetRoutes: [],
+        },
+        {
+          id: '3',
+          name: 'vm-0-5-ubuntu',
+          givenName: 'vm-0-5-ubuntu',
+          ipAddresses: ['100.64.0.5'],
+          online: true,
+          tags: [TAG_RELAY],
+          availableRoutes: [],
+          approvedRoutes: [],
+          subnetRoutes: [],
+        },
+      ]
+      clientMock.listNodes.mockResolvedValue(relayClusterNodes)
+
+      // 模拟 Headscale v0.29 policy/v2 检查器：test.proto 省略时通配任意规则协议，显式 proto 仅匹配同协议或未限协议规则
+      clientMock.checkPolicy.mockImplementation(async (raw: string) => {
+        const parsed = JSON.parse(raw) as CompiledHeadscalePolicy
+        const tagsByAlias = new Map(
+          relayClusterNodes.map(n => [n.givenName, new Set(n.tags)]),
+        )
+        const ruleAllows = (
+          srcAlias: string,
+          dstAlias: string,
+          port: string,
+          testProto?: string,
+        ): boolean => {
+          const srcTags = tagsByAlias.get(srcAlias) ?? new Set<string>()
+          const dstTags = tagsByAlias.get(dstAlias) ?? new Set<string>()
+          return parsed.acls.some(rule => {
+            const protoMatch =
+              testProto === undefined || rule.proto === undefined || rule.proto === testProto
+            if (!protoMatch) return false
+            const srcMatch = rule.src.some(s => s === '*' || s === srcAlias || srcTags.has(s))
+            if (!srcMatch) return false
+            return rule.dst.some(d => {
+              const idx = d.lastIndexOf(':')
+              const host = d.slice(0, idx)
+              const rPort = d.slice(idx + 1)
+              const hostMatch = host === '*' || host === dstAlias || dstTags.has(host)
+              const portMatch = rPort === '*' || rPort === port
+              return hostMatch && portMatch
+            })
+          })
+        }
+        for (const t of parsed.tests ?? []) {
+          for (const target of t.deny ?? []) {
+            const idx = target.lastIndexOf(':')
+            if (ruleAllows(t.src, target.slice(0, idx), target.slice(idx + 1), t.proto)) {
+              return {
+                ok: false as const,
+                message: `${t.src} -> ${target}: expected DENIED, got ALLOWED`,
+              }
+            }
+          }
+        }
+        return { ok: true as const }
+      })
+
+      const validRes = await service.validate(createEmptyTailnetPolicyModel())
+      expect(validRes.valid).toBe(true)
+      expect(validRes.gates.find(g => g.id === 'headscale-check')?.ok).toBe(true)
+
+      // 越权放开 relay -> glu-research:22 (tcp) 必须被 headscale-check 拦截
+      const badModel: TailnetPolicyModel = {
+        ...createEmptyTailnetPolicyModel(),
+        globalRules: [
+          {
+            id: 'leak-ssh',
+            name: 'leak ssh to relay',
+            src: [TAG_RELAY],
+            dst: ['node:2'],
+            ports: '22',
+            proto: 'tcp',
+            enabled: true,
+          },
+        ],
+      }
+      const invalidRes = await service.validate(badModel)
+      expect(invalidRes.valid).toBe(false)
+      expect(invalidRes.gates.find(g => g.id === 'headscale-check')?.ok).toBe(false)
     })
   })
 })

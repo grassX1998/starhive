@@ -173,6 +173,7 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           resume: '已恢复并继续推进 Mission',
           cancel: '已取消 Mission',
           skip_stage: '已跳过阶段',
+          rerun_verify: '已触发重跑终态验收',
         }
         props.onToast?.(toastMap[action])
       } catch (err) {

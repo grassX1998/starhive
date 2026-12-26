@@ -351,7 +351,7 @@ export const taskSetIntentBodySchema = z
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     /** 热切消息投递方式（缺省 queue）。 */
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝切出只读/Plan。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝切出只读/Plan。 */
     humanConfirmed: z.boolean().optional(),
     /** 默认 false；仅在显式允许留在 Git 主目录原地执行时放行。 */
     allowInplaceExecute: z.boolean().optional(),
@@ -418,7 +418,7 @@ export const taskPromoteWorkspaceBodySchema = z
     /** 供 Bot / 调用方注入的已拍板方案与约束，置顶写入交接包。 */
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝晋升。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝晋升。 */
     humanConfirmed: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

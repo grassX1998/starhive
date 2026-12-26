@@ -1,0 +1,473 @@
+package dev.starhive.app
+
+import android.os.Build
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Compact private Tailnet bootstrap payload decoded from `starhive-pair-v2` (`tn`).
+ */
+data class PairingTailnetBootstrap(
+    val host: String,
+    val ip: String,
+    val port: Int,
+    val pin: String,
+    val caSha256: String,
+    val preAuthKey: String,
+)
+
+/**
+ * High-level lifecycle manager for the embedded userspace Go `tsnet` engine on Android:
+ * - Fetches `/bootstrap/ca.crt` over an SPKI-pinned OkHttpClient (zero `InsecureSkipVerify`),
+ *   verifies `SHA-256 == tn.ca` in constant time, and atomically persists `ca.crt` into app-private storage;
+ * - Encrypts and persists control-plane metadata in `IdentityVault` for silent cold-start reconnect;
+ * - Exposes loopback HTTP CONNECT proxy credentials (`TsnetProxyConfig`) to `CryptoUtils` / `OkHttpClient`;
+ * - Handles network roaming (`rebind` / `notifyNetworkChanged`) with debouncing and revocation cleanup.
+ */
+class TsnetController(
+    private val stateDir: File,
+    private val readStoredConfig: () -> TsnetStoredConfig?,
+    private val saveStoredConfig: (TsnetStoredConfig) -> Unit,
+    private val wipeStoredConfig: () -> Unit,
+    private val engine: TsnetEngine = TsnetEngine(),
+    private val caFetcher: (url: String, hostHeader: String, spkiPin: String) -> ByteArray = ::defaultFetchCaCert,
+    @Volatile private var networkInterfacesProvider: (() -> String?)? = null,
+) {
+    constructor(
+        vault: IdentityVault,
+        appContext: Any? = null,
+        engine: TsnetEngine = TsnetEngine(ReflectionTsnetNativeBridge(appContext = appContext)),
+        networkInterfacesProvider: (() -> String?)? = null,
+    ) : this(
+        stateDir = vault.tsnetStateDir(),
+        readStoredConfig = vault::readTsnetConfig,
+        saveStoredConfig = vault::saveTsnetConfig,
+        wipeStoredConfig = vault::wipeTsnetState,
+        engine = engine,
+        networkInterfacesProvider = networkInterfacesProvider,
+    )
+
+    companion object {
+        private const val MAX_CA_CERT_BYTES = 256 * 1024
+        private const val POLL_INTERVAL_MS = 250L
+        private const val AWAIT_READY_BUFFER_MS = 1_500L
+        private const val REBIND_DEBOUNCE_MS = 800L
+        private const val CA_FILE_NAME = "ca.crt"
+
+        private fun formatSanitizedReason(t: Throwable): String =
+            ReflectionTsnetNativeBridge.formatSanitizedFailure(t)
+
+        internal fun sanitizeHostname(raw: String?): String {
+            val cleaned = (raw ?: "starhive-android")
+                .lowercase()
+                .replace(Regex("[^a-z0-9-]+"), "-")
+                .trim('-')
+                .take(48)
+            return if (cleaned.isEmpty()) "starhive-android" else cleaned
+        }
+
+        private fun formatHost(host: String): String =
+            if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+
+        internal fun buildInterfacesJsonFromLinkProperties(
+            ifName: String?,
+            mtu: Int,
+            linkAddresses: List<String>,
+            defaultGateway: String?,
+        ): String {
+            val cleanName = ifName?.trim().orEmpty()
+            val cleanAddrs = linkAddresses.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanName.isEmpty() || cleanAddrs.isEmpty()) {
+                return "[]"
+            }
+            val arr = JSONArray()
+            arr.put(
+                JSONObject()
+                    .put("name", "lo")
+                    .put("index", 1)
+                    .put("mtu", 65536)
+                    .put("up", true)
+                    .put("addrs", JSONArray().put("127.0.0.1/8").put("::1/128")),
+            )
+            val addrArr = JSONArray()
+            cleanAddrs.forEach { addrArr.put(it) }
+            val activeObj = JSONObject()
+                .put("name", cleanName)
+                .put("index", 2)
+                .put("mtu", if (mtu > 0) mtu else 1500)
+                .put("up", true)
+                .put("addrs", addrArr)
+                .put("defaultRoute", true)
+            val cleanGw = defaultGateway?.trim().orEmpty()
+            if (cleanGw.isNotEmpty()) {
+                activeObj.put("gateway", cleanGw)
+            }
+            arr.put(activeObj)
+            return arr.toString()
+        }
+
+        internal fun defaultFetchCaCert(url: String, hostHeader: String, spkiPin: String): ByteArray {
+            val client = CryptoUtils.getPinnedOkHttpClient(
+                expectedSpkiPin = spkiPin,
+                wsMode = false,
+                proxyConfig = null,
+                connectTimeoutSec = 10L,
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("Host", hostHeader)
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IllegalStateException("拉取私有 CA 证书失败 (HTTP ${res.code})")
+                }
+                val stream = res.body?.byteStream()
+                    ?: throw IllegalStateException("私有 CA 证书响应为空")
+                val buf = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    if (out.size() + n > MAX_CA_CERT_BYTES) {
+                        throw SecurityException("私有 CA 证书体积超出安全上限")
+                    }
+                    out.write(buf, 0, n)
+                }
+                return out.toByteArray()
+            }
+        }
+    }
+
+    private val lock = Any()
+    private val bgExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "starhive-tsnet-ctl").apply { isDaemon = true }
+    }
+    private val lastRebindAtMs = AtomicLong(0L)
+
+    fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
+
+    fun loadFailureReason(): String? = runCatching { engine.loadFailureReason() }.getOrNull()
+
+    fun caCertFile(): File = File(stateDir, CA_FILE_NAME)
+
+    fun status(): TsnetStatus = runCatching { engine.status() }.getOrElse { TsnetStatus.stopped() }
+
+    fun activeProxyConfig(): TsnetProxyConfig? {
+        if (!engine.isNativeAvailable()) return null
+        val st = status()
+        if (!st.hasLoopbackProxy) return null
+        return TsnetProxyConfig(
+            host = st.proxyHost,
+            port = st.proxyPort,
+            username = st.proxyUser,
+            password = st.proxyPassword,
+        )
+    }
+
+    /**
+     * Ensures the private CA cert is present in app-private storage and strictly matches `caSha256`.
+     * Downloads `/bootstrap/ca.crt` over SPKI-pinned TLS (`controlPin`) when absent or mismatched.
+     */
+    fun fetchAndPersistVerifiedCa(
+        controlHost: String,
+        controlIp: String,
+        controlPort: Int,
+        controlPin: String,
+        caSha256: String,
+    ): File = synchronized(lock) {
+        require(controlHost.isNotBlank()) { "controlHost is required" }
+        require(controlPort in 1..65535) { "controlPort out of range" }
+        require(CryptoUtils.isValidSpkiPin(controlPin)) { "invalid controlPin format" }
+        require(caSha256.isNotBlank()) { "caSha256 is required" }
+
+        if (!stateDir.exists()) stateDir.mkdirs()
+        val target = caCertFile()
+
+        // Reuse existing verified CA file if already cached and intact.
+        if (target.exists()) {
+            val existing = runCatching { target.readBytes() }.getOrNull()
+            if (existing != null && CryptoUtils.verifyCaCertSha256(existing, caSha256)) {
+                return target
+            }
+        }
+
+        val dialHost = controlIp.ifBlank { controlHost }
+        val url = "https://${formatHost(dialHost)}:$controlPort/bootstrap/ca.crt"
+        val pemBytes = try {
+            caFetcher(url, controlHost, controlPin)
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            val existing = e.message?.trim().orEmpty()
+            if (existing.startsWith("拉取私有 CA") || existing.startsWith("私有 CA")) {
+                throw e
+            }
+            throw IllegalStateException(
+                "拉取私有 CA 证书失败（${formatHost(dialHost)}:$controlPort，请检查网络连接或系统 VPN 是否放行控制面端口）：${formatSanitizedReason(e)}",
+                e,
+            )
+        }
+        if (!CryptoUtils.verifyCaCertSha256(pemBytes, caSha256)) {
+            throw SecurityException("私有 CA 证书 SHA-256 指纹校验失败，已拒绝信任")
+        }
+        atomicWriteFile(target, pemBytes)
+        return target
+    }
+
+    /**
+     * Bootstraps the embedded `tsnet` engine from `starhive-pair-v2` `tn` payload, persists
+     * encrypted control-plane metadata, and waits until the loopback proxy and Tailnet IP are ready.
+     */
+    fun startWithBootstrap(
+        tn: PairingTailnetBootstrap,
+        hostname: String = defaultHostname(),
+        timeoutMs: Long = 25_000L,
+    ): TsnetProxyConfig {
+        check(engine.isNativeAvailable()) { "当前安装包未内置安全网络引擎，请开启外部 Tailscale 或更新客户端" }
+
+        val caFile = fetchAndPersistVerifiedCa(
+            controlHost = tn.host,
+            controlIp = tn.ip,
+            controlPort = tn.port,
+            controlPin = tn.pin,
+            caSha256 = tn.caSha256,
+        )
+        saveStoredConfig(
+            TsnetStoredConfig(
+                controlHost = tn.host,
+                controlIp = tn.ip,
+                controlPort = tn.port,
+                controlPin = tn.pin,
+                caSha256 = tn.caSha256,
+            ),
+        )
+
+        val goStartupTimeoutMs = timeoutMs.coerceIn(5_000L, 60_000L).toInt()
+        synchronized(lock) {
+            CryptoUtils.clearClientCache()
+            syncNetworkInterfacesNow()
+            try {
+                engine.start(
+                    TsnetStartConfig(
+                        stateDir = stateDir.absolutePath,
+                        controlHost = tn.host,
+                        controlIp = tn.ip,
+                        controlPort = tn.port,
+                        controlPin = tn.pin,
+                        caSha256 = tn.caSha256,
+                        caCertPath = caFile.absolutePath,
+                        authKey = tn.preAuthKey,
+                        hostname = sanitizeHostname(hostname),
+                        ephemeral = false,
+                        startupTimeoutMs = goStartupTimeoutMs,
+                    ),
+                )
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                throw IllegalStateException("启动内嵌安全网络失败：${formatSanitizedReason(t)}", t)
+            }
+        }
+
+        return awaitReady(goStartupTimeoutMs.toLong() + AWAIT_READY_BUFFER_MS)
+    }
+
+    /**
+     * Silently starts embedded `tsnet` in the background on paired cold start when encrypted
+     * control-plane metadata was previously persisted.
+     */
+    fun ensureStartedFromVaultAsync(hostname: String = defaultHostname()) {
+        if (!isNativeAvailable()) return
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    ensureStartedFromVaultBlocking(hostname)
+                }
+            }
+        }
+    }
+
+    internal fun ensureStartedFromVaultBlocking(hostname: String = defaultHostname()): Boolean {
+        if (!engine.isNativeAvailable()) return false
+        val current = status()
+        if (current.running && current.hasLoopbackProxy) return true
+        val stored = readStoredConfig() ?: return false
+
+        val caPath = if (stored.controlPin.isNotBlank() && stored.caSha256.isNotBlank()) {
+            fetchAndPersistVerifiedCa(
+                controlHost = stored.controlHost,
+                controlIp = stored.controlIp,
+                controlPort = stored.controlPort,
+                controlPin = stored.controlPin,
+                caSha256 = stored.caSha256,
+            ).absolutePath
+        } else {
+            caCertFile().takeIf { it.exists() }?.absolutePath.orEmpty()
+        }
+
+        synchronized(lock) {
+            syncNetworkInterfacesNow()
+            engine.start(
+                TsnetStartConfig(
+                    stateDir = stateDir.absolutePath,
+                    controlHost = stored.controlHost,
+                    controlIp = stored.controlIp,
+                    controlPort = stored.controlPort,
+                    controlPin = stored.controlPin,
+                    caSha256 = stored.caSha256,
+                    caCertPath = caPath,
+                    authKey = "",
+                    hostname = sanitizeHostname(hostname),
+                    ephemeral = false,
+                ),
+            )
+        }
+        return true
+    }
+
+    /** Registers an optional callback to pull the current Android ConnectivityManager interface snapshot. */
+    fun setNetworkInterfacesProvider(provider: (() -> String?)?) {
+        networkInterfacesProvider = provider
+    }
+
+    /** Pushes the latest Android ConnectivityManager interface & default-route snapshot to Go netmon. */
+    fun updateNetworkInterfaces(interfacesJson: String) {
+        if (!isNativeAvailable()) return
+        runCatching { engine.setInterfacesJson(interfacesJson) }
+    }
+
+    private fun syncNetworkInterfacesNow() {
+        val snapshot = runCatching { networkInterfacesProvider?.invoke() }.getOrNull() ?: return
+        runCatching { engine.setInterfacesJson(snapshot) }
+    }
+
+    /** Triggers immediate Tailscale socket rebind when returning to foreground. */
+    fun rebind() {
+        if (!isNativeAvailable()) return
+        if (!tryConsumeRebindWindow()) return
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    syncNetworkInterfacesNow()
+                    if (engine.status().running) {
+                        engine.rebind()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Triggered by Android `ConnectivityManager.NetworkCallback` on Wi-Fi / 5G transitions. */
+    fun notifyNetworkChanged(interfacesJson: String? = null) {
+        if (!isNativeAvailable()) return
+        if (interfacesJson != null) {
+            updateNetworkInterfaces(interfacesJson)
+        }
+        if (!tryConsumeRebindWindow()) return
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    if (interfacesJson == null) {
+                        syncNetworkInterfacesNow()
+                    }
+                    if (engine.status().running) {
+                        engine.notifyNetworkChanged()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Stops the embedded `tsnet` engine and wipes all tsnet state, CA cache, and encrypted metadata. */
+    fun stopAndWipeState() = synchronized(lock) {
+        runCatching { engine.stop() }
+        CryptoUtils.clearClientCache()
+        runCatching { wipeStoredConfig() }
+        if (stateDir.exists()) {
+            runCatching { stateDir.deleteRecursively() }
+        }
+    }
+
+    /** Cleanly stops the embedded engine on Activity destruction while keeping persisted state for cold start. */
+    fun shutdown() {
+        synchronized(lock) {
+            runCatching { engine.stop() }
+        }
+        bgExecutor.shutdownNow()
+    }
+
+    internal fun awaitReady(timeoutMs: Long): TsnetProxyConfig {
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(1_000L) * 1_000_000L
+        var lastStatus = TsnetStatus.stopped()
+        while (System.nanoTime() < deadline) {
+            lastStatus = status()
+            if (lastStatus.state == "error") {
+                val detail = lastStatus.diagnosticSummary().ifBlank { "未知错误" }
+                throw IllegalStateException("内嵌安全网络接入失败：$detail")
+            }
+            if (lastStatus.hasLoopbackProxy &&
+                (lastStatus.state == "running" ||
+                    lastStatus.backendState == "Running" ||
+                    lastStatus.tailnetIp.isNotBlank())
+            ) {
+                return TsnetProxyConfig(
+                    host = lastStatus.proxyHost,
+                    port = lastStatus.proxyPort,
+                    username = lastStatus.proxyUser,
+                    password = lastStatus.proxyPassword,
+                )
+            }
+            try {
+                Thread.sleep(POLL_INTERVAL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IllegalStateException("内嵌安全网络接入已取消")
+            }
+        }
+        val detail = lastStatus.diagnosticSummary().takeIf { it.isNotBlank() }
+        throw IllegalStateException(
+            if (detail != null) "内嵌安全网络接入超时（请检查网络连接或系统 VPN 是否放行控制面端口）：$detail"
+            else "内嵌安全网络上线超时，请检查网络连接或系统 VPN 是否放行控制面端口后重试",
+        )
+    }
+
+    private fun tryConsumeRebindWindow(): Boolean {
+        val now = System.currentTimeMillis()
+        val prev = lastRebindAtMs.get()
+        if (now - prev < REBIND_DEBOUNCE_MS) return false
+        return lastRebindAtMs.compareAndSet(prev, now)
+    }
+
+    private fun defaultHostname(): String {
+        val model = runCatching { Build.MODEL }.getOrNull()
+        return sanitizeHostname(if (model.isNullOrBlank()) "starhive-android" else "starhive-$model")
+    }
+
+    private fun atomicWriteFile(target: File, data: ByteArray) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val tmp = File(parent ?: stateDir, ".${target.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(data)
+                fos.fd.sync()
+            }
+            if (target.exists() && !tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    throw IllegalStateException("无法原子写入 ${target.name}")
+                }
+            } else if (!target.exists() && !tmp.renameTo(target)) {
+                throw IllegalStateException("无法原子写入 ${target.name}")
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+}

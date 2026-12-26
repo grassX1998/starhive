@@ -550,6 +550,15 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     })) as { ok: boolean; phase: string }
     expect(resumed.ok).toBe(true)
     expect(resumed.phase).toBe('running')
+
+    // 7. running 态下 Owner Plan Task 可调用 rerun_verify 原子重置验收阶段
+    const rerun = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'control_mission', {
+      action: 'rerun_verify',
+      reason: '外部修复 PR 已合入，重跑验收',
+    })) as { ok: boolean; action: string; phase: string }
+    expect(rerun.ok).toBe(true)
+    expect(rerun.action).toBe('rerun_verify')
+    expect(rerun.phase).toBe('running')
   })
 
   it('skips waking ownerPlanChatId on fully-completed auto-recyclable mission (0-Token) while still notifying HostAgent', async () => {

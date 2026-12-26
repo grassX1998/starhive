@@ -75,8 +75,17 @@ export function buildAgentRuntimeSnapshot({
   }
 
   const subagentStats: Record<string, SubagentActivityStats> = {}
+  const subagentByToolId = new Map(subagents.map(item => [item.toolId, item]))
   for (const [parentId, children] of childrenByParent) {
-    subagentStats[parentId] = summarizeSubagentChildren(children)
+    subagentStats[parentId] = summarizeSubagentChildren(children, subagentByToolId.get(parentId)?.detail)
+  }
+  for (const sub of subagents) {
+    if (subagentStats[sub.toolId] !== undefined) continue
+    const detailStepCount =
+      sub.detail !== undefined && 'stepCount' in sub.detail ? (sub.detail.stepCount ?? 0) : 0
+    if (detailStepCount > 0) {
+      subagentStats[sub.toolId] = summarizeSubagentChildren([], sub.detail)
+    }
   }
 
   const models = catalog?.models ?? []

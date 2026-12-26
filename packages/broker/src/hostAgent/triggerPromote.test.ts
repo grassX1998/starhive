@@ -498,4 +498,133 @@ describe('TaskTrigger promote_task & 3A safeguards', () => {
     expect(listed.triggers.map(t => t.id)).toContain(trigger.id)
     expect(listed.taskMeta?.['plan-proj-a']?.title).toBe('Project A Plan')
   })
+
+  it('forwards create_task trigger fields (ideaId/taskIntent/notifyOn/deliveryOverride/recyclePolicy), marks idea promoted, and emits lightweight notifyBot', async () => {
+    const store = new TaskTriggerStore(makeTempDir('starhive-trg-create-'))
+    const wakeEvents: TaskTriggerWakeEvent[] = []
+    const createSpy = vi.fn(async () => ({
+      chatId: 'downstream-1',
+      projectPath: '/repo/app',
+      branch: 'task/downstream-1',
+      deviceId: 'dev-2',
+    }))
+    const markPromotedSpy = vi.fn(async () => null)
+    const backend = makeBackendStub({
+      createTask: createSpy,
+      ideas: {
+        list: () => ({ ideas: [], updatedAt: 0 }),
+        get: () => undefined,
+        upsert: vi.fn(),
+        delete: vi.fn(),
+        markPromoted: markPromotedSpy,
+        getHourlyEventCreateCount: () => 0,
+        recordEventCreate: () => undefined,
+      },
+    })
+
+    const engine = new TaskTriggerEngine({
+      store,
+      getTaskDetail: (chatId, deviceId) => backend.getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
+      executeDirectAction: (action, rendered, meta) =>
+        executeDirectTriggerAction(backend, action, rendered, meta),
+      publishWakeEvent: ev => wakeEvents.push(ev),
+    })
+
+    const { trigger } = await engine.upsertTrigger(
+      {
+        name: '双 PR 合入后自动建下游任务',
+        when: {
+          kind: 'task_barrier',
+          targets: [{ chatId: 'up-a' }, { chatId: 'up-b' }],
+          on: ['pr_merged'],
+          mode: 'all',
+        },
+        then: {
+          kind: 'create_task',
+          projectPath: '/repo/app',
+          title: '合入后联调验证',
+          prompt: '执行联调验证',
+          taskIntent: 'execute',
+          notifyOn: 'every_turn',
+          deliveryOverride: { mode: 'autopilot', autoMerge: true },
+          recyclePolicy: 'on_merged',
+          ideaId: 'idea_follow_up_1',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    await engine.onTaskSignal({ chatId: 'up-a', event: 'pr_merged' })
+    expect(createSpy).not.toHaveBeenCalled()
+    await engine.onTaskSignal({ chatId: 'up-b', event: 'pr_merged' })
+
+    expect(store.get(trigger.id)?.status).toBe('fired')
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: '/repo/app',
+        title: '合入后联调验证',
+        taskIntent: 'execute',
+        notifyOn: 'every_turn',
+        deliveryOverride: { mode: 'autopilot', autoMerge: true },
+        recyclePolicy: 'on_merged',
+      }),
+    )
+    expect(markPromotedSpy).toHaveBeenCalledWith('idea_follow_up_1', {
+      chatId: 'downstream-1',
+      deviceId: 'dev-2',
+    })
+    expect(wakeEvents).toHaveLength(1)
+    expect(wakeEvents[0]?.severity).toBe('low')
+    expect(wakeEvents[0]?.summary).toContain('downstream-1')
+    expect(wakeEvents[0]?.summary).toContain('task/downstream-1')
+  })
+
+  it('forwards notifyOn through promote_task trigger action', async () => {
+    const promoteSpy = vi.fn(async () => ({
+      ok: true as const,
+      promoted: true as const,
+      chatId: 'plan-1',
+      worktree: {
+        branch: 'task/plan-1',
+        baseBranch: 'master',
+        repoRoot: '/repo/app',
+        path: '/repo/worktrees/plan-1',
+      },
+      workspace: {
+        mode: 'worktree' as const,
+        vcsKind: 'git-remote' as const,
+        rootPath: '/repo/worktrees/plan-1',
+        readonly: false,
+      },
+      taskIntent: 'execute' as const,
+      deliveryMode: 'pr' as const,
+      effectiveDeliveryMode: 'autopilot' as const,
+    }))
+    const backend = makeBackendStub({
+      getTaskDetail: vi.fn(async () => ({ chatId: 'plan-1', workspaceMode: 'inplace' })),
+      promoteTaskWorkspace: promoteSpy,
+    })
+
+    const res = await executeDirectTriggerAction(
+      backend,
+      {
+        kind: 'promote_task',
+        target: { chatId: 'plan-1' },
+        fetchRemote: true,
+        notifyOn: 'every_turn',
+        includeSourceContext: true,
+      },
+      '',
+      { triggerId: 'trg_promote_notify', triggerName: 'promote-notify', createdOrigin: 'user', snapshots: [] },
+    )
+
+    expect(res.affectedChatId).toBe('plan-1')
+    expect(promoteSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: 'plan-1',
+        notifyOn: 'every_turn',
+      }),
+    )
+  })
 })

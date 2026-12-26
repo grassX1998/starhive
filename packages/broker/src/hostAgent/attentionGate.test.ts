@@ -38,6 +38,13 @@ const MOCK_ROUTE = {
   apiKey: 'sk-test',
 }
 
+async function markTaskArchivedOnDisk(root: string, chatId: string): Promise<void> {
+  const existing = await readChatMeta(root, chatId)
+  if (existing !== null) {
+    await writeChatMeta(root, { ...existing, archived: true })
+  }
+}
+
 async function seedWorktreeTask(
   root: string,
   chatId: string,
@@ -128,7 +135,9 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     const fakeChat = {
       dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
         if (op === 'task.archive') {
-          archivedCalls.push({ chatId: String(body.chatId), force: Boolean(body.force) })
+          const cid = String(body.chatId)
+          archivedCalls.push({ chatId: cid, force: Boolean(body.force) })
+          await markTaskArchivedOnDisk(root, cid)
           return { archived: true }
         }
         return {}
@@ -232,6 +241,17 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     expect(events.some(e => e.event.type === 'state_board')).toBe(true)
     const digests = manager.store.readArchiveDigests('device:self')
     expect(digests.some(d => d.refId === 't-merged')).toBe(true)
+    await vi.waitFor(
+      () => {
+        const transcript = manager.store.readTranscriptSinceSeq('device:self', 0)
+        expect(
+          transcript.some(
+            e => e.kind === 'assistant' && e.text.includes('已向用户汇报 PR#199 合并结果'),
+          ),
+        ).toBe(true)
+      },
+      { timeout: 1_500, interval: 15 },
+    )
 
     // 4. executeHostTurn 前复核函数直接校验：requestId 已不在 pendingDecisions 则判定 stale
     const emptyBoard: HostAgentStateBoard = {
@@ -653,7 +673,9 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     const fakeChat = {
       dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
         if (op === 'task.archive') {
-          archivedCalls.push(String(body.chatId))
+          const cid = String(body.chatId)
+          archivedCalls.push(cid)
+          await markTaskArchivedOnDisk(root, cid)
           return { archived: true }
         }
         return {}
@@ -801,7 +823,13 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       },
     })
     const fakeChat = {
-      dispatch: vi.fn(async (op: string) => (op === 'task.archive' ? { archived: true } : {})),
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          await markTaskArchivedOnDisk(root, String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
     } as unknown as ChatManager
     const wakePrompts: string[] = []
     const streamImpl = vi.fn(async (_route: ResolvedHostLlmRoute, req: LlmStreamRequest) => {
@@ -837,8 +865,53 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       expect(wakePrompts[0]).toContain('[自愈完成]')
       expect(wakePrompts[0]).toContain('PR#205')
       expect(wakePrompts[0]).toContain('flow_ci_guard')
+      await vi.waitFor(
+        () => {
+          const repairTranscript = manager.store.readTranscriptSinceSeq('device:self', 0)
+          expect(
+            repairTranscript.some(
+              e => e.kind === 'assistant' && e.text.includes('已自动修复并合并 PR#205'),
+            ),
+          ).toBe(true)
+        },
+        { timeout: 1_500, interval: 15 },
+      )
     } finally {
       manager.stop()
     }
+  })
+
+  it('exempts autoArchived task.pr_merged from orphan suppression while keeping orphan/silent suppression intact', () => {
+    const emptyBoard: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T01:02:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    }
+    const autoArchivedWake = {
+      scope: { kind: 'device' as const },
+      source: 'task.pr_merged' as const,
+      chatId: 't-auto-archived',
+      autoArchived: true,
+      summary: '已自动安全归档合并任务',
+      at: '2026-12-10T01:02:00.000Z',
+    }
+    const orphanMerged = {
+      scope: { kind: 'device' as const },
+      source: 'task.pr_merged' as const,
+      chatId: 't-orphan',
+      summary: '延迟到达的孤儿合并事件',
+      at: '2026-12-10T01:02:00.000Z',
+    }
+    const silentAutoArchived = {
+      ...autoArchivedWake,
+      notifyOn: 'silent' as const,
+    }
+    expect(shouldSuppressEventByAttentionGate(autoArchivedWake, emptyBoard)).toBe(false)
+    expect(areTriggerEventsStale([autoArchivedWake], emptyBoard)).toBe(false)
+    expect(shouldSuppressEventByAttentionGate(orphanMerged, emptyBoard)).toBe(true)
+    expect(areTriggerEventsStale([orphanMerged], emptyBoard)).toBe(true)
+    expect(shouldSuppressEventByAttentionGate(silentAutoArchived, emptyBoard)).toBe(true)
   })
 })

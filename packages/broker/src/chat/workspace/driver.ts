@@ -340,6 +340,7 @@ export const CopyWorkspaceDriver: WorkspaceDriver = {
   },
   async prepare(ctx) {
     const opts: CopyWorkspaceCreateOptions = {
+      root: ctx.brokerRoot,
       ...(ctx.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
     }
     const created = await createCopyWorkspace(ctx.worktreesDir, ctx.projectPath, opts)

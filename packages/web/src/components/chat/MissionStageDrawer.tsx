@@ -1,5 +1,6 @@
 import {
   isMissionStageSatisfied,
+  type MissionAcceptanceCriterion,
   type MissionControlAction,
   type MissionStage,
   type TaskTriggerRecord,
@@ -22,6 +23,7 @@ export interface MissionStageDrawerProps {
   open: boolean
   stage: MissionStage | null
   allStages: readonly MissionStage[]
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   triggers: readonly TaskTriggerRecord[]
   stageTaskTitles?: Record<string, string>
   isTerminal: boolean
@@ -70,6 +72,7 @@ export function MissionStageDrawer({
   open,
   stage,
   allStages,
+  acceptanceCriteria,
   triggers,
   stageTaskTitles,
   isTerminal,
@@ -125,6 +128,10 @@ export function MissionStageDrawer({
   const branchName = stage.artifacts?.branch ?? stage.branch
   const changedFiles = stage.artifacts?.changedFiles ?? []
   const verifyResult = stage.artifacts?.verifyResult
+  const stageCriteria =
+    stage.kind !== 'verify'
+      ? (acceptanceCriteria ?? []).filter(ac => ac.ownerStageId === stage.id)
+      : []
 
   return (
     <aside
@@ -201,7 +208,36 @@ export function MissionStageDrawer({
         ) : null}
 
         {verifyResult !== undefined ? (
-          <MissionVerifyResultSection result={verifyResult} />
+          <MissionVerifyResultSection
+            result={verifyResult}
+            {...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {})}
+            onSelectStage={onSelectStage}
+          />
+        ) : null}
+
+        {stageCriteria.length > 0 ? (
+          <div className={styles.dSection} data-testid="mission-drawer-stage-acs">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>本阶段认领的验收标准</span>
+              <span className={styles.dHint}>{stageCriteria.length} 项</span>
+            </div>
+            <ul className={styles.verifyRtmList}>
+              {stageCriteria.map(ac => (
+                <li key={ac.id} className={styles.verifyRtmRow}>
+                  <div className={styles.verifyRtmHead}>
+                    <div className={styles.verifyRtmMeta}>
+                      <code className={styles.verifyRtmId}>{ac.id}</code>
+                      <span className={styles.verifyRtmKind}>{ac.verifyKind}</span>
+                      {ac.mandatory !== false ? (
+                        <span className={styles.verifyRtmMandatory}>必达</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className={styles.verifyRtmSummary}>{ac.summary}</div>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
 
         {stage.summary ? (

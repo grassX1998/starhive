@@ -256,6 +256,8 @@ export class HostRemoteCluster {
       ...(selfSummary?.os !== undefined ? { os: selfSummary.os } : {}),
       ...(selfSummary?.arch !== undefined ? { arch: selfSummary.arch } : {}),
       ...(selfEngines !== undefined ? { engines: selfEngines } : {}),
+      ...(selfSummary?.tailnet !== undefined ? { tailnet: selfSummary.tailnet } : {}),
+      ...(selfSummary?.metrics !== undefined ? { metrics: selfSummary.metrics } : {}),
       supportsRemoteHost: true,
       canDispatch: true,
       managedProjectsCount: this.deps.listLocalManagedProjects().length,
@@ -302,6 +304,8 @@ export class HostRemoteCluster {
           ...(summary.os !== undefined ? { os: summary.os } : {}),
           ...(summary.arch !== undefined ? { arch: summary.arch } : {}),
           ...(peerEngines !== undefined ? { engines: peerEngines } : {}),
+          ...(summary.tailnet !== undefined ? { tailnet: summary.tailnet } : {}),
+          ...(summary.metrics !== undefined ? { metrics: summary.metrics } : {}),
           supportsRemoteHost,
           canDispatch: online && supportsRemoteHost && selfCanWrite,
           managedProjectsCount: ov?.managedProjectsCount ?? 0,
@@ -526,7 +530,7 @@ export class HostRemoteCluster {
     deviceId: string,
     input: {
       chatId: string; targetMode?: TaskPromoteTargetMode; baseRef?: string; branch?: string
-      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; carryUncommitted?: TaskPromoteUncommittedStrategy
+      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; notifyOn?: 'terminal' | 'every_turn' | 'silent'; carryUncommitted?: TaskPromoteUncommittedStrategy
       handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
     },
   ): Promise<HostAgentRemoteTaskPromoteResponse> {

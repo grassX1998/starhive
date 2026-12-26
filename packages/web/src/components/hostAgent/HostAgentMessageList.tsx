@@ -487,6 +487,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 stopKind={entry.stopKind}
                 showContinue={isLatestAssistant}
                 disabled={props.ready === false}
+                {...(entry.stopDetail !== undefined ? { stopDetail: entry.stopDetail } : {})}
+                {...(entry.usage !== undefined ? { usage: entry.usage } : {})}
                 {...(props.onContinueTurn !== undefined ? { onContinue: props.onContinueTurn } : {})}
               />
             ) : null}

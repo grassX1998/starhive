@@ -2,6 +2,7 @@ import { useId, type ReactElement, type SVGProps } from 'react'
 
 import { useIconTheme } from '../hooks/useScheme'
 import type { IconThemeId } from '../state/persistence'
+import { ORBITAL_ECLIPSE_CRESCENT_PATH } from '../theme/favicon'
 import styles from './CelestialIcons.module.css'
 
 export type CelestialDeviceStatus = 'online' | 'offline' | 'idle'
@@ -12,14 +13,14 @@ function useResolvedIconTheme(override?: IconThemeId): IconThemeId {
 }
 
 export interface StarhiveBrandMarkProps {
-  /** `sm`: 16px 预览/标签（无底框）；`md`: 20px 侧边栏（无底框）；`lg`: 36px 登录徽章（柔和底座）。 */
+  /** `sm`: 16px 预览/标签（无底框）；`md`: 20px 侧边栏（无底框）；`lg`: 36px 登录/配对徽章（深海午夜蓝黑底座）。 */
   size?: 'sm' | 'md' | 'lg'
   /** 显式覆盖图标主题（供设置页双主题并排预览）。 */
   theme?: IconThemeId
   className?: string
 }
 
-/** Starhive 品牌星芒（无底框纯净星芒，lg 登录态保留柔和圆角底座）。 */
+/** Starhive 统一主品牌图标（09 · 银翼星环 / Orbital Eclipse）。 */
 export function StarhiveBrandMark({
   size = 'md',
   theme: themeOverride,
@@ -27,8 +28,8 @@ export function StarhiveBrandMark({
 }: StarhiveBrandMarkProps): ReactElement {
   const theme = useResolvedIconTheme(themeOverride)
   const uid = useId()
-  const armId = `${uid}-gal-arm`
-  const starId = `${uid}-gal-star`
+  const ringId = `${uid}-oe-ring`
+  const starId = `${uid}-oe-star`
 
   const sizeClass =
     size === 'sm' ? styles.brandSm : size === 'lg' ? styles.brandLg : styles.brandMd
@@ -43,90 +44,52 @@ export function StarhiveBrandMark({
 
   return (
     <span className={rootClass} data-brand-theme={theme} aria-hidden="true">
-      <svg className={styles.brandSvg} viewBox="0 0 24 24" focusable="false">
-        {theme === 'luminous' ? (
+      <svg className={styles.brandSvg} viewBox="0 0 108 108" focusable="false">
+        {theme === 'luminous' || size === 'lg' ? (
           <>
             <defs>
-              <linearGradient id={armId} x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="#60a5fa" />
-                <stop offset="55%" stopColor="#a78bfa" />
-                <stop offset="100%" stopColor="#5eead4" />
+              <linearGradient id={ringId} x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0%" stopColor="var(--brand-ring-a, #64748b)" />
+                <stop offset="45%" stopColor="var(--brand-ring-b, #e2e8f0)" />
+                <stop offset="100%" stopColor="var(--brand-ring-c, #ffffff)" />
               </linearGradient>
-              <linearGradient id={starId} x1="0" y1="0" x2="1" y2="1">
-                <stop offset="0%" stopColor="var(--brand-lum-star-a, #3b82f6)" />
-                <stop offset="100%" stopColor="var(--brand-lum-star-b, #6366f1)" />
-              </linearGradient>
+              <radialGradient id={starId} cx="35%" cy="35%" r="65%">
+                <stop offset="0%" stopColor="#ffffff" />
+                <stop offset="60%" stopColor="#bae6fd" />
+                <stop offset="100%" stopColor="#38bdf8" />
+              </radialGradient>
             </defs>
-            <g transform="translate(12,12)">
-              <g transform="rotate(-32)">
-                <path
-                  d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7"
-                  fill="none"
-                  stroke={`url(#${armId})`}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                  opacity="0.76"
-                />
-                <path
-                  d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7"
-                  fill="none"
-                  stroke={`url(#${armId})`}
-                  strokeWidth="2.1"
-                  strokeLinecap="round"
-                />
-              </g>
+            <g transform="translate(54,54) scale(1.24)">
+              <path d={ORBITAL_ECLIPSE_CRESCENT_PATH} fill={`url(#${ringId})`} stroke="none" />
+              <circle
+                cx="0"
+                cy="0"
+                r="27.2"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                opacity="0.22"
+              />
               <g className={styles.orbitalPulse}>
-                <path
-                  d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z"
-                  fill={size === 'lg' ? '#ffffff' : `url(#${starId})`}
-                  stroke="none"
-                />
-              </g>
-              <g transform="translate(7.4, -6.6)">
-                <circle
-                  r="1.5"
-                  fill="#5eead4"
-                  stroke="none"
-                  className={styles.luminousTwinkleA}
-                />
+                <circle cx="15.5" cy="-15.5" r="7.8" fill={`url(#${starId})`} stroke="none" />
               </g>
             </g>
           </>
         ) : (
-          <g transform="translate(12,12)">
-            <g transform="rotate(-32)">
-              <path
-                d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                className={styles.brandOrbitBack}
-              />
-              <path
-                d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.1"
-                strokeLinecap="round"
-                className={styles.brandOrbitFront}
-              />
-            </g>
-            <g className={styles.orbitalPulse}>
-              <path
-                d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z"
-                fill="currentColor"
-                stroke="none"
-              />
-            </g>
+          <g transform="translate(54,54) scale(1.24)">
+            <path d={ORBITAL_ECLIPSE_CRESCENT_PATH} fill="currentColor" stroke="none" />
             <circle
-              cx="7.4"
-              cy="-6.6"
-              r="1.5"
-              fill="currentColor"
-              stroke="none"
-              className={styles.orbitalTwinkleA}
+              cx="0"
+              cy="0"
+              r="27.2"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              opacity="0.26"
             />
+            <g className={styles.orbitalPulse}>
+              <circle cx="15.5" cy="-15.5" r="7.8" fill="currentColor" stroke="none" />
+            </g>
           </g>
         )}
       </svg>

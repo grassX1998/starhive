@@ -7,6 +7,7 @@ import type { Logger } from '../log.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { captureHostTranscriptDigest } from '../telemetry/sessionDigest.js'
 import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
@@ -584,6 +585,36 @@ export async function recordExternalAutoArchivedTask(
     summary: await deps.buildSummary(hostMeta, board),
   })
   deps.onAutoArchived?.(input.chatId)
+}
+
+export function captureHostTranscriptBestEffort(input: {
+  brokerRoot: string
+  hostDir: string
+  botId?: string
+  deviceId?: string
+  title?: string
+  homeDir?: string
+  now: Date
+  closed?: boolean
+  sync?: boolean
+}): void {
+  const run = (): void => {
+    try {
+      captureHostTranscriptDigest(input.brokerRoot, {
+        hostDir: input.hostDir,
+        ...(input.botId !== undefined ? { botId: input.botId } : {}),
+        ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+        ...(input.closed === true ? { closed: true } : {}),
+        now: input.now,
+      })
+    } catch {
+      // best-effort telemetry capture
+    }
+  }
+  if (input.sync === true) run()
+  else queueMicrotask(run)
 }
 
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'

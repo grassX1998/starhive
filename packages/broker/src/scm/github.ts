@@ -45,6 +45,8 @@ export type GitHubFetchStatusInput = ScmFetchStatusInput
 export type GitHubPollStatusInput = ScmPollStatusInput
 export type GitHubAdapter = ScmProviderAdapter
 
+const MERGE_PR_TIMEOUT_MS = 30_000
+
 function githubHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -171,6 +173,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(reqOpts?.maxResponseBytes !== undefined
           ? { maxResponseBytes: reqOpts.maxResponseBytes }
           : {}),
+        ...(reqOpts?.timeoutMs !== undefined ? { timeoutMs: reqOpts.timeoutMs } : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -436,6 +439,8 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         merge_method: input.mergeMethod,
         ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
       },
+      undefined,
+      { timeoutMs: MERGE_PR_TIMEOUT_MS },
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
       const json = res.json as Record<string, unknown>

@@ -34,12 +34,22 @@ data class UpstreamNodeEndpoint(
     val host: String,
     val webPort: Int,
     val spkiPin: String,
+    val isLan: Boolean = false,
 )
 
 data class PairingWebHint(
     val host: String,
     val webPort: Int,
     val webServerPin: String,
+    val isLan: Boolean = false,
+)
+
+data class TsnetStoredConfig(
+    val controlHost: String,
+    val controlIp: String,
+    val controlPort: Int,
+    val controlPin: String,
+    val caSha256: String,
 )
 
 /**
@@ -97,14 +107,125 @@ class IdentityVault(private val context: Context) {
                 generate(false)
             }
         }
+
+        /**
+         * Pure helper building candidate upstream web endpoints ordered LAN-first, then Tailnet,
+         * while deduplicating `host:webPort` entries and preferring NS4 `presence.webServerPin`.
+         */
+        internal fun buildOrderedOnlineWebNodes(
+            snap: JSONObject,
+            selfId: String,
+            hints: List<PairingWebHint>,
+        ): List<UpstreamNodeEndpoint> {
+            val ns1 = snap.optJSONObject("ns1") ?: return emptyList()
+            val members = ns1.optJSONObject("members") ?: return emptyList()
+            val revoked = ns1.optJSONObject("revoked") ?: JSONObject()
+            val ns4 = snap.optJSONObject("ns4") ?: JSONObject()
+            val hintByHost = hints.associateBy { it.host }
+
+            val lanResult = ArrayList<UpstreamNodeEndpoint>()
+            val tailnetResult = ArrayList<UpstreamNodeEndpoint>()
+            val seenHosts = HashSet<String>()
+
+            val memberKeys = members.keys()
+            while (memberKeys.hasNext()) {
+                val nodeId = memberKeys.next()
+                if (nodeId == selfId || revoked.has(nodeId)) continue
+                val memberData = members.optJSONObject(nodeId)?.optJSONObject("data") ?: continue
+                if (memberData.optString("deviceKind", "node") == "client") continue
+                val signPubKey = memberData.optString("signPubKey").takeIf { it.isNotBlank() } ?: continue
+                val label = memberData.optString("label", nodeId)
+                val presence = ns4.optJSONObject(nodeId)?.optJSONObject("data") ?: continue
+                if (!presence.optBoolean("webEnabled", false)) continue
+                if (presence.optString("webBind", "tailnet") == "loopback") continue
+                val webPort = presence.optInt("webPort", 0)
+                if (webPort !in 1..65535) continue
+
+                val presencePin = presence.optString("webServerPin")
+
+                // 1. LAN IPs first (direct low-latency path when on same Wi-Fi/subnet)
+                val lanArr = presence.optJSONArray("lanIps")
+                if (lanArr != null) {
+                    for (i in 0 until lanArr.length()) {
+                        val lanHost = lanArr.optString(i, "").trim()
+                        if (lanHost.isEmpty() || PairingClient.isLoopbackHost(lanHost)) continue
+                        val key = "$lanHost:$webPort"
+                        if (seenHosts.add(key)) {
+                            val pinned = resolveNodeSpkiPin(
+                                presenceWebServerPin = presencePin,
+                                hintWebServerPin = hintByHost[lanHost]?.webServerPin,
+                                signPubKey = signPubKey,
+                            )
+                            lanResult.add(
+                                UpstreamNodeEndpoint(
+                                    deviceId = nodeId,
+                                    label = label,
+                                    host = lanHost,
+                                    webPort = webPort,
+                                    spkiPin = pinned,
+                                    isLan = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+
+                // 2. Tailnet IP (via embedded tsnet or external Tailscale)
+                val tailnetHost = presence.optString("tailnetIp").trim()
+                if (tailnetHost.isNotEmpty() && !PairingClient.isLoopbackHost(tailnetHost)) {
+                    val key = "$tailnetHost:$webPort"
+                    if (seenHosts.add(key)) {
+                        val pinned = resolveNodeSpkiPin(
+                            presenceWebServerPin = presencePin,
+                            hintWebServerPin = hintByHost[tailnetHost]?.webServerPin,
+                            signPubKey = signPubKey,
+                        )
+                        tailnetResult.add(
+                            UpstreamNodeEndpoint(
+                                deviceId = nodeId,
+                                label = label,
+                                host = tailnetHost,
+                                webPort = webPort,
+                                spkiPin = pinned,
+                                isLan = false,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // Append pairing hints if NS4 presence had not yet propagated when snapshot was issued
+            for (hint in hints) {
+                if (PairingClient.isLoopbackHost(hint.host)) continue
+                val key = "${hint.host}:${hint.webPort}"
+                if (seenHosts.add(key)) {
+                    val ep = UpstreamNodeEndpoint(
+                        deviceId = "hint-${hint.host}",
+                        label = hint.host,
+                        host = hint.host,
+                        webPort = hint.webPort,
+                        spkiPin = hint.webServerPin,
+                        isLan = hint.isLan,
+                    )
+                    if (hint.isLan) lanResult.add(ep) else tailnetResult.add(ep)
+                }
+            }
+            return lanResult + tailnetResult
+        }
     }
 
     private val lock = Any()
     private val workspaceDir = File(context.filesDir, "workspace").apply { mkdirs() }
     private val identityFile = File(workspaceDir, "identity.enc")
+    private val tsnetConfigFile = File(workspaceDir, "tsnet-config.enc")
     private val snapshotFile = File(workspaceDir, "snapshot.json")
     private val hintsFile = File(workspaceDir, "pairing-hints.json")
+    private val tsnetDir = File(context.filesDir, "tsnet")
     private var cachedIdentity: DeviceIdentityRecord? = null
+
+    fun tsnetStateDir(): File = tsnetDir
+
+    fun tsnetCaCertFile(): File = File(tsnetDir, "ca.crt")
 
     fun getOrCreateIdentity(): DeviceIdentityRecord = synchronized(lock) {
         cachedIdentity?.let { return it }
@@ -170,7 +291,8 @@ class IdentityVault(private val context: Context) {
                             JSONObject()
                                 .put("host", h.host)
                                 .put("webPort", h.webPort)
-                                .put("webServerPin", h.webServerPin),
+                                .put("webServerPin", h.webServerPin)
+                                .put("isLan", h.isLan),
                         )
                     }
                 }
@@ -252,69 +374,59 @@ class IdentityVault(private val context: Context) {
     }
 
     /**
+     * Encrypts and persists embedded `tsnet` control-plane metadata using the hardware-backed
+     * Android Keystore AES-256-GCM master key (never storing plaintext control pins on disk).
+     */
+    fun saveTsnetConfig(config: TsnetStoredConfig) = synchronized(lock) {
+        require(config.controlHost.isNotBlank()) { "tsnet controlHost is required" }
+        require(config.controlPort in 1..65535) { "tsnet controlPort out of range" }
+        if (config.controlPin.isNotBlank()) {
+            require(CryptoUtils.isValidSpkiPin(config.controlPin)) { "invalid tsnet controlPin" }
+        }
+        val plain = JSONObject()
+            .put("v", VAULT_VERSION)
+            .put("controlHost", config.controlHost.trim())
+            .put("controlIp", config.controlIp.trim())
+            .put("controlPort", config.controlPort)
+            .put("controlPin", config.controlPin.trim())
+            .put("caSha256", config.caSha256.trim())
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        persistEncryptedBlob(tsnetConfigFile, plain)
+    }
+
+    fun readTsnetConfig(): TsnetStoredConfig? = synchronized(lock) {
+        if (!tsnetConfigFile.exists()) return null
+        return runCatching {
+            val plain = decryptEncryptedBlob(AtomicFile(tsnetConfigFile).readFully())
+            val obj = JSONObject(String(plain, Charsets.UTF_8))
+            val host = obj.optString("controlHost").trim()
+            val port = obj.optInt("controlPort", 8444)
+            if (host.isEmpty() || port !in 1..65535) return@runCatching null
+            TsnetStoredConfig(
+                controlHost = host,
+                controlIp = obj.optString("controlIp").trim(),
+                controlPort = port,
+                controlPin = obj.optString("controlPin").trim(),
+                caSha256 = obj.optString("caSha256").trim(),
+            )
+        }.getOrNull()
+    }
+
+    /** Clears persisted tsnet metadata, CA cert cache, and Go tsnet state directory. */
+    fun wipeTsnetState() = synchronized(lock) {
+        if (tsnetConfigFile.exists()) runCatching { AtomicFile(tsnetConfigFile).delete() }
+        if (tsnetDir.exists()) runCatching { tsnetDir.deleteRecursively() }
+    }
+
+    /**
      * Lists candidate online Hub/Broker nodes exposing remote Local Web (`webEnabled && webBind != 'loopback'`),
-     * preferring live NS4 `presence.webServerPin`, then pairing-time hints, and falling back to each
-     * node's NS1 Ed25519 SPKI pin (`sha256//<base64>`).
+     * ordered LAN-first (direct low-latency path) followed by Tailnet endpoints, preferring live NS4
+     * `presence.webServerPin`, then pairing-time hints, and falling back to each node's NS1 Ed25519 SPKI pin.
      */
     fun listOnlineWebNodes(): List<UpstreamNodeEndpoint> = synchronized(lock) {
         val snap = readSnapshotJson() ?: return emptyList()
-        val ns1 = snap.optJSONObject("ns1") ?: return emptyList()
-        val members = ns1.optJSONObject("members") ?: return emptyList()
-        val revoked = ns1.optJSONObject("revoked") ?: JSONObject()
-        val ns4 = snap.optJSONObject("ns4") ?: JSONObject()
-        val selfId = getDeviceId()
-        val hints = readPairingHints()
-        val hintByHost = hints.associateBy { it.host }
-
-        val result = ArrayList<UpstreamNodeEndpoint>()
-        val seenHosts = HashSet<String>()
-        val memberKeys = members.keys()
-        while (memberKeys.hasNext()) {
-            val nodeId = memberKeys.next()
-            if (nodeId == selfId || revoked.has(nodeId)) continue
-            val memberData = members.optJSONObject(nodeId)?.optJSONObject("data") ?: continue
-            if (memberData.optString("deviceKind", "node") == "client") continue
-            val signPubKey = memberData.optString("signPubKey").takeIf { it.isNotBlank() } ?: continue
-            val label = memberData.optString("label", nodeId)
-            val presence = ns4.optJSONObject(nodeId)?.optJSONObject("data") ?: continue
-            if (!presence.optBoolean("webEnabled", false)) continue
-            if (presence.optString("webBind", "tailnet") == "loopback") continue
-            val webPort = presence.optInt("webPort", 0)
-            if (webPort !in 1..65535) continue
-            val host = presence.optString("tailnetIp").takeIf { it.isNotBlank() }
-                ?: presence.optJSONArray("lanIps")?.optString(0)?.takeIf { it.isNotBlank() }
-                ?: continue
-            val pinned = resolveNodeSpkiPin(
-                presenceWebServerPin = presence.optString("webServerPin"),
-                hintWebServerPin = hintByHost[host]?.webServerPin,
-                signPubKey = signPubKey,
-            )
-            seenHosts.add("$host:$webPort")
-            result.add(
-                UpstreamNodeEndpoint(
-                    deviceId = nodeId,
-                    label = label,
-                    host = host,
-                    webPort = webPort,
-                    spkiPin = pinned,
-                ),
-            )
-        }
-        // Append pairing hints if NS4 presence had not yet propagated when snapshot was issued
-        for (hint in hints) {
-            if ("${hint.host}:${hint.webPort}" !in seenHosts) {
-                result.add(
-                    UpstreamNodeEndpoint(
-                        deviceId = "hint-${hint.host}",
-                        label = hint.host,
-                        host = hint.host,
-                        webPort = hint.webPort,
-                        spkiPin = hint.webServerPin,
-                    ),
-                )
-            }
-        }
-        return result
+        return buildOrderedOnlineWebNodes(snap, getDeviceId(), readPairingHints())
     }
 
     /** Constructs a self-signed NS3 JoinRequest (`deviceKind = "client"`) strictly inside Kotlin. */
@@ -359,11 +471,12 @@ class IdentityVault(private val context: Context) {
         return CryptoUtils.signEd25519Base64Url(payload, id.signPrivKey)
     }
 
-    /** Wipes workspace state AND rotates device identity so a revoked client can re-pair cleanly. */
+    /** Wipes workspace state, embedded tsnet state/CA cache, AND rotates device identity on revocation/reset. */
     fun wipeAllIdentityAndWorkspace() = synchronized(lock) {
         if (snapshotFile.exists()) AtomicFile(snapshotFile).delete()
         if (hintsFile.exists()) AtomicFile(hintsFile).delete()
         if (identityFile.exists()) AtomicFile(identityFile).delete()
+        wipeTsnetState()
         cachedIdentity = null
     }
 
@@ -377,8 +490,9 @@ class IdentityVault(private val context: Context) {
                 val host = obj.optString("host")
                 val port = obj.optInt("webPort", 0)
                 val pin = obj.optString("webServerPin")
+                val isLan = obj.optBoolean("isLan", false)
                 if (host.isNotBlank() && port in 1..65535 && CryptoUtils.isValidSpkiPin(pin)) {
-                    out.add(PairingWebHint(host, port, pin))
+                    out.add(PairingWebHint(host, port, pin, isLan))
                 }
             }
             out
@@ -408,8 +522,10 @@ class IdentityVault(private val context: Context) {
         cachedIdentity = null
         deleteMasterKeyQuietly()
         runCatching { identityFile.delete() }
+        runCatching { tsnetConfigFile.delete() }
         runCatching { snapshotFile.delete() }
         runCatching { hintsFile.delete() }
+        runCatching { tsnetDir.deleteRecursively() }
     }
 
     private fun getOrCreateMasterKey(): SecretKey {
@@ -458,7 +574,21 @@ class IdentityVault(private val context: Context) {
             put("boxPubKey", record.boxPubKey)
             put("boxPrivKey", record.boxPrivKey)
         }.toString().toByteArray(Charsets.UTF_8)
+        persistEncryptedBlob(identityFile, plain)
+    }
 
+    private fun decryptIdentity(blobBytes: ByteArray): DeviceIdentityRecord {
+        val plain = JSONObject(String(decryptEncryptedBlob(blobBytes), Charsets.UTF_8))
+        return DeviceIdentityRecord(
+            deviceId = plain.getString("deviceId"),
+            signPubKey = plain.getString("signPubKey"),
+            signPrivKey = plain.getString("signPrivKey"),
+            boxPubKey = plain.getString("boxPubKey"),
+            boxPrivKey = plain.getString("boxPrivKey"),
+        )
+    }
+
+    private fun persistEncryptedBlob(target: File, plain: ByteArray) {
         fun encryptOnce(): Pair<ByteArray, ByteArray> {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
@@ -481,24 +611,17 @@ class IdentityVault(private val context: Context) {
             put("iv", Base64.getEncoder().encodeToString(iv))
             put("ct", Base64.getEncoder().encodeToString(ciphertext))
         }.toString().toByteArray(Charsets.UTF_8)
-        atomicWrite(identityFile, blob)
+        atomicWrite(target, blob)
     }
 
-    private fun decryptIdentity(blobBytes: ByteArray): DeviceIdentityRecord {
+    private fun decryptEncryptedBlob(blobBytes: ByteArray): ByteArray {
         val blob = JSONObject(String(blobBytes, Charsets.UTF_8))
         require(blob.optInt("v", 0) == VAULT_VERSION) { "unsupported identity vault version" }
         val iv = Base64.getDecoder().decode(blob.getString("iv"))
         val ct = Base64.getDecoder().decode(blob.getString("ct"))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        val plain = JSONObject(String(cipher.doFinal(ct), Charsets.UTF_8))
-        return DeviceIdentityRecord(
-            deviceId = plain.getString("deviceId"),
-            signPubKey = plain.getString("signPubKey"),
-            signPrivKey = plain.getString("signPrivKey"),
-            boxPubKey = plain.getString("boxPubKey"),
-            boxPrivKey = plain.getString("boxPrivKey"),
-        )
+        return cipher.doFinal(ct)
     }
 
     private fun atomicWrite(target: File, data: ByteArray) {

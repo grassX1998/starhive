@@ -29,6 +29,13 @@ import { classifyAdapterError } from '../shared/errors.js'
 import { isRecord, nonNegativeInt, positiveInt, truncate } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import {
+  TRANSIENT_TURN_RETRY_DELAYS_MS,
+  formatTransientTurnRetryNotice,
+  isRetryableTransientTurnError,
+  runDelayedTurnRetry,
+  selectTransientTurnRetryPrompt,
+} from '../shared/transientTurnRetry.js'
+import {
   DSH_CLIENT_INFO,
   DSH_PROTOCOL_VERSION,
   applyDshConfigOptions,
@@ -59,6 +66,8 @@ export interface DshSessionHost {
   setReady(ready: boolean): void
   isClosed(): boolean
   isExitEmitted(): boolean
+  isTainted(): boolean
+  consumeTurnRetryBudget(): boolean
   getActiveTurn(): DshActiveTurn | null
   setActiveTurn(turn: DshActiveTurn | null): void
   getAutoDrainPaused(): boolean
@@ -67,7 +76,9 @@ export interface DshSessionHost {
   setInterruptingForSend(value: boolean): void
 
   request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
+  getTurnRetryDelaysMs?(): readonly number[] | undefined
   startTurn(payload: SendPayload): Promise<void>
+  continueActiveTurn(turn: DshActiveTurn, promptGen: number, prompt: unknown[]): Promise<void>
   steerActiveTurn(payload: SendPayload): Promise<void>
   drainNextQueued(): Promise<void>
   catalogSnapshot(): AdapterCatalog
@@ -260,9 +271,12 @@ export function handleDshNotification(
       return
     }
     case 'tool_call':
-    case 'tool_call_update':
+    case 'tool_call_update': {
+      const active = host.getActiveTurn()
+      if (active !== null) active.hasToolActivity = true
       handleDshToolUpdate(host, update)
       return
+    }
     case 'usage_update': {
       const used = nonNegativeInt(update.used)
       if (used === undefined) return
@@ -355,10 +369,30 @@ export function finishDshTurn(
   error: Error | undefined,
 ): void {
   if (host.getActiveTurn() !== turn || promptGen !== turn.promptGen) return
+  if (host.isExitEmitted()) {
+    host.setActiveTurn(null)
+    host.flushReasoning()
+    host.interactions.cancelPermissions()
+    return
+  }
+
+  if (
+    error !== undefined &&
+    !host.isClosed() &&
+    !host.getInterruptingForSend() &&
+    !host.isTainted() &&
+    isRetryableTransientTurnError(error)
+  ) {
+    const delaysMs = host.getTurnRetryDelaysMs?.() ?? TRANSIENT_TURN_RETRY_DELAYS_MS
+    if (turn.autoRetryCount < delaysMs.length && host.consumeTurnRetryBudget()) {
+      scheduleDshTurnAutoRetry(host, turn, error.message, delaysMs)
+      return
+    }
+  }
+
   host.setActiveTurn(null)
   host.flushReasoning()
   host.interactions.cancelPermissions()
-  if (host.isExitEmitted()) return
 
   const record = isRecord(result) ? result : {}
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
@@ -420,4 +454,53 @@ export function finishDshTurn(
     host.setInterruptingForSend(false)
     host.setAutoDrainPaused(true)
   }
+}
+
+/** 在同一 sessionId 上对 dsh 上游瞬时传输错误执行有界退避自动重试/续跑。 */
+function scheduleDshTurnAutoRetry(
+  host: DshSessionHost,
+  turn: DshActiveTurn,
+  reason: string,
+  delaysMs: readonly number[],
+): void {
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
+  if (turn.text.length > 0) {
+    host.emitEvent({ type: 'assistant_message', text: turn.text })
+    turn.text = ''
+    turn.hasEmittedAssistantMessage = true
+  }
+  const { mode, prompt } = selectTransientTurnRetryPrompt({
+    hasToolActivity: turn.hasToolActivity,
+    hasEmittedAssistantMessage: turn.hasEmittedAssistantMessage === true,
+    originalPromptBlocks: turn.promptBlocks,
+  })
+  const delayMs = Math.max(0, delaysMs[turn.autoRetryCount] ?? 0)
+  const attempt = turn.autoRetryCount + 1
+  turn.autoRetryCount = attempt
+  const retryGen = ++turn.promptGen
+  const retryAbort = new AbortController()
+  turn.retryAbort = retryAbort
+  host.emitEvent({
+    type: 'notice',
+    level: 'warn',
+    code: 'dsh_turn_retry',
+    message: host
+      .redact(formatTransientTurnRetryNotice(reason, { attempt, maxRetries: delaysMs.length, delayMs, mode }))
+      .slice(0, 2000),
+  })
+  const isStale = (): boolean =>
+    retryAbort.signal.aborted ||
+    host.isClosed() ||
+    host.isExitEmitted() ||
+    host.getActiveTurn() !== turn ||
+    turn.promptGen !== retryGen
+  runDelayedTurnRetry({
+    delayMs,
+    signal: retryAbort.signal,
+    isStale,
+    onBeforeDispatch: () => { if (turn.retryAbort === retryAbort) delete turn.retryAbort },
+    dispatch: () => host.continueActiveTurn(turn, retryGen, prompt),
+    onError: err => finishDshTurn(host, turn, retryGen, undefined, err),
+  })
 }

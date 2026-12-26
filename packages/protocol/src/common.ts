@@ -159,7 +159,7 @@ export const proxyUrlSchema = z
 export const portSchema = z.number().int().min(1).max(65535)
 
 /** 标准 `{ ok: true }` 确认响应体。 */
-export const okResponseSchema = z.object({ ok: z.literal(true) }).strict()
+export const okResponseSchema = z.object({ ok: z.literal(true) })
 
 /**
  * 标准 base64（含 padding）且编码后长度不超过分块预算。
@@ -188,7 +188,18 @@ export const timestampSchema = z.string().datetime()
 /** u32：channelId / connGen。 */
 export const u32Schema = z.number().int().min(0).max(MAX_U32)
 
-/** 心跳 metrics：cpu load、内存、磁盘、uptime。 */
+/** 单个磁盘分区/盘符容量指标。 */
+export const diskMetricSchema = z
+  .object({
+    mount: nonEmptyStringSchema.max(256),
+    totalBytes: z.number().int().nonnegative(),
+    usedBytes: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type DiskMetric = z.infer<typeof diskMetricSchema>
+
+/** 心跳 metrics：cpu load、内存、磁盘、uptime 及可选跨平台扩展字段。 */
 export const metricsSchema = z
   .object({
     cpuLoad: z
@@ -211,6 +222,14 @@ export const metricsSchema = z
       })
       .strict(),
     uptimeSec: z.number().finite().nonnegative(),
+    /** 跨平台 CPU 利用率百分比（0..100，基于 os.cpus() 采样差分）。 */
+    cpuPercent: z.number().finite().min(0).max(100).optional(),
+    /** 逻辑 CPU 核数（os.cpus().length）。 */
+    cpuCores: z.number().int().positive().optional(),
+    /** 指标采样时间戳（ISO 8601 UTC）。 */
+    sampledAt: timestampSchema.optional(),
+    /** 可选多分区/多盘符容量明细（最多 8 个有效挂载点）。 */
+    disks: z.array(diskMetricSchema).max(8).optional(),
   })
   .strict()
 

@@ -5,6 +5,7 @@ import {
   sudoExecRequestSchema,
   type BrokerFeature,
   type DeviceSummary,
+  type Metrics,
   type PeerDirectoryDocument,
   type TailnetInfo,
   type WorkspaceDelta,
@@ -221,6 +222,8 @@ export function createBrokerTailnetPolicy(input: {
   if (provider === null) return null
   return new BrokerTailnetPolicyService({
     root: input.root,
+    home: input.home,
+    ...(provider.control !== undefined ? { controlMetadata: provider.control } : {}),
     selfDeviceId: input.deviceId,
     hostname: input.hostname,
     client: new BrokerHeadscaleClient({
@@ -249,6 +252,7 @@ export function createBrokerMeshEndpoints(input: {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
   onPeerOnlineForAutoUpdate?: (deviceId: string) => void
+  onMetricsUpdated?: (deviceId: string, metrics: Metrics) => void
   meshOptions: BrokerClientOptions['mesh']
   getSelfSummary: () => DeviceSummary
   getTailnetIp: () => string | undefined
@@ -275,9 +279,8 @@ export function createBrokerMeshEndpoints(input: {
       workspace: input.workspace,
       workspaceAgentConfig: input.workspaceAgentConfig,
       directReleases: input.directReleases,
-      ...(input.onPeerOnlineForAutoUpdate !== undefined
-        ? { onPeerOnlineForAutoUpdate: input.onPeerOnlineForAutoUpdate }
-        : {}),
+      ...(input.onPeerOnlineForAutoUpdate !== undefined ? { onPeerOnlineForAutoUpdate: input.onPeerOnlineForAutoUpdate } : {}),
+      ...(input.onMetricsUpdated !== undefined ? { onMetricsUpdated: input.onMetricsUpdated } : {}),
       getSelfSummary: input.getSelfSummary,
       getTailnetIp: input.getTailnetIp,
       ...(input.meshOptions.resolvePeerEndpoint !== undefined
@@ -290,10 +293,16 @@ export function createBrokerMeshEndpoints(input: {
   }
 
   if (input.meshOptions?.peerEnabled === true || input.zeroHub) {
+    const callbacks = createNoopPeerPoolCallbacks()
+    if (input.onMetricsUpdated !== undefined) {
+      callbacks.onDeviceChanged = summary => {
+        if (summary.status === 'online' && summary.metrics !== undefined) input.onMetricsUpdated!(summary.deviceId, summary.metrics)
+      }
+    }
     const subtaskPeerPool = createWorkspacePeerPool({
       selfDeviceId: input.deviceId,
       workspace: input.workspace,
-      callbacks: createNoopPeerPoolCallbacks(),
+      callbacks,
       ...(input.meshOptions?.resolvePeerEndpoint !== undefined
         ? { resolveEndpoint: input.meshOptions.resolvePeerEndpoint }
         : {}),
@@ -572,7 +581,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
     logger: ctx.logger,
   })
   const listenRes = await listenPeerWithRetry(server, hosts, requestedPort, ctx.isStopping, ctx.logger)
-  ctx.localWebService?.setPeerPort(listenRes.port)
+  ctx.localWebService?.setPeerPort(listenRes.port, listenRes.bound)
   ctx.onPeerServerCreated(server)
 
   attachWorkspacePeerTransport({

@@ -131,6 +131,11 @@ export function shouldSuppressEventByAttentionGate(
     return task !== undefined && isBoardTaskAutoHandled(task)
   }
   if (task === undefined) {
+    // 刚由 evaluateEventBatchAttentionGate 自动安全归档并显式放行汇报的 task.pr_merged 事件，
+    // 目标任务已从 board.activeTasks 移除属预期态，须在启动前/落盘前 areTriggerEventsStale 复核中放行。
+    if (ev.source === 'task.pr_merged' && ev.autoArchived === true) {
+      return ev.notifyOn === 'silent'
+    }
     // 已归档/关闭/回滚的本地任务在最新状态板中无对应活跃记录，其延迟/孤儿事件静默拦截免唤醒 LLM；
     // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不以本地快照误杀远端事件。
     if (

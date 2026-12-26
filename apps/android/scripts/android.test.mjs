@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { deflateRawSync } from 'node:zlib'
+
 import {
   WORKSPACE_DOMAIN_SEP,
   buildDeviceLoginSigningPayload,
@@ -28,6 +30,21 @@ import {
   resolveAndroidArtifactNames,
   validateAndroidSigningEnv,
 } from '../../../scripts/build-android.mjs'
+import { TAILSCALE_VERSION } from '../../../scripts/net/constants.mjs'
+import {
+  MIN_ELF_PAGE_ALIGN,
+  TSNET_LDFLAGS,
+  TSNET_OMIT_TAGS,
+  buildGomobileBindArgs,
+  buildTsnetAar,
+  computeTsnetSourceHash,
+  parseBuildTsnetArgs,
+  parseElfLoadAlignments,
+  resolveTargetAbis,
+  verifyArchiveElf16kAlignment,
+  verifyElf16kAlignment,
+  verifyTsnetGoTailscaleVersion,
+} from './build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from './sync-web.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -78,7 +95,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       out: 'dist/apk',
       unsigned: true,
       skipWebBuild: false,
+      skipTsnetBuild: false,
     })
+    expect(parseAndroidBuildArgs(['--skip-tsnet-build'])?.skipTsnetBuild).toBe(true)
     expect(() => parseAndroidBuildArgs(['--version', 'not-semver'])).toThrow(/invalid --version/)
     expect(() => parseAndroidBuildArgs(['--unknown', '1'])).toThrow(/unknown option/)
 
@@ -110,14 +129,46 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
   it('enforces Android security invariants: backup/transfer disabled, Tailscale query & loopback-only cleartext', () => {
     const manifest = readFileSync(join(androidDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('xmlns:tools="http://schemas.android.com/tools"')
     expect(manifest).toContain('android:allowBackup="false"')
     expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"')
     expect(manifest).toContain('<package android:name="com.tailscale.ipn" />')
     expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
     expect(manifest).toContain('android.permission.POST_NOTIFICATIONS')
+    // Portrait-locked QR scanner activity + manifest override against zxing sensorLandscape default
+    expect(manifest).toContain('android:name=".PortraitCaptureActivity"')
+    expect(manifest).toContain('android:screenOrientation="portrait"')
+    expect(manifest).toContain('android:name="com.journeyapps.barcodescanner.CaptureActivity"')
+    expect(manifest).toContain('tools:replace="screenOrientation"')
     // Zero cloud push (FCM) & zero ForegroundService boundary
     expect(manifest).not.toContain('FOREGROUND_SERVICE')
     expect(manifest).not.toContain('com.google.firebase')
+
+    const portraitKt = readFileSync(join(kotlinDir, 'PortraitCaptureActivity.kt'), 'utf8')
+    expect(portraitKt).toContain('class PortraitCaptureActivity : CaptureActivity()')
+    expect(portraitKt).toContain('WindowInsetsCompat.Type.systemBars()')
+    expect(portraitKt).toContain('FEATURE_CAMERA_FLASH')
+    expect(portraitKt).toContain('setTorchOn()')
+    expect(portraitKt).toContain('setTorchOff()')
+
+    const scannerLayout = readFileSync(
+      join(androidDir, 'android/app/src/main/res/layout/activity_portrait_capture.xml'),
+      'utf8',
+    )
+    expect(scannerLayout).toContain('com.journeyapps.barcodescanner.DecoratedBarcodeView')
+    expect(scannerLayout).toContain('@+id/zxing_barcode_scanner')
+    expect(scannerLayout).toContain('@+id/qr_btn_close')
+    expect(scannerLayout).toContain('@+id/qr_btn_torch')
+
+    const mainKtCheck = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKtCheck).toContain('setCaptureActivity(PortraitCaptureActivity::class.java)')
+    expect(mainKtCheck).toContain('Manifest.permission.CAMERA')
+    expect(mainKtCheck).toContain('QrScanOutcome.Error(')
+
+    const pairingKtCheck = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    expect(pairingKtCheck).toContain('fun normalizePairingToken(')
+    expect(pairingKtCheck).toContain('fun decodeBase64UrlFlexible(')
+    expect(pairingKtCheck).toContain('obj.isNull("webServerPin")')
 
     const extractRules = readFileSync(
       join(androidDir, 'android/app/src/main/res/xml/data_extraction_rules.xml'),
@@ -400,5 +451,326 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
     expect(releaseYml).not.toContain('runs-on: macos-14')
     expect(releaseYml).toContain('runs-on: macos-15')
+  })
+
+  it('ships unified Orbital Eclipse app icons (Android/macOS/Windows), 24dp notification icon, and light/night status bar styles', () => {
+    const manifest = readFileSync(join(androidDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('android:icon="@mipmap/ic_launcher"')
+    expect(manifest).toContain('android:roundIcon="@mipmap/ic_launcher_round"')
+    expect(manifest).not.toContain('sym_def_app_icon')
+
+    const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
+    expect(notifKt).toContain('.setSmallIcon(R.drawable.ic_stat_starhive)')
+    expect(notifKt).not.toContain('ic_dialog_info')
+
+    const resDir = join(androidDir, 'android/app/src/main/res')
+    for (const rel of [
+      'mipmap-anydpi-v26/ic_launcher.xml',
+      'mipmap-anydpi-v26/ic_launcher_round.xml',
+      'drawable/ic_launcher_background.xml',
+      'drawable/ic_launcher_foreground.xml',
+      'drawable/ic_launcher_monochrome.xml',
+      'drawable/ic_stat_starhive.xml',
+    ]) {
+      expect(existsSync(join(resDir, rel)), `missing Android icon resource ${rel}`).toBe(true)
+    }
+
+    const adaptiveXml = readFileSync(join(resDir, 'mipmap-anydpi-v26/ic_launcher.xml'), 'utf8')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_background')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_foreground')
+    expect(adaptiveXml).toContain('@drawable/ic_launcher_monochrome')
+
+    const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47])
+    for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+      for (const name of ['ic_launcher.png', 'ic_launcher_round.png']) {
+        const p = join(resDir, `mipmap-${density}/${name}`)
+        expect(existsSync(p), `missing ${p}`).toBe(true)
+        const buf = readFileSync(p)
+        expect(buf.subarray(0, 4).equals(pngMagic)).toBe(true)
+      }
+    }
+
+    // Desktop macOS & Windows icon binary headers
+    const desktopBuild = join(repoRoot, 'apps/desktop/build')
+    expect(readFileSync(join(desktopBuild, 'icon.png')).subarray(0, 4).equals(pngMagic)).toBe(true)
+    expect(readFileSync(join(desktopBuild, 'icon.icns')).subarray(0, 4).toString('ascii')).toBe('icns')
+    expect(
+      readFileSync(join(desktopBuild, 'icon.ico'))
+        .subarray(0, 4)
+        .equals(Buffer.from([0x00, 0x00, 0x01, 0x00])),
+    ).toBe(true)
+
+    // Android status bar & navigation bar light/night theme styles + MainActivity fallback sync
+    const lightStyle = readFileSync(join(resDir, 'values/styles.xml'), 'utf8')
+    const lightV27Style = readFileSync(join(resDir, 'values-v27/styles.xml'), 'utf8')
+    const nightStyle = readFileSync(join(resDir, 'values-night/styles.xml'), 'utf8')
+    const nightV27Style = readFileSync(join(resDir, 'values-night-v27/styles.xml'), 'utf8')
+    expect(lightStyle).toContain('#F5F5F6')
+    expect(lightStyle).toContain('<item name="android:windowLightStatusBar">true</item>')
+    expect(lightV27Style).toContain('<item name="android:windowLightNavigationBar">true</item>')
+    expect(nightStyle).toContain('#181818')
+    expect(nightStyle).toContain('<item name="android:windowLightStatusBar">false</item>')
+    expect(nightV27Style).toContain('<item name="android:windowLightNavigationBar">false</item>')
+
+    const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKt).toContain('applySystemBarAppearance(')
+    expect(mainKt).toContain('Configuration.UI_MODE_NIGHT_MASK')
+    expect(mainKt).toContain('document.documentElement.dataset.scheme')
+  })
+
+  it('pins tsnet-go to TAILSCALE_VERSION, validates AAR build script caching, and wires CI/Gradle', async () => {
+    const goMod = readFileSync(join(androidDir, 'tsnet-go/go.mod'), 'utf8')
+    expect(goMod).toContain(`tailscale.com v${TAILSCALE_VERSION}`)
+
+    const parsed = parseBuildTsnetArgs(['--out', 'tmp/out.aar', '--force'])
+    expect(parsed?.force).toBe(true)
+    expect(parsed?.target).toBe('android/arm64')
+    expect(parsed?.out.endsWith('tmp/out.aar')).toBe(true)
+    expect(parsed?.verifyOnly).toBeNull()
+    const x86Parsed = parseBuildTsnetArgs(['--target', 'android/amd64'])
+    expect(x86Parsed?.target).toBe('android/amd64')
+    expect(resolveTargetAbis('android/arm64,android/amd64')).toEqual({
+      normalizedTarget: 'android/arm64,android/amd64',
+      abis: ['arm64-v8a', 'x86_64'],
+    })
+    expect(() => parseBuildTsnetArgs(['--target', 'android/386'])).toThrow(/unsupported --target/)
+    const verifyParsed = parseBuildTsnetArgs(['--verify-elf-16k', 'dist/app.apk'])
+    expect(verifyParsed?.verifyOnly?.endsWith('dist/app.apk')).toBe(true)
+    expect(() => parseBuildTsnetArgs(['--bogus', '1'])).toThrow(/unknown option/)
+
+    const bindArgs = buildGomobileBindArgs('/tmp/tsnet-go.aar')
+    expect(bindArgs).toContain('-target=android/arm64')
+    expect(buildGomobileBindArgs('/tmp/tsnet-go.aar', 'android/amd64')).toContain(
+      '-target=android/amd64',
+    )
+    expect(bindArgs).toContain('-androidapi=26')
+    expect(TSNET_LDFLAGS).toContain('-extldflags=-Wl,-z,max-page-size=16384')
+    expect(bindArgs).toContain(`-ldflags=${TSNET_LDFLAGS}`)
+    expect(bindArgs.some(arg => arg.startsWith('-tags=') && arg.includes('ts_omit_ssh'))).toBe(true)
+    expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_netstack')
+    expect(TSNET_OMIT_TAGS).not.toContain('ts_omit_bakedroots')
+
+    // Verify source-hash cache short-circuits rebuild when AAR and stamp match
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-tsnet-cache-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+    const fakeGoDir = join(tmp, 'go-src')
+    mkdirSync(fakeGoDir, { recursive: true })
+    writeFileSync(
+      join(fakeGoDir, 'go.mod'),
+      `module example.com/test\n\nrequire tailscale.com v${TAILSCALE_VERSION}\n`,
+    )
+    writeFileSync(join(fakeGoDir, 'bridge.go'), 'package tsnetbridge\n')
+    const outAar = join(tmp, 'tsnet-go.aar')
+    const hash = computeTsnetSourceHash(fakeGoDir)
+    const x86Hash = computeTsnetSourceHash(fakeGoDir, 'android/amd64')
+    expect(x86Hash).not.toBe(hash)
+    writeFileSync(outAar, 'fake-aar-bytes')
+    writeFileSync(`${outAar}.input-sha256`, `${hash}\n`)
+
+    const cachedResult = await buildTsnetAar({ goDir: fakeGoDir, out: outAar })
+    expect(cachedResult.cached).toBe(true)
+    expect(cachedResult.inputHash).toBe(hash)
+
+    // Version mismatch in go.mod fails closed before building or using cache
+    const badGoDir = join(tmp, 'go-src-bad')
+    mkdirSync(badGoDir, { recursive: true })
+    writeFileSync(join(badGoDir, 'go.mod'), 'module example.com/test\n\nrequire tailscale.com v1.106.0\n')
+    expect(() => verifyTsnetGoTailscaleVersion(badGoDir)).toThrow(/version mismatch/i)
+    await expect(buildTsnetAar({ goDir: badGoDir, out: outAar })).rejects.toThrow(/version mismatch/i)
+
+    // Gradle optional AAR wiring & ProGuard keep rules & Kotlin wrapper
+    const buildGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')
+    expect(buildGradle).toContain("file('libs/tsnet-go.aar')")
+    expect(buildGradle).toContain('if (tsnetAarFile.exists())')
+    expect(buildGradle).toContain('STARHIVE_ANDROID_ABIS')
+    expect(buildGradle).toContain('arm64-v8a')
+
+    const proguard = readFileSync(join(androidDir, 'android/app/proguard-rules.pro'), 'utf8')
+    expect(proguard).toContain('-keep class dev.starhive.app.tsnet.**')
+    expect(proguard).toContain('-keep class go.**')
+
+    const engineKt = readFileSync(join(kotlinDir, 'TsnetEngine.kt'), 'utf8')
+    expect(engineKt).toContain('dev.starhive.app.tsnet.tsnetbridge.Tsnetbridge')
+    expect(engineKt).toContain('fun notifyNetworkChanged()')
+    expect(engineKt).toContain('catch (t: Throwable)')
+    expect(engineKt).toContain('DEFAULT_SEQ_CLASS = "go.Seq"')
+    expect(engineKt).toContain('fun loadFailureReason()')
+
+    const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseYml).toContain('apps/android/scripts/build-tsnet-aar.mjs')
+    expect(releaseYml).toContain('--verify-elf-16k')
+    expect(releaseYml).toContain('gomobile init')
+    expect(releaseYml).toContain('Android APK Size')
+
+    const bridgeGo = readFileSync(join(androidDir, 'tsnet-go/bridge.go'), 'utf8')
+    expect(bridgeGo).toContain('recoverAsError(')
+    expect(bridgeGo).toContain('runServerUp(')
+    expect(bridgeGo).toContain('ensureAndroidSandboxEnv(')
+    expect(bridgeGo).toContain('TS_LOGS_DIR')
+
+    const caTrustGo = readFileSync(join(androidDir, 'tsnet-go/ca_trust.go'), 'utf8')
+    expect(caTrustGo).toContain('installCAToBakedRoots(')
+
+    const netmonAndroidGo = readFileSync(join(androidDir, 'tsnet-go/netmon_android.go'), 'utf8')
+    expect(netmonAndroidGo).toContain('UpdateLastKnownDefaultRouteInterface')
+    expect(netmonAndroidGo).toContain('UpdateLastKnownDefaultGateway')
+
+    // Stage 3 seamless onboarding contracts: TsnetController, pair-v2, LAN-first failover & roaming
+    const controllerKt = readFileSync(join(kotlinDir, 'TsnetController.kt'), 'utf8')
+    expect(controllerKt).toContain('/bootstrap/ca.crt')
+    expect(controllerKt).toContain('CryptoUtils.verifyCaCertSha256(')
+    expect(controllerKt).toContain('fun startWithBootstrap(')
+    expect(controllerKt).toContain('fun stopAndWipeState(')
+    expect(controllerKt).toContain('buildInterfacesJsonFromLinkProperties(')
+
+    const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')
+    expect(vaultKt).toContain('tsnet-config.enc')
+    expect(vaultKt).toContain('fun saveTsnetConfig(')
+    expect(vaultKt).toContain('fun wipeTsnetState(')
+    expect(vaultKt).toContain('buildOrderedOnlineWebNodes(')
+
+    const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
+    expect(pairingKt).toContain('starhive-pair-v2:')
+    expect(pairingKt).toContain('starhive-pair-v1:')
+    expect(pairingKt).toContain('正在接入集群网络…')
+    expect(pairingKt).toContain('tsnetWarmupExecutor')
+
+    const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
+    expect(proxyKt).toContain('orderCandidateNodes(')
+    expect(proxyKt).toContain('resolveClientForNode(')
+    expect(proxyKt).toContain('tsnetController?.stopAndWipeState()')
+
+    const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(mainKt).toContain('tsnetController.rebind()')
+    expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+    expect(mainKt).toContain('TsnetController(vault, applicationContext)')
+
+    const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
+    expect(bridgeKt).toContain('mode = "embedded"')
+    expect(bridgeKt).toContain('mode = "lan"')
+    expect(bridgeKt).toContain('launchTailscaleIntent(')
+  })
+
+  it('enforces 16 KB ELF PT_LOAD alignment gate for raw ELF64 buffers and ZIP/AAR/APK archives', () => {
+    const buildSyntheticElf64 = alignments => {
+      const phoff = 64
+      const phentsize = 56
+      const buf = Buffer.alloc(phoff + phentsize * alignments.length)
+      buf[0] = 0x7f
+      buf[1] = 0x45
+      buf[2] = 0x4c
+      buf[3] = 0x46
+      buf[4] = 2 // ELF64
+      buf[5] = 1 // little-endian
+      buf.writeBigUInt64LE(BigInt(phoff), 32)
+      buf.writeUInt16LE(phentsize, 54)
+      buf.writeUInt16LE(alignments.length, 56)
+      alignments.forEach((align, idx) => {
+        const base = phoff + idx * phentsize
+        buf.writeUInt32LE(1, base) // PT_LOAD
+        buf.writeBigUInt64LE(BigInt(align), base + 48)
+      })
+      return buf
+    }
+
+    const buildZip = files => {
+      const localParts = []
+      const cdParts = []
+      let offset = 0
+      for (const file of files) {
+        const nameBuf = Buffer.from(file.name, 'utf8')
+        const method = file.deflate ? 8 : 0
+        const payload = file.deflate ? deflateRawSync(file.data) : file.data
+        const local = Buffer.alloc(30 + nameBuf.length)
+        local.writeUInt32LE(0x04034b50, 0)
+        local.writeUInt16LE(20, 4)
+        local.writeUInt16LE(method, 8)
+        local.writeUInt32LE(payload.length, 18)
+        local.writeUInt32LE(file.data.length, 22)
+        local.writeUInt16LE(nameBuf.length, 26)
+        nameBuf.copy(local, 30)
+        localParts.push(local, payload)
+
+        const cd = Buffer.alloc(46 + nameBuf.length)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(method, 10)
+        cd.writeUInt32LE(payload.length, 20)
+        cd.writeUInt32LE(file.data.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        nameBuf.copy(cd, 46)
+        cdParts.push(cd)
+        offset += local.length + payload.length
+      }
+      const cdBuf = Buffer.concat(cdParts)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localParts, cdBuf, eocd])
+    }
+
+    const elf16k = buildSyntheticElf64([MIN_ELF_PAGE_ALIGN, 0x10000])
+    const elf4k = buildSyntheticElf64([MIN_ELF_PAGE_ALIGN, 0x1000])
+
+    expect(parseElfLoadAlignments(elf16k)).toEqual({
+      elfClass: 64,
+      loadAlignments: [16384, 65536],
+    })
+    expect(() => verifyElf16kAlignment(elf16k, 'good.so')).not.toThrow()
+    expect(() => verifyElf16kAlignment(elf4k, 'bad.so')).toThrow(/16 KB ELF page alignment/)
+
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-elf-align-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+
+    const goodAar = join(tmp, 'good.aar')
+    writeFileSync(
+      goodAar,
+      buildZip([
+        { name: 'classes.jar', data: Buffer.from('jar'), deflate: true },
+        { name: 'jni/arm64-v8a/libgojni.so', data: elf16k, deflate: true },
+      ]),
+    )
+    const verified = verifyArchiveElf16kAlignment(goodAar, {
+      requiredEntrySuffix: 'arm64-v8a/libgojni.so',
+    })
+    expect(verified.checked).toHaveLength(1)
+    expect(verified.checked[0].loadAlignments).toEqual([16384, 65536])
+
+    const multiAbiAar = join(tmp, 'multi-abi.aar')
+    writeFileSync(
+      multiAbiAar,
+      buildZip([
+        { name: 'jni/arm64-v8a/libgojni.so', data: elf16k, deflate: true },
+        { name: 'jni/x86_64/libgojni.so', data: elf16k, deflate: true },
+      ]),
+    )
+    const verifiedMulti = verifyArchiveElf16kAlignment(multiAbiAar, {
+      requiredEntrySuffixes: ['arm64-v8a/libgojni.so', 'x86_64/libgojni.so'],
+    })
+    expect(verifiedMulti.checked).toHaveLength(2)
+
+    const badApk = join(tmp, 'bad.apk')
+    writeFileSync(
+      badApk,
+      buildZip([{ name: 'lib/arm64-v8a/libgojni.so', data: elf4k, deflate: false }]),
+    )
+    expect(() =>
+      verifyArchiveElf16kAlignment(badApk, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' }),
+    ).toThrow(/PT_LOAD\[1\]=0x1000/)
+
+    const missingSoAar = join(tmp, 'missing.aar')
+    writeFileSync(
+      missingSoAar,
+      buildZip([{ name: 'jni/arm64-v8a/other.so', data: elf16k, deflate: false }]),
+    )
+    expect(() =>
+      verifyArchiveElf16kAlignment(missingSoAar, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' }),
+    ).toThrow(/arm64-v8a\/libgojni\.so/)
   })
 })

@@ -2,6 +2,7 @@ import type { ChatDiffItem, ChatItem, ChatToolItem } from '../../state/chatStore
 import { isExplicitBackgroundTool } from './BackgroundTasksBar'
 import { isDelegationToolItem, isExplicitTaskDelegationToolName } from './delegationTool'
 import { isSendMessageToolName } from './sendMessageTool'
+import { isStepsToolName } from './stepsTool'
 import { inferToolKind, protocolToolKind, type ToolCardKind } from './toolKind'
 
 export type ChatReasoningItem = Extract<ChatItem, { kind: 'reasoning' }>
@@ -13,6 +14,7 @@ export function isEmptyAssistantItem(item: ChatItem | undefined): boolean {
 
 export function toolKindOf(item: ChatToolItem, v3: boolean): ToolCardKind {
   if (isSendMessageToolName(item.name)) return 'message'
+  if (isStepsToolName(item.name)) return 'steps'
   if (isExplicitTaskDelegationToolName(item.name)) return 'delegation'
   return (v3 ? protocolToolKind(item.toolKind) : undefined) ?? inferToolKind(item.name, item.summary)
 }
@@ -38,7 +40,7 @@ export function isGroupableTool(
   }
   if (subagents && item.parentId !== undefined) return false
   const kind = toolKindOf(item, v3)
-  if (kind === 'agent' || kind === 'delegation' || kind === 'message') return false
+  if (kind === 'agent' || kind === 'delegation' || kind === 'message' || kind === 'steps') return false
   if (running && kind === 'shell') return false
   return true
 }
@@ -117,8 +119,9 @@ export function scanWorkBlockRun(
     }
 
     if (candidate.kind === 'tool') {
-      if (toolKindOf(candidate, v3) === 'message' || isDelegationToolItem(candidate, v3)) {
-        // sendmessage 与 Subtask/委派类工具作为自然时序边界独立渲染，既不归入思考/工具折叠块，也不被后置打乱上下文顺序。
+      const candidateKind = toolKindOf(candidate, v3)
+      if (candidateKind === 'message' || candidateKind === 'steps' || isDelegationToolItem(candidate, v3)) {
+        // sendmessage、update_steps 与 Subtask/委派类工具作为自然时序边界独立渲染，既不归入思考/工具折叠块，也不被后置打乱上下文顺序。
         break
       }
       if (

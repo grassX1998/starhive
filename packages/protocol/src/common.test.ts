@@ -13,6 +13,8 @@ import {
   deviceSummarySchema,
   deviceToolsSchema,
   helloBodySchema,
+  hostAgentDeviceOverviewSchema,
+  metricsSchema,
   parseBrokerFrame,
   protocolErrorSchema,
   sessionInfoSchema,
@@ -165,5 +167,67 @@ describe('错误码与 sha256', () => {
     expect(isHiddenSystemWorkspacePath(`${root}/state/device-workspace`, root)).toBe(true)
     expect(isHiddenSystemWorkspacePath(`${root}/bot-workspaces/bot_scn_a-1234`, root)).toBe(true)
     expect(isHiddenSystemWorkspacePath('/home/u/workspace/app', root)).toBe(false)
+  })
+})
+
+describe('metricsSchema 与跨平台扩展字段兼容', () => {
+  const baseMetrics = {
+    cpuLoad: { load1: 0.5, load5: 0.4, load15: 0.3 },
+    mem: { totalBytes: 16 * 1024 ** 3, usedBytes: 8 * 1024 ** 3 },
+    disk: { totalBytes: 500 * 1024 ** 3, usedBytes: 200 * 1024 ** 3 },
+    uptimeSec: 7200,
+  }
+
+  it('向后兼容旧节点仅上报基础字段', () => {
+    expect(metricsSchema.safeParse(baseMetrics).success).toBe(true)
+  })
+
+  it('接受新增可选字段 cpuPercent / cpuCores / sampledAt / disks，并拒绝越界值', () => {
+    const extended = {
+      ...baseMetrics,
+      cpuPercent: 37.5,
+      cpuCores: 8,
+      sampledAt: '2026-12-22T08:00:00.000Z',
+      disks: [
+        { mount: '/', totalBytes: 500 * 1024 ** 3, usedBytes: 200 * 1024 ** 3 },
+        { mount: '/data', totalBytes: 1000 * 1024 ** 3, usedBytes: 400 * 1024 ** 3 },
+      ],
+    }
+    expect(metricsSchema.safeParse(extended).success).toBe(true)
+    expect(
+      parseBrokerFrame(JSON.stringify({ t: 'evt', op: 'metrics.update', body: { metrics: extended } }))
+        .ok,
+    ).toBe(true)
+    expect(metricsSchema.safeParse({ ...baseMetrics, cpuPercent: 101 }).success).toBe(false)
+    expect(metricsSchema.safeParse({ ...baseMetrics, cpuPercent: -1 }).success).toBe(false)
+    expect(metricsSchema.safeParse({ ...baseMetrics, cpuCores: 0 }).success).toBe(false)
+    expect(
+      metricsSchema.safeParse({
+        ...baseMetrics,
+        disks: Array.from({ length: 9 }, (_, i) => ({
+          mount: `/mnt/${i}`,
+          totalBytes: 100,
+          usedBytes: 50,
+        })),
+      }).success,
+    ).toBe(false)
+  })
+
+  it('HostAgentDeviceOverview 可选透出 tailnet 与 metrics', () => {
+    const overview = {
+      deviceId: 'dev-1',
+      hostname: 'node-1',
+      isSelf: true,
+      online: true,
+      role: 'root' as const,
+      tailnet: { ip: '100.64.0.10', name: 'node-1.tailnet.local' },
+      metrics: { ...baseMetrics, cpuPercent: 12.3, cpuCores: 4 },
+      supportsRemoteHost: true,
+      canDispatch: true,
+      managedProjectsCount: 2,
+      activeTasksCount: 1,
+      blockedDecisionsCount: 0,
+    }
+    expect(hostAgentDeviceOverviewSchema.safeParse(overview).success).toBe(true)
   })
 })

@@ -13,6 +13,7 @@ export const DELEGATION_UI = {
   statusSent: '已发送',
   statusSucceeded: '已完成',
   statusFailed: '失败',
+  statusCancelled: '已结束',
   taskRunning: '运行中',
   taskBlocked: '等待决策',
   taskOffline: '节点离线',

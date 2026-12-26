@@ -261,11 +261,11 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     // 3) 跨节点 hostAgent.remote.taskDetail 协议契约与缺省兼容 + 切片透传
     expect(hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k' }).success).toBe(true)
     expect(
-      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textOffset: 100, textMaxChars: 9_000 })
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textOffset: 100, textMaxChars: 11_000 })
         .success,
     ).toBe(true)
     expect(
-      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textMaxChars: 9_001 }).success,
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textMaxChars: 11_001 }).success,
     ).toBe(false)
 
     const rpcHandler = new HostRemoteRpcHandler({
@@ -319,7 +319,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       textOffset: 0,
       textMaxChars: 20_000,
     })
-    expect(sentBodies[1]).toEqual({ chatId: 'task-long-5k', textOffset: 0, textMaxChars: 9_000 })
+    expect(sentBodies[1]).toEqual({ chatId: 'task-long-5k', textOffset: 0, textMaxChars: 11_000 })
     expect(slicedRemote.lastAssistantText).toBe(longReply)
 
     const partialRemote = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {

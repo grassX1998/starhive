@@ -7,7 +7,9 @@ import {
   timestampSchema,
 } from './common.js'
 import {
+  MAX_MISSION_ACCEPTANCE_CRITERIA,
   MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema,
   missionBudgetInputSchema,
   missionLedgerSchema,
   missionPhaseSchema,
@@ -24,6 +26,7 @@ export const MISSION_CONTROL_ACTIONS = [
   'resume',
   'cancel',
   'skip_stage',
+  'rerun_verify',
 ] as const
 
 export const missionControlActionSchema = z.enum(MISSION_CONTROL_ACTIONS)
@@ -117,12 +120,18 @@ export const missionCreateBodySchema = z
     title: z.string().max(200).optional(),
     projectPath: filePathSchema.optional(),
     stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    acceptanceCriteria: z
+      .array(missionAcceptanceCriterionSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     autoApplyCopy: z.boolean().optional(),
     verificationPolicy: missionVerificationPolicySchema.optional(),
     maxStageFailures: z.number().int().min(1).max(10).optional(),
     budget: missionBudgetInputSchema.optional(),
     ownerPlanChatId: opaqueIdSchema.optional(),
+    /** 是否来自人工显式操作；对携带外部 Taint 的 ownerPlanChatId 仅 true 时放行，缺省或 false 一律拒绝。 */
+    humanConfirmed: z.boolean().optional(),
     autoStart: z.boolean().optional(),
   })
   .strict()
@@ -144,6 +153,10 @@ export const missionUpdateStagesBodySchema = z
   .object({
     chatId: opaqueIdSchema,
     stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    acceptanceCriteria: z
+      .array(missionAcceptanceCriterionSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     reason: z.string().max(1000).optional(),
   })
   .strict()

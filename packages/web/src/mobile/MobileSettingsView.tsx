@@ -3,18 +3,13 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
+import { useResolvedScheme } from '../hooks/useScheme'
 import {
   getClientBridge,
   type DesktopUpdateState,
   type TailnetProbeInfo,
 } from '../lib/clientBridge'
-import {
-  DEFAULT_DARK_THEME_ID,
-  DEFAULT_LIGHT_THEME_ID,
-  applyThemeToDocument,
-  resolveActiveTheme,
-  selectTheme,
-} from '../theme'
+import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
 
 export interface MobileSettingsViewProps {
@@ -33,10 +28,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
   const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
   const [probingTailnet, setProbingTailnet] = useState(false)
-  const [appearance, setAppearance] = useState<'dark' | 'light'>(() => {
-    const scheme = document.documentElement.dataset['scheme']
-    return scheme === 'light' ? 'light' : 'dark'
-  })
+  const appearance = useResolvedScheme()
 
   const runTailnetProbe = useCallback(async (): Promise<void> => {
     setProbingTailnet(true)
@@ -59,10 +51,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   }, [runTailnetProbe])
 
   const handleTheme = (next: 'dark' | 'light'): void => {
-    setAppearance(next)
-    selectTheme(next, next === 'dark' ? DEFAULT_DARK_THEME_ID : DEFAULT_LIGHT_THEME_ID)
-    applyThemeToDocument(resolveActiveTheme(next))
-    bridge.syncStatusBarTheme(next)
+    setSchemePref(next)
     props.onToast(`已切换为${next === 'dark' ? '深色' : '浅色'}主题`)
   }
 
@@ -95,22 +84,50 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
     }
   }
 
+  const connectionModeLabel =
+    tailnetProbe?.mode === 'lan'
+      ? '局域网直连'
+      : tailnetProbe?.mode === 'embedded'
+        ? '内嵌安全网络'
+        : tailnetProbe?.mode === 'external'
+          ? '外部 Tailnet'
+          : tailnetProbe?.mode === 'none'
+            ? '未连接'
+            : null
+
   const tailnetTone =
     tailnetProbe === null || !tailnetProbe.checked
       ? 'off'
       : tailnetProbe.reachable
         ? 'ok'
         : 'warn'
+
   const tailnetStatusLabel =
     probingTailnet
-      ? '正在检测 Tailnet 状态…'
+      ? '正在检测网络连接…'
       : tailnetProbe === null
         ? '等待检测'
         : !tailnetProbe.checked
-          ? '当前环境无原生 Tailnet 探测'
-          : tailnetProbe.reachable
-            ? '已连通 Tailnet'
-            : '未检测到 Tailnet 连通'
+          ? '当前环境无原生网络探测'
+          : tailnetProbe.mode === 'lan' && tailnetProbe.reachable
+            ? '已通过局域网直连'
+            : tailnetProbe.mode === 'embedded'
+              ? tailnetProbe.reachable
+                ? '已连通内嵌安全网络'
+                : '内嵌安全网络连接中'
+              : tailnetProbe.mode === 'external'
+                ? tailnetProbe.reachable
+                  ? '已连通外部 Tailnet'
+                  : '外部 Tailnet 暂不可达'
+                : tailnetProbe.reachable
+                  ? '已连通 Tailnet'
+                  : '未检测到安全网络连通'
+
+  const showOpenTailscaleBtn =
+    tailnetProbe !== null &&
+    tailnetProbe.mode !== 'lan' &&
+    tailnetProbe.mode !== 'embedded' &&
+    !(tailnetProbe.mode === 'none' && tailnetProbe.embeddedAvailable === true)
 
   return (
     <div
@@ -137,15 +154,26 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
 
       <div className="m-scroll">
         <section style={{ marginBottom: 18 }}>
-          <h4 style={{ margin: '0 0 8px' }}>Tailnet 连接诊断</h4>
+          <h4 style={{ margin: '0 0 8px' }}>网络连接诊断</h4>
           <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-tailnet-card">
             <div className="m-card-row">
               <StatusDot tone={tailnetTone} />
               <span className="m-card-title" data-testid="mobile-tailnet-status">
                 {tailnetStatusLabel}
               </span>
+              {connectionModeLabel !== null ? (
+                <span
+                  className="pill"
+                  data-testid="mobile-connection-mode"
+                  style={{ fontSize: 11, padding: '2px 7px' }}
+                >
+                  {connectionModeLabel}
+                </span>
+              ) : null}
               {tailnetProbe?.latencyMs !== undefined ? (
-                <span className="muted small">{tailnetProbe.latencyMs}ms</span>
+                <span className="muted small" data-testid="mobile-tailnet-latency">
+                  {tailnetProbe.latencyMs}ms
+                </span>
               ) : null}
             </div>
             <div className="m-card-meta">
@@ -167,13 +195,15 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
               >
                 重新检测
               </Button>
-              <Button
-                size="sm"
-                data-testid="mobile-open-tailscale-btn"
-                onClick={() => void handleOpenTailscale()}
-              >
-                打开 Tailscale
-              </Button>
+              {showOpenTailscaleBtn ? (
+                <Button
+                  size="sm"
+                  data-testid="mobile-open-tailscale-btn"
+                  onClick={() => void handleOpenTailscale()}
+                >
+                  打开 Tailscale
+                </Button>
+              ) : null}
             </div>
           </div>
         </section>

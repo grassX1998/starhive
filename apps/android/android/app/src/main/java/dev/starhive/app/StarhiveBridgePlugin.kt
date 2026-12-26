@@ -37,13 +37,20 @@ import java.util.concurrent.atomic.AtomicReference
  *   whitelists GitHub HTTPS download hosts, streams APK directly to disk while computing SHA-256
  *   (zero heap OOM), and checks `canRequestPackageInstalls()` before launching FileProvider installer.
  */
+sealed class QrScanOutcome {
+    data class Success(val text: String) : QrScanOutcome()
+    data object Cancelled : QrScanOutcome()
+    data class Error(val message: String) : QrScanOutcome()
+}
+
 class StarhiveBridgePlugin(
     private val activity: Activity,
     private val webView: WebView,
     private val vault: IdentityVault,
     private val proxyServer: LocalProxyServer,
-    private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
+    private val launchQrScanner: (onResult: (QrScanOutcome) -> Unit) -> Unit,
     private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
+    private val tsnetController: TsnetController? = null,
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
@@ -89,6 +96,31 @@ class StarhiveBridgePlugin(
                 return false
             }
             return sourceOrigin == "http://127.0.0.1:$expectedPort"
+        }
+
+        internal fun <T> launchTailscaleIntent(
+            launchIntent: T?,
+            startActivity: (T) -> Unit,
+            playStoreIntentFactory: () -> T,
+        ): Result<Unit> {
+            if (launchIntent != null) {
+                return runCatching { startActivity(launchIntent) }.fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { err ->
+                        Result.failure(
+                            IllegalStateException("无法打开 Tailscale 应用，请手动切换或检查应用权限", err),
+                        )
+                    },
+                )
+            }
+            return runCatching { startActivity(playStoreIntentFactory()) }.fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { err ->
+                    Result.failure(
+                        IllegalStateException("未安装 Tailscale 且无法打开应用商店，请手动安装 Tailscale", err),
+                    )
+                },
+            )
         }
 
         internal fun parseWebMessage(rawMessage: String?): ParsedBridgeMessage? {
@@ -321,31 +353,58 @@ class StarhiveBridgePlugin(
             }
             "scanQrCode" -> {
                 activity.runOnUiThread {
-                    launchQrScanner { scannedText ->
-                        if (scannedText.isNullOrBlank()) {
-                            resolveJs(callId, true, "null")
-                        } else {
-                            resolveJs(callId, true, JSONObject().put("text", scannedText).toString())
+                    launchQrScanner { outcome ->
+                        when (outcome) {
+                            is QrScanOutcome.Success -> {
+                                if (outcome.text.isBlank()) {
+                                    resolveJs(callId, true, "null")
+                                } else {
+                                    resolveJs(callId, true, JSONObject().put("text", outcome.text).toString())
+                                }
+                            }
+                            is QrScanOutcome.Cancelled -> {
+                                resolveJs(callId, true, "null")
+                            }
+                            is QrScanOutcome.Error -> {
+                                resolveJs(
+                                    callId,
+                                    false,
+                                    JSONObject().put("error", outcome.message).toString(),
+                                )
+                            }
                         }
                     }
                 }
             }
             "probeTailnet" -> ioExecutor.execute {
-                resolveJs(callId, true, runTailnetProbe().toString())
+                val payload = try {
+                    runTailnetProbe()
+                } catch (_: Throwable) {
+                    JSONObject()
+                        .put("checked", true)
+                        .put("reachable", false)
+                        .put("mode", "none")
+                        .put("embeddedAvailable", false)
+                        .put("hint", "网络诊断异常，请稍后重试")
+                }
+                resolveJs(callId, true, payload.toString())
             }
             "openTailscaleApp" -> {
                 activity.runOnUiThread {
-                    val launchIntent = activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
-                    val ok = if (launchIntent != null) {
-                        activity.startActivity(launchIntent)
-                        true
+                    val launchIntent = runCatching {
+                        activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+                    }.getOrNull()
+                    val result = launchTailscaleIntent(
+                        launchIntent = launchIntent,
+                        startActivity = { intent -> activity.startActivity(intent) },
+                        playStoreIntentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)) },
+                    )
+                    if (result.isSuccess) {
+                        resolveJs(callId, true, "true")
                     } else {
-                        runCatching {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)))
-                            true
-                        }.getOrDefault(false)
+                        val errMsg = result.exceptionOrNull()?.message ?: "无法打开 Tailscale 应用，请手动前往系统应用列表打开"
+                        resolveJs(callId, false, JSONObject().put("error", errMsg).toString())
                     }
-                    resolveJs(callId, true, ok.toString())
                 }
             }
             "openExternal" -> {
@@ -482,34 +541,136 @@ class StarhiveBridgePlugin(
         }
     }
 
-    /** Detects local Tailnet CGNAT interface (100.64.0.0/10 via bitmask) and probes active node latency. */
+    /**
+     * Reports active connection diagnostics prioritizing:
+     * 1. Direct LAN endpoint reachability (`mode = "lan"`);
+     * 2. Embedded userspace `tsnet` status (`mode = "embedded"`, zero external Tailscale App required);
+     * 3. External system Tailnet interface (`100.64.0.0/10`, `mode = "external"`) fallback.
+     */
     private fun runTailnetProbe(): JSONObject {
-        val tailnetIp = findLocalTailnetIp()
         val node = proxyServer.activeNodeEndpoint()
-        var reachable = tailnetIp != null
-        var latencyMs: Long? = null
+        val tsnetStatus = tsnetController?.status()
+        val embeddedAvailable = tsnetController?.isNativeAvailable() == true
+        val embeddedProxy = tsnetController?.activeProxyConfig()
+        val systemTailnetIp = findLocalTailnetIp()
+        val pairingProgress = proxyServer.pairingProgressMessage()
 
-        if (node != null) {
+        var mode = "none"
+        var reachable = false
+        var latencyMs: Long? = null
+        var tailnetIp: String? = null
+        var hint: String? = null
+
+        // 1. Check direct LAN endpoint first if active node is LAN
+        if (node != null && node.isLan) {
             val started = System.nanoTime()
-            reachable = runCatching {
+            val lanOk = runCatching {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress(node.host, node.webPort), 2_500)
+                    s.connect(InetSocketAddress(node.host, node.webPort), 2_000)
                 }
                 latencyMs = (System.nanoTime() - started) / 1_000_000L
                 true
             }.getOrDefault(false)
+            if (lanOk) {
+                mode = "lan"
+                reachable = true
+                tailnetIp = tsnetStatus?.tailnetIp?.takeIf { it.isNotBlank() } ?: systemTailnetIp
+                hint = "当前通过局域网直连，低延迟免中继"
+            }
+        }
+
+        // 2. Embedded userspace tsnet status
+        if (!reachable && tsnetStatus != null && tsnetStatus.running) {
+            mode = "embedded"
+            tailnetIp = tsnetStatus.tailnetIp.takeIf { it.isNotBlank() }
+            if (node != null && !node.isLan && embeddedProxy != null) {
+                val started = System.nanoTime()
+                reachable = probeNodeViaPinnedClient(node, embeddedProxy)
+                if (reachable) {
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L
+                }
+            } else {
+                reachable = tsnetStatus.state == "running" ||
+                    tsnetStatus.backendState == "Running" ||
+                    !tailnetIp.isNullOrBlank()
+            }
+            hint = if (reachable) {
+                "已通过内嵌安全网络接入集群，无需安装外部 Tailscale"
+            } else if (tsnetStatus.lastError.isNotBlank()) {
+                "内嵌安全网络连接异常：${tsnetStatus.lastError}"
+            } else {
+                "内嵌安全网络正在连接集群…"
+            }
+        }
+
+        // 3. Fallback to external system Tailnet interface (100.64.0.0/10)
+        if (mode == "none" && systemTailnetIp != null) {
+            mode = "external"
+            tailnetIp = systemTailnetIp
+            if (node != null) {
+                val started = System.nanoTime()
+                reachable = runCatching {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(node.host, node.webPort), 2_500)
+                    }
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L
+                    true
+                }.getOrDefault(false)
+            } else {
+                reachable = true
+            }
+            hint = if (reachable) {
+                "已通过外部 Tailscale 网络接入"
+            } else {
+                "外部 Tailscale 已开启但目标节点暂不可达"
+            }
+        }
+
+        // 4. Unpaired with embedded tsnet ready: never block user with external Tailscale prompt
+        if (mode == "none" && embeddedAvailable) {
+            mode = "embedded"
+            reachable = true
+            hint = if (vault.isPaired()) {
+                "内嵌安全网络待命中，可自动重连集群"
+            } else {
+                "已内置安全网络引擎，扫码即可一键直连或自动入网"
+            }
+        }
+
+        if (mode == "none") {
+            hint = "未检测到私有网络，可在同一局域网扫码直连或开启 Tailscale"
         }
 
         return JSONObject().apply {
             put("checked", true)
             put("reachable", reachable)
+            put("mode", mode)
+            put("embeddedAvailable", embeddedAvailable)
             tailnetIp?.let { put("tailnetIp", it) }
             node?.label?.let { put("activeNodeLabel", it) }
             latencyMs?.let { put("latencyMs", it) }
-            if (!reachable) {
-                put("hint", "请打开 Tailscale 应用并加入同一个 Starhive Tailnet 后重试")
-            }
+            hint?.let { put("hint", it) }
+            pairingProgress?.let { put("pairingProgress", it) }
         }
+    }
+
+    private fun probeNodeViaPinnedClient(node: UpstreamNodeEndpoint, proxyConfig: TsnetProxyConfig): Boolean {
+        return runCatching {
+            val client = CryptoUtils.getPinnedOkHttpClient(
+                expectedSpkiPin = node.spkiPin,
+                wsMode = false,
+                proxyConfig = proxyConfig,
+                connectTimeoutSec = 4L,
+            )
+            val hostFormatted = if (node.host.contains(':') && !node.host.startsWith('[')) "[${node.host}]" else node.host
+            val req = Request.Builder()
+                .url("https://$hostFormatted:${node.webPort}/api/health")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                res.code in 200..499
+            }
+        }.getOrDefault(false)
     }
 
     private fun findLocalTailnetIp(): String? {

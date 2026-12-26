@@ -8,14 +8,20 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { HierarchicalMemoryStore, readDreamWatermark } from '../memory/index.js'
 import { readTelemetryWatermark, telemetryWatermarkPath } from '../telemetry/clusterGate.js'
 import {
+  MAX_DREAM_ERROR_SUMMARY_CHARS,
   MAX_DREAM_SCHEDULE_TELEMETRY_EVENTS,
   appendDreamScheduleTelemetry,
   readDreamScheduleTelemetry,
 } from '../telemetry/dreamTelemetry.js'
 import { appendSessionDigest, emptyTelemetryMetrics } from '../telemetry/sessionDigest.js'
-import { HostIdleDreamRunner, type HostIdleDreamOptions } from './idleDreamRunner.js'
+import {
+  DEFAULT_DREAM_TIMEOUT_MS,
+  HostIdleDreamRunner,
+  type HostIdleDreamOptions,
+} from './idleDreamRunner.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
-import type { LlmStreamResponse } from './types.js'
+import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 const tempDirs: string[] = []
 
@@ -64,7 +70,8 @@ function createRunner(input: {
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
   now: () => Date
-  streamImpl?: () => Promise<LlmStreamResponse>
+  botContext?: HostAgentBotContext
+  streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
   options?: HostIdleDreamOptions
 }) {
   return new HostIdleDreamRunner(
@@ -72,6 +79,7 @@ function createRunner(input: {
       brokerRoot: input.brokerRoot,
       store: input.store,
       memoryStore: input.memoryStore,
+      ...(input.botContext !== undefined ? { botContext: input.botContext } : {}),
       listManagedProjects: () => ['/repo/app'],
       resolveLlmRoute: () => makeFakeRoute(),
       streamImpl:
@@ -340,5 +348,154 @@ describe('HostIdleDreamRunner starvation fixes', () => {
     expect(events).toHaveLength(MAX_DREAM_SCHEDULE_TELEMETRY_EVENTS)
     expect(events[0]?.reason).toBe('reason_25')
     expect(events[events.length - 1]?.reason).toBe('reason_124')
+  })
+
+  it.each([
+    { botId: 'bot:scn_infra_ops', expectedScope: 'bot:scn_infra_ops' },
+    { botId: 'scn_raw_bot', expectedScope: 'bot:scn_raw_bot' },
+    { botId: undefined, expectedScope: 'global' },
+  ])('deduplicates bot: prefix in telemetry scope for $botId', ({ botId, expectedScope }) => {
+    vi.useFakeTimers()
+    const root = makeBrokerRoot()
+    const now = () => new Date(Date.parse('2026-12-16T10:00:00.000Z'))
+    const store = new HostAgentStore(root)
+    const memoryStore = new HierarchicalMemoryStore(root, { now })
+    const runner = createRunner({
+      brokerRoot: root,
+      store,
+      memoryStore,
+      now,
+      ...(botId !== undefined
+        ? {
+            botContext: {
+              id: botId,
+              name: 'Ops Bot',
+              kind: 'scenario' as const,
+              description: 'Ops Bot',
+              personaPrompt: 'ops',
+            },
+          }
+        : {}),
+    })
+
+    runner.schedule()
+    const events = readDreamScheduleTelemetry(root)
+    expect(events).toHaveLength(1)
+    expect(events[0]?.scope).toBe(expectedScope)
+    runner.stop()
+  })
+
+  it('records redacted errorCode and errorSummary on LLM failure', async () => {
+    const root = makeBrokerRoot()
+    const now = () => new Date(Date.parse('2026-12-16T10:00:00.000Z'))
+    const store = new HostAgentStore(root)
+    const memoryStore = new HierarchicalMemoryStore(root, { now })
+    store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-16T06:00:00.000Z', 'dev-host')
+    store.appendArchiveDigest(DEVICE_HOST_ID, {
+      at: '2026-12-16T09:50:00.000Z',
+      kind: 'task',
+      refId: 'task-err',
+      line: '自动归档 task-err',
+      projectPath: '/repo/app',
+      autoArchived: true,
+    })
+
+    const runner = createRunner({
+      brokerRoot: root,
+      store,
+      memoryStore,
+      now,
+      streamImpl: async () => {
+        throw new Error(
+          `HTTP 502 from https://admin:topsecret@llm.example/v1 Authorization: Bearer tok_live_abc123 key=sk-secretvalue12345 ${'x'.repeat(240)}`,
+        )
+      },
+    })
+
+    const res = await runner.triggerIfIdle('turn_idle')
+    expect(res?.ran).toBe(false)
+    const failed = readDreamScheduleTelemetry(root).find(e => e.outcome === 'failed')
+    expect(failed?.reason).toBe('failed_backoff')
+    expect(failed?.errorCode).toBe('http_error')
+    expect(failed?.errorSummary).toBeDefined()
+    expect(failed!.errorSummary!.length).toBeLessThanOrEqual(MAX_DREAM_ERROR_SUMMARY_CHARS)
+    expect(failed!.errorSummary).not.toContain('topsecret')
+    expect(failed!.errorSummary).not.toContain('tok_live_abc123')
+    expect(failed!.errorSummary).not.toContain('sk-secretvalue12345')
+    runner.stop()
+  })
+
+  it('defaults timeout to 180s and separates timeout failure from external cancel abort', async () => {
+    expect(DEFAULT_DREAM_TIMEOUT_MS).toBe(180_000)
+
+    vi.useFakeTimers()
+    const root = makeBrokerRoot()
+    const now = () => new Date(Date.parse('2026-12-16T10:00:00.000Z'))
+    const store = new HostAgentStore(root)
+    const memoryStore = new HierarchicalMemoryStore(root, { now })
+    store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-16T06:00:00.000Z', 'dev-host')
+    store.appendArchiveDigest(DEVICE_HOST_ID, {
+      at: '2026-12-16T09:50:00.000Z',
+      kind: 'task',
+      refId: 'task-hang',
+      line: '自动归档 task-hang',
+      projectPath: '/repo/app',
+      autoArchived: true,
+    })
+
+    // 1) 外部 cancel() 应立即以 aborted 退出，不计入失败退避
+    let notifyStarted!: () => void
+    const started = new Promise<void>(resolve => {
+      notifyStarted = resolve
+    })
+    const cancelRunner = createRunner({
+      brokerRoot: root,
+      store,
+      memoryStore,
+      now,
+      streamImpl: () => {
+        notifyStarted()
+        return new Promise<LlmStreamResponse>(() => undefined)
+      },
+      options: { timeoutMs: 2_000 },
+    })
+    const cancelPromise = cancelRunner.triggerIfIdle('turn_idle')
+    await started
+    cancelRunner.cancel()
+    const cancelRes = await cancelPromise
+    expect(cancelRes?.aborted).toBe(true)
+    const abortedEvent = readDreamScheduleTelemetry(root).find(e => e.outcome === 'aborted')
+    expect(abortedEvent?.reason).toBe('aborted_during_llm')
+    expect(abortedEvent?.errorCode).toBeUndefined()
+    expect(readDreamWatermark(root, { kind: 'global' }).consecutiveFailures).toBe(0)
+    cancelRunner.stop()
+
+    // 2) 超时应由 createStreamAbortGuard 触发 failed_backoff 与 errorCode=timeout
+    let notifyTimeoutStarted!: () => void
+    const timeoutStarted = new Promise<void>(resolve => {
+      notifyTimeoutStarted = resolve
+    })
+    const timeoutRunner = createRunner({
+      brokerRoot: root,
+      store,
+      memoryStore,
+      now,
+      streamImpl: () => {
+        notifyTimeoutStarted()
+        return new Promise<LlmStreamResponse>(() => undefined)
+      },
+      options: { timeoutMs: 2_000 },
+    })
+    const timeoutPromise = timeoutRunner.triggerIfIdle('turn_idle')
+    await timeoutStarted
+    await vi.advanceTimersByTimeAsync(2_050)
+    const timeoutRes = await timeoutPromise
+    expect(timeoutRes?.ran).toBe(false)
+    expect(timeoutRes?.aborted).toBeUndefined()
+    expect(timeoutRes?.reason).toBe('failed_backoff')
+    const timeoutEvent = readDreamScheduleTelemetry(root).find(e => e.outcome === 'failed')
+    expect(timeoutEvent?.errorCode).toBe('timeout')
+    expect(timeoutEvent?.errorSummary).toContain('超时')
+    timeoutRunner.stop()
   })
 })

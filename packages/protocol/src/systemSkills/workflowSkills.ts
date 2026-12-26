@@ -44,7 +44,8 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
 当处于顶层 \`explore\` 或 \`plan\` Task 且结论/方案定稿后，按改动规模选择对应落地路径（均通过内置 \`starhive-tasks\` MCP 工具推进，禁止直接 \`push\` 或建 PR）：
 
 - **单阶段落地（\`explore\` / \`plan\` 均支持）**：调用 \`request_workspace_promotion\` 向用户发送隔离工作区（\`worktree\` / \`copy\`）晋升确认卡，由用户确认晋升并切入执行后再实施交付。
-- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\`、\`onFail: "auto_fix"\`（可选 \`maxFixRounds\`，硬上限 2 轮，超限或高危熔断回落暂停）或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
+- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\`、\`onFail: "auto_fix"\`（可选 \`maxFixRounds\`，硬上限 2 轮，超限或高危熔断回落暂停）或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`rerun_verify\` / \`escalate\`）执行受控监护。
+- **需求追踪矩阵（\`acceptanceCriteria\` RTM，渐进强制）**：\`1–2\` 个实施阶段的小改动 \`acceptanceCriteria\` 保持可选；**\`≥3\` 个实施阶段**的 Plan Mission 在调用 \`propose_mission\` 时**强烈建议填写 \`acceptanceCriteria\`**，每条明确 \`id\`、\`summary\`、\`ownerStageId\`（须指向非 \`verify\` 实施阶段）、\`verifyKind\`（\`unit\` / \`runtime_e2e\` / \`cutover\` / \`ui_e2e\`）与 \`mandatory\`（默认 \`true\`）；一旦传入非空数组，Broker 将在建单/改图时 100% 强制静态认领校验，并在 \`__verify__\` 启用 0-Token Fail-Closed 门禁。
 `,
   renderBrief(plugin: AgentPluginDescriptor): string {
     const adapter = plugin.builtinSkillAdapter

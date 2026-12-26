@@ -101,8 +101,17 @@ export class BotRpcClient {
       listPages: botId => this.rpc<BotUiListPagesResponse>(botId, 'ui.listPages'),
       readPageBundle: (botId, pageId) =>
         this.rpc<BotUiReadPageBundleResponse>(botId, 'ui.readPageBundle', { pageId }),
-      readData: (botId, key) =>
-        this.rpc<BotUiReadDataResponse>(botId, 'ui.readData', { key }),
+      readData: async (botId, key) => {
+        const res = await this.rpc<BotUiReadDataResponse>(botId, 'ui.readData', { key })
+        if (res.ext === '.json' && res.json === undefined) {
+          try {
+            return { ...res, json: JSON.parse(res.content) as unknown }
+          } catch {
+            // 服务端已校验 JSON 合法性；容错保留原响应，由消费方回退 content。
+          }
+        }
+        return res
+      },
       listProjectFiles: (botId, projectPath, dir) =>
         this.rpc<BotUiListProjectFilesResponse>(botId, 'ui.listProjectFiles', {
           projectPath,

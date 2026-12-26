@@ -155,6 +155,109 @@ describe('chat.v3 展示组件', () => {
     expect(screen.queryByText('选择哪个方案？')).toBeNull()
   })
 
+  it('ChatInteractionDock 连续切换不同 requestId 的 ProposalCard 与 PlanCard 时重置内部编辑态', () => {
+    const onDecideProposal = vi.fn()
+    const onDecidePlan = vi.fn()
+    const baseProps = {
+      visible: true,
+      engine: 'claude' as const,
+      v3: true,
+      offline: false,
+      synced: true,
+      reconnected: false,
+      features: new Set<ChatCatalogFeature>(['proposalReview', 'proposalEdit', 'planReview']),
+      bgTasks: [],
+      pendingApprovals: [],
+      submittingApproval: null,
+      onFocusTool: vi.fn(),
+      onDecide: vi.fn(),
+      onOpenDiff: vi.fn(),
+      onDecideProposal,
+      onDecidePlan,
+    }
+    const { rerender } = render(
+      <ChatInteractionDock
+        {...baseProps}
+        proposal={{
+          status: 'pending',
+          request: {
+            type: 'approval_req',
+            requestId: 'prop-1',
+            kind: 'edit',
+            tool: 'Edit',
+            summary: '提案 1',
+            choices: ['once', 'reject'],
+            proposal: { proposalId: 'p-1', path: '/r/a.ts', added: 1, removed: 0, preview: '+old', baseState: 'present', editable: true },
+          },
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalEditAccept }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '旧提案编辑内容' } })
+
+    rerender(
+      <ChatInteractionDock
+        {...baseProps}
+        proposal={{
+          status: 'pending',
+          request: {
+            type: 'approval_req',
+            requestId: 'prop-2',
+            kind: 'edit',
+            tool: 'Edit',
+            summary: '提案 2',
+            choices: ['once', 'reject'],
+            proposal: { proposalId: 'p-2', path: '/r/b.ts', added: 1, removed: 0, preview: '+new', baseState: 'present', editable: true },
+          },
+        }}
+      />,
+    )
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.proposalAccept }))
+    expect(onDecideProposal).toHaveBeenCalledWith('prop-2', { decision: 'once', proposalId: 'p-2' })
+
+    rerender(
+      <ChatInteractionDock
+        {...baseProps}
+        plan={{
+          status: 'pending',
+          request: {
+            type: 'approval_req',
+            requestId: 'plan-1',
+            kind: 'plan',
+            tool: 'ExitPlanMode',
+            summary: '计划 1',
+            choices: ['once', 'reject'],
+            plan: { text: '计划一', editable: true },
+          },
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planEditApprove }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '旧计划编辑内容' } })
+
+    rerender(
+      <ChatInteractionDock
+        {...baseProps}
+        plan={{
+          status: 'pending',
+          request: {
+            type: 'approval_req',
+            requestId: 'plan-2',
+            kind: 'plan',
+            tool: 'ExitPlanMode',
+            summary: '计划 2',
+            choices: ['once', 'reject'],
+            plan: { text: '计划二', editable: true },
+          },
+        }}
+      />,
+    )
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planApprove }))
+    expect(onDecidePlan).toHaveBeenCalledWith('plan-2', { decision: 'once', nextMode: 'acceptEdits' })
+  })
+
   it('子代理工具的子调用默认折叠在父卡内，展开后缩进显示', () => {
     const { container } = render(
       <MessageList

@@ -5,7 +5,7 @@ import type { ChatSummary, DeviceSummary, Project, WorkspaceStatusResponse } fro
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { ApiClient } from '../api/client'
+import { ApiError, type ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { SubtaskViewer } from '../components/editor/SubtaskViewer'
 import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
@@ -15,6 +15,7 @@ import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
 import { MobileChatPage } from './MobileChatPage'
 import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
 import { MobileInboxView } from './MobileInboxView'
+import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
 import { applyTerminalModifiers, MobileTerminalKeybar } from './MobileTerminalKeybar'
 import { MobileTerminalPage } from './MobileTerminalPage'
@@ -179,6 +180,134 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const svg = buildQrSvgData(sampleToken)
     expect(svg.viewBoxSize).toBe(matrix.size + 8)
     expect(svg.path).toContain('M')
+
+    // V20 extra-long multi-endpoint pairing token (~800 bytes) must also encode and decode cleanly
+    const longToken = `starhive-pair-v1:${'AbCdEf0123456789-_'.repeat(44)}`
+    const v20Matrix = encodeQrMatrix(longToken)
+    expect(v20Matrix.size).toBe(97) // Version 20: 20*4 + 17 = 97
+    expect(
+      verifyAndDecodeQrMatrix(
+        v20Matrix,
+        [6, 34, 62, 90],
+        [
+          [3, 107],
+          [5, 108],
+        ],
+      ),
+    ).toBe(longToken)
+  })
+
+  it('ClientOnboarding QR scan normalizes valid tokens, rejects unrelated QR codes, and surfaces camera permission errors', async () => {
+    const startDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-qr-1',
+        sasCode: '123456',
+        workspaceId: 'ws_demo',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    })
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing,
+      cancelDesktopPairing: vi.fn(),
+    } as unknown as ApiClient
+
+    const scanQrCode = vi
+      .fn<() => Promise<{ text: string } | null>>()
+      .mockResolvedValueOnce({ text: 'https://example.com/unrelated' })
+      .mockRejectedValueOnce(new Error('需要相机权限才能扫描二维码'))
+      .mockResolvedValueOnce({ text: '  STARHIVE-PAIR-V1:eyJ2Ijox\nfQ  ' })
+
+    const win = window as unknown as { __STARHIVE_ANDROID__?: Record<string, unknown> }
+    const prevAndroid = win.__STARHIVE_ANDROID__
+    win.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(async () => ({ version: '0.1.0', wsBaseUrl: null, mode: 'unpaired' })),
+      scanQrCode,
+      probeTailnet: vi.fn(async () => ({ checked: true, reachable: true })),
+      openExternal: vi.fn(async () => true),
+      checkForUpdates: vi.fn(async () => ({ status: 'idle' })),
+      installUpdate: vi.fn(async () => undefined),
+    }
+
+    try {
+      render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+      const scanBtn = await screen.findByRole('button', { name: '扫描二维码连接' })
+
+      // 1. Unrelated QR code shows clear error without polluting textarea
+      fireEvent.click(scanBtn)
+      expect(await screen.findByRole('alert')).toHaveTextContent('未识别到有效的 Starhive 配对二维码')
+      expect((screen.getByLabelText('配对令牌') as HTMLTextAreaElement).value).toBe('')
+      expect(startDesktopPairing).not.toHaveBeenCalled()
+
+      // 2. Camera permission rejection surfaces error message
+      fireEvent.click(scanBtn)
+      expect(await screen.findByRole('alert')).toHaveTextContent('需要相机权限才能扫描二维码')
+
+      // 3. Valid QR token with whitespace/uppercase prefix normalizes and submits
+      fireEvent.click(scanBtn)
+      await waitFor(() => {
+        expect(startDesktopPairing).toHaveBeenCalledWith({
+          pairingToken: 'starhive-pair-v1:eyJ2IjoxfQ',
+        })
+      })
+    } finally {
+      if (prevAndroid === undefined) delete win.__STARHIVE_ANDROID__
+      else win.__STARHIVE_ANDROID__ = prevAndroid
+    }
+  })
+
+  it('encodes realistic starhive-pair-v2 tokens (with and without tn) into ISO-valid QR matrices that decode back identically', () => {
+    const basePayload = {
+      v: 2,
+      workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
+      endpoints: [{ host: '100.64.0.2', port: 8445, webPort: 8443 }],
+      lanEndpoints: [{ host: '192.168.1.100', port: 8445, webPort: 8443 }],
+      serverPin: `sha256//${'A'.repeat(43)}=`,
+      inviteCode: 'AbCdEf0123456789-_AbCd',
+      expiresAt: '2026-12-23T13:00:00.000Z',
+    }
+    const lanOnlyToken = `starhive-pair-v2:${btoa(JSON.stringify(basePayload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+    expect(lanOnlyToken.length).toBeLessThanOrEqual(520)
+    const lanMatrix = encodeQrMatrix(lanOnlyToken)
+    expect(lanMatrix.size).toBeLessThanOrEqual(77) // ≤ V15
+    expect(buildQrSvgData(lanOnlyToken).path).toContain('M')
+
+    const fullPayload = {
+      ...basePayload,
+      tn: {
+        h: 'control.hive.internal',
+        ip: '203.0.113.10',
+        p: 8444,
+        pin: `sha256//${'B'.repeat(43)}=`,
+        ca: 'C'.repeat(43),
+        k: 'hskey-auth-0123456789abcdef0123456789abcdef0123456789ab',
+      },
+    }
+    const fullToken = `starhive-pair-v2:${btoa(JSON.stringify(fullPayload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+    expect(fullToken.length).toBeLessThanOrEqual(858) // ≤ V20
+    const fullMatrix = encodeQrMatrix(fullToken)
+    expect(fullMatrix.size).toBe(93) // Version 19: 19*4 + 17 = 93
+    expect(
+      verifyAndDecodeQrMatrix(
+        fullMatrix,
+        [6, 30, 58, 86],
+        [
+          [3, 113],
+          [4, 114],
+        ],
+      ),
+    ).toBe(fullToken)
+    const fullSvg = buildQrSvgData(fullToken)
+    expect(fullSvg.viewBoxSize).toBe(fullMatrix.size + 8)
+    expect(fullSvg.path).toContain('M')
   })
 
   it('ClientOnboarding submits pairing token, renders big 6-digit SAS code, and supports cancel', async () => {
@@ -222,6 +351,28 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
 
     fireEvent.click(screen.getByRole('button', { name: '取消配对' }))
     await waitFor(() => expect(cancelDesktopPairing).toHaveBeenCalled())
+  })
+
+  it('ClientOnboarding renders 502 BAD_GATEWAY Chinese network error directly without mislabeling as bad request', async () => {
+    const netMsg = '无法连接到配对节点 100.64.0.42:8445，请确认手机已开启 Tailscale 并加入同一 Starhive Tailnet'
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing: vi.fn().mockRejectedValue(new ApiError(502, 'BAD_GATEWAY', netMsg, netMsg)),
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    const textarea = await screen.findByLabelText('配对令牌')
+    expect(textarea.style.resize).toBe('none')
+    expect(textarea.style.boxSizing).toBe('border-box')
+    fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
+    fireEvent.click(screen.getByRole('button', { name: '提交配对申请' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(netMsg)
   })
 
   it('SettingsWorkspacePane displays QR code modal (closable via Escape) and client deviceKind badge', async () => {
@@ -669,5 +820,130 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
     expect((inbox.getByRole('button', { name: '创建并进入对话' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('Android ClientOnboarding skips external Tailscale gate, renders 2-step QR flow, and accepts starhive-pair-v2', async () => {
+    const startDesktopPairing = vi.fn().mockResolvedValue({
+      mode: 'unpaired',
+      localBrokerAvailable: false,
+      pairing: {
+        phase: 'pending',
+        requestId: 'req-v2',
+        sasCode: '619204',
+        workspaceId: 'ws_android_v2',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      },
+    })
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.160.0', wsBaseUrl: null, mode: 'unpaired' }),
+      scanQrCode: async () => ({ text: '  STARHIVE-PAIR-V2:eyJ2IjoyfQ \n' }),
+      probeTailnet: async () => ({
+        checked: true,
+        reachable: false,
+        mode: 'none',
+        embeddedAvailable: true,
+        hint: '已内置安全网络引擎，扫码即可一键直连或自动入网',
+      }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+    const api = {
+      getDesktopStatus: vi.fn().mockResolvedValue({
+        mode: 'unpaired',
+        localBrokerAvailable: false,
+        pairing: { phase: 'idle' },
+      }),
+      startDesktopPairing,
+    } as unknown as ApiClient
+
+    render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    // Never blocked by external Tailscale step on Android
+    expect(screen.queryByTestId('onboarding-step-network')).toBeNull()
+    expect(screen.queryByRole('button', { name: '打开 Tailscale' })).toBeNull()
+    expect(screen.getByTestId('onboarding-stepper').textContent).toContain('1. 扫码配对')
+    expect(screen.getByTestId('onboarding-stepper').textContent).toContain('2. 核对确认码')
+
+    fireEvent.click(screen.getByTestId('onboarding-scan-qr-btn'))
+    const sasEl = await screen.findByTestId('sas-code-display')
+    expect(sasEl.textContent).toBe('619 204')
+    expect(startDesktopPairing).toHaveBeenCalledWith({
+      pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
+    })
+  })
+
+  it('MobileSettingsView displays LAN / embedded / external connection modes and hides external Tailscale button when embedded or LAN', async () => {
+    const probeTailnet = vi
+      .fn()
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'lan',
+        embeddedAvailable: true,
+        activeNodeLabel: 'Mac Studio',
+        latencyMs: 3,
+        hint: '当前通过局域网直连，低延迟免中继',
+      })
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'embedded',
+        embeddedAvailable: true,
+        tailnetIp: '100.64.0.77',
+        activeNodeLabel: 'Mac Studio',
+        latencyMs: 24,
+        hint: '已通过内嵌安全网络接入集群，无需安装外部 Tailscale',
+      })
+      .mockResolvedValueOnce({
+        checked: true,
+        reachable: true,
+        mode: 'external',
+        embeddedAvailable: false,
+        tailnetIp: '100.64.0.88',
+        activeNodeLabel: 'Linux Hub',
+        latencyMs: 31,
+        hint: '已通过外部 Tailscale 网络接入',
+      })
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.160.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet,
+      openTailscaleApp: async () => true,
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+    const api = {
+      getWorkspaceStatus: vi.fn().mockRejectedValue(new Error('skip')),
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={api}
+        gatewayInfo={undefined}
+        canWrite={true}
+        now={Date.now()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('mobile-connection-mode')).toHaveTextContent('局域网直连')
+    expect(screen.getByTestId('mobile-tailnet-latency')).toHaveTextContent('3ms')
+    expect(screen.queryByTestId('mobile-open-tailscale-btn')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('mobile-tailnet-probe-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-connection-mode')).toHaveTextContent('内嵌安全网络')
+    })
+    expect(screen.queryByTestId('mobile-open-tailscale-btn')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('mobile-tailnet-probe-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-connection-mode')).toHaveTextContent('外部 Tailnet')
+    })
+    expect(screen.getByTestId('mobile-open-tailscale-btn')).toBeTruthy()
   })
 })

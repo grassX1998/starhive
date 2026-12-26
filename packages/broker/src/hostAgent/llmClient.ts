@@ -518,11 +518,9 @@ async function streamOpenAiChat(
       if (typeof u.prompt_tokens === 'number') usage.inputTokens = u.prompt_tokens
       if (typeof u.completion_tokens === 'number') usage.outputTokens = u.completion_tokens
       const details = isPlainObject(u.prompt_tokens_details) ? u.prompt_tokens_details : undefined
-      if (typeof details?.cached_tokens === 'number') {
-        usage.cacheReadTokens = details.cached_tokens
-      } else if (typeof u.prompt_cache_hit_tokens === 'number') {
-        usage.cacheReadTokens = u.prompt_cache_hit_tokens
-      }
+      const cached = [details?.cached_tokens, u.prompt_cache_hit_tokens, u.cached_tokens, u.cache_read_input_tokens]
+        .find((v): v is number => typeof v === 'number')
+      if (cached !== undefined) usage.cacheReadTokens = cached
     }
     const choices = Array.isArray(parsed.choices) ? parsed.choices : undefined
     const choice = choices !== undefined && isPlainObject(choices[0]) ? choices[0] : undefined

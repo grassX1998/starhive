@@ -96,6 +96,7 @@ function mapControllerError(error: unknown): never {
   if (
     code === 'UNAUTHORIZED' ||
     code === 'ACTIVE_MEMBER_REQUIRED' ||
+    code === 'NOT_A_MEMBER' ||
     code === 'TRUSTED_DEVICE_REQUIRED' ||
     code === 'ROOT_KEY_REQUIRED'
   ) {
@@ -200,7 +201,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
       assertCanWrite(principal, workspaceInfo, '签发工作区入域邀请码')
       const body = parsePayload(workspaceInviteRequestSchema, (await readJsonBody(req)) ?? {})
-      const invite = controller.createWorkspaceInvite(body.ttlMs)
+      const invite = await controller.createWorkspaceInvite(body.ttlMs)
       sendJson(req, res, 200, workspaceInviteResponseSchema.parse(invite))
       return true
     }

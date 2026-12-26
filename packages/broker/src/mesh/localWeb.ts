@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   DEFAULT_WEB_PORT,
   type DeviceSummary,
+  type Metrics,
   type NodeWebConfig,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
@@ -27,6 +28,8 @@ import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from 
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
+  buildPairingEndpoints,
+  collectLanIpv4Hosts,
   isAddrInUseError,
   loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
@@ -59,8 +62,11 @@ export interface LocalWebServiceOptions {
   directReleases?: BrokerDirectReleaseService | null
   /** 远端设备上线或刷新版本后回调（用于触发自动更新重新评估）。 */
   onPeerOnlineForAutoUpdate?: (deviceId: string) => void
+  /** 收到本机或远端节点有效指标更新时回调（驱动 ScenarioFlowEngine 阈值评估）。 */
+  onMetricsUpdated?: (deviceId: string, metrics: Metrics) => void
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
+  getLanIps?: () => readonly string[]
   getPeerPort?: () => number
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   initialConfig?: Partial<NodeWebConfig>
@@ -93,6 +99,7 @@ export class LocalWebService implements WebConfigController {
   private boundPort = 0
   private boundHosts: string[] = []
   private activePeerPort = 0
+  private activePeerBoundHosts: string[] | undefined = undefined
   private closing = false
 
   constructor(options: LocalWebServiceOptions) {
@@ -142,6 +149,7 @@ export class LocalWebService implements WebConfigController {
           )
           for (const rec of settled) uiHubRef?.updateStatus(rec)
         }
+        if (summary.status === 'online' && summary.metrics !== undefined) options.onMetricsUpdated?.(summary.deviceId, summary.metrics)
         uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
       },
       onPeerInfoRefreshed: (summary: DeviceSummary) => {
@@ -341,17 +349,14 @@ export class LocalWebService implements WebConfigController {
     })
   }
 
-  setPeerPort(port: number): void {
+  setPeerPort(port: number, boundHosts?: readonly string[]): void {
     if (Number.isInteger(port) && port > 0) this.activePeerPort = port
+    if (boundHosts !== undefined) this.activePeerBoundHosts = [...boundHosts]
   }
 
-  notifyLocalChatsChanged(): void {
-    this.uiHub.chatsChanged(this.options.selfDeviceId)
-  }
-
-  notifyAgentConfigChanged(rev: number): void {
-    this.uiHub.agentConfigChanged(rev)
-  }
+  notifyLocalChatsChanged(): void { this.uiHub.chatsChanged(this.options.selfDeviceId) }
+  notifySelfSummaryChanged(): void { this.uiHub.deviceStatus(this.router.enrichSummary(this.options.getSelfSummary())) }
+  notifyAgentConfigChanged(rev: number): void { this.uiHub.agentConfigChanged(rev) }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.opChain.then(fn, fn)
@@ -512,18 +517,19 @@ export class LocalWebService implements WebConfigController {
     const peerPort =
       this.activePeerPort > 0 ? this.activePeerPort : (this.options.getPeerPort?.() ?? 8445)
     if (peerPort <= 0) return undefined
-    const hosts: string[] = []
-    const tip = this.options.getTailnetIp?.()
-    if (tip !== undefined && tip !== '' && tip !== '127.0.0.1') hosts.push(tip)
-    if (!hosts.includes('127.0.0.1')) hosts.push('127.0.0.1')
     const webPort = this.boundPort > 0 ? this.boundPort : undefined
+    const { endpoints, lanEndpoints } = buildPairingEndpoints({
+      ...(this.options.getTailnetIp?.() !== undefined ? { tailnetIp: this.options.getTailnetIp() } : {}),
+      lanIps: this.options.getLanIps !== undefined ? this.options.getLanIps() : collectLanIpv4Hosts(),
+      peerPort,
+      ...(webPort !== undefined ? { webPort } : {}),
+      boundHosts: this.boundHosts,
+      ...(this.activePeerBoundHosts !== undefined ? { peerBoundHosts: this.activePeerBoundHosts } : {}),
+    })
     const webMat = this.resolveWebTls()
     return {
-      endpoints: hosts.map(host => ({
-        host,
-        port: peerPort,
-        ...(webPort !== undefined && this.boundHosts.includes(host) ? { webPort } : {}),
-      })),
+      endpoints,
+      ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
       serverPin: computeCertSpkiPin(peerTls.certPem),
       ...(webMat !== null ? { webServerPin: computeCertSpkiPin(webMat.certPem) } : {}),
     }

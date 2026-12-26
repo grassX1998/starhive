@@ -226,9 +226,65 @@ describe('task.setIntent hot-switch & host tools', () => {
         }),
       ).toEqual({
         taskIntent: intent,
-        workspaceMode: 'inplace',
+        workspaceMode: 'auto',
         allowSharedInplace: false,
         readonly: true,
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/repo',
+            title: '调研 auto',
+            prompt: '读代码',
+            taskIntent: intent,
+            workspaceMode: 'auto',
+          },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'auto',
+        allowSharedInplace: false,
+        readonly: true,
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/repo',
+            title: '显式原地',
+            prompt: '读主目录',
+            taskIntent: intent,
+            workspaceMode: 'inplace',
+          },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'inplace',
+        allowSharedInplace: false,
+        readonly: intent === 'explore',
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/non-git',
+            title: '非 Git 调研',
+            prompt: '读文件',
+            taskIntent: intent,
+          },
+          normalizedProj: '/non-git',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: false,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'auto',
+        allowSharedInplace: false,
+        readonly: intent === 'explore',
       })
       expect(
         resolveHostCreateTaskOptions({

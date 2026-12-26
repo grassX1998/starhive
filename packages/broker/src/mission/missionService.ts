@@ -6,7 +6,11 @@ import {
   areProjectPathsEqual,
   DEFAULT_ENGINE,
   MAX_MISSION_STAGES,
+  missionAcceptanceCriterionSchema,
+  validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type MissionAcceptanceCriterion,
+  type MissionAcceptanceCriterionInput,
   type MissionBudgetInput,
   type MissionControlBody,
   type MissionControlResponse,
@@ -54,6 +58,7 @@ export interface CreateMissionInput {
   title?: string
   projectPath?: string
   stages: readonly MissionStageInput[]
+  acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
   verificationPolicy?: MissionVerificationPolicy
@@ -145,6 +150,23 @@ export class MissionService {
     if (!dag.ok) {
       throw new BrokerRequestError('BAD_REQUEST', dag.error)
     }
+    let normalizedAcceptanceCriteria: MissionAcceptanceCriterion[] | undefined
+    if (input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0) {
+      normalizedAcceptanceCriteria = input.acceptanceCriteria.map((ac, idx) => {
+        const parsed = missionAcceptanceCriterionSchema.safeParse(ac)
+        if (!parsed.success) {
+          throw new BrokerRequestError(
+            'BAD_REQUEST',
+            `acceptanceCriteria[${idx}] 参数不合法：${parsed.error.message}`,
+          )
+        }
+        return parsed.data
+      })
+      const rtm = validateMissionAcceptanceCriteria(normalizedAcceptanceCriteria, effectiveStages)
+      if (!rtm.ok) {
+        throw new BrokerRequestError('BAD_REQUEST', rtm.error)
+      }
+    }
 
     const ownerPlanChatId = input.ownerPlanChatId?.trim() || undefined
     if (ownerPlanChatId !== undefined) {
@@ -169,7 +191,7 @@ export class MissionService {
         assertEligibleOwnerPlanMeta(planMeta, ownerPlanChatId)
         if (
           isTaintedTaskSource(planMeta) &&
-          (input.fromEventTurn === true || input.humanConfirmed === false)
+          (input.fromEventTurn === true || input.humanConfirmed !== true)
         ) {
           throw new BrokerRequestError(
             'UNAUTHORIZED',
@@ -211,6 +233,9 @@ export class MissionService {
       const initialLedger = createInitialMissionLedger({
         goal,
         stages: effectiveStages,
+        ...(normalizedAcceptanceCriteria !== undefined
+          ? { acceptanceCriteria: normalizedAcceptanceCriteria }
+          : {}),
         scopeProjects,
         ...(input.budget !== undefined ? { budget: input.budget } : {}),
         ...(input.deliveryOverride !== undefined
@@ -380,6 +405,9 @@ export class MissionService {
         }
         ledger = await this.deps.runner.skipStage(input.chatId, input.stageId, input.reason)
         break
+      case 'rerun_verify':
+        ledger = await this.deps.runner.rerunVerify(input.chatId, input.reason)
+        break
     }
     return {
       chatId: input.chatId,
@@ -389,7 +417,10 @@ export class MissionService {
   }
 
   async updateMissionStages(
-    input: MissionUpdateStagesBody & { expectedOwnerPlanChatId?: string },
+    input: Omit<MissionUpdateStagesBody, 'acceptanceCriteria'> & {
+      acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
+      expectedOwnerPlanChatId?: string
+    },
   ): Promise<MissionUpdateStagesResponse> {
     const existing = await readMissionLedger(this.deps.brokerRoot, input.chatId)
     if (existing === null) {
@@ -406,6 +437,9 @@ export class MissionService {
     }
     const selfDeviceId = this.deps.selfDeviceId ?? 'local'
     const updated = await this.deps.runner.updateMissionStages(input.chatId, input.stages, {
+      ...(input.acceptanceCriteria !== undefined
+        ? { acceptanceCriteria: input.acceptanceCriteria }
+        : {}),
       validateChangedStages: (changed, ledger) => {
         if (changed.length > 0) {
           this.assertStagesTargetsAllowed(changed, ledger.ownerBotId, selfDeviceId)
@@ -546,6 +580,9 @@ export async function dispatchMissionRpc(
     return service.createMission({
       goal: req.goal,
       stages: req.stages,
+      ...(req.acceptanceCriteria !== undefined
+        ? { acceptanceCriteria: req.acceptanceCriteria }
+        : {}),
       ...(req.title !== undefined ? { title: req.title } : {}),
       ...(req.projectPath !== undefined ? { projectPath: req.projectPath } : {}),
       ...(req.deliveryOverride !== undefined ? { deliveryOverride: req.deliveryOverride } : {}),
@@ -556,6 +593,7 @@ export async function dispatchMissionRpc(
       ...(req.maxStageFailures !== undefined ? { maxStageFailures: req.maxStageFailures } : {}),
       ...(req.budget !== undefined ? { budget: req.budget } : {}),
       ...(req.ownerPlanChatId !== undefined ? { ownerPlanChatId: req.ownerPlanChatId } : {}),
+      ...(req.humanConfirmed !== undefined ? { humanConfirmed: req.humanConfirmed } : {}),
       // 受控 mission.create RPC 默认 Draft-First（phase: 'planning'），需显式 autoStart: true 且非 Plan 提议才启动。
       autoStart: req.autoStart ?? false,
     })

@@ -305,6 +305,7 @@ export function MissionBoard({
           resume: '已恢复并继续推进 Mission',
           cancel: '已取消 Mission',
           skip_stage: `已跳过阶段 ${extra?.stageId ?? ''}`,
+          rerun_verify: '已触发重跑终态验收',
         }
         onNotice?.(toastMap[action])
       } catch (err) {
@@ -478,7 +479,7 @@ export function MissionBoard({
           </div>
 
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -511,7 +512,7 @@ export function MissionBoard({
       ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -624,6 +625,7 @@ export function MissionBoard({
           onSelectStage={selectStage}
           onRunControl={runControl}
           onOpenTriggerTask={handleOpenTriggerTask}
+          {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
         ) : null}

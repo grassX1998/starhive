@@ -6,7 +6,14 @@ import {
   opaqueIdSchema,
   timestampSchema,
 } from './common.js'
+import {
+  MAX_MISSION_ACCEPTANCE_CRITERIA,
+  missionAcceptanceCriterionSchema,
+  missionVerifyCriterionResultSchema,
+} from './missionRtm.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
+
+export * from './missionRtm.js'
 
 /**
  * 长程编排任务（Orchestrator / Mission Task）核心协议模型。
@@ -149,6 +156,10 @@ export const missionVerifyResultSchema = z
     summary: z.string().min(1).max(2000),
     checks: z.array(missionVerifyCheckSchema).max(50),
     findings: z.array(missionVerifyFindingSchema).max(100),
+    criteriaResults: z
+      .array(missionVerifyCriterionResultSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     reportPath: z.string().max(512).optional(),
   })
   .strict()
@@ -316,6 +327,11 @@ export const missionLedgerSchema = z
     milestones: z.array(missionMilestoneSchema).max(MAX_MISSION_MILESTONES).default([]),
     /** 确定性多阶段 Stage DAG 定义（存在时由 Broker MissionRunner 0-Token 驱动）。 */
     stages: z.array(missionStageSchema).max(MAX_MISSION_STAGES).optional(),
+    /** 可选需求追踪矩阵（RTM）：非空时建单/改图强制静态认领并在 __verify__ 启用 0-Token Fail-Closed 门禁。 */
+    acceptanceCriteria: z
+      .array(missionAcceptanceCriterionSchema)
+      .max(MAX_MISSION_ACCEPTANCE_CRITERIA)
+      .optional(),
     /** Mission 级默认 PR 交付策略覆盖（单阶段可再次覆盖；未设置时继承项目默认）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     /** Mission 级默认非 Git copy 自动受控回写开关（单阶段可覆盖；未设置时继承项目默认）。 */

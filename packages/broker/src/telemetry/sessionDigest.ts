@@ -1,15 +1,18 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 import type { ScenarioFlowRunRecord } from '@starhive/protocol'
 
+import { safeBotDirName } from '../bot/uiWorkspace.js'
 import { sanitizeMemoryText } from '../memory/sanitize.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
 
 export const MAX_DIGEST_BYTES = 1536
 export const DIGEST_COLLECTOR_VERSION = 4
 const MAX_DIGEST_LINES = 500
+const UPSERT_TAIL_WINDOW = 64
+const HOST_TRANSCRIPT_TAIL_ENTRIES = 80
 const MAX_READ_BYTES = 2 * 1024 * 1024
 
 export type TelemetrySourceKind = 'chat' | 'host_transcript' | 'flow_run'
@@ -64,8 +67,22 @@ const ALLOWED_HOST_FILES = new Set(['meta.json', 'transcript.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
 const CORRECTION_RE =
   /(?:不对|不是这样|错了|搞错了|重新来|别这样|不要这样|撤回|回滚|误判|误派|wrong|revert|undo|stop doing|not what i asked|don't do that)/i
+const SYSTEM_INJECTED_PREFIX_RE = /^\[Starhive\b/i
+const MAX_CORRECTION_TEXT_CHARS = 500
 const POSIX_HOME_RE = /(?:\/Users\/[^/\s"'`<>|]+|\/home\/[^/\s"'`<>|]+)(?=\/|\b)/g
 const WIN_HOME_RE = /[A-Za-z]:\\Users\\[^\\\s"'`<>|]+(?=\\|\b)/g
+
+function isSystemInjectedUserText(text: string): boolean {
+  return SYSTEM_INJECTED_PREFIX_RE.test(text.trimStart())
+}
+
+function isUserCorrectionMessage(text: string, userTurnIndex: number): boolean {
+  if (userTurnIndex < 2) return false
+  const trimmed = text.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_CORRECTION_TEXT_CHARS) return false
+  if (isSystemInjectedUserText(trimmed)) return false
+  return CORRECTION_RE.test(trimmed)
+}
 
 export function emptyTelemetryMetrics(): SessionTelemetryMetrics {
   return {
@@ -90,7 +107,7 @@ export function digestsPath(brokerRoot: string): string {
   return join(brokerRoot, 'state', 'telemetry', 'digests.jsonl')
 }
 
-/** 物理白名单校验：仅允许只读采集 chats / host-agents 遥测文件，严禁触碰密钥/凭据目录或软链逃逸。 */
+/** 物理白名单校验：仅允许只读采集 chats / host-agents / bots/<dir>/agent/device-self 遥测文件，严禁触碰密钥/凭据目录或软链逃逸。 */
 export function isAllowedTelemetryPath(brokerRoot: string, targetPath: string): boolean {
   if (typeof targetPath !== 'string' || targetPath.trim().length === 0) return false
   const resolvedState = resolve(resolve(brokerRoot), 'state')
@@ -103,6 +120,15 @@ export function isAllowedTelemetryPath(brokerRoot: string, targetPath: string): 
     if (parts.some(p => p === '.' || p === '..' || !SAFE_SEGMENT_RE.test(p))) return false
     if (parts.length === 3 && parts[0] === 'chats' && ALLOWED_CHAT_FILES.has(parts[2]!)) return true
     if (parts.length === 3 && parts[0] === 'host-agents' && ALLOWED_HOST_FILES.has(parts[2]!)) return true
+    if (
+      parts.length === 5 &&
+      parts[0] === 'bots' &&
+      parts[2] === 'agent' &&
+      parts[3] === 'device-self' &&
+      ALLOWED_HOST_FILES.has(parts[4]!)
+    ) {
+      return true
+    }
     return false
   }
   if (!checkRel(resolvedState, resolvedTarget)) return false
@@ -265,9 +291,9 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
       const nested = ev.message && typeof ev.message === 'object' ? (ev.message as Record<string, unknown>) : undefined
       const role = type === 'user_message' ? 'user' : typeof nested?.role === 'string' ? nested.role : ev.role
       const text = typeof nested?.text === 'string' ? nested.text : typeof ev.text === 'string' ? ev.text : ''
-      if (role === 'user') {
+      if (role === 'user' && !isSystemInjectedUserText(text)) {
         metrics.userTurnCount += 1
-        if (CORRECTION_RE.test(text)) {
+        if (isUserCorrectionMessage(text, metrics.userTurnCount)) {
           metrics.correctionCount += 1
           if (snippets.length < 3) snippets.push(`corr:${sanitizeTelemetryText(text, homeDir).slice(0, 120)}`)
         }
@@ -337,11 +363,13 @@ export function summarizeHostTranscriptEntries(
   for (const entry of entries) {
     const kind = typeof entry.kind === 'string' ? entry.kind : ''
     if (kind === 'user') {
-      metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      if (CORRECTION_RE.test(text)) {
-        metrics.correctionCount += 1
-        if (snippets.length < 3) snippets.push(`corr:${sanitizeTelemetryText(text, homeDir).slice(0, 120)}`)
+      if (!isSystemInjectedUserText(text)) {
+        metrics.userTurnCount += 1
+        if (isUserCorrectionMessage(text, metrics.userTurnCount)) {
+          metrics.correctionCount += 1
+          if (snippets.length < 3) snippets.push(`corr:${sanitizeTelemetryText(text, homeDir).slice(0, 120)}`)
+        }
       }
     } else if (kind === 'assistant') {
       metrics.turnCount += 1
@@ -378,15 +406,33 @@ export function appendSessionDigest(brokerRoot: string, digest: SessionTelemetry
   const dir = join(brokerRoot, 'state', 'telemetry')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = digestsPath(brokerRoot)
-  appendFileSync(file, `${JSON.stringify(capped)}\n`, 'utf8')
-  try {
-    const lines = readFileSync(file, 'utf8').split('\n').filter(l => l.trim().length > 0)
-    if (lines.length > MAX_DIGEST_LINES) {
-      atomicWriteFileSync(file, `${lines.slice(-MAX_DIGEST_LINES).join('\n')}\n`)
+  let lines: string[] = []
+  if (existsSync(file)) {
+    try {
+      lines = readFileSync(file, 'utf8').split('\n').filter(l => l.trim().length > 0)
+    } catch {
+      lines = []
     }
-  } catch {
-    // best-effort trim
   }
+  const scanStart = Math.max(0, lines.length - UPSERT_TAIL_WINDOW)
+  let keepExisting = false
+  for (let i = lines.length - 1; i >= scanStart; i -= 1) {
+    try {
+      const prev = JSON.parse(lines[i]!) as Partial<SessionTelemetryDigest>
+      if (prev.sourceKind === capped.sourceKind && prev.refId === capped.refId) {
+        if (typeof prev.updatedAt === 'string' && prev.updatedAt > capped.updatedAt) {
+          keepExisting = true
+          break
+        }
+        lines.splice(i, 1)
+      }
+    } catch {
+      continue
+    }
+  }
+  if (!keepExisting) lines.push(JSON.stringify(capped))
+  if (lines.length > MAX_DIGEST_LINES) lines = lines.slice(-MAX_DIGEST_LINES)
+  atomicWriteFileSync(file, `${lines.join('\n')}\n`)
   return capped
 }
 
@@ -511,6 +557,78 @@ export function captureFlowRunDigest(
     closed: true,
     terminalOutcome: succeeded ? 'completed' : 'open',
     selfHealed: succeeded,
+    metrics,
+    snippets,
+  })
+}
+
+/** 阶段 1 轻采集（Bot/HostAgent 轮次空闲或清空上下文）：仅经物理白名单只读采集 transcript.jsonl 生成 <=1.5KB Digest。 */
+export function captureHostTranscriptDigest(
+  brokerRoot: string,
+  options: {
+    hostDir?: string; botId?: string; hostDirName?: string; deviceId?: string
+    title?: string; engine?: string; closed?: boolean; now?: Date; homeDir?: string
+  } = {},
+): SessionTelemetryDigest | null {
+  const botId = typeof options.botId === 'string' && options.botId.trim().length > 0 ? options.botId.trim() : undefined
+  const targetDir =
+    options.hostDir ??
+    (botId !== undefined
+      ? join(brokerRoot, 'state', 'bots', safeBotDirName(botId), 'agent', 'device-self')
+      : join(brokerRoot, 'state', 'host-agents', options.hostDirName ?? 'device-self'))
+  const transcriptRaw = readAllowedFileLimited(brokerRoot, join(targetDir, 'transcript.jsonl'))
+  if (transcriptRaw === null) return null
+
+  let meta: Record<string, unknown> = {}
+  const metaRaw = readAllowedFileLimited(brokerRoot, join(targetDir, 'meta.json'))
+  if (metaRaw !== null) {
+    try {
+      const parsed = JSON.parse(metaRaw) as unknown
+      if (parsed !== null && typeof parsed === 'object') meta = parsed as Record<string, unknown>
+    } catch { /* ignore invalid meta.json */ }
+  }
+
+  const contextStartSeq = typeof meta.contextStartSeq === 'number' && Number.isFinite(meta.contextStartSeq) ? meta.contextStartSeq : 0
+  const parsedEntries: Record<string, unknown>[] = []
+  for (const line of transcriptRaw.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    try {
+      const item = JSON.parse(trimmed) as unknown
+      if (item === null || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      if (contextStartSeq > 0 && typeof rec.seq === 'number' && rec.seq <= contextStartSeq) continue
+      parsedEntries.push(rec)
+    } catch { continue }
+  }
+  if (parsedEntries.length === 0) return null
+
+  const windowEntries = parsedEntries.length > HOST_TRANSCRIPT_TAIL_ENTRIES ? parsedEntries.slice(-HOST_TRANSCRIPT_TAIL_ENTRIES) : parsedEntries
+  const { metrics, snippets } = summarizeHostTranscriptEntries(windowEntries, options.homeDir)
+  const baseRef = botId ?? (typeof meta.hostId === 'string' && meta.hostId.trim().length > 0 ? meta.hostId.trim() : 'device:self')
+  const refId = contextStartSeq > 0 ? `${baseRef}#${contextStartSeq}` : baseRef
+  const deviceId = typeof options.deviceId === 'string' && options.deviceId.trim().length > 0 ? options.deviceId.trim() : undefined
+  const engine = typeof options.engine === 'string' && options.engine.trim().length > 0 ? options.engine.trim() : undefined
+  const rawTitle =
+    typeof options.title === 'string' && options.title.trim().length > 0 ? options.title.trim()
+      : typeof meta.title === 'string' && meta.title.trim().length > 0 ? meta.title.trim() : undefined
+  const title = rawTitle !== undefined ? sanitizeTelemetryText(rawTitle, options.homeDir).slice(0, 120) : undefined
+  const updatedAt = typeof meta.updatedAt === 'string' && meta.updatedAt.length > 0 ? meta.updatedAt : (options.now ?? new Date()).toISOString()
+  const closed = options.closed === true
+
+  return appendSessionDigest(brokerRoot, {
+    collectorVersion: DIGEST_COLLECTOR_VERSION,
+    sourceKind: 'host_transcript',
+    refId,
+    evidenceRef: `host:${refId}`,
+    ...(botId !== undefined ? { ownerBotId: botId } : {}),
+    ...(deviceId !== undefined ? { deviceId } : {}),
+    ...(engine !== undefined ? { engine } : {}),
+    ...(title !== undefined ? { title } : {}),
+    updatedAt,
+    closed,
+    terminalOutcome: closed ? 'completed' : 'open',
+    selfHealed: false,
     metrics,
     snippets,
   })

@@ -7,6 +7,7 @@ export const SEND_MESSAGE_UI = {
   statusSending: '发送中',
   statusSent: '已发送',
   statusFailed: '发送失败',
+  statusCancelled: '已取消',
   deliveryQueue: '排队',
   deliverySteer: '插话',
   deliveryInterrupt: '打断',

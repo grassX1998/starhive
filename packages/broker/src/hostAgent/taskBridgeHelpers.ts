@@ -81,6 +81,8 @@ export interface HostCreateTaskInput {
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
   allowSharedInplace?: boolean
   readonly?: boolean
+  cronScout?: boolean
+  cronActionMode?: 'plan' | 'report_only' | 'task'
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
   deliveryOverride?: TaskDeliveryOverride
@@ -100,8 +102,9 @@ export interface HostCreateTaskInput {
 /**
  * 解析 Host Agent 派发 Task 的默认语义与工作区策略：
  * - `device-workspace`：默认 `taskIntent: 'ops'` + `workspaceMode: 'inplace'` + `allowSharedInplace: true`，不再建 Worktree/分支；
- * - `explore` / `plan` 且未显式指定 `workspaceMode`：在 Git 仓库下默认 `workspaceMode: 'inplace'` + `readonly: true`；
- * - 显式指定 `workspaceMode: 'worktree'` 则保留隔离工作区（但 `deliveryMode` 仍强制 `'none'`）。
+ * - `explore` / `plan` 且未显式指定 `workspaceMode`（或显式为 `'auto'`）：在 Git 仓库下保持透传 `workspaceMode: 'auto'` + `readonly: true`，
+ *   交由底层 `tasks.ts` + `shouldUseReadonlyDetachedWorktree()` 根据主目录健康度与无人值守巡检标志决定走 `inplace` 或只读 detached worktree；
+ * - 显式指定 `workspaceMode: 'inplace'` 或 `'worktree'` 时按调用方语义保留（非 `execute` 的 `deliveryMode` 仍强制 `'none'`）。
  */
 export function resolveHostCreateTaskOptions(args: {
   input: HostCreateTaskInput
@@ -129,7 +132,7 @@ export function resolveHostCreateTaskOptions(args: {
     (explicitMode === undefined || explicitMode === 'auto') &&
     args.isGitReady
   ) {
-    workspaceMode = 'inplace'
+    workspaceMode = 'auto'
     readonly = true
   }
 

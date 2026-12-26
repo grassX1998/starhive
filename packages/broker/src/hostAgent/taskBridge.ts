@@ -427,6 +427,7 @@ export class HostTaskBridge {
       ...(input.title.trim().length > 0 ? { title: input.title.trim().slice(0, 200) } : {}),
       ...(baseRef !== undefined ? { baseRef } : {}), ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
       ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}), ...(resolved.readonly ? { readonly: true } : {}),
+      ...(input.cronScout === true ? { cronScout: true } : {}), ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
       ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),

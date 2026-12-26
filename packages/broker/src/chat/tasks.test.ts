@@ -21,6 +21,8 @@ import type { AgentRuntimeProvider, EngineAdapterFactory } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { appendChatEvents, readChatMeta, writeChatMeta } from './log.js'
 import { createChatManager, type ChatManager } from './manager.js'
+import { createTaskOpHandlers } from './managerParts/tasks.js'
+import type { ChatManagerOpsContext } from './managerParts/types.js'
 import { StubEngineAdapter } from './stub-adapter.js'
 
 const dirs: string[] = []
@@ -1003,4 +1005,196 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     expect(retried.worktree?.branch).toBe('feat/cancel-wait-retry')
     await expect(createPromise).rejects.toThrow()
   }, 15_000)
+
+  it('rolls back host, chat files, worktree, and branch when task.cancelSetup arrives during initialInput send', async () => {
+    const brokerRoot = await newDir('starhive-task-cancel-send-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const progress: BrokerEvtBody<'task.setupProgress'>[] = []
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    let startedChatId = ''
+    let markSendEntered!: () => void
+    const sendEntered = new Promise<void>(resolve => {
+      markSendEntered = resolve
+    })
+    let releaseSend!: () => void
+    const sendGate = new Promise<void>(resolve => {
+      releaseSend = resolve
+    })
+
+    const launcher = new InProcessLauncher(engine => {
+      const adapter = new StubEngineAdapter(engine)
+      const origStart = adapter.start.bind(adapter)
+      adapter.start = async options => {
+        startedChatId = options.chatId
+        await origStart(options)
+      }
+      const origSend = adapter.send.bind(adapter)
+      adapter.send = async payload => {
+        markSendEntered()
+        await sendGate
+        await origSend(payload)
+      }
+      return adapter
+    })
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher,
+      tasksAllowed: () => true,
+      sink: {
+        sendEvent: () => true,
+        sendTaskSetupProgress: body => {
+          progress.push(body)
+          return true
+        },
+      },
+      logger: silentLogger,
+      hostConnectTimeoutMs: 2_000,
+      hostOpTimeoutMs: 5_000,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const createPromise = manager.dispatch('task.create', {
+      opId: 'cancel-during-send-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'feat/cancel-during-send',
+      initialInput: {
+        clientMessageId: 'init-msg-cancel-race',
+        text: 'hello before cancel',
+      },
+      clientProto: 3,
+    })
+    createPromise.catch(() => undefined)
+
+    await sendEntered
+    expect(startedChatId).not.toBe('')
+    expect(await launcher.isAlive(startedChatId)).toBe(true)
+    expect(await readChatMeta(brokerRoot, startedChatId)).not.toBeNull()
+
+    const cancelPromise = manager.dispatch('task.cancelSetup', { opId: 'cancel-during-send-1' })
+    releaseSend()
+
+    expect(await cancelPromise).toEqual({ cancelled: true })
+    await expect(createPromise).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: '已取消创建 Task',
+    })
+    expect(progress.at(-1)?.phase).toBe('cancelled')
+    expect(await launcher.isAlive(startedChatId)).toBe(false)
+    expect(await readChatMeta(brokerRoot, startedChatId)).toBeNull()
+    await expect(lstat(join(brokerRoot, 'chats', startedChatId))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+    expect(
+      (await gitMgr.branches({ root: repo })).branches.some(b => b.name === 'feat/cancel-during-send'),
+    ).toBe(false)
+  }, 15_000)
+
+  it('returns { cancelled: false } and warns when task.cancelSetup times out waiting for rollback', async () => {
+    vi.useFakeTimers()
+    try {
+      const brokerRoot = await newDir('starhive-task-cancel-timeout-')
+      const wtPath = join(brokerRoot, 'worktrees', 'wt-timeout')
+      const warn = vi.fn()
+      const stop = vi.fn(async () => undefined)
+      const closeServer = vi.fn(async () => undefined)
+      const worktreeRemove = vi.fn(async () => undefined)
+      const branchDelete = vi.fn(async () => undefined)
+      let markSendEntered!: () => void
+      const sendEntered = new Promise<void>(resolve => {
+        markSendEntered = resolve
+      })
+      let releaseSend!: () => void
+      const sendGate = new Promise<void>(resolve => {
+        releaseSend = resolve
+      })
+      const runtimes = new Map<string, { stopping: boolean }>()
+
+      const ctx = {
+        root: brokerRoot,
+        logger: { debug: () => undefined, info: () => undefined, warn, error: () => undefined },
+        now: () => new Date('2026-12-24T10:00:00.000Z'),
+        notifyChatsChanged: vi.fn(),
+        listSummaryCache: new Map(),
+        tasksAllowed: () => true,
+        systemEnginesAllowed: () => true,
+        resolveChatCwd: async (p: string) => p,
+        allocateChatId: async () => 'chat-timeout-1',
+        ensureHost: async (chatId: string) => {
+          runtimes.set(chatId, { stopping: false })
+        },
+        runtimeFor: (chatId: string) => runtimes.get(chatId),
+        requestHost: async () => {
+          markSendEntered()
+          await sendGate
+          return {}
+        },
+        runtimes,
+        launcher: { stop },
+        closeServer,
+        sink: { sendTaskSetupProgress: () => true },
+        git: {
+          worktreeCreate: async () => ({
+            path: wtPath,
+            branch: 'feat/cancel-timeout',
+            baseBranch: 'main',
+          }),
+          worktreeRemove,
+          branchDelete,
+        },
+      } as unknown as ChatManagerOpsContext
+
+      const handlers = createTaskOpHandlers(ctx, async () => {
+        throw new Error('unexpected archive')
+      })
+
+      const createPromise = handlers.handleTaskCreate({
+        opId: 'cancel-timeout-op-1',
+        projectPath: '/repo/demo',
+        engine: 'claude',
+        branch: 'feat/cancel-timeout',
+        initialInput: {
+          clientMessageId: 'init-timeout-1',
+          text: 'slow initial send',
+        },
+      })
+      createPromise.catch(() => undefined)
+
+      await sendEntered
+      const cancelPromise = handlers.handleTaskCancelSetup({ opId: 'cancel-timeout-op-1' })
+
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(await cancelPromise).toEqual({ cancelled: false })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('cancel-timeout-op-1'))
+
+      releaseSend()
+      await expect(createPromise).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: '已取消创建 Task',
+      })
+      expect(stop).toHaveBeenCalledWith('chat-timeout-1')
+      expect(closeServer).toHaveBeenCalledTimes(1)
+      expect(worktreeRemove).toHaveBeenCalledWith({
+        root: '/repo/demo',
+        path: wtPath,
+        force: true,
+      })
+      expect(branchDelete).toHaveBeenCalledWith({
+        root: '/repo/demo',
+        branch: 'feat/cancel-timeout',
+        force: true,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

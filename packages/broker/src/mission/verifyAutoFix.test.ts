@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import {
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionVerifyResult,
 } from '@starhive/protocol'
@@ -15,8 +16,11 @@ import {
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
 import { MissionRunner, type CreateMissionStageTaskInput } from './index.js'
+import { computeMissionProgress } from './ledgerTransitions.js'
+import { buildOwnerPlanMissionNotice } from './ownerPlanNotify.js'
 import {
   countVerifyAutoFixRounds,
+  planRerunVerify,
   planVerifyAutoFix,
   resolveEffectiveMaxFixRounds,
 } from './verifyAutoFix.js'
@@ -182,6 +186,134 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
     }
   })
 
+  it('forces workspaceMode=worktree and picks non-inplace templateStage for git-remote when tail execute stage is inplace', () => {
+    const base = createInitialMissionLedger({
+      goal: '多阶段含尾部 inplace 运维阶段',
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+      stages: [
+        {
+          id: 's1',
+          title: '代码实现',
+          prompt: '实现功能',
+          projectPath: '/repo/starhive',
+          workspaceMode: 'worktree',
+          advanceOn: 'pr_merged',
+          baseRef: 'main',
+          engine: 'claude',
+          model: 'claude-sonnet-4-6',
+          deliveryOverride: { mode: 'autopilot', autoMerge: true },
+        },
+        {
+          id: 's2-cutover',
+          title: '尾部切流脚本',
+          prompt: '主目录切流',
+          projectPath: '/repo/other-ops',
+          dependsOn: ['s1'],
+          workspaceMode: 'inplace',
+          advanceOn: 'completed',
+          engine: 'codex',
+        },
+        {
+          id: MISSION_VERIFY_STAGE_ID,
+          kind: 'verify',
+          title: '自动验收',
+          prompt: '验收',
+          projectPath: '/repo/starhive',
+          dependsOn: ['s2-cutover'],
+          advanceOn: 'completed',
+        },
+      ],
+      nowIso: NOW,
+    })
+    const ledger: MissionLedger = {
+      ...base,
+      phase: 'running',
+      stages: base.stages!.map(s =>
+        s.id === MISSION_VERIFY_STAGE_ID
+          ? { ...s, status: 'running' as const, chatId: 'verify-chat-1' }
+          : { ...s, status: 'completed' as const },
+      ),
+    }
+    const verifyStage = ledger.stages!.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult(),
+      failReason: '验收未通过',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+
+    expect(plan.action).toBe('auto_fix')
+    if (plan.action !== 'auto_fix') return
+    expect(plan.fixStage.workspaceMode).toBe('worktree')
+    expect(plan.fixStage.advanceOn).toBe('pr_merged')
+    expect(plan.fixStage.projectPath).toBe('/repo/starhive')
+    expect(plan.fixStage.baseRef).toBe('main')
+    expect(plan.fixStage.engine).toBe('claude')
+    expect(plan.fixStage.model).toBe('claude-sonnet-4-6')
+    expect(plan.fixStage.deliveryOverride).toEqual({ mode: 'autopilot', autoMerge: true })
+  })
+
+  it('never inherits inplace for git-remote even when all execute stages are inplace', () => {
+    const ledger = makeLedgerWithVerify({
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix' },
+    })
+    ledger.stages = ledger.stages!.map(s =>
+      s.id === 's1' ? { ...s, workspaceMode: 'inplace' as const, advanceOn: 'completed' as const } : s,
+    )
+    const verifyStage = ledger.stages.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult(),
+      failReason: '验收未通过',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+    expect(plan.action).toBe('auto_fix')
+    if (plan.action === 'auto_fix') {
+      expect(plan.fixStage.workspaceMode).toBe('worktree')
+      expect(plan.fixStage.advanceOn).toBe('pr_merged')
+    }
+  })
+
+  it('planRerunVerify skips unfinished verify-fix stages and resets __verify__ dependsOn to active execute leaves', () => {
+    const ledger = makeLedgerWithVerify({ phase: 'paused', pausedReason: 'verify-fix-1 卡死' })
+    const s1 = ledger.stages![0]!
+    const verify = ledger.stages![1]!
+    ledger.stages = [
+      s1,
+      {
+        ...s1,
+        id: 'verify-fix-1',
+        title: '验收缺陷修复（第 1 轮）',
+        status: 'running',
+        chatId: 'fix-chat-1',
+        dependsOn: ['s1'],
+      },
+      {
+        ...verify,
+        status: 'pending',
+        chatId: 'old-verify-chat',
+        artifacts: { verifyResult: makeFailVerifyResult() },
+        dependsOn: ['verify-fix-1'],
+      },
+    ]
+
+    const plan = planRerunVerify({ ledger, reason: '外部修复 PR 已合入', nowIso: NOW })
+    expect(plan.stagesToStop.map(s => s.chatId)).toEqual(['fix-chat-1', 'old-verify-chat'])
+    expect(plan.unbindChatIds).toEqual(['fix-chat-1', 'old-verify-chat'])
+    expect(plan.nextLedger.phase).toBe('running')
+    expect(plan.nextLedger.pausedReason).toBeUndefined()
+    expect(plan.nextLedger.stages?.find(s => s.id === 'verify-fix-1')?.status).toBe('skipped')
+    const resetVerify = plan.nextLedger.stages?.find(s => s.id === MISSION_VERIFY_STAGE_ID)
+    expect(resetVerify?.status).toBe('pending')
+    expect(resetVerify?.chatId).toBeUndefined()
+    expect(resetVerify?.artifacts).toBeUndefined()
+    expect(resetVerify?.dependsOn).toEqual(['s1'])
+  })
+
   it.each([
     {
       name: 'hard caps maxFixRounds at 2 even when configured higher',
@@ -261,6 +393,108 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
         nowIso: NOW,
       }),
     ).toEqual({ action: 'pause', reason: '无 P0/P1 但检查失败' })
+  })
+
+  it('triggers auto_fix when findings have no P0/P1 but criteriaResults has unmet AC, and injects RTM section', () => {
+    const acceptanceCriteria: MissionAcceptanceCriterion[] = [
+      { id: 'AC-1', summary: '新模块接通主入口', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+      { id: 'AC-2', summary: '单测全绿', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+    ]
+    const ledger = makeLedgerWithVerify({
+      acceptanceCriteria,
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+    })
+    const verifyStage = ledger.stages!.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult({
+        findings: [],
+        criteriaResults: [
+          { id: 'AC-1', status: 'unmet', evidence: 'rg 未发现主入口引用' },
+          { id: 'AC-2', status: 'met', evidence: 'vitest passed' },
+        ],
+      }),
+      failReason: '存在未满足的 RTM 验收标准（unmet）：AC-1',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+
+    expect(plan.action).toBe('auto_fix')
+    if (plan.action !== 'auto_fix') return
+    expect(plan.fixStage.description).toContain('补齐验收未满足的 1 项 RTM 验收标准')
+    expect(plan.fixStage.prompt).toContain('## 未满足的验收标准（RTM AC）')
+    expect(plan.fixStage.prompt).toContain('**AC-1**')
+    expect(plan.fixStage.prompt).toContain('新模块接通主入口')
+    expect(plan.fixStage.prompt).toContain('rg 未发现主入口引用')
+  })
+
+  it('falls back to pause when no P0/P1 and no unmet AC (e.g. mandatory AC illegally waived)', () => {
+    const ledger = makeLedgerWithVerify({
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '必达项', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      ],
+      verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+    })
+    const verifyStage = ledger.stages!.find(s => s.id === MISSION_VERIFY_STAGE_ID)!
+    const plan = planVerifyAutoFix({
+      ledger,
+      verifyStage,
+      verifyResult: makeFailVerifyResult({
+        findings: [],
+        criteriaResults: [{ id: 'AC-1', status: 'waived', waiveReason: '试图绕过' }],
+      }),
+      failReason: '强制必达 AC（mandatory=true）禁止自动豁免放行：AC-1',
+      vcsKind: 'git-remote',
+      nowIso: NOW,
+    })
+    expect(plan).toEqual({
+      action: 'pause',
+      reason: '强制必达 AC（mandatory=true）禁止自动豁免放行：AC-1',
+    })
+  })
+
+  it('formats RTM coverage stats and gap details in ownerPlanNotify', () => {
+    const ledger = makeLedgerWithVerify({
+      phase: 'paused',
+      pausedReason: 'RTM 验收未通过',
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '必达项 1', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+        { id: 'AC-2', summary: '必达项 2', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+        { id: 'AC-3', summary: '必达项 3', ownerStageId: 's1', verifyKind: 'ui_e2e', mandatory: true },
+      ],
+    })
+    ledger.stages = ledger.stages!.map(s =>
+      s.id === MISSION_VERIFY_STAGE_ID
+        ? {
+            ...s,
+            status: 'failed' as const,
+            artifacts: {
+              verifyResult: makeFailVerifyResult({
+                findings: [],
+                criteriaResults: [
+                  { id: 'AC-1', status: 'unmet', evidence: '缺少断言' },
+                  { id: 'AC-2', status: 'waived', waiveReason: '先跳过' },
+                ],
+              }),
+            },
+          }
+        : s,
+    )
+    const notice = buildOwnerPlanMissionNotice({
+      kind: 'mission_paused',
+      missionChatId: 'mission-rtm-1',
+      stageId: MISSION_VERIFY_STAGE_ID,
+      reason: 'RTM 验收未通过',
+      summary: 'RTM 验收未通过',
+      progress: computeMissionProgress(ledger),
+      ledger,
+      at: NOW,
+    })
+    expect(notice).toContain('RTM 覆盖：met=0 / unmet=1 / waived=1 / missing=1（共声明 3 项）')
+    expect(notice).toContain('[UNMET] AC-1')
+    expect(notice).toContain('[违规 WAIVED] AC-2：必达项禁止自动豁免')
+    expect(notice).toContain('[MISSING] AC-3')
   })
 })
 
@@ -436,5 +670,74 @@ describe('MissionRunner Strategy B opt-in auto-fix integration', () => {
     expect(paused?.phase).toBe('paused')
     expect(paused?.pausedReason).toContain('高危路径')
     expect(paused?.stages?.find(s => s.id === 'verify-fix-1')?.status).toBe('paused')
+  })
+
+  it('rerunVerify atomically stops stuck verify-fix-1, resets __verify__ and re-dispatches with fetchRemote', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-rerun-verify'
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证 rerun_verify 原子重跑验收',
+        verificationPolicy: { mode: 'auto', onFail: 'auto_fix', maxFixRounds: 2 },
+        stages: [
+          { id: 's1', title: '实施阶段', prompt: '实现功能', projectPath: '/repo/starhive' },
+          {
+            id: MISSION_VERIFY_STAGE_ID,
+            kind: 'verify',
+            title: '自动测试验收',
+            prompt: '验收',
+            projectPath: '/repo/starhive',
+            dependsOn: ['s1'],
+            advanceOn: 'completed',
+          },
+        ],
+        nowIso: NOW,
+      }),
+    )
+
+    const dispatched: CreateMissionStageTaskInput[] = []
+    const details = new Map<string, Record<string, unknown>>()
+    const stopTask = vi.fn(async () => undefined)
+    let seq = 0
+
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        dispatched.push(input)
+        seq += 1
+        return { chatId: `rv-task-${seq}`, branch: `task/rv${seq}` }
+      },
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+      inspectProject: async () => ({ vcsKind: 'git-remote' as const }),
+      stopTask,
+      now: () => new Date(NOW),
+    })
+
+    await runner.startMission(missionId)
+    details.set('rv-task-1', { remoteStatus: { pr: { number: 701, state: 'merged' } } })
+    await runner.onTaskSignal({ chatId: 'rv-task-1', event: 'pr_merged' })
+    details.set('rv-task-2', {
+      turnState: 'idle',
+      lastAssistantText: makeVerdictMarkdown(makeFailVerifyResult()),
+    })
+    await runner.onTaskSignal({ chatId: 'rv-task-2', event: 'completed' })
+
+    // verify-fix-1 (rv-task-3) 处于 running 卡死态，外部已直接合入修复 PR，调用 rerunVerify 原子跳过并重跑验收
+    expect(dispatched.map(d => d.stageId)).toEqual(['s1', MISSION_VERIFY_STAGE_ID, 'verify-fix-1'])
+    const rerunLedger = await runner.rerunVerify(missionId, '外部修复 PR 已合入 master')
+
+    expect(stopTask).toHaveBeenCalledWith('rv-task-3', undefined)
+    expect(rerunLedger.phase).toBe('running')
+    expect(rerunLedger.stages?.find(s => s.id === 'verify-fix-1')?.status).toBe('skipped')
+    const verifyStage = rerunLedger.stages?.find(s => s.id === MISSION_VERIFY_STAGE_ID)
+    expect(verifyStage?.status).toBe('running')
+    expect(verifyStage?.chatId).toBe('rv-task-4')
+    expect(verifyStage?.dependsOn).toEqual(['s1'])
+    expect(dispatched[3]?.stageId).toBe(MISSION_VERIFY_STAGE_ID)
+    expect(dispatched[3]?.fetchRemote).toBe(true)
+    expect(runner.isStageTask('rv-task-3')).toBe(false)
+    expect(runner.isStageTask('rv-task-4')).toBe(true)
   })
 })

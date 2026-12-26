@@ -1,5 +1,5 @@
 export const DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS = 6_000
-export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 9_000
+export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 11_000
 
 export interface TaskDetailTextOptions {
   textOffset?: number
@@ -108,7 +108,7 @@ export function formatHeadTailText(
   const includeOffsetHint = options?.includeOffsetHint === true
   const makeMarker = (omitted: number, nextOffset: number): string =>
     includeOffsetHint
-      ? `\n…[中间省略 ${omitted} 字；可传 textOffset=${nextOffset} 继续读取完整内容]…\n`
+      ? `\n…[中间省略 ${omitted} 字；可传 textOffset=${nextOffset}&textMaxChars=${MAX_TASK_DETAIL_TEXT_SLICE_CHARS} 继续读取，多段可在同一步并行分页拉取]…\n`
       : `\n…[中间省略 ${omitted} 字]…\n`
 
   const maxMarkerLen = makeMarker(text.length, text.length).length

@@ -73,6 +73,40 @@ describe('ApiTransport 与错误文案透传', () => {
     expect(humanError(caught)).toBe(networkErrorText())
   })
 
+  it('响应 schema 校验失败时抛出 PROTOCOL_UNSUPPORTED 并提示刷新/更新客户端，不伪装成服务端 500', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const failingSchema = {
+        safeParse: () => ({ success: false as const, error: new Error('unknown key: futureField') }),
+      }
+      const transport = new ApiTransport({
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ ok: true, futureField: 1 }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+
+      let caught: unknown
+      try {
+        await transport.request('POST', '/api/workspace/invites', failingSchema, {})
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeInstanceOf(ApiError)
+      const apiErr = caught as ApiError
+      expect(apiErr.status).toBe(200)
+      expect(apiErr.code).toBe('PROTOCOL_UNSUPPORTED')
+      const message = humanError(apiErr)
+      expect(message).toBe('客户端版本过旧或与服务协议不兼容，请刷新页面或重启更新客户端。')
+      expect(resolveToastTone({ message })).toBe('error')
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
   it('400/413/429 及 ConnectionError 正确映射并过滤内部技术噪音', () => {
     expect(apiErrorText(400, 'BAD_REQUEST', 'repo must be in owner/name format')).toBe(
       '请求参数有误：repo must be in owner/name format',
@@ -87,6 +121,25 @@ describe('ApiTransport 与错误文案透传', () => {
     expect(humanError(new ConnectionError('UNAUTHORIZED', 'denied'))).toBe(
       '登录已过期，请重新输入访问令牌。',
     )
+  })
+
+  it('502/BAD_GATEWAY 保留中文或非泛化英文诊断信息，过滤泛化 Bad Gateway 与内部噪音', () => {
+    expect(apiErrorText(502, 'BAD_GATEWAY', '内嵌安全网络接入失败：control unreachable')).toBe(
+      '内嵌安全网络接入失败：control unreachable',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'SocketTimeoutException: connect timed out')).toBe(
+      '无法连接远程节点：SocketTimeoutException: connect timed out',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'Bad Gateway')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', '502 Bad Gateway')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY', 'request failed: POST /api/desktop/pair/start')).toBe(
+      '无法连接远程节点，请检查网络后重试。',
+    )
+    expect(apiErrorText(502, 'BAD_GATEWAY')).toBe('无法连接远程节点，请检查网络后重试。')
   })
 })
 

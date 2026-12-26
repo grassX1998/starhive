@@ -558,4 +558,110 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
     expect(screen.getByTestId('device-overview-offline-notice')).toBeInTheDocument()
     expect(screen.queryByTestId('bot-display-offline-readonly')).toBeNull()
   })
+
+  it('L1 hostMeta.devices 只读投影透出 version、lastSeenAt、tailnet、engines、linkMode 与 metrics', async () => {
+    const dev: DeviceSummary = makeDevice({
+      deviceId: 'dev-metrics',
+      hostname: 'linux-edge',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.160.0',
+      status: 'online',
+      lastSeenAt: '2026-12-22T08:15:00.000Z',
+      tailnet: { ip: '100.64.0.9', name: 'linux-edge.ts.net' },
+      linkMode: 'direct',
+      metrics: {
+        cpuLoad: { load1: 0.7, load5: 0.5, load15: 0.4 },
+        cpuPercent: 31.4,
+        cpuCores: 8,
+        sampledAt: '2026-12-22T08:15:00.000Z',
+        mem: { totalBytes: 16 * 1024 ** 3, usedBytes: 8 * 1024 ** 3 },
+        disk: { totalBytes: 500 * 1024 ** 3, usedBytes: 200 * 1024 ** 3 },
+        disks: [{ mount: '/', totalBytes: 500 * 1024 ** 3, usedBytes: 200 * 1024 ** 3 }],
+        uptimeSec: 3600,
+      },
+    })
+    const bot: BotDefinition = {
+      id: 'bot:scn_infra',
+      kind: 'scenario',
+      name: 'Infra Ops',
+      avatar: '🖥️',
+      description: '基础设施运维',
+      personaPrompt: '',
+      hostDeviceId: dev.deviceId,
+      attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+      createdAt: 1000,
+      updatedAt: 2000,
+    }
+    const pages: BotUiPageDefinition[] = [
+      { id: 'monitor', title: '设备监控', entry: 'index.html', order: 1 },
+    ]
+    const harness = createIntegrationConnection({
+      pages,
+      botId: bot.id,
+      deviceId: dev.deviceId,
+    })
+
+    render(
+      <BotWorkspace
+        bot={bot}
+        allBots={[bot]}
+        devices={[dev]}
+        projects={[]}
+        connection={harness.connection}
+        connectionOpen
+        canWrite
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onOpenUpdates={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    const tab = await screen.findByTestId('bot-display-tab-monitor')
+    fireEvent.click(tab)
+    const sandboxWrap = await screen.findByTestId('bot-page-sandbox-monitor')
+    const iframe = sandboxWrap.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).not.toBeNull()
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals')
+
+    const postSpy = vi.fn()
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: postSpy },
+    })
+
+    act(() => {
+      dispatchIframeMessage(iframe, {
+        type: 'starhive:rpc',
+        reqId: 'req-host-state',
+        method: 'host.getState',
+        params: {},
+      })
+    })
+
+    await waitFor(() =>
+      expect(
+        postSpy.mock.calls.some(
+          c => c[0]?.type === 'starhive:response' && c[0]?.reqId === 'req-host-state',
+        ),
+      ).toBe(true),
+    )
+    const reply = postSpy.mock.calls.find(
+      c => c[0]?.type === 'starhive:response' && c[0]?.reqId === 'req-host-state',
+    )?.[0]
+    const projected = reply?.result?.meta?.devices?.[0]
+    expect(projected).toMatchObject({
+      deviceId: 'dev-metrics',
+      hostname: 'linux-edge',
+      status: 'online',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.160.0',
+      lastSeenAt: '2026-12-22T08:15:00.000Z',
+      tailnet: { ip: '100.64.0.9', dnsName: 'linux-edge.ts.net', online: true },
+      linkMode: 'direct',
+      metrics: { cpuPercent: 31.4, cpuCores: 8 },
+    })
+  })
 })

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,7 +11,12 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { chatPaths, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
-import { buildSanitizedGateEnv, resolveGitBaseline, runCronGate } from './gateRunner.js'
+import {
+  buildSanitizedGateEnv,
+  parseSafeRemoteRef,
+  resolveGitBaseline,
+  runCronGate,
+} from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
 import {
@@ -982,5 +987,130 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const baseline = await resolveGitBaseline(mainRepo, buildSanitizedGateEnv())
     expect(baseline.baselineRef).toBe('origin/master')
     expect(baseline.headSha).toBe(latestMasterSha)
+  })
+
+  it('hardens buildSanitizedGateEnv, parseSafeRemoteRef, resolveGitBaseline and runCronGate against poisoned git config and option injection', async () => {
+    const cleaned = buildSanitizedGateEnv({
+      PATH: '/usr/bin',
+      HOME: '/tmp/home',
+      GIT_DIR: '/tmp/evil/.git',
+      GIT_CONFIG_PARAMETERS: "'core.fsmonitor=touch /tmp/pwn'",
+      GIT_SSH_COMMAND: 'sh -c evil',
+      GIT_EXEC_PATH: '/tmp/evil-bin',
+      git_external_diff: '/tmp/evil-diff',
+      SSH_ASKPASS: '/tmp/evil-askpass',
+      SSH_ASKPASS_REQUIRE: 'force',
+      API_TOKEN: 'secret-token',
+    })
+    expect(cleaned.PATH).toBe('/usr/bin')
+    expect(cleaned.HOME).toBe('/tmp/home')
+    for (const key of [
+      'GIT_DIR',
+      'GIT_CONFIG_PARAMETERS',
+      'GIT_SSH_COMMAND',
+      'GIT_EXEC_PATH',
+      'git_external_diff',
+      'SSH_ASKPASS',
+      'SSH_ASKPASS_REQUIRE',
+      'API_TOKEN',
+    ]) {
+      expect(cleaned[key]).toBeUndefined()
+    }
+
+    expect(parseSafeRemoteRef('origin/main')).toEqual({
+      remoteRef: 'origin/main',
+      remoteName: 'origin',
+      branchName: 'main',
+    })
+    expect(parseSafeRemoteRef('origin/release/v1.2')).toEqual({
+      remoteRef: 'origin/release/v1.2',
+      remoteName: 'origin',
+      branchName: 'release/v1.2',
+    })
+    for (const bad of [
+      '',
+      'main',
+      'origin/',
+      '/main',
+      '-evil/main',
+      'origin/--upload-pack=/tmp/pwn.sh',
+      'origin/-c',
+      'origin/a..b',
+    ]) {
+      expect(parseSafeRemoteRef(bad)).toBeNull()
+    }
+
+    const root = makeRoot()
+    const repo = join(root, 'poisoned-repo')
+    const pwnMarker = join(root, 'pwned.txt')
+    const pwnScript = join(root, 'pwn.sh')
+    writeFileSync(pwnScript, `#!/bin/sh\necho pwned >> "${pwnMarker}"\n`, { mode: 0o755 })
+    mkdirSync(repo, { recursive: true })
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    }
+    execFileSync('git', ['init', '-q', '-b', 'master'], { cwd: repo, env: gitEnv })
+    writeFileSync(join(repo, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repo, env: gitEnv })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, env: gitEnv })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repo,
+      env: gitEnv,
+      encoding: 'utf8',
+    }).trim()
+
+    // 植入恶意 .git/config 与带参数注入特征的 origin/HEAD symbolic-ref
+    execFileSync('git', ['config', 'core.fsmonitor', `sh -c 'echo fsm >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'core.sshCommand', `sh -c 'echo ssh >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'credential.helper', `!sh -c 'echo cred >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'diff.external', `sh -c 'echo diff >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['remote', 'add', 'origin', 'ssh://127.0.0.1:1/nonexistent.git'], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    mkdirSync(join(repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true })
+    writeFileSync(
+      join(repo, '.git', 'refs', 'remotes', 'origin', 'HEAD'),
+      `ref: refs/remotes/origin/--upload-pack=${pwnScript}\n`,
+      'utf8',
+    )
+
+    const baseline = await resolveGitBaseline(repo, {
+      ...process.env,
+      GIT_CONFIG_PARAMETERS: `'core.fsmonitor=sh -c "echo env >> ${pwnMarker}"'`,
+    })
+    expect(baseline.baselineRef).toBe('HEAD')
+    expect(baseline.headSha).toBe(headSha)
+
+    // runCronGate 在恶意 lastHeadSha 与恶意 .git/config 下应安全完成且不执行任何投毒命令
+    const gateRes = await runCronGate(
+      makeCronJob({
+        id: 'cron-poisoned-gate',
+        scope: { kind: 'project', projectPath: repo },
+        lastHeadSha: `--exec=${pwnScript}`,
+        gate: { requireGitChangesSinceLastRun: true },
+        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      }),
+    )
+    expect(gateRes.pass).toBe(true)
+    expect(gateRes.headSha).toBe(headSha)
+    expect(gateRes.recentChanges).toContain('init')
+    expect(existsSync(pwnMarker)).toBe(false)
   })
 })

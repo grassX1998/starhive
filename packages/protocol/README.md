@@ -13,7 +13,8 @@ Phase C W1.1 的权威规格是本文件的「Phase C W1.1（评审修订）」�
 |---|---|---|
 | `PROTOCOL_VERSION` | `2` | 当前协议版本 |
 | `PROTOCOL_MIN_SUPPORTED` | `1` | 对端接受的版本区间下界：`[MIN, VERSION]` |
-| `MAX_TEXT_FRAME_BYTES` | `1048576` | 单个文本帧（JSON 编码后）上限；ws `maxPayload` 用它 |
+| `MAX_TEXT_FRAME_BYTES` | `1048576` | 协议内主动分页/分块（chat/agentConfig/event-log）的单帧软预算 |
+| `MAX_WS_PAYLOAD_BYTES` | `4194304` | WebSocket 传输层单帧收发硬上限；`/ws/peer`、`/ws/ui`、broker 通道的 ws `maxPayload` 及发送前帧长拦截均用它 |
 | `FS_CHUNK_BYTES` | `524288` | fs/git 原始字节分块上限 |
 | `MAX_BASE64_CHUNK_CHARS` | `699052` | base64 分块编码后的字符上限（含 padding） |
 | `MAX_EDITABLE_FILE_BYTES` | `8388608` | 可直接编辑的文件上限；超过或二进制只读 |

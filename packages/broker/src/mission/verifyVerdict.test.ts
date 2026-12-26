@@ -1,9 +1,11 @@
+import type { MissionAcceptanceCriterion } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import {
   evaluateVerifyStageOutcome,
   extractVerifyVerdictJson,
   mergeVerifyOutcomeIntoArtifacts,
+  resolveVerifyStageCompletion,
 } from './verifyVerdict.js'
 
 function wrapVerdict(payload: unknown): string {
@@ -157,5 +159,141 @@ describe('verifyVerdict Fail-Closed gate', () => {
     expect(merged.artifacts?.branch).toBe('detached')
     expect(merged.artifacts?.verifyResult?.tier).toBe('L3')
     expect(merged.artifacts?.verifyResult?.reportPath).toBe('/tmp/report.md')
+  })
+
+  describe('0-Token Fail-Closed RTM acceptanceCriteria gate', () => {
+    const criteria: MissionAcceptanceCriterion[] = [
+      { id: 'AC-1', summary: '核心单测通过', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      { id: 'AC-2', summary: 'Cutover 入口已接通', ownerStageId: 's2', verifyKind: 'cutover', mandatory: true },
+      { id: 'AC-3', summary: '可选 UI 动画微调', ownerStageId: 's2', verifyKind: 'ui_e2e', mandatory: false },
+    ]
+
+    it('passes when all mandatory ACs are met and optional AC is waived with non-empty waiveReason', () => {
+      const text = wrapVerdict({
+        verdict: 'pass',
+        tier: 'L3',
+        summary: 'RTM 全覆盖通过',
+        checks: [{ name: 'verify', status: 'pass', evidence: 'ok' }],
+        criteriaResults: [
+          { id: 'AC-1', status: 'met', evidence: 'unit tests 100% pass' },
+          { id: 'AC-2', status: 'met', evidence: 'rg confirmed main entrypoint import' },
+          { id: 'AC-3', status: 'waived', waiveReason: '本期仅做骨架，动画微调延后至下个迭代' },
+        ],
+        findings: [],
+      })
+      const evalRes = evaluateVerifyStageOutcome({
+        text,
+        stageTitle: '自动验收',
+        acceptanceCriteria: criteria,
+      })
+      expect(evalRes.passed).toBe(true)
+
+      const resolved = resolveVerifyStageCompletion({
+        stageTitle: '自动验收',
+        detail: { lastAssistantText: text },
+        acceptanceCriteria: criteria,
+      })
+      expect(resolved.passed).toBe(true)
+    })
+
+    it('does not activate RTM gate when acceptanceCriteria is empty or omitted', () => {
+      const text = wrapVerdict({
+        verdict: 'pass',
+        tier: 'L1',
+        summary: '小改动无 RTM',
+        checks: [{ name: 'test', status: 'pass' }],
+        findings: [],
+      })
+      expect(
+        evaluateVerifyStageOutcome({ text, stageTitle: '自动验收', acceptanceCriteria: [] }).passed,
+      ).toBe(true)
+    })
+
+    it.each([
+      {
+        name: 'criteriaResults missing',
+        criteriaResults: undefined,
+        expectedReason: /criteriaResults 缺失或为空/,
+      },
+      {
+        name: 'criteriaResults empty array',
+        criteriaResults: [],
+        expectedReason: /criteriaResults 缺失或为空/,
+      },
+      {
+        name: 'missing declared AC id',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'met' },
+        ],
+        expectedReason: /遗漏 AC：AC-3/,
+      },
+      {
+        name: 'duplicate AC id',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'met' },
+          { id: 'AC-3', status: 'met' },
+        ],
+        expectedReason: /重复 AC ID：AC-1/,
+      },
+      {
+        name: 'unknown undeclared AC id',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'met' },
+          { id: 'AC-3', status: 'met' },
+          { id: 'AC-99', status: 'met' },
+        ],
+        expectedReason: /未知 AC ID：AC-99/,
+      },
+      {
+        name: 'unmet AC exists even when verdict=pass',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'unmet', evidence: '主入口未引用新模块' },
+          { id: 'AC-3', status: 'met' },
+        ],
+        expectedReason: /未满足的 RTM 验收标准（unmet）：AC-2/,
+      },
+      {
+        name: 'waived optional AC with empty/whitespace waiveReason',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'met' },
+          { id: 'AC-3', status: 'waived', waiveReason: '   ' },
+        ],
+        expectedReason: /缺少非空 waiveReason：AC-3/,
+      },
+      {
+        name: 'mandatory AC illegally waived even with non-empty waiveReason',
+        criteriaResults: [
+          { id: 'AC-1', status: 'met' },
+          { id: 'AC-2', status: 'waived', waiveReason: '时间紧先跳过' },
+          { id: 'AC-3', status: 'met' },
+        ],
+        expectedReason: /强制必达 AC（mandatory=true）禁止自动豁免放行：AC-2/,
+      },
+    ])('fails closed on RTM violation: $name', ({ criteriaResults, expectedReason }) => {
+      const text = wrapVerdict({
+        verdict: 'pass',
+        tier: 'L2',
+        summary: '看似通过',
+        checks: [{ name: 'test', status: 'pass' }],
+        ...(criteriaResults !== undefined ? { criteriaResults } : {}),
+        findings: [],
+      })
+      const evalRes = evaluateVerifyStageOutcome({
+        text,
+        stageTitle: '自动验收',
+        acceptanceCriteria: criteria,
+      })
+      expect(evalRes.passed).toBe(false)
+      if (!evalRes.passed) {
+        expect(evalRes.reason).toMatch(expectedReason)
+        expect(evalRes.verifyResult?.verdict).toBe('fail')
+      }
+    })
   })
 })

@@ -366,7 +366,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       interruptForSend: () => this.interruptForSend(),
       noteCurrentModel: (model, emit) => this.noteCurrentModel(model, emit),
       scheduleCatalogRefresh: () => this.scheduleCatalogRefresh(),
-      emit: event => this.queue.push(event),
+      emit: event => this.redactionGuard.emit(event),
     }
   }
 
@@ -539,7 +539,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.legacyPlaceholderTitle = false
     if (title === this.lastEmittedTitle) return
     this.lastEmittedTitle = title
-    this.queue.push({ type: 'title', title })
+    this.redactionGuard.emit({ type: 'title', title })
   }
 
   private triggerTitleGeneration(): void {
@@ -597,7 +597,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (turn === null) return
     this.activeTurn = null
     this.resolveIdleWaiters()
-    if (turn.text.length > 0) this.queue.push({ type: 'assistant_message', text: turn.text })
+    if (turn.text.length > 0) this.redactionGuard.emit({ type: 'assistant_message', text: turn.text })
     this.queue.push({
       type: 'turn_finished',
       turnId: turn.id,
@@ -617,14 +617,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
     message: string,
   ): void {
     if (this.activeTurn === null) return
-    this.queue.push({ type: 'error', kind, message: this.http.redactText(message) })
+    this.redactionGuard.emit({ type: 'error', kind, message })
     this.finishTurn(state)
   }
 
   private failNetwork(message: string): void {
     if (this.networkErrorEmitted) return
     this.networkErrorEmitted = true
-    this.queue.push({ type: 'error', kind: 'network', message: this.http.redactText(message) })
+    this.redactionGuard.emit({ type: 'error', kind: 'network', message })
     this.finishTurn('failed')
   }
 

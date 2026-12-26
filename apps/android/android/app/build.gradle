@@ -5,6 +5,11 @@ plugins {
 
 def appVersionName = project.findProperty("STARHIVE_VERSION") ?: System.getenv("STARHIVE_VERSION") ?: "0.1.0"
 def appVersionCode = (project.findProperty("STARHIVE_VERSION_CODE") ?: System.getenv("STARHIVE_VERSION_CODE") ?: "1").toString().toInteger()
+def androidAbisRaw = (project.findProperty("STARHIVE_ANDROID_ABIS") ?: System.getenv("STARHIVE_ANDROID_ABIS") ?: "arm64-v8a").toString()
+def androidAbis = androidAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+if (androidAbis.isEmpty()) {
+    androidAbis = ['arm64-v8a']
+}
 def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
 def hasReleaseSigning = keystorePath != "" && file(keystorePath).exists()
 
@@ -20,7 +25,7 @@ android {
         versionName appVersionName.toString()
 
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters.addAll(androidAbis)
         }
     }
 
@@ -87,6 +92,12 @@ dependencies {
     // Native QR scanner for starhive-pair-v1 pairing tokens
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'com.google.zxing:core:3.5.3'
+
+    // Embedded userspace tsnet AAR (built by apps/android/scripts/build-tsnet-aar.mjs; optional for pure JVM tests)
+    def tsnetAarFile = file('libs/tsnet-go.aar')
+    if (tsnetAarFile.exists()) {
+        implementation files(tsnetAarFile)
+    }
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'

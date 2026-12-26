@@ -259,6 +259,7 @@ export interface HostToolsBackend {
     branch?: string
     fetchRemote?: boolean
     deliveryOverride?: TaskDeliveryOverride
+    notifyOn?: TaskNotifyPolicy
     carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
     handoffNotes?: string
     message?: string

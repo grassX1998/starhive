@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
@@ -200,21 +201,59 @@ describe('verifyStageBuilder', () => {
       expected: 'L2',
     },
     {
+      name: 'auto depth with generic Vue UI file in non-Starhive repo -> L3',
+      changedFiles: ['frontend/src/App.vue'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      expected: 'L3',
+    },
+    {
+      name: 'auto depth with test-only file in web directory -> L2 (not L3)',
+      changedFiles: ['packages/web/src/App.test.tsx'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      expected: 'L2',
+    },
+    {
+      name: 'auto depth with ui_e2e AC even without UI files -> L3',
+      changedFiles: ['src/core/service.py'],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      acceptanceCriteria: [
+        { id: 'AC-UI', summary: '界面展示正常', ownerStageId: 's1', verifyKind: 'ui_e2e', mandatory: true },
+      ] as MissionAcceptanceCriterion[],
+      expected: 'L3',
+    },
+    {
+      name: 'auto depth with unit AC and no changedFiles -> L2',
+      changedFiles: [],
+      depth: 'auto' as const,
+      hasPlanDocs: false,
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '单测通过', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      ] as MissionAcceptanceCriterion[],
+      expected: 'L2',
+    },
+    {
       name: 'auto depth with no changedFiles and no plan docs -> L1',
       changedFiles: [],
       depth: 'auto' as const,
       hasPlanDocs: false,
       expected: 'L1',
     },
-  ])('derives tier deterministically: $name', ({ changedFiles, depth, hasPlanDocs, expected }) => {
-    expect(
-      deriveVerificationTier({
-        changedFiles,
-        verificationPolicy: { mode: 'auto', depth },
-        hasPlanDocs,
-      }),
-    ).toBe(expected)
-  })
+  ])(
+    'derives tier deterministically: $name',
+    ({ changedFiles, depth, hasPlanDocs, acceptanceCriteria, expected }) => {
+      expect(
+        deriveVerificationTier({
+          changedFiles,
+          verificationPolicy: { mode: 'auto', depth },
+          hasPlanDocs,
+          ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
+        }),
+      ).toBe(expected)
+    },
+  )
 
   it('builds structured verify prompt with upstream PRs, changed files, plan docs and verdict contract', async () => {
     const root = makeTempRoot()
@@ -288,6 +327,77 @@ describe('verifyStageBuilder', () => {
     expect(prompt).toContain('Playwright E2E')
     expect(prompt).toContain('```starhive-verify-verdict')
     expect(prompt).toContain('严禁修改业务代码')
+    expect(prompt).toContain('非测试生产主入口可达性审计')
+    expect(prompt).not.toContain('pnpm verify')
+  })
+
+  it('injects RTM checklist, criteriaResults template, classified production files and cutover read-only boundary', () => {
+    const nowIso = '2026-12-17T08:00:00.000Z'
+    const verifyStage: MissionStage = {
+      id: MISSION_VERIFY_STAGE_ID,
+      kind: 'verify',
+      title: '自动测试与方案验收',
+      prompt: '执行验收',
+      projectPath: '/repo/service',
+      dependsOn: ['s1'],
+      status: 'pending',
+      advanceOn: 'completed',
+      workspaceMode: 'auto',
+      failureCount: 0,
+      updatedAt: nowIso,
+    }
+    const ledger: MissionLedger = {
+      schemaVersion: 1,
+      goal: '多语言服务切流与 RTM 验收',
+      phase: 'running',
+      milestones: [],
+      acceptanceCriteria: [
+        { id: 'AC-1', summary: '新引擎接通主入口', ownerStageId: 's1', verifyKind: 'cutover', mandatory: true },
+        { id: 'AC-2', summary: '可选文档同步', ownerStageId: 's1', verifyKind: 'unit', mandatory: false },
+      ],
+      stages: [
+        {
+          id: 's1',
+          title: '核心切流',
+          prompt: '切流',
+          projectPath: '/repo/service',
+          dependsOn: [],
+          status: 'merged',
+          advanceOn: 'pr_merged',
+          artifacts: {
+            changedFiles: [
+              'internal/engine/new_engine.go',
+              'internal/engine/new_engine_test.go',
+              'README.md',
+            ],
+          },
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        verifyStage,
+      ],
+      budget: {
+        maxAutoTurns: 10,
+        autoTurnsUsed: 0,
+        maxChildTasks: 12,
+        childTasksCreated: 1,
+        autoAdvanceEnabled: true,
+      },
+      updatedAt: nowIso,
+    }
+
+    const prompt = buildVerifyStagePrompt({ ledger, stage: verifyStage, vcsKind: 'git-remote' })
+    expect(prompt).toContain('等级：L2')
+    expect(prompt).toContain('生产源码 1 个 / 测试 1 个 / 文档配置 1 个')
+    expect(prompt).toContain('internal/engine/new_engine.go')
+    expect(prompt).not.toContain('internal/engine/new_engine_test.go')
+    expect(prompt).toContain('## 需求追踪矩阵（RTM · 必须逐条核验）')
+    expect(prompt).toContain('`AC-1`')
+    expect(prompt).toContain('## Cutover 入口可达性与只读冒烟安全边界')
+    expect(prompt).toContain('禁止重启线上服务')
+    expect(prompt).toContain('仅被测试文件引用且无任何非测试生产入口引用的，一律判为 `P0`')
+    expect(prompt).toContain('"criteriaResults"')
+    expect(prompt).toContain('mandatory: true')
   })
 
   it('dispatches verify stage via wireBroker with readonly explore intent, auto workspaceMode, on_stage_done recyclePolicy and fetchRemote', async () => {

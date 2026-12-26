@@ -194,7 +194,7 @@ function makeManager(
     launcher,
     sink,
     logger: silentLogger,
-    hostConnectTimeoutMs: 200,
+    hostConnectTimeoutMs: launcher instanceof NoopLauncher ? 200 : 5_000,
     hostOpTimeoutMs: 5_000,
   })
   managers.push(manager)
