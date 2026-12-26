@@ -172,7 +172,15 @@ object LoopbackWsBridge {
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (!opened.get()) {
                         failureCode.set(response?.code)
-                        failureReason.set(t.message ?: "HTTP ${response?.code ?: 0}")
+                        val reason = when {
+                            response != null -> "HTTP ${response.code}"
+                            t is GoTlsProxyException -> {
+                                val classified = TlsDiagnostics.classify(t)
+                                "${classified.code}: ${classified.detail}"
+                            }
+                            else -> ReflectionTsnetNativeBridge.formatSanitizedFailure(t)
+                        }
+                        failureReason.set(reason)
                         openLatch.countDown()
                     }
                     closed.set(true)

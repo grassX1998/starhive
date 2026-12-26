@@ -170,9 +170,83 @@ type runtimeInstance struct {
 }
 
 var (
-	rtMu sync.Mutex
-	rt   *runtimeInstance
+	rtMu           sync.Mutex
+	rt             *runtimeInstance
+	tlsProxyMu     sync.Mutex
+	globalTlsProxy *tlsProxy
 )
+
+func currentTsnetDialFunc() dialFunc {
+	rtMu.Lock()
+	inst := rt
+	var srv *tsnet.Server
+	if inst != nil && !inst.closed {
+		srv = inst.server
+	}
+	rtMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Dial
+}
+
+func closeTlsProxyIdleConns() {
+	tlsProxyMu.Lock()
+	p := globalTlsProxy
+	tlsProxyMu.Unlock()
+	if p != nil {
+		p.closeIdleConnections()
+	}
+}
+
+// EnsureTlsProxyJson lazily starts an authenticated loopback-only TLS terminating proxy
+// on 127.0.0.1:0 backed by Go's native crypto/tls (Ed25519/ECDSA/RSA + strict SPKI pinning).
+// Its lifecycle is independent of tsnet.Server so LAN/direct traffic works before tsnet starts.
+func EnsureTlsProxyJson() (retJson string, retErr error) {
+	defer recoverAsError("EnsureTlsProxyJson", &retErr)
+
+	tlsProxyMu.Lock()
+	p := globalTlsProxy
+	if p == nil {
+		started, err := startTlsProxy(currentTsnetDialFunc)
+		if err != nil {
+			tlsProxyMu.Unlock()
+			logError("tls_proxy_start_failed", err.Error())
+			return "", err
+		}
+		globalTlsProxy = started
+		p = started
+		info := p.info()
+		logInfo("tls_proxy_ready", fmt.Sprintf("listening on %s:%d", info.Host, info.Port))
+	}
+	tlsProxyMu.Unlock()
+
+	b, err := json.Marshal(p.info())
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// StopTlsProxy idempotently shuts down the loopback TLS terminating proxy.
+func StopTlsProxy() (retErr error) {
+	defer recoverAsError("StopTlsProxy", &retErr)
+
+	tlsProxyMu.Lock()
+	p := globalTlsProxy
+	globalTlsProxy = nil
+	tlsProxyMu.Unlock()
+
+	if p == nil {
+		return nil
+	}
+	if err := p.close(); err != nil {
+		logError("tls_proxy_stop_failed", err.Error())
+		return err
+	}
+	logInfo("tls_proxy_stopped", "stopped loopback tls proxy")
+	return nil
+}
 
 func recoverAsError(op string, retErr *error) {
 	if r := recover(); r != nil {
@@ -402,6 +476,8 @@ func Stop() (retErr error) {
 	rt = nil
 	rtMu.Unlock()
 
+	closeTlsProxyIdleConns()
+
 	if inst == nil {
 		return nil
 	}
@@ -459,12 +535,14 @@ func Rebind() (retErr error) {
 		logError("rebind_failed", err.Error())
 		return fmt.Errorf("tsnet rebind failed: %w", err)
 	}
+	closeTlsProxyIdleConns()
 	return nil
 }
 
 // NotifyNetworkChanged is a semantic alias for Rebind() intended for Android ConnectivityManager callbacks.
 func NotifyNetworkChanged() (retErr error) {
 	defer recoverAsError("NotifyNetworkChanged", &retErr)
+	closeTlsProxyIdleConns()
 	return Rebind()
 }
 

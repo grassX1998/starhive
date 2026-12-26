@@ -8,6 +8,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Compact private Tailnet bootstrap payload decoded from `starhive-pair-v2` (`tn`).
@@ -35,7 +36,7 @@ class TsnetController(
     private val saveStoredConfig: (TsnetStoredConfig) -> Unit,
     private val wipeStoredConfig: () -> Unit,
     private val engine: TsnetEngine = TsnetEngine(),
-    private val caFetcher: (url: String, hostHeader: String, spkiPin: String) -> ByteArray = ::defaultFetchCaCert,
+    private val caFetcher: ((url: String, hostHeader: String, spkiPin: String) -> ByteArray)? = null,
     @Volatile private var networkInterfacesProvider: (() -> String?)? = null,
 ) {
     constructor(
@@ -111,11 +112,21 @@ class TsnetController(
             return arr.toString()
         }
 
-        internal fun defaultFetchCaCert(url: String, hostHeader: String, spkiPin: String): ByteArray {
-            val client = CryptoUtils.getPinnedOkHttpClient(
+        internal fun defaultFetchCaCert(url: String, hostHeader: String, spkiPin: String): ByteArray =
+            defaultFetchCaCert(url, hostHeader, spkiPin, null)
+
+        internal fun defaultFetchCaCert(
+            url: String,
+            hostHeader: String,
+            spkiPin: String,
+            tlsProxyInfo: GoTlsProxyInfo?,
+        ): ByteArray {
+            val client = CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = spkiPin,
                 wsMode = false,
-                proxyConfig = null,
+                tlsProxyInfo = tlsProxyInfo,
+                useTsnetRoute = false,
+                fallbackProxyConfig = null,
                 connectTimeoutSec = 10L,
             )
             val req = Request.Builder()
@@ -149,10 +160,20 @@ class TsnetController(
         Thread(r, "starhive-tsnet-ctl").apply { isDaemon = true }
     }
     private val lastRebindAtMs = AtomicLong(0L)
+    private val cachedTlsProxy = AtomicReference<GoTlsProxyInfo?>(null)
 
     fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
 
     fun loadFailureReason(): String? = runCatching { engine.loadFailureReason() }.getOrNull()
+
+    fun ensureTlsProxy(): GoTlsProxyInfo? {
+        cachedTlsProxy.get()?.takeIf { it.isValid }?.let { return it }
+        if (!isNativeAvailable()) return null
+        val info = runCatching { engine.ensureTlsProxy() }.getOrNull() ?: return null
+        if (!info.isValid) return null
+        cachedTlsProxy.set(info)
+        return info
+    }
 
     fun caCertFile(): File = File(stateDir, CA_FILE_NAME)
 
@@ -200,7 +221,12 @@ class TsnetController(
         val dialHost = controlIp.ifBlank { controlHost }
         val url = "https://${formatHost(dialHost)}:$controlPort/bootstrap/ca.crt"
         val pemBytes = try {
-            caFetcher(url, controlHost, controlPin)
+            val customFetcher = caFetcher
+            if (customFetcher != null) {
+                customFetcher(url, controlHost, controlPin)
+            } else {
+                defaultFetchCaCert(url, controlHost, controlPin, ensureTlsProxy())
+            }
         } catch (e: SecurityException) {
             throw e
         } catch (e: Exception) {
@@ -396,7 +422,9 @@ class TsnetController(
     /** Cleanly stops the embedded engine on Activity destruction while keeping persisted state for cold start. */
     fun shutdown() {
         synchronized(lock) {
+            cachedTlsProxy.set(null)
             runCatching { engine.stop() }
+            runCatching { engine.stopTlsProxy() }
         }
         bgExecutor.shutdownNow()
     }

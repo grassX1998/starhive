@@ -160,6 +160,8 @@ interface TsnetNativeBridge {
     fun notifyNetworkChanged()
     fun statusJson(): String
     fun setInterfacesJson(interfacesJson: String)
+    fun ensureTlsProxyJson(): String? = null
+    fun stopTlsProxy() {}
 }
 
 /**
@@ -297,6 +299,18 @@ class ReflectionTsnetNativeBridge(
         runCatching { invokeStatic("setInterfacesJson", arrayOf(String::class.java), interfacesJson) }
     }
 
+    override fun ensureTlsProxyJson(): String? {
+        if (!isAvailable()) return null
+        return runCatching {
+            invokeStatic("ensureTlsProxyJson", emptyArray()) as? String
+        }.getOrNull()
+    }
+
+    override fun stopTlsProxy() {
+        if (!isAvailable()) return
+        runCatching { invokeStatic("stopTlsProxy", emptyArray()) }
+    }
+
     companion object {
         const val DEFAULT_BRIDGE_CLASS = "dev.starhive.app.tsnet.tsnetbridge.Tsnetbridge"
         const val DEFAULT_SEQ_CLASS = "go.Seq"
@@ -354,4 +368,12 @@ class TsnetEngine(
     fun status(): TsnetStatus = runCatching {
         TsnetStatus.fromJson(bridge.statusJson())
     }.getOrElse { TsnetStatus.stopped() }
+
+    fun ensureTlsProxy(): GoTlsProxyInfo? = runCatching {
+        GoTlsProxyInfo.fromJson(bridge.ensureTlsProxyJson())
+    }.getOrNull()
+
+    fun stopTlsProxy() {
+        runCatching { bridge.stopTlsProxy() }
+    }
 }
