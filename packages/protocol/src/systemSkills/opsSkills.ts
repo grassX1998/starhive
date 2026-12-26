@@ -110,7 +110,7 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 ## 1. 引擎、AgentConfig 与渲染边界
 
-- **引擎分类**：6 个引擎——系统引擎 \`agy\`（默认，走 Manifest 自更新与本机订阅登录态）与 5 个托管引擎 \`claude\` / \`codex\` / \`opencode\` / \`dsh\`（DeepSeek Harness，走 \`dsh --profile acp\`）/ \`omo\`（OmO Native，走 \`omo --mode rpc\` 单文件原生二进制；均支持 Provider 绑定或本机订阅登录态）。
+- **引擎分类与自动热更新**：6 个引擎——系统引擎 \`agy\`（默认，Manifest 容错自更新 + 本机登录态）与 5 个托管引擎 \`claude\` / \`codex\` / \`opencode\` / \`dsh\`（\`dsh --profile acp\`，支持隔离前缀 \`npm-package\` 托管与 \`latest\`/\`next\`/\`alpha\` \`distTag\` 通道）/ \`omo\`（\`omo --mode rpc\` 单文件二进制，\`get.omo.dev/channels/latest\` + GitHub Releases \`SHA256SUMS\`）。开启 \`engineAutoUpdate.enabled\` 默认勾选 \`agy\`/\`omo\`/\`dsh\`（每 6h 检查，失败指数退避，\`retain\`/\`release\` 零中断热切）。
 - **核心配置域**（NS2 \`agent.config\`，活跃 \`root\`/\`member\` 节点可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
 - **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Bot 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
 - **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\`、\`<rev>/opencode/\`、\`<rev>/dsh/\` 或 \`<rev>/omo/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`、DSH 走 \`instructions.md + starhive.patch.yml\`、OmO 走 \`PI_CODING_AGENT_DIR\` + \`instructions.md + models.json\`，重复写入会导致全局指令双份加载）。

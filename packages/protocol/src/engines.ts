@@ -162,6 +162,7 @@ export const ENGINE_TARBALL_URL_PREFIXES: Readonly<
   claude: 'https://registry.npmjs.org/',
   codex: 'https://registry.npmjs.org/',
   opencode: 'https://registry.npmjs.org/',
+  dsh: 'https://registry.npmjs.org/',
   agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
   omo: [
     'https://github.com/code-yeongyu/oh-my-openagent/releases/download/',
@@ -183,13 +184,19 @@ export function isAllowedEngineTarballUrl(engine: EngineName, url: string): bool
   return allowed.some(prefix => url.startsWith(prefix))
 }
 
-/** 锁定清单条目。bin 为归档解包后的相对可执行文件路径。 */
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/
+
+/** 锁定清单条目。bin 为归档解包或隔离前缀安装后的相对可执行文件路径。 */
 export interface EngineLockEntry {
   version: string
   tarballUrl: string
   integrity: string
   bin: string
   unpackedSize: number
+  /** 安装策略：缺省按 tarballUrl 推断（tarball / standalone binary）；'npm-package' 表示隔离前缀 npm install。 */
+  installKind?: 'npm-package' | undefined
+  /** installKind === 'npm-package' 时的 npm 包名（如 `@deepseek-ai/dsh`）。 */
+  npmPackage?: string | undefined
 }
 
 export const engineLockEntrySchema = z
@@ -217,6 +224,13 @@ export const engineLockEntrySchema = z
         message: 'bin must not contain .. segments',
       }),
     unpackedSize: z.number().int().positive(),
+    installKind: z.literal('npm-package').optional(),
+    npmPackage: z
+      .string()
+      .min(1)
+      .max(214)
+      .regex(NPM_PACKAGE_NAME_RE, 'npmPackage must be a valid npm package name')
+      .optional(),
   })
   .strict()
 

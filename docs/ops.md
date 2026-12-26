@@ -100,13 +100,15 @@
 
 ## Agent 引擎支持清单与接入说明
 
-- **已接入引擎（5 个）**：
-  - `agy`（Antigravity，系统引擎，默认）：设备侧自管安装与自更新（`engines.v2`），本机订阅登录态，经 ACP over stdio 对话。
+- **已接入引擎（6 个）**：
+  - `agy`（Antigravity，系统引擎，默认）：官方多平台 JSON manifest 分发（容忍单平台短暂延迟，按版本匹配平台增量生成锁表），本机订阅登录态，经 ACP over stdio 对话。
   - `claude`（Claude Code，托管引擎）：Broker 统一托管版本，支持 Provider（`anthropic-messages`）或本机订阅登录态。
   - `codex`（Codex，托管引擎）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
   - `opencode`（OpenCode，托管引擎）：Broker 统一托管版本，支持多协议 Provider、扩展插件（`oh-my-opencode-slim` / `opencode-dcp`）或本机订阅登录态。
-  - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
-  - `omo`（OmO Native，托管引擎）：官方全平台单文件原生二进制（`github.com/code-yeongyu/oh-my-openagent/releases/download/`，`sha256-` SRI 校验，POSIX 落盘 `chmod 0o755` 并清除 macOS quarantine），通过 `omo --mode rpc` 原生 Senpi RPC 协议接入，支持 `read-only` / `auto` / `full-access` 权限模式、多协议 Provider（`PI_CODING_AGENT_DIR` + `models.json`）、Skills、Subagents（`agents/<name>.md`）、MCP（`omo.jsonc`，支持 `stdio` / `http`）与本机设备码登录（`omo login --device --no-browser`）。
+  - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持隔离前缀 `npm-package` 托管安装（`<root>/engines/dsh/<version>/` 下 `npm install --prefix`，支持 `latest` / `next` / `alpha` `distTag` 通道与 `retain`/`release` 零中断热切换）、多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
+  - `omo`（OmO Native，托管引擎）：官方全平台单文件原生二进制（优先查询 `https://get.omo.dev/channels/latest`，降级查 GitHub Releases API 并解析 `SHA256SUMS` 生成 `sha256-` SRI 锁表，POSIX 落盘 `chmod 0o755` 并清除 macOS quarantine），通过 `omo --mode rpc` 原生 Senpi RPC 协议接入，支持 `read-only` / `auto` / `full-access` 权限模式、多协议 Provider（`PI_CODING_AGENT_DIR` + `models.json`）、Skills、Subagents（`agents/<name>.md`）、MCP（`omo.jsonc`，支持 `stdio` / `http`）与本机设备码登录（`omo login --device --no-browser`）。
+- **Agent CLI 自动热更新策略**：
+  - 开启全局自动热更新（`engineAutoUpdate.enabled = true`，默认周期 360 分钟即每 6 小时）且未显式覆写单引擎开关时，默认纳入 `agy` / `omo` / `dsh`，其余引擎按需在设置页勾选；失败版本执行指数退避冷却（`15m → 60m → 360m`）防循环，升级过程复用 `<root>/engines/bin/` 原子软链与 `retain`/`release`，绝不中断活跃 Task。
 - **DeepSeek Harness (`dsh`) 接入与配置**：
   - **二进制探活**：Broker 优先检测已安装的 `dsh` 可执行文件（`PATH` 或用户本机安装目录）并通过 `dsh --version` 上报状态（`ready` / `missing` / `failed`）与版本号，支持通过 `dsh update` 执行原地升级。
   - **Provider 与模型绑定**：在 Web「Agent 配置 → 模型渠道（Providers）」中维护网关地址、密钥（`SecretRef`）及 `DeepSeek Harness` 模型目录（可同步或手动添加自定义模型 ID），再在「Agent 配置 → DeepSeek Harness」中按全局或单设备选择目标 Provider 与默认模型；渲染产物落盘在 `<root>/state/agent-config/<rev>/dsh/`（`instructions.md`、`starhive.patch.yml`、`skills/`、`agents/`），密钥不以明文入库。

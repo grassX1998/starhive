@@ -19,8 +19,37 @@ export const OMO_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'omo'> = {
     binary: 'omo',
     updateArgs: ['update'],
     updateCommandDisplay: 'omo update',
+    githubBinaryRelease: {
+      repo: 'code-yeongyu/oh-my-openagent',
+      channelUrl: 'https://get.omo.dev/channels/latest',
+      tagPrefix: 'v',
+      checksumAsset: 'SHA256SUMS',
+      platforms: {
+        'linux-x64': {
+          assetName: 'omo-linux-x64',
+          bin: 'omo',
+          estimatedUnpackedSize: 280_000_000,
+        },
+        'darwin-arm64': {
+          assetName: 'omo-darwin-arm64',
+          bin: 'omo',
+          estimatedUnpackedSize: 250_000_000,
+        },
+        'darwin-x64': {
+          assetName: 'omo-darwin-x64',
+          bin: 'omo',
+          estimatedUnpackedSize: 260_000_000,
+        },
+        'win32-x64': {
+          assetName: 'omo-windows-x64.exe',
+          bin: 'omo.exe',
+          estimatedUnpackedSize: 280_000_000,
+        },
+      },
+    },
+    autoUpdateDefault: true,
     ...(ENGINE_LOCK.omo !== undefined ? { defaultLock: ENGINE_LOCK.omo } : {}),
-    supportsArbitraryVersion: false,
+    supportsArbitraryVersion: true,
   },
   auth: {
     modes: ['provider', 'subscription'],

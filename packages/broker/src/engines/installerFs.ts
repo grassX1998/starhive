@@ -4,14 +4,19 @@ import {
   access,
   constants as fsConstants,
   lstat,
+  mkdir,
   readFile,
   rename,
+  rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import {
   engineLockEntrySchema,
+  getAgentPlugin,
   isAllowedEngineTarballUrl,
   type EngineLockEntry,
   type EngineName,
@@ -182,6 +187,15 @@ export function validateCustomEngineLockEntry(params: {
     if (expectedBin !== undefined && parsed.data.bin !== expectedBin) {
       throw new EngineError('BAD_REQUEST', `unexpected bin path ${parsed.data.bin} for ${engine}`)
     }
+    if (parsed.data.installKind === 'npm-package') {
+      const expectedPkg = getAgentPlugin(engine).lifecycle.npmPackage?.packageName
+      if (expectedPkg === undefined || parsed.data.npmPackage !== expectedPkg) {
+        throw new EngineError(
+          'BAD_REQUEST',
+          `unexpected npmPackage ${parsed.data.npmPackage ?? 'missing'} for ${engine}`,
+        )
+      }
+    }
   }
   if (lockEntry.version !== version) {
     throw new EngineError(
@@ -194,4 +208,43 @@ export function validateCustomEngineLockEntry(params: {
   }
   decodeIntegrity(lockEntry.integrity)
   return lockEntry
+}
+
+export async function syncManagedBinLink(params: {
+  binRoot: string
+  engine: EngineName
+  targetOs: NodeJS.Platform
+  targetBinPath: string | null
+  warn: (message: string) => void
+}): Promise<void> {
+  const { binRoot, engine, targetOs, targetBinPath, warn } = params
+  const binaryName = getAgentPlugin(engine).lifecycle.binary
+  const linkPath = join(binRoot, binaryName)
+  const cmdShimPath = join(binRoot, `${binaryName}.cmd`)
+  if (targetBinPath === null) {
+    await rm(linkPath, { force: true }).catch(() => undefined)
+    await rm(cmdShimPath, { force: true }).catch(() => undefined)
+    return
+  }
+  await mkdir(binRoot, { recursive: true, mode: 0o700 })
+  if (targetOs === 'win32') {
+    const tmpCmd = `${cmdShimPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+    const safeTarget = targetBinPath.replace(/"/g, '""')
+    try {
+      await writeFile(tmpCmd, `@echo off\r\n"${safeTarget}" %*\r\n`, 'utf8')
+      await rename(tmpCmd, cmdShimPath)
+    } catch (error) {
+      await rm(tmpCmd, { force: true }).catch(() => undefined)
+      warn(`failed to update managed bin cmd shim for ${engine}: ${describeError(error)}`)
+    }
+    return
+  }
+  const tmpLink = `${linkPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+  try {
+    await symlink(targetBinPath, tmpLink)
+    await rename(tmpLink, linkPath)
+  } catch (error) {
+    await rm(tmpLink, { force: true }).catch(() => undefined)
+    warn(`failed to update managed bin symlink for ${engine}: ${describeError(error)}`)
+  }
 }

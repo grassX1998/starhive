@@ -27,6 +27,7 @@ export {
   engineAuthModeSchema,
   engineAutoUpdateConfigSchema,
   engineAutoUpdateEngineSchema,
+  engineNpmDistTagSchema,
   engineUseMapPatchSchema,
   engineUseMapSchema,
   engineUsePatchSchema,

@@ -17,6 +17,13 @@ import { silentLogger, type Logger } from '../log.js'
 const DEFAULT_CHECK_INTERVAL_MIN = 360
 const MIN_CHECK_INTERVAL_MIN = 15
 const DEFAULT_INITIAL_DELAY_MS = 60_000
+const FAILURE_BACKOFF_MINUTES = [15, 60, 360] as const
+
+interface FailedVersionState {
+  version: string
+  attempts: number
+  nextRetryAtMs: number
+}
 
 const CORE_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/i
 const STANDARD_PRERELEASE_PATTERN = /^(alpha|beta|rc|pre|canary|dev)(?:[.-].*|\d.*)?$/i
@@ -97,7 +104,7 @@ export class ZeroHubEngineAutoUpdater {
   private readonly clock: () => number
   private readonly logger: Logger
   private readonly items = new Map<EngineName, EngineAutoUpdateItem>()
-  private readonly failedVersions = new Map<EngineName, string>()
+  private readonly failedVersions = new Map<EngineName, FailedVersionState>()
   private running = false
   private closing = false
   private lastCheckedAt: string | undefined
@@ -304,14 +311,22 @@ export class ZeroHubEngineAutoUpdater {
               continue
             }
 
-            if (!options.manual && this.failedVersions.get(engine) === latest) {
+            const failedState = this.failedVersions.get(engine)
+            const nowMs = this.clock()
+            if (
+              !options.manual &&
+              failedState !== undefined &&
+              failedState.version === latest &&
+              nowMs < failedState.nextRetryAtMs
+            ) {
+              const remainMin = Math.max(1, Math.ceil((failedState.nextRetryAtMs - nowMs) / 60_000))
               this.items.set(engine, {
                 engine,
                 effectiveEnabled: enabled,
                 status: 'skipped',
                 fromVersion: configured,
                 toVersion: latest,
-                reason: `版本 ${latest} 上次热更新失败，已自动跳过防循环`,
+                reason: `版本 ${latest} 上次热更新失败，冷却退避中（约 ${remainMin} 分钟后重试）`,
                 updatedAt: checkedAt,
               })
               continue
@@ -338,9 +353,22 @@ export class ZeroHubEngineAutoUpdater {
               })
             } catch (error) {
               const reason = errorMessageOf(error).slice(0, 500)
-              this.failedVersions.set(engine, latest)
+              const prevFailed = this.failedVersions.get(engine)
+              const attempts =
+                prevFailed !== undefined && prevFailed.version === latest
+                  ? prevFailed.attempts + 1
+                  : 1
+              const backoffMin =
+                FAILURE_BACKOFF_MINUTES[
+                  Math.min(attempts - 1, FAILURE_BACKOFF_MINUTES.length - 1)
+                ] ?? 360
+              this.failedVersions.set(engine, {
+                version: latest,
+                attempts,
+                nextRetryAtMs: this.clock() + backoffMin * 60_000,
+              })
               this.logger.warn(
-                `engine auto hot-update failed for ${engine} -> ${latest}: ${reason}`,
+                `engine auto hot-update failed for ${engine} -> ${latest} (attempt=${attempts}, backoff=${backoffMin}m): ${reason}`,
               )
               this.items.set(engine, {
                 engine,

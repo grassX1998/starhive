@@ -444,4 +444,64 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     expect(installed?.binPath.endsWith('/omo')).toBe(true)
     expect(await isExecutable(installed!.binPath)).toBe(true)
   })
+
+  it('支持 dsh 隔离前缀 npm-package 托管安装、原子软链与 retain/release 零中断热切换', async () => {
+    const root = await tempDir()
+    const validIntegrity = `sha512-${createHash('sha512').update('dsh-pkg').digest('base64')}`
+    const installCalls: Array<{ packageName: string; version: string; stagingDir: string }> = []
+
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      logger: silentLogger,
+      npmInstallImpl: async req => {
+        installCalls.push({
+          packageName: req.packageName,
+          version: req.version,
+          stagingDir: req.stagingDir,
+        })
+        const binFile = join(req.stagingDir, 'node_modules', '.bin', 'dsh')
+        await mkdir(dirname(binFile), { recursive: true })
+        await writeFile(binFile, `#!/bin/sh\necho "dsh ${req.version}"\n`, { mode: 0o755 })
+        await chmod(binFile, 0o755)
+      },
+    })
+
+    const v1Entry: EngineLockEntry = {
+      version: '0.3.0-rc.4',
+      tarballUrl: 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0-rc.4.tgz',
+      integrity: validIntegrity,
+      bin: 'node_modules/.bin/dsh',
+      unpackedSize: 1024,
+      installKind: 'npm-package',
+      npmPackage: '@deepseek-ai/dsh',
+    }
+    const v2Entry: EngineLockEntry = {
+      ...v1Entry,
+      version: '0.4.0-alpha.1',
+      tarballUrl: 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.4.0-alpha.1.tgz',
+    }
+
+    await manager.ensure('dsh', '0.3.0-rc.4', v1Entry)
+    await manager.waitForIdle()
+    expect(manager.statusOf('dsh')).toEqual({ status: 'ready', activeVersion: '0.3.0-rc.4' })
+    const v1Bin = manager.installed('dsh')!.binPath
+    expect(await readlink(join(manager.managedBinDir(), 'dsh'))).toBe(v1Bin)
+    expect(installCalls[0]?.stagingDir).toContain('.staging-0.3.0-rc.4-')
+
+    // 模拟活跃 Task 持有旧版本，热升级到新版本后旧版本目录不被 GC 删除
+    manager.retain('dsh', '0.3.0-rc.4')
+    await manager.ensure('dsh', '0.4.0-alpha.1', v2Entry)
+    await manager.waitForIdle()
+    expect(manager.statusOf('dsh')).toEqual({ status: 'ready', activeVersion: '0.4.0-alpha.1' })
+    const v2Bin = manager.installed('dsh')!.binPath
+    expect(await readlink(join(manager.managedBinDir(), 'dsh'))).toBe(v2Bin)
+    expect((await stat(v1Bin)).isFile()).toBe(true)
+
+    // 释放旧版本引用后 GC 回收旧版本目录
+    manager.release('dsh', '0.3.0-rc.4')
+    await manager.gc()
+    await expect(stat(v1Bin)).rejects.toThrow()
+    expect((await stat(v2Bin)).isFile()).toBe(true)
+  })
 })
