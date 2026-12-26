@@ -95,13 +95,9 @@ function requireService(deps: SkillSourcesAdminDeps): WorkspaceAgentConfigServic
 }
 
 function makeAllEngines(enabled: boolean): EngineUseMap {
-  return {
-    claude: { enabled },
-    codex: { enabled },
-    opencode: { enabled },
-    agy: { enabled },
-    dsh: { enabled },
-  }
+  return Object.fromEntries(
+    ENGINE_NAMES.map(engine => [engine, { enabled }]),
+  ) as EngineUseMap
 }
 
 function mergeDefaultEngines(
@@ -112,20 +108,19 @@ function mergeDefaultEngines(
   const seed: EngineUseMap =
     enabledAll !== undefined
       ? makeAllEngines(enabledAll)
-      : {
-          claude: { ...base.claude },
-          codex: { ...base.codex },
-          opencode: { ...base.opencode },
-          agy: base.agy !== undefined ? { ...base.agy } : { enabled: true },
-          dsh: base.dsh !== undefined ? { ...base.dsh } : { enabled: true },
-        }
+      : (Object.fromEntries(
+          ENGINE_NAMES.map(engine => [
+            engine,
+            base[engine] !== undefined ? { ...base[engine]! } : { enabled: true },
+          ]),
+        ) as EngineUseMap)
   if (overrides === undefined) return seed
-  const next: EngineUseMap = {
-    claude: { ...seed.claude },
-    codex: { ...seed.codex },
-    opencode: { ...seed.opencode },
-    agy: seed.agy !== undefined ? { ...seed.agy } : { enabled: true },
-  }
+  const next: EngineUseMap = Object.fromEntries(
+    ENGINE_NAMES.map(engine => [
+      engine,
+      seed[engine] !== undefined ? { ...seed[engine]! } : { enabled: true },
+    ]),
+  ) as EngineUseMap
   for (const engine of ENGINE_NAMES) {
     const val = overrides[engine]
     if (typeof val === 'boolean') {

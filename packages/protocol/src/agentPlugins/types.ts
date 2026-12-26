@@ -44,6 +44,8 @@ export const ENGINE_COMPAT_REASONS = {
   agyMcpSse: 'agy.mcp.sse-unsupported',
   /** dsh（ACP）不支持旧式 SSE 远程 MCP。 */
   dshMcpSse: 'dsh.mcp.sse-unsupported',
+  /** omo（Native）不支持旧式 SSE 远程 MCP。 */
+  omoMcpSse: 'omo.mcp.sse-unsupported',
   /** 历史保留兼容码（agy 现已通过 agentConfig.v4 原生支持 Skills / Subagents）。 */
   agyUnsupported: 'agy.unsupported',
 } as const
@@ -147,7 +149,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md'
+export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md' | 'omo-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean

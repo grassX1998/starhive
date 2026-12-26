@@ -143,6 +143,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -197,6 +198,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -249,6 +251,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: loggedIn ? { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' } : { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -309,6 +312,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -358,6 +362,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -417,6 +422,7 @@ describe('EngineLoginManager', () => {
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
     try {

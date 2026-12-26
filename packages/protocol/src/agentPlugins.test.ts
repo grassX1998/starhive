@@ -98,7 +98,7 @@ function baseConfig(): AgentConfig {
 describe('agentPlugins registry', () => {
   it('registers all known engines with consistent lifecycle metadata', () => {
     expect(AGENT_PLUGINS.map(p => p.id)).toEqual([...ENGINE_NAMES])
-    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['claude', 'codex', 'opencode', 'dsh'])
+    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['claude', 'codex', 'opencode', 'dsh', 'omo'])
     expect(SYSTEM_AGENT_PLUGINS.map(p => p.id)).toEqual(['agy'])
 
     for (const id of ENGINE_NAMES) {
@@ -117,6 +117,15 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('dsh').protocols).toEqual(['openai-chat', 'anthropic-messages'])
     expect(getAgentPlugin('dsh').auth.modes).toEqual(['provider', 'subscription'])
     expect(getAgentPlugin('dsh').capabilities.mcp.delivery).toBe('acp-runtime')
+    expect(getAgentPlugin('omo').label).toBe('OmO Native')
+    expect(getAgentPlugin('omo').shortLabel).toBe('OmO')
+    expect(getAgentPlugin('omo').protocols).toEqual([
+      'openai-chat',
+      'openai-responses',
+      'anthropic-messages',
+    ])
+    expect(getAgentPlugin('omo').auth.modes).toEqual(['provider', 'subscription'])
+    expect(getAgentPlugin('omo').capabilities.mcp.delivery).toBe('file')
     expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
@@ -151,6 +160,12 @@ describe('agentPlugins registry', () => {
     ).toBe('off')
     expect(
       pluginCompat('mcp', { transport: { type: 'http' } }, 'dsh').level,
+    ).toBe('full')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'sse' } }, 'omo').level,
+    ).toBe('off')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'http' } }, 'omo').level,
     ).toBe('full')
   })
 })

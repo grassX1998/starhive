@@ -49,6 +49,7 @@ function methodOptionsFor(engine: EngineName): readonly LoginMethodOption[] {
       ]
     case 'agy':
     case 'dsh':
+    case 'omo':
       return []
   }
 }
@@ -64,6 +65,7 @@ function defaultMethodFor(engine: EngineName): EngineLoginMethod {
     case 'agy':
       return 'google'
     case 'dsh':
+    case 'omo':
       return 'browser'
   }
 }

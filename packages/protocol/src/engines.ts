@@ -14,7 +14,7 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
  * 只在协商了 `engines.v2` 的连接上出现。
  */
-export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode', 'dsh'] as const
+export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
@@ -24,7 +24,7 @@ export type EngineName = z.infer<typeof engineNameSchema>
 export const DEFAULT_ENGINE: EngineName = 'agy'
 
 /** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['claude', 'codex', 'opencode', 'dsh'] as const satisfies readonly EngineName[]
+export const MANAGED_ENGINES = ['claude', 'codex', 'opencode', 'dsh', 'omo'] as const satisfies readonly EngineName[]
 
 export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
 
@@ -52,6 +52,7 @@ export const engineModelMapSchema = z
     codex: z.string().min(1).max(128).optional(),
     opencode: z.string().min(1).max(128).optional(),
     dsh: z.string().min(1).max(128).optional(),
+    omo: z.string().min(1).max(128).optional(),
   })
   .strict()
 
@@ -119,15 +120,16 @@ export const engineStatusMapSchema = z
     opencode: engineStatusSchema,
     agy: engineStatusSchema.optional(),
     dsh: engineStatusSchema.optional(),
+    omo: engineStatusSchema.optional(),
   })
   .strict()
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 引擎状态；agy / dsh 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
+/** 引擎状态；agy / dsh / omo 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined
-  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' ? { status: 'missing' } : undefined)
+  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' || engine === 'omo' ? { status: 'missing' } : undefined)
 }
 
 /** 按设备的引擎安装策略；默认 auto。 */
@@ -139,30 +141,46 @@ export type EngineInstallPolicy = z.infer<typeof engineInstallPolicySchema>
 
 export const DEFAULT_ENGINE_INSTALL_POLICY: EngineInstallPolicy = 'auto'
 
-/** sha512 SRI：`sha512-` + base64 摘要，解码后必须正好 64 字节。 */
+/** sha512/sha256 SRI：`sha512-`（64 字节）或 `sha256-`（32 字节）+ base64 摘要。 */
 export const integritySchema = z
   .string()
-  .regex(/^sha512-[A-Za-z0-9+/]+={0,2}$/, 'integrity must be a sha512 SRI string')
-  .refine(value => base64DecodedBytes(value.slice('sha512-'.length)) === 64, {
-    message: 'sha512 integrity must decode to 64 bytes',
-  })
+  .regex(/^(sha512|sha256)-[A-Za-z0-9+/]+={0,2}$/, 'integrity must be a sha512 or sha256 SRI string')
+  .refine(
+    value =>
+      value.startsWith('sha512-')
+        ? base64DecodedBytes(value.slice('sha512-'.length)) === 64
+        : base64DecodedBytes(value.slice('sha256-'.length)) === 32,
+    {
+      message: 'integrity must decode to 64 bytes (sha512) or 32 bytes (sha256)',
+    },
+  )
 
-/** 各引擎允许的官方 tarball 下载 URL 前缀（安全白名单）。 */
-export const ENGINE_TARBALL_URL_PREFIXES: Readonly<Partial<Record<EngineName, string>>> = {
+/** 各引擎允许的官方下载 URL 前缀（安全白名单）。 */
+export const ENGINE_TARBALL_URL_PREFIXES: Readonly<
+  Partial<Record<EngineName, string | readonly string[]>>
+> = {
   claude: 'https://registry.npmjs.org/',
   codex: 'https://registry.npmjs.org/',
   opencode: 'https://registry.npmjs.org/',
   agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+  omo: [
+    'https://github.com/code-yeongyu/oh-my-openagent/releases/download/',
+    'https://get.omo.dev/',
+  ],
 }
 
 export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
   'https://registry.npmjs.org/',
   'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+  'https://github.com/code-yeongyu/oh-my-openagent/releases/download/',
+  'https://get.omo.dev/',
 ]
 
 export function isAllowedEngineTarballUrl(engine: EngineName, url: string): boolean {
-  const prefix = ENGINE_TARBALL_URL_PREFIXES[engine]
-  return prefix !== undefined && url.startsWith(prefix)
+  const allowed = ENGINE_TARBALL_URL_PREFIXES[engine]
+  if (allowed === undefined) return false
+  if (typeof allowed === 'string') return url.startsWith(allowed)
+  return allowed.some(prefix => url.startsWith(prefix))
 }
 
 /** 锁定清单条目。bin 为归档解包后的相对可执行文件路径。 */
@@ -184,7 +202,7 @@ export const engineLockEntrySchema = z
         value => ALLOWED_ENGINE_TARBALL_PREFIXES.some(prefix => value.startsWith(prefix)),
         {
           message:
-            'tarballUrl must be on https://registry.npmjs.org/ or https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+            'tarballUrl must be on an allowed official engine download prefix',
         },
       ),
     integrity: integritySchema,
@@ -338,6 +356,40 @@ export const ENGINE_LOCK: EngineLockMap = {
         'sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==',
       bin: 'package/bin/opencode',
       unpackedSize: 242912717,
+    },
+  },
+  omo: {
+    'linux-x64': {
+      version: '5.1.193',
+      tarballUrl:
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-linux-x64',
+      integrity: 'sha256-107xSLS3qbfjteouPwL78vaph1wEOaW0a50PBrk0Qsc=',
+      bin: 'omo',
+      unpackedSize: 263784976,
+    },
+    'darwin-arm64': {
+      version: '5.1.193',
+      tarballUrl:
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-darwin-arm64',
+      integrity: 'sha256-8KohSTu3+XVP31dCYbdA3s8AqFZ4NxSf96b2A3A73ak=',
+      bin: 'omo',
+      unpackedSize: 229967936,
+    },
+    'darwin-x64': {
+      version: '5.1.193',
+      tarballUrl:
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-darwin-x64',
+      integrity: 'sha256-8WoswSvDbh1a+TpI/zzAMiA6SqRBa4n05nGvF28ZZ2Q=',
+      bin: 'omo',
+      unpackedSize: 240524992,
+    },
+    'win32-x64': {
+      version: '5.1.193',
+      tarballUrl:
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-windows-x64.exe',
+      integrity: 'sha256-iRlEiwDG2VnSI2fGwP3XPtiUTk3+UI30A5GuAgMFg44=',
+      bin: 'omo.exe',
+      unpackedSize: 269417984,
     },
   },
 }

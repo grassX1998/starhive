@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 
 import {
@@ -382,7 +382,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     const tmpName = `${version}.tmp-${suffix}`
     const tmpDir = join(dir, tmpName)
     const tmpTgz = join(dir, `${tmpName}.tgz`)
-    const expectedSha512 = decodeIntegrity(entry.integrity)
+    const expectedIntegrity = decodeIntegrity(entry.integrity)
     const previous = states.get(engine)
     inflightTmpNames.add(tmpName)
     inflightTmpNames.add(`${tmpName}.tgz`)
@@ -394,7 +394,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         engine,
         entry,
         destPath: tmpTgz,
-        expectedSha512,
+        expectedIntegrity,
         downloadTimeoutMs,
         maxDownloadFactor,
         allowTestUrls,
@@ -421,6 +421,9 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       if (isStandaloneExecutableUrl(entry.tarballUrl)) {
         await mkdir(dirname(tmpBinPath), { recursive: true, mode: 0o700 })
         await rename(tmpTgz, tmpBinPath)
+        if (targetOs !== 'win32') {
+          await chmod(tmpBinPath, 0o755)
+        }
       } else {
         await extractTarGzStrict({
           archive: tmpTgz,

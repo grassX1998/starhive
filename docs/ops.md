@@ -106,6 +106,7 @@
   - `codex`（Codex，托管引擎）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
   - `opencode`（OpenCode，托管引擎）：Broker 统一托管版本，支持多协议 Provider、扩展插件（`oh-my-opencode-slim` / `opencode-dcp`）或本机订阅登录态。
   - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
+  - `omo`（OmO Native，托管引擎）：官方全平台单文件原生二进制（`github.com/code-yeongyu/oh-my-openagent/releases/download/`，`sha256-` SRI 校验，POSIX 落盘 `chmod 0o755` 并清除 macOS quarantine），通过 `omo --mode rpc` 原生 Senpi RPC 协议接入，支持 `read-only` / `auto` / `full-access` 权限模式、多协议 Provider（`PI_CODING_AGENT_DIR` + `models.json`）、Skills、Subagents（`agents/<name>.md`）、MCP（`omo.jsonc`，支持 `stdio` / `http`）与本机设备码登录（`omo login --device --no-browser`）。
 - **DeepSeek Harness (`dsh`) 接入与配置**：
   - **二进制探活**：Broker 优先检测已安装的 `dsh` 可执行文件（`PATH` 或用户本机安装目录）并通过 `dsh --version` 上报状态（`ready` / `missing` / `failed`）与版本号，支持通过 `dsh update` 执行原地升级。
   - **Provider 与模型绑定**：在 Web「Agent 配置 → 模型渠道（Providers）」中维护网关地址、密钥（`SecretRef`）及 `DeepSeek Harness` 模型目录（可同步或手动添加自定义模型 ID），再在「Agent 配置 → DeepSeek Harness」中按全局或单设备选择目标 Provider 与默认模型；渲染产物落盘在 `<root>/state/agent-config/<rev>/dsh/`（`instructions.md`、`starhive.patch.yml`、`skills/`、`agents/`），密钥不以明文入库。

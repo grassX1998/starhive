@@ -188,7 +188,7 @@ describe('chatId 与枚举', () => {
   })
 
   it('引擎与各引擎原生模式', () => {
-    expect(CHAT_ENGINES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
+    expect(CHAT_ENGINES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'])
     expect(CHAT_ENGINE_MODES.claude.modes).toEqual([
       'default',
       'acceptEdits',
@@ -198,11 +198,13 @@ describe('chatId 与枚举', () => {
     expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
     expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['orchestrator', 'build', 'plan'])
     expect(CHAT_ENGINE_MODES.dsh.modes).toEqual(['default', 'bypassPermissions'])
+    expect(CHAT_ENGINE_MODES.omo.modes).toEqual(['read-only', 'auto', 'full-access'])
     // 用户 11-21 指定：默认模式放宽限制。
     expect(defaultChatModeFor('claude')).toBe('bypassPermissions')
     expect(defaultChatModeFor('codex')).toBe('full-access')
     expect(defaultChatModeFor('opencode')).toBe('build')
     expect(defaultChatModeFor('dsh')).toBe('bypassPermissions')
+    expect(defaultChatModeFor('omo')).toBe('full-access')
   })
 
   it('isChatModeFor / chatModeSchemaFor 按引擎限制模式', () => {
@@ -217,6 +219,10 @@ describe('chatId 与枚举', () => {
     expect(isChatModeFor('dsh', 'bypassPermissions')).toBe(true)
     expect(isChatModeFor('dsh', 'accept-edits')).toBe(false)
     expect(isChatModeFor('dsh', 'plan')).toBe(false)
+    expect(isChatModeFor('omo', 'read-only')).toBe(true)
+    expect(isChatModeFor('omo', 'auto')).toBe(true)
+    expect(isChatModeFor('omo', 'full-access')).toBe(true)
+    expect(isChatModeFor('omo', 'plan')).toBe(false)
 
     expect(chatModeSchemaFor('codex').safeParse('read-only').success).toBe(true)
     expect(chatModeSchemaFor('codex').safeParse('plan').success).toBe(false)

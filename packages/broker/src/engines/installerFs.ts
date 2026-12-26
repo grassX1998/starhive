@@ -28,7 +28,14 @@ export class EngineError extends Error {
   }
 }
 
-export const INTEGRITY_PREFIX = 'sha512-'
+export const INTEGRITY_PREFIX_SHA512 = 'sha512-'
+export const INTEGRITY_PREFIX_SHA256 = 'sha256-'
+export const INTEGRITY_PREFIX = INTEGRITY_PREFIX_SHA512
+
+export interface DecodedIntegrity {
+  algorithm: 'sha512' | 'sha256'
+  digest: Buffer
+}
 export const MIN_DOWNLOAD_LIMIT = 64 * 1024 * 1024
 export const ERROR_MAX_CHARS = 400
 export const VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/
@@ -51,24 +58,33 @@ export function isSafeRelativeBin(bin: string): boolean {
   return bin.split('/').every(part => part.length > 0 && part !== '.' && part !== '..')
 }
 
-/** 判断下载地址是否为单文件可执行程序（如 Windows 的 `.exe`），而非 `.tar.gz`/`.tgz` 归档。 */
+/** 判断下载地址是否为单文件可执行程序（如 `.exe` 或无归档后缀的原生二进制），而非 `.tar.gz`/`.tgz` 归档。 */
 export function isStandaloneExecutableUrl(rawUrl: string): boolean {
+  let pathname: string
   try {
-    return /\.exe$/i.test(new URL(rawUrl).pathname)
+    pathname = new URL(rawUrl).pathname
   } catch {
-    return /\.exe(?:$|\?)/i.test(rawUrl)
+    pathname = rawUrl.split(/[?#]/)[0] ?? rawUrl
   }
+  return !/\.(?:tar\.gz|tgz|tar)$/i.test(pathname)
 }
 
-export function decodeIntegrity(integrity: string): Buffer {
-  if (!integrity.startsWith(INTEGRITY_PREFIX)) {
-    throw new EngineError('INTERNAL', 'engine lock integrity is not sha512')
+export function decodeIntegrity(integrity: string): DecodedIntegrity {
+  if (integrity.startsWith(INTEGRITY_PREFIX_SHA512)) {
+    const digest = Buffer.from(integrity.slice(INTEGRITY_PREFIX_SHA512.length), 'base64')
+    if (digest.length !== 64) {
+      throw new EngineError('INTERNAL', 'engine lock sha512 integrity must decode to 64 bytes')
+    }
+    return { algorithm: 'sha512', digest }
   }
-  const decoded = Buffer.from(integrity.slice(INTEGRITY_PREFIX.length), 'base64')
-  if (decoded.length !== 64) {
-    throw new EngineError('INTERNAL', 'engine lock integrity must decode to 64 bytes')
+  if (integrity.startsWith(INTEGRITY_PREFIX_SHA256)) {
+    const digest = Buffer.from(integrity.slice(INTEGRITY_PREFIX_SHA256.length), 'base64')
+    if (digest.length !== 32) {
+      throw new EngineError('INTERNAL', 'engine lock sha256 integrity must decode to 32 bytes')
+    }
+    return { algorithm: 'sha256', digest }
   }
-  return decoded
+  throw new EngineError('INTERNAL', 'engine lock integrity must be sha512 or sha256')
 }
 
 export async function clearMacosQuarantine(filePath: string): Promise<void> {

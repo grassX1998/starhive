@@ -102,6 +102,16 @@ export function resolveLoginSpec(
         preferPtyUrl: false,
         completeViaAuthProbe: true,
       }
+    case 'omo':
+      return {
+        method: requestedMethod ?? 'device',
+        args: ['login', '--device', '--no-browser'],
+        needsInput: false,
+        initialMessage: '正在向 OmO 申请设备登录码…',
+        awaitingMessage: '请打开下方网页并输入一次性设备验证码，完成后此处会自动检测登录成功',
+        preferPtyUrl: true,
+        completeViaAuthProbe: false,
+      }
   }
 }
 
@@ -127,5 +137,9 @@ export function needsDeviceCodeBeforeReady(
   engine: EngineName,
   method: EngineLoginMethod,
 ): boolean {
-  return (engine === 'codex' && method === 'device') || (engine === 'opencode' && method === 'opencode')
+  return (
+    (engine === 'codex' && method === 'device') ||
+    (engine === 'opencode' && method === 'opencode') ||
+    (engine === 'omo' && method === 'device')
+  )
 }

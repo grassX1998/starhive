@@ -532,6 +532,7 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
   },
   agy: ACP_MODE_LABELS,
   dsh: { default: '默认（逐项确认）', bypassPermissions: '全部放行' },
+  omo: { 'read-only': '只读', auto: '自动', 'full-access': '完全访问' },
 }
 
 const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
@@ -559,6 +560,7 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
   },
   agy: ACP_MODE_DESCRIPTIONS,
   dsh: { default: '敏感操作逐项确认', bypassPermissions: '自动批准全部工具权限请求' },
+  omo: { 'read-only': '只读分析，禁止修改与写入', auto: '常规工作区操作，高风险确认', 'full-access': '放开全部工具与写入权限' },
 }
 
 /** Task / Worktree 隔离与延迟创建文案。 */

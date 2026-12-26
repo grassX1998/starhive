@@ -34,17 +34,24 @@ describe('chatCache & composerUtils dsh 契约', () => {
       agy: { status: 'ready', activeVersion: '1.5.0' },
     })
 
-    expect(pickerEngines(device)).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
+    expect(pickerEngines(device)).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'])
     expect(pickerEngines(device, new Set(['dsh']))).toEqual(['dsh'])
     expect(engineState(device, 'dsh')).toBe('ready')
     expect(engineState(makeDevice(), 'dsh')).toBe('missing')
+    expect(engineState(makeDevice(), 'omo')).toBe('missing')
 
     writeLastEngine('dsh')
     expect(readLastEngine()).toBe('dsh')
+    writeLastEngine('omo')
+    expect(readLastEngine()).toBe('omo')
   })
 
   it('dsh 支持即时模式切换并具备完整中文模式文案', () => {
     expect(IMMEDIATE_MODE_ENGINES.has('dsh')).toBe(true)
+    expect(IMMEDIATE_MODE_ENGINES.has('omo')).toBe(true)
+    const omoOpts = modeOptions('omo', modesForEngine('omo'))
+    expect(omoOpts.map(item => item.value)).toEqual(['read-only', 'auto', 'full-access'])
+    expect(omoOpts.every(item => item.label !== item.value && item.description !== undefined)).toBe(true)
     const opts = modeOptions('dsh', modesForEngine('dsh'))
     expect(opts.map(item => item.value)).toEqual(['default', 'bypassPermissions'])
     expect(opts.map(item => item.label)).toEqual(['默认（逐项确认）', '全部放行'])

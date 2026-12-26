@@ -316,13 +316,9 @@ export function withNewPluginSubagent(
     id = `${baseId}-${n}`
     n += 1
   }
-  const engines: Subagent['engines'] = {
-    claude: { enabled: engine === 'claude' },
-    codex: { enabled: engine === 'codex' },
-    opencode: { enabled: engine === 'opencode' },
-    dsh: { enabled: engine === 'dsh' },
-    ...(engine === 'agy' ? { agy: { enabled: true } } : {}),
-  }
+  const engines = Object.fromEntries(
+    ENGINE_NAMES.map(name => [name, { enabled: name === engine }]),
+  ) as Subagent['engines']
   const item: Subagent = {
     id,
     name: id,

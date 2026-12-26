@@ -4,6 +4,7 @@ import { agyBrokerPlugin } from './agy.js'
 import { claudeBrokerPlugin } from './claude.js'
 import { codexBrokerPlugin } from './codex.js'
 import { dshBrokerPlugin } from './dsh.js'
+import { omoBrokerPlugin } from './omo.js'
 import { opencodeBrokerPlugin } from './opencode.js'
 import type { BrokerAgentPlugin } from './types.js'
 
@@ -17,6 +18,7 @@ export const BROKER_AGENT_PLUGINS: readonly BrokerAgentPlugin[] = [
   codexBrokerPlugin,
   opencodeBrokerPlugin,
   dshBrokerPlugin,
+  omoBrokerPlugin,
 ]
 
 export const BROKER_AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, BrokerAgentPlugin>> = {
@@ -25,6 +27,7 @@ export const BROKER_AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, BrokerAgentP
   codex: codexBrokerPlugin,
   opencode: opencodeBrokerPlugin,
   dsh: dshBrokerPlugin,
+  omo: omoBrokerPlugin,
 }
 
 export function getBrokerAgentPlugin<T extends EngineName>(engine: T): BrokerAgentPlugin<T> {
@@ -32,13 +35,14 @@ export function getBrokerAgentPlugin<T extends EngineName>(engine: T): BrokerAge
 }
 
 export function listManagedBrokerPlugins(): readonly BrokerAgentPlugin<ManagedEngine>[] {
-  return [claudeBrokerPlugin, codexBrokerPlugin, opencodeBrokerPlugin, dshBrokerPlugin]
+  return [claudeBrokerPlugin, codexBrokerPlugin, opencodeBrokerPlugin, dshBrokerPlugin, omoBrokerPlugin]
 }
 
 export { agyBrokerPlugin, buildAcpMcpServers, type AcpMcpServerEntry } from './agy.js'
 export { claudeBrokerPlugin } from './claude.js'
 export { codexBrokerPlugin } from './codex.js'
 export { DSH_PATCH_FILENAME, dshBrokerPlugin, probeDshAuth } from './dsh.js'
+export { omoBrokerPlugin, probeOmoAuth } from './omo.js'
 export { opencodeBrokerPlugin } from './opencode.js'
 export * from './shared/helpers.js'
 export * from './shared/instructionsAndSkills.js'

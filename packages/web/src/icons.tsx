@@ -42,6 +42,12 @@ const PATHS = {
       <path d="M6.2 7.2h2.2a1 1 0 010 2H6.2z" />
     </>
   ),
+  omo: (
+    <>
+      <circle cx="8" cy="8" r="5.4" />
+      <circle cx="8" cy="8" r="2.1" />
+    </>
+  ),
   agent: (
     <>
       <rect x="3" y="4.5" width="10" height="8" rx="2.2" />

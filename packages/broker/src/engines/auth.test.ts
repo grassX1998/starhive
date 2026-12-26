@@ -36,6 +36,7 @@ describe('probeLocalEngineAuth', () => {
       opencode: { loggedIn: false },
       agy: { loggedIn: false },
       dsh: { loggedIn: false },
+      omo: { loggedIn: false },
     })
   })
 

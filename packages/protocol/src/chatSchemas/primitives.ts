@@ -92,6 +92,10 @@ export const CHAT_ENGINE_MODES = {
     modes: ['default', 'bypassPermissions'],
     default: 'bypassPermissions',
   },
+  omo: {
+    modes: ['read-only', 'auto', 'full-access'],
+    default: 'full-access',
+  },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
 /**

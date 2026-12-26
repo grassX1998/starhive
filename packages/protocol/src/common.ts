@@ -406,6 +406,7 @@ export const deviceToolsSchema = z
     opencode: z.boolean().optional(),
     agy: z.boolean().optional(),
     dsh: z.boolean().optional(),
+    omo: z.boolean().optional(),
   })
   .strict()
 

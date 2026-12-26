@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  ENGINE_NAMES,
   humanizeInplaceLockedError,
   type CronActionMode,
   type CronEventTrigger,
@@ -252,11 +253,11 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               value={engine}
               onChange={e => setEngine(e.target.value as EngineName)}
             >
-              <option value="agy">执行引擎: agy</option>
-              <option value="claude">执行引擎: claude</option>
-              <option value="codex">执行引擎: codex</option>
-              <option value="opencode">执行引擎: opencode</option>
-              <option value="dsh">执行引擎: dsh</option>
+              {ENGINE_NAMES.map(name => (
+                <option key={name} value={name}>
+                  {`执行引擎: ${name}`}
+                </option>
+              ))}
             </select>
             <select
               aria-label="产出模式"
