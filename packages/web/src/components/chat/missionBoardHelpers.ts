@@ -6,6 +6,7 @@ import {
   type MissionProgress,
   type MissionStage,
   type MissionStageStatus,
+  type MissionTimeGate,
   type MissionVerificationPolicy,
   type MissionVerifyTier,
 } from '@starhive/protocol'
@@ -24,17 +25,83 @@ export interface ExtractedStageObjective {
   source: 'description' | 'prompt_extracted'
 }
 
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+
+/** 将 ISO 时间戳格式化为紧凑可读时间（MM-DD HH:mm）。 */
+export function formatShortTimeLabel(iso?: string): string | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return null
+  const d = new Date(ms)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+/** 格式化 `time_gate` 规则摘要（notBefore / allowedWindow / timezone / daysOfWeek）。 */
+export function formatTimeGateRuleSummary(timeGate?: MissionTimeGate): string {
+  if (timeGate === undefined) return '时间门禁'
+  const parts: string[] = []
+  if (timeGate.notBefore !== undefined) {
+    parts.push(`不早于 ${formatShortTimeLabel(timeGate.notBefore) ?? timeGate.notBefore}`)
+  }
+  if (timeGate.allowedWindow !== undefined) {
+    const win = timeGate.allowedWindow
+    const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
+    const tz = win.timezone ?? 'UTC'
+    const days =
+      win.daysOfWeek !== undefined && win.daysOfWeek.length > 0
+        ? `（${win.daysOfWeek.map(d => WEEKDAY_LABELS[d] ?? String(d)).join('、')}）`
+        : ''
+    parts.push(`窗口 ${hh(win.startHour)}–${hh(win.endHour)} ${tz}${days}`)
+  }
+  return parts.join(' · ') || '时间门禁'
+}
+
+/** 格式化 `time_gate` 节点的紧凑等待时间提示。 */
+export function formatTimeGateWaitHint(
+  stage: Pick<MissionStage, 'kind' | 'status' | 'timeGate' | 'waitingUntil'>,
+): string | null {
+  if (stage.kind !== 'time_gate') return null
+  if (stage.status === 'completed') return '已放行'
+  if (stage.status === 'skipped') return '已跳过'
+  const untilLabel = formatShortTimeLabel(stage.waitingUntil)
+  if (untilLabel !== null) return `等待至 ${untilLabel}`
+  if (stage.timeGate !== undefined) return formatTimeGateRuleSummary(stage.timeGate)
+  return '等待到点'
+}
+
+/** 格式化 `INPLACE_LOCKED` 退避阶段的紧凑等待提示。 */
+export function formatInplaceBackoffHint(
+  stage: Pick<MissionStage, 'status' | 'waitingHolderChatId' | 'waitingUntil'>,
+): string | null {
+  if (stage.status !== 'pending' || !stage.waitingHolderChatId) return null
+  const retryLabel = formatShortTimeLabel(stage.waitingUntil)
+  return retryLabel !== null
+    ? `等待写锁释放（持锁 ${stage.waitingHolderChatId}），兜底重试 ${retryLabel}`
+    : `等待写锁释放（持锁 ${stage.waitingHolderChatId}）`
+}
+
 /**
  * 提取阶段节点的简明任务目标：
  * - 优先使用 `stage.description`；
  * - 否则从 `stage.prompt` 智能清洗常见模板前缀与代码块，提取核心目标句。
  */
 export function extractStageObjective(
-  stage: Pick<MissionStage, 'title' | 'description' | 'prompt'>,
+  stage: Pick<MissionStage, 'title' | 'description' | 'prompt' | 'kind' | 'timeGate'>,
 ): ExtractedStageObjective {
   const desc = stage.description?.trim()
   if (desc !== undefined && desc.length > 0) {
     return { text: desc, source: 'description' }
+  }
+  if (stage.kind === 'time_gate') {
+    const reason = stage.timeGate?.reason?.trim()
+    return {
+      text: reason && reason.length > 0 ? reason : formatTimeGateRuleSummary(stage.timeGate),
+      source: 'prompt_extracted',
+    }
   }
   let raw = (stage.prompt ?? '').replace(/\r\n/g, '\n').trim()
   raw = raw.replace(/```[\s\S]*?```/g, ' ').replace(/^#+\s*/gm, '')

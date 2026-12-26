@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  DEFAULT_TIME_GATE_PROMPT,
   MAX_MISSION_ACCEPTANCE_CRITERIA,
   MISSION_AC_RESULT_STATUSES,
   MISSION_AC_VERIFY_KINDS,
+  MISSION_STAGE_KINDS,
   missionAcceptanceCriterionSchema,
   missionCreateBodySchema,
   missionLedgerSchema,
+  missionStageInputSchema,
+  missionTimeGateSchema,
   missionUpdateStagesBodySchema,
   missionVerifyCriterionResultSchema,
   missionVerifyResultSchema,
@@ -18,6 +22,7 @@ const NOW = '2026-12-25T12:00:00.000Z'
 const STAGES = [
   { id: 's1', kind: 'execute' as const },
   { id: 's2' },
+  { id: 'gate-1', kind: 'time_gate' as const },
   { id: '__verify__', kind: 'verify' as const },
 ]
 
@@ -125,6 +130,11 @@ describe('mission RTM protocol schemas & static ownership validator', () => {
       pattern: /不得由终态验收阶段.*__verify__/,
     },
     {
+      label: 'time_gate stage claiming AC',
+      criteria: [{ id: 'AC-1', ownerStageId: 'gate-1' }],
+      pattern: /不得由时间门禁阶段.*gate-1/,
+    },
+    {
       label: 'exceeding max acceptanceCriteria count',
       criteria: Array.from({ length: MAX_MISSION_ACCEPTANCE_CRITERIA + 1 }, (_, i) => ({
         id: `AC-${i + 1}`,
@@ -138,5 +148,56 @@ describe('mission RTM protocol schemas & static ownership validator', () => {
     if (!result.ok) {
       expect(result.error).toMatch(pattern)
     }
+  })
+
+  it('supports time_gate stage kind, normalizes prompt/advanceOn, and validates timeGate schema', () => {
+    expect(MISSION_STAGE_KINDS).toEqual(['execute', 'verify', 'time_gate'])
+
+    const parsedGate = missionStageInputSchema.parse({
+      id: 'gate-release',
+      kind: 'time_gate',
+      title: '等待非高峰期窗口',
+      projectPath: '/repo/starhive',
+      advanceOn: 'pr_merged',
+      timeGate: {
+        notBefore: '2026-12-26T14:00:00.000Z',
+        allowedWindow: { startHour: 22, endHour: 6, timezone: 'Asia/Shanghai', daysOfWeek: [1, 2, 3, 4, 5] },
+        reason: '等待夜间低峰窗口发布',
+      },
+    })
+    expect(parsedGate.advanceOn).toBe('completed')
+    expect(parsedGate.prompt).toBe('等待夜间低峰窗口发布')
+
+    const parsedDefaultPrompt = missionStageInputSchema.parse({
+      id: 'gate-default',
+      kind: 'time_gate',
+      title: '等待放行',
+      projectPath: '/repo/starhive',
+      timeGate: { notBefore: '2026-12-26T14:00:00.000Z' },
+    })
+    expect(parsedDefaultPrompt.prompt).toBe(DEFAULT_TIME_GATE_PROMPT)
+
+    expect(missionTimeGateSchema.safeParse({}).success).toBe(false)
+    expect(
+      missionTimeGateSchema.safeParse({
+        allowedWindow: { startHour: 22, endHour: 6, timezone: 'Invalid/Timezone' },
+      }).success,
+    ).toBe(false)
+    expect(
+      missionStageInputSchema.safeParse({
+        id: 'gate-missing',
+        kind: 'time_gate',
+        title: '缺少配置',
+        projectPath: '/repo/starhive',
+      }).success,
+    ).toBe(false)
+    expect(
+      missionStageInputSchema.safeParse({
+        id: 'exec-no-prompt',
+        kind: 'execute',
+        title: '缺少 prompt',
+        projectPath: '/repo/starhive',
+      }).success,
+    ).toBe(false)
   })
 })

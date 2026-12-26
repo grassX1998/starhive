@@ -325,7 +325,17 @@ export async function executeDirectTriggerAction(
   action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
   renderedText: string,
   meta?: TaskTriggerDirectActionMeta,
+  onWakeMission?: (missionChatId: string, stageId: string, reason?: string) => Promise<void>,
 ): Promise<TaskTriggerDirectActionResult> {
+  if (action.kind === 'wake_mission') {
+    if (onWakeMission !== undefined) {
+      await onWakeMission(action.missionChatId, action.stageId, action.reason)
+    }
+    return {
+      affectedChatId: action.missionChatId,
+      summary: `已 0-Token 唤醒 Mission ${action.missionChatId} 阶段 ${action.stageId}`,
+    }
+  }
   if (action.kind === 'promote_task') {
     return executePromoteTaskAction(backend, action, meta)
   }
@@ -488,6 +498,7 @@ export function createTriggerEngineForManager(input: {
     title?: string
   }) => void
   publishWakeControlEvent: (event: HostControlEvent) => void
+  onWakeMission?: (missionChatId: string, stageId: string, reason?: string) => Promise<void>
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   now: () => Date
   logger: Logger
@@ -502,7 +513,7 @@ export function createTriggerEngineForManager(input: {
     getTaskDetail: (chatId, deviceId) =>
       input.getBackend().getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
     executeDirectAction: (action, renderedText, meta) =>
-      executeDirectTriggerAction(input.getBackend(), action, renderedText, meta),
+      executeDirectTriggerAction(input.getBackend(), action, renderedText, meta, input.onWakeMission),
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
     ...(input.onRemoteTargetReferenced !== undefined
       ? { onRemoteTargetReferenced: input.onRemoteTargetReferenced }

@@ -91,9 +91,14 @@ export function decideStageAfterReconcile(args: {
   const canResetFailed =
     retryFailed && (targetStageId === undefined || targetStageId === stage.id)
 
-  // 无关联子任务：直接决定是否重置为待派发
+  // 无关联子任务：直接决定是否重置为待派发（含 time_gate 恢复重检与 INPLACE_LOCKED 退避重置）
   if (stage.chatId === undefined) {
-    if (stage.status === 'paused' || (stage.status === 'failed' && canResetFailed)) {
+    if (
+      stage.status === 'paused' ||
+      (stage.status === 'failed' && canResetFailed) ||
+      (stage.kind === 'time_gate' && stage.status === 'running') ||
+      stage.waitingHolderChatId !== undefined
+    ) {
       return { stage: resetStageToPending(stage, nowIso) }
     }
     return { stage }
@@ -256,6 +261,37 @@ export function decideStageAfterReconcile(args: {
     }
   }
   return { stage }
+}
+
+/** 断点续跑批量对账所有未满足阶段并返回汇总状态。 */
+export async function reconcileStagesForResume(args: {
+  stages: readonly MissionStage[]
+  retryFailed: boolean
+  targetStageId?: string
+  nowIso: string
+  fetchDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
+}): Promise<{ nextStages: MissionStage[]; blockingReasons: string[]; unbindChatIds: string[] }> {
+  const nextStages: MissionStage[] = []
+  const blockingReasons: string[] = []
+  const unbindChatIds: string[] = []
+  for (const stage of args.stages) {
+    if (isMissionStageSatisfied(stage)) {
+      nextStages.push(stage)
+      continue
+    }
+    const detail = stage.chatId !== undefined ? await args.fetchDetail(stage.chatId, stage.deviceId) : null
+    const outcome = decideStageAfterReconcile({
+      stage,
+      detail,
+      retryFailed: args.retryFailed,
+      ...(args.targetStageId !== undefined ? { targetStageId: args.targetStageId } : {}),
+      nowIso: args.nowIso,
+    })
+    nextStages.push(outcome.stage)
+    if (outcome.blockingPauseReason !== undefined) blockingReasons.push(outcome.blockingPauseReason)
+    if (outcome.unbindChatId !== undefined) unbindChatIds.push(outcome.unbindChatId)
+  }
+  return { nextStages, blockingReasons, unbindChatIds }
 }
 
 /** 当 Mission 处于 running 但既无活跃阶段也无新派发阶段时，生成清晰的停滞暂停原因。 */

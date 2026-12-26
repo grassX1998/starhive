@@ -356,6 +356,17 @@ export function describeTriggerAction(
         detail: action.instruction,
       }
     }
+    case 'wake_mission': {
+      const detail = action.reason ?? `唤醒阶段 ${action.stageId}`
+      return {
+        kindLabel: '推进编排',
+        verbLabel: '0-Token 推进',
+        targetLabel: resolveTriggerTaskLabel(action.missionChatId, taskTitles, taskMeta),
+        targetChatId: action.missionChatId,
+        snippet: `阶段 ${action.stageId}`,
+        detail,
+      }
+    }
   }
 }
 

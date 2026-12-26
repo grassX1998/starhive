@@ -260,7 +260,9 @@ export function buildVerifyStagePrompt(input: {
   planDocPaths?: readonly string[]
 }): string {
   const { ledger, stage, vcsKind, planDocPaths = [] } = input
-  const executeStages = (ledger.stages ?? []).filter(s => !isVerifyMissionStage(s))
+  const executeStages = (ledger.stages ?? []).filter(
+    s => !isVerifyMissionStage(s) && s.kind !== 'time_gate',
+  )
 
   const changedFileSet = new Set<string>()
   const stageLines: string[] = []

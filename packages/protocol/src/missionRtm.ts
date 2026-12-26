@@ -60,7 +60,7 @@ export type MissionVerifyCriterionResult = z.infer<typeof missionVerifyCriterion
  */
 export function validateMissionAcceptanceCriteria(
   criteria: ReadonlyArray<Pick<MissionAcceptanceCriterionInput, 'id' | 'ownerStageId'>> | undefined,
-  stages: ReadonlyArray<{ id: string; kind?: 'execute' | 'verify' | undefined }>,
+  stages: ReadonlyArray<{ id: string; kind?: 'execute' | 'verify' | 'time_gate' | undefined }>,
 ): { ok: true } | { ok: false; error: string } {
   if (criteria === undefined || criteria.length === 0) {
     return { ok: true }
@@ -72,7 +72,10 @@ export function validateMissionAcceptanceCriteria(
     }
   }
 
-  const stageById = new Map<string, { id: string; kind?: 'execute' | 'verify' | undefined }>()
+  const stageById = new Map<
+    string,
+    { id: string; kind?: 'execute' | 'verify' | 'time_gate' | undefined }
+  >()
   for (const stage of stages) {
     stageById.set(stage.id, stage)
   }
@@ -95,6 +98,12 @@ export function validateMissionAcceptanceCriteria(
       return {
         ok: false,
         error: `验收标准 ${ac.id} 不得由终态验收阶段（kind=verify）${ac.ownerStageId} 认领`,
+      }
+    }
+    if (owner.kind === 'time_gate') {
+      return {
+        ok: false,
+        error: `验收标准 ${ac.id} 不得由时间门禁阶段（kind=time_gate）${ac.ownerStageId} 认领`,
       }
     }
   }

@@ -1,6 +1,8 @@
 import {
   MAX_MISSION_STAGES,
   missionAcceptanceCriterionSchema,
+  resolveMissionStageAdvanceOn,
+  resolveMissionStagePrompt,
   validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
   type MissionAcceptanceCriterion,
@@ -8,6 +10,7 @@ import {
   type MissionLedger,
   type MissionStage,
   type MissionStageInput,
+  type MissionTimeGate,
   type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
@@ -44,6 +47,35 @@ function sameDeliveryOverride(
   )
 }
 
+function sameNumberArray(
+  a: readonly number[] | undefined,
+  b: readonly number[] | undefined,
+): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function sameTimeGate(a: MissionTimeGate | undefined, b: MissionTimeGate | undefined): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  const winA = a.allowedWindow
+  const winB = b.allowedWindow
+  const sameWin =
+    winA === winB ||
+    (winA !== undefined &&
+      winB !== undefined &&
+      winA.startHour === winB.startHour &&
+      winA.endHour === winB.endHour &&
+      winA.timezone === winB.timezone &&
+      sameNumberArray(winA.daysOfWeek, winB.daysOfWeek))
+  return a.notBefore === b.notBefore && a.reason === b.reason && sameWin
+}
+
 /** 比较已有阶段与新输入的核心执行定义是否完全一致。 */
 export function isStageDefinitionEqual(
   existing: MissionStage,
@@ -53,10 +85,11 @@ export function isStageDefinitionEqual(
     (existing.kind ?? 'execute') === (incoming.kind ?? 'execute') &&
     existing.title === incoming.title &&
     existing.description === incoming.description &&
-    existing.prompt === incoming.prompt &&
+    existing.prompt === resolveMissionStagePrompt(incoming) &&
     existing.projectPath === incoming.projectPath &&
     sameStringArray(existing.dependsOn, incoming.dependsOn ?? []) &&
-    existing.advanceOn === (incoming.advanceOn ?? 'pr_merged') &&
+    existing.advanceOn === resolveMissionStageAdvanceOn(incoming) &&
+    sameTimeGate(existing.timeGate, incoming.timeGate) &&
     sameDeliveryOverride(existing.deliveryOverride, incoming.deliveryOverride) &&
     existing.baseRef === incoming.baseRef &&
     existing.branch === incoming.branch &&
@@ -74,11 +107,12 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
     title: input.title,
     ...(input.description !== undefined ? { description: input.description } : {}),
-    prompt: input.prompt,
+    prompt: resolveMissionStagePrompt(input),
     projectPath: input.projectPath,
     dependsOn: input.dependsOn ? [...input.dependsOn] : [],
     status: 'pending',
-    advanceOn: input.advanceOn ?? 'pr_merged',
+    advanceOn: resolveMissionStageAdvanceOn(input),
+    ...(input.timeGate !== undefined ? { timeGate: input.timeGate } : {}),
     ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
     ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
     ...(input.branch !== undefined ? { branch: input.branch } : {}),

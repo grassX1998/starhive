@@ -81,6 +81,9 @@ export class DeviceRuntimeServices {
   private readonly store: HostAgentStore
   private readonly now: () => Date
   private readonly logger: Logger
+  private missionWakeupHandler:
+    | ((missionChatId: string, stageId: string, reason?: string) => Promise<void>)
+    | null = null
 
   constructor(private readonly options: DeviceRuntimeServicesOptions) {
     this.now = options.now ?? (() => new Date())
@@ -203,6 +206,11 @@ export class DeviceRuntimeServices {
       publishWakeControlEvent: ev => {
         this.options.onWakeControlEvent?.(ev)
       },
+      onWakeMission: async (missionChatId, stageId, reason) => {
+        if (this.missionWakeupHandler !== null) {
+          await this.missionWakeupHandler(missionChatId, stageId, reason)
+        }
+      },
       onChanged: () => {
         this.sharedBoardCache.invalidateBoard()
       },
@@ -210,6 +218,13 @@ export class DeviceRuntimeServices {
       logger: this.logger,
     })
     triggersRef = this.triggers
+  }
+
+  /** 绑定 Broker MissionRunner 的 0-Token 唤醒回调（用于 time_gate 定时与 INPLACE_LOCKED 退避触发）。 */
+  setMissionWakeupHandler(
+    handler: (missionChatId: string, stageId: string, reason?: string) => Promise<void>,
+  ): void {
+    this.missionWakeupHandler = handler
   }
 
   getTaskBridge(): HostTaskBridge {

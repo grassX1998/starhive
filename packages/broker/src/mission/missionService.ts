@@ -417,7 +417,8 @@ export class MissionService {
   }
 
   async updateMissionStages(
-    input: Omit<MissionUpdateStagesBody, 'acceptanceCriteria'> & {
+    input: Omit<MissionUpdateStagesBody, 'acceptanceCriteria' | 'stages'> & {
+      stages: readonly MissionStageInput[]
       acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
       expectedOwnerPlanChatId?: string
     },

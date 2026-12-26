@@ -51,6 +51,9 @@ export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string)
   ) {
     return true
   }
+  if (then.kind === 'wake_mission' && then.missionChatId === chatId) {
+    return true
+  }
   return false
 }
 
