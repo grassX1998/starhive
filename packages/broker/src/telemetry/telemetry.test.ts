@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { safeBotDirName } from '../bot/uiWorkspace.js'
 import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import { classifyTelemetryDomain } from './botRouter.js'
@@ -24,9 +25,11 @@ import {
   capDigestBytes,
   captureChatSessionDigest,
   captureFlowRunDigest,
+  captureHostTranscriptDigest,
   digestsPath,
   emptyTelemetryMetrics,
   isAllowedTelemetryPath,
+  readSessionDigests,
   summarizeHostTranscriptEntries,
 } from './sessionDigest.js'
 
@@ -184,10 +187,11 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         hostInstances: [{ instance: 'i1', startedAt: '2026-12-16T08:50:00.000Z' }],
       })
       writeJsonl(join(root, 'state', 'chats', id, 'events.jsonl'), [
-        { seq: 1, event: { type: 'user_message', text: '不对，重新来' } },
+        { seq: 1, event: { type: 'user_message', text: '请排查构建缓存命中率' } },
         { seq: 2, event: { type: 'turn_end', usage: { inputTokens: 6000, cacheReadTokens: 0 } } },
-        { seq: 3, event: { type: 'user_message', text: '别这样处理，错了' } },
+        { seq: 3, event: { type: 'user_message', text: '不对，重新来' } },
         { seq: 4, event: { type: 'turn_end', usage: { inputTokens: 7000, cacheReadTokens: 0 } } },
+        { seq: 5, event: { type: 'user_message', text: '别这样处理，错了' } },
       ])
       captureChatSessionDigest(root, id, { now })
     }
@@ -463,7 +467,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     })
 
     const wake = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now: new Date('2026-12-16T10:05:00.000Z') })
-    expect(wake.scannedCount).toBe(4)
+    expect(wake.scannedCount).toBe(2)
     expect(wake.clusters).toHaveLength(1)
     expect(wake.clusters[0]?.signalKind).toBe('redacted_pollution')
     expect(wake.clusters[0]?.occurrenceCount).toBe(1)
@@ -812,5 +816,157 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 2 }).passed).toBe(false)
     expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 3 }).passed).toBe(false)
     expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
+  })
+
+  it('Zero-Hub Bot 路径白名单：放行 state/bots/<dir>/agent/device-self/*，拒绝敏感文件与软链逃逸', () => {
+    const root = makeTempRoot()
+    const botDir = safeBotDirName('bot:starhive')
+    const botAgentDir = join(root, 'state', 'bots', botDir, 'agent', 'device-self')
+    mkdirSync(botAgentDir, { recursive: true })
+    const secretFile = join(root, 'state', 'keys', 'device.key')
+    mkdirSync(join(root, 'state', 'keys'), { recursive: true })
+    writeFileSync(secretFile, 'SECRET', 'utf8')
+    const escapeLink = join(botAgentDir, 'transcript.jsonl')
+    symlinkSync(secretFile, escapeLink)
+
+    expect(isAllowedTelemetryPath(root, join(botAgentDir, 'meta.json'))).toBe(true)
+    expect(isAllowedTelemetryPath(root, join(root, 'state', 'bots', safeBotDirName('bot:scn_ops'), 'agent', 'device-self', 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedTelemetryPath(root, escapeLink)).toBe(false)
+    expect(isAllowedTelemetryPath(root, join(root, 'state', 'bots', botDir, 'meta.json'))).toBe(false)
+    expect(isAllowedTelemetryPath(root, join(root, 'state', 'bots', botDir, 'ideas.json'))).toBe(false)
+    expect(isAllowedTelemetryPath(root, join(root, 'state', 'bots', botDir, 'telemetry-inbox.json'))).toBe(false)
+    expect(isAllowedTelemetryPath(root, join(root, 'state', 'bots', botDir, 'agent', 'other', 'transcript.jsonl'))).toBe(false)
+  })
+
+  it('纠偏防误报：排除 Turn 1 派单、[Starhive ...] 系统注入消息与超长文本，保留 Turn>=2 真实简短纠偏', () => {
+    const root = makeTempRoot()
+    const longPaste = `错误日志粘贴：请排查回滚失败原因 ${'x'.repeat(520)}`
+    writeJson(join(root, 'state', 'chats', 'corr-filter', 'meta.json'), {
+      chatId: 'corr-filter',
+      engine: 'codex',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-26T10:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'corr-filter', 'events.jsonl'), [
+      { seq: 1, event: { type: 'user_message', text: '[Starhive 工作区已晋升] 请修复回滚误判' } },
+      { seq: 2, event: { type: 'user_message', text: '请修复代码里的回滚与不对判定逻辑' } },
+      { seq: 3, event: { type: 'user_message', text: '[Starhive 自动托管 · CI 失败] 需要撤回错误修改' } },
+      { seq: 4, event: { type: 'user_message', text: longPaste } },
+      { seq: 5, event: { type: 'user_message', text: '不对，这里逻辑错了，重新来' } },
+    ])
+    const chatDigest = captureChatSessionDigest(root, 'corr-filter')
+    expect(chatDigest?.metrics.userTurnCount).toBe(3)
+    expect(chatDigest?.metrics.correctionCount).toBe(1)
+
+    const hostSummary = summarizeHostTranscriptEntries([
+      { seq: 1, kind: 'user', text: '帮我查一下为什么回滚不对' },
+      { seq: 2, kind: 'user', text: '[Starhive 自唤醒通知] 任务误判需要重试' },
+      { seq: 3, kind: 'user', text: longPaste },
+      { seq: 4, kind: 'user', text: '不是这样，撤回刚才的方案' },
+    ])
+    expect(hostSummary.metrics.userTurnCount).toBe(3)
+    expect(hostSummary.metrics.correctionCount).toBe(1)
+  })
+
+  it('写侧按 (sourceKind, refId) 尾部去重合并，且不因乱序旧快照倒退', () => {
+    const root = makeTempRoot()
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dedupe-1',
+      evidenceRef: 'chat:dedupe-1',
+      updatedAt: '2026-12-26T10:00:00.000Z',
+      closed: true,
+      terminalOutcome: 'open',
+      selfHealed: false,
+      metrics: emptyTelemetryMetrics(),
+      snippets: [],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dedupe-1',
+      evidenceRef: 'chat:dedupe-1',
+      updatedAt: '2026-12-26T10:00:00.200Z',
+      closed: true,
+      terminalOutcome: 'merged',
+      selfHealed: true,
+      metrics: emptyTelemetryMetrics(),
+      snippets: [],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dedupe-1',
+      evidenceRef: 'chat:dedupe-1',
+      updatedAt: '2026-12-26T09:59:59.000Z',
+      closed: true,
+      terminalOutcome: 'abandoned',
+      selfHealed: false,
+      metrics: emptyTelemetryMetrics(),
+      snippets: [],
+    })
+    const rows = readSessionDigests(root)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ refId: 'dedupe-1', terminalOutcome: 'merged', selfHealed: true })
+  })
+
+  it('captureHostTranscriptDigest 采集 Zero-Hub Bot transcript 并支持去重合并与 contextStartSeq 分段', () => {
+    const root = makeTempRoot()
+    const botId = 'bot:starhive'
+    const botAgentDir = join(root, 'state', 'bots', safeBotDirName(botId), 'agent', 'device-self')
+    writeJson(join(botAgentDir, 'meta.json'), {
+      hostId: 'device:self',
+      title: 'Starhive Bot',
+      updatedAt: '2026-12-26T10:00:00.000Z',
+    })
+    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '请检查回滚脚本' },
+      { seq: 2, kind: 'assistant', text: '好的', toolCalls: [{ name: 'read', isError: false }] },
+      { seq: 3, kind: 'user', text: '不对，重新来' },
+      { seq: 4, kind: 'error', message: 'upstream timeout' },
+    ])
+
+    const first = captureHostTranscriptDigest(root, { botId, deviceId: 'dev-1' })
+    expect(first).toMatchObject({
+      sourceKind: 'host_transcript',
+      refId: botId,
+      evidenceRef: `host:${botId}`,
+      ownerBotId: botId,
+      deviceId: 'dev-1',
+      closed: false,
+    })
+    expect(first?.metrics.userTurnCount).toBe(2)
+    expect(first?.metrics.correctionCount).toBe(1)
+    expect(first?.metrics.errorCount).toBe(1)
+
+    // 同一上下文段再次采集：写侧去重合并为最新 1 条
+    writeJson(join(botAgentDir, 'meta.json'), {
+      hostId: 'device:self',
+      title: 'Starhive Bot',
+      updatedAt: '2026-12-26T10:01:00.000Z',
+    })
+    const second = captureHostTranscriptDigest(root, { botId, deviceId: 'dev-1', closed: true })
+    expect(second?.closed).toBe(true)
+    expect(readSessionDigests(root)).toHaveLength(1)
+
+    // 清空上下文后进入新 contextStartSeq 分段：仅统计新 seq 且独立 refId
+    writeJson(join(botAgentDir, 'meta.json'), {
+      hostId: 'device:self',
+      title: 'Starhive Bot',
+      contextStartSeq: 4,
+      updatedAt: '2026-12-26T10:05:00.000Z',
+    })
+    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '请检查回滚脚本' },
+      { seq: 4, kind: 'error', message: 'old error' },
+      { seq: 5, kind: 'user', text: '新任务派单' },
+      { seq: 6, kind: 'assistant', text: '已完成' },
+    ])
+    const nextSeg = captureHostTranscriptDigest(root, { botId, deviceId: 'dev-1' })
+    expect(nextSeg?.refId).toBe(`${botId}#4`)
+    expect(nextSeg?.metrics.errorCount).toBe(0)
+    expect(nextSeg?.metrics.userTurnCount).toBe(1)
+    expect(readSessionDigests(root)).toHaveLength(2)
+
+    // 越权路径被白名单静默拒绝
+    expect(captureHostTranscriptDigest(root, { hostDir: join(root, 'state', 'keys') })).toBeNull()
   })
 })

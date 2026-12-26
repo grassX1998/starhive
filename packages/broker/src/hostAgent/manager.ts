@@ -24,7 +24,7 @@ import { HostEventBus, buildTaskStalledControlEvent, formatEventBatchSummary, ty
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
-  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, clearDeviceHostContext, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, recordExternalAutoArchivedTask, waitWithTimeout, type ExternalAutoArchivedTaskInput, type ManagerHelperDeps,
+  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, captureHostTranscriptBestEffort, clearDeviceHostContext, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, recordExternalAutoArchivedTask, waitWithTimeout, type ExternalAutoArchivedTaskInput, type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { HostPendingSeqs } from './pendingSeqs.js'
 import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrchestrator.js'
@@ -416,6 +416,7 @@ export class HostAgentManager {
     if (this.isHostBusy()) await this.abortTurnAndWait(DEVICE_HOST_SCOPE)
     const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
       this.idleCompressor.cancel(); this.retryCancels.cancel(DEVICE_HOST_ID); this.queues.clearScope(DEVICE_HOST_SCOPE); this.pendingSeqs.clear(); this.failedTurns.clear(DEVICE_HOST_ID); this.turnStates.set(DEVICE_HOST_ID, 'idle'); this.checkpoints.clearConversationTurns(DEVICE_HOST_ID, this.now().toISOString())
+      captureHostTranscriptBestEffort({ brokerRoot: this.options.brokerRoot, hostDir: this.store.dirFor(DEVICE_HOST_ID), ...(this.options.botContext?.id !== undefined ? { botId: this.options.botContext.id } : this.options.hostBotId !== undefined ? { botId: this.options.hostBotId } : {}), deviceId: this.remote.selfDeviceId, ...(this.options.botContext?.name !== undefined ? { title: this.options.botContext.name } : {}), ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}), now: this.now(), closed: true, sync: true })
       return clearDeviceHostContext(this.helperDeps())
     })
     this.idleCompressor.markEvaluated(); return res
@@ -622,6 +623,7 @@ export class HostAgentManager {
       if (!aborted && this.abortGeneration === turnGen && !this.queues.isBusy(DEVICE_HOST_SCOPE)) {
         this.eventBus.notifyIdle(DEVICE_HOST_ID)
         if (!this.isHostBusy()) this.idleCompressor.schedule()
+        captureHostTranscriptBestEffort({ brokerRoot: this.options.brokerRoot, hostDir: this.store.dirFor(DEVICE_HOST_ID), ...(this.options.botContext?.id !== undefined ? { botId: this.options.botContext.id } : this.options.hostBotId !== undefined ? { botId: this.options.hostBotId } : {}), deviceId: this.remote.selfDeviceId, ...(this.options.botContext?.name !== undefined ? { title: this.options.botContext.name } : {}), ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}), now: this.now() })
       }
     }
   }
