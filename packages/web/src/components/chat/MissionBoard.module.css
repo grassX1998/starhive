@@ -998,6 +998,51 @@
     border-left-color: var(--err);
   }
 
+  .stageNodeTimeGate {
+    border-left: 3px dashed color-mix(in srgb, var(--warn) 65%, transparent);
+  }
+
+  .stageNodeTimeGate.statusCompleted {
+    border-left-style: solid;
+    border-left-color: var(--ok);
+  }
+
+  .stageNodeBackoff {
+    border-left: 3px solid color-mix(in srgb, var(--warn) 72%, transparent);
+    background: color-mix(in srgb, var(--m-warn-soft) 32%, var(--card));
+  }
+
+  .timeGateKindTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    white-space: nowrap;
+  }
+
+  .timeGateWaitTag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .backoffTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    white-space: nowrap;
+  }
+
   .verifyTagGroup {
     display: inline-flex;
     align-items: center;

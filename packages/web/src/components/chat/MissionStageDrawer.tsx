@@ -12,7 +12,10 @@ import styles from './MissionBoard.module.css'
 import { MissionVerifyResultSection } from './MissionVerifyResultSection'
 import {
   extractStageObjective,
+  formatInplaceBackoffHint,
+  formatShortTimeLabel,
   formatStageDuration,
+  formatTimeGateRuleSummary,
   getStagePrTag,
   missionStageStatusLabel,
   stageStatusTone,
@@ -103,10 +106,16 @@ export function MissionStageDrawer({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const isTimeGate = stage.kind === 'time_gate'
+  const isInplaceBackoff = stage.status === 'pending' && Boolean(stage.waitingHolderChatId)
+  const backoffHint = isInplaceBackoff ? formatInplaceBackoffHint(stage) : null
   const canSkip =
     !isTerminal &&
     !isMissionStageSatisfied(stage) &&
-    (stage.status === 'pending' || stage.status === 'paused' || stage.status === 'failed')
+    (stage.status === 'pending' ||
+      stage.status === 'paused' ||
+      stage.status === 'failed' ||
+      (isTimeGate && stage.status === 'running'))
   const canRetry = !isTerminal && (stage.status === 'paused' || stage.status === 'failed')
 
   const stageMap = new Map(allStages.map(s => [s.id, s]))
@@ -129,7 +138,7 @@ export function MissionStageDrawer({
   const changedFiles = stage.artifacts?.changedFiles ?? []
   const verifyResult = stage.artifacts?.verifyResult
   const stageCriteria =
-    stage.kind !== 'verify'
+    stage.kind !== 'verify' && stage.kind !== 'time_gate'
       ? (acceptanceCriteria ?? []).filter(ac => ac.ownerStageId === stage.id)
       : []
 
@@ -149,6 +158,16 @@ export function MissionStageDrawer({
             {stage.kind === 'verify' ? (
               <span className={styles.verifyKindTag} data-testid="mission-drawer-verify-kind">
                 测试验收
+              </span>
+            ) : null}
+            {isTimeGate ? (
+              <span className={styles.timeGateKindTag} data-testid="mission-drawer-time-gate-kind">
+                时间门禁
+              </span>
+            ) : null}
+            {isInplaceBackoff ? (
+              <span className={styles.backoffTag} data-testid="mission-drawer-backoff-badge">
+                写锁退避等待
               </span>
             ) : null}
             <code className={styles.codeChip}>{stage.id}</code>
@@ -191,6 +210,35 @@ export function MissionStageDrawer({
             {obj.text}
           </div>
         </div>
+
+        {isTimeGate && stage.timeGate !== undefined ? (
+          <div className={styles.dSection} data-testid="mission-drawer-time-gate">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>时间门禁规则（0-Token）</span>
+              <span className={styles.dHint}>不拉起子任务</span>
+            </div>
+            <div className={styles.dBox}>
+              {formatTimeGateRuleSummary(stage.timeGate)}
+              {stage.waitingUntil !== undefined
+                ? `\n预计放行时间：${formatShortTimeLabel(stage.waitingUntil) ?? stage.waitingUntil}`
+                : ''}
+              {stage.timeGate.reason ? `\n说明：${stage.timeGate.reason}` : ''}
+            </div>
+          </div>
+        ) : null}
+
+        {isInplaceBackoff && backoffHint !== null ? (
+          <div className={styles.dSection} data-testid="mission-drawer-inplace-backoff">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>原地工作区写锁退避（INPLACE_LOCKED）</span>
+              <span className={styles.dHint}>自动监听释放</span>
+            </div>
+            <div className={`${styles.dBox} ${styles.dBoxWarn}`}>
+              {backoffHint}
+              {'\n'}当前阶段未计入失败次数，持锁任务结束或归档后将自动恢复派发。
+            </div>
+          </div>
+        ) : null}
 
         {stage.errorReason ? (
           <div className={styles.dSection}>
@@ -400,6 +448,10 @@ export function MissionStageDrawer({
               打开子任务会话
             </button>
           )
+        ) : isTimeGate ? (
+          <span className={styles.dHint} data-testid="mission-drawer-time-gate-notask">
+            0-Token 时间门禁（无子任务）
+          </span>
         ) : (
           <span className={styles.dHint}>尚未派发</span>
         )}

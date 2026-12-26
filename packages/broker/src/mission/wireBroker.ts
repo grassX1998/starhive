@@ -371,6 +371,73 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       if (chat === null) return
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
     },
+    scheduleMissionWakeup: async req => {
+      const triggers = resolveTriggers()
+      if (triggers === null) return
+      const when =
+        req.kind === 'timer'
+          ? {
+              kind: 'timer' as const,
+              at: req.fireAt,
+              misfirePolicy: 'fire_immediately' as const,
+            }
+          : {
+              kind: 'task_event' as const,
+              target: { chatId: req.targetChatId! },
+              on: ['completed', 'archived', 'error'] as Array<'completed' | 'archived' | 'error'>,
+            }
+      await triggers
+        .upsertTrigger(
+          {
+            name:
+              req.kind === 'timer'
+                ? `Mission 定时唤醒 (${req.stageId})`
+                : `Mission 锁释放监听 (${req.stageId})`,
+            when,
+            then: {
+              kind: 'wake_mission',
+              missionChatId: req.missionChatId,
+              stageId: req.stageId,
+              ...(req.reason !== undefined ? { reason: req.reason.slice(0, 400) } : {}),
+            },
+            onExpire: 'silent',
+            expiresInHours: 24,
+            ownerChatId: req.missionChatId,
+            category: 'orchestrator',
+            ...(req.idempotencyKey !== undefined ? { idempotencyKey: req.idempotencyKey } : {}),
+          },
+          { origin: 'user' },
+        )
+        .catch(err => {
+          input.logger.warn(
+            `mission scheduleMissionWakeup failed (${req.missionChatId}/${req.stageId}): ${String(err)}`,
+          )
+        })
+    },
+    cancelMissionWakeups: (missionChatId, stageId) => {
+      const triggers = resolveTriggers()
+      if (triggers === null) return
+      if (stageId === undefined) {
+        triggers.cancelTriggers({
+          ownerChatId: missionChatId,
+          category: 'orchestrator',
+          reason: 'Mission 状态变更，自动清理挂起唤醒触发器',
+        })
+        return
+      }
+      for (const item of triggers.store.listPending()) {
+        if (
+          item.ownerChatId === missionChatId &&
+          item.then.kind === 'wake_mission' &&
+          item.then.stageId === stageId
+        ) {
+          triggers.cancelTriggers({
+            triggerId: item.id,
+            reason: `阶段 ${stageId} 唤醒完成或已跳过，自动清理`,
+          })
+        }
+      }
+    },
     notifyMissionEvent: ev => {
       void routeMissionNotification(ev, {
         brokerRoot: input.brokerRoot,

@@ -67,11 +67,63 @@ export const missionStageStatusSchema = z.enum(MISSION_STAGE_STATUSES)
 
 export type MissionStageStatus = z.infer<typeof missionStageStatusSchema>
 
-export const MISSION_STAGE_KINDS = ['execute', 'verify'] as const
+export const MISSION_STAGE_KINDS = ['execute', 'verify', 'time_gate'] as const
 
 export const missionStageKindSchema = z.enum(MISSION_STAGE_KINDS)
 
 export type MissionStageKind = z.infer<typeof missionStageKindSchema>
+
+/** time_gate 阶段缺省 prompt 占位说明。 */
+export const DEFAULT_TIME_GATE_PROMPT = '等待时间门禁条件满足后自动放行下游阶段'
+
+export const missionTimeGateWindowSchema = z
+  .object({
+    /** 允许开始小时（0..23，闭区间起点）。 */
+    startHour: z.number().int().min(0).max(23),
+    /** 允许结束小时（0..23，开区间终点；支持跨午夜如 22..6；相等表示全天 24 小时）。 */
+    endHour: z.number().int().min(0).max(23),
+    /** 可选 IANA 时区名称（默认 UTC）。 */
+    timezone: nonEmptyStringSchema.max(100).optional(),
+    /** 可选允许的星期几列表（0=周日 .. 6=周六）。 */
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.timezone !== undefined) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: val.timezone })
+      } catch {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['timezone'],
+          message: `无效的 IANA 时区：${val.timezone}`,
+        })
+      }
+    }
+  })
+
+export type MissionTimeGateWindow = z.infer<typeof missionTimeGateWindowSchema>
+
+export const missionTimeGateSchema = z
+  .object({
+    /** 不早于指定 ISO 时间戳放行。 */
+    notBefore: timestampSchema.optional(),
+    /** 允许放行的时间窗配置。 */
+    allowedWindow: missionTimeGateWindowSchema.optional(),
+    /** 等待说明（用于 UI 与日志展示）。 */
+    reason: nonEmptyStringSchema.max(300).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.notBefore === undefined && val.allowedWindow === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'timeGate 必须至少提供 notBefore 或 allowedWindow 之一',
+      })
+    }
+  })
+
+export type MissionTimeGate = z.infer<typeof missionTimeGateSchema>
 
 /** Broker 自动兜底追加的终态验收阶段默认 ID。 */
 export const MISSION_VERIFY_STAGE_ID = '__verify__'
@@ -184,7 +236,7 @@ export type MissionStageArtifacts = z.infer<typeof missionStageArtifactsSchema>
 export const missionStageSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
-    /** 阶段类型：execute（默认实施阶段）或 verify（终态只读自动验收阶段）。 */
+    /** 阶段类型：execute（默认实施阶段）、verify（终态只读自动验收阶段）或 time_gate（0-Token 持久化时间门禁）。 */
     kind: missionStageKindSchema.optional(),
     title: nonEmptyStringSchema.max(200),
     /** 简洁的一句话阶段目标说明（用于纵向推进图节点直接展示）。 */
@@ -196,6 +248,12 @@ export const missionStageSchema = z
     status: missionStageStatusSchema.default('pending'),
     /** 阶段完成推进条件：默认 pr_merged（PR 合并后推进），也可设为 completed（任务空闲完成后推进）。 */
     advanceOn: missionStageAdvanceOnSchema.default('pr_merged'),
+    /** 时间门禁配置（仅 kind === 'time_gate' 必填）。 */
+    timeGate: missionTimeGateSchema.optional(),
+    /** 运行态下一次到点/退避重试时间（用于 time_gate 与 INPLACE_LOCKED 退避）。 */
+    waitingUntil: timestampSchema.optional(),
+    /** 运行态记录 INPLACE_LOCKED 持锁任务 chatId。 */
+    waitingHolderChatId: opaqueIdSchema.optional(),
     /** 单阶段交付策略覆盖（优先级高于 Mission 级 deliveryOverride 与项目默认）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),
@@ -221,6 +279,15 @@ export const missionStageSchema = z
     updatedAt: timestampSchema,
   })
   .strict()
+  .superRefine((val, ctx) => {
+    if (val.kind === 'time_gate' && val.timeGate === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['timeGate'],
+        message: 'kind 为 time_gate 时必须提供 timeGate 配置',
+      })
+    }
+  })
 
 export type MissionStage = z.infer<typeof missionStageSchema>
 
@@ -230,10 +297,11 @@ export const missionStageInputSchema = z
     kind: missionStageKindSchema.optional(),
     title: nonEmptyStringSchema.max(200),
     description: z.string().max(300).optional(),
-    prompt: z.string().min(1).max(8000),
+    prompt: z.string().max(8000).optional(),
     projectPath: filePathSchema,
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
     advanceOn: missionStageAdvanceOnSchema.optional(),
+    timeGate: missionTimeGateSchema.optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),
     branch: nonEmptyStringSchema.max(200).optional(),
@@ -244,8 +312,67 @@ export const missionStageInputSchema = z
     deviceId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
+  .superRefine((val, ctx) => {
+    if (val.kind === 'time_gate') {
+      if (val.timeGate === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['timeGate'],
+          message: 'kind 为 time_gate 时必须提供 timeGate 配置',
+        })
+      }
+      return
+    }
+    if (val.prompt === undefined || val.prompt.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['prompt'],
+        message: '非 time_gate 阶段必须提供非空 prompt',
+      })
+    }
+  })
+  .transform(val => {
+    if (val.kind === 'time_gate') {
+      const trimmedPrompt = val.prompt?.trim()
+      const desc = val.description?.trim()
+      const normalizedPrompt =
+        trimmedPrompt !== undefined && trimmedPrompt.length > 0
+          ? val.prompt!
+          : (val.timeGate?.reason ?? (desc !== undefined && desc.length > 0 ? desc : DEFAULT_TIME_GATE_PROMPT))
+      return {
+        ...val,
+        prompt: normalizedPrompt,
+        advanceOn: 'completed' as const,
+      }
+    }
+    return {
+      ...val,
+      prompt: val.prompt!,
+    }
+  })
 
-export type MissionStageInput = z.infer<typeof missionStageInputSchema>
+export type MissionStageInput = z.input<typeof missionStageInputSchema>
+
+/** 归一化阶段输入 prompt（time_gate 缺省时自动填充占位说明）。 */
+export function resolveMissionStagePrompt(
+  input: Pick<MissionStageInput, 'kind' | 'prompt' | 'description' | 'timeGate'>,
+): string {
+  const trimmed = input.prompt?.trim()
+  if (trimmed !== undefined && trimmed.length > 0) return input.prompt!
+  if (input.kind === 'time_gate') {
+    const desc = input.description?.trim()
+    return input.timeGate?.reason ?? (desc !== undefined && desc.length > 0 ? desc : DEFAULT_TIME_GATE_PROMPT)
+  }
+  return input.prompt ?? ''
+}
+
+/** 归一化阶段输入 advanceOn（time_gate 固定规范化为 completed）。 */
+export function resolveMissionStageAdvanceOn(
+  input: Pick<MissionStageInput, 'kind' | 'advanceOn'>,
+): MissionStageAdvanceOn {
+  if (input.kind === 'time_gate') return 'completed'
+  return input.advanceOn ?? 'pr_merged'
+}
 
 export const missionLinkedTaskSchema = z
   .object({

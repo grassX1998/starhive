@@ -287,6 +287,14 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
       severity: z.enum(['low', 'medium', 'high']).default('medium'),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('wake_mission'),
+      missionChatId: nonEmptyStringSchema.max(128),
+      stageId: nonEmptyStringSchema.max(64),
+      reason: z.string().max(400).optional(),
+    })
+    .strict(),
 ])
 export type TaskTriggerAction = z.infer<typeof taskTriggerActionSchema>
 
@@ -335,6 +343,7 @@ export const taskTriggerRunRecordSchema = z
       'promote_task',
       'wake_bot',
       'wake_orchestrator',
+      'wake_mission',
     ]),
     summary: z.string().max(1000),
     affectedChatId: nonEmptyStringSchema.max(128).optional(),

@@ -494,4 +494,82 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(screen.queryByTestId('mission-btn-refresh')).toBeNull()
     expect(screen.getByTestId('mission-dag-layers')).toBeTruthy()
   })
+
+  it('renders time_gate clock badge/waiting hint and INPLACE_LOCKED backoff details without unknown-kind errors', () => {
+    const initial: MissionGetResponse = {
+      chatId: 'mission-tg-ui',
+      title: '时间门禁与写锁退避展示',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证 time_gate 与 INPLACE_LOCKED 只读展示',
+        phase: 'waiting_trigger',
+        waitingReason: '时间门禁等待至 2026-12-26T14:00:00.000Z',
+        milestones: [],
+        stages: [
+          makeStage('gate-1', '夜间窗口门禁', [], {
+            kind: 'time_gate',
+            status: 'running',
+            advanceOn: 'completed',
+            timeGate: {
+              notBefore: '2026-12-26T14:00:00.000Z',
+              allowedWindow: { startHour: 22, endHour: 6, timezone: 'Asia/Shanghai' },
+              reason: '等待夜间低峰发布窗口',
+            },
+            waitingUntil: '2026-12-26T14:00:00.000Z',
+          }),
+          makeStage('s-lock', '非 Git 原地更新', ['gate-1'], {
+            status: 'pending',
+            workspaceMode: 'inplace',
+            advanceOn: 'completed',
+            waitingHolderChatId: 'holder-chat-88',
+            waitingUntil: '2026-12-26T12:05:00.000Z',
+          }),
+        ],
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 0,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+    }
+
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-tg-ui"
+        initialData={initial}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-stage-time-gate-tag-gate-1').textContent).toBe('时间门禁')
+    expect(screen.getByTestId('mission-stage-time-gate-wait-gate-1').textContent).toContain('等待至')
+    expect(screen.queryByTestId('mission-stage-open-task-gate-1')).toBeNull()
+    expect(screen.getByTestId('mission-stage-backoff-tag-s-lock').textContent).toBe('写锁退避等待')
+
+    fireEvent.click(screen.getByTestId('mission-stage-gate-1'))
+    expect(screen.getByTestId('mission-drawer-time-gate-kind').textContent).toBe('时间门禁')
+    expect(screen.getByTestId('mission-drawer-time-gate').textContent).toContain('等待夜间低峰发布窗口')
+    expect(screen.getByTestId('mission-drawer-time-gate-notask').textContent).toContain('0-Token 时间门禁')
+
+    fireEvent.click(screen.getByTestId('mission-stage-s-lock'))
+    expect(screen.getByTestId('mission-drawer-backoff-badge').textContent).toBe('写锁退避等待')
+    expect(screen.getByTestId('mission-drawer-inplace-backoff').textContent).toContain('holder-chat-88')
+  })
 })

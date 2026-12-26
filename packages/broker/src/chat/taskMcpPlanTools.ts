@@ -1,4 +1,30 @@
-import { MISSION_AC_VERIFY_KINDS } from '@starhive/protocol'
+import { MISSION_AC_VERIFY_KINDS, MISSION_STAGE_KINDS } from '@starhive/protocol'
+
+const TIME_GATE_SCHEMA = {
+  type: 'object',
+  description:
+    '可选：时间门禁配置（仅 kind="time_gate" 必填；notBefore 与 allowedWindow 至少提供其一）',
+  properties: {
+    notBefore: { type: 'string', description: '不早于指定 ISO 时间戳放行' },
+    allowedWindow: {
+      type: 'object',
+      required: ['startHour', 'endHour'],
+      properties: {
+        startHour: { type: 'number', description: '允许开始小时（0..23）' },
+        endHour: { type: 'number', description: '允许结束小时（0..23，支持跨午夜如 22..6）' },
+        timezone: { type: 'string', description: '可选 IANA 时区名称（默认 UTC）' },
+        daysOfWeek: {
+          type: 'array',
+          items: { type: 'number' },
+          description: '可选允许的星期几列表（0=周日..6=周六）',
+        },
+      },
+      additionalProperties: false,
+    },
+    reason: { type: 'string', description: '等待说明（≤300字）' },
+  },
+  additionalProperties: false,
+} as const
 
 const ACCEPTANCE_CRITERIA_SCHEMA = {
   type: 'array',
@@ -43,20 +69,22 @@ export const PLAN_MISSION_TOOLS = [
           description: 'DAG 阶段数组（1..32 项，支持串行与并行扇出/扇入）',
           items: {
             type: 'object',
-            required: ['id', 'title', 'prompt', 'projectPath'],
+            required: ['id', 'title', 'projectPath'],
             properties: {
               id: { type: 'string' },
               kind: {
                 type: 'string',
-                enum: ['execute', 'verify'],
-                description: '阶段类型：execute（默认实施阶段）或 verify（终态只读验收阶段）',
+                enum: [...MISSION_STAGE_KINDS],
+                description:
+                  '阶段类型：execute（默认实施阶段）、verify（终态只读验收阶段）或 time_gate（0-Token 持久化时间门禁）',
               },
               title: { type: 'string' },
               description: { type: 'string', description: '简洁的一句话阶段目标说明（≤300字）' },
-              prompt: { type: 'string' },
+              prompt: { type: 'string', description: '非 time_gate 阶段必填；time_gate 可选占位' },
               projectPath: { type: 'string' },
               dependsOn: { type: 'array', items: { type: 'string' } },
               advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+              timeGate: TIME_GATE_SCHEMA,
               deliveryOverride: { type: 'object' },
               baseRef: { type: 'string' },
               branch: { type: 'string' },
@@ -118,16 +146,17 @@ export const PLAN_MISSION_TOOLS = [
           description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段必须原样保留）',
           items: {
             type: 'object',
-            required: ['id', 'title', 'prompt', 'projectPath'],
+            required: ['id', 'title', 'projectPath'],
             properties: {
               id: { type: 'string' },
-              kind: { type: 'string', enum: ['execute', 'verify'] },
+              kind: { type: 'string', enum: [...MISSION_STAGE_KINDS] },
               title: { type: 'string' },
               description: { type: 'string' },
               prompt: { type: 'string' },
               projectPath: { type: 'string' },
               dependsOn: { type: 'array', items: { type: 'string' } },
               advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+              timeGate: TIME_GATE_SCHEMA,
               deliveryOverride: { type: 'object' },
               baseRef: { type: 'string' },
               branch: { type: 'string' },
