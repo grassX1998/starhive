@@ -249,9 +249,7 @@ class TsnetControllerTest {
                 override fun stop() = Unit
                 override fun rebind() = Unit
                 override fun notifyNetworkChanged() = Unit
-                override fun setInterfacesJson(interfacesJson: String) {
-            lastInterfacesJson = interfacesJson
-        }
+                override fun setInterfacesJson(interfacesJson: String) = Unit
                 override fun statusJson(): String = """{
                     "running": true,
                     "state": "error",
