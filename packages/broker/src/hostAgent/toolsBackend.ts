@@ -223,6 +223,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+          ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
             ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }

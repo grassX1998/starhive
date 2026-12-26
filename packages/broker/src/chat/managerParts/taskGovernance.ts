@@ -46,7 +46,10 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   requestedMode: TaskCreateWorkspaceMode
   triggerOrigin: TaskTriggerOrigin | undefined
   allowAutoMergeLocal: boolean
-  governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'>
+  governanceMeta: Pick<
+    ChatMeta,
+    'findingMeta' | 'blueprintRef' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'
+  >
 } {
   const isTainted = isTaintedTaskSource(input)
   const effectiveIntent: TaskIntent = isTainted ? 'plan' : (input.taskIntent ?? 'execute')
@@ -59,8 +62,12 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   const triggerOrigin: TaskTriggerOrigin | undefined = isTainted
     ? 'external'
     : input.triggerOrigin
-  const governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'> = {
+  const governanceMeta: Pick<
+    ChatMeta,
+    'findingMeta' | 'blueprintRef' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'
+  > = {
     ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
+    ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
     ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
     ...(input.taintSources !== undefined && input.taintSources.length > 0
       ? { taintSources: input.taintSources }

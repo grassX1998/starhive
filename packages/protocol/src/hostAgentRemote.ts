@@ -21,6 +21,7 @@ import {
 } from './taskWorkspace.js'
 import {
   chatTaskWorkspaceSchema,
+  taskBlueprintRefSchema,
   taskDeliveryModeSchema,
   taskIntentSchema,
   taskLocalMergeStrategySchema,
@@ -94,6 +95,7 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     triggerOrigin: taskTriggerOriginSchema.optional(),
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),
+    blueprintRef: taskBlueprintRefSchema.optional(),
   })
   .strict()
 

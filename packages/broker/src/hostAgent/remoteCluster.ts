@@ -427,7 +427,7 @@ export class HostRemoteCluster {
       projectPath: string; title: string; prompt: string; engine?: EngineName; model?: string
       branch?: string; baseRef?: string; workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; taskIntent?: TaskIntent
-      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; callerHostId?: string
+      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; blueprintRef?: import('@starhive/protocol').TaskBlueprintRef; callerHostId?: string
       callerBotId?: string; callerBotName?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {

@@ -16,14 +16,9 @@ import {
 } from '@starhive/protocol'
 
 import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
+import { BLUEPRINT_REF_TOOL_SCHEMA, parseBlueprintRef } from './blueprintRefPrompt.js'
 import { formatEngineParamDescription } from './engineGuard.js'
-import {
-  asEngine,
-  asNonEmptyStringRecord,
-  asString,
-  asTaskNotifyPolicy,
-  type HostToolsBackend,
-} from './toolsShared.js'
+import { asEngine, asNonEmptyStringRecord, asString, asTaskNotifyPolicy, type HostToolsBackend } from './toolsShared.js'
 import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
 
@@ -89,8 +84,7 @@ export function buildScopedControlTools(
   options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   let turnL0Actions = 0
-  const effectiveDefaultEngine = backend.getDefaultEngine?.() ?? DEFAULT_ENGINE
-  const engineParamDescription = formatEngineParamDescription(effectiveDefaultEngine)
+  const engineParamDescription = formatEngineParamDescription(backend.getDefaultEngine?.() ?? DEFAULT_ENGINE)
   const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
     if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
       return {
@@ -140,6 +134,7 @@ export function buildScopedControlTools(
           },
           idempotencyKey: { type: 'string' },
           ideaId: { type: 'string', description: '可选：关联的 Idea List 条目 ID，创建成功后由 Broker 确定性自动回填' },
+          blueprintRef: BLUEPRINT_REF_TOOL_SCHEMA,
         },
         additionalProperties: false,
       },
@@ -178,6 +173,8 @@ export function buildScopedControlTools(
         const recyclePolicy = asTaskRecyclePolicy(input.recyclePolicy)
         const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
         if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
+        const blueprintParsed = parseBlueprintRef(input.blueprintRef)
+        if (!blueprintParsed.ok) return { text: blueprintParsed.error, isError: true }
         const l0Auth = await authorizeEventCreateTask({
           ctx, turnUsed: turnL0Actions, projectPath,
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
@@ -204,6 +201,7 @@ export function buildScopedControlTools(
           ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined ? { idempotencyKey: asString(input.idempotencyKey) } : {}),
+          ...(blueprintParsed.value !== undefined ? { blueprintRef: blueprintParsed.value } : {}),
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
         if (isL0Auto) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
