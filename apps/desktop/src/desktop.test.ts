@@ -341,6 +341,51 @@ describe('M3 apps/desktop unit, security & integration tests', () => {
     expect(wrongPath['Cookie']).toBeUndefined()
   })
 
+  it('DESKTOP_APP_CSP allows data: scripts/styles and stays compatible with BOT_PAGE_SANDBOX_CSP', () => {
+    const parseCsp = (csp: string): Map<string, Set<string>> => {
+      const map = new Map<string, Set<string>>()
+      for (const rawDirective of csp.split(';')) {
+        const parts = rawDirective.trim().split(/\s+/).filter(Boolean)
+        if (parts.length === 0) continue
+        map.set(parts[0]!.toLowerCase(), new Set(parts.slice(1)))
+      }
+      return map
+    }
+
+    const desktopCsp = parseCsp(DESKTOP_APP_CSP)
+    expect(desktopCsp.get('script-src')).toEqual(new Set(["'self'", "'unsafe-inline'", 'blob:', 'data:']))
+    expect(desktopCsp.get('style-src')).toEqual(new Set(["'self'", "'unsafe-inline'", 'data:']))
+    expect(desktopCsp.get('object-src')).toEqual(new Set(["'none'"]))
+    expect(desktopCsp.get('frame-ancestors')).toEqual(new Set(["'none'"]))
+    expect(desktopCsp.get('base-uri')).toEqual(new Set(["'self'"]))
+
+    const compilerSrc = readFileSync(
+      new URL('../../../packages/web/src/components/bot/pages/pageCompiler.ts', import.meta.url),
+      'utf8',
+    )
+    const match = compilerSrc.match(/export const BOT_PAGE_SANDBOX_CSP\s*=\s*"([^"]+)"/)
+    expect(match?.[1]).toBeTruthy()
+    const sandboxCsp = parseCsp(match![1]!)
+
+    // iframe[srcdoc] inherits parent CSP as intersection: every resource source allowed by sandbox must be permitted by desktop CSP
+    for (const directive of ['script-src', 'style-src', 'img-src', 'font-src'] as const) {
+      const sandboxSources = sandboxCsp.get(directive)
+      const desktopSources = desktopCsp.get(directive)
+      expect(sandboxSources).toBeDefined()
+      expect(desktopSources).toBeDefined()
+      for (const source of sandboxSources!) {
+        if (source === "'none'") continue
+        expect(desktopSources!.has(source), `${directive} missing ${source}`).toBe(true)
+      }
+    }
+
+    // Ensure sandbox isolation directives remain strictly locked down
+    expect(sandboxCsp.get('default-src')).toEqual(new Set(["'none'"]))
+    expect(sandboxCsp.get('connect-src')).toEqual(new Set(["'none'"]))
+    expect(sandboxCsp.get('form-action')).toEqual(new Set(["'none'"]))
+    expect(sandboxCsp.get('base-uri')).toEqual(new Set(["'none'"]))
+  })
+
   it('aligns with real broker LocalControlServer protocol and performs SPKI-pinned HTTPS web.desktopAttach', async () => {
     expect(isSafeExternalUrl('https://github.com/starhive')).toBe(true)
     expect(isSafeExternalUrl('file:///etc/passwd')).toBe(false)
