@@ -18,7 +18,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"tailscale.com/net/bakedroots"
 )
 
 const (
@@ -27,6 +30,34 @@ const (
 	bootstrapCAPath     = "/bootstrap/ca.crt"
 	managedCACertSuffix = "ca.crt"
 )
+
+var (
+	bakedRootsMu       sync.Mutex
+	installedCARootSet = make(map[[sha256.Size]byte]struct{})
+)
+
+// installCAToBakedRoots appends a verified private CA PEM into Tailscale's bakedroots pool.
+// Go's crypto/x509 loads SSL_CERT_FILE only once per process (sync.Once), so hot-switching
+// clusters or re-pairing with a different private CA in the same process would otherwise fail
+// TLS verification until the Android process is killed. Tailscale's tlsdial.Config always
+// checks bakedroots.Get() as a verification pool, making same-process CA rotation reliable.
+func installCAToBakedRoots(pemBytes []byte) error {
+	if len(pemBytes) == 0 {
+		return errors.New("CA certificate PEM is empty")
+	}
+	sum := sha256.Sum256(pemBytes)
+	bakedRootsMu.Lock()
+	defer bakedRootsMu.Unlock()
+	if _, exists := installedCARootSet[sum]; exists {
+		return nil
+	}
+	pool := bakedroots.Get()
+	if pool == nil || !pool.AppendCertsFromPEM(pemBytes) {
+		return errors.New("failed to append verified CA certificate to tlsdial trust pool")
+	}
+	installedCARootSet[sum] = struct{}{}
+	return nil
+}
 
 // parseSHA256Digest decodes a 32-byte SHA-256 digest in hex (64 chars), base64url, or standard base64.
 func parseSHA256Digest(raw string) ([]byte, error) {
@@ -259,6 +290,9 @@ func resolveAndInstallCA(ctx context.Context, cfg tsnetConfig) (string, *x509.Ce
 			if err := os.Setenv("SSL_CERT_FILE", targetPath); err != nil {
 				return "", nil, fmt.Errorf("failed to set SSL_CERT_FILE: %w", err)
 			}
+			if err := installCAToBakedRoots(raw); err != nil {
+				return "", nil, err
+			}
 			return targetPath, pool, nil
 		}
 		// If caller explicitly passed caCertPath and it failed validation, fail closed.
@@ -280,6 +314,9 @@ func resolveAndInstallCA(ctx context.Context, cfg tsnetConfig) (string, *x509.Ce
 		}
 		if err := os.Setenv("SSL_CERT_FILE", targetPath); err != nil {
 			return "", nil, fmt.Errorf("failed to set SSL_CERT_FILE: %w", err)
+		}
+		if err := installCAToBakedRoots(pemBytes); err != nil {
+			return "", nil, err
 		}
 		return targetPath, pool, nil
 	}

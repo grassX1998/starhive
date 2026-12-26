@@ -29,6 +29,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"tailscale.com/logpolicy"
+	"tailscale.com/net/tlsdial"
 )
 
 func TestParseAndValidateConfig(t *testing.T) {
@@ -113,8 +116,8 @@ func TestAndroidNetmonInterfaceGetterFallbackAndInjection(t *testing.T) {
 		t.Fatalf("expected at least 2 fallback interfaces, got %d", len(ifaces))
 	}
 
-	// Inject explicit interface list from Kotlin.
-	if err := SetInterfacesJson(`[{"name":"wlan0","index":3,"mtu":1500,"up":true,"addrs":["192.168.1.42/24"]}]`); err != nil {
+	// Inject explicit interface list from Kotlin including default route & gateway.
+	if err := SetInterfacesJson(`[{"name":"wlan0","index":3,"mtu":1500,"up":true,"addrs":["192.168.1.42/24","2001:db8::42/64"],"defaultRoute":true,"gateway":"192.168.1.1"}]`); err != nil {
 		t.Fatalf("SetInterfacesJson failed: %v", err)
 	}
 	ifaces, err = safeGetInterfaces()
@@ -125,12 +128,24 @@ func TestAndroidNetmonInterfaceGetterFallbackAndInjection(t *testing.T) {
 		t.Fatalf("expected injected wlan0 interface, got %+v", ifaces)
 	}
 	addrs, err := ifaces[0].Addrs()
-	if err != nil || len(addrs) != 1 {
-		t.Fatalf("expected 1 injected addr, got %v (err=%v)", addrs, err)
+	if err != nil || len(addrs) != 2 {
+		t.Fatalf("expected 2 injected addrs, got %v (err=%v)", addrs, err)
+	}
+	netmonMu.RLock()
+	gotIf, gotGw := lastDefaultRouteIfName, lastDefaultGateway
+	netmonMu.RUnlock()
+	if gotIf != "wlan0" || gotGw != "192.168.1.1" {
+		t.Fatalf("expected default route wlan0 via 192.168.1.1, got %q via %q", gotIf, gotGw)
 	}
 
 	if err := SetInterfacesJson("[]"); err != nil {
 		t.Fatalf("clearing interfaces failed: %v", err)
+	}
+	netmonMu.RLock()
+	gotIf, gotGw = lastDefaultRouteIfName, lastDefaultGateway
+	netmonMu.RUnlock()
+	if gotIf != "" || gotGw != "" {
+		t.Fatalf("expected cleared default route, got %q via %q", gotIf, gotGw)
 	}
 }
 
@@ -687,5 +702,96 @@ func TestControlLogCollectorAndUpDiagnostics(t *testing.T) {
 	}
 	if strings.Contains(joinedLogs, "hskey-secret-abc") {
 		t.Fatalf("captured logs leaked authKey: %q", joinedLogs)
+	}
+}
+
+func TestEnsureAndroidSandboxEnvPreventsLogsDirPanic(t *testing.T) {
+	envKeys := []string{
+		"TS_LOGS_DIR",
+		"TMPDIR",
+		"HOME",
+		"XDG_CONFIG_HOME",
+		"XDG_CACHE_HOME",
+		"XDG_DATA_HOME",
+	}
+	for _, k := range envKeys {
+		t.Setenv(k, "")
+	}
+
+	stateDir := t.TempDir()
+	if err := ensureAndroidSandboxEnv(stateDir); err != nil {
+		t.Fatalf("ensureAndroidSandboxEnv failed: %v", err)
+	}
+
+	expectedLogsDir := filepath.Join(stateDir, "logs")
+	if got := os.Getenv("TS_LOGS_DIR"); got != expectedLogsDir {
+		t.Fatalf("expected TS_LOGS_DIR=%q, got %q", expectedLogsDir, got)
+	}
+	for _, tc := range []struct {
+		key string
+		rel string
+	}{
+		{"TMPDIR", "tmp"},
+		{"HOME", "home"},
+		{"XDG_CONFIG_HOME", "config"},
+		{"XDG_CACHE_HOME", "cache"},
+		{"XDG_DATA_HOME", "data"},
+	} {
+		want := filepath.Join(stateDir, tc.rel)
+		if got := os.Getenv(tc.key); got != want {
+			t.Fatalf("expected %s=%q, got %q", tc.key, want, got)
+		}
+		info, err := os.Stat(want)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected sandbox subdir %q to exist as dir, err=%v", want, err)
+		}
+	}
+
+	gotLogsDir := logpolicy.LogsDir(t.Logf)
+	if gotLogsDir != expectedLogsDir {
+		t.Fatalf("expected logpolicy.LogsDir()=%q, got %q", expectedLogsDir, gotLogsDir)
+	}
+}
+
+func TestCAHotSwitchBypassesSystemCertPoolOnce(t *testing.T) {
+	// Prime crypto/x509's process-wide sync.Once system roots pool before installing a brand new CA.
+	_, _ = x509.SystemCertPool()
+
+	caPEM, caCert, _, srvLeaf := generateTestCAAndServerCert(t, "control.hotswitch.internal")
+	derSum := sha256.Sum256(caCert.Raw)
+	caB64Url := base64.RawURLEncoding.EncodeToString(derSum[:])
+
+	stateDir := t.TempDir()
+	caPath := filepath.Join(stateDir, "ca.crt")
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatalf("write ca.crt: %v", err)
+	}
+	t.Setenv("SSL_CERT_FILE", "")
+
+	cfg := tsnetConfig{
+		StateDir:    stateDir,
+		ControlHost: "control.hotswitch.internal",
+		ControlPort: 8444,
+		CACertPath:  caPath,
+		CASha256:    caB64Url,
+	}
+	if err := cfg.normalizeAndValidate(); err != nil {
+		t.Fatalf("normalize failed: %v", err)
+	}
+	if _, _, err := resolveAndInstallCA(context.Background(), cfg); err != nil {
+		t.Fatalf("resolveAndInstallCA failed: %v", err)
+	}
+
+	// Verify that Tailscale's tlsdial.Config trusts the newly installed CA even after SystemCertPool sync.Once.
+	tlsCfg := tlsdial.Config(nil, nil)
+	if tlsCfg == nil || tlsCfg.VerifyConnection == nil {
+		t.Fatalf("expected tlsdial.Config to provide VerifyConnection")
+	}
+	err := tlsCfg.VerifyConnection(tls.ConnectionState{
+		ServerName:       "control.hotswitch.internal",
+		PeerCertificates: []*x509.Certificate{srvLeaf, caCert},
+	})
+	if err != nil {
+		t.Fatalf("expected tlsdial VerifyConnection to trust hot-switched private CA, got: %v", err)
 	}
 }

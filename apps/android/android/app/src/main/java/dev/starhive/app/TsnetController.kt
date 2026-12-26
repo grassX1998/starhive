@@ -2,6 +2,8 @@ package dev.starhive.app
 
 import android.os.Build
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -34,17 +36,20 @@ class TsnetController(
     private val wipeStoredConfig: () -> Unit,
     private val engine: TsnetEngine = TsnetEngine(),
     private val caFetcher: (url: String, hostHeader: String, spkiPin: String) -> ByteArray = ::defaultFetchCaCert,
+    @Volatile private var networkInterfacesProvider: (() -> String?)? = null,
 ) {
     constructor(
         vault: IdentityVault,
         appContext: Any? = null,
         engine: TsnetEngine = TsnetEngine(ReflectionTsnetNativeBridge(appContext = appContext)),
+        networkInterfacesProvider: (() -> String?)? = null,
     ) : this(
         stateDir = vault.tsnetStateDir(),
         readStoredConfig = vault::readTsnetConfig,
         saveStoredConfig = vault::saveTsnetConfig,
         wipeStoredConfig = vault::wipeTsnetState,
         engine = engine,
+        networkInterfacesProvider = networkInterfacesProvider,
     )
 
     companion object {
@@ -68,6 +73,43 @@ class TsnetController(
 
         private fun formatHost(host: String): String =
             if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
+
+        internal fun buildInterfacesJsonFromLinkProperties(
+            ifName: String?,
+            mtu: Int,
+            linkAddresses: List<String>,
+            defaultGateway: String?,
+        ): String {
+            val cleanName = ifName?.trim().orEmpty()
+            val cleanAddrs = linkAddresses.map { it.trim() }.filter { it.isNotEmpty() }
+            if (cleanName.isEmpty() || cleanAddrs.isEmpty()) {
+                return "[]"
+            }
+            val arr = JSONArray()
+            arr.put(
+                JSONObject()
+                    .put("name", "lo")
+                    .put("index", 1)
+                    .put("mtu", 65536)
+                    .put("up", true)
+                    .put("addrs", JSONArray().put("127.0.0.1/8").put("::1/128")),
+            )
+            val addrArr = JSONArray()
+            cleanAddrs.forEach { addrArr.put(it) }
+            val activeObj = JSONObject()
+                .put("name", cleanName)
+                .put("index", 2)
+                .put("mtu", if (mtu > 0) mtu else 1500)
+                .put("up", true)
+                .put("addrs", addrArr)
+                .put("defaultRoute", true)
+            val cleanGw = defaultGateway?.trim().orEmpty()
+            if (cleanGw.isNotEmpty()) {
+                activeObj.put("gateway", cleanGw)
+            }
+            arr.put(activeObj)
+            return arr.toString()
+        }
 
         internal fun defaultFetchCaCert(url: String, hostHeader: String, spkiPin: String): ByteArray {
             val client = CryptoUtils.getPinnedOkHttpClient(
@@ -167,7 +209,7 @@ class TsnetController(
                 throw e
             }
             throw IllegalStateException(
-                "拉取私有 CA 证书失败（${formatHost(dialHost)}:$controlPort）：${formatSanitizedReason(e)}",
+                "拉取私有 CA 证书失败（${formatHost(dialHost)}:$controlPort，请检查网络连接或系统 VPN 是否放行控制面端口）：${formatSanitizedReason(e)}",
                 e,
             )
         }
@@ -209,6 +251,7 @@ class TsnetController(
         val goStartupTimeoutMs = timeoutMs.coerceIn(5_000L, 60_000L).toInt()
         synchronized(lock) {
             CryptoUtils.clearClientCache()
+            syncNetworkInterfacesNow()
             try {
                 engine.start(
                     TsnetStartConfig(
@@ -268,6 +311,7 @@ class TsnetController(
         }
 
         synchronized(lock) {
+            syncNetworkInterfacesNow()
             engine.start(
                 TsnetStartConfig(
                     stateDir = stateDir.absolutePath,
@@ -286,6 +330,22 @@ class TsnetController(
         return true
     }
 
+    /** Registers an optional callback to pull the current Android ConnectivityManager interface snapshot. */
+    fun setNetworkInterfacesProvider(provider: (() -> String?)?) {
+        networkInterfacesProvider = provider
+    }
+
+    /** Pushes the latest Android ConnectivityManager interface & default-route snapshot to Go netmon. */
+    fun updateNetworkInterfaces(interfacesJson: String) {
+        if (!isNativeAvailable()) return
+        runCatching { engine.setInterfacesJson(interfacesJson) }
+    }
+
+    private fun syncNetworkInterfacesNow() {
+        val snapshot = runCatching { networkInterfacesProvider?.invoke() }.getOrNull() ?: return
+        runCatching { engine.setInterfacesJson(snapshot) }
+    }
+
     /** Triggers immediate Tailscale socket rebind when returning to foreground. */
     fun rebind() {
         if (!isNativeAvailable()) return
@@ -293,6 +353,7 @@ class TsnetController(
         runCatching {
             bgExecutor.execute {
                 runCatching {
+                    syncNetworkInterfacesNow()
                     if (engine.status().running) {
                         engine.rebind()
                     }
@@ -302,12 +363,18 @@ class TsnetController(
     }
 
     /** Triggered by Android `ConnectivityManager.NetworkCallback` on Wi-Fi / 5G transitions. */
-    fun notifyNetworkChanged() {
+    fun notifyNetworkChanged(interfacesJson: String? = null) {
         if (!isNativeAvailable()) return
+        if (interfacesJson != null) {
+            updateNetworkInterfaces(interfacesJson)
+        }
         if (!tryConsumeRebindWindow()) return
         runCatching {
             bgExecutor.execute {
                 runCatching {
+                    if (interfacesJson == null) {
+                        syncNetworkInterfacesNow()
+                    }
                     if (engine.status().running) {
                         engine.notifyNetworkChanged()
                     }
@@ -364,8 +431,8 @@ class TsnetController(
         }
         val detail = lastStatus.diagnosticSummary().takeIf { it.isNotBlank() }
         throw IllegalStateException(
-            if (detail != null) "内嵌安全网络接入超时：$detail"
-            else "内嵌安全网络上线超时，请检查网络连接后重试",
+            if (detail != null) "内嵌安全网络接入超时（请检查网络连接或系统 VPN 是否放行控制面端口）：$detail"
+            else "内嵌安全网络上线超时，请检查网络连接或系统 VPN 是否放行控制面端口后重试",
         )
     }
 

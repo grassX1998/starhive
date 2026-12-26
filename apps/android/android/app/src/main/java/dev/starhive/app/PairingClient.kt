@@ -106,7 +106,7 @@ class PairingClient(
 
         internal fun formatNetworkFailureMessage(endpoint: PairingEndpoint, hasEmbeddedTsnet: Boolean = false): String =
             if (hasEmbeddedTsnet) {
-                "无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请检查手机网络连接后重试"
+                "已接入集群网络，但无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请确认服务端 Tailnet ACL 已放行 tag:starhive-client（client-minimal 基线）且系统 VPN 未拦截集群端口"
             } else {
                 "无法连接到配对节点 ${formatHost(endpoint.host)}:${endpoint.port}，请确认与电脑在同一局域网或已开启 Tailscale"
             }

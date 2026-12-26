@@ -22,10 +22,42 @@ const repoRoot = resolve(androidDir, '../..')
 export const TSNET_GO_DIR = join(androidDir, 'tsnet-go')
 export const DEFAULT_AAR_PATH = join(androidDir, 'android/app/libs/tsnet-go.aar')
 export const TSNET_ANDROID_TARGET = 'android/arm64'
+export const GOMOBILE_TARGET_TO_ABI = {
+  'android/arm64': 'arm64-v8a',
+  'android/amd64': 'x86_64',
+}
 export const TSNET_ANDROID_API = '26'
 export const TSNET_JAVA_PKG = 'dev.starhive.app.tsnet'
 export const TSNET_LDFLAGS = '-s -w -extldflags=-Wl,-z,max-page-size=16384'
 export const MIN_ELF_PAGE_ALIGN = 16384
+
+export function resolveTargetAbis(target = TSNET_ANDROID_TARGET) {
+  const parts = String(target)
+    .split(',')
+    .map(p => p.trim())
+    .filter(Boolean)
+  if (parts.length === 0) {
+    throw new Error('empty --target value (supported: android/arm64, android/amd64)')
+  }
+  const uniqueTargets = []
+  const abis = []
+  for (const part of parts) {
+    const abi = GOMOBILE_TARGET_TO_ABI[part]
+    if (!abi) {
+      throw new Error(
+        `unsupported --target "${part}" (supported: ${Object.keys(GOMOBILE_TARGET_TO_ABI).join(', ')})`,
+      )
+    }
+    if (!uniqueTargets.includes(part)) {
+      uniqueTargets.push(part)
+      abis.push(abi)
+    }
+  }
+  return {
+    normalizedTarget: uniqueTargets.join(','),
+    abis,
+  }
+}
 
 /**
  * 裁剪掉纯用户态 Android Client 不需要的 Tailscale 模块以显著缩小单 ABI AAR 体积，
@@ -62,6 +94,7 @@ export const TSNET_OMIT_TAGS = [
 export function parseBuildTsnetArgs(argv) {
   const opts = {
     out: DEFAULT_AAR_PATH,
+    target: TSNET_ANDROID_TARGET,
     force: false,
     verifyOnly: null,
   }
@@ -80,6 +113,8 @@ export function parseBuildTsnetArgs(argv) {
     }
     if (flag === '--out') {
       opts.out = resolve(repoRoot, val)
+    } else if (flag === '--target') {
+      opts.target = resolveTargetAbis(val).normalizedTarget
     } else if (flag === '--verify-elf-16k') {
       opts.verifyOnly = resolve(repoRoot, val)
     } else {
@@ -218,17 +253,25 @@ function extractZipEntries(zipBuf, filterFn) {
 
 export function verifyArchiveElf16kAlignment(archivePath, options = {}) {
   const fullPath = resolve(archivePath)
-  const requiredEntrySuffix = options.requiredEntrySuffix ?? null
+  const requiredSuffixes = []
+  if (options.requiredEntrySuffix) {
+    requiredSuffixes.push(options.requiredEntrySuffix)
+  }
+  if (Array.isArray(options.requiredEntrySuffixes)) {
+    for (const s of options.requiredEntrySuffixes) {
+      if (s && !requiredSuffixes.includes(s)) requiredSuffixes.push(s)
+    }
+  }
   const zipBuf = readFileSync(fullPath)
   const soEntries = extractZipEntries(zipBuf, name => name.toLowerCase().endsWith('.so'))
   if (soEntries.length === 0) {
     throw new Error(`No native .so libraries found in ${fullPath}`)
   }
-  if (requiredEntrySuffix) {
-    const matched = soEntries.some(e => e.name.endsWith(requiredEntrySuffix))
+  for (const suffix of requiredSuffixes) {
+    const matched = soEntries.some(e => e.name.endsWith(suffix))
     if (!matched) {
       throw new Error(
-        `Required native library ending with "${requiredEntrySuffix}" not found in ${fullPath}`,
+        `Required native library ending with "${suffix}" not found in ${fullPath}`,
       )
     }
   }
@@ -260,9 +303,10 @@ function collectSourceFiles(dir) {
   return files.sort()
 }
 
-export function computeTsnetSourceHash(goDir = TSNET_GO_DIR) {
+export function computeTsnetSourceHash(goDir = TSNET_GO_DIR, target = TSNET_ANDROID_TARGET) {
+  const { normalizedTarget } = resolveTargetAbis(target)
   const hash = createHash('sha256')
-  hash.update(`target=${TSNET_ANDROID_TARGET}\n`)
+  hash.update(`target=${normalizedTarget}\n`)
   hash.update(`androidapi=${TSNET_ANDROID_API}\n`)
   hash.update(`javapkg=${TSNET_JAVA_PKG}\n`)
   hash.update(`ldflags=${TSNET_LDFLAGS}\n`)
@@ -277,10 +321,11 @@ export function computeTsnetSourceHash(goDir = TSNET_GO_DIR) {
   return hash.digest('hex')
 }
 
-export function buildGomobileBindArgs(outPath) {
+export function buildGomobileBindArgs(outPath, target = TSNET_ANDROID_TARGET) {
+  const { normalizedTarget } = resolveTargetAbis(target)
   return [
     'bind',
-    `-target=${TSNET_ANDROID_TARGET}`,
+    `-target=${normalizedTarget}`,
     `-androidapi=${TSNET_ANDROID_API}`,
     `-javapkg=${TSNET_JAVA_PKG}`,
     `-tags=${TSNET_OMIT_TAGS.join(',')}`,
@@ -314,10 +359,11 @@ export function verifyTsnetGoTailscaleVersion(
 export async function buildTsnetAar(options = {}) {
   const outPath = resolve(options.out ?? DEFAULT_AAR_PATH)
   const goDir = resolve(options.goDir ?? TSNET_GO_DIR)
+  const { normalizedTarget, abis } = resolveTargetAbis(options.target ?? TSNET_ANDROID_TARGET)
   const force = Boolean(options.force)
   verifyTsnetGoTailscaleVersion(goDir)
   const stampPath = `${outPath}.input-sha256`
-  const inputHash = computeTsnetSourceHash(goDir)
+  const inputHash = computeTsnetSourceHash(goDir, normalizedTarget)
 
   if (!force && existsSync(outPath) && existsSync(stampPath)) {
     const existingStamp = readFileSync(stampPath, 'utf8').trim()
@@ -328,7 +374,7 @@ export async function buildTsnetAar(options = {}) {
   }
 
   await mkdir(dirname(outPath), { recursive: true })
-  const args = buildGomobileBindArgs(outPath)
+  const args = buildGomobileBindArgs(outPath, normalizedTarget)
   const gomobileBin = process.env.GOMOBILE_BIN?.trim() || 'gomobile'
 
   execFileSync(gomobileBin, args, {
@@ -343,7 +389,9 @@ export async function buildTsnetAar(options = {}) {
 
   // Enforce Android 15+ 16 KB ELF page alignment gate on the built AAR before caching it.
   try {
-    verifyArchiveElf16kAlignment(outPath, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' })
+    verifyArchiveElf16kAlignment(outPath, {
+      requiredEntrySuffixes: abis.map(abi => `${abi}/libgojni.so`),
+    })
   } catch (err) {
     await rm(outPath, { force: true })
     throw err
@@ -368,13 +416,14 @@ if (isCli) {
   const parsed = parseBuildTsnetArgs(process.argv.slice(2))
   if (parsed === undefined) {
     process.stdout.write(
-      'Usage: node apps/android/scripts/build-tsnet-aar.mjs [--out <path>] [--force] [--verify-elf-16k <aar-or-apk>]\n',
+      'Usage: node apps/android/scripts/build-tsnet-aar.mjs [--out <path>] [--target android/arm64|android/amd64] [--force] [--verify-elf-16k <aar-or-apk>]\n',
     )
     process.exit(0)
   }
   if (parsed.verifyOnly) {
+    const { abis } = resolveTargetAbis(parsed.target)
     const res = verifyArchiveElf16kAlignment(parsed.verifyOnly, {
-      requiredEntrySuffix: 'arm64-v8a/libgojni.so',
+      requiredEntrySuffixes: abis.map(abi => `${abi}/libgojni.so`),
     })
     const summary = res.checked
       .map(c => `${c.name}(${c.loadAlignments.map(a => `0x${a.toString(16)}`).join(',')})`)

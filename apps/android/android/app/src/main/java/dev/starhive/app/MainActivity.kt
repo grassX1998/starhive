@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -274,6 +275,9 @@ class MainActivity : AppCompatActivity() {
 
         vault = IdentityVault(applicationContext)
         tsnetController = TsnetController(vault, applicationContext)
+        tsnetController.setNetworkInterfacesProvider {
+            collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
+        }
         if (vault.isPaired()) {
             tsnetController.ensureStartedFromVaultAsync()
         }
@@ -506,19 +510,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun collectActiveNetworkInterfacesJson(
+        cm: ConnectivityManager?,
+        network: Network? = null,
+        linkProperties: LinkProperties? = null,
+    ): String? {
+        val lp = linkProperties ?: runCatching {
+            val target = network ?: cm?.activeNetwork ?: return@runCatching null
+            cm?.getLinkProperties(target)
+        }.getOrNull() ?: return null
+
+        val addrs = lp.linkAddresses.mapNotNull { la ->
+            val hostAddr = la.address?.hostAddress?.substringBefore('%')?.trim()
+            if (hostAddr.isNullOrEmpty()) null else "$hostAddr/${la.prefixLength}"
+        }
+        val defaultGateway = lp.routes
+            .firstOrNull { it.isDefaultRoute && it.hasGateway() }
+            ?.gateway
+            ?.hostAddress
+            ?.substringBefore('%')
+            ?.trim()
+        val mtu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) lp.mtu else 1500
+        return TsnetController.buildInterfacesJsonFromLinkProperties(
+            ifName = lp.interfaceName,
+            mtu = mtu,
+            linkAddresses = addrs,
+            defaultGateway = defaultGateway,
+        )
+    }
+
     private fun registerNetworkRoamingCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                tsnetController.notifyNetworkChanged()
+                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
             }
 
             override fun onLost(network: Network) {
-                tsnetController.notifyNetworkChanged()
+                tsnetController.notifyNetworkChanged("[]")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                tsnetController.notifyNetworkChanged(
+                    collectActiveNetworkInterfacesJson(cm, network = network, linkProperties = linkProperties),
+                )
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                tsnetController.notifyNetworkChanged()
+                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
             }
         }
         runCatching {
