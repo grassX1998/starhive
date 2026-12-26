@@ -12,6 +12,7 @@ import {
   type HostAgentStateBoard,
   type SourceTrust,
   type TaskApplyCopyResponse,
+  type TaskBlueprintRef,
   type TaskConfirmationCategory,
   type TaskCreateWorkspaceMode,
   type TaskDeliveryOverride,
@@ -195,6 +196,7 @@ export interface HostToolsBackend {
     recyclePolicy?: TaskRecyclePolicy
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
+    blueprintRef?: TaskBlueprintRef
     autoEventChainDepth?: number
   }): Promise<{
     deviceId?: string
