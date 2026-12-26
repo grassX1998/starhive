@@ -8,6 +8,7 @@ import {
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskBlueprintRef,
   type TaskDeliveryOverride,
   type TaskFindingMeta,
   type TaskIntent,
@@ -89,6 +90,7 @@ export interface HostCreateTaskInput {
   recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
   findingMeta?: TaskFindingMeta
+  blueprintRef?: TaskBlueprintRef
   sourceTrust?: SourceTrust
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]

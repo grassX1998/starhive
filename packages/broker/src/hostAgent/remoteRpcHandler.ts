@@ -12,6 +12,7 @@ import { listChatMetas, patchChatMeta, readChatMeta, type ChatMeta } from '../ch
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
+import { parseBlueprintRef } from './blueprintRefPrompt.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   canAccessRemoteDeviceWorkspace,
@@ -282,6 +283,10 @@ export class HostRemoteRpcHandler {
         body.recyclePolicy === 'manual'
           ? { recyclePolicy: body.recyclePolicy }
           : {}),
+        ...(() => {
+          const bp = parseBlueprintRef(body.blueprintRef)
+          return bp.ok && bp.value !== undefined ? { blueprintRef: bp.value } : {}
+        })(),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {

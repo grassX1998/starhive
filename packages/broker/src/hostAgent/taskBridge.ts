@@ -19,7 +19,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import typ
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
-import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
+import { buildBlueprintRefPromptBlock } from './blueprintRefPrompt.js'; import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
@@ -420,23 +420,21 @@ export class HostTaskBridge {
     const cardGuidance = /\b(ask_question|AskUserQuestion)\b|原生问题卡/i.test(input.prompt)
       ? ''
       : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围或破坏性变更，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
-    const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
+    const blueprintBlock = input.blueprintRef !== undefined ? await buildBlueprintRefPromptBlock({ brokerRoot: this.deps.brokerRoot, targetProjectPath: normalizedProj, blueprintRef: input.blueprintRef }) : null
+    const initialText = `# ${input.title}\n\n${blueprintBlock !== null ? `${blueprintBlock}\n\n` : ''}${input.prompt}${cardGuidance}`
     const commonBody = {
-      opId: `host-${randomUUID().slice(0, 12)}`,
-      projectPath: normalizedProj,
-      engine,
+      opId: `host-${randomUUID().slice(0, 12)}`, projectPath: normalizedProj, engine, workspaceMode: resolved.workspaceMode,
       ...(input.title.trim().length > 0 ? { title: input.title.trim().slice(0, 200) } : {}),
-      workspaceMode: resolved.workspaceMode,
-      ...(baseRef !== undefined ? { baseRef } : {}),
-      ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
-      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}),
-      ...(resolved.readonly ? { readonly: true } : {}),
+      ...(baseRef !== undefined ? { baseRef } : {}), ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
+      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}), ...(resolved.readonly ? { readonly: true } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
       ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       taskIntent: resolved.taskIntent, ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
-      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}), ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
+      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
+      ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
+      ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0 ? { taintSources: input.taintSources } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
       clientProto: 3 as const,

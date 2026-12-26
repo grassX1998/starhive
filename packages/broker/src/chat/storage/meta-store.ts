@@ -53,7 +53,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'sourceTrust', 'taintSources', 'stagingDrafts',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'blueprintRef', 'sourceTrust', 'taintSources', 'stagingDrafts',
 ] as const
 
 export interface PersistHostMetaOptions {

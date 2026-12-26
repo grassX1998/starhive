@@ -27,6 +27,7 @@ import {
   chatTaskWorkspaceSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskCreateWorkspaceModeSchema,
   taskDeliveryModeSchema,
   taskEmptyRepoStrategySchema,
@@ -35,6 +36,7 @@ import {
   taskIntentSchema,
   taskLocalMergeStrategySchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -49,11 +51,13 @@ export {
   TASK_RECYCLE_POLICIES,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskDeliveryModeSchema,
   taskFindingMetaSchema,
   taskFindingSeveritySchema,
   taskIntentSchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -173,6 +177,8 @@ export const taskCreateBodyObjectSchema = z
     recyclePolicy: taskRecyclePolicySchema.optional(),
     /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
     findingMeta: taskFindingMetaSchema.optional(),
+    /** 二次派发补修/后续任务的蓝图防忘引用（Broker 解析并在首轮 Prompt 头部注入 ≤400 字只读提示块）。 */
+    blueprintRef: taskBlueprintRefSchema.optional(),
     /** 来源信任级别（trusted / untrusted）；untrusted 或携带 taintSources 时强制锁定只读 Plan。 */
     sourceTrust: sourceTrustSchema.optional(),
     /** 外部污点来源列表（非空时强制锁定只读 Plan）。 */
