@@ -124,7 +124,7 @@ describe('loopGuards 纯函数契约', () => {
       maxSteps: 50,
       maxDurationMs: 300_000,
       durationSoftRemainingMs: 45_000,
-      maxEffectiveTokens: 250_000,
+      maxEffectiveTokens: 400_000,
       maxOutputTokens: 48_000,
     })
     const eventDefault = resolveHostAgentTurnBudget('event', {})
@@ -132,7 +132,7 @@ describe('loopGuards 纯函数契约', () => {
       maxSteps: 20,
       maxDurationMs: 120_000,
       durationSoftRemainingMs: 25_000,
-      maxEffectiveTokens: 100_000,
+      maxEffectiveTokens: 200_000,
       maxOutputTokens: 20_000,
     })
     const overridden = resolveHostAgentTurnBudget('user', {
@@ -532,7 +532,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(res.tailText).toBe('')
   })
 
-  it('整轮墙钟耗时预算：临近阈值注入软提醒，超限时在步边界触发 budget_exceeded 无工具收尾', async () => {
+  it('整轮墙钟耗时预算：临近阈值注入软提醒，超限后 Grace Step 仍调工具时触发 budget_exceeded 无工具收尾', async () => {
     let clock = 1_000
     let step = 0
     const requests: LlmStreamRequest[] = []
@@ -561,6 +561,11 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
         step += 1
         if (step === 1) return toolUseResponse('c1', 'a', { i: 1 })
         if (step === 2) return toolUseResponse('c2', 'b', { i: 2 })
+        if (step === 3) {
+          // Grace Step 保留完整 toolSchemas，若仍企图调工具则拦截并进入无工具收尾
+          expect(req.tools.map(t => t.name)).toEqual(['a', 'b'])
+          return toolUseResponse('c3', 'a', { i: 3 })
+        }
         expect(req.tools).toEqual([])
         return {
           text: '耗时预算收尾总结。',
@@ -574,6 +579,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(res.stopKind).toBe('budget_exceeded')
     expect(res.stopDetail).toContain('最大耗时预算')
     expect(res.usage.durationMs).toBe(310_000)
+    expect(res.toolCalls).toHaveLength(2)
     expect(res.text).toBe('耗时预算收尾总结。')
     // 第 1 步后已耗时 260s（剩余 40s <= 45s），应向第 2 步注入软提醒
     const step2ToolResult = requests[1]!.messages.find(m => m.role === 'user_tool_results')
@@ -583,7 +589,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     ).toBe(true)
   })
 
-  it('累计有效 Token 预算：高缓存命中不误杀，有效 Token 达 80% 软提醒并超限时 budget_exceeded 收尾', async () => {
+  it('累计有效 Token 预算：高缓存命中不误杀，80% 软提醒，超限后 Grace Step 仍调工具时 budget_exceeded 收尾', async () => {
     let step = 0
     const requests: LlmStreamRequest[] = []
     const openaiRoute: ResolvedHostLlmRoute = { ...TEST_ROUTE, protocol: 'openai-chat' }
@@ -618,11 +624,16 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
           }
         }
         if (step === 3) {
-          // 累计有效突破 100k -> budget_exceeded
+          // 累计有效突破 100k -> 退出主循环进入 Grace Step
           return {
             ...toolUseResponse('c3', 't1', { n: 3 }),
             usage: { inputTokens: 20_000, cacheReadTokens: 0, outputTokens: 2_000 },
           }
+        }
+        if (step === 4) {
+          // Grace Step 保留完整 toolSchemas；模型仍企图调工具 -> 拦截并标记 budget_exceeded
+          expect(req.tools.map(t => t.name)).toEqual(['t1', 't2'])
+          return toolUseResponse('c4', 't2', { n: 4 })
         }
         expect(req.tools).toEqual([])
         return {
@@ -636,6 +647,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
 
     expect(res.stopKind).toBe('budget_exceeded')
     expect(res.stopDetail).toContain('有效 Token 预算上限')
+    expect(res.toolCalls).toHaveLength(3)
     expect(res.text).toBe('有效 Token 超限收尾。')
     // 第 1 步高缓存命中不应触发软提醒
     const step2Results = requests[1]!.messages.find(m => m.role === 'user_tool_results')
@@ -651,6 +663,116 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
         lastStep2Result.results[0]?.content.includes('有效 Token / 输出消耗已达预算'),
     ).toBe(true)
   })
+
+  it('首步冷启动 effective_tokens 超限不硬截断，仅注入软提醒并允许继续消费工具结果', async () => {
+    const { logger, warn } = makeLogger()
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '后台同步' }],
+      tools: [makeReadTool('check', async () => ({ text: 'synced-ok' }))],
+      signal: new AbortController().signal,
+      budget: { maxEffectiveTokens: 100_000 },
+      logger,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step === 1) {
+          // 首步冷启动：cacheWriteTokens=130k 直接突破 100k，但不应硬截断
+          return {
+            ...toolUseResponse('c1', 'check', { id: 1 }),
+            usage: { inputTokens: 10_000, cacheWriteTokens: 130_000, outputTokens: 3_000 },
+          }
+        }
+        // Step 2 仍携带完整 toolSchemas（保住 Step 1 刚写入的 Prompt Cache）
+        expect(req.tools.map(t => t.name)).toEqual(['check'])
+        return {
+          text: '已完成后台同步检查。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 500, cacheReadTokens: 140_000, outputTokens: 200 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('normal')
+    expect(res.stopDetail).toBeUndefined()
+    expect(res.steps).toBe(2)
+    expect(res.text).toBe('已完成后台同步检查。')
+    expect(warn).not.toHaveBeenCalled()
+    // 第 1 步超标时仅注入软提醒，不注入强制收尾指令
+    const step2ToolResult = requests[1]!.messages.find(m => m.role === 'user_tool_results')
+    expect(
+      step2ToolResult?.role === 'user_tool_results' &&
+        step2ToolResult.results[0]?.content.includes('首步冷启动有效 Token 已达预算上限'),
+    ).toBe(true)
+    expect(
+      requests[1]!.messages.some(m => m.role === 'user' && m.content.includes('【系统收尾指令】')),
+    ).toBe(false)
+  })
+
+  it.each(['effective_tokens', 'duration'] as const)(
+    '预算超限（%s）后进入保留 toolSchemas 的 Grace Step，模型自然收尾时标记 normal 不误挂拦截条',
+    async exceedMode => {
+      const { logger, warn } = makeLogger()
+      let clock = 1_000
+      let step = 0
+      const requests: LlmStreamRequest[] = []
+      const res = await runHostAgentLoop({
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        origin: 'event',
+        route: TEST_ROUTE,
+        systemPrefix: 'SYS',
+        initialMessages: [{ role: 'user', content: '巡检状态' }],
+        tools: [
+          makeReadTool('probe', async input => {
+            if (exceedMode === 'duration') clock += 70_000
+            return { text: `ok-${String(input.n)}` }
+          }),
+        ],
+        signal: new AbortController().signal,
+        nowMs: () => clock,
+        budget: { maxEffectiveTokens: 100_000, maxDurationMs: 120_000, durationSoftRemainingMs: 25_000 },
+        logger,
+        streamImpl: async (_route, req) => {
+          requests.push({ ...req, messages: [...req.messages] })
+          step += 1
+          if (step <= 2) {
+            return {
+              ...toolUseResponse(`c${step}`, 'probe', { n: step }),
+              usage:
+                exceedMode === 'effective_tokens'
+                  ? { inputTokens: 60_000, outputTokens: 1_000 }
+                  : { inputTokens: 1_000, outputTokens: 100 },
+            }
+          }
+          // Step 3 为 Grace Step：保留 toolSchemas、无强制收尾提示，模型直接自然收尾
+          expect(req.tools.map(t => t.name)).toEqual(['probe'])
+          expect(
+            req.messages.some(m => m.role === 'user' && m.content.includes('【系统收尾指令】')),
+          ).toBe(false)
+          return {
+            text: '巡检完毕，无异常。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 300, cacheReadTokens: 100_000, outputTokens: 60 },
+          }
+        },
+      })
+
+      expect(res.stopKind).toBe('normal')
+      expect(res.stopDetail).toBeUndefined()
+      expect(res.steps).toBe(3)
+      expect(res.text).toBe('巡检完毕，无异常。')
+      expect(warn).not.toHaveBeenCalled()
+    },
+  )
 
   it('换参高频同工具停滞检测：event 连续 4 步软提醒、6 步熔断为 loop_broken', async () => {
     let step = 0

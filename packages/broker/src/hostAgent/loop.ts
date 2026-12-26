@@ -251,6 +251,8 @@ export async function runHostAgentLoop(
   let breakReason: LoopBreakReason | undefined
   let stopKind: HostAgentStopKind = 'normal'
   let stopDetail: string | undefined
+  let budgetExceeded = false
+  let pendingBudgetDetail: string | undefined
   let maxTokensContinued = false
 
   /** 执行单步流式 LLM 请求（自动承接轮次级重试与中止快照）。 */
@@ -482,6 +484,7 @@ export async function runHostAgentLoop(
             budget: turnBudget,
             durationSoftReminded,
             tokenSoftReminded,
+            steps,
           })
 
     if (!batch.abortedMidTools && !options.signal.aborted) {
@@ -517,8 +520,8 @@ export async function runHostAgentLoop(
     }
 
     if (budgetEval !== null && budgetEval.exceeded) {
-      stopKind = 'budget_exceeded'
-      stopDetail = budgetEval.detail
+      budgetExceeded = true
+      pendingBudgetDetail = budgetEval.detail
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
       break
     }
@@ -533,10 +536,11 @@ export async function runHostAgentLoop(
   }
 
   // 退出主循环且末步执行了工具：
-  // 1) 若非熔断/预算超限（正常用满 maxSteps 工具执行步数），先允许 1 步正常消费末步 tool_result（仍带 toolSchemas）；
-  // 2) 若为 loop_broken / budget_exceeded 或超额拦截，注入 buildForcedSummaryPrompt 并以 tools: [] 强制收尾。
+  // 1) 若非熔断（用满 maxSteps 或触发预算超限），先允许 1 步带 toolSchemas 的 Grace Step 消费末步 tool_result（兼保 Prompt Cache）；
+  //    模型自然收尾按 normal 结束，仅当仍企图发起工具调用时标记 max_steps / budget_exceeded；
+  // 2) 若为 loop_broken 或 Grace Step 超额拦截，注入 buildForcedSummaryPrompt 并以 tools: [] 强制收尾。
   if (!options.signal.aborted && lastStepHadTools) {
-    let needForcedSummary = stopKind === 'loop_broken' || stopKind === 'budget_exceeded'
+    let needForcedSummary = stopKind === 'loop_broken'
     if (!needForcedSummary) {
       const graceInvoked = await invokeLlmStep(toolSchemas, true)
       if (graceInvoked.aborted) return buildResult(true, stopKind, stopDetail)
@@ -557,7 +561,12 @@ export async function runHostAgentLoop(
       } else {
         accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
         lastStopReason = response.stopReason
-        stopKind = 'max_steps'
+        if (budgetExceeded) {
+          stopKind = 'budget_exceeded'
+          stopDetail = pendingBudgetDetail
+        } else {
+          stopKind = 'max_steps'
+        }
         needForcedSummary = true
       }
     }
