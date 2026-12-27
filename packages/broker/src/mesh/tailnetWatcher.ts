@@ -8,7 +8,7 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
-import { filterNonLoopbackIps, isLoopbackIp } from '../tailnet.js'
+import { filterLanIps, isLoopbackIp } from '../tailnet.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import type { LocalWebService } from './localWeb.js'
 import type { MtlsPeerPool } from './peerPool.js'
@@ -186,7 +186,7 @@ export class TailnetWatcher {
   }
 }
 
-/** 构造并上报本机 NS4 Presence：保留上次持久化非回环 Tailnet IP，并严格过滤 lanIps 中的回环地址。 */
+/** 构造并上报本机 NS4 Presence：保留上次持久化非回环 Tailnet IP，并严格过滤 lanIps 中的回环、Tailnet、链路本地与通配符地址。 */
 export async function publishBrokerSelfPresence(input: {
   deviceId: string
   workspace: WorkspaceRuntime
@@ -214,7 +214,7 @@ export async function publishBrokerSelfPresence(input: {
   await input.workspace.updateSelfPresence({
     ...(effectiveTailnetIp !== undefined ? { tailnetIp: effectiveTailnetIp } : {}),
     ...(effectiveTailnetName !== undefined ? { tailnetName: effectiveTailnetName } : {}),
-    lanIps: filterNonLoopbackIps(input.boundHosts),
+    lanIps: filterLanIps(input.boundHosts),
     peerPort: input.peerPort,
     hostname: input.hostname,
     os: input.os,

@@ -124,7 +124,7 @@ class LocalProxyServer(
                     node.webPort == active.webPort
                 ) {
                     activeMatch = node
-                } else if (node.isLan) {
+                } else if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
                     lan.add(node)
                 } else {
                     tailnet.add(node)
@@ -500,7 +500,7 @@ class LocalProxyServer(
 
     private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): okhttp3.OkHttpClient {
         val tlsProxyInfo = tsnetController?.ensureTlsProxy()
-        if (node.isLan) {
+        if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
             return CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = node.spkiPin,
                 wsMode = wsMode,
@@ -515,7 +515,7 @@ class LocalProxyServer(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,
             tlsProxyInfo = tlsProxyInfo,
-            useTsnetRoute = proxyConfig != null,
+            useTsnetRoute = NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(node, proxyConfig != null),
             fallbackProxyConfig = proxyConfig,
             connectTimeoutSec = 8L,
         )

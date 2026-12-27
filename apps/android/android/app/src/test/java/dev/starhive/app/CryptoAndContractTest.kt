@@ -521,6 +521,119 @@ class CryptoAndContractTest {
     }
 
     @Test
+    fun networkAddressClassifierHandlesTailnetLinkLocalAndLoopbackBoundaries() {
+        val belowCgnat = listOf(100, 63, 255, 255).joinToString(".")
+        val aboveCgnat = listOf(100, 128, 0, 0).joinToString(".")
+        assertFalse(NetworkAddressClassifier.isTailnetIp(belowCgnat))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("100.64.0.0"))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("100.64.0.3"))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("100.127.255.255"))
+        assertFalse(NetworkAddressClassifier.isTailnetIp(aboveCgnat))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("::ffff:100.64.0.3"))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("fd7a:115c:a1e0::1"))
+        assertTrue(NetworkAddressClassifier.isTailnetIp("[FD7A:115C:A1E0::2]"))
+        assertFalse(NetworkAddressClassifier.isTailnetIp("192.168.1.50"))
+
+        assertTrue(NetworkAddressClassifier.isLinkLocalIp("169.254.1.2"))
+        assertTrue(NetworkAddressClassifier.isLinkLocalIp("fe80::1%eth0"))
+        assertFalse(NetworkAddressClassifier.isLinkLocalIp("192.168.1.50"))
+
+        assertTrue(NetworkAddressClassifier.isLoopbackOrUnspecified("127.0.0.1"))
+        assertTrue(NetworkAddressClassifier.isLoopbackOrUnspecified("localhost"))
+        assertTrue(NetworkAddressClassifier.isLoopbackOrUnspecified("::1"))
+        assertTrue(NetworkAddressClassifier.isLoopbackOrUnspecified("0.0.0.0"))
+        assertTrue(NetworkAddressClassifier.isLoopbackOrUnspecified("::"))
+        assertFalse(NetworkAddressClassifier.isLoopbackOrUnspecified("192.168.1.50"))
+    }
+
+    @Test
+    fun buildOrderedOnlineWebNodesReclassifiesLegacyBrokerTailnetLanIpsAndHints() {
+        val pair = CryptoUtils.generateEd25519KeyPair()
+        val pin = "sha256//${"E".repeat(43)}="
+        fun makeSnap(tailnetIp: String?, lanIps: List<String>): JSONObject = JSONObject()
+            .put(
+                "ns1",
+                JSONObject()
+                    .put("workspaceId", "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa")
+                    .put(
+                        "members",
+                        JSONObject().put(
+                            "dev_node1",
+                            JSONObject().put(
+                                "data",
+                                JSONObject()
+                                    .put("deviceKind", "node")
+                                    .put("signPubKey", pair.pubKey)
+                                    .put("label", "Legacy Broker"),
+                            ),
+                        ),
+                    )
+                    .put("revoked", JSONObject()),
+            )
+            .put(
+                "ns4",
+                JSONObject().put(
+                    "dev_node1",
+                    JSONObject().put(
+                        "data",
+                        JSONObject()
+                            .put("webEnabled", true)
+                            .put("webBind", "tailnet")
+                            .put("webPort", 8443)
+                            .put("webServerPin", pin)
+                            .apply { if (tailnetIp != null) put("tailnetIp", tailnetIp) }
+                            .put("lanIps", JSONArray(lanIps)),
+                    ),
+                ),
+            )
+
+        // Legacy Broker advertising same Tailnet IP in both lanIps and tailnetIp -> single Tailnet endpoint (isLan=false)
+        val sameHostNodes = IdentityVault.buildOrderedOnlineWebNodes(
+            snap = makeSnap(tailnetIp = "100.64.0.3", lanIps = listOf("100.64.0.3")),
+            selfId = "dev_self_android",
+            hints = emptyList(),
+        )
+        assertEquals(1, sameHostNodes.size)
+        assertEquals("100.64.0.3", sameHostNodes[0].host)
+        assertFalse(sameHostNodes[0].isLan)
+
+        // Legacy Broker with Tailnet IP only in lanIps + real LAN IP + misclassified PairingWebHint
+        val mixedNodes = IdentityVault.buildOrderedOnlineWebNodes(
+            snap = makeSnap(tailnetIp = null, lanIps = listOf("100.64.0.3", "169.254.1.2", "0.0.0.0", "192.168.1.88")),
+            selfId = "dev_self_android",
+            hints = listOf(PairingWebHint("100.64.0.9", 8443, pin, isLan = true)),
+        )
+        assertEquals(3, mixedNodes.size)
+        assertEquals("192.168.1.88", mixedNodes[0].host)
+        assertTrue(mixedNodes[0].isLan)
+        assertEquals("100.64.0.3", mixedNodes[1].host)
+        assertFalse(mixedNodes[1].isLan)
+        assertEquals("100.64.0.9", mixedNodes[2].host)
+        assertFalse(mixedNodes[2].isLan)
+    }
+
+    @Test
+    fun shouldUseEmbeddedTsnetRouteAndOrderCandidateNodesCoverAllNetworkMatrices() {
+        val pin = "sha256//${"F".repeat(43)}="
+        val realLan = UpstreamNodeEndpoint("dev_1", "Node", "192.168.1.50", 8443, pin, isLan = true)
+        val cleanTailnet = UpstreamNodeEndpoint("dev_1", "Node", "100.64.0.3", 8443, pin, isLan = false)
+        val mislabeledTailnet = UpstreamNodeEndpoint("dev_1", "Node", "100.64.0.3", 8443, pin, isLan = true)
+
+        // 1. Pure Tailnet + embedded tsnet -> tsnet
+        assertTrue(NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(cleanTailnet, hasEmbeddedTsnetProxy = true))
+        // 2. Mislabeled Tailnet (isLan=true) + embedded tsnet -> still tsnet
+        assertTrue(NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(mislabeledTailnet, hasEmbeddedTsnetProxy = true))
+        // 3. Real LAN + embedded tsnet -> direct LAN first
+        assertFalse(NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(realLan, hasEmbeddedTsnetProxy = true))
+        // 4. Tailnet + external system Tailscale VPN (no embedded tsnet proxy) -> direct
+        assertFalse(NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(cleanTailnet, hasEmbeddedTsnetProxy = false))
+
+        // orderCandidateNodes places real LAN before mislabeled Tailnet
+        val ordered = LocalProxyServer.orderCandidateNodes(listOf(mislabeledTailnet, realLan), active = null)
+        assertEquals(listOf(realLan, mislabeledTailnet), ordered)
+    }
+
+    @Test
     fun verifyCaCertSha256AcceptsMatchingDerAndPemAndRejectsMismatch() {
         val pemBytes = TEST_CA_PEM.toByteArray(Charsets.UTF_8)
         val cert = CertificateFactory.getInstance("X.509")

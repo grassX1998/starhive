@@ -285,8 +285,11 @@ class PairingClient(
 
         try {
             val parsed = decodePairingToken(rawToken)
-            val remoteLanEndpoints = filterRemoteEndpoints(parsed.lanEndpoints)
-            val remoteTailnetEndpoints = filterRemoteEndpoints(parsed.endpoints)
+            val (misclassifiedTailnet, remoteLanEndpoints) = filterRemoteEndpoints(parsed.lanEndpoints)
+                .partition { NetworkAddressClassifier.isTailnetIp(it.host) }
+            val seenTailnet = HashSet<String>()
+            val remoteTailnetEndpoints = (filterRemoteEndpoints(parsed.endpoints) + misclassifiedTailnet)
+                .filter { seenTailnet.add("${it.host}:${it.port}") }
             if (remoteLanEndpoints.isEmpty() && remoteTailnetEndpoints.isEmpty()) {
                 synchronized(pollLock) {
                     if (pairSeq.get() == seq) {
@@ -468,7 +471,8 @@ class PairingClient(
         val out = ArrayList<PairingWebHint>()
         for (ep in lanEndpoints) {
             val wp = ep.webPort ?: continue
-            out.add(PairingWebHint(host = ep.host, webPort = wp, webServerPin = pin, isLan = true))
+            val isLan = !NetworkAddressClassifier.isTailnetIp(ep.host)
+            out.add(PairingWebHint(host = ep.host, webPort = wp, webServerPin = pin, isLan = isLan))
         }
         for (ep in tailnetEndpoints) {
             val wp = ep.webPort ?: continue

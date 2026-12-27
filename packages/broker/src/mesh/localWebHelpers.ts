@@ -12,6 +12,7 @@ import {
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
+import { isLinkLocalIp, isTailnetIp, isWildcardBindIp } from '../tailnet.js'
 
 const NODE_CONFIG_VERSION = 1
 
@@ -34,16 +35,6 @@ export function isLoopbackAdvertiseHost(host: string): boolean {
 const IGNORED_LAN_IFACE_PATTERN =
   /^(?:lo\d*|docker\d*|br-|veth|virbr|utun\d*|tailscale\d*|wg\d*|tun\d*|tap\d*|cni|flannel|kube-)/i
 
-function isTailnetCgnatIpv4(ip: string): boolean {
-  const parts = ip.split('.').map(Number)
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false
-  return parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127
-}
-
-function isLinkLocalIpv4(ip: string): boolean {
-  return ip.startsWith('169.254.')
-}
-
 /**
  * 收集本机可用局域网 IPv4 地址（排除回环、链路本地、Tailnet 100.64.0.0/10 与容器/隧道虚拟网卡），
  * 最多返回 2 个候选地址以控制二维码载荷体积。
@@ -64,8 +55,9 @@ export function collectLanIpv4Hosts(
       if (
         ip === '' ||
         isLoopbackAdvertiseHost(ip) ||
-        isLinkLocalIpv4(ip) ||
-        isTailnetCgnatIpv4(ip) ||
+        isLinkLocalIp(ip) ||
+        isTailnetIp(ip) ||
+        isWildcardBindIp(ip) ||
         seen.has(ip)
       ) {
         continue
@@ -110,7 +102,16 @@ export function buildPairingEndpoints(input: {
   const seenLan = new Set<string>(endpoints.map(e => e.host))
   for (const raw of input.lanIps) {
     const ip = raw.trim()
-    if (ip === '' || isLoopbackAdvertiseHost(ip) || seenLan.has(ip)) continue
+    if (
+      ip === '' ||
+      isLoopbackAdvertiseHost(ip) ||
+      isTailnetIp(ip) ||
+      isLinkLocalIp(ip) ||
+      isWildcardBindIp(ip) ||
+      seenLan.has(ip)
+    ) {
+      continue
+    }
     if (filterLanByPeerBound && !peerBound.includes(ip)) continue
     seenLan.add(ip)
     lanEndpoints.push(toEp(ip))
