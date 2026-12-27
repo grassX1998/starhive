@@ -1,7 +1,9 @@
+import { stat } from 'node:fs/promises'
+
 import type { ChatStallLevel, ChatStreamEvent, ChatSummary, TaskIntent } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
-import { loadChatState, readChatMeta, type ChatMeta } from '../log.js'
+import { chatPaths, listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../log.js'
 import type { ReconstructedChat } from '../storage/state-reducer.js'
 import type {
   ChatActivitySnapshot,
@@ -86,6 +88,55 @@ export function observeChatActivityEvent(
   return { summaryDirty: false }
 }
 
+/**
+ * 冷启动/重连水合内存态活跃度：以 `events.jsonl` mtimeMs（钳位至 `<= nowMs`）保留真实最后落盘时间，
+ * 避免 Broker 自动更新重连后将 20m 卡死计时重置为 `nowMs`；不覆盖已由实时流更新的活跃时间。
+ */
+export async function hydrateChatActivityFromState(
+  root: string,
+  runtime: ChatRuntime,
+  meta: ChatMeta,
+  state: Pick<ReconstructedChat, 'turnState' | 'runningTools' | 'lastSeq'>,
+  nowMs: number,
+): Promise<boolean> {
+  if (state.turnState !== 'running') return false
+  const metaUpdatedMs = Date.parse(meta.updatedAt)
+  const fallbackMs = Number.isFinite(metaUpdatedMs) ? Math.min(metaUpdatedMs, nowMs) : nowMs
+  const eventsStat = await stat(chatPaths(root, meta.chatId).eventsPath).catch(() => null)
+  const diskActivityMs =
+    eventsStat !== null && Number.isFinite(eventsStat.mtimeMs)
+      ? Math.min(eventsStat.mtimeMs, nowMs)
+      : fallbackMs
+
+  let hydrated = false
+  if (runtime.runningSinceMs === null) {
+    runtime.runningSinceMs = Math.min(fallbackMs, diskActivityMs)
+    hydrated = true
+  }
+  if (runtime.lastActivityAtMs === null) {
+    runtime.lastActivityAtMs = diskActivityMs
+    runtime.lastActivityKind ??= 'hydrated'
+    hydrated = true
+  }
+  if (runtime.currentTurnId === null) {
+    runtime.currentTurnId = `t${state.lastSeq}`
+    hydrated = true
+  }
+  if (state.runningTools.size > 0) {
+    for (const [id, tool] of state.runningTools) {
+      if (!runtime.activeTools.has(id)) {
+        runtime.activeTools.set(id, formatToolLabel(tool.name, tool.summary))
+        hydrated = true
+      }
+    }
+    if (runtime.activeTools.size > 0 && runtime.activeToolSummary === null) {
+      runtime.activeToolSummary = truncateSummary([...runtime.activeTools.values()].join(', '))
+      hydrated = true
+    }
+  }
+  return hydrated
+}
+
 /** 读取内存态活跃度快照（非 running 时返回 undefined）。 */
 export function buildChatActivitySnapshot(
   runtime: ChatRuntime | undefined,
@@ -143,6 +194,7 @@ export interface StallWatchdogDeps {
   now: () => Date
   runtimes: Map<string, ChatRuntime>
   knownTurnStates: Map<string, string>
+  runtimeFor?: (chatId: string) => ChatRuntime
   isStopping: () => boolean
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   onStallStateChanged: (chatId: string) => void
@@ -165,6 +217,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   const probedTurns = new Set<string>()
   let timer: NodeJS.Timeout | null = null
   let scanning = false
+  let initialDiskScanDone = false
 
   const inspectChat =
     deps.inspectChat ??
@@ -217,6 +270,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         deps.onStallStateChanged(chatId)
       }
       return
+    }
+    if (runtime.runningSinceMs === null || runtime.lastActivityAtMs === null) {
+      await hydrateChatActivityFromState(deps.root, runtime, meta, state, nowMs)
     }
     if (runtime.runningSinceMs === null) runtime.runningSinceMs = nowMs
     if (runtime.lastActivityAtMs === null) runtime.lastActivityAtMs = runtime.runningSinceMs
@@ -281,6 +337,19 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       const candidateIds = new Set<string>()
       for (const [chatId, state] of deps.knownTurnStates) if (state === 'running') candidateIds.add(chatId)
       for (const [chatId, runtime] of deps.runtimes) if (runtime.runningSinceMs !== null) candidateIds.add(chatId)
+      if (!initialDiskScanDone) {
+        initialDiskScanDone = true
+        const metas = await listChatMetas(deps.root).catch(() => [])
+        for (const meta of metas) {
+          if (deps.isStopping()) break
+          if (meta.closedAt !== undefined || meta.archived === true || candidateIds.has(meta.chatId)) continue
+          const inspected = await inspectChat(meta.chatId)
+          if (inspected === null || inspected.state.turnState !== 'running') continue
+          deps.knownTurnStates.set(meta.chatId, 'running')
+          if (!deps.runtimes.has(meta.chatId)) deps.runtimeFor?.(meta.chatId)
+          candidateIds.add(meta.chatId)
+        }
+      }
       for (const chatId of candidateIds) {
         if (deps.isStopping()) break
         await scanOneChat(chatId, nowMs)

@@ -29,6 +29,8 @@ export interface MissionTaskSignal {
   deviceId?: string
   event: MissionTaskEventKind
   reason?: string
+  /** 任务回合已终止（如 interrupted / host_restart）且不会再产生后续输出时置 true，触发立即失败/暂停。 */
+  terminal?: boolean
   remoteStatus?: TaskRemoteStatus
   at?: string
 }
@@ -60,7 +62,7 @@ export interface CreateMissionStageTaskResult {
 }
 
 export interface MissionRunnerNotification {
-  kind: 'mission_paused' | 'mission_completed' | 'mission_cancelled' | 'stage_dispatched'
+  kind: 'mission_paused' | 'mission_completed' | 'mission_cancelled' | 'stage_dispatched' | 'stage_stalled'
   missionChatId: string
   ownerBotId?: string
   ownerPlanChatId?: string
