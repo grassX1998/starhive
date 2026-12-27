@@ -577,6 +577,7 @@ describe('HostCanvasTaskPreview', () => {
     expect(onPreviewStageTask).toHaveBeenCalledWith({
       chatId: 'stagechat001',
       projectPath: '/workspace/starhive',
+      workspaceTarget: 'project',
     })
 
     // 点击暂停控制按钮调用 missionControl 并同步状态

@@ -1,4 +1,4 @@
-import type { MissionStage, MissionStageStatus } from '@starhive/protocol'
+import type { MissionStage, MissionStageStatus, MissionStageWorkspaceTarget } from '@starhive/protocol'
 import type { KeyboardEvent, ReactNode } from 'react'
 
 import styles from './MissionBoard.module.css'
@@ -9,14 +9,34 @@ import {
   formatStageDuration,
   formatTimeGateWaitHint,
   getStagePrTag,
+  getStageWorkspaceTargetBadge,
+  resolveStageWorkspaceTarget,
+  type StageWorkspaceBadgeTone,
 } from './missionBoardHelpers'
 
 export interface MissionStageNodeProps {
   stage: MissionStage
   selected: boolean
+  isCrossWorkspace?: boolean
   taskArchived?: boolean
   onSelect: (stageId: string) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
+}
+
+function workspaceBadgeClass(tone: StageWorkspaceBadgeTone): string {
+  switch (tone) {
+    case 'botUi':
+      return `${styles.wsBadge} ${styles.wsBadgeBotUi}`
+    case 'deviceWs':
+      return `${styles.wsBadge} ${styles.wsBadgeDeviceWs}`
+    default:
+      return `${styles.wsBadge} ${styles.wsBadgeProject}`
+  }
 }
 
 function stageStatusClass(status: MissionStageStatus): string {
@@ -169,6 +189,7 @@ function StageStatusIcon({
 export function MissionStageNode({
   stage,
   selected,
+  isCrossWorkspace = false,
   taskArchived = false,
   onSelect,
   onOpenStageTask,
@@ -176,6 +197,8 @@ export function MissionStageNode({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const workspaceTarget = resolveStageWorkspaceTarget(stage)
+  const wsBadge = getStageWorkspaceTargetBadge(stage, isCrossWorkspace)
   const isVerify = stage.kind === 'verify'
   const isTimeGate = stage.kind === 'time_gate'
   const isInplaceBackoff = stage.status === 'pending' && Boolean(stage.waitingHolderChatId)
@@ -205,6 +228,7 @@ export function MissionStageNode({
       className={`${styles.stageNode} ${stageStatusClass(stage.status)}${isVerify ? ` ${styles.stageNodeVerify}` : ''}${isTimeGate ? ` ${styles.stageNodeTimeGate}` : ''}${isInplaceBackoff ? ` ${styles.stageNodeBackoff}` : ''}${selected ? ` ${styles.stageNodeSelected}` : ''}`}
       data-stage-id={stage.id}
       data-stage-kind={stage.kind ?? 'execute'}
+      data-workspace-target={workspaceTarget}
       data-testid={`mission-stage-${stage.id}`}
       aria-pressed={selected}
       onClick={() => onSelect(stage.id)}
@@ -228,6 +252,15 @@ export function MissionStageNode({
       </span>
 
       <span className={styles.nodeMeta}>
+        {wsBadge !== null ? (
+          <span
+            className={workspaceBadgeClass(wsBadge.tone)}
+            title={wsBadge.title}
+            data-testid={`mission-stage-workspace-badge-${stage.id}`}
+          >
+            {wsBadge.label}
+          </span>
+        ) : null}
         {isVerify ? (
           <>
             <span
@@ -305,6 +338,7 @@ export function MissionStageNode({
                 chatId: stage.chatId!,
                 projectPath: stage.projectPath,
                 ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                workspaceTarget,
               })
             }}
           >

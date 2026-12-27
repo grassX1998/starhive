@@ -501,7 +501,12 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               activeChatIds={activeMissionChatIds}
               onDataChange={setLiveMissionData}
               onOpenStageTask={target => {
-                if (loaded && !activeMissionChatIds.has(target.chatId)) return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
+                const isHiddenWorkspace =
+                  target.workspaceTarget === 'device_workspace' || target.workspaceTarget === 'bot_ui'
+                const canCheckArchive = !isHiddenWorkspace || props.allDeviceChats !== undefined
+                if (loaded && canCheckArchive && !activeMissionChatIds.has(target.chatId)) {
+                  return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
+                }
                 const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })

@@ -1,4 +1,6 @@
 import {
+  isBotUiWorkspacePath,
+  isHiddenDeviceWorkspacePath,
   isMissionStageSatisfied,
   type ChatSummary,
   type MissionAcceptanceCriterion,
@@ -6,6 +8,7 @@ import {
   type MissionProgress,
   type MissionStage,
   type MissionStageStatus,
+  type MissionStageWorkspaceTarget,
   type MissionTimeGate,
   type MissionVerificationPolicy,
   type MissionVerifyTier,
@@ -534,4 +537,106 @@ export function collectMissionVerifySummary(
     }
   }
   return { status: 'standard', p2Count: 0 }
+}
+
+export type StageWorkspaceBadgeTone = 'project' | 'deviceWs' | 'botUi'
+
+export interface StageWorkspaceBadge {
+  label: string
+  tone: StageWorkspaceBadgeTone
+  title: string
+}
+
+function projectDisplayName(projectPath: string): string {
+  const normalized = projectPath.replace(/[\\/]+$/, '')
+  const idx = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+  const base = idx >= 0 ? normalized.slice(idx + 1) : normalized
+  return base || '业务项目'
+}
+
+/** 归一化解析阶段的工作区目标（优先显式字段，兼容历史账本路径识别）。 */
+export function resolveStageWorkspaceTarget(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): MissionStageWorkspaceTarget {
+  if (stage.workspaceTarget !== undefined) return stage.workspaceTarget
+  if (isBotUiWorkspacePath(stage.projectPath)) return 'bot_ui'
+  if (isHiddenDeviceWorkspacePath(stage.projectPath)) return 'device_workspace'
+  return 'project'
+}
+
+/** 判断当前 Mission 是否涉及多工作区类型或多业务项目。 */
+export function isCrossWorkspaceMission(
+  stages: readonly Pick<MissionStage, 'workspaceTarget' | 'projectPath' | 'kind'>[],
+): boolean {
+  const projectPaths = new Set<string>()
+  for (const stage of stages) {
+    if (stage.kind === 'time_gate') continue
+    const target = resolveStageWorkspaceTarget(stage)
+    if (target !== 'project') return true
+    const normalized = stage.projectPath.replace(/[\\/]+$/, '')
+    if (normalized) projectPaths.add(normalized)
+  }
+  return projectPaths.size > 1
+}
+
+/**
+ * 返回阶段节点与抽屉的工作区徽标：
+ * - `bot_ui` -> 「Bot UI」
+ * - `device_workspace` -> 「设备工作区」
+ * - `project` -> 仅跨工作区/多项目 Mission 展示紧凑项目名，单项目保持极简。
+ */
+export function getStageWorkspaceTargetBadge(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+  isCrossWorkspace: boolean,
+): StageWorkspaceBadge | null {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') {
+    return { label: 'Bot UI', tone: 'botUi', title: 'Bot UI 工作区（归属 Bot 私有目录）' }
+  }
+  if (target === 'device_workspace') {
+    return { label: '设备工作区', tone: 'deviceWs', title: '设备工作区（托管内部目录）' }
+  }
+  if (!isCrossWorkspace) return null
+  const name = projectDisplayName(stage.projectPath)
+  return { label: name, tone: 'project', title: `业务项目：${name}` }
+}
+
+/**
+ * 安全脱敏的工作区位置展示文案：
+ * 严禁在前端裸露 `<brokerRoot>/state/...` 或 `<brokerRoot>/bot-workspaces/...` 物理路径。
+ */
+export function formatStageWorkspaceLocation(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') return 'Bot UI 工作区（归属 Bot 私有目录）'
+  if (target === 'device_workspace') return '设备工作区（托管内部目录）'
+  if (isBotUiWorkspacePath(stage.projectPath)) return 'Bot UI 工作区（归属 Bot 私有目录）'
+  if (isHiddenDeviceWorkspacePath(stage.projectPath)) return '设备工作区（托管内部目录）'
+  return projectDisplayName(stage.projectPath)
+}
+
+/** 格式化阶段执行模式与推进策略（如 `inplace · completed`）。 */
+export function formatStageExecutionMode(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath' | 'workspaceMode' | 'advanceOn' | 'kind'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  const mode =
+    stage.workspaceMode ??
+    (stage.kind === 'verify'
+      ? 'readonly'
+      : target === 'device_workspace' || target === 'bot_ui'
+        ? 'inplace'
+        : 'worktree')
+  return `${mode} · ${stage.advanceOn}`
+}
+
+/** 详情抽屉底部下钻按钮的语义文案。 */
+export function getStageOpenTaskLabel(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') return '打开 Bot UI 会话'
+  if (target === 'device_workspace') return '打开设备任务会话'
+  return '打开子任务会话'
 }
