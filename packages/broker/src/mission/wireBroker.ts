@@ -506,6 +506,8 @@ export function createBrokerMissionService(
     ...(input.assertBotTargetAllowed !== undefined
       ? { assertBotTargetAllowed: input.assertBotTargetAllowed }
       : {}),
+    isActiveHostedBot: botId =>
+      input.getBotManager()?.listHostedBots().some(b => b.id === botId) ?? false,
     ...(input.onPlanRecyclePolicyChanged !== undefined
       ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
       : {}),

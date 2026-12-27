@@ -125,7 +125,8 @@ export async function handleProposeMission(
   }
 
   const title = asOptionalString(args.title)
-  const projectPath = asOptionalString(args.projectPath) ?? parentMeta.projectPath
+  const hasProjectStage = stages.some(s => (s.workspaceTarget ?? 'project') === 'project')
+  const projectPath = asOptionalString(args.projectPath) ?? (hasProjectStage ? parentMeta.projectPath : undefined)
   const maxStageFailures = asOptionalNumber(args.maxStageFailures)
   const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
 

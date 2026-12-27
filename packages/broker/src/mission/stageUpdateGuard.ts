@@ -3,6 +3,7 @@ import {
   missionAcceptanceCriterionSchema,
   resolveMissionStageAdvanceOn,
   resolveMissionStagePrompt,
+  resolveMissionStageWorkspaceMode,
   validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
   type MissionAcceptanceCriterion,
@@ -83,6 +84,7 @@ export function isStageDefinitionEqual(
 ): boolean {
   return (
     (existing.kind ?? 'execute') === (incoming.kind ?? 'execute') &&
+    (existing.workspaceTarget ?? 'project') === (incoming.workspaceTarget ?? 'project') &&
     existing.title === incoming.title &&
     existing.description === incoming.description &&
     existing.prompt === resolveMissionStagePrompt(incoming) &&
@@ -96,19 +98,24 @@ export function isStageDefinitionEqual(
     existing.branch === incoming.branch &&
     existing.engine === incoming.engine &&
     existing.model === incoming.model &&
-    existing.workspaceMode === incoming.workspaceMode &&
+    existing.workspaceMode === resolveMissionStageWorkspaceMode(incoming) &&
     existing.autoApplyCopy === incoming.autoApplyCopy &&
     existing.deviceId === incoming.deviceId
   )
 }
 
 function buildPendingStage(input: MissionStageInput, nowIso: string): MissionStage {
+  if (input.projectPath === undefined || input.projectPath.trim().length === 0) {
+    throw new BrokerRequestError('BAD_REQUEST', `阶段 ${input.id} 缺少已解析的 projectPath`)
+  }
+  const workspaceMode = resolveMissionStageWorkspaceMode(input)
   return {
     id: input.id,
     ...(input.kind !== undefined ? { kind: input.kind } : {}),
     title: input.title,
     ...(input.description !== undefined ? { description: input.description } : {}),
     prompt: resolveMissionStagePrompt(input),
+    ...(input.workspaceTarget !== undefined ? { workspaceTarget: input.workspaceTarget } : {}),
     projectPath: input.projectPath,
     dependsOn: input.dependsOn ? [...input.dependsOn] : [],
     ...(input.allowParallelRoot !== undefined
@@ -122,7 +129,7 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
     ...(input.engine !== undefined ? { engine: input.engine } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+    ...(workspaceMode !== undefined ? { workspaceMode } : {}),
     ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
     ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
     failureCount: 0,
@@ -240,17 +247,21 @@ export function planMissionStageUpdates(
   }
 
   const dag = validateMissionStagesDag(
-    syncedIncoming.map(stage => ({
-      id: stage.id,
-      dependsOn: stage.dependsOn ?? [],
-      ...(stage.kind !== undefined ? { kind: stage.kind } : {}),
-      projectPath: stage.projectPath,
-      ...(stage.workspaceMode !== undefined ? { workspaceMode: stage.workspaceMode } : {}),
-      ...(stage.allowParallelRoot !== undefined
-        ? { allowParallelRoot: stage.allowParallelRoot }
-        : {}),
-      ...(stage.deliveryOverride !== undefined ? { deliveryOverride: stage.deliveryOverride } : {}),
-    })),
+    syncedIncoming.map(stage => {
+      const workspaceMode = resolveMissionStageWorkspaceMode(stage)
+      return {
+        id: stage.id,
+        dependsOn: stage.dependsOn ?? [],
+        ...(stage.kind !== undefined ? { kind: stage.kind } : {}),
+        ...(stage.workspaceTarget !== undefined ? { workspaceTarget: stage.workspaceTarget } : {}),
+        ...(stage.projectPath !== undefined ? { projectPath: stage.projectPath } : {}),
+        ...(workspaceMode !== undefined ? { workspaceMode } : {}),
+        ...(stage.allowParallelRoot !== undefined
+          ? { allowParallelRoot: stage.allowParallelRoot }
+          : {}),
+        ...(stage.deliveryOverride !== undefined ? { deliveryOverride: stage.deliveryOverride } : {}),
+      }
+    }),
     current.deliveryOverride !== undefined
       ? { missionDeliveryOverride: current.deliveryOverride }
       : undefined,

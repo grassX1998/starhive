@@ -5,6 +5,7 @@ export interface MissionDagStageLike {
   dependsOn: readonly string[]
   kind?: 'execute' | 'verify' | 'time_gate'
   title?: string
+  workspaceTarget?: 'project' | 'device_workspace' | 'bot_ui'
   projectPath?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   allowParallelRoot?: boolean
