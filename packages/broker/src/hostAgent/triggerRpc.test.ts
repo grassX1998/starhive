@@ -13,6 +13,9 @@ import {
 import { BotManager } from '../bot/manager.js'
 import type { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import type { GitManager } from '../git/runner.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import { DeviceRuntimeServices } from './deviceRuntimeServices.js'
 import { HostAgentManager } from './manager.js'
 import { MOCK_HOST_ROUTE, makeFakeHostChat, useTempRoots } from './testFixtures.js'
 
@@ -256,6 +259,28 @@ describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board c
     } finally {
       botManager.dispose()
       deviceHost.stop()
+    }
+  })
+
+  it('rejects retired hostAgent.triggers.* in DeviceRuntimeServices.dispatch while keeping hostAgent.memory.inspect', async () => {
+    const root = makeRoot()
+    const runtime = new DeviceRuntimeServices({
+      brokerRoot: root,
+      hostname: 'dev-box',
+      getChat: () => makeFakeHostChat([]),
+      git: {} as GitManager,
+    })
+
+    try {
+      for (const op of ['hostAgent.triggers.list', 'hostAgent.triggers.cancel'] as const) {
+        await expect(runtime.dispatch(op, {})).rejects.toSatisfy(
+          (err: unknown) => err instanceof BrokerRequestError && err.code === 'UNSUPPORTED_BY_DEVICE',
+        )
+      }
+      const mem = await runtime.dispatch('hostAgent.memory.inspect', {})
+      expect(mem).toBeDefined()
+    } finally {
+      runtime.stop()
     }
   })
 })

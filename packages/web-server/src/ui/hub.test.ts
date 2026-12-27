@@ -150,7 +150,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('rejects retired hostAgent chat RPCs while allowing hostAgent.memory.* device diagnostics', async () => {
+  it('rejects retired hostAgent.* RPCs with PROTOCOL_UNSUPPORTED while allowing hostAgent.memory.* device diagnostics', async () => {
     const router = makeRouter({
       request: vi.fn(async (_deviceId: string, op: string) => {
         if (op === 'hostAgent.memory.inspect') {
@@ -163,16 +163,14 @@ describe('MeshUiHub protocol feature gates & events', () => {
     const ws = new FakeWebSocket()
     hub.attach(ws as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
 
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'retired-1',
-        op: 'hostAgent.send',
-        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' },
-      }),
-      false,
-    )
+    const retiredReqs = [
+      { id: 'retired-send', op: 'hostAgent.send', body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' } },
+      { id: 'retired-trg-list', op: 'hostAgent.triggers.list', body: { deviceId: 'dev-1' } },
+      { id: 'retired-trg-cancel', op: 'hostAgent.triggers.cancel', body: { deviceId: 'dev-1', triggerId: 'trg-1' } },
+    ]
+    for (const req of retiredReqs) {
+      ws.emit('message', JSON.stringify({ t: 'req', ...req }), false)
+    }
     ws.emit(
       'message',
       JSON.stringify({
@@ -185,14 +183,18 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const retired = ws.sent.find(m => (m as { id?: string }).id === 'retired-1') as {
-      ok: boolean
-      error?: { code: string }
+    for (const req of retiredReqs) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === req.id) as {
+        ok: boolean
+        error?: { code: string; message: string }
+      }
+      expect(res?.ok).toBe(false)
+      expect(res?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
+      expect(res?.error?.message).toContain('bot.rpc')
     }
     const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
     }
-    expect(retired?.error?.code).toBe('BAD_REQUEST')
     expect(mem?.ok).toBe(true)
     expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()
@@ -395,6 +397,37 @@ describe('MeshUiHub protocol feature gates & events', () => {
         id: 'req-oversize',
         ok: false,
         error: expect.objectContaining({ code: 'BAD_REQUEST' }),
+      }),
+    )
+    hub.close()
+  })
+
+  it('rejects chat.subscribe with PROTOCOL_UNSUPPORTED when chat.v2 is not negotiated', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const router = makeRouter({ request: requestMock })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, [])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'r-sub',
+        op: 'chat.subscribe',
+        body: { deviceId: 'dev-1', chatId: 'chat12345678', fromSeq: 0 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'r-sub',
+        ok: false,
+        error: expect.objectContaining({ code: 'PROTOCOL_UNSUPPORTED' }),
       }),
     )
     hub.close()
