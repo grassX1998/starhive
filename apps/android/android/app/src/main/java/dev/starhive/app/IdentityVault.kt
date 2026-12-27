@@ -142,13 +142,22 @@ class IdentityVault(private val context: Context) {
                 if (webPort !in 1..65535) continue
 
                 val presencePin = presence.optString("webServerPin")
+                val tailnetCandidates = ArrayList<String>(2)
 
                 // 1. LAN IPs first (direct low-latency path when on same Wi-Fi/subnet)
                 val lanArr = presence.optJSONArray("lanIps")
                 if (lanArr != null) {
                     for (i in 0 until lanArr.length()) {
                         val lanHost = lanArr.optString(i, "").trim()
-                        if (lanHost.isEmpty() || PairingClient.isLoopbackHost(lanHost)) continue
+                        if (NetworkAddressClassifier.isLoopbackOrUnspecified(lanHost) ||
+                            NetworkAddressClassifier.isLinkLocalIp(lanHost)
+                        ) {
+                            continue
+                        }
+                        if (NetworkAddressClassifier.isTailnetIp(lanHost)) {
+                            tailnetCandidates.add(lanHost)
+                            continue
+                        }
                         val key = "$lanHost:$webPort"
                         if (seenHosts.add(key)) {
                             val pinned = resolveNodeSpkiPin(
@@ -157,22 +166,21 @@ class IdentityVault(private val context: Context) {
                                 signPubKey = signPubKey,
                             )
                             lanResult.add(
-                                UpstreamNodeEndpoint(
-                                    deviceId = nodeId,
-                                    label = label,
-                                    host = lanHost,
-                                    webPort = webPort,
-                                    spkiPin = pinned,
-                                    isLan = true,
-                                ),
+                                UpstreamNodeEndpoint(nodeId, label, lanHost, webPort, pinned, isLan = true),
                             )
                         }
                     }
                 }
 
-                // 2. Tailnet IP (via embedded tsnet or external Tailscale)
-                val tailnetHost = presence.optString("tailnetIp").trim()
-                if (tailnetHost.isNotEmpty() && !PairingClient.isLoopbackHost(tailnetHost)) {
+                // 2. Tailnet IP (via embedded tsnet or external Tailscale; also catches legacy Broker lanIps)
+                val primaryTailnet = presence.optString("tailnetIp").trim()
+                if (primaryTailnet.isNotEmpty()) tailnetCandidates.add(0, primaryTailnet)
+                for (tailnetHost in tailnetCandidates) {
+                    if (NetworkAddressClassifier.isLoopbackOrUnspecified(tailnetHost) ||
+                        NetworkAddressClassifier.isLinkLocalIp(tailnetHost)
+                    ) {
+                        continue
+                    }
                     val key = "$tailnetHost:$webPort"
                     if (seenHosts.add(key)) {
                         val pinned = resolveNodeSpkiPin(
@@ -181,14 +189,7 @@ class IdentityVault(private val context: Context) {
                             signPubKey = signPubKey,
                         )
                         tailnetResult.add(
-                            UpstreamNodeEndpoint(
-                                deviceId = nodeId,
-                                label = label,
-                                host = tailnetHost,
-                                webPort = webPort,
-                                spkiPin = pinned,
-                                isLan = false,
-                            ),
+                            UpstreamNodeEndpoint(nodeId, label, tailnetHost, webPort, pinned, isLan = false),
                         )
                     }
                 }
@@ -196,18 +197,23 @@ class IdentityVault(private val context: Context) {
 
             // Append pairing hints if NS4 presence had not yet propagated when snapshot was issued
             for (hint in hints) {
-                if (PairingClient.isLoopbackHost(hint.host)) continue
+                if (NetworkAddressClassifier.isLoopbackOrUnspecified(hint.host) ||
+                    NetworkAddressClassifier.isLinkLocalIp(hint.host)
+                ) {
+                    continue
+                }
                 val key = "${hint.host}:${hint.webPort}"
                 if (seenHosts.add(key)) {
+                    val effectiveIsLan = NetworkAddressClassifier.isEffectiveLanHost(hint.host, hint.isLan)
                     val ep = UpstreamNodeEndpoint(
                         deviceId = "hint-${hint.host}",
                         label = hint.host,
                         host = hint.host,
                         webPort = hint.webPort,
                         spkiPin = hint.webServerPin,
-                        isLan = hint.isLan,
+                        isLan = effectiveIsLan,
                     )
-                    if (hint.isLan) lanResult.add(ep) else tailnetResult.add(ep)
+                    if (effectiveIsLan) lanResult.add(ep) else tailnetResult.add(ep)
                 }
             }
             return lanResult + tailnetResult

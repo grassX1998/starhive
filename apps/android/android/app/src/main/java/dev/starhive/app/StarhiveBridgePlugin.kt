@@ -561,8 +561,10 @@ class StarhiveBridgePlugin(
         var tailnetIp: String? = null
         var hint: String? = null
 
+        val effectiveLan = node != null && NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)
+
         // 1. Check direct LAN endpoint first if active node is LAN
-        if (node != null && node.isLan) {
+        if (node != null && effectiveLan) {
             val started = System.nanoTime()
             val lanOk = runCatching {
                 Socket().use { s ->
@@ -583,7 +585,7 @@ class StarhiveBridgePlugin(
         if (!reachable && tsnetStatus != null && tsnetStatus.running) {
             mode = "embedded"
             tailnetIp = tsnetStatus.tailnetIp.takeIf { it.isNotBlank() }
-            if (node != null && !node.isLan && embeddedProxy != null) {
+            if (node != null && !effectiveLan && embeddedProxy != null) {
                 val started = System.nanoTime()
                 reachable = probeNodeViaPinnedClient(node, embeddedProxy)
                 if (reachable) {
@@ -656,10 +658,12 @@ class StarhiveBridgePlugin(
 
     private fun probeNodeViaPinnedClient(node: UpstreamNodeEndpoint, proxyConfig: TsnetProxyConfig): Boolean {
         return runCatching {
-            val client = CryptoUtils.getPinnedOkHttpClient(
+            val client = CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = node.spkiPin,
                 wsMode = false,
-                proxyConfig = proxyConfig,
+                tlsProxyInfo = tsnetController?.ensureTlsProxy(),
+                useTsnetRoute = true,
+                fallbackProxyConfig = proxyConfig,
                 connectTimeoutSec = 4L,
             )
             val hostFormatted = if (node.host.contains(':') && !node.host.startsWith('[')) "[${node.host}]" else node.host

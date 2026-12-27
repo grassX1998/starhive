@@ -11,6 +11,7 @@ import type { BrokerDirectReleaseService } from '../releases/index.js'
 import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { LocalWebService } from './localWeb.js'
+import { buildPairingEndpoints } from './localWebHelpers.js'
 import { DeviceRuntime } from './peerSession.js'
 
 describe('LocalWebService ephemeral fallback, loopback binding check & concurrency mutex', () => {
@@ -497,5 +498,25 @@ describe('LocalWebService ephemeral fallback, loopback binding check & concurren
       { host: '192.168.1.55', port: 8445 },
       { host: '10.0.0.8', port: 8445 },
     ])
+  })
+
+  it('buildPairingEndpoints filters Tailnet, link-local, loopback and wildcard IPs out of lanEndpoints', () => {
+    const res = buildPairingEndpoints({
+      lanIps: [
+        '127.0.0.1',
+        '100.64.0.9',
+        'fd7a:115c:a1e0::2',
+        '169.254.1.1',
+        'fe80::1',
+        '0.0.0.0',
+        '::',
+        '192.168.1.55',
+      ],
+      peerPort: 8445,
+      webPort: 8443,
+      boundHosts: ['192.168.1.55', '100.64.0.9'],
+    })
+    expect(res.endpoints).toEqual([])
+    expect(res.lanEndpoints).toEqual([{ host: '192.168.1.55', port: 8445, webPort: 8443 }])
   })
 })
