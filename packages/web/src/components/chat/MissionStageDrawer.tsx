@@ -3,6 +3,7 @@ import {
   type MissionAcceptanceCriterion,
   type MissionControlAction,
   type MissionStage,
+  type MissionStageWorkspaceTarget,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
@@ -15,17 +16,24 @@ import {
   formatInplaceBackoffHint,
   formatShortTimeLabel,
   formatStageDuration,
+  formatStageExecutionMode,
+  formatStageWorkspaceLocation,
   formatTimeGateRuleSummary,
+  getStageOpenTaskLabel,
   getStagePrTag,
+  getStageWorkspaceTargetBadge,
   missionStageStatusLabel,
+  resolveStageWorkspaceTarget,
   stageStatusTone,
   type SemanticTone,
+  type StageWorkspaceBadgeTone,
 } from './missionBoardHelpers'
 
 export interface MissionStageDrawerProps {
   open: boolean
   stage: MissionStage | null
   allStages: readonly MissionStage[]
+  isCrossWorkspace?: boolean
   acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   triggers: readonly TaskTriggerRecord[]
   stageTaskTitles?: Record<string, string>
@@ -40,7 +48,23 @@ export interface MissionStageDrawerProps {
     extra?: { stageId?: string; retryFailedStages?: boolean; reason?: string },
   ) => Promise<void>
   onOpenTriggerTask?: (targetChatId: string, targetDeviceId?: string) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
+}
+
+function workspaceBadgeClass(tone: StageWorkspaceBadgeTone): string {
+  switch (tone) {
+    case 'botUi':
+      return `${styles.wsBadge} ${styles.wsBadgeBotUi}`
+    case 'deviceWs':
+      return `${styles.wsBadge} ${styles.wsBadgeDeviceWs}`
+    default:
+      return `${styles.wsBadge} ${styles.wsBadgeProject}`
+  }
 }
 
 function badgeToneClass(tone: SemanticTone): string {
@@ -75,6 +99,7 @@ export function MissionStageDrawer({
   open,
   stage,
   allStages,
+  isCrossWorkspace = false,
   acceptanceCriteria,
   triggers,
   stageTaskTitles,
@@ -106,6 +131,11 @@ export function MissionStageDrawer({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const workspaceTarget = resolveStageWorkspaceTarget(stage)
+  const wsBadge = getStageWorkspaceTargetBadge(stage, isCrossWorkspace)
+  const wsLocation = formatStageWorkspaceLocation(stage)
+  const execMode = formatStageExecutionMode(stage)
+  const openTaskLabel = getStageOpenTaskLabel(stage)
   const isTimeGate = stage.kind === 'time_gate'
   const isInplaceBackoff = stage.status === 'pending' && Boolean(stage.waitingHolderChatId)
   const backoffHint = isInplaceBackoff ? formatInplaceBackoffHint(stage) : null
@@ -155,6 +185,15 @@ export function MissionStageDrawer({
           <h4 className={styles.drawerTitle}>{stage.title}</h4>
           <div className={styles.drawerSub}>
             <span className={badgeToneClass(tone)}>{missionStageStatusLabel(stage.status)}</span>
+            {wsBadge !== null ? (
+              <span
+                className={workspaceBadgeClass(wsBadge.tone)}
+                title={wsBadge.title}
+                data-testid="mission-drawer-workspace-badge"
+              >
+                {wsBadge.label}
+              </span>
+            ) : null}
             {stage.kind === 'verify' ? (
               <span className={styles.verifyKindTag} data-testid="mission-drawer-verify-kind">
                 测试验收
@@ -299,6 +338,18 @@ export function MissionStageDrawer({
           <span className={styles.dLabel}>元信息</span>
           <div className={styles.dKvGrid}>
             <div className={styles.dKv}>
+              <span>目标工作区</span>
+              <strong title={wsLocation} data-testid="mission-drawer-workspace-location">
+                {wsLocation}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
+              <span>执行模式</span>
+              <strong className={styles.dKvMono} data-testid="mission-drawer-exec-mode">
+                {execMode}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
               <span>推进条件</span>
               <strong>
                 {stage.advanceOn === 'pr_merged' ? 'PR 合并后推进' : '任务完成后推进'}
@@ -311,7 +362,7 @@ export function MissionStageDrawer({
             <div className={styles.dKv}>
               <span>分支</span>
               <strong className={styles.dKvMono} title={branchName ?? '-'}>
-                {branchName ?? '未创建'}
+                {branchName ?? (workspaceTarget === 'project' ? '未创建' : '原地执行')}
               </strong>
             </div>
             <div className={styles.dKv}>
@@ -442,10 +493,11 @@ export function MissionStageDrawer({
                   chatId: stage.chatId!,
                   projectPath: stage.projectPath,
                   ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                  workspaceTarget,
                 })
               }
             >
-              打开子任务会话
+              {openTaskLabel}
             </button>
           )
         ) : isTimeGate ? (

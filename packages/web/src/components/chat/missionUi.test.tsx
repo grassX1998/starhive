@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type {
-  ChatSummary,
-  DeviceSummary,
-  MissionGetResponse,
-  MissionStage,
+import {
+  DEFAULT_ENGINE,
+  type ChatSummary,
+  type DeviceSummary,
+  type MissionGetResponse,
+  type MissionStage,
 } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -18,6 +19,11 @@ import {
   formatStageDuration,
   MissionBoard,
 } from './MissionBoard'
+import {
+  formatStageWorkspaceLocation,
+  getStageWorkspaceTargetBadge,
+  isCrossWorkspaceMission,
+} from './missionBoardHelpers'
 
 afterEach(cleanup)
 
@@ -148,7 +154,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
   it('renders mission progress badge in sidebar and promotes paused/failed mission to attention', () => {
     const pausedMission: ChatSummary = {
       chatId: 'mission-paused-1',
-      engine: 'claude',
+      engine: DEFAULT_ENGINE,
       cwd: '/repo/starhive',
       mode: 'auto',
       turnState: 'idle',
@@ -351,6 +357,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(onOpenStageTask).toHaveBeenCalledWith({
       chatId: 'task-s2',
       projectPath: '/repo/starhive',
+      workspaceTarget: 'project',
     })
 
     // 点击节点 s1 切换抽屉并展示变更文件与打开子任务会话按钮
@@ -362,6 +369,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(onOpenStageTask).toHaveBeenCalledWith({
       chatId: 'task-s1',
       projectPath: '/repo/starhive',
+      workspaceTarget: 'project',
     })
 
     // 关闭抽屉后再点击节点重新展开
@@ -571,5 +579,166 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     fireEvent.click(screen.getByTestId('mission-stage-s-lock'))
     expect(screen.getByTestId('mission-drawer-backoff-badge').textContent).toBe('写锁退避等待')
     expect(screen.getByTestId('mission-drawer-inplace-backoff').textContent).toContain('holder-chat-88')
+  })
+
+  it.each([
+    {
+      name: 'single-project stage hides project badge',
+      stage: makeStage('p1', '单项目', [], { workspaceTarget: 'project', projectPath: '/repo/starhive' }),
+      cross: false,
+      badge: null,
+      location: 'starhive',
+    },
+    {
+      name: 'cross-workspace project stage shows compact project name',
+      stage: makeStage('p2', '主项目', [], { workspaceTarget: 'project', projectPath: '/repo/starhive' }),
+      cross: true,
+      badge: { label: 'starhive', tone: 'project', title: '业务项目：starhive' },
+      location: 'starhive',
+    },
+    {
+      name: 'device_workspace masks <brokerRoot>/state physical path',
+      stage: makeStage('d1', '设备配置', [], {
+        workspaceTarget: 'device_workspace',
+        projectPath: '/home/dev/.local/share/starhive-broker2/state/device-workspace',
+      }),
+      cross: true,
+      badge: { label: '设备工作区', tone: 'deviceWs', title: '设备工作区（托管内部目录）' },
+      location: '设备工作区（托管内部目录）',
+    },
+    {
+      name: 'bot_ui masks <brokerRoot>/bot-workspaces physical path',
+      stage: makeStage('b1', '面板页面', [], {
+        workspaceTarget: 'bot_ui',
+        projectPath: '/home/dev/.local/share/starhive-broker2/bot-workspaces/bot-alpha',
+      }),
+      cross: true,
+      badge: { label: 'Bot UI', tone: 'botUi', title: 'Bot UI 工作区（归属 Bot 私有目录）' },
+      location: 'Bot UI 工作区（归属 Bot 私有目录）',
+    },
+  ])('workspace helpers: $name', ({ stage, cross, badge, location }) => {
+    expect(getStageWorkspaceTargetBadge(stage, cross)).toEqual(badge)
+    expect(formatStageWorkspaceLocation(stage)).toBe(location)
+    expect(location).not.toContain('/state/')
+    expect(location).not.toContain('/bot-workspaces/')
+  })
+
+  it('renders cross-workspace badges, masks internal paths, and forwards workspaceTarget on drilldown', () => {
+    const devPath = '/home/dev/.local/share/starhive-broker2/state/device-workspace'
+    const botUiPath = '/home/dev/.local/share/starhive-broker2/bot-workspaces/bot-alpha'
+    const stages: MissionStage[] = [
+      makeStage('s-proj', '主仓接口', [], {
+        workspaceTarget: 'project',
+        projectPath: '/repo/starhive',
+        status: 'merged',
+        chatId: 'chat-proj',
+      }),
+      makeStage('s-dev', '设备脚本同步', ['s-proj'], {
+        workspaceTarget: 'device_workspace',
+        workspaceMode: 'inplace',
+        advanceOn: 'completed',
+        projectPath: devPath,
+        status: 'completed',
+        chatId: 'chat-dev',
+      }),
+      makeStage('s-ui', 'Bot 看板页面', ['s-proj'], {
+        workspaceTarget: 'bot_ui',
+        workspaceMode: 'inplace',
+        advanceOn: 'completed',
+        projectPath: botUiPath,
+        status: 'running',
+        chatId: 'chat-ui',
+      }),
+      makeStage('__verify__', '终态验收', ['s-dev', 's-ui'], {
+        kind: 'verify',
+        workspaceTarget: 'project',
+        advanceOn: 'completed',
+        projectPath: '/repo/starhive',
+        status: 'pending',
+      }),
+    ]
+    expect(isCrossWorkspaceMission(stages)).toBe(true)
+
+    const initial: MissionGetResponse = {
+      chatId: 'mission-xws',
+      title: '跨工作区编排验证',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证 project / device_workspace / bot_ui 跨工作区徽标与下钻',
+        phase: 'running',
+        milestones: [],
+        stages,
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 3,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 2,
+        totalStages: 4,
+        runningStages: 1,
+      },
+    }
+
+    const onOpenStageTask = vi.fn()
+    const { container } = render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-xws"
+        initialData={initial}
+        onOpenStageTask={onOpenStageTask}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-cross-workspace-badge').textContent).toBe('跨工作区')
+    expect(screen.getByTestId('mission-stage-s-proj').getAttribute('data-workspace-target')).toBe('project')
+    expect(screen.getByTestId('mission-stage-s-dev').getAttribute('data-workspace-target')).toBe('device_workspace')
+    expect(screen.getByTestId('mission-stage-s-ui').getAttribute('data-workspace-target')).toBe('bot_ui')
+
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-proj').textContent).toBe('starhive')
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-dev').textContent).toBe('设备工作区')
+    expect(screen.getByTestId('mission-stage-workspace-badge-s-ui').textContent).toBe('Bot UI')
+
+    // 默认聚焦 running 节点 s-ui：抽屉展示脱敏路径、执行模式与 Bot UI 会话按钮
+    expect(screen.getByTestId('mission-drawer-workspace-badge').textContent).toBe('Bot UI')
+    expect(screen.getByTestId('mission-drawer-workspace-location').textContent).toBe('Bot UI 工作区（归属 Bot 私有目录）')
+    expect(screen.getByTestId('mission-drawer-exec-mode').textContent).toBe('inplace · completed')
+    expect(screen.getByTestId('mission-drawer-open-task').textContent).toBe('打开 Bot UI 会话')
+
+    fireEvent.click(screen.getByTestId('mission-drawer-open-task'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'chat-ui',
+      projectPath: botUiPath,
+      workspaceTarget: 'bot_ui',
+    })
+
+    // 切换至 device_workspace 节点并触发下钻
+    fireEvent.click(screen.getByTestId('mission-stage-s-dev'))
+    expect(screen.getByTestId('mission-drawer-workspace-badge').textContent).toBe('设备工作区')
+    expect(screen.getByTestId('mission-drawer-workspace-location').textContent).toBe('设备工作区（托管内部目录）')
+    expect(screen.getByTestId('mission-drawer-open-task').textContent).toBe('打开设备任务会话')
+    fireEvent.click(screen.getByTestId('mission-stage-open-task-s-dev'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'chat-dev',
+      projectPath: devPath,
+      workspaceTarget: 'device_workspace',
+    })
+
+    // DOM 中绝不裸露内部物理路径
+    expect(container.textContent).not.toContain('/state/device-workspace')
+    expect(container.textContent).not.toContain('/bot-workspaces/')
   })
 })

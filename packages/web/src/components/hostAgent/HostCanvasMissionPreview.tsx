@@ -8,8 +8,8 @@ import type {
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
-import { basename } from '../../copy'
 import { formatMissionBadge, MissionBoard } from '../chat/MissionBoard'
+import { formatStageWorkspaceLocation } from '../chat/missionBoardHelpers'
 import { HostMissionStatusSidebar, type MissionStageTarget } from './HostMissionStatusSidebar'
 import previewStyles from './HostTaskPreview.module.css'
 import styles from './HostWorkspace.module.css'
@@ -267,9 +267,9 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           </div>
           <p
             className={previewStyles.missionGoalLine}
-            title={ledger?.goal ?? task.projectPath}
+            title={ledger?.goal ?? formatStageWorkspaceLocation({ projectPath: task.projectPath })}
           >
-            {ledger?.goal ?? basename(task.projectPath)}
+            {ledger?.goal ?? formatStageWorkspaceLocation({ projectPath: task.projectPath })}
           </p>
         </div>
 

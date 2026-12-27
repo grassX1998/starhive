@@ -362,6 +362,44 @@
     color: var(--err);
   }
 
+  .badgeCrossWs {
+    background: color-mix(in srgb, var(--pri) 13%, transparent);
+    color: var(--pri);
+    border: 1px solid color-mix(in srgb, var(--pri) 26%, transparent);
+  }
+
+  .wsBadge {
+    display: inline-flex;
+    align-items: center;
+    max-width: 120px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .wsBadgeBotUi {
+    background: color-mix(in srgb, var(--pri) 14%, transparent);
+    color: var(--pri);
+    border: 1px solid color-mix(in srgb, var(--pri) 28%, transparent);
+  }
+
+  .wsBadgeDeviceWs {
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+
+  .wsBadgeProject {
+    background: var(--side);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+
   /* =========================================================================
      Main Split Body: Top-to-Bottom Vertical DAG + Right Inspector Drawer
      ========================================================================= */
