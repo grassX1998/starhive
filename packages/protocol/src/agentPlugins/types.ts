@@ -34,8 +34,6 @@ export type EngineCompatLevel = (typeof ENGINE_COMPAT_LEVELS)[number]
 export const ENGINE_COMPAT_REASONS = {
   /** Codex 子代理无法限制工具：限制失效可能做出超出预期的修改，需用户确认。 */
   codexAgentTools: 'codex.agent.tool-restriction',
-  /** Claude 的 MCP 忽略单独的工作目录。 */
-  claudeMcpCwd: 'claude.mcp.cwd-ignored',
   /** Codex 不支持旧式 SSE 远程 MCP。 */
   codexMcpSse: 'codex.mcp.sse-unsupported',
   /** OpenCode 不支持旧式 SSE 远程 MCP。 */
@@ -69,7 +67,7 @@ export interface AgentCompatItemView {
 }
 
 export interface NpmPackageSpec {
-  /** URL 编码后的 npm 包名（例如 `@anthropic-ai%2Fclaude-code-linux-x64`）。 */
+  /** URL 编码后的 npm 包名（例如 `@openai%2Fcodex`）。 */
   pkg: string
   /** 某些包按版本后缀分平台（例如 Codex 的 `-linux-x64`）。 */
   versionSuffix: string
@@ -197,7 +195,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md' | 'omo-md'
+export type AgentSubagentSchemaKind = 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md' | 'omo-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean

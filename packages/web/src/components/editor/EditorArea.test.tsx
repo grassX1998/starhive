@@ -307,7 +307,7 @@ describe('EditorArea 三种编辑状态', () => {
       name: 'debugger：排查编译失败',
       chatId: 'chat-1',
       childRef: 'ses_child_rich',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
     }
     const { container } = render(
       <EditorArea

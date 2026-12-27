@@ -27,7 +27,6 @@ const DEVICE = {
   caps: ['fs', 'git', 'chat'],
   engines: {
     agy: { status: 'ready', activeVersion: '1.0.0' },
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
   },
@@ -285,7 +284,7 @@ async function main() {
     {
       chatId: 'task-ui-1',
       title: '前端触发器挂载与验收',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: PROJECT.path,
       deviceId: DEVICE.deviceId,
       turnState: 'idle',
@@ -302,7 +301,7 @@ async function main() {
     {
       chatId: 'task-api-2',
       title: '后端推送接口联调',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: PROJECT.path,
       deviceId: DEVICE.deviceId,
       turnState: 'idle',

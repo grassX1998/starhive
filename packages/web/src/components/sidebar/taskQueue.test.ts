@@ -148,7 +148,7 @@ describe('selectSidebarTaskQueue', () => {
         makeChat({ chatId: 't-1', kind: 'task', updatedAt: '2026-11-25T01:00:00Z' }),
         {
           chatId: 's-idle',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/home/a/demo-proxy',
           mode: 'default',
           title: '普通已完成会话',
@@ -161,7 +161,7 @@ describe('selectSidebarTaskQueue', () => {
         },
         {
           chatId: 's-wait',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/home/a/demo-proxy',
           mode: 'default',
           title: '提问中的普通会话',

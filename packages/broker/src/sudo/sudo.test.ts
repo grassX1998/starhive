@@ -529,7 +529,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     const baseMeta: ChatMeta = {
       chatId: 'chat-normal',
       title: 'test',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/project',
       mode: 'agent',
       createdAt: '2026-01-01T00:00:00.000Z',

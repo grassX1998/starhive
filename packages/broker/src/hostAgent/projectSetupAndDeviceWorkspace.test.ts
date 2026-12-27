@@ -237,7 +237,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
     const nowIso = '2026-12-08T10:00:00.000Z'
     const meta: ChatMeta = {
       chatId: 'dev-task-1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: ws,
       projectPath: ws,
       kind: 'task',
@@ -314,7 +314,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
                 input: {
                   title: '盘点当前 NAS 配置',
                   prompt: '只读巡检 systemd 服务与挂载点，输出结构化报告。',
-                  engine: 'claude',
+                  engine: 'agy',
                 },
                 rawInputJson: '{}',
               },

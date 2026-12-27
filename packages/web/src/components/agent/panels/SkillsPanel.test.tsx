@@ -9,7 +9,6 @@ import type { AgentPanelContext } from './shared'
 afterEach(cleanup)
 
 const ENGINES_ALL = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
   agy: { enabled: true },

@@ -18,7 +18,7 @@ export const MAX_BLUEPRINT_REF_PROMPT_CHARS = 400
 const MAX_PLAN_PATHS_DISPLAY = 3
 const SAFE_CHAT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 const SAFE_ENGINE_PLAN_PATH_RE =
-  /(?:^|\/)\.(?:claude\/plans|gemini\/antigravity-cli\/brain)\/[^/]+(?:\/[^/]+)*\.md$/i
+  /(?:^|\/)\.gemini\/antigravity-cli\/brain\/[^/]+(?:\/[^/]+)*\.md$/i
 
 /** `create_task` 工具的 `blueprintRef` 参数 JSON Schema。 */
 export const BLUEPRINT_REF_TOOL_SCHEMA = {
@@ -96,7 +96,7 @@ function isWithinDir(targetPath: string, baseDir: string): boolean {
  * 严格校验蓝图 Plan 文件路径边界：
  * - 拒绝含 NUL 字节或 `..` 路径段；
  * - `<brokerRoot>/state/` 下仅允许当前 `planChatId` 的专属 `plan/` 目录，严禁泄露 state 其它子目录；
- * - 允许目标项目目录、原 Plan 会话工作目录或引擎原生计划目录（`.claude/plans/`、`.gemini/antigravity-cli/brain/`）内的文件。
+ * - 允许目标项目目录、原 Plan 会话工作目录或引擎原生计划目录（`.gemini/antigravity-cli/brain/`）内的文件。
  */
 function isSafeBlueprintPlanPath(
   rawPath: string,

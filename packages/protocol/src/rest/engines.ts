@@ -167,7 +167,6 @@ export const engineVersionsPutRequestSchema = z
   .object({
     targets: z
       .object({
-        claude: z.string().min(1).max(64).nullable().optional(),
         codex: z.string().min(1).max(64).nullable().optional(),
         opencode: z.string().min(1).max(64).nullable().optional(),
         agy: z.string().min(1).max(64).nullable().optional(),

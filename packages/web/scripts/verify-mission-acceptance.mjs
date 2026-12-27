@@ -24,7 +24,6 @@ const DEVICE = {
   caps: ['fs', 'git', 'chat'],
   engines: {
     agy: { status: 'ready', activeVersion: '1.0.0' },
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
   },
@@ -227,7 +226,7 @@ async function main() {
   let chats = [
     {
       chatId: 'normalmerged',
-      engine: 'claude',
+      engine: 'agy',
       kind: 'task',
       title: '普通已合并任务',
       cwd: PROJECT.path,
@@ -242,7 +241,7 @@ async function main() {
     },
     {
       chatId: 'missionok001',
-      engine: 'claude',
+      engine: 'agy',
       kind: 'task',
       taskKind: 'orchestrator',
       title: missions.missionok001.title,
@@ -258,7 +257,7 @@ async function main() {
     },
     {
       chatId: 'missionblk01',
-      engine: 'claude',
+      engine: 'agy',
       kind: 'task',
       taskKind: 'orchestrator',
       title: missions.missionblk01.title,
@@ -489,11 +488,11 @@ async function main() {
             break
           case 'chat.catalog':
             body = {
-              engine: 'claude',
+              engine: 'agy',
               features: [],
-              models: [{ id: 'claude-sonnet-4', label: 'Claude Sonnet 4', contextWindow: 200000 }],
+              models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro', contextWindow: 200000 }],
               modes: ['default'],
-              current: { mode: 'default', model: 'claude-sonnet-4' },
+              current: { mode: 'default', model: 'gemini-3-pro' },
             }
             break
           case 'chat.history':

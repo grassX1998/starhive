@@ -83,7 +83,7 @@ export const chatToolCallEventSchema = z
   })
   .strict()
 
-/** chat.v3：工具输出续读（OpenCode 按字节 cursor；Claude 仅后台任务尾部）。 */
+/** chat.v3：工具输出续读（OpenCode 按字节 cursor）。 */
 export const chatToolOutputEventSchema = z
   .object({
     type: z.literal('tool_output'),
@@ -260,7 +260,6 @@ export const chatApprovalResponseEventObjectSchema = z
  * - 决定已写入日志但原生调用未确认时崩溃：恢复后记 expired，note 写「结果未知」。
  *
  * session 决策的原生映射：
- * - Claude：SDK 给了 session 作用域 suggestions 时回 updatedPermissions。
  * - Codex：回 acceptForSession。
  * - OpenCode：host 内存规则，之后匹配到的请求都回 once，绝不回 always。
  */
@@ -362,7 +361,7 @@ export const chatQueueEventSchema = z
   .extend(chatQueueStateSchema.shape)
   .strict()
 
-/** chat.v3：待办列表；来自 Claude TodoWrite 或 OpenCode todowrite。 */
+/** chat.v3：待办列表；来自 OpenCode todowrite 或引擎原生待办事件。 */
 export const chatTodoEventSchema = z
   .object({ type: z.literal('todo') })
   .extend(chatTodoStateSchema.shape)

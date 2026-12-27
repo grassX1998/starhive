@@ -180,7 +180,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     const mgr1 = new WindowsConPtySessionManager({
       root,
       endpoint,
-      commands: { claude: 'claude --model sonnet' },
+      commands: { codex: 'codex --model o3' },
       managedBinDir: binDir,
     })
     expect(await mgr1.hasServer()).toBe(true)
@@ -190,9 +190,9 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(await mgr1.has('win-sh-1')).toBe(true)
 
     // Non-shell kind spawns configured command and prepends managedBinDir to PATH
-    await mgr1.create({ kind: 'claude', cwd: root, name: 'claude-1' })
-    expect(spawnCalls[1]?.file).toBe('claude')
-    expect(spawnCalls[1]?.args).toEqual(['--model', 'sonnet'])
+    await mgr1.create({ kind: 'codex', cwd: root, name: 'codex-1' })
+    expect(spawnCalls[1]?.file).toBe('codex')
+    expect(spawnCalls[1]?.args).toEqual(['--model', 'o3'])
     expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
 
     // agy kind defaults to --model gemini-4-neon-medium when unconfigured
@@ -209,7 +209,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(spawnCalls[3]?.file).toBe('node.exe')
     expect(spawnCalls[3]?.args).toEqual(['main.mjs', 'agent-host', 'chat-1'])
     const listed = await mgr1.list()
-    expect(listed.map(s => s.name).sort()).toEqual(['agy-1', 'claude-1', 'win-sh-1'])
+    expect(listed.map(s => s.name).sort()).toEqual(['agy-1', 'codex-1', 'win-sh-1'])
 
     // Missing session kill maps to TmuxSessionNotFoundError
     await expect(mgr1.kill('does-not-exist')).rejects.toBeInstanceOf(TmuxSessionNotFoundError)
@@ -540,7 +540,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     cleanups.push(() => host.close(true))
 
     const resolveEngineEnv = vi.fn(async (kind: string) => {
-      if (kind === 'claude') {
+      if (kind === 'codex') {
         return {
           SKILL_API_KEY: 'secret-123',
           PATH: '/evil',
@@ -564,8 +564,8 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     expect(resolveEngineEnv).not.toHaveBeenCalled()
     expect(spawnCalls[0]?.env['SKILL_API_KEY']).toBeUndefined()
 
-    await mgr.create({ kind: 'claude', cwd: root, name: 'cl-env-1' })
-    expect(resolveEngineEnv).toHaveBeenCalledWith('claude')
+    await mgr.create({ kind: 'codex', cwd: root, name: 'cl-env-1' })
+    expect(resolveEngineEnv).toHaveBeenCalledWith('codex')
     expect(spawnCalls[1]?.env['SKILL_API_KEY']).toBe('secret-123')
     expect(spawnCalls[1]?.env['PATH']?.startsWith(binDir)).toBe(true)
     expect(spawnCalls[1]?.env['BAD-KEY']).toBeUndefined()

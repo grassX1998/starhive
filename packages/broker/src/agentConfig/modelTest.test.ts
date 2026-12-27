@@ -60,7 +60,7 @@ function makeEffectiveConfig(baseUrl: string, extra?: Partial<EffectiveAgentConf
       name: 'magpie',
       baseUrl,
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main', codex: 'codex/gpt-6.2-sol' },
+      defaultModels: { codex: 'codex/gpt-6.2-sol' },
     },
     providers: [
       {
@@ -72,7 +72,6 @@ function makeEffectiveConfig(baseUrl: string, extra?: Partial<EffectiveAgentConf
       },
     ],
     engineAuth: {
-      claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
       codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'codex/gpt-6.2-sol' },
       opencode: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
     },
@@ -81,7 +80,6 @@ function makeEffectiveConfig(baseUrl: string, extra?: Partial<EffectiveAgentConf
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -176,7 +174,7 @@ describe('runModelConnectivityTest', () => {
         name: 'Local',
         baseUrl: `${baseUrl}/v1/messages?api-version=2025`,
         keySecret: { secretId: 'k1' },
-        defaultModels: { claude: 'claude-sonnet' },
+        defaultModels: { opencode: 'claude-sonnet' },
       },
       providers: [
         {
@@ -188,7 +186,6 @@ describe('runModelConnectivityTest', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
         codex: { mode: 'subscription' },
         opencode: { mode: 'subscription' },
       },
@@ -196,7 +193,7 @@ describe('runModelConnectivityTest', () => {
       skills: [],
       mcp: [],
       agents: [],
-      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+      engines: { codex: { enabled: true }, opencode: { enabled: true } },
     }
 
     const res = await runModelConnectivityTest({

@@ -38,7 +38,7 @@ async function createFixture() {
         const chatId = `mission0000${seq}`
         await writeChatMeta(root, {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           cwd: root,
           mode: 'auto',
           title: String(body.title ?? 'Mission'),
@@ -115,7 +115,7 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     const planChatId = 'planowner001'
     await writeChatMeta(root, {
       chatId: planChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: root,
       mode: 'default',
       title: 'Plan 方案任务',
@@ -302,7 +302,7 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
         await ensureChatDir(root, chatId)
         await writeChatMeta(root, {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           cwd: root,
           mode: 'default',
           kind: 'task',

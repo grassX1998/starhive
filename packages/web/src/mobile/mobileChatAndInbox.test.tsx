@@ -300,7 +300,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
           offline: false,
           chat: {
             chatId: 'plan-high-1',
-            engine: 'claude',
+            engine: 'agy',
             cwd: '/repo',
             mode: 'default',
             kind: 'task',
@@ -611,7 +611,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     const onQuickApproveChat = vi.fn(async () => undefined)
     const highRiskChat: ChatSummary = {
       chatId: 'c-high-cmd',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo',
       mode: 'default',
       title: '清理磁盘',
@@ -752,7 +752,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         offline: false,
         chat: {
           chatId: 'plan-1',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/repo',
           mode: 'default',
           turnState: 'idle',

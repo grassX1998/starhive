@@ -80,7 +80,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
     const devices = [DEVICE]
     const waitingChat = {
       chatId: 'chat-wait-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/demo',
       mode: 'default' as const,
       title: '执行迁移',
@@ -122,7 +122,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
                   offline: false,
                   chat: {
                     chatId: 'chat-wait-1',
-                    engine: 'claude',
+                    engine: 'agy',
                     cwd: '/repo/demo',
                     mode: 'default',
                     turnState: 'idle',
@@ -289,7 +289,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
     const devices = [DEVICE]
     const dangerChat = {
       chatId: 'chat-danger-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/demo',
       mode: 'default' as const,
       title: '强推分支',

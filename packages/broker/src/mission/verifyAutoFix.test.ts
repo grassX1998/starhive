@@ -199,7 +199,7 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
           workspaceMode: 'worktree',
           advanceOn: 'pr_merged',
           baseRef: 'main',
-          engine: 'claude',
+          engine: 'agy',
           model: 'claude-sonnet-4-6',
           deliveryOverride: { mode: 'autopilot', autoMerge: true },
         },
@@ -250,7 +250,7 @@ describe('verifyAutoFix planner (Strategy B opt-in)', () => {
     expect(plan.fixStage.advanceOn).toBe('pr_merged')
     expect(plan.fixStage.projectPath).toBe('/repo/starhive')
     expect(plan.fixStage.baseRef).toBe('main')
-    expect(plan.fixStage.engine).toBe('claude')
+    expect(plan.fixStage.engine).toBe('agy')
     expect(plan.fixStage.model).toBe('claude-sonnet-4-6')
     expect(plan.fixStage.deliveryOverride).toEqual({ mode: 'autopilot', autoMerge: true })
   })

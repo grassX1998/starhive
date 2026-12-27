@@ -13,7 +13,6 @@ import {
   BROKER_AGENT_PLUGINS,
   agyBrokerPlugin,
   buildAcpMcpServers,
-  claudeBrokerPlugin,
   codexBrokerPlugin,
   dshBrokerPlugin,
   getBrokerAgentPlugin,
@@ -71,10 +70,6 @@ export function renderSystemInstructions(
   configDir?: string,
 ): string {
   return agyBrokerPlugin.renderRuntimeInstructions!(config, blobs, configDir)
-}
-
-export function renderClaude(context: RenderContext): RenderedEngine {
-  return claudeBrokerPlugin.renderConfig!(context)
 }
 
 export function renderCodex(context: RenderContext): RenderedEngine {

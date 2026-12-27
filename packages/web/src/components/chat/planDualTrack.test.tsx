@@ -29,7 +29,7 @@ function makePlanChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'plan00000001',
     title: '架构方案设计',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'default',
     kind: 'task',
@@ -452,7 +452,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       chatId: 'miss00000001',
       title: '4 阶段落地 Mission',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskKind: 'orchestrator',
       updatedAt: NOW,
@@ -500,7 +500,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     render(
       <MessageList
         items={items}
-        engine="claude"
+        engine="agy"
         onOpenDiff={vi.fn()}
       />,
     )

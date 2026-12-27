@@ -133,7 +133,7 @@ const taskReqCases: ReqCase[] = [
     body: {
       opId: 'op-1',
       projectPath: '/home/user/repo',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'bypassPermissions',
       baseRef: 'main',
       branch: 'feat/task',
@@ -158,7 +158,7 @@ const taskReqCases: ReqCase[] = [
     invalid: {
       opId: 'op-1',
       projectPath: '/home/user/repo',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'full-access',
       baseRef: 'main',
     },
@@ -327,7 +327,7 @@ describe('taskBlueprintRefSchema', () => {
       taskCreateBodySchema.safeParse({
         opId: 'op-bp-1',
         projectPath: '/repo/demo',
-        engine: 'claude',
+        engine: 'agy',
         blueprintRef: ref,
       }).success,
     ).toBe(true)

@@ -267,7 +267,7 @@ describe('cross-OS remote projectPath handling', () => {
                 {
                   chatId: 'remtask00001',
                   title: '修复 Windows 诊断脚本',
-                  engine: 'claude',
+                  engine: 'agy',
                   projectPath: winProject,
                   turnState: 'idle',
                   updatedAt: '2026-12-15T01:00:00.000Z',
@@ -375,7 +375,7 @@ describe('cross-OS remote projectPath handling', () => {
       chatId: 'dwtask0001',
       title: '设备巡检',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'bypassPermissions',
       cwd: dwDir,
       projectPath: dwDir,

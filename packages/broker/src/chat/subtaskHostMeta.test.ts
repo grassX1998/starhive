@@ -113,7 +113,7 @@ describe('AgentHost 持久化与跨项目 Subtask 出边一致性回归', () => 
     await ensureChatDir(root, parentChatId)
     await writeChatMeta(root, {
       chatId: parentChatId,
-      engine: 'claude',
+      engine: 'dsh',
       cwd,
       mode: 'bypassPermissions',
       kind: 'task',

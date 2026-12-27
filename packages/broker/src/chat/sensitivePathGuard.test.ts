@@ -93,13 +93,13 @@ describe('chat.create / task.create / project.* sensitive path guard', () => {
           t: 'req',
           id: 'r-chat-create',
           op: 'chat.create',
-          body: { cwd: badPath, engine: 'claude' },
+          body: { cwd: badPath, engine: 'dsh' },
         },
         {
           t: 'req',
           id: 'r-task-create',
           op: 'task.create',
-          body: { opId: 'op-1', projectPath: badPath, engine: 'claude', workspaceMode: 'copy' },
+          body: { opId: 'op-1', projectPath: badPath, engine: 'dsh', workspaceMode: 'copy' },
         },
         {
           t: 'req',
@@ -159,14 +159,14 @@ describe('chat.create / task.create / project.* sensitive path guard', () => {
 
     for (const [idx, badPath] of badPaths.entries()) {
       await expect(
-        manager.dispatch('chat.create', { cwd: badPath, engine: 'claude' }),
+        manager.dispatch('chat.create', { cwd: badPath, engine: 'dsh' }),
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
       await expect(
         manager.dispatch('task.create', {
           opId: `op-copy-${idx}`,
           projectPath: badPath,
-          engine: 'claude',
+          engine: 'dsh',
           workspaceMode: 'copy',
         }),
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
@@ -175,7 +175,7 @@ describe('chat.create / task.create / project.* sensitive path guard', () => {
         manager.dispatch('task.create', {
           opId: `op-inplace-${idx}`,
           projectPath: badPath,
-          engine: 'claude',
+          engine: 'dsh',
           workspaceMode: 'inplace',
         }),
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
@@ -197,7 +197,7 @@ describe('chat.create / task.create / project.* sensitive path guard', () => {
       manager.dispatch('task.create', {
         opId: 'op-copy-dw',
         projectPath: deviceWorkspace,
-        engine: 'claude',
+        engine: 'dsh',
         workspaceMode: 'copy',
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })

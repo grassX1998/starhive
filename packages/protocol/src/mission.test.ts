@@ -62,7 +62,7 @@ describe('mission & orchestrator protocol contracts', () => {
     const createBody = taskCreateBodySchema.parse({
       opId: 'op-orch-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       workspaceMode: 'none',
       title: '全仓发版编排',
@@ -77,7 +77,7 @@ describe('mission & orchestrator protocol contracts', () => {
     const legacyCreate = taskCreateBodySchema.parse({
       opId: 'op-exec-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
     })
     expect(legacyCreate.taskKind).toBeUndefined()
 
@@ -292,7 +292,7 @@ describe('mission & orchestrator protocol contracts', () => {
 
     const summary = chatSummarySchema.parse({
       chatId: 'plan00000001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/starhive',
       mode: 'bypassPermissions',
       turnState: 'idle',

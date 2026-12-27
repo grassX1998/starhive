@@ -31,7 +31,7 @@ describe('DeviceOverviewWorkspace 纯设备 / 节点管理面板', () => {
     const chats: ChatSummary[] = [
       {
         chatId: 'c-1',
-        engine: 'claude',
+        engine: 'agy',
         cwd: projA.path,
         projectPath: projA.path,
         mode: 'default',

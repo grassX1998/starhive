@@ -98,7 +98,7 @@ function makeFakeCtx(root: string, overrides: Partial<ChatManagerOpsContext> = {
 function makeTaintedPlanMeta(projectPath: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: 'tainted00001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: projectPath,
     projectPath,
     mode: 'default',
@@ -146,7 +146,7 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     const gov = resolveTaskCreateGovernance({
       opId: 'op-taint-1',
       projectPath: '/repo/demo',
-      engine: 'claude',
+      engine: 'agy',
       taskIntent: 'execute',
       readonly: false,
       workspaceMode: 'worktree',

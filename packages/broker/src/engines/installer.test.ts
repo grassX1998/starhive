@@ -80,25 +80,25 @@ afterEach(async () => {
 describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
   it('流式下载、校验 sha512、严格解包并维护托管 bin 符号链接（含 claude 与 agy）', async () => {
     const root = await tempDir()
-    const claudePkg = await makeTarball({
-      'package/claude': { content: '#!/bin/sh\necho claude 2.1.332\n', mode: 0o755 },
+    const codexPkg = await makeTarball({
+      'package/codex': { content: '#!/bin/sh\necho codex 0.172.0\n', mode: 0o755 },
     })
     const agyPkg = await makeTarball({
       antigravity: { content: '#!/bin/sh\necho agy 1.5.18\n', mode: 0o755 },
     })
     const { baseUrl, hits } = await serveTarballs({
-      '/claude-2.1.332.tgz': claudePkg.tgz,
+      '/codex-0.172.0.tgz': codexPkg.tgz,
       '/agy-1.5.18.tgz': agyPkg.tgz,
     })
 
     const lock = {
-      claude: {
+      codex: {
         'linux-x64': {
-          version: '2.1.332',
-          tarballUrl: `${baseUrl}/claude-2.1.332.tgz`,
-          integrity: claudePkg.integrity,
-          bin: 'package/claude',
-          unpackedSize: claudePkg.unpackedSize,
+          version: '0.172.0',
+          tarballUrl: `${baseUrl}/codex-0.172.0.tgz`,
+          integrity: codexPkg.integrity,
+          bin: 'package/codex',
+          unpackedSize: codexPkg.unpackedSize,
         },
       },
       agy: {
@@ -120,27 +120,27 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       logger: silentLogger,
     })
 
-    expect(manager.status().claude).toEqual({ status: 'missing' })
+    expect(manager.status().codex).toEqual({ status: 'missing' })
     expect(manager.status().agy).toEqual({ status: 'missing' })
 
     // 并发同目标 ensure 自动合并，只下载一次
     await Promise.all([
-      manager.ensure('claude', '2.1.332'),
-      manager.ensure('claude', '2.1.332'),
+      manager.ensure('codex', '0.172.0'),
+      manager.ensure('codex', '0.172.0'),
       manager.ensure('agy', '1.5.18'),
     ])
     await manager.waitForIdle()
 
-    expect(hits['/claude-2.1.332.tgz']).toBe(1)
+    expect(hits['/codex-0.172.0.tgz']).toBe(1)
     expect(hits['/agy-1.5.18.tgz']).toBe(1)
-    expect(manager.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
+    expect(manager.statusOf('codex')).toEqual({ status: 'ready', activeVersion: '0.172.0' })
     expect(manager.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
 
-    const claudeInstalled = manager.installed('claude')
+    const codexInstalled = manager.installed('codex')
     const agyInstalled = manager.installed('agy')
-    expect(claudeInstalled?.version).toBe('2.1.332')
+    expect(codexInstalled?.version).toBe('0.172.0')
     expect(agyInstalled?.version).toBe('1.5.18')
-    expect(await readlink(join(manager.managedBinDir(), 'claude'))).toBe(claudeInstalled?.binPath)
+    expect(await readlink(join(manager.managedBinDir(), 'codex'))).toBe(codexInstalled?.binPath)
     expect(await readlink(join(manager.managedBinDir(), 'agy'))).toBe(agyInstalled?.binPath)
 
     // 重启后通过 scan() 恢复已安装版本，不再重复下载
@@ -152,7 +152,7 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       logger: silentLogger,
     })
     await reloaded.scan()
-    expect(reloaded.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
+    expect(reloaded.statusOf('codex')).toEqual({ status: 'ready', activeVersion: '0.172.0' })
     expect(reloaded.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
     await reloaded.ensure('agy', '1.5.18')
     await reloaded.waitForIdle()
@@ -234,7 +234,7 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     const root = await tempDir()
     const manager = createEngineManager({ root, platform: 'linux-x64', logger: silentLogger })
 
-    await expect(manager.ensure('claude', '9.9.9')).rejects.toThrow(EngineError)
+    await expect(manager.ensure('codex', '9.9.9')).rejects.toThrow(EngineError)
     await expect(
       manager.ensure('agy', '1.5.18', {
         version: '1.5.18',
@@ -318,8 +318,8 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
 
   it('托管优先于系统探活：不覆盖已托管或在途安装，scan 不误清系统态，托管安装后晋升并锁定', async () => {
     const root = await tempDir()
-    const claudePkg = await makeTarball({
-      'package/claude': { content: '#!/bin/sh\necho claude 2.1.332\n', mode: 0o755 },
+    const codexPkg = await makeTarball({
+      'package/codex': { content: '#!/bin/sh\necho codex 0.172.0\n', mode: 0o755 },
     })
 
     let releaseDownload!: () => void
@@ -331,7 +331,7 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       downloadEntered = resolve
     })
     const server = createServer((req, res) => {
-      if (req.url !== '/claude-2.1.332.tgz') {
+      if (req.url !== '/codex-0.172.0.tgz') {
         res.writeHead(404)
         res.end()
         return
@@ -340,9 +340,9 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       void downloadGate.then(() => {
         res.writeHead(200, {
           'content-type': 'application/gzip',
-          'content-length': String(claudePkg.tgz.byteLength),
+          'content-length': String(codexPkg.tgz.byteLength),
         })
-        res.end(claudePkg.tgz)
+        res.end(codexPkg.tgz)
       })
     })
     servers.push(server)
@@ -352,13 +352,13 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     const baseUrl = `http://127.0.0.1:${addr.port}`
 
     const lock = {
-      claude: {
+      codex: {
         'linux-x64': {
-          version: '2.1.332',
-          tarballUrl: `${baseUrl}/claude-2.1.332.tgz`,
-          integrity: claudePkg.integrity,
-          bin: 'package/claude',
-          unpackedSize: claudePkg.unpackedSize,
+          version: '0.172.0',
+          tarballUrl: `${baseUrl}/codex-0.172.0.tgz`,
+          integrity: codexPkg.integrity,
+          bin: 'package/codex',
+          unpackedSize: codexPkg.unpackedSize,
         },
       },
     }
@@ -373,11 +373,11 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
 
     // 1. 系统探活先写入 dsh 与兜底 claude，随后 scan() 不得误清系统态
     manager.setSystemStatus('dsh', { status: 'ready', activeVersion: '0.3.0-rc.3' }, '/usr/local/bin/dsh')
-    manager.setSystemStatus('claude', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
     await manager.scan()
     expect(manager.statusOf('dsh')).toEqual({ status: 'ready', activeVersion: '0.3.0-rc.3' })
     expect(manager.installed('dsh')).toEqual({ version: '0.3.0-rc.3', binPath: '/usr/local/bin/dsh' })
-    expect(manager.installed('claude')).toEqual({ version: '1.0.0', binPath: '/usr/bin/claude' })
+    expect(manager.installed('codex')).toEqual({ version: '1.0.0', binPath: '/usr/bin/claude' })
 
     // 2. 系统引擎卸载后可正确回退为 missing
     manager.setSystemStatus('dsh', { status: 'missing' })
@@ -385,26 +385,26 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     expect(manager.installed('dsh')).toBeNull()
 
     // 3. 托管安装进行中（installing）时忽略系统探活覆写
-    await manager.ensure('claude', '2.1.332')
+    await manager.ensure('codex', '0.172.0')
     await enteredDownload
-    manager.setSystemStatus('claude', { status: 'missing' })
-    expect(manager.statusOf('claude').status).toBe('installing')
+    manager.setSystemStatus('codex', { status: 'missing' })
+    expect(manager.statusOf('codex').status).toBe('installing')
 
     // 4. 托管安装完成后自动晋升为 managed，后续系统探活（missing / 旧版）均被忽略且不触发 onChange
     releaseDownload()
     await manager.waitForIdle()
-    const managedBin = manager.installed('claude')
-    expect(managedBin?.version).toBe('2.1.332')
+    const managedBin = manager.installed('codex')
+    expect(managedBin?.version).toBe('0.172.0')
 
     let changeCount = 0
     manager.onChange(() => {
       changeCount += 1
     })
-    manager.setSystemStatus('claude', { status: 'missing' })
-    manager.setSystemStatus('claude', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    manager.setSystemStatus('codex', { status: 'missing' })
+    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
     expect(changeCount).toBe(0)
-    expect(manager.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
-    expect(manager.installed('claude')).toEqual(managedBin)
+    expect(manager.statusOf('codex')).toEqual({ status: 'ready', activeVersion: '0.172.0' })
+    expect(manager.installed('codex')).toEqual(managedBin)
   })
 
   it('支持 sha256- SRI 校验与非 .exe POSIX 单文件原生二进制（chmod 0o755）', async () => {

@@ -1,5 +1,5 @@
 import { getEventListeners } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -108,7 +108,7 @@ async function setupWithFactory(adapterFactory: () => EngineAdapter) {
     home,
     tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     chatSupported: true,
     chat: { runtimeProvider, launcher },
@@ -148,7 +148,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       const attempt = ++attempts
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(_options: EngineStartOptions) {
           if (attempt === 1) {
             throw new Error('agy session/new 超时：proxy CONNECT timeout')
@@ -173,7 +173,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -222,7 +222,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { root, home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>((resolve, reject) => {
@@ -246,7 +246,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -299,7 +299,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>(resolve => {
@@ -333,7 +333,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
 
     try {
       const { chatId } = (await manager.dispatch('chat.create', {
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
       })) as { chatId: string }
 
@@ -361,7 +361,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(opts: EngineStartOptions) {
           startSignal = opts.signal
           startEntered()
@@ -383,7 +383,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
     await startedPromise
@@ -399,7 +399,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'repair000001'
     await writeChatMeta(root, {
       chatId,
-      engine: 'agy',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -466,7 +466,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'snap00000001'
     const meta = {
       chatId,
-      engine: 'agy' as const,
+      engine: 'dsh' as const,
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -545,7 +545,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send() {},
         async interrupt() {},
@@ -568,7 +568,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager1.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -585,7 +585,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const startFailLauncher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {
           throw new Error('dsh engine exited (code 1): invalid patch')
         },
@@ -610,7 +610,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager2.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -650,7 +650,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send(payload: SendPayload) {
           sentTexts.push(payload.text)
@@ -675,7 +675,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -690,7 +690,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     // 验证 sendHostRuntime 挂起期间若 socket 提前断开，deliverHelloHandshake 不会误调用 resolveWaiters
     await writeChatMeta(root, {
       chatId: 'race00000001',
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -810,7 +810,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const seedRunningChat = async (chatId: string) => {
       await writeChatMeta(root, {
         chatId,
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
         createdAt: '2026-12-03T00:00:00.000Z',
@@ -918,5 +918,72 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     } finally {
       await manager.stop()
     }
+  })
+
+  it('deliverHelloHandshake deterministically backfills knownTurnStates and hydrates running activity from disk', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-hello-hydrate-'))
+    dirs.push(root)
+    const chatId = 'hellohyd0001'
+    const startedIso = '2026-12-03T07:30:00.000Z'
+    const lastFlushedMs = Date.parse('2026-12-03T07:43:00.000Z')
+    const reconnectNowMs = Date.parse('2026-12-03T08:10:00.000Z')
+
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: root,
+      mode: 'bypassPermissions',
+      createdAt: startedIso,
+      updatedAt: startedIso,
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [{ instance: 'alivehost', startedAt: startedIso }],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    await appendChatEvent(root, chatId, 2, {
+      type: 'tool_call',
+      id: 'tc-1',
+      name: 'run_command',
+      status: 'running',
+      summary: 'npx playwright --version',
+    })
+    await utimes(join(root, 'state', 'chats', chatId, 'events.jsonl'), new Date(lastFlushedMs), new Date(lastFlushedMs))
+
+    const runtime = createChatRuntime(chatId)
+    const fakeSocket = {} as never
+    runtime.socket = fakeSocket
+    runtime.connected = true
+    const knownTurnStates = new Map<string, 'idle' | 'running' | 'interrupted'>()
+    const sentMessages: unknown[] = []
+    let resolved = 0
+
+    await deliverHelloHandshake(
+      {
+        options: {
+          root,
+          home: root,
+          runtimeProvider,
+          launcher: { async ensure() {}, async stop() {}, async isAlive() { return true } },
+          sink: { sendEvent: () => true },
+        },
+        logger: silentLogger,
+        now: () => new Date(reconnectNowMs),
+        sendHostMessage: (_rt, msg) => { sentMessages.push(msg); return true },
+        emit: () => undefined,
+        knownTurnStates,
+      },
+      runtime,
+      fakeSocket,
+      () => { resolved += 1 },
+    )
+
+    expect(resolved).toBe(1)
+    expect(knownTurnStates.get(chatId)).toBe('running')
+    expect(runtime.runningSinceMs).toBe(Date.parse(startedIso))
+    expect(runtime.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(runtime.currentTurnId).toBe('t2')
+    expect(runtime.activeToolSummary).toContain('npx playwright --version')
+    expect(sentMessages.some(m => typeof m === 'object' && m !== null && (m as { t?: string }).t === 'welcome')).toBe(true)
   })
 })

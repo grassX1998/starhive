@@ -86,7 +86,7 @@ describe('hostAgent.v1 protocol', () => {
       gate: { requireGitChangesSinceLastRun: true },
       action: {
         mode: 'plan',
-        engine: 'claude',
+        engine: 'agy',
         promptTemplate: '检查过去 24 小时变更是否存在架构问题或边界 Bug',
       },
     })
@@ -212,7 +212,7 @@ describe('hostAgent.v1 protocol', () => {
     const digestV2 = hostAgentTaskDigestSchema.parse({
       chatId: 'task-1',
       title: '自动合并与子任务',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/demo',
       turnState: 'idle',
       runningSubagents: 2,
@@ -305,7 +305,7 @@ describe('hostAgent.remote.v1 protocol', () => {
         {
           chatId: 'rem-t1',
           title: '远端任务',
-          engine: 'claude' as const,
+          engine: 'agy' as const,
           projectPath: '/workspace/api',
           turnState: 'running',
           deviceId: 'dev-b',

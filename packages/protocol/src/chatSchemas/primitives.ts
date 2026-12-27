@@ -53,8 +53,6 @@ export type ChatEngine = EngineName
  * 每个引擎原生支持的权限模式。协议只提供取值与默认值，界面文案在 web 的 copy.ts。
  *
  * host 映射（W3 实现参考）：
- * - claude：SDK `permissionMode` 同名；审批经 `canUseTool`。
- *   默认 `bypassPermissions` 时 SDK 需同时传 `allowDangerouslySkipPermissions: true`。
  * - codex：即 Codex 自带三个预设：
  *   `read-only` = approvalPolicy `on-request` + sandbox `read-only`
  *   `auto` = `on-request` + `workspace-write`
@@ -68,14 +66,9 @@ export type ChatEngine = EngineName
  * - dsh：`@deepseek-ai/dsh-acp` 未实现 `session/set_mode`，仅支持 `default`（逐项弹窗确认）
  *   与 `bypassPermissions`（适配层自动放行 `session/request_permission`，默认），不发模式 RPC。
  *
- * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`；
- * agy `bypassPermissions` 由用户 11-22 指定。
+ * 默认值：Codex `full-access`、OpenCode `build`、agy `bypassPermissions`、dsh `bypassPermissions`、omo `full-access`。
  */
 export const CHAT_ENGINE_MODES = {
-  claude: {
-    modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
-    default: 'bypassPermissions',
-  },
   codex: {
     modes: ['read-only', 'auto', 'full-access'],
     default: 'full-access',

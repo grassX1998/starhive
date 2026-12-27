@@ -212,14 +212,14 @@ describe('run over wss', () => {
         root,
         tmuxSocket: socket,
         logger: silentLogger,
-        toolsDetector: async () => ({ codex: false, claude: false }),
+        toolsDetector: async () => ({ codex: false }),
       }),
     )
     await broker.start()
 
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
-    expect(hello.tools).toEqual({ codex: false, claude: false })
+    expect(hello.tools).toEqual({ codex: false })
   })
 
   it('gateway-ca.pem 换成错误 CA 后连接失败，不降级为不校验', async () => {
@@ -239,7 +239,7 @@ describe('run over wss', () => {
         tmuxSocket: socket,
         logger: silentLogger,
         timeouts: { reconnectMinMs: 50, reconnectMaxMs: 100 },
-        toolsDetector: async () => ({ codex: false, claude: false }),
+        toolsDetector: async () => ({ codex: false }),
       }),
     )
     await broker.start()

@@ -89,7 +89,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const now = new Date('2026-12-16T10:00:00.000Z')
     writeJson(join(root, 'state', 'chats', 'rec01', 'meta.json'), {
       chatId: 'rec01',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       projectPath: '/workspace/starhive',
       mode: 'agent',
@@ -141,7 +141,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const now = new Date('2026-12-16T10:00:00.000Z')
     writeJson(join(root, 'state', 'chats', 'heal01', 'meta.json'), {
       chatId: 'heal01',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       projectPath: '/workspace/starhive',
       mode: 'agent',
@@ -517,14 +517,14 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const root = makeTempRoot()
     writeJson(join(root, 'state', 'chats', 'self-finding', 'meta.json'), {
       chatId: 'self-finding',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/starhive',
       updatedAt: '2026-12-16T10:00:00.000Z',
       findingMeta: { fingerprint: 'engine_adapter:error_or_crash:claude', category: 'engine_adapter', severity: 'high', occurrenceCount: 2 },
     })
     writeJson(join(root, 'state', 'chats', 'self-scout', 'meta.json'), {
       chatId: 'self-scout',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/starhive',
       updatedAt: '2026-12-16T10:00:00.000Z',
       cronScout: true,
@@ -563,15 +563,15 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       return { digest, gate: evaluateSignalGate(digest) }
     }
 
-    // 1. zero_cache_hit 仅白名单引擎（claude/agy/codex）命中且降级为 medium；非白名单或空 engine 不误报
+    // 1. zero_cache_hit 仅白名单引擎（agy/codex）命中且降级为 medium；非白名单或空 engine 不误报
     const clusters = clusterHighSignalDigests([
-      mkEval('d1', '/workspace/proj-a', 'claude', { cacheEligibleTurns: 3, totalInputTokens: 9000, totalCacheReadTokens: 0 }),
-      mkEval('d2', '/workspace/proj-b', 'claude', { cacheEligibleTurns: 2, totalInputTokens: 6000, totalCacheReadTokens: 0 }),
+      mkEval('d1', '/workspace/proj-a', 'codex', { cacheEligibleTurns: 3, totalInputTokens: 9000, totalCacheReadTokens: 0 }),
+      mkEval('d2', '/workspace/proj-b', 'codex', { cacheEligibleTurns: 2, totalInputTokens: 6000, totalCacheReadTokens: 0 }),
       mkEval('d3', '/workspace/proj-c', undefined, { cacheEligibleTurns: 2, totalInputTokens: 5000, totalCacheReadTokens: 0 }),
       mkEval('d4', '/workspace/proj-d', 'opencode', { cacheEligibleTurns: 3, totalInputTokens: 8000, totalCacheReadTokens: 0 }),
       mkEval('m1', '/workspace/proj-a', 'agy', { errorCount: 3 }),
     ])
-    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:claude')).toMatchObject({
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:codex')).toMatchObject({
       occurrenceCount: 2,
       severity: 'medium',
       convergedScope: { kind: 'device' },

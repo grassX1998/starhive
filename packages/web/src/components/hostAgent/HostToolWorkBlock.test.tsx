@@ -432,7 +432,7 @@ describe('HostAgentMessageList 已归档任务底部快捷回复 Chip 过滤', (
           {
             chatId: 'auto-task-1',
             title: '核查交易开关状态',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/trade',
             turnState: 'running',
             taskIntent: 'explore',

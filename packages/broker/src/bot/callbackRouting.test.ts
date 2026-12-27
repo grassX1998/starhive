@@ -330,7 +330,7 @@ describe('Scenario Bot task callback routing', () => {
       os: 'linux',
       arch: 'x64',
       lastSeenAt: new Date().toISOString(),
-      tools: { claude: false, codex: false, agy: true },
+      tools: { codex: false, agy: true },
     }
     const peerPool: HostRemotePeerPool = {
       listSummaries: () => [nasSummary],
@@ -517,7 +517,7 @@ describe('Scenario Bot task callback routing', () => {
       os: 'linux',
       arch: 'x64',
       lastSeenAt: new Date().toISOString(),
-      tools: { claude: true, codex: false, agy: false },
+      tools: { codex: false, agy: false },
     }
     const peerPool: HostRemotePeerPool = {
       listSummaries: () => [remoteSummary],

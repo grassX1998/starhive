@@ -14,7 +14,7 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildEngineEnv, renderAgy, renderClaude, renderCodex, renderOpencode } from './render.js'
+import { buildEngineEnv, renderAgy, renderCodex, renderOpencode } from './render.js'
 import {
   SkillFetchSessionStore,
   shouldRunScheduledSkillSync,
@@ -27,7 +27,6 @@ import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 
 const ENGINES_ALL: EngineUseMap = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
   agy: { enabled: true },
@@ -399,7 +398,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
           body: 'second body',
           files: [],
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: false },
             agy: { enabled: false },
@@ -419,12 +417,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     }
     const secrets = (id: string) => secretMap[id]
 
-    // Claude / Codex 拿到 sk-1 + sk-2（确定性按数组顺序覆盖 SHARED_KEY）
-    const claudeEnv = buildEngineEnv(effective, 'claude', secrets).env
-    expect(claudeEnv.SHARED_KEY).toBe('from-second')
-    expect(claudeEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
-    expect(claudeEnv.TOOL_EXTRA_ENDPOINT).toBe('https://tool.example.com')
-
+    // Codex 拿到 sk-1 + sk-2（确定性按数组顺序覆盖 SHARED_KEY）
     const codexEnv = buildEngineEnv(effective, 'codex', secrets).env
     expect(codexEnv.SHARED_KEY).toBe('from-second')
     expect(codexEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
@@ -455,9 +448,8 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(toml).toContain('"SHARED_KEY"')
     expect(toml).toContain('"TOOL_EXTRA_ENDPOINT"')
 
-    // 安全红线：四引擎全部渲染文件严禁出现任何密钥明文
+    // 安全红线：全部渲染文件严禁出现任何密钥明文
     for (const rendered of [
-      renderClaude({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/c' }),
       renderedCodex,
       renderOpencode({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/o' }),
       renderAgy({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/a' }),

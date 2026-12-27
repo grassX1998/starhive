@@ -31,7 +31,7 @@ const helloV1 = {
   os: 'linux',
   arch: 'x64',
   home: '/home/user',
-  tools: { codex: true, claude: false },
+  tools: { codex: true },
 }
 
 describe('协议版本与常量', () => {
@@ -87,35 +87,33 @@ describe('能力协商 caps', () => {
 })
 
 describe('设备工具与 opencode', () => {
-  it('解析旧 broker 的 {codex,claude}', () => {
+  it('解析旧 broker 的 {codex,claude} 时静默剥离 claude 键（3 天滚动升级窗口）', () => {
     const parsed = deviceToolsSchema.safeParse({ codex: false, claude: true })
     expect(parsed.success).toBe(true)
     if (parsed.success) {
-      expect(parsed.data).toEqual({ codex: false, claude: true })
+      expect(parsed.data).toEqual({ codex: false })
     }
   })
 
-  it('接受 opencode 与 agy 且仍是 strict', () => {
-    expect(
-      deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false, agy: true })
-        .success,
-    ).toBe(true)
-    expect(
-      deviceToolsSchema.safeParse({ codex: true, claude: true, opencode: false, gemini: true })
-        .success,
-    ).toBe(false)
+  it('接受 opencode 与 agy 并静默剥离未知旧键', () => {
+    const parsed = deviceToolsSchema.safeParse({ codex: true, opencode: false, agy: true, claude: true })
+    expect(parsed.success).toBe(true)
+    if (parsed.success) {
+      expect(parsed.data).toEqual({ codex: true, opencode: false, agy: true })
+    }
   })
 
-  it('SESSION_KINDS 与 CREATABLE_SESSION_KINDS 含 opencode/agy，旧值保持不变', () => {
-    expect(SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode', 'agy'])
-    expect(CREATABLE_SESSION_KINDS).toEqual(['shell', 'codex', 'claude', 'opencode', 'agy'])
-    for (const kind of ['shell', 'claude', 'opencode', 'agy', 'codex']) {
+  it('SESSION_KINDS 与 CREATABLE_SESSION_KINDS 含 opencode/agy，不含已移除的 claude', () => {
+    expect(SESSION_KINDS).toEqual(['shell', 'codex', 'opencode', 'agy'])
+    expect(CREATABLE_SESSION_KINDS).toEqual(['shell', 'codex', 'opencode', 'agy'])
+    for (const kind of ['shell', 'opencode', 'agy', 'codex']) {
       expect(creatableSessionKindSchema.safeParse(kind).success).toBe(true)
     }
+    expect(creatableSessionKindSchema.safeParse('claude').success).toBe(false)
     expect(creatableSessionKindSchema.safeParse('gemini').success).toBe(false)
   })
 
-  it('会话信息接受 opencode 与 agy 类型', () => {
+  it('会话信息接受 opencode 与 agy 类型，旧节点 claude 归一为 shell，拒绝其他未知类型', () => {
     const session = {
       name: 'opencode-abc123-def456',
       kind: 'opencode',
@@ -126,6 +124,9 @@ describe('设备工具与 opencode', () => {
     }
     expect(sessionInfoSchema.safeParse(session).success).toBe(true)
     expect(sessionInfoSchema.safeParse({ ...session, name: 'agy-abc123-def456', kind: 'agy' }).success).toBe(true)
+    const legacyClaude = sessionInfoSchema.safeParse({ ...session, name: 'claude-abc123-def456', kind: 'claude' })
+    expect(legacyClaude.success).toBe(true)
+    if (legacyClaude.success) expect(legacyClaude.data.kind).toBe('shell')
     expect(sessionInfoSchema.safeParse({ ...session, kind: 'gemini' }).success).toBe(false)
   })
 })

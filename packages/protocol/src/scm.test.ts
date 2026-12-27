@@ -16,7 +16,7 @@ function reqFrame(op: string, body: unknown, id = 'r1'): string {
 function makeChatSummary(withRemoteStatus = true): ChatSummary {
   return {
     chatId: 'abcdefgh1234',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/repo/feat-1',
     mode: 'default',
     turnState: 'idle',

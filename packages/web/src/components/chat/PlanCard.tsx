@@ -40,7 +40,7 @@ export interface PlanCardProps {
 }
 
 /**
- * chat.v3 第三批：Claude ExitPlanMode 计划审阅卡（V4 / 门控 `planReview`）。
+ * chat.v3 第三批：计划审阅卡（V4 / 门控 `planReview`）。
  * 支持按需加载冻结计划 blob、选择批准后的执行模式（acceptEdits / default）、编辑计划正文或要求修改。
  */
 export function PlanCard(props: PlanCardProps): ReactNode {

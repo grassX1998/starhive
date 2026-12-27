@@ -726,7 +726,7 @@ describe('task.promoteWorkspace', () => {
     await ensureChatDir(fx.root, secondChatId)
     await writeChatMeta(fx.root, {
       chatId: secondChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: nonGitDir,
       projectPath: nonGitDir,
       mode: 'plan',

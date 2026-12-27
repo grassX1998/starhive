@@ -45,9 +45,9 @@ export function runtimeProvider(models?: ModelEntry[]): AgentRuntimeProvider {
 export function baseMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'codex',
     cwd: '/tmp',
-    mode: 'default',
+    mode: 'full-access',
     createdAt: AT,
     updatedAt: AT,
     configRev: 7,
@@ -69,7 +69,7 @@ export class NoopLauncher implements AgentHostLauncher {
 export async function createChat(
   manager: ChatManager,
   root: string,
-  engine: ChatEngine = 'claude',
+  engine: ChatEngine = 'codex',
 ): Promise<string> {
   const { chatId } = (await manager.dispatch('chat.create', {
     engine,
