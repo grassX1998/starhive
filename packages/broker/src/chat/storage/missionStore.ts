@@ -5,6 +5,7 @@ import {
   missionLedgerSchema,
   resolveMissionStageAdvanceOn,
   resolveMissionStagePrompt,
+  resolveMissionStageWorkspaceMode,
   validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
   type MissionAcceptanceCriterionInput,
@@ -40,12 +41,17 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     options.stages !== undefined && options.stages.length > 0
       ? options.stages.map(s => {
           const desc = s.description?.trim()
+          if (s.projectPath === undefined || s.projectPath.trim().length === 0) {
+            throw new Error(`阶段 ${s.id} 缺少已解析的 projectPath`)
+          }
+          const workspaceMode = resolveMissionStageWorkspaceMode(s)
           return {
             id: s.id,
             ...(s.kind !== undefined ? { kind: s.kind } : {}),
             title: s.title,
             ...(desc !== undefined && desc.length > 0 ? { description: desc } : {}),
             prompt: resolveMissionStagePrompt(s),
+            ...(s.workspaceTarget !== undefined ? { workspaceTarget: s.workspaceTarget } : {}),
             projectPath: s.projectPath,
             dependsOn: s.dependsOn ?? [],
             ...(s.allowParallelRoot !== undefined ? { allowParallelRoot: s.allowParallelRoot } : {}),
@@ -57,7 +63,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
             ...(s.branch !== undefined ? { branch: s.branch } : {}),
             ...(s.engine !== undefined ? { engine: s.engine } : {}),
             ...(s.model !== undefined ? { model: s.model } : {}),
-            ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+            ...(workspaceMode !== undefined ? { workspaceMode } : {}),
             ...(s.autoApplyCopy !== undefined ? { autoApplyCopy: s.autoApplyCopy } : {}),
             ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
             failureCount: 0,

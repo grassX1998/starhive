@@ -22,9 +22,7 @@ export * from './missionRtm.js'
  * - `orchestrator`：免 Worktree 的 L2 长程编排任务，维护阶段/里程碑账本并托管 L3 Execution Task。
  */
 export const TASK_KINDS = ['execution', 'orchestrator'] as const
-
 export const taskKindSchema = z.enum(TASK_KINDS)
-
 export type TaskKind = z.infer<typeof taskKindSchema>
 
 export const MISSION_PHASES = [
@@ -36,21 +34,11 @@ export const MISSION_PHASES = [
   'completed',
   'cancelled',
 ] as const
-
 export const missionPhaseSchema = z.enum(MISSION_PHASES)
-
 export type MissionPhase = z.infer<typeof missionPhaseSchema>
 
-export const MISSION_MILESTONE_STATUSES = [
-  'pending',
-  'in_progress',
-  'done',
-  'failed',
-  'skipped',
-] as const
-
+export const MISSION_MILESTONE_STATUSES = ['pending', 'in_progress', 'done', 'failed', 'skipped'] as const
 export const missionMilestoneStatusSchema = z.enum(MISSION_MILESTONE_STATUSES)
-
 export type MissionMilestoneStatus = z.infer<typeof missionMilestoneStatusSchema>
 
 export const MISSION_STAGE_STATUSES = [
@@ -63,16 +51,16 @@ export const MISSION_STAGE_STATUSES = [
   'failed',
   'skipped',
 ] as const
-
 export const missionStageStatusSchema = z.enum(MISSION_STAGE_STATUSES)
-
 export type MissionStageStatus = z.infer<typeof missionStageStatusSchema>
 
 export const MISSION_STAGE_KINDS = ['execute', 'verify', 'time_gate'] as const
-
 export const missionStageKindSchema = z.enum(MISSION_STAGE_KINDS)
-
 export type MissionStageKind = z.infer<typeof missionStageKindSchema>
+
+export const MISSION_STAGE_WORKSPACE_TARGETS = ['project', 'device_workspace', 'bot_ui'] as const
+export const missionStageWorkspaceTargetSchema = z.enum(MISSION_STAGE_WORKSPACE_TARGETS)
+export type MissionStageWorkspaceTarget = z.infer<typeof missionStageWorkspaceTargetSchema>
 
 /** time_gate 阶段缺省 prompt 占位说明。 */
 export const DEFAULT_TIME_GATE_PROMPT = '等待时间门禁条件满足后自动放行下游阶段'
@@ -136,21 +124,15 @@ export const missionStageAdvanceOnSchema = z.enum(MISSION_STAGE_ADVANCE_ON)
 export type MissionStageAdvanceOn = z.infer<typeof missionStageAdvanceOnSchema>
 
 export const MISSION_VERIFICATION_MODES = ['auto', 'skip'] as const
-
 export const missionVerificationModeSchema = z.enum(MISSION_VERIFICATION_MODES)
-
 export type MissionVerificationMode = z.infer<typeof missionVerificationModeSchema>
 
 export const MISSION_VERIFICATION_DEPTHS = ['auto', 'standard', 'e2e'] as const
-
 export const missionVerificationDepthSchema = z.enum(MISSION_VERIFICATION_DEPTHS)
-
 export type MissionVerificationDepth = z.infer<typeof missionVerificationDepthSchema>
 
 export const MISSION_VERIFICATION_ON_FAIL = ['pause', 'auto_fix'] as const
-
 export const missionVerificationOnFailSchema = z.enum(MISSION_VERIFICATION_ON_FAIL)
-
 export type MissionVerificationOnFail = z.infer<typeof missionVerificationOnFailSchema>
 
 export const missionVerificationPolicySchema = z
@@ -243,6 +225,8 @@ export const missionStageSchema = z
     /** 简洁的一句话阶段目标说明（用于纵向推进图节点直接展示）。 */
     description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
+    /** 阶段目标工作区：project（默认业务项目）、device_workspace（本机设备工作区）或 bot_ui（归属 Bot UI 工作区）。 */
+    workspaceTarget: missionStageWorkspaceTargetSchema.optional(),
     projectPath: filePathSchema,
     /** 依赖的上游阶段 ID 列表（空数组表示入口阶段；支持串行与并行扇出/扇入 DAG）。 */
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).default([]),
@@ -301,7 +285,8 @@ export const missionStageInputSchema = z
     title: nonEmptyStringSchema.max(200),
     description: z.string().max(300).optional(),
     prompt: z.string().max(8000).optional(),
-    projectPath: filePathSchema,
+    workspaceTarget: missionStageWorkspaceTargetSchema.optional(),
+    projectPath: filePathSchema.optional(),
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
     allowParallelRoot: z.boolean().optional(),
     advanceOn: missionStageAdvanceOnSchema.optional(),
@@ -317,6 +302,38 @@ export const missionStageInputSchema = z
   })
   .strict()
   .superRefine((val, ctx) => {
+    const target = val.workspaceTarget ?? 'project'
+    if (target === 'project') {
+      if (val.projectPath === undefined || val.projectPath.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['projectPath'],
+          message: 'workspaceTarget 为 project（或缺省）时必须提供 projectPath',
+        })
+      }
+    } else {
+      if (val.projectPath !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['projectPath'],
+          message: `workspaceTarget 为 ${target} 时严禁手传 projectPath（由 Broker 内部安全解析）`,
+        })
+      }
+      if (val.advanceOn === 'pr_merged') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['advanceOn'],
+          message: `workspaceTarget 为 ${target} 时禁止使用 advanceOn="pr_merged"`,
+        })
+      }
+      if (val.workspaceMode === 'copy' || val.workspaceMode === 'worktree') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workspaceMode'],
+          message: `workspaceTarget 为 ${target} 时禁止使用 workspaceMode="${val.workspaceMode}"`,
+        })
+      }
+    }
     if (val.kind === 'time_gate') {
       if (val.timeGate === undefined) {
         ctx.addIssue({
@@ -336,31 +353,27 @@ export const missionStageInputSchema = z
     }
   })
   .transform(val => {
-    if (val.kind === 'time_gate') {
-      const trimmedPrompt = val.prompt?.trim()
-      const desc = val.description?.trim()
-      const normalizedPrompt =
-        trimmedPrompt !== undefined && trimmedPrompt.length > 0
-          ? val.prompt!
-          : (val.timeGate?.reason ?? (desc !== undefined && desc.length > 0 ? desc : DEFAULT_TIME_GATE_PROMPT))
-      return {
-        ...val,
-        prompt: normalizedPrompt,
-        advanceOn: 'completed' as const,
-      }
+    const next = { ...val, prompt: resolveMissionStagePrompt(val) }
+    if (
+      val.kind === 'time_gate' ||
+      val.workspaceTarget === 'device_workspace' ||
+      val.workspaceTarget === 'bot_ui'
+    ) {
+      next.advanceOn = 'completed'
     }
-    return {
-      ...val,
-      prompt: val.prompt!,
-    }
+    const workspaceMode = resolveMissionStageWorkspaceMode(val)
+    if (workspaceMode !== undefined) next.workspaceMode = workspaceMode
+    return next
   })
 
 export type MissionStageInput = z.input<typeof missionStageInputSchema>
 
-/** 归一化阶段输入 prompt（time_gate 缺省时自动填充占位说明）。 */
-export function resolveMissionStagePrompt(
-  input: Pick<MissionStageInput, 'kind' | 'prompt' | 'description' | 'timeGate'>,
-): string {
+export function resolveMissionStagePrompt(input: {
+  kind?: MissionStageKind | undefined
+  prompt?: string | undefined
+  description?: string | undefined
+  timeGate?: MissionTimeGate | undefined
+}): string {
   const trimmed = input.prompt?.trim()
   if (trimmed !== undefined && trimmed.length > 0) return input.prompt!
   if (input.kind === 'time_gate') {
@@ -370,12 +383,35 @@ export function resolveMissionStagePrompt(
   return input.prompt ?? ''
 }
 
-/** 归一化阶段输入 advanceOn（time_gate 固定规范化为 completed）。 */
-export function resolveMissionStageAdvanceOn(
-  input: Pick<MissionStageInput, 'kind' | 'advanceOn'>,
-): MissionStageAdvanceOn {
-  if (input.kind === 'time_gate') return 'completed'
+export function resolveMissionStageAdvanceOn(input: {
+  kind?: MissionStageKind | undefined
+  workspaceTarget?: MissionStageWorkspaceTarget | undefined
+  advanceOn?: MissionStageAdvanceOn | undefined
+}): MissionStageAdvanceOn {
+  if (
+    input.kind === 'time_gate' ||
+    input.kind === 'verify' ||
+    input.workspaceTarget === 'device_workspace' ||
+    input.workspaceTarget === 'bot_ui'
+  ) {
+    return 'completed'
+  }
   return input.advanceOn ?? 'pr_merged'
+}
+
+export function resolveMissionStageWorkspaceMode(input: {
+  kind?: MissionStageKind | undefined
+  workspaceTarget?: MissionStageWorkspaceTarget | undefined
+  workspaceMode?: MissionStage['workspaceMode'] | undefined
+}): MissionStage['workspaceMode'] {
+  if (
+    input.kind !== 'verify' &&
+    input.kind !== 'time_gate' &&
+    (input.workspaceTarget === 'device_workspace' || input.workspaceTarget === 'bot_ui')
+  ) {
+    return 'inplace'
+  }
+  return input.workspaceMode
 }
 
 export const missionLinkedTaskSchema = z

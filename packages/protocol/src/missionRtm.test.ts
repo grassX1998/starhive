@@ -6,6 +6,7 @@ import {
   MISSION_AC_RESULT_STATUSES,
   MISSION_AC_VERIFY_KINDS,
   MISSION_STAGE_KINDS,
+  MISSION_STAGE_WORKSPACE_TARGETS,
   missionAcceptanceCriterionSchema,
   missionCreateBodySchema,
   missionLedgerSchema,
@@ -14,7 +15,10 @@ import {
   missionUpdateStagesBodySchema,
   missionVerifyCriterionResultSchema,
   missionVerifyResultSchema,
+  resolveMissionStageAdvanceOn,
+  resolveMissionStageWorkspaceMode,
   validateMissionAcceptanceCriteria,
+  validateMissionStagesDag,
 } from './index.js'
 
 const NOW = '2026-12-25T12:00:00.000Z'
@@ -199,5 +203,111 @@ describe('mission RTM protocol schemas & static ownership validator', () => {
         projectPath: '/repo/starhive',
       }).success,
     ).toBe(false)
+  })
+
+  it('supports workspaceTarget enum, normalizes defaults, and enforces DAG inplace guardrail', () => {
+    expect(MISSION_STAGE_WORKSPACE_TARGETS).toEqual(['project', 'device_workspace', 'bot_ui'])
+
+    const devStage = missionStageInputSchema.parse({
+      id: 'ops-1',
+      title: '设备工作区巡检',
+      prompt: '更新脚本',
+      workspaceTarget: 'device_workspace',
+    })
+    expect(devStage.workspaceTarget).toBe('device_workspace')
+    expect(devStage.projectPath).toBeUndefined()
+    expect(devStage.advanceOn).toBe('completed')
+    expect(devStage.workspaceMode).toBe('inplace')
+
+    const botUiStage = missionStageInputSchema.parse({
+      id: 'ui-1',
+      title: '更新 Bot UI',
+      prompt: '更新 ui/pages.json',
+      workspaceTarget: 'bot_ui',
+    })
+    expect(botUiStage.advanceOn).toBe('completed')
+    expect(botUiStage.workspaceMode).toBe('inplace')
+
+    expect(resolveMissionStageAdvanceOn({ workspaceTarget: 'bot_ui' })).toBe('completed')
+    expect(resolveMissionStageAdvanceOn({ workspaceTarget: 'device_workspace' })).toBe('completed')
+    expect(resolveMissionStageAdvanceOn({ kind: 'verify' })).toBe('completed')
+    expect(resolveMissionStageAdvanceOn({ workspaceTarget: 'project' })).toBe('pr_merged')
+    expect(resolveMissionStageWorkspaceMode({ workspaceTarget: 'bot_ui' })).toBe('inplace')
+    expect(resolveMissionStageWorkspaceMode({ kind: 'verify', workspaceTarget: 'bot_ui' })).toBeUndefined()
+
+    // 同工作区无依赖并发 inplace 写阶段触发护栏 1 硬拦截；串行依赖则通过
+    const concurrentDag = validateMissionStagesDag([
+      {
+        id: 'ui-a',
+        dependsOn: [],
+        workspaceTarget: 'bot_ui',
+        projectPath: '/broker/bot-workspaces/bot-1',
+        workspaceMode: 'inplace',
+      },
+      {
+        id: 'ui-b',
+        dependsOn: [],
+        workspaceTarget: 'bot_ui',
+        projectPath: '/broker/bot-workspaces/bot-1',
+        workspaceMode: 'inplace',
+        allowParallelRoot: true,
+      },
+    ])
+    expect(concurrentDag.ok).toBe(false)
+
+    const serialDag = validateMissionStagesDag([
+      {
+        id: 'ui-a',
+        dependsOn: [],
+        workspaceTarget: 'bot_ui',
+        projectPath: '/broker/bot-workspaces/bot-1',
+        workspaceMode: 'inplace',
+      },
+      {
+        id: 'ui-b',
+        dependsOn: ['ui-a'],
+        workspaceTarget: 'bot_ui',
+        projectPath: '/broker/bot-workspaces/bot-1',
+        workspaceMode: 'inplace',
+      },
+    ])
+    expect(serialDag.ok).toBe(true)
+  })
+
+  it.each([
+    {
+      label: 'project 缺省时缺少 projectPath',
+      input: { id: 's1', title: 't', prompt: 'p' },
+    },
+    {
+      label: 'project 显式声明但缺少 projectPath',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'project' },
+    },
+    {
+      label: 'device_workspace 手传 projectPath',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'device_workspace', projectPath: '/tmp/a' },
+    },
+    {
+      label: 'bot_ui 手传 projectPath',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'bot_ui', projectPath: '/tmp/b' },
+    },
+    {
+      label: 'device_workspace 使用 pr_merged',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'device_workspace', advanceOn: 'pr_merged' },
+    },
+    {
+      label: 'bot_ui 使用 pr_merged',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'bot_ui', advanceOn: 'pr_merged' },
+    },
+    {
+      label: 'device_workspace 使用 copy',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'device_workspace', workspaceMode: 'copy' },
+    },
+    {
+      label: 'bot_ui 使用 worktree',
+      input: { id: 's1', title: 't', prompt: 'p', workspaceTarget: 'bot_ui', workspaceMode: 'worktree' },
+    },
+  ])('rejects invalid workspaceTarget stage input: $label', ({ input }) => {
+    expect(missionStageInputSchema.safeParse(input).success).toBe(false)
   })
 })

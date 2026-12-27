@@ -1,4 +1,8 @@
-import { MISSION_AC_VERIFY_KINDS, MISSION_STAGE_KINDS } from '@starhive/protocol'
+import {
+  MISSION_AC_VERIFY_KINDS,
+  MISSION_STAGE_KINDS,
+  MISSION_STAGE_WORKSPACE_TARGETS,
+} from '@starhive/protocol'
 
 const TIME_GATE_SCHEMA = {
   type: 'object',
@@ -69,7 +73,7 @@ export const PLAN_MISSION_TOOLS = [
           description: 'DAG 阶段数组（1..32 项，支持串行与并行扇出/扇入）',
           items: {
             type: 'object',
-            required: ['id', 'title', 'projectPath'],
+            required: ['id', 'title'],
             properties: {
               id: { type: 'string' },
               kind: {
@@ -81,7 +85,17 @@ export const PLAN_MISSION_TOOLS = [
               title: { type: 'string' },
               description: { type: 'string', description: '简洁的一句话阶段目标说明（≤300字）' },
               prompt: { type: 'string', description: '非 time_gate 阶段必填；time_gate 可选占位' },
-              projectPath: { type: 'string' },
+              workspaceTarget: {
+                type: 'string',
+                enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
+                description:
+                  '阶段目标工作区：project（默认，必填 projectPath）、device_workspace（本机设备工作区，严禁传 projectPath，默认 inplace+completed）或 bot_ui（归属 Bot 私有 UI 工作区，严禁传 projectPath，默认 inplace+completed）',
+              },
+              projectPath: {
+                type: 'string',
+                description:
+                  '目标项目路径（仅 workspaceTarget 为 project 或缺省时必填；device_workspace / bot_ui 严禁传入）',
+              },
               dependsOn: { type: 'array', items: { type: 'string' } },
               allowParallelRoot: {
                 type: 'boolean',
@@ -151,14 +165,24 @@ export const PLAN_MISSION_TOOLS = [
           description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段必须原样保留）',
           items: {
             type: 'object',
-            required: ['id', 'title', 'projectPath'],
+            required: ['id', 'title'],
             properties: {
               id: { type: 'string' },
               kind: { type: 'string', enum: [...MISSION_STAGE_KINDS] },
               title: { type: 'string' },
               description: { type: 'string' },
               prompt: { type: 'string' },
-              projectPath: { type: 'string' },
+              workspaceTarget: {
+                type: 'string',
+                enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
+                description:
+                  '阶段目标工作区：project（默认，必填 projectPath）、device_workspace（本机设备工作区，严禁传 projectPath）或 bot_ui（归属 Bot 私有 UI 工作区，严禁传 projectPath）',
+              },
+              projectPath: {
+                type: 'string',
+                description:
+                  '目标项目路径（仅 workspaceTarget 为 project 或缺省时必填；device_workspace / bot_ui 严禁传入）',
+              },
               dependsOn: { type: 'array', items: { type: 'string' } },
               allowParallelRoot: {
                 type: 'boolean',
