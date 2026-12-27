@@ -22,6 +22,7 @@ import {
 function groupStatus(items: readonly ChatToolItem[]): ChatToolItem['status'] {
   if (items.some(item => item.status === 'running' || item.status === 'started')) return 'running'
   if (items.some(item => item.status === 'failed')) return 'failed'
+  if (items.length > 0 && items.every(item => item.status === 'cancelled')) return 'cancelled'
   return 'succeeded'
 }
 

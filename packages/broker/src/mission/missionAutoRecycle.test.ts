@@ -31,7 +31,7 @@ async function makeRoot(): Promise<string> {
 function makeMissionMeta(chatId: string, projectPath: string, overrides?: Partial<ChatMeta>): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'bypassPermissions',
     kind: 'task',
     taskKind: 'orchestrator',
@@ -51,7 +51,7 @@ function makeMissionMeta(chatId: string, projectPath: string, overrides?: Partia
 function makeChildMeta(chatId: string, projectPath: string, overrides?: Partial<ChatMeta>): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'bypassPermissions',
     kind: 'task',
     title: `Child ${chatId}`,

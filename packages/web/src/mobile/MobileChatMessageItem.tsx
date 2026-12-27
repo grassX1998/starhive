@@ -14,6 +14,8 @@ import {
   parseSendMessageTool,
   sendMessageBadgeLabel,
 } from '../components/chat/sendMessageTool'
+import { StepsToolCard } from '../components/chat/StepsToolCard'
+import { isStepsToolItem } from '../components/chat/stepsTool'
 import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
 import type { ChatItem } from '../state/chatStore'
 
@@ -63,6 +65,9 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
   }
 
   if (item.kind === 'tool') {
+    if (isStepsToolItem(item)) {
+      return <StepsToolCard item={item} compact />
+    }
     if (item.toolKind === 'message' || isSendMessageToolName(item.name)) {
       const payload = parseSendMessageTool(item)
       const badge = sendMessageBadgeLabel(item.name, payload)
@@ -100,9 +105,11 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
             <span className="muted" style={{ marginLeft: 'auto' }}>
               {item.status === 'failed'
                 ? SEND_MESSAGE_UI.statusFailed
-                : item.status === 'succeeded'
-                  ? SEND_MESSAGE_UI.statusSent
-                  : SEND_MESSAGE_UI.statusSending}
+                : item.status === 'cancelled'
+                  ? SEND_MESSAGE_UI.statusCancelled
+                  : item.status === 'succeeded'
+                    ? SEND_MESSAGE_UI.statusSent
+                    : SEND_MESSAGE_UI.statusSending}
             </span>
           </div>
           {payload.body ? (
@@ -119,12 +126,15 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
       const badge = delegationBadgeLabel(item.name, category)
       const payload = parseDelegationPayload(item.input, item.output, item.detail)
       const isFailed = item.status === 'failed'
+      const isCancelled = item.status === 'cancelled'
       const isRunningTool = item.status === 'running' || item.status === 'started'
       const accent = isFailed
         ? 'var(--err, #ef4444)'
-        : isRunningTool
-          ? 'var(--run, #3b82f6)'
-          : 'var(--automerge, #0f766e)'
+        : isCancelled
+          ? 'var(--muted, #64748b)'
+          : isRunningTool
+            ? 'var(--run, #3b82f6)'
+            : 'var(--automerge, #0f766e)'
       return (
         <details
           data-tool-id={item.toolId}
@@ -161,9 +171,11 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
             <span className="muted" style={{ marginLeft: 'auto' }}>
               {isFailed
                 ? DELEGATION_UI.statusFailed
-                : isRunningTool
-                  ? DELEGATION_UI.statusRunning
-                  : DELEGATION_UI.statusSucceeded}
+                : isCancelled
+                  ? DELEGATION_UI.statusCancelled
+                  : isRunningTool
+                    ? DELEGATION_UI.statusRunning
+                    : DELEGATION_UI.statusSucceeded}
             </span>
           </summary>
           {payload.instruction ? (

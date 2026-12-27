@@ -162,6 +162,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           ...(options.commands !== undefined ? { commands: options.commands } : {}),
           managedBinDir: join(root, 'engines', 'bin'),
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
         })
       : createTmuxManager({
           socket: options.tmuxSocket,
@@ -563,7 +564,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           onTaskRecyclePolicyChanged: (chatId, policy) => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) },
           onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           onTaskCopyApplied: chatId => { void botManagerRef?.onTaskCopyApplied(chatId).catch(() => undefined); void missionRunnerRef?.onTaskCopyApplied(chatId).catch(() => undefined) },
-          onTaskStalled: notice => { void botManagerRef?.onTaskStalled(notice).catch(() => undefined) },
+          onTaskStalled: notice => { void botManagerRef?.onTaskStalled(notice).catch(() => undefined); void missionRunnerRef?.onTaskStalled(notice).catch(() => undefined) },
           getTaskAutoRecycleAt: chatId => botManagerRef?.getTaskAutoRecycleAt(chatId),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
@@ -643,6 +644,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const onPlanRecyclePolicyChanged = (chatId: string, policy: import('@starhive/protocol').TaskRecyclePolicy): void => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) }
   const missionCommon = { brokerRoot: root ?? '', selfDeviceId: credentials.deviceId, ...(params.hostname !== undefined ? { hostname: params.hostname } : {}), getChat: () => chatRef, getGit: () => git, getDeviceRuntime: () => deviceRuntimeRef, getBotManager: () => botManagerRef, getTaskMonitor: () => taskMonitorRef, ...(scmRef !== null ? { getProjectTaskDefaults: (projectPath: string) => scmRef!.getProjectTaskDefaults(projectPath) } : {}), listManagedProjects: () => params.localProjects?.list().map(p => p.path) ?? [], onPlanRecyclePolicyChanged, logger }
   const missionRunner = root !== null ? createBrokerMissionRunner(missionCommon) : null; missionRunnerRef = missionRunner
+  if (deviceRuntime !== null && missionRunner !== null) deviceRuntime.setMissionWakeupHandler(async (id, sid, reason) => { await missionRunner.handleMissionWakeup(id, sid, reason) })
   const missionService = root !== null && missionRunner !== null ? createBrokerMissionService({ ...missionCommon, runner: missionRunner }) : null; missionServiceRef = missionService
   return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, deviceRuntime, botManager, missionRunner, missionService, sudo }
 }

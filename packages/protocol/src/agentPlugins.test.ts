@@ -28,7 +28,9 @@ import {
   getSystemSkill,
   hasAgentConfigV4,
   isBuiltinSkillEnabledInEffective,
+  isDefaultAutoUpdateEngine,
   isEngineAutoUpdateEnabled,
+  resolveEngineAutoUpdateDistTag,
   pluginCompat,
   renderSystemSkillBrief,
   resolveAgentConfig,
@@ -45,12 +47,11 @@ function baseConfig(): AgentConfig {
       name: 'magpie',
       baseUrl: 'https://example.invalid',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'group/main', codex: 'codex/main', opencode: 'group/main' },
+      defaultModels: { codex: 'codex/main', opencode: 'group/main' },
     },
     instructions: {
       text: 'Unified AGENTS.md body',
       byEngine: {
-        claude: { append: 'Claude extra' },
         agy: { append: 'Agy extra' },
       },
     },
@@ -58,7 +59,6 @@ function baseConfig(): AgentConfig {
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -98,7 +98,7 @@ function baseConfig(): AgentConfig {
 describe('agentPlugins registry', () => {
   it('registers all known engines with consistent lifecycle metadata', () => {
     expect(AGENT_PLUGINS.map(p => p.id)).toEqual([...ENGINE_NAMES])
-    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['claude', 'codex', 'opencode', 'dsh'])
+    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['codex', 'opencode', 'dsh', 'omo'])
     expect(SYSTEM_AGENT_PLUGINS.map(p => p.id)).toEqual(['agy'])
 
     for (const id of ENGINE_NAMES) {
@@ -117,9 +117,17 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('dsh').protocols).toEqual(['openai-chat', 'anthropic-messages'])
     expect(getAgentPlugin('dsh').auth.modes).toEqual(['provider', 'subscription'])
     expect(getAgentPlugin('dsh').capabilities.mcp.delivery).toBe('acp-runtime')
+    expect(getAgentPlugin('omo').label).toBe('OmO Native')
+    expect(getAgentPlugin('omo').shortLabel).toBe('OmO')
+    expect(getAgentPlugin('omo').protocols).toEqual([
+      'openai-chat',
+      'openai-responses',
+      'anthropic-messages',
+    ])
+    expect(getAgentPlugin('omo').auth.modes).toEqual(['provider', 'subscription'])
+    expect(getAgentPlugin('omo').capabilities.mcp.delivery).toBe('file')
     expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
-    expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
     expect(DEFAULT_AGY_BASE_MODEL).toBe('gemini-4-neon')
     expect(DEFAULT_AGY_EFFORT).toBe('medium')
@@ -131,9 +139,6 @@ describe('agentPlugins registry', () => {
     expect(
       pluginCompat('mcp', { transport: { type: 'sse' } }, 'codex').level,
     ).toBe('off')
-    expect(
-      pluginCompat('mcp', { transport: { type: 'stdio', cwd: '/tmp' } }, 'claude').level,
-    ).toBe('partial')
     expect(
       pluginCompat('agent', { tools: ['read'] }, 'codex').level,
     ).toBe('confirm')
@@ -152,20 +157,26 @@ describe('agentPlugins registry', () => {
     expect(
       pluginCompat('mcp', { transport: { type: 'http' } }, 'dsh').level,
     ).toBe('full')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'sse' } }, 'omo').level,
+    ).toBe('off')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'http' } }, 'omo').level,
+    ).toBe('full')
   })
 })
 
 describe('systemSkills pluginized rendering', () => {
   it('renders plugin-adapted briefs without engine-specific fields on definitions', () => {
-    const claudePlan = renderSystemSkillBrief(STARHIVE_PLAN_SKILL, 'claude')
+    const codexPlan = renderSystemSkillBrief(STARHIVE_PLAN_SKILL, 'codex')
     const agyPlan = renderSystemSkillBrief(STARHIVE_PLAN_SKILL, 'agy')
-    expect(claudePlan).toContain('内置 skill：`starhive-plan`')
+    expect(codexPlan).toContain('内置 skill：`starhive-plan`')
     expect(agyPlan).toContain('brain/<conversation-id>/')
     expect(agyPlan).toContain('update_steps')
 
-    const claudeDelivery = renderSystemSkillBrief(STARHIVE_TASK_DELIVERY_SKILL, 'claude')
+    const codexDelivery = renderSystemSkillBrief(STARHIVE_TASK_DELIVERY_SKILL, 'codex')
     const agyDelivery = renderSystemSkillBrief(STARHIVE_TASK_DELIVERY_SKILL, 'agy')
-    expect(claudeDelivery).toContain('原生问题卡')
+    expect(codexDelivery).toContain('原生问题卡')
     expect(agyDelivery).toContain('`ask_question`')
 
     expect(getSystemSkill(STARHIVE_PROMPT_SLIMMING_SKILL_ID)).toBe(STARHIVE_PROMPT_SLIMMING_SKILL)
@@ -184,9 +195,9 @@ describe('systemSkills pluginized rendering', () => {
       }
     }
     const inlinePlugin = {
-      ...getAgentPlugin('claude'),
+      ...getAgentPlugin('codex'),
       builtinSkillAdapter: {
-        ...getAgentPlugin('claude').builtinSkillAdapter,
+        ...getAgentPlugin('codex').builtinSkillAdapter,
         referenceSkillFile: false,
       },
     }
@@ -219,9 +230,9 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
     expect(validateAgentConfig(cfg)).toEqual({ ok: true })
 
     const globalEff = resolveAgentConfig(cfg, '__global__')
-    expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-plan', 'claude')).toBe(true)
+    expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-plan', 'codex')).toBe(true)
     expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-plan', 'agy')).toBe(false)
-    expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-task-delivery', 'claude')).toBe(false)
+    expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-task-delivery', 'codex')).toBe(false)
     expect(isBuiltinSkillEnabledInEffective(globalEff, 'starhive-cross-task', 'codex')).toBe(true)
 
     const dev1Eff = resolveAgentConfig(cfg, 'dev-1')
@@ -229,10 +240,28 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
     expect(isBuiltinSkillEnabledInEffective(dev1Eff, 'starhive-plan', 'agy')).toBe(false)
 
     const dev2Eff = resolveAgentConfig(cfg, 'dev-2')
-    expect(isBuiltinSkillEnabledInEffective(dev2Eff, 'starhive-cross-task', 'claude')).toBe(false)
+    expect(isBuiltinSkillEnabledInEffective(dev2Eff, 'starhive-cross-task', 'codex')).toBe(false)
 
-    expect(isEngineAutoUpdateEnabled(cfg, 'claude')).toBe(true)
-    expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false)
+    // 全局开启自动更新且未显式覆盖单引擎时，仅默认纳入声明了 autoUpdateDefault 的插件（agy / omo / dsh）
+    expect(isDefaultAutoUpdateEngine('agy')).toBe(true)
+    expect(isDefaultAutoUpdateEngine('omo')).toBe(true)
+    expect(isDefaultAutoUpdateEngine('dsh')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false) // 显式关闭
+    expect(isEngineAutoUpdateEnabled(cfg, 'omo')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'dsh')).toBe(true)
+    expect(isEngineAutoUpdateEnabled(cfg, 'codex')).toBe(false)
+    expect(resolveEngineAutoUpdateDistTag(cfg, 'dsh')).toBe('latest')
+    expect(
+      resolveEngineAutoUpdateDistTag(
+        {
+          engineAutoUpdate: {
+            enabled: true,
+            byEngine: { dsh: { distTag: 'alpha' } },
+          },
+        },
+        'dsh',
+      ),
+    ).toBe('alpha')
   })
 
   it('supports dsh config fields while staying backward-compatible with configs omitting dsh', () => {
@@ -240,7 +269,7 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
       ...baseConfig(),
       model: {
         ...baseConfig().model,
-        defaultModels: { claude: 'group/main', dsh: 'group/ds' },
+        defaultModels: { dsh: 'group/ds' },
       },
       providers: [
         {
@@ -266,7 +295,6 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
           name: 'sse-mcp',
           transport: { type: 'sse', url: 'https://mcp.example/sse' },
           engines: {
-            claude: { enabled: true },
             codex: { enabled: false },
             opencode: { enabled: false },
             dsh: { enabled: true },
@@ -274,7 +302,6 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
         },
       ],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
         dsh: { enabled: true },
@@ -287,7 +314,7 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
       providerId: 'magpie',
       defaultModel: 'group/ds',
     })
-    // SSE MCP is incompatible with dsh -> disabled in effective config
-    expect(eff.mcp[0]?.engines.dsh?.enabled).toBe(false)
+    // SSE MCP is incompatible with all remaining engines -> filtered out from effective config
+    expect(eff.mcp.find(m => m.id === 'sse-mcp')).toBeUndefined()
   })
 })

@@ -258,7 +258,7 @@ describe('chat.v3 catalog 合成', () => {
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
     await manager.start()
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
 
@@ -293,7 +293,7 @@ describe('chat.v3 catalog 合成', () => {
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 0,
     })
 
@@ -310,7 +310,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     const manager = makeManager(root, new RealLauncher(engine => new PlainAdapter(engine)), frames)
     await manager.start()
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
 
@@ -360,7 +360,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
     await manager.start()
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
 
@@ -434,7 +434,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     const bare = makeManager(root, new RealLauncher(engine => new PlainAdapter(engine)), frames)
     await bare.start()
     const created = (await bare.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
     await expect(
@@ -478,7 +478,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     const manager = makeManager(root, new RealLauncher(engine => new EditApprovalAdapter(engine)), frames)
     await manager.start()
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
     await manager.dispatch('chat.send', { chatId, text: 'go' })

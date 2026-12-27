@@ -5,7 +5,7 @@ import type { Duplex } from 'node:stream'
 
 import {
   FEATURE_QUERY,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   deviceLoginChallengeRequestSchema,
   deviceLoginChallengeResponseSchema,
@@ -193,7 +193,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
   const deviceLoginLimiter = new SlidingWindowRateLimiter({ windowMs: 60_000, maxRequests: 30 })
   const wssUi = new WebSocketServer({
     noServer: true,
-    maxPayload: MAX_TEXT_FRAME_BYTES,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
     perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
   })
   const proxyAuthCache = new ProxyAuthCache({ router: deps.router, logger: deps.logger })

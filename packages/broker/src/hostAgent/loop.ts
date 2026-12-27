@@ -16,19 +16,21 @@ import {
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import {
   accumulateStepUsage,
+  appendRemindersToLastResult,
   appendSoftLimitReminder,
   buildForcedSummaryPrompt,
   buildMaxTokensContinuationPrompt,
   enforceLoopStepBudget,
+  evaluateTurnBudget,
   HostLoopGuard,
   logLoopStopDiagnostics,
   normalizeCallId,
   normalizeToolName,
-  resolveHostAgentMaxSteps,
-  toolCallFingerprint,
-  truncateToolOutput,
+  resolveHostAgentTurnBudget,
+  type HostAgentTurnBudget,
   type LoopBreakReason,
 } from './loopGuards.js'
+import { executeToolBatch } from './loopToolExec.js'
 import {
   detectMissingControlToolsDegradation,
   HostLlmError,
@@ -46,10 +48,7 @@ import type {
   LlmStreamRequest,
   LlmStreamResponse,
   LlmToolDefinition,
-  LlmToolResultBlock,
 } from './types.js'
-
-const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
 
 export interface HostLoopRetryInfo extends RetryAttemptInfo {
   /** 失败尝试已通过 onTextDelta 推送、需由展示层丢弃的字符数。 */
@@ -78,6 +77,10 @@ export interface RunHostAgentLoopOptions {
   /** 恢复续跑时若中断前已执行过写操作，强制物理禁止再次调用 mutation 工具。 */
   disallowMutationTools?: boolean
   maxSteps?: number
+  /** 可选多维预算覆盖（步数 / 整轮耗时 / 累计有效与输出 Token），供调用方或测试注入。 */
+  budget?: Partial<HostAgentTurnBudget>
+  /** 可选单调时钟（毫秒），供单测确定性验证耗时预算。 */
+  nowMs?: () => number
   maxTokens?: number
   timeoutMs?: number
   currentSeq?: number
@@ -102,27 +105,25 @@ export interface RunHostAgentLoopOptions {
   logger?: Logger
 }
 
-function isToolAllowed(
-  def: HostToolDefinition,
-  origin: HostTurnOrigin,
-  disallowMutationTools = false,
-): boolean {
-  if (disallowMutationTools && def.resultKind === 'mutation') return false
-  if (origin === 'user') return true
-  if (def.resultKind === 'mutation') return def.allowInEventTurn === 'l0_guarded'
-  return def.allowInEventTurn
-}
-
 /**
  * Broker 内置极简 Host Agent Loop：
  * - 严格按 origin ('user' | 'event') 与 resultKind 强制执行双保险权限门禁；
- * - 多步流式推理 + 工具执行，保证任意中断路径下 `tool_use` 与 `tool_result` 100% 成对；
- * - 零文件/Shell 能力，仅操作注册进来的 Starhive 控制面工具。
+ * - 多步流式推理 + 工具执行（纯只读批次并发上限 4 保序，含写操作回退串行）；
+ * - 四道风控防线协同（步数安全网 / 整轮墙钟耗时 / 累计有效与输出 Token / 重复与停滞熔断），
+ *   保证任意中断路径下 `tool_use` 与 `tool_result` 100% 成对。
  */
 export async function runHostAgentLoop(
   options: RunHostAgentLoopOptions,
 ): Promise<HostAgentLoopResult> {
-  const maxSteps = options.maxSteps ?? resolveHostAgentMaxSteps(options.origin)
+  const nowMs = options.nowMs ?? Date.now
+  const turnStartMs = nowMs()
+  const baseBudget = resolveHostAgentTurnBudget(options.origin)
+  const turnBudget: HostAgentTurnBudget = {
+    ...baseBudget,
+    ...(options.budget ?? {}),
+    ...(options.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+  }
+  const maxSteps = turnBudget.maxSteps
   const disallowMutation = options.disallowMutationTools === true
   const toolMap = new Map<string, HostToolDefinition>()
   for (const tool of options.tools) {
@@ -130,7 +131,7 @@ export async function runHostAgentLoop(
   }
 
   // 保持 user/event 轮次暴露给 LLM 的工具列表字节一致，避免跨轮切换击穿 Prompt Cache；
-  // 后台事件轮次的写操作仍由下方执行层 isToolAllowed 门禁强制物理拦截。
+  // 后台事件轮次的写操作仍由执行层 isToolAllowed 门禁强制物理拦截。
   const toolSchemas = options.tools
     .filter(tool => !disallowMutation || tool.resultKind !== 'mutation')
     .map(tool => ({
@@ -157,6 +158,8 @@ export async function runHostAgentLoop(
   let segmentCallStart = 0
   let retriesUsed = 0
   let hasExecutedMutation = false
+  let durationSoftReminded = false
+  let tokenSoftReminded = false
   const retry = options.retry
   const retryDelays = retry?.delaysMs ?? []
   const retrySignal =
@@ -175,7 +178,12 @@ export async function runHostAgentLoop(
     })
   }
 
-  const buildResult = (aborted: boolean, stopKind: HostAgentStopKind): HostAgentLoopResult => {
+  const buildResult = (
+    aborted: boolean,
+    stopKind: HostAgentStopKind,
+    stopDetail?: string,
+  ): HostAgentLoopResult => {
+    totalUsage.durationMs = Math.max(0, Math.round(nowMs() - turnStartMs))
     const reasoning = reasoningParts.join('\n\n').trim()
     const tailReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
     return {
@@ -189,6 +197,7 @@ export async function runHostAgentLoop(
       steps,
       aborted,
       stopKind,
+      ...(stopDetail !== undefined && stopDetail.trim().length > 0 ? { stopDetail } : {}),
       hasExecutedMutation,
       newMessages,
     }
@@ -207,7 +216,6 @@ export async function runHostAgentLoop(
     }
     const drained = await drain(segment)
     if (drained.segmented) {
-      // 插话之后另起新段，轮次结束时最后一条只包含尾段。
       segmentTextStart = finalTextParts.length
       segmentReasoningStart = reasoningParts.length
       segmentCallStart = recordedCalls.length
@@ -237,11 +245,14 @@ export async function runHostAgentLoop(
       ))
 
   const toolSchemaNames = toolSchemas.map(t => t.name)
-  const loopGuard = new HostLoopGuard()
+  const loopGuard = new HostLoopGuard(options.origin)
   let lastStepHadTools = false
   let lastStopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let breakReason: LoopBreakReason | undefined
   let stopKind: HostAgentStopKind = 'normal'
+  let stopDetail: string | undefined
+  let budgetExceeded = false
+  let pendingBudgetDetail: string | undefined
   let maxTokensContinued = false
 
   /** 执行单步流式 LLM 请求（自动承接轮次级重试与中止快照）。 */
@@ -384,10 +395,10 @@ export async function runHostAgentLoop(
 
   while (steps < maxSteps) {
     if (options.signal.aborted) {
-      return buildResult(true, stopKind)
+      return buildResult(true, stopKind, stopDetail)
     }
     const invoked = await invokeLlmStep(toolSchemas, true)
-    if (invoked.aborted) return buildResult(true, stopKind)
+    if (invoked.aborted) return buildResult(true, stopKind, stopDetail)
     const { response, stepReasoning } = invoked
 
     recordStepOutput(response, stepReasoning)
@@ -419,9 +430,9 @@ export async function runHostAgentLoop(
 
     if (normalizedCalls.length === 0) {
       lastStepHadTools = false
-      if (options.signal.aborted) return buildResult(true, stopKind)
+      if (options.signal.aborted) return buildResult(true, stopKind, stopDetail)
       if (response.stopReason === 'max_tokens') {
-        if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens')
+        if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens', stopDetail)
         break
       }
       if (steps < maxSteps && (await appendSteerMessages())) continue
@@ -429,116 +440,88 @@ export async function runHostAgentLoop(
     }
 
     lastStepHadTools = true
-    const resultBlocks: LlmToolResultBlock[] = []
-    const stepFingerprints = new Set<string>()
-    let anyIntercepted = false
-    let allErrored = true
-    let abortedMidTools = false
+    const batch = await executeToolBatch({
+      calls: normalizedCalls,
+      toolMap,
+      loopGuard,
+      origin: options.origin,
+      disallowMutation,
+      hostId: options.hostId,
+      scope: options.scope,
+      signal: options.signal,
+      ...(options.currentSeq !== undefined ? { currentSeq: options.currentSeq } : {}),
+      ...(options.triggerChainId !== undefined ? { triggerChainId: options.triggerChainId } : {}),
+      ...(options.triggerDepth !== undefined ? { triggerDepth: options.triggerDepth } : {}),
+      ...(options.autoChainDepth !== undefined ? { autoChainDepth: options.autoChainDepth } : {}),
+      ...(options.taintSources !== undefined ? { taintSources: options.taintSources } : {}),
+      ...(options.hooks !== undefined ? { hooks: options.hooks } : {}),
+      recordedCalls,
+      onMutationStarting: () => {
+        hasExecutedMutation = true
+        emitSnapshot()
+      },
+      emitSnapshot,
+    })
 
-    for (const call of normalizedCalls) {
-      const safeInputJson = call.rawInputJson.slice(0, MAX_TOOL_INPUT_HOOK_CHARS)
-      if (options.signal.aborted) {
-        abortedMidTools = true
-        const abortOutput = '已中止：本次执行被取消'
-        recordedCalls.push({
-          callId: call.callId,
-          name: call.name,
-          inputJson: safeInputJson,
-          outputText: abortOutput,
-          isError: true,
-        })
-        resultBlocks.push({ callId: call.callId, name: call.name, content: abortOutput, isError: true })
-        continue
-      }
-
-      options.hooks?.onToolStart?.(call.callId, call.name, safeInputJson)
-      stepFingerprints.add(toolCallFingerprint(call.name, call.input))
-      const repeatCheck = loopGuard.checkAndRecord(call.name, call.input)
-      const def = toolMap.get(call.name)
-      let outputText: string
-      let isError = false
-      let autoHandled = false
-
-      if (repeatCheck.intercepted) {
-        anyIntercepted = true
-        outputText = repeatCheck.message!
-        isError = true
-      } else if (def === undefined) {
-        outputText = `拒绝执行：未知控制面工具 "${call.name}"`
-        isError = true
-      } else if (!isToolAllowed(def, options.origin, disallowMutation)) {
-        outputText = disallowMutation
-          ? `权限拒绝：本轮重启恢复已禁止重复执行写操作工具 "${call.name}"，请基于已完成结果汇总收尾`
-          : `权限拒绝：后台事件 Turn 不允许调用 "${call.name}"，请先向用户汇报并等待用户显式确认`
-        isError = true
-      } else {
-        if (def.resultKind === 'mutation') {
-          hasExecutedMutation = true
-          emitSnapshot()
-        }
-        try {
-          const execRes = await def.execute(call.input, {
-            hostId: options.hostId,
-            scope: options.scope,
-            origin: options.origin,
-            signal: options.signal,
-            ...(options.currentSeq !== undefined ? { currentSeq: options.currentSeq } : {}),
-            ...(options.triggerChainId !== undefined ? { triggerChainId: options.triggerChainId } : {}),
-            ...(options.triggerDepth !== undefined ? { triggerDepth: options.triggerDepth } : {}),
-            ...(options.autoChainDepth !== undefined ? { autoChainDepth: options.autoChainDepth } : {}),
-            ...(options.taintSources !== undefined && options.taintSources.length > 0
-              ? { taintSources: options.taintSources }
-              : {}),
+    const guardOutcome =
+      batch.abortedMidTools || options.signal.aborted
+        ? { breakReason: null, softReminders: [] as string[] }
+        : loopGuard.finishStep({
+            stepFingerprints: batch.stepFingerprints,
+            stepToolNames: batch.stepToolNames,
+            allErrored: batch.allErrored,
+            anyIntercepted: batch.anyIntercepted,
+            allEmptyResults: batch.allEmptyResults,
           })
-          outputText = truncateToolOutput(execRes.text)
-          isError = execRes.isError === true
-          autoHandled = execRes.autoHandled === true
-        } catch (error) {
-          outputText = truncateToolOutput(
-            `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
-          )
-          isError = true
+
+    const budgetEval =
+      batch.abortedMidTools || options.signal.aborted || guardOutcome.breakReason !== null
+        ? null
+        : evaluateTurnBudget({
+            elapsedMs: Math.max(0, nowMs() - turnStartMs),
+            usage: totalUsage,
+            protocol: options.route.protocol,
+            budget: turnBudget,
+            durationSoftReminded,
+            tokenSoftReminded,
+            steps,
+          })
+
+    if (!batch.abortedMidTools && !options.signal.aborted) {
+      appendSoftLimitReminder(batch.resultBlocks, steps, maxSteps)
+      const reminders = [...guardOutcome.softReminders]
+      if (budgetEval !== null && !budgetEval.exceeded && budgetEval.softReminders.length > 0) {
+        for (const r of budgetEval.softReminders) {
+          if (r.includes('耗时预算')) durationSoftReminded = true
+          if (r.includes('有效 Token')) tokenSoftReminded = true
+          reminders.push(r)
         }
       }
-
-      if (!isError) allErrored = false
-      options.hooks?.onToolEnd?.(call.callId, call.name, outputText, isError, autoHandled || undefined)
-      recordedCalls.push({
-        callId: call.callId,
-        name: call.name,
-        inputJson: safeInputJson,
-        outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
-        ...(isError ? { isError: true } : {}),
-        ...(autoHandled ? { autoHandled: true } : {}),
-      })
-      emitSnapshot()
-      resultBlocks.push({
-        callId: call.callId,
-        name: call.name,
-        content: outputText,
-        ...(isError ? { isError: true } : {}),
-      })
-    }
-
-    if (!abortedMidTools && !options.signal.aborted) {
-      appendSoftLimitReminder(resultBlocks, steps, maxSteps)
+      appendRemindersToLastResult(batch.resultBlocks, reminders)
     }
 
     const toolResultMsg: LlmMessage = {
       role: 'user_tool_results',
-      results: resultBlocks,
+      results: batch.resultBlocks,
     }
     workingMessages.push(toolResultMsg)
     newMessages.push(toolResultMsg)
 
-    if (abortedMidTools || options.signal.aborted) {
-      return buildResult(true, stopKind)
+    if (batch.abortedMidTools || options.signal.aborted) {
+      return buildResult(true, stopKind, stopDetail)
     }
 
-    const detectedBreak = loopGuard.finishStep({ stepFingerprints, allErrored, anyIntercepted })
-    if (detectedBreak !== null) {
-      breakReason = detectedBreak
+    if (guardOutcome.breakReason !== null) {
+      breakReason = guardOutcome.breakReason
       stopKind = 'loop_broken'
+      stopDetail = guardOutcome.breakDetail
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      break
+    }
+
+    if (budgetEval !== null && budgetEval.exceeded) {
+      budgetExceeded = true
+      pendingBudgetDetail = budgetEval.detail
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
       break
     }
@@ -553,15 +536,14 @@ export async function runHostAgentLoop(
   }
 
   // 退出主循环且末步执行了工具：
-  // 1) 若非熔断（正常用满 maxSteps 工具执行步数），先允许 1 步正常消费末步 tool_result（仍带 toolSchemas、不注入强制总结提示）：
-  //    - 模型直接返回纯文本 -> stopKind 保持 'normal'（根治 Off-by-one 假阳性）；
-  //    - 模型仍试图调用工具 -> 不执行该批超额工具并丢弃未执行的 assistant(tool_use) 保持成对，再转入无工具强制收尾并标记 'max_steps'。
-  // 2) 若为 loop_broken 或超额拦截，注入 buildForcedSummaryPrompt 并以 tools: [] 强制收尾。
+  // 1) 若非熔断（用满 maxSteps 或触发预算超限），先允许 1 步带 toolSchemas 的 Grace Step 消费末步 tool_result（兼保 Prompt Cache）；
+  //    模型自然收尾按 normal 结束，仅当仍企图发起工具调用时标记 max_steps / budget_exceeded；
+  // 2) 若为 loop_broken 或 Grace Step 超额拦截，注入 buildForcedSummaryPrompt 并以 tools: [] 强制收尾。
   if (!options.signal.aborted && lastStepHadTools) {
     let needForcedSummary = stopKind === 'loop_broken'
     if (!needForcedSummary) {
       const graceInvoked = await invokeLlmStep(toolSchemas, true)
-      if (graceInvoked.aborted) return buildResult(true, stopKind)
+      if (graceInvoked.aborted) return buildResult(true, stopKind, stopDetail)
       const { response, stepReasoning } = graceInvoked
       if (response.toolCalls.length === 0) {
         recordStepOutput(response, stepReasoning)
@@ -572,29 +554,39 @@ export async function runHostAgentLoop(
         }
         workingMessages.push(graceAssistant)
         newMessages.push(graceAssistant)
-        if (options.signal.aborted) return buildResult(true, stopKind)
+        if (options.signal.aborted) return buildResult(true, stopKind, stopDetail)
         if (response.stopReason === 'max_tokens') {
-          if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens')
+          if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens', stopDetail)
         }
       } else {
         accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
         lastStopReason = response.stopReason
-        stopKind = 'max_steps'
+        if (budgetExceeded) {
+          stopKind = 'budget_exceeded'
+          stopDetail = pendingBudgetDetail
+        } else {
+          stopKind = 'max_steps'
+        }
         needForcedSummary = true
       }
     }
 
     if (needForcedSummary) {
-      const summaryReason = stopKind === 'loop_broken' ? 'loop_broken' : 'max_steps'
+      const summaryReason =
+        stopKind === 'loop_broken'
+          ? 'loop_broken'
+          : stopKind === 'budget_exceeded'
+            ? 'budget_exceeded'
+            : 'max_steps'
       const summaryPromptMsg: LlmMessage = {
         role: 'user',
-        content: buildForcedSummaryPrompt(summaryReason),
+        content: buildForcedSummaryPrompt(summaryReason, stopDetail),
       }
       workingMessages.push(summaryPromptMsg)
       newMessages.push(summaryPromptMsg)
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
       const finalInvoked = await invokeLlmStep([], false)
-      if (finalInvoked.aborted) return buildResult(true, stopKind)
+      if (finalInvoked.aborted) return buildResult(true, stopKind, stopDetail)
       recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
       const finalAssistant: LlmMessage = {
         role: 'assistant',
@@ -610,6 +602,7 @@ export async function runHostAgentLoop(
   if (stopKind === 'normal' && tailText.length === 0) {
     stopKind = 'empty_fallback'
   }
+  totalUsage.durationMs = Math.max(0, Math.round(nowMs() - turnStartMs))
   logLoopStopDiagnostics(options.logger, {
     hostId: options.hostId,
     origin: options.origin,
@@ -617,6 +610,7 @@ export async function runHostAgentLoop(
     model: options.route.model,
     protocol: options.route.protocol,
     stopKind,
+    ...(stopDetail !== undefined ? { stopDetail } : {}),
     steps,
     maxSteps,
     toolCallsCount: recordedCalls.length,
@@ -626,5 +620,5 @@ export async function runHostAgentLoop(
     hasTailText: tailText.length > 0,
   })
 
-  return buildResult(false, stopKind)
+  return buildResult(false, stopKind, stopDetail)
 }

@@ -5,6 +5,7 @@ import {
   type AuthPrincipal,
   type BotDefinition,
   type DeviceCap,
+  type EngineName,
   type ProtocolError,
   type UpdateRecord,
 } from '@starhive/protocol'
@@ -20,6 +21,7 @@ export interface MeshUiHubOptions {
   listUpdates?: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   maxBufferedBytes?: () => number
   pingIntervalMs?: number
   onActivityChange?: (activeClients: number) => void

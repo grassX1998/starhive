@@ -21,7 +21,6 @@ import {
 } from './index.js'
 
 const ENGINES_ALL: EngineUseMap = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
   agy: { enabled: true },
@@ -35,14 +34,13 @@ function makeBaseConfig(): AgentConfig {
       name: 'Default',
       baseUrl: 'https://api.example.com',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { codex: 'main' },
     },
     instructions: { text: 'Base instructions' },
     skills: [],
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },

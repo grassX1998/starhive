@@ -35,8 +35,8 @@ import {
 import type { BotIdeaRpcHandler } from './ideaRpc.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 import type { BotUiRpcHandler } from './uiRpc.js'
-import type { BotUiWatcher } from './uiWatcher.js'
-import { safeBotDirName } from './uiWorkspace.js'
+import { validateBotUiWorkspaceSync, type BotUiReconcileResult, type BotUiWatcher } from './uiWatcher.js'
+import { BotUiWorkspace, safeBotDirName } from './uiWorkspace.js'
 
 export interface BotInstanceMeta {
   botId: string
@@ -203,6 +203,11 @@ export class BotManager {
   attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void {
     this.telemetryRpc = telemetryRpc
     this.telemetryAggregator = telemetryAggregator
+  }
+
+  /** 将节点资源指标百分比上报给 ScenarioFlowEngine（未挂载流引擎时静默返回空数组）。 */
+  reportMetric(deviceId: string, metric: 'cpu' | 'mem' | 'disk', value: number): Promise<unknown[]> {
+    return this.flowEngine?.reportMetric(deviceId, metric, value) ?? Promise.resolve([])
   }
 
   private delegationDeps(): BotDelegationDeps {
@@ -481,6 +486,26 @@ export class BotManager {
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
   dispose(): void { this.flowEngine?.stop(this.drainingReason ?? 'manual'); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
+  /** 幂等初始化托管 Bot 的自定义 UI 工作区与本地 Git 快照底座。 */
+  async ensureBotUiWorkspace(botId: string): Promise<string> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiRpc !== undefined) return this.uiRpc.ensureWorkspace(bot.id)
+    return new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).ensureWorkspace(bot.id)
+  }
+
+  /** 对指定托管 Bot 的 UI 工作区执行校验与广播对账（Fail-Closed）。 */
+  async reconcileBotUiWorkspace(botId: string): Promise<BotUiReconcileResult> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiWatcher !== undefined) {
+      this.uiWatcher.watchBot(bot.id)
+      return this.uiWatcher.reconcileBotWorkspace(bot.id, 'all')
+    }
+    const check = validateBotUiWorkspaceSync(new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).dirFor(bot.id))
+    return check.valid
+      ? { pagesBroadcast: false, dataBroadcast: false, uiValid: true }
+      : { pagesBroadcast: false, dataBroadcast: false, uiValid: false, uiInvalidReason: check.reason }
+  }
+
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
   /** 列出全集群所有活跃（未归档）Scenario Bot ID 集合，供任务归属聚合过滤复用。 */
@@ -559,7 +584,12 @@ export class BotManager {
       const bridge = this.deps.getLocalTaskBridge()
       if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
-        const created = await bridge.createTask(common)
+        const created = await bridge.createTask({
+          ...common,
+          ...(input.autoRecycleWorktree === true
+            ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' }
+            : {}),
+        })
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),

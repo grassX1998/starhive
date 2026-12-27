@@ -44,6 +44,7 @@ describe('textSlice helpers', () => {
     expect(htRes.text.endsWith('_TAIL_MARKER')).toBe(true)
     expect(htRes.text).toContain(`中间省略 ${htRes.meta.omittedChars} 字`)
     expect(htRes.text).toContain(`textOffset=${htRes.meta.nextOffset}`)
+    expect(htRes.text).toContain('并行分页拉取')
   })
 
   it('never splits UTF-16 surrogate pairs in head-tail or slice mode', () => {
@@ -59,13 +60,15 @@ describe('textSlice helpers', () => {
     expect(slice.meta.nextOffset).toBe(100)
   })
 
-  it('supports exact pagination slicing, clamps textMaxChars to 9,000, reconstructs full text, and handles offset >= totalChars', () => {
+  it('supports exact pagination slicing, clamps textMaxChars to 11,000, reconstructs full text, and handles offset >= totalChars', () => {
     const full = Array.from({ length: 200 }, (_, i) => `[段${i}]🚀${'a'.repeat(110)}`).join('\n')
     expect(full.length).toBeGreaterThan(20_000)
 
-    // Clamp > 9,000
+    // Clamp > 11,000
+    expect(MAX_TASK_DETAIL_TEXT_SLICE_CHARS).toBe(11_000)
     const clamped = formatTaskDetailAssistantText(full, { textOffset: 0, textMaxChars: 50_000 })
     expect(clamped.text.length).toBeLessThanOrEqual(MAX_TASK_DETAIL_TEXT_SLICE_CHARS)
+    expect(clamped.text.length).toBeGreaterThan(9_000)
     expect(clamped.meta.truncated).toBe(true)
     expect(clamped.meta.mode).toBe('slice')
 

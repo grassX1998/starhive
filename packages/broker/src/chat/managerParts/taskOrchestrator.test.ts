@@ -86,7 +86,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     const res = await handlers.handleTaskCreate({
       opId: 'op-orch-create-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       title: '多阶段发布编排',
       missionGoal: '依次完成 3 个模块改造并回归',
@@ -107,7 +107,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     const dup = await handlers.handleTaskCreate({
       opId: 'op-orch-create-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
     })
     expect(dup).toEqual(res)
@@ -149,7 +149,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     await handlers.handleTaskCreate({
       opId: 'op-orch-2',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       title: '编排测试',
     })
@@ -158,7 +158,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     await ensureChatDir(root, 'child0000001')
     const childMeta: ChatMeta = {
       chatId: 'child0000001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       kind: 'task',

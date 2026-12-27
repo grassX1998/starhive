@@ -1,17 +1,80 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, chownSync, existsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 
-import { loadSudoPolicy, saveSudoPolicy, sudoPolicyFilePath } from './policyAndAudit.js'
-import { resolveSudodSocketPath } from './sudod.js'
+import {
+  DEFAULT_SUDOD_AUDIT_DIR,
+  DEFAULT_SUDOD_AUDIT_PATH,
+  DEFAULT_SUDOD_AUTH_TOKEN_PATH,
+  DEFAULT_SUDOD_CONFIG_DIR,
+  DEFAULT_SUDOD_LAUNCHD_PLIST_PATH,
+  DEFAULT_SUDOD_POLICY_PATH,
+  DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  loadSudoPolicy,
+  loadSudoPolicyFromFile,
+  saveSudoPolicy,
+  saveSudoPolicyToFile,
+  sudoPolicyFilePath,
+} from './policyAndAudit.js'
+import { resolveSudodSocketPath, SUDOD_AUTH_TOKEN_ENV } from './sudod.js'
 
-/** 渲染 Linux 系统级 systemd unit（`/etc/systemd/system/starhive-sudod.service`）。 */
-export function renderSudodSystemdUnit(opts: {
+export interface RenderSudodTemplateOptions {
   nodePath: string
   entryPath: string
   socketPath: string
   allowedUid: number
   allowedGid: number
-}): string {
+  policyPath?: string
+  auditPath?: string
+  authTokenPath?: string
+  brokerRoot?: string
+  brokerHome?: string
+  inaccessiblePaths?: readonly string[]
+}
+
+function collectInaccessiblePaths(opts: RenderSudodTemplateOptions): string[] {
+  const candidates: string[] = []
+  if (opts.brokerRoot?.trim()) candidates.push(join(resolve(opts.brokerRoot), 'state'))
+  if (opts.brokerHome?.trim()) {
+    const h = resolve(opts.brokerHome)
+    candidates.push(join(h, '.local', 'share', 'starhive-broker2', 'state'))
+    candidates.push(join(h, '.local', 'share', 'starhive-net'))
+    candidates.push(join(h, '.config', 'starhive-hub'))
+  }
+  for (const p of opts.inaccessiblePaths ?? []) {
+    if (p.trim().length > 0) candidates.push(resolve(p))
+  }
+  return [...new Set(candidates)]
+}
+
+/** 渲染 Linux 系统级 systemd unit（`/etc/systemd/system/starhive-sudod.service`）。 */
+export function renderSudodSystemdUnit(opts: RenderSudodTemplateOptions): string {
+  const policyPath = opts.policyPath ?? DEFAULT_SUDOD_POLICY_PATH
+  const auditPath = opts.auditPath ?? DEFAULT_SUDOD_AUDIT_PATH
+  const authTokenPath = opts.authTokenPath ?? DEFAULT_SUDOD_AUTH_TOKEN_PATH
+  const args = [
+    opts.nodePath,
+    opts.entryPath,
+    'sudod',
+    '--socket',
+    opts.socketPath,
+    '--uid',
+    String(opts.allowedUid),
+    '--gid',
+    String(opts.allowedGid),
+    '--policy',
+    policyPath,
+    '--audit',
+    auditPath,
+    '--auth-token-file',
+    authTokenPath,
+  ]
+  if (opts.brokerRoot?.trim()) args.push('--broker-root', resolve(opts.brokerRoot))
+  if (opts.brokerHome?.trim()) args.push('--broker-home', resolve(opts.brokerHome))
+  const inaccessible = collectInaccessiblePaths(opts)
+
   return [
     '[Unit]',
     'Description=Starhive Privileged Sudo Helper Daemon (starhive-sudod)',
@@ -19,12 +82,15 @@ export function renderSudodSystemdUnit(opts: {
     '',
     '[Service]',
     'Type=simple',
-    `ExecStart=${opts.nodePath} ${opts.entryPath} sudod --socket ${opts.socketPath} --uid ${opts.allowedUid} --gid ${opts.allowedGid}`,
+    `ExecStart=${args.join(' ')}`,
     'Restart=always',
     'RestartSec=2',
     'RuntimeDirectory=starhive-sudod',
-    'RuntimeDirectoryMode=0755',
+    'RuntimeDirectoryMode=0700',
     'UMask=0077',
+    ...(inaccessible.length > 0
+      ? [`InaccessiblePaths=${inaccessible.map(p => `-${p}`).join(' ')}`]
+      : []),
     '',
     '[Install]',
     'WantedBy=multi-user.target',
@@ -33,13 +99,29 @@ export function renderSudodSystemdUnit(opts: {
 }
 
 /** 渲染 macOS 系统级 LaunchDaemon plist（`/Library/LaunchDaemons/com.starhive.sudod.plist`）。 */
-export function renderSudodLaunchdPlist(opts: {
-  nodePath: string
-  entryPath: string
-  socketPath: string
-  allowedUid: number
-  allowedGid: number
-}): string {
+export function renderSudodLaunchdPlist(opts: RenderSudodTemplateOptions): string {
+  const policyPath = opts.policyPath ?? DEFAULT_SUDOD_POLICY_PATH
+  const auditPath = opts.auditPath ?? DEFAULT_SUDOD_AUDIT_PATH
+  const authTokenPath = opts.authTokenPath ?? DEFAULT_SUDOD_AUTH_TOKEN_PATH
+  const progArgs = [
+    opts.nodePath,
+    opts.entryPath,
+    'sudod',
+    '--socket',
+    opts.socketPath,
+    '--uid',
+    String(opts.allowedUid),
+    '--gid',
+    String(opts.allowedGid),
+    '--policy',
+    policyPath,
+    '--audit',
+    auditPath,
+    '--auth-token-file',
+    authTokenPath,
+    ...(opts.brokerRoot?.trim() ? ['--broker-root', resolve(opts.brokerRoot)] : []),
+    ...(opts.brokerHome?.trim() ? ['--broker-home', resolve(opts.brokerHome)] : []),
+  ]
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -48,15 +130,7 @@ export function renderSudodLaunchdPlist(opts: {
     '  <key>Label</key><string>com.starhive.sudod</string>',
     '  <key>ProgramArguments</key>',
     '  <array>',
-    `    <string>${opts.nodePath}</string>`,
-    `    <string>${opts.entryPath}</string>`,
-    '    <string>sudod</string>',
-    '    <string>--socket</string>',
-    `    <string>${opts.socketPath}</string>`,
-    '    <string>--uid</string>',
-    `    <string>${opts.allowedUid}</string>`,
-    '    <string>--gid</string>',
-    `    <string>${opts.allowedGid}</string>`,
+    ...progArgs.map(a => `    <string>${a}</string>`),
     '  </array>',
     '  <key>RunAtLoad</key><true/>',
     '  <key>KeepAlive</key><true/>',
@@ -84,7 +158,12 @@ export interface SudoSetupResult {
   policyPath: string
 }
 
-function resolveTargetUserIds(targetUser?: string): { user: string; uid: number; gid: number } {
+function resolveTargetUserIds(targetUser?: string): {
+  user: string
+  uid: number
+  gid: number
+  home: string
+} {
   const user =
     targetUser?.trim() ||
     process.env['SUDO_USER']?.trim() ||
@@ -97,13 +176,33 @@ function resolveTargetUserIds(targetUser?: string): { user: string; uid: number;
   if (!Number.isFinite(uid) || !Number.isFinite(gid)) {
     throw new Error(`无法解析目标用户 "${user}" 的 UID/GID`)
   }
-  return { user, uid, gid }
+  let home = homedir()
+  const getent = spawnSync('getent', ['passwd', user], { encoding: 'utf8' })
+  if (getent.status === 0) {
+    const fields = getent.stdout.trim().split(':')
+    if (fields[5] && fields[5].trim().length > 0) home = fields[5].trim()
+  }
+  return { user, uid, gid, home }
+}
+
+function ensureRootOnlyDir(dirPath: string): void {
+  mkdirSync(dirPath, { recursive: true, mode: 0o700 })
+  try {
+    chmodSync(dirPath, 0o700)
+    chownSync(dirPath, 0, 0)
+  } catch {
+    // ignore if non-root in tests
+  }
+}
+
+function brokerSystemdAuthDropInPath(brokerHome: string): string {
+  return join(brokerHome, '.config', 'systemd', 'user', 'starhive-broker.service.d', '10-sudod-auth.conf')
 }
 
 /**
  * 一次性管理员初始化（需在目标节点通过 `sudo` 运行）：
  * - 安装 `starhive-sudod` 系统服务（或 `--backend sudoers` 写 `/etc/sudoers.d/starhive-<user>`）；
- * - 写入 `<root>/state/sudo-policy.json` 开启 `enabled: true`。
+ * - `sudod` 模式将策略、认证密钥与审计目录置于仅 `root:root` 可写的系统目录（`/etc/starhive-sudod/` 与 `/var/log/starhive-sudod/`）。
  */
 export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
   if (process.platform === 'win32') {
@@ -115,25 +214,82 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
   }
 
   const backend: 'sudod' | 'sudoers' = opts.backend === 'sudoers' ? 'sudoers' : 'sudod'
-  const { user, uid, gid } = resolveTargetUserIds(opts.targetUser)
+  const { user, uid, gid, home: brokerHome } = resolveTargetUserIds(opts.targetUser)
   const nodePath = opts.nodePath ?? process.execPath
   const socketPath = resolveSudodSocketPath(opts.socketPath)
   const actions: string[] = []
 
   if (backend === 'sudod') {
+    const policyPath = DEFAULT_SUDOD_POLICY_PATH
+    const auditPath = DEFAULT_SUDOD_AUDIT_PATH
+    const authTokenPath = DEFAULT_SUDOD_AUTH_TOKEN_PATH
+    actions.push(`ensure ${DEFAULT_SUDOD_CONFIG_DIR} (0700 root:root) and ${DEFAULT_SUDOD_AUDIT_DIR} (0700 root:root)`)
+    actions.push(`ensure ${authTokenPath} (0600 root:root)`)
+    actions.push(`update ${policyPath} (enabled=true, allowRemote=${opts.localOnly !== true})`)
+
+    let authToken = ''
+    if (!dryRun) {
+      ensureRootOnlyDir(DEFAULT_SUDOD_CONFIG_DIR)
+      ensureRootOnlyDir(DEFAULT_SUDOD_AUDIT_DIR)
+      if (existsSync(authTokenPath)) {
+        authToken = readFileSync(authTokenPath, 'utf8').trim()
+      }
+      if (authToken.length === 0) {
+        authToken = randomBytes(32).toString('hex')
+        writeFileSync(authTokenPath, `${authToken}\n`, { mode: 0o600 })
+      }
+      try {
+        chmodSync(authTokenPath, 0o600)
+        chownSync(authTokenPath, 0, 0)
+      } catch {
+        // ignore
+      }
+      const current = loadSudoPolicyFromFile(policyPath)
+      saveSudoPolicyToFile(policyPath, {
+        ...current,
+        enabled: true,
+        allowRemote: opts.localOnly !== true,
+      }, 0o600)
+      try {
+        chownSync(policyPath, 0, 0)
+      } catch {
+        // ignore
+      }
+    }
+
     if (process.platform === 'linux') {
-      const unitPath = '/etc/systemd/system/starhive-sudod.service'
+      const unitPath = DEFAULT_SUDOD_SYSTEMD_UNIT_PATH
       const content = renderSudodSystemdUnit({
         nodePath,
         entryPath: opts.entryPath,
         socketPath,
         allowedUid: uid,
         allowedGid: gid,
+        policyPath,
+        auditPath,
+        authTokenPath,
+        brokerRoot: opts.root,
+        brokerHome,
       })
+      const dropInPath = brokerSystemdAuthDropInPath(brokerHome)
       actions.push(`write ${unitPath}`)
+      actions.push(`write ${dropInPath} (0600, injects ${SUDOD_AUTH_TOKEN_ENV} for broker main process)`)
       actions.push('systemctl daemon-reload && systemctl enable --now starhive-sudod.service')
       if (!dryRun) {
         writeFileSync(unitPath, content, { mode: 0o644 })
+        mkdirSync(dirname(dropInPath), { recursive: true, mode: 0o700 })
+        writeFileSync(
+          dropInPath,
+          `[Service]\nEnvironment="${SUDOD_AUTH_TOKEN_ENV}=${authToken}"\n`,
+          { mode: 0o600 },
+        )
+        try {
+          chmodSync(dropInPath, 0o600)
+          chownSync(dropInPath, uid, gid)
+          chownSync(dirname(dropInPath), uid, gid)
+        } catch {
+          // ignore
+        }
         const reload = spawnSync('systemctl', ['daemon-reload'], { encoding: 'utf8' })
         if (reload.status !== 0) {
           throw new Error(`systemctl daemon-reload 失败: ${reload.stderr.trim()}`)
@@ -146,13 +302,18 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
         }
       }
     } else if (process.platform === 'darwin') {
-      const plistPath = '/Library/LaunchDaemons/com.starhive.sudod.plist'
+      const plistPath = DEFAULT_SUDOD_LAUNCHD_PLIST_PATH
       const content = renderSudodLaunchdPlist({
         nodePath,
         entryPath: opts.entryPath,
         socketPath,
         allowedUid: uid,
         allowedGid: gid,
+        policyPath,
+        auditPath,
+        authTokenPath,
+        brokerRoot: opts.root,
+        brokerHome,
       })
       actions.push(`write ${plistPath}`)
       actions.push(`launchctl bootout system ${plistPath} ; launchctl bootstrap system ${plistPath}`)
@@ -167,23 +328,25 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
     } else {
       throw new Error(`当前平台 ${process.platform} 暂不支持自动安装 sudod 系统服务`)
     }
-  } else {
-    const safeUser = user.replace(/[^a-zA-Z0-9_.-]/g, '_')
-    const sudoersPath = `/etc/sudoers.d/starhive-${safeUser}`
-    const line = `${user} ALL=(root) NOPASSWD: ALL\n`
-    actions.push(`write ${sudoersPath} (0440) && visudo -cf ${sudoersPath}`)
-    if (!dryRun) {
-      writeFileSync(sudoersPath, line, { mode: 0o440 })
-      chmodSync(sudoersPath, 0o440)
-      const check = spawnSync('visudo', ['-cf', sudoersPath], { encoding: 'utf8' })
-      if (check.status !== 0) {
-        try {
-          unlinkSync(sudoersPath)
-        } catch {
-          // ignore
-        }
-        throw new Error(`visudo 校验失败，已回滚: ${check.stderr.trim()}`)
+
+    return { backend, dryRun, actions, policyPath }
+  }
+
+  const safeUser = user.replace(/[^a-zA-Z0-9_.-]/g, '_')
+  const sudoersPath = `/etc/sudoers.d/starhive-${safeUser}`
+  const line = `${user} ALL=(root) NOPASSWD: ALL\n`
+  actions.push(`write ${sudoersPath} (0440) && visudo -cf ${sudoersPath}`)
+  if (!dryRun) {
+    writeFileSync(sudoersPath, line, { mode: 0o440 })
+    chmodSync(sudoersPath, 0o440)
+    const check = spawnSync('visudo', ['-cf', sudoersPath], { encoding: 'utf8' })
+    if (check.status !== 0) {
+      try {
+        unlinkSync(sudoersPath)
+      } catch {
+        // ignore
       }
+      throw new Error(`visudo 校验失败，已回滚: ${check.stderr.trim()}`)
     }
   }
 
@@ -217,22 +380,36 @@ export function runSudoUninstall(opts: {
     throw new Error('sudo uninstall 必须以 root 权限运行，请使用 sudo 执行该命令')
   }
   const actions: string[] = []
+  const { uid, gid, home: brokerHome } = resolveTargetUserIds(opts.targetUser)
   if (process.platform === 'linux') {
-    const unitPath = '/etc/systemd/system/starhive-sudod.service'
+    const unitPath = DEFAULT_SUDOD_SYSTEMD_UNIT_PATH
+    const dropInPath = brokerSystemdAuthDropInPath(brokerHome)
     actions.push('systemctl disable --now starhive-sudod.service')
-    actions.push(`rm -f ${unitPath}`)
+    actions.push(`rm -f ${unitPath} ${dropInPath}`)
     if (!dryRun) {
       spawnSync('systemctl', ['disable', '--now', 'starhive-sudod.service'], { encoding: 'utf8' })
       if (existsSync(unitPath)) unlinkSync(unitPath)
+      if (existsSync(dropInPath)) unlinkSync(dropInPath)
       spawnSync('systemctl', ['daemon-reload'], { encoding: 'utf8' })
     }
   } else if (process.platform === 'darwin') {
-    const plistPath = '/Library/LaunchDaemons/com.starhive.sudod.plist'
+    const plistPath = DEFAULT_SUDOD_LAUNCHD_PLIST_PATH
     actions.push(`launchctl bootout system ${plistPath}`)
     actions.push(`rm -f ${plistPath}`)
     if (!dryRun) {
       spawnSync('launchctl', ['bootout', 'system', plistPath], { encoding: 'utf8' })
       if (existsSync(plistPath)) unlinkSync(plistPath)
+    }
+  }
+
+  actions.push(`update ${DEFAULT_SUDOD_POLICY_PATH} (enabled=false)`)
+  if (!dryRun && existsSync(DEFAULT_SUDOD_POLICY_PATH)) {
+    const current = loadSudoPolicyFromFile(DEFAULT_SUDOD_POLICY_PATH)
+    saveSudoPolicyToFile(DEFAULT_SUDOD_POLICY_PATH, { ...current, enabled: false }, 0o600)
+    try {
+      chownSync(DEFAULT_SUDOD_POLICY_PATH, 0, 0)
+    } catch {
+      // ignore
     }
   }
 
@@ -242,7 +419,6 @@ export function runSudoUninstall(opts: {
     const current = loadSudoPolicy(opts.root)
     saveSudoPolicy(opts.root, { ...current, enabled: false })
     try {
-      const { uid, gid } = resolveTargetUserIds(opts.targetUser)
       chownSync(policyPath, uid, gid)
     } catch {
       // ignore

@@ -691,6 +691,22 @@ function runScenario(text) {
     })
     return
   }
+  if (text === 'leak-events') {
+    var sec = process.env.MAGPIE_KEY || 'missing-secret'
+    send('session.renamed', { title: 'title ' + sec })
+    send('session.reasoning.delta', { delta: 'think ' + sec })
+    send('session.text.delta', { delta: 'reply ' + sec })
+    send('session.text.ended', { text: 'reply ' + sec })
+    send('permission.asked', {
+      id: 'per-leak',
+      sessionID: sessionId,
+      action: 'shell',
+      resources: ['echo ' + sec],
+      source: { type: 'tool', messageID: 'msg_leak', id: 'tool-leak' },
+    })
+    send('session.execution.succeeded', {})
+    return
+  }
   if (text === 'rename-events') {
     sendSession('ses_other_child', 'session.renamed', { title: '子会话标题应忽略' })
     send('session.renamed', { title: 'starhive' })
@@ -3030,5 +3046,22 @@ describe('createOpenCodeAdapter', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('text_delta/assistant_message/reasoning_delta/approval/title 均经 redactionGuard 脱敏无旁路泄漏', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'leak-events', attachments: [] })
+    await waitFor(harness.items, 'turn_finished', event => event.state === 'completed', 8_000, start)
+
+    const slice = harness.items.slice(start)
+    expect(JSON.stringify(slice)).not.toContain(RUNTIME_SECRET)
+    expect(slice.find(e => e.type === 'reasoning_delta')).toMatchObject({ text: 'think [REDACTED]' })
+    expect(slice.find(e => e.type === 'text_delta')).toMatchObject({ text: 'reply [REDACTED]' })
+    expect(slice.find(e => e.type === 'assistant_message')).toMatchObject({ text: 'reply [REDACTED]' })
+    expect(slice.find(e => e.type === 'title')).toEqual({ type: 'title', title: 'title [REDACTED]' })
+    const approval = slice.find(e => e.type === 'approval')
+    expect(approval?.type === 'approval' && approval.command).toBe('echo [REDACTED]')
   })
 })

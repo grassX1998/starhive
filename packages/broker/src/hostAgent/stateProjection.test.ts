@@ -368,7 +368,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-ops',
         title: '检查节点磁盘',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/state/device-workspace',
         turnState: 'idle',
         workspaceMode: 'inplace',
@@ -380,7 +380,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-explore',
         title: '调研调度架构',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/starhive',
         turnState: 'idle',
         workspaceMode: 'inplace',
@@ -392,7 +392,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-plan',
         title: '设计回收方案',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/starhive',
         turnState: 'idle',
         workspaceMode: 'worktree',
@@ -405,7 +405,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-local',
         title: '本地功能实现',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/local-app',
         turnState: 'idle',
         workspaceMode: 'worktree',
@@ -418,7 +418,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-closed-pr',
         title: '已关闭PR任务',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/starhive',
         turnState: 'idle',
         workspaceMode: 'worktree',
@@ -452,7 +452,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-drifted',
         title: '旧分支调研',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/starhive',
         turnState: 'idle',
         workspaceMode: 'inplace',
@@ -472,7 +472,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       {
         chatId: 't-healthy',
         title: '默认分支调研',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/workspace/starhive',
         turnState: 'idle',
         workspaceMode: 'inplace',

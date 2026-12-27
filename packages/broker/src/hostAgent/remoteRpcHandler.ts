@@ -12,6 +12,7 @@ import { listChatMetas, patchChatMeta, readChatMeta, type ChatMeta } from '../ch
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
+import { parseBlueprintRef } from './blueprintRefPrompt.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   canAccessRemoteDeviceWorkspace,
@@ -282,6 +283,10 @@ export class HostRemoteRpcHandler {
         body.recyclePolicy === 'manual'
           ? { recyclePolicy: body.recyclePolicy }
           : {}),
+        ...(() => {
+          const bp = parseBlueprintRef(body.blueprintRef)
+          return bp.ok && bp.value !== undefined ? { blueprintRef: bp.value } : {}
+        })(),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
@@ -356,7 +361,11 @@ export class HostRemoteRpcHandler {
       body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
         ? body.carryUncommitted
         : undefined
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const notifyOn =
+      body.notifyOn === 'terminal' || body.notifyOn === 'every_turn' || body.notifyOn === 'silent'
+        ? body.notifyOn
+        : undefined
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     const res = await this.deps.taskBridge.promoteTaskWorkspace({
       chatId,
       scope: { kind: 'device' },
@@ -367,6 +376,7 @@ export class HostRemoteRpcHandler {
       ...(body.deliveryOverride !== undefined && typeof body.deliveryOverride === 'object' && body.deliveryOverride !== null
         ? { deliveryOverride: body.deliveryOverride as TaskDeliveryOverride }
         : {}),
+      ...(notifyOn !== undefined ? { notifyOn } : {}),
       ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
       ...(typeof body.handoffNotes === 'string' && body.handoffNotes.trim().length > 0 ? { handoffNotes: body.handoffNotes.trim() } : {}),
       ...(typeof body.message === 'string' && body.message.trim().length > 0 ? { message: body.message.trim() } : {}),
@@ -388,7 +398,7 @@ export class HostRemoteRpcHandler {
     const chatId = String(body.chatId ?? '')
     const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const force = body.force === true
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     if (force && origin === 'event') {
       throw new BrokerRequestError(
         'UNAUTHORIZED',

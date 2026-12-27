@@ -8,7 +8,7 @@ export type ImageBlockFormat = 'anthropic' | 'acp'
 
 /**
  * 读取图片附件为指定引擎协议的 base64 image 内容块（host 层已校验路径与 MIME）。
- * - `'anthropic'`：Claude stream-json `{ type: 'image', source: { type: 'base64', media_type, data } }`
+ * - `'anthropic'`：Anthropic `{ type: 'image', source: { type: 'base64', media_type, data } }`
  * - `'acp'`：Agy ACP `{ type: 'image', mimeType, data }`
  */
 export async function readImageBlocks(
@@ -38,7 +38,7 @@ function formatLineRangeLabel(attachment: ChatAttachment): string {
   return `（第 ${startLine} 行）`
 }
 
-/** Claude 风格：将非图片附件以 `[附加选区/文件：…]` 前置拼接到用户正文之前。 */
+/** 将非图片附件以 `[附加选区/文件：…]` 前置拼接到用户正文之前。 */
 export function composeUserText(text: string, allAttachments: readonly ChatAttachment[]): string {
   const attachments = allAttachments.filter(attachment => attachment.kind !== 'image')
   if (attachments.length === 0) return text

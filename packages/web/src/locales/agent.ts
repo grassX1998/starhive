@@ -109,7 +109,7 @@ export const AGENT_UI = {
       'openai-chat': '/v1/chat/completions',
     },
     protocolEngines: {
-      'anthropic-messages': 'Claude · OpenCode',
+      'anthropic-messages': 'OpenCode · Host Agent',
       'openai-responses': 'Codex',
       'openai-chat': '兼容对话',
     },
@@ -298,7 +298,7 @@ export const AGENT_UI = {
     name: '名称',
     namePlaceholder: '例如 magpie',
     address: '地址',
-    addressHint: 'Claude、OpenCode 和 Codex 共用这个地址，接口方式自动适配。',
+    addressHint: 'OpenCode、Codex、DSH 等托管引擎共用这个地址，接口方式自动适配。',
     addressError: '地址需要以 http:// 或 https:// 开头',
     secret: '密钥',
     secretHintGlobal: '保存后不再显示原文',
@@ -493,9 +493,9 @@ export const AGENT_UI = {
     envKeyErrorDuplicate: '变量名重复',
     builtinBannerTitle: 'Starhive 全局内置 Skill（只读）',
     builtinBannerBody:
-      '系统自动注入到所有已启用引擎（Claude、Codex、OpenCode、Antigravity），无需手动配置，也不可编辑或删除。',
+      '系统自动注入到所有已启用引擎（Antigravity、Codex、OpenCode、DSH、OmO），无需手动配置，也不可编辑或删除。',
     builtinEnginesLabel: '生效引擎',
-    builtinEnginesValue: 'Claude · Codex · OpenCode · Antigravity（自动注入）',
+    builtinEnginesValue: 'Antigravity · Codex · OpenCode · DSH · OmO（自动注入）',
   },
 
   mcp: {
@@ -519,7 +519,7 @@ export const AGENT_UI = {
     cwd: '工作目录',
     cwdSub: '服务启动时所在的文件夹',
     cwdPlaceholder: '可留空',
-    cwdHint: 'Claude 不支持单独的工作目录：填写后，Claude 对话里会忽略这一项。',
+    cwdHint: '留空时默认在当前项目目录启动。',
     env: '环境变量',
     envPlaceholder: '例如 API_TOKEN',
     envSub: '令牌请设为「密钥」',
@@ -602,10 +602,10 @@ export const AGENT_UI = {
     reasons: {
       'codex.agent.tool-restriction':
         'Codex 无法限制这个 Subagent 能用的工具。限制失效可能让它做超出预期的修改，确认前暂不在 Codex 中提供。',
-      'claude.mcp.cwd-ignored': 'Claude 不支持单独的工作目录，Claude 对话里会忽略这一项',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
       'opencode.mcp.sse-unsupported': 'OpenCode 不支持旧式 SSE 连接，这个服务在 OpenCode 对话里不可用',
       'dsh.mcp.sse-unsupported': 'DeepSeek Harness 不支持旧式 SSE 连接，这个服务在 DeepSeek Harness 对话里不可用',
+      'omo.mcp.sse-unsupported': 'OmO Native 不支持旧式 SSE 连接，这个服务在 OmO Native 对话里不可用',
       'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
       'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,

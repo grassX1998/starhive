@@ -322,7 +322,7 @@ export function buildIdeaControlTools(
     {
       name: 'create_idea',
       description:
-        '向当前 Bot 的 Idea List 新增一条 backlog 条目（默认按 inbox 标题去重；后台 event Turn 须满足零污点、未关闭自治与频率上限）。',
+        '向当前 Bot 的 Idea List 新增一条无自动触发条件的静态 backlog 待办（默认按 inbox 标题去重；后台 event Turn 须满足零污点、未关闭自治与频率上限）。注意：凡带上游任务/PR 合并/定时自动接力依赖的动作，严禁仅存入 Idea List，须改用 upsert_task_trigger（task_event / task_barrier / timer）。',
       inputSchema: {
         type: 'object',
         required: ['title'],

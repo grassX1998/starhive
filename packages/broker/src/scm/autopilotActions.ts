@@ -11,7 +11,9 @@ import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import {
   DEFAULT_MAX_TRANSIENT_MERGE_RETRIES,
+  DEFAULT_TRANSIENT_MERGE_BACKOFF_MS,
   MAX_FAILED_CHECKS_TO_FETCH,
+  computeUnknownMergeBackoffMs,
   consumeTransientMergeRetry,
   isMergeConflictError,
   isTransientMergeError,
@@ -36,6 +38,7 @@ export interface AutopilotActionDeps {
   scm: ScmManager
   getGit: () => GitManager | undefined
   getChatBridge: () => AutopilotChatBridge | null
+  scheduleRefresh?: (chatId: string, delayMs: number) => void
   now: () => Date
   logger: Logger
 }
@@ -334,8 +337,53 @@ export async function runBrokerFallbackMerge(params: {
   if (ctx === null) {
     return { handled: false, result: { ...incoming, delivery: state } }
   }
+  const resolvedCtx = ctx
   const prevUpdatedAt = state.updatedAt
   const retryKey = `${pr.number}:${incoming.headSha ?? ''}`
+
+  async function finalizeMerged(
+    mergedAt = deps.now().toISOString(),
+    remoteStatus?: TaskRemoteStatus,
+  ): Promise<{ handled: boolean; result: TaskRemoteStatus }> {
+    clearRetryTrackers(chatId)
+    state = { ...state, phase: 'merged', updatedAt: mergedAt }
+    delete state.pausedReason
+    delete state.downgradeReason
+    delete state.highRiskMatchedPaths
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+    const base = remoteStatus ?? incoming
+    const basePr = remoteStatus?.pr ?? pr
+    return {
+      handled: true,
+      result: {
+        ...base,
+        pr: { ...basePr, state: 'merged', mergedAt: basePr.mergedAt ?? mergedAt },
+        mergedIntoBase: true,
+        delivery: state,
+      },
+    }
+  }
+
+  async function reconcileRemoteMerged(): Promise<{
+    handled: boolean
+    result: TaskRemoteStatus
+  } | null> {
+    let polled: Awaited<ReturnType<ScmManager['pollTaskRemote']>> | undefined
+    try {
+      polled = await deps.scm.pollTaskRemote(resolvedCtx, { previous: incoming })
+    } catch {
+      return null
+    }
+    const remote = polled?.status
+    if (remote !== undefined && (remote.mergedIntoBase || remote.pr?.state === 'merged')) {
+      deps.logger.info(
+        `broker fallback merge reconciled already-merged PR #${pr.number} for ${chatId}`,
+      )
+      return finalizeMerged(remote.pr?.mergedAt ?? deps.now().toISOString(), remote)
+    }
+    return null
+  }
+
   try {
     state = { ...state, phase: 'merging', updatedAt: stamp }
     await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
@@ -345,27 +393,23 @@ export async function runBrokerFallbackMerge(params: {
       ...(incoming.headSha !== undefined ? { headSha: incoming.headSha } : {}),
     })
     if (mergeRes.merged) {
-      clearRetryTrackers(chatId)
-      const mergedAt = deps.now().toISOString()
-      state = { ...state, phase: 'merged', updatedAt: mergedAt }
-      delete state.pausedReason
-      await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
-      return {
-        handled: true,
-        result: {
-          ...incoming,
-          pr: { ...pr, state: 'merged', mergedAt },
-          mergedIntoBase: true,
-          delivery: state,
-        },
-      }
+      return finalizeMerged(deps.now().toISOString())
     }
-    const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
+    const retry = consumeTransientMergeRetry(
+      transientMergeRetries,
+      chatId,
+      retryKey,
+      Math.max(1, DEFAULT_MAX_TRANSIENT_MERGE_RETRIES - 1),
+    )
     if (retry.canRetry) {
+      const delayMs = computeUnknownMergeBackoffMs(retry.count, DEFAULT_TRANSIENT_MERGE_BACKOFF_MS)
       state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
       await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+      deps.scheduleRefresh?.(chatId, delayMs)
       return { handled: true, result: { ...incoming, delivery: state } }
     }
+    const reconciled = await reconcileRemoteMerged()
+    if (reconciled !== null) return reconciled
     clearRetryTrackers(chatId)
     state = {
       ...state,
@@ -377,17 +421,22 @@ export async function runBrokerFallbackMerge(params: {
     return { handled: true, result: { ...incoming, delivery: state } }
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error)
-    if (isTransientMergeError(errMsg)) {
+    if (isTransientMergeError(error)) {
       const retry = consumeTransientMergeRetry(transientMergeRetries, chatId, retryKey)
       if (retry.canRetry) {
+        const delayMs = computeUnknownMergeBackoffMs(retry.count, DEFAULT_TRANSIENT_MERGE_BACKOFF_MS)
         deps.logger.warn(
-          `broker fallback merge transient failure for ${chatId} (${retry.count}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}), keeping watching: ${errMsg}`,
+          `broker fallback merge transient failure for ${chatId} (${retry.count}/${DEFAULT_MAX_TRANSIENT_MERGE_RETRIES}, backoff=${delayMs}ms), keeping watching: ${errMsg}`,
         )
         state = { ...state, phase: 'watching', updatedAt: prevUpdatedAt }
         await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
+        deps.scheduleRefresh?.(chatId, delayMs)
         return { handled: true, result: { ...incoming, delivery: state } }
       }
-    } else if (state.policy.autoResolveConflict && isMergeConflictError(error)) {
+    }
+    const reconciled = await reconcileRemoteMerged()
+    if (reconciled !== null) return reconciled
+    if (state.policy.autoResolveConflict && isMergeConflictError(error)) {
       clearRetryTrackers(chatId)
       deps.logger.info(
         `broker fallback merge hit conflict for ${chatId} (#${pr.number}), routing to auto conflict resolution: ${errMsg}`,

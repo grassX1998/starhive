@@ -67,7 +67,7 @@ describe('Scenario Bot Cron isolation and routing', () => {
       name: 'Bot A Cron',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'task', engine: 'claude', promptTemplate: 'run A' },
+      action: { mode: 'task', engine: 'agy', promptTemplate: 'run A' },
     })
 
     expect(jobA.botId).toBe('bot:scn_a')
@@ -83,7 +83,7 @@ describe('Scenario Bot Cron isolation and routing', () => {
         name: 'Hijack',
         enabled: true,
         trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'task', engine: 'claude', promptTemplate: 'hijack' },
+        action: { mode: 'task', engine: 'agy', promptTemplate: 'hijack' },
       }),
     ).toThrow(/权限拒绝/)
   })
@@ -142,14 +142,14 @@ describe('Scenario Bot Cron isolation and routing', () => {
       name: '方案巡检',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: 'inspect' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: 'inspect' },
     })
     const reportJob = botBridge.upsert({
       scope: { kind: 'device' },
       name: '日报汇报',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 9 * * *' },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'report' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'report' },
     })
 
     const propRun = await botBridge.runNow(propJob.id)

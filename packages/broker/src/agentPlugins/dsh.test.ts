@@ -53,7 +53,6 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
       byEngine: { dsh: { append: 'DSH specific rules' } },
     },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
       dsh: { enabled: true },
@@ -66,7 +65,6 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
         body: 'Skill body',
         files: [],
         engines: {
-          claude: { enabled: false },
           codex: { enabled: false },
           opencode: { enabled: false },
           dsh: { enabled: true },

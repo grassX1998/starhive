@@ -24,12 +24,13 @@ export interface DefaultModelOption {
 }
 
 /** 官方订阅登录模式（subscription）下各托管引擎预设的可选默认模型列表（派生自插件注册表）。 */
-export const SUBSCRIPTION_MODEL_PRESETS: Record<ManagedEngine, readonly DefaultModelOption[]> = {
-  claude: getManagedAgentPlugin('claude').auth.subscriptionModelPresets ?? [],
-  codex: getManagedAgentPlugin('codex').auth.subscriptionModelPresets ?? [],
-  opencode: getManagedAgentPlugin('opencode').auth.subscriptionModelPresets ?? [],
-  dsh: getManagedAgentPlugin('dsh').auth.subscriptionModelPresets ?? [],
-}
+export const SUBSCRIPTION_MODEL_PRESETS: Record<ManagedEngine, readonly DefaultModelOption[]> =
+  Object.fromEntries(
+    MANAGED_ENGINES.map(engine => [
+      engine,
+      getManagedAgentPlugin(engine).auth.subscriptionModelPresets ?? [],
+    ]),
+  ) as Record<ManagedEngine, readonly DefaultModelOption[]>
 
 /** 按鉴权通道与当前配置计算「默认模型」下拉候选项，以及当前已选值是否在列表外。 */
 export function defaultModelOptionsFor(input: {
@@ -441,7 +442,7 @@ export function hostAgentDefaultModelOptions(
   for (const provider of providers) {
     const seen = new Set<string>()
     const entries: ModelEntry[] = []
-    for (const engine of ['opencode', 'claude', 'codex', 'dsh'] as const) {
+    for (const engine of MANAGED_ENGINES) {
       for (const item of provider.models?.[engine] ?? []) {
         const id = item.id.trim()
         if (id === '' || seen.has(id)) continue

@@ -21,30 +21,29 @@ import { deviceHasCap } from '@starhive/protocol'
 export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
   shell: 'Shell',
   codex: 'Codex',
-  claude: 'Claude',
   opencode: 'OpenCode',
   agy: 'Antigravity',
   dsh: 'DeepSeek Harness',
+  omo: 'OmO Native',
 }
 
 export const KIND_DESCRIPTION: Record<SessionKind, string> = {
   shell: '普通终端，适合日常命令',
   codex: '在目录里启动 Codex',
-  claude: '在目录里启动 Claude',
   opencode: '在目录里启动 OpenCode',
   agy: '在目录里启动 Antigravity',
 }
 
 /** 新建对话时各图形对话引擎的说明（悬停提示）。 */
 export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
-  claude: '在项目里和 Claude 对话',
   codex: '在项目里和 Codex 对话',
   opencode: '在项目里和 OpenCode 对话',
   agy: 'Google Antigravity，使用设备上的 agy 登录',
   dsh: 'DeepSeek Harness，基于 ACP 协议对话',
+  omo: 'OmO Native，原生单文件智能体引擎',
 }
 
-export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'opencode', 'agy', 'codex']
+export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'opencode', 'agy', 'codex']
 
 /** 新会话类型是否可用：broker 未上报 tools 时按可用处理（向后兼容）。 */
 export function sessionKindAvailable(
@@ -150,8 +149,8 @@ export function gitErrorText(error: ProtocolError): string {
   return '操作没有完成，请稍后再试'
 }
 
-/** broker 自动生成的会话名形如 claude-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
-const AUTO_SESSION_NAME = /^(shell|codex|claude|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
+/** broker 自动生成的会话名形如 codex-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
+const AUTO_SESSION_NAME = /^(shell|codex|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
 
 export function basename(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, '')
@@ -245,7 +244,9 @@ export function deviceStatusText(
 }
 
 const INTERNAL_API_ERROR_RE =
-  /^(?:request failed:|network request failed|unexpected .+ response|invalid JSON in )/i
+  /^(?:request failed:|network request failed|(?:unexpected|incompatible) .+ response|invalid JSON in )/i
+
+const GENERIC_BAD_GATEWAY_RE = /^(?:502\s+)?bad gateway$/i
 
 function sanitizeErrorDetail(detail: string | undefined): string | undefined {
   if (detail === undefined) return undefined
@@ -278,7 +279,9 @@ export function apiErrorText(
   if (code === 'CONFLICT' || status === 409) return '有其他更新在进行，完成后再试。'
   if (code === 'NOT_FOUND' || status === 404) return '找不到对应的内容，可能已被移除。'
   if (code === 'TIMEOUT') return '操作超时，请稍后再试。'
-  if (code === 'PROTOCOL_UNSUPPORTED') return 'starhive 版本不兼容，请更新后再试。'
+  if (code === 'PROTOCOL_UNSUPPORTED') {
+    return '客户端版本过旧或与服务协议不兼容，请刷新页面或重启更新客户端。'
+  }
   if (code === 'UNSUPPORTED_BY_DEVICE') return '这台设备需要更新，更新后再试。'
   if (status === 413) return '提交的内容过大，请精简后重试。'
   if (status === 429) return '请求过于频繁，请稍后再试。'
@@ -287,6 +290,13 @@ export function apiErrorText(
       return containsCjk(safeDetail) ? safeDetail : `请求参数有误：${safeDetail}`
     }
     return '请求参数有误，请检查后重试。'
+  }
+  if (status === 502 || code === 'BAD_GATEWAY') {
+    if (safeDetail !== undefined) {
+      if (containsCjk(safeDetail)) return safeDetail
+      if (!GENERIC_BAD_GATEWAY_RE.test(safeDetail)) return `无法连接远程节点：${safeDetail}`
+    }
+    return '无法连接远程节点，请检查网络后重试。'
   }
   if (status >= 500) return 'starhive 服务暂时不可用，稍后再试。'
   if (safeDetail !== undefined) {

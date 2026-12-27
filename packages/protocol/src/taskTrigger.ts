@@ -8,8 +8,10 @@ import {
 import { engineNameSchema } from './engines.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
 import {
+  taskIntentSchema,
   taskPromoteTargetModeSchema,
   taskPromoteUncommittedStrategySchema,
+  taskRecyclePolicySchema,
 } from './task.js'
 import { taskCreateWorkspaceModeSchema } from './taskWorkspace.js'
 
@@ -213,6 +215,11 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
       engine: engineNameSchema.optional(),
       model: nonEmptyStringSchema.max(200).optional(),
       workspaceMode: taskCreateWorkspaceModeSchema.optional(),
+      taskIntent: taskIntentSchema.optional(),
+      notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
+      deliveryOverride: taskDeliveryOverrideSchema.optional(),
+      recyclePolicy: taskRecyclePolicySchema.optional(),
+      ideaId: nonEmptyStringSchema.max(128).optional(),
       includeSourceContext: z.boolean().default(true),
     })
     .strict(),
@@ -255,6 +262,7 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
       branch: nonEmptyStringSchema.max(256).optional(),
       fetchRemote: z.boolean().default(true),
       deliveryOverride: taskDeliveryOverrideSchema.optional(),
+      notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
       carryUncommitted: z.union([taskPromoteUncommittedStrategySchema, z.literal('drop')]).optional(),
       handoffNotes: nonEmptyStringSchema.max(16_000).optional(),
       message: nonEmptyStringSchema.max(16_000).optional(),
@@ -277,6 +285,14 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
       instruction: nonEmptyStringSchema.max(16_000),
       includeSourceContext: z.boolean().default(true),
       severity: z.enum(['low', 'medium', 'high']).default('medium'),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('wake_mission'),
+      missionChatId: nonEmptyStringSchema.max(128),
+      stageId: nonEmptyStringSchema.max(64),
+      reason: z.string().max(400).optional(),
     })
     .strict(),
 ])
@@ -327,6 +343,7 @@ export const taskTriggerRunRecordSchema = z
       'promote_task',
       'wake_bot',
       'wake_orchestrator',
+      'wake_mission',
     ]),
     summary: z.string().max(1000),
     affectedChatId: nonEmptyStringSchema.max(128).optional(),

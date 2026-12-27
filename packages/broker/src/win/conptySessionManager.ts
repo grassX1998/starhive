@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { connect as netConnect, type Socket } from 'node:net'
 import { StringDecoder } from 'node:string_decoder'
 
-import type { SessionInfo } from '@starhive/protocol'
+import type { ChatEngine, SessionInfo } from '@starhive/protocol'
 
 import type { SessionBackend } from '../sessionBackend.js'
 import { appendDefaultAgyModelArgs } from '../shared/agyLaunch.js'
@@ -37,6 +37,10 @@ export interface WindowsConPtySessionManagerOptions {
   timeoutMs?: number
   commands?: TmuxCommands
   managedBinDir?: string
+  /** 可选：返回指定引擎的运行时环境变量（仅内存注入 ConPTY 会话环境，不写磁盘或历史）。 */
+  resolveEngineEnv?: (
+    kind: ChatEngine,
+  ) => Promise<Record<string, string> | null> | Record<string, string> | null
 }
 
 export interface AttachedPtyStream {
@@ -167,6 +171,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
   private readonly platform: NodeJS.Platform
   private readonly commands: TmuxCommands
   private readonly managedBinDir: string | undefined
+  private readonly resolveEngineEnv: WindowsConPtySessionManagerOptions['resolveEngineEnv']
 
   constructor(options: WindowsConPtySessionManagerOptions) {
     this.platform = options.platform ?? process.platform
@@ -177,6 +182,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.commands = options.commands ?? {}
     this.managedBinDir = options.managedBinDir
+    this.resolveEngineEnv = options.resolveEngineEnv
   }
 
   private resolveTarget(): { endpoint: string; authToken: string | undefined } {
@@ -256,8 +262,30 @@ export class WindowsConPtySessionManager implements SessionBackend {
       cwd: input.cwd,
       internal: false,
     }
-    const envOverride = buildPathOverrideEnv(this.managedBinDir, this.platform)
-    if (envOverride !== undefined) params['env'] = envOverride
+    let engineEnv: Record<string, string> | null = null
+    if (input.kind !== 'shell' && this.resolveEngineEnv !== undefined) {
+      try {
+        engineEnv = (await this.resolveEngineEnv(input.kind)) ?? null
+      } catch {
+        // 环境变量读取失败不阻塞打开终端。
+      }
+    }
+    const envOverride: Record<string, string> = {
+      ...(buildPathOverrideEnv(this.managedBinDir, this.platform) ?? {}),
+    }
+    if (engineEnv !== null) {
+      for (const [key, value] of Object.entries(engineEnv)) {
+        if (
+          key.toUpperCase() === 'PATH' ||
+          !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+          /[\0\r\n]/.test(value)
+        ) {
+          continue
+        }
+        envOverride[key] = value
+      }
+    }
+    if (Object.keys(envOverride).length > 0) params['env'] = envOverride
 
     if (input.kind !== 'shell') {
       const configured = this.commands[input.kind]?.trim()

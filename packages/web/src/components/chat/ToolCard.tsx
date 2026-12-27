@@ -8,6 +8,8 @@ import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolC
 import { isDelegationToolItem } from './delegationTool'
 import { SendMessageCard } from './SendMessageCard'
 import { isSendMessageToolName } from './sendMessageTool'
+import { StepsToolCard } from './StepsToolCard'
+import { isStepsToolName } from './stepsTool'
 import { ToolBlobOutput, ToolBlobSection, type BlobLoader } from './ToolBlobOutput'
 import {
   effectiveToolDurationMs,
@@ -26,6 +28,7 @@ export const TOOL_STATUS_ICON = {
   running: 'refresh',
   succeeded: 'check',
   failed: 'x',
+  cancelled: 'stop',
 } as const
 
 export const TOOL_STATUS_TEXT = {
@@ -33,6 +36,7 @@ export const TOOL_STATUS_TEXT = {
   running: CHAT_UI.toolRunning,
   succeeded: CHAT_UI.toolSucceeded,
   failed: CHAT_UI.toolFailed,
+  cancelled: CHAT_UI.toolCancelled,
 } as const
 
 export function toolStatusTone(status: ChatToolItem['status']): 'ok' | 'err' | 'run' | 'idle' {
@@ -128,10 +132,15 @@ export function ToolCard({
   const [open, setOpen] = useState(false)
   const resolvedKind = isSendMessageToolName(item.name)
     ? 'message'
-    : (kind ?? inferToolKind(item.name, item.summary))
-  const isDelegation = resolvedKind !== 'message' && isDelegationToolItem(item, v3)
+    : isStepsToolName(item.name)
+      ? 'steps'
+      : (kind ?? inferToolKind(item.name, item.summary))
+  const isDelegation =
+    resolvedKind !== 'message' && resolvedKind !== 'steps' && isDelegationToolItem(item, v3)
   const isSubagent =
-    resolvedKind !== 'message' && (resolvedKind === 'agent' || item.childRef !== undefined)
+    resolvedKind !== 'message' &&
+    resolvedKind !== 'steps' &&
+    (resolvedKind === 'agent' || item.childRef !== undefined)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -140,6 +149,16 @@ export function ToolCard({
     const timer = setInterval(() => setNowMs(Date.now()), 1_000)
     return () => clearInterval(timer)
   }, [isDelegation, isSubagent, isActive, item.startedAt])
+
+  if (resolvedKind === 'steps') {
+    return (
+      <StepsToolCard
+        item={item}
+        {...(loadBlob === undefined ? {} : { loadBlob })}
+        v3={v3}
+      />
+    )
+  }
 
   if (resolvedKind === 'message') {
     return (
@@ -193,6 +212,9 @@ export function ToolCard({
     }
     if (item.status === 'failed') {
       return steps > 0 ? `子会话执行失败 · ${steps} 步` : '子会话执行失败'
+    }
+    if (item.status === 'cancelled') {
+      return steps > 0 ? `子会话已结束 · 共 ${steps} 步` : '子会话已结束'
     }
     return steps > 0 ? `子会话已完成 · 共 ${steps} 步` : '子会话已完成'
   })()

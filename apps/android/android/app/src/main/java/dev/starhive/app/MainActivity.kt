@@ -4,6 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,10 +24,12 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.journeyapps.barcodescanner.ScanContract
@@ -67,15 +75,28 @@ class MainActivity : AppCompatActivity() {
             }
             return if (hasImage) IMAGE_MIME_TYPE else IMAGE_MIME_TYPE
         }
+
+        internal fun buildQrScanOptions(): ScanOptions {
+            return ScanOptions().apply {
+                setCaptureActivity(PortraitCaptureActivity::class.java)
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("")
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setBarcodeImageEnabled(false)
+            }
+        }
     }
 
     private lateinit var vault: IdentityVault
+    private lateinit var tsnetController: TsnetController
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
     private lateinit var bridge: StarhiveBridgePlugin
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingNotificationTargetJson: String? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -92,10 +113,66 @@ class MainActivity : AppCompatActivity() {
         cb?.invoke(granted)
     }
 
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (pendingQrCallback == null) return@registerForActivityResult
+        if (granted) {
+            launchPortraitQrScanner()
+        } else {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("需要相机权限才能扫描二维码，请在系统设置中授予相机权限"))
+        }
+    }
+
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val cb = pendingQrCallback
         pendingQrCallback = null
-        cb?.invoke(result?.contents)
+        val contents = result?.contents
+        if (contents.isNullOrBlank()) {
+            cb?.invoke(QrScanOutcome.Cancelled)
+        } else {
+            cb?.invoke(QrScanOutcome.Success(contents))
+        }
+    }
+
+    private fun startQrScanFlow(callback: (QrScanOutcome) -> Unit) {
+        // Guard concurrent scan calls so previous Promise never hangs
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
+        pendingQrCallback = null
+
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            callback(QrScanOutcome.Error("当前设备未检测到可用摄像头，请改用复制粘贴配对码"))
+            return
+        }
+
+        pendingQrCallback = callback
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            launchPortraitQrScanner()
+        } else {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Exception) {
+                val cb = pendingQrCallback
+                pendingQrCallback = null
+                cb?.invoke(QrScanOutcome.Error("无法请求相机权限，请在系统设置中开启后重试"))
+            }
+        }
+    }
+
+    private fun launchPortraitQrScanner() {
+        try {
+            qrLauncher.launch(buildQrScanOptions())
+        } catch (_: Exception) {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("无法启动扫码界面，请重试或改用粘贴配对码"))
+        }
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -181,14 +258,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySystemBarAppearance(isLight: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNightMode =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applySystemBarAppearance(isLight = !isNightMode)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         vault = IdentityVault(applicationContext)
-        pairingClient = PairingClient(vault) {
+        tsnetController = TsnetController(vault, applicationContext)
+        tsnetController.setNetworkInterfacesProvider {
+            collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
+        }
+        if (vault.isPaired()) {
+            tsnetController.ensureStartedFromVaultAsync()
+        }
+        registerNetworkRoamingCallback()
+        pairingClient = PairingClient(vault, tsnetController) {
             runOnUiThread {
                 if (::webView.isInitialized) webView.reload()
             }
@@ -197,6 +291,7 @@ class MainActivity : AppCompatActivity() {
             context = applicationContext,
             vault = vault,
             pairingClient = pairingClient,
+            tsnetController = tsnetController,
             onRevokedCallback = { reason ->
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
                 if (::bridge.isInitialized) bridge.dispatchRevokedToJs(reason)
@@ -224,17 +319,9 @@ class MainActivity : AppCompatActivity() {
             webView = webView,
             vault = vault,
             proxyServer = proxyServer,
+            tsnetController = tsnetController,
             launchQrScanner = { callback ->
-                // Guard concurrent scan calls so previous Promise never hangs
-                pendingQrCallback?.invoke(null)
-                pendingQrCallback = callback
-                val opts = ScanOptions().apply {
-                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    setPrompt("扫描 Starhive 节点配对二维码")
-                    setBeepEnabled(false)
-                    setOrientationLocked(true)
-                }
-                qrLauncher.launch(opts)
+                startQrScanFlow(callback)
             },
             requestNotificationPermission = { callback ->
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -328,12 +415,23 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageFinished = true
+                val isAllowedLoopback = isAllowedLoopbackUri(url?.let { Uri.parse(it) })
                 val script = lastInsetsScript
-                if (script != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (script != null && isAllowedLoopback) {
                     view?.evaluateJavascript(script, null)
                 }
+                if (isAllowedLoopback) {
+                    // Fallback sync for older WebViews without DOCUMENT_START_SCRIPT so status bar
+                    // contrast always matches the active web scheme on onboarding & main views.
+                    view?.evaluateJavascript("document.documentElement.dataset.scheme || ''") { raw ->
+                        val scheme = raw?.trim()?.trim('"')
+                        if (scheme == "light" || scheme == "dark") {
+                            applySystemBarAppearance(isLight = scheme == "light")
+                        }
+                    }
+                }
                 val queuedTarget = pendingNotificationTargetJson
-                if (queuedTarget != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (queuedTarget != null && isAllowedLoopback) {
                     pendingNotificationTargetJson = null
                     bridge.dispatchNotificationClickToJs(queuedTarget)
                 }
@@ -412,20 +510,88 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun collectActiveNetworkInterfacesJson(
+        cm: ConnectivityManager?,
+        network: Network? = null,
+        linkProperties: LinkProperties? = null,
+    ): String? {
+        val lp = linkProperties ?: runCatching {
+            val target = network ?: cm?.activeNetwork ?: return@runCatching null
+            cm?.getLinkProperties(target)
+        }.getOrNull() ?: return null
+
+        val addrs = lp.linkAddresses.mapNotNull { la ->
+            val hostAddr = la.address?.hostAddress?.substringBefore('%')?.trim()
+            if (hostAddr.isNullOrEmpty()) null else "$hostAddr/${la.prefixLength}"
+        }
+        val defaultGateway = lp.routes
+            .firstOrNull { it.isDefaultRoute && it.hasGateway() }
+            ?.gateway
+            ?.hostAddress
+            ?.substringBefore('%')
+            ?.trim()
+        val mtu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) lp.mtu else 1500
+        return TsnetController.buildInterfacesJsonFromLinkProperties(
+            ifName = lp.interfaceName,
+            mtu = mtu,
+            linkAddresses = addrs,
+            defaultGateway = defaultGateway,
+        )
+    }
+
+    private fun registerNetworkRoamingCallback() {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
+            }
+
+            override fun onLost(network: Network) {
+                tsnetController.notifyNetworkChanged("[]")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                tsnetController.notifyNetworkChanged(
+                    collectActiveNetworkInterfacesJson(cm, network = network, linkProperties = linkProperties),
+                )
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkRoamingCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (::tsnetController.isInitialized) tsnetController.rebind()
         if (::bridge.isInitialized) bridge.dispatchResumeToJs()
     }
 
     override fun onDestroy() {
+        unregisterNetworkRoamingCallback()
         cancelPendingFileChooser()
-        pendingQrCallback?.invoke(null)
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null
         pendingNotificationPermissionCallback?.invoke(false)
         pendingNotificationPermissionCallback = null
         if (::bridge.isInitialized) bridge.shutdown()
         if (::pairingClient.isInitialized) pairingClient.shutdown()
         if (::proxyServer.isInitialized) proxyServer.stop()
+        if (::tsnetController.isInitialized) tsnetController.shutdown()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }

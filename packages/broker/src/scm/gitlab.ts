@@ -43,6 +43,8 @@ export type GitLabFetchStatusInput = ScmFetchStatusInput
 export type GitLabPollStatusInput = ScmPollStatusInput
 export type GitLabAdapter = ScmProviderAdapter
 
+const MERGE_PR_TIMEOUT_MS = 30_000
+
 function mapGitLabMergeState(raw: Record<string, unknown>): {
   mergeable?: boolean
   hasConflicts?: boolean
@@ -154,6 +156,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         ...(reqOpts?.maxResponseBytes !== undefined
           ? { maxResponseBytes: reqOpts.maxResponseBytes }
           : {}),
+        ...(reqOpts?.timeoutMs !== undefined ? { timeoutMs: reqOpts.timeoutMs } : {}),
       })
     } catch (error) {
       throw new ScmError(
@@ -346,6 +349,8 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         should_remove_source_branch: true,
         ...(input.headSha !== undefined && input.headSha.length > 0 ? { sha: input.headSha } : {}),
       },
+      undefined,
+      { timeoutMs: MERGE_PR_TIMEOUT_MS },
     )
     if (res.status >= 200 && res.status < 300 && typeof res.json === 'object' && res.json !== null) {
       const json = res.json as Record<string, unknown>

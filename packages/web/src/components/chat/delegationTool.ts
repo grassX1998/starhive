@@ -228,7 +228,7 @@ export interface DelegationPayload {
   linkId?: string
   /** 目标节点 ID（nodeId）。 */
   nodeId?: string
-  /** 执行引擎（claude / codex / agy / opencode）。 */
+  /** 执行引擎（codex / agy / opencode / dsh / omo）。 */
   engine?: string
   /** 目标分支名（branch）。 */
   branch?: string

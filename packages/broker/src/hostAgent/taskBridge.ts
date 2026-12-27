@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   areProjectPathsEqual, DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
   isBotUiWorkspacePath, isHiddenSystemWorkspacePath,
-  type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
+  type BrokerEvtBody, type ChatApprovalDecision, type DeviceSummary, type EngineName, type HostAgentPendingDecision,
   type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
   type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef,
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
@@ -19,8 +19,8 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import typ
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
-import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
-import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'
+import { buildBlueprintRefPromptBlock } from './blueprintRefPrompt.js'; import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'; import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
@@ -29,16 +29,10 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
-  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
+  isTaskOwnedByBot, normalizeApprovalDecision, pauseTaskDeliveryImpl, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostPauseTaskDeliveryInput, type HostPauseTaskDeliveryResult, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
-import {
-  promoteTaskWorkspaceImpl,
-  sendToTaskImpl,
-  type HostPromoteTaskWorkspaceInput,
-  type HostPromoteTaskWorkspaceResult,
-  type HostSendToTaskInput,
-} from './taskPromoteBridge.js'
+import { promoteTaskWorkspaceImpl, sendToTaskImpl, type HostPromoteTaskWorkspaceInput, type HostPromoteTaskWorkspaceResult, type HostSendToTaskInput } from './taskPromoteBridge.js'
 import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
 import { applyTaskCopyImpl, getTaskDiffImpl, rollbackTaskChangesImpl, type HostApplyTaskCopyInput, type HostGetTaskDiffInput, type HostRollbackTaskChangesInput } from './taskWorkspaceBridge.js'
 
@@ -68,8 +62,7 @@ export interface HostTaskBridgeDeps {
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event', actorDeviceId?: string) => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   sharedBoardCache?: SharedStateBoardCache
-  getAutoRecycleAt?: (chatId: string) => string | undefined
-  getRecycleBlockedReason?: (chatId: string) => string | undefined
+  getAutoRecycleAt?: (chatId: string) => string | undefined; getRecycleBlockedReason?: (chatId: string) => string | undefined; getDefaultEngine?: () => EngineName; getSelfDeviceSummary?: () => DeviceSummary | undefined
   readArchiveDigests?: () => readonly ArchiveDigestRecord[]
   now?: () => Date
 }
@@ -412,7 +405,8 @@ export class HostTaskBridge {
       ? (input.baseRef ?? scmDefaultBranch ?? liveVcs?.defaultBranch ?? (await detectBaseRef(git, normalizedProj)))
       : undefined
     const allowAutoMergeLocal = resolved.taskIntent === 'execute' && !isRemoteRepo && input.autoMergeLocal === true
-    const engine: EngineName = input.engine ?? DEFAULT_ENGINE
+    const engine: EngineName = input.engine ?? this.deps.getDefaultEngine?.() ?? DEFAULT_ENGINE
+    assertTargetDeviceEngineReady(this.deps.getSelfDeviceSummary?.(), engine, this.deps.botOwnership?.hostname)
     const trimmedModel = input.model?.trim()
     const questionToolName = getAgentPlugin(engine).builtinSkillAdapter.questionToolName
     const questionToolLabel =
@@ -420,23 +414,22 @@ export class HostTaskBridge {
     const cardGuidance = /\b(ask_question|AskUserQuestion)\b|原生问题卡/i.test(input.prompt)
       ? ''
       : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围或破坏性变更，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
-    const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
+    const blueprintBlock = input.blueprintRef !== undefined ? await buildBlueprintRefPromptBlock({ brokerRoot: this.deps.brokerRoot, targetProjectPath: normalizedProj, blueprintRef: input.blueprintRef }) : null
+    const initialText = `# ${input.title}\n\n${blueprintBlock !== null ? `${blueprintBlock}\n\n` : ''}${input.prompt}${cardGuidance}`
     const commonBody = {
-      opId: `host-${randomUUID().slice(0, 12)}`,
-      projectPath: normalizedProj,
-      engine,
+      opId: `host-${randomUUID().slice(0, 12)}`, projectPath: normalizedProj, engine, workspaceMode: resolved.workspaceMode,
       ...(input.title.trim().length > 0 ? { title: input.title.trim().slice(0, 200) } : {}),
-      workspaceMode: resolved.workspaceMode,
-      ...(baseRef !== undefined ? { baseRef } : {}),
-      ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
-      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}),
-      ...(resolved.readonly ? { readonly: true } : {}),
+      ...(baseRef !== undefined ? { baseRef } : {}), ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
+      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}), ...(resolved.readonly ? { readonly: true } : {}),
+      ...(input.cronScout === true ? { cronScout: true } : {}), ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
       ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       taskIntent: resolved.taskIntent, ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
-      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}), ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
+      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
+      ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
+      ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0 ? { taintSources: input.taintSources } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
       clientProto: 3 as const,
@@ -623,7 +616,9 @@ export class HostTaskBridge {
     return { ok: true }
   }
 
-  resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, input) }
+  private deliveryControlDeps() { return { brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) } }
+  resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl(this.deliveryControlDeps(), input) }
+  pauseTaskDelivery(input: HostPauseTaskDeliveryInput): Promise<HostPauseTaskDeliveryResult> { return pauseTaskDeliveryImpl(this.deliveryControlDeps(), input) }
   reopenTask(input: HostReopenTaskInput): Promise<HostReopenTaskResult> { return reopenTaskImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, invalidateStateBoardCache: () => this.invalidateStateBoardCache() }, input) }
   private workspaceBridgeDeps() { return { brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, ...(this.deps.checkArchiveOwnership !== undefined ? { checkArchiveOwnership: this.deps.checkArchiveOwnership } : {}), clearTaskEvents: (id: string) => this.events.clearTask(id), invalidateStateBoardCache: () => this.invalidateStateBoardCache() } }
   getTaskDiff(input: HostGetTaskDiffInput) { return getTaskDiffImpl(this.workspaceBridgeDeps(), input) }

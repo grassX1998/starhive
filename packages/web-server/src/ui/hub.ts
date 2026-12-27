@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   hasBotV1,
   hasScmV1,
   hasTasksV1,
@@ -57,6 +58,10 @@ export class MeshUiHub {
   private readonly listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   private readonly resolveBot?: (botId: string) => BotDefinition | undefined
   private readonly listBots?: () => BotDefinition[]
+  private readonly setBotDefaultEngine?: (
+    botId: string,
+    defaultEngine: import('@starhive/protocol').EngineName | null,
+  ) => Promise<BotDefinition>
   private readonly maxBufferedBytes: () => number
   private readonly onActivityChange?: (activeClients: number) => void
   private readonly logger: WebLogger
@@ -73,6 +78,9 @@ export class MeshUiHub {
     this.listUpdates = options.listUpdates ?? (() => [])
     if (options.resolveBot !== undefined) this.resolveBot = options.resolveBot
     if (options.listBots !== undefined) this.listBots = options.listBots
+    if (options.setBotDefaultEngine !== undefined) {
+      this.setBotDefaultEngine = options.setBotDefaultEngine
+    }
     this.maxBufferedBytes = options.maxBufferedBytes ?? (() => MAX_WS_BUFFERED_BYTES)
     this.onActivityChange = options.onActivityChange
     this.logger = options.logger
@@ -457,6 +465,17 @@ export class MeshUiHub {
           listUpdates: this.listUpdates,
           ...(this.resolveBot !== undefined ? { resolveBot: this.resolveBot } : {}),
           ...(this.listBots !== undefined ? { listBots: this.listBots } : {}),
+          ...(this.setBotDefaultEngine !== undefined
+            ? {
+                setBotDefaultEngine: async (botId, defaultEngine) => {
+                  const bot = await this.setBotDefaultEngine!(botId, defaultEngine)
+                  if (this.listBots !== undefined) {
+                    this.botsChanged({ bots: this.listBots() })
+                  }
+                  return bot
+                },
+              }
+            : {}),
           logger: this.logger,
           terminals: this.terminals,
           subscriptions: this.subscriptions,
@@ -546,7 +565,29 @@ export class MeshUiHub {
     id: FrameId,
     response: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
   ): void {
-    this.sendJson(conn, { t: 'res', id, ...response })
+    if (this.closing || conn.closed || conn.ws.readyState !== WS_OPEN) return
+    const serialized = JSON.stringify({ t: 'res', id, ...response })
+    const bytes = Buffer.byteLength(serialized, 'utf8')
+    if (bytes > MAX_WS_PAYLOAD_BYTES) {
+      this.logger.warn(
+        `blocked oversized ui ws response (id=${String(id)}, bytes=${bytes}, max=${MAX_WS_PAYLOAD_BYTES})`,
+      )
+      this.sendJson(conn, {
+        t: 'res',
+        id,
+        ok: false,
+        error: protocolError(
+          'BAD_REQUEST',
+          `响应帧体积 ${bytes} 字节超过单帧上限 ${MAX_WS_PAYLOAD_BYTES} 字节`,
+        ),
+      })
+      return
+    }
+    try {
+      conn.ws.send(serialized)
+    } catch (error) {
+      this.logger.warn(`failed to send ui frame: ${String(error)}`)
+    }
   }
 
   private sendEvent<T extends UiEvtOp>(conn: UiConnection, op: T, body: UiEvtBody<T>): void {

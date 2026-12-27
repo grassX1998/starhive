@@ -61,7 +61,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
           id: 'job_bot_review',
           botId: 'bot:scn_qa',
           name: 'QA 夜间巡检',
-          action: { mode: 'report_only', engine: 'claude', promptTemplate: '汇报单测稳定性' },
+          action: { mode: 'report_only', engine: 'agy', promptTemplate: '汇报单测稳定性' },
         }),
       ],
     })

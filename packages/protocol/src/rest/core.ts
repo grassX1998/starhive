@@ -33,15 +33,13 @@ export const authMethodSchema = z.enum([
 ])
 export type AuthMethod = z.infer<typeof authMethodSchema>
 
-export const authPrincipalSchema = z
-  .object({
-    kind: z.enum(['desktop', 'local-admin', 'device', 'user']),
-    id: nonEmptyStringSchema,
-    role: z.union([workspaceRoleSchema, z.literal('admin')]),
-    authMethod: authMethodSchema,
-    displayName: nonEmptyStringSchema.optional(),
-  })
-  .strict()
+export const authPrincipalSchema = z.object({
+  kind: z.enum(['desktop', 'local-admin', 'device', 'user']),
+  id: nonEmptyStringSchema,
+  role: z.union([workspaceRoleSchema, z.literal('admin')]),
+  authMethod: authMethodSchema,
+  displayName: nonEmptyStringSchema.optional(),
+})
 
 export type AuthPrincipal = z.infer<typeof authPrincipalSchema>
 
@@ -49,51 +47,44 @@ export const clientModeSchema = z.enum(['paired', 'unpaired', 'attached'])
 export type ClientMode = z.infer<typeof clientModeSchema>
 
 /** GET /api/gateway：gateway 当前运行版本与可用更新（管理员）。 */
-export const gatewayInfoResponseSchema = z
-  .object({
-    version: nonEmptyStringSchema,
-    protocol: z.number().int().positive(),
-    startedAt: timestampSchema,
-    updateAvailable: updateAvailableSchema.optional(),
-    /** 启用 TLS 时：CA 证书 sha256 指纹（DER，hex）与服务器公钥钉扎值（curl --pinnedpubkey 格式 sha256//base64）。 */
-    tls: z
-      .object({
-        caFingerprint: nonEmptyStringSchema,
-        serverPin: nonEmptyStringSchema,
-        caUrl: nonEmptyStringSchema,
-      })
-      .strict()
-      .optional(),
-    /** 配置 tailnet 时下发的可用入口列表（供 Web「添加设备」切换入口）。 */
-    tailnet: z
-      .object({
-        entries: z.array(
-          z
-            .object({
-              name: nonEmptyStringSchema,
-              label: nonEmptyStringSchema,
-            })
-            .strict(),
-        ),
-      })
-      .strict()
-      .optional(),
-    /** Zero-Hub Workspace 运行时身份与管理权限（用于前端区分管理角色与普通工作节点）。 */
-    workspace: z
-      .object({
-        workspaceId: workspaceIdSchema,
-        deviceId: nonEmptyStringSchema,
-        role: workspaceRoleSchema,
-        canWrite: z.boolean(),
-      })
-      .strict()
-      .optional(),
-    /** 当前会话认证主体（Phase 0 抽象）。 */
-    principal: authPrincipalSchema.optional(),
-    /** 桌面/移动宿主客户端配对状态（普通浏览器访问时省略）。 */
-    clientMode: clientModeSchema.optional(),
-  })
-  .strict()
+export const gatewayInfoResponseSchema = z.object({
+  version: nonEmptyStringSchema,
+  protocol: z.number().int().positive(),
+  startedAt: timestampSchema,
+  updateAvailable: updateAvailableSchema.optional(),
+  /** 启用 TLS 时：CA 证书 sha256 指纹（DER，hex）与服务器公钥钉扎值（curl --pinnedpubkey 格式 sha256//base64）。 */
+  tls: z
+    .object({
+      caFingerprint: nonEmptyStringSchema,
+      serverPin: nonEmptyStringSchema,
+      caUrl: nonEmptyStringSchema,
+    })
+    .optional(),
+  /** 配置 tailnet 时下发的可用入口列表（供 Web「添加设备」切换入口）。 */
+  tailnet: z
+    .object({
+      entries: z.array(
+        z.object({
+          name: nonEmptyStringSchema,
+          label: nonEmptyStringSchema,
+        }),
+      ),
+    })
+    .optional(),
+  /** Zero-Hub Workspace 运行时身份与管理权限（用于前端区分管理角色与普通工作节点）。 */
+  workspace: z
+    .object({
+      workspaceId: workspaceIdSchema,
+      deviceId: nonEmptyStringSchema,
+      role: workspaceRoleSchema,
+      canWrite: z.boolean(),
+    })
+    .optional(),
+  /** 当前会话认证主体（Phase 0 抽象）。 */
+  principal: authPrincipalSchema.optional(),
+  /** 桌面/移动宿主客户端配对状态（普通浏览器访问时省略）。 */
+  clientMode: clientModeSchema.optional(),
+})
 
 export type GatewayInfoResponse = z.infer<typeof gatewayInfoResponseSchema>
 
@@ -106,14 +97,12 @@ export const deviceLoginChallengeRequestSchema = z
 
 export type DeviceLoginChallengeRequest = z.infer<typeof deviceLoginChallengeRequestSchema>
 
-export const deviceLoginChallengeResponseSchema = z
-  .object({
-    challengeId: z.string().min(1).max(128),
-    nonce: z.string().min(1).max(512),
-    workspaceId: workspaceIdSchema,
-    expiresAt: timestampSchema,
-  })
-  .strict()
+export const deviceLoginChallengeResponseSchema = z.object({
+  challengeId: z.string().min(1).max(128),
+  nonce: z.string().min(1).max(512),
+  workspaceId: workspaceIdSchema,
+  expiresAt: timestampSchema,
+})
 
 export type DeviceLoginChallengeResponse = z.infer<typeof deviceLoginChallengeResponseSchema>
 
@@ -137,11 +126,9 @@ export const loginRequestSchema = z
 
 export type LoginRequest = z.infer<typeof loginRequestSchema>
 
-export const loginResponseSchema = z
-  .object({
-    expiresAt: timestampSchema,
-  })
-  .strict()
+export const loginResponseSchema = z.object({
+  expiresAt: timestampSchema,
+})
 
 export type LoginResponse = z.infer<typeof loginResponseSchema>
 
@@ -151,7 +138,7 @@ export const logoutResponseSchema = okResponseSchema
 export type LogoutResponse = z.infer<typeof logoutResponseSchema>
 
 /** 通用 REST 错误体：`{error:{code,message}}`（gateway 所有 /api/* 失败响应）。 */
-export const apiErrorResponseSchema = z.object({ error: protocolErrorSchema }).strict()
+export const apiErrorResponseSchema = z.object({ error: protocolErrorSchema })
 
 export type ApiErrorResponse = z.infer<typeof apiErrorResponseSchema>
 
@@ -168,19 +155,17 @@ export const createJoinTokenRequestSchema = z
 
 export type CreateJoinTokenRequest = z.infer<typeof createJoinTokenRequestSchema>
 
-export const createJoinTokenResponseSchema = z
-  .object({
-    /** netOnly 请求不签发 starhive join token。 */
-    token: nonEmptyStringSchema.optional(),
-    expiresAt: timestampSchema.optional(),
-    /** 在新设备上运行的一行安装命令（gateway 按自身地址与 TLS 钉扎生成）；未配置对外地址时省略。 */
-    installCommand: nonEmptyStringSchema.optional(),
-    /** 配置 tailnet 时：先让设备入网的一行命令（拉取 net-front 的 join.sh）。 */
-    netCommand: nonEmptyStringSchema.optional(),
-    /** 配置 tailnet 时：authkey + join token 合成的接入码（join.sh 从终端隐藏读取）。 */
-    accessCode: nonEmptyStringSchema.optional(),
-  })
-  .strict()
+export const createJoinTokenResponseSchema = z.object({
+  /** netOnly 请求不签发 starhive join token。 */
+  token: nonEmptyStringSchema.optional(),
+  expiresAt: timestampSchema.optional(),
+  /** 在新设备上运行的一行安装命令（gateway 按自身地址与 TLS 钉扎生成）；未配置对外地址时省略。 */
+  installCommand: nonEmptyStringSchema.optional(),
+  /** 配置 tailnet 时：先让设备入网的一行命令（拉取 net-front 的 join.sh）。 */
+  netCommand: nonEmptyStringSchema.optional(),
+  /** 配置 tailnet 时：authkey + join token 合成的接入码（join.sh 从终端隐藏读取）。 */
+  accessCode: nonEmptyStringSchema.optional(),
+})
 
 export type CreateJoinTokenResponse = z.infer<typeof createJoinTokenResponseSchema>
 
@@ -205,23 +190,21 @@ export const enrollRequestSchema = z
 
 export type EnrollRequest = z.infer<typeof enrollRequestSchema>
 
-export const enrollResponseSchema = z
-  .object({
-    deviceId: nonEmptyStringSchema,
-    deviceSecret: nonEmptyStringSchema,
-    certPem: nonEmptyStringSchema.optional(),
-    caPem: nonEmptyStringSchema.optional(),
-    certSerial: nonEmptyStringSchema.optional(),
-    certExpiresAt: timestampSchema.optional(),
-    authorityPublicKeyPem: nonEmptyStringSchema.optional(),
-    directory: signedPeerDirectorySchema.optional(),
-  })
-  .strict()
+export const enrollResponseSchema = z.object({
+  deviceId: nonEmptyStringSchema,
+  deviceSecret: nonEmptyStringSchema,
+  certPem: nonEmptyStringSchema.optional(),
+  caPem: nonEmptyStringSchema.optional(),
+  certSerial: nonEmptyStringSchema.optional(),
+  certExpiresAt: timestampSchema.optional(),
+  authorityPublicKeyPem: nonEmptyStringSchema.optional(),
+  directory: signedPeerDirectorySchema.optional(),
+})
 
 export type EnrollResponse = z.infer<typeof enrollResponseSchema>
 
 /** GET /api/devices */
-export const deviceListResponseSchema = z.object({ devices: z.array(deviceSummarySchema) }).strict()
+export const deviceListResponseSchema = z.object({ devices: z.array(deviceSummarySchema) })
 
 export type DeviceListResponse = z.infer<typeof deviceListResponseSchema>
 
@@ -246,7 +229,7 @@ export const execRequestSchema = z
 
 export type ExecRequest = z.infer<typeof execRequestSchema>
 
-export const execResponseSchema = z.object({ execId: nonEmptyStringSchema }).strict()
+export const execResponseSchema = z.object({ execId: nonEmptyStringSchema })
 
 export type ExecResponse = z.infer<typeof execResponseSchema>
 
@@ -267,11 +250,11 @@ export const createSessionRequestSchema = z
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>
 
 /** GET /api/devices/:deviceId/sessions */
-export const listSessionsResponseSchema = z.object({ sessions: z.array(sessionInfoSchema) }).strict()
+export const listSessionsResponseSchema = z.object({ sessions: z.array(sessionInfoSchema) })
 
 export type ListSessionsResponse = z.infer<typeof listSessionsResponseSchema>
 
-export const createSessionResponseSchema = z.object({ session: sessionInfoSchema }).strict()
+export const createSessionResponseSchema = z.object({ session: sessionInfoSchema })
 
 export type CreateSessionResponse = z.infer<typeof createSessionResponseSchema>
 
@@ -316,30 +299,28 @@ export const updatesQuerySchema = z
 
 export type UpdatesQuery = z.infer<typeof updatesQuerySchema>
 
-export const updateListResponseSchema = z.object({ updates: z.array(updateRecordSchema) }).strict()
+export const updateListResponseSchema = z.object({ updates: z.array(updateRecordSchema) })
 
 export type UpdateListResponse = z.infer<typeof updateListResponseSchema>
 
 /** GET /api/updates/:updateId */
-export const updateResponseSchema = z.object({ update: updateRecordSchema }).strict()
+export const updateResponseSchema = z.object({ update: updateRecordSchema })
 
 export type UpdateResponse = z.infer<typeof updateResponseSchema>
 
 /** GET /api/artifacts 列表项。 */
-export const artifactInfoSchema = z
-  .object({
-    name: nonEmptyStringSchema,
-    kind: artifactKindSchema,
-    version: nonEmptyStringSchema,
-    protocol: protocolRangeSchema,
-    sha256: sha256Schema,
-    signerFingerprint: nonEmptyStringSchema,
-    uploadedAt: timestampSchema,
-    sizeBytes: z.number().int().nonnegative(),
-    /** 制品适用的设备平台；launcher 为 `any`。 */
-    platform: nonEmptyStringSchema,
-  })
-  .strict()
+export const artifactInfoSchema = z.object({
+  name: nonEmptyStringSchema,
+  kind: artifactKindSchema,
+  version: nonEmptyStringSchema,
+  protocol: protocolRangeSchema,
+  sha256: sha256Schema,
+  signerFingerprint: nonEmptyStringSchema,
+  uploadedAt: timestampSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  /** 制品适用的设备平台；launcher 为 `any`。 */
+  platform: nonEmptyStringSchema,
+})
 
 export type ArtifactInfo = z.infer<typeof artifactInfoSchema>
 
@@ -357,16 +338,16 @@ export const artifactUploadRequestSchema = z
 
 export type ArtifactUploadRequest = z.infer<typeof artifactUploadRequestSchema>
 
-export const artifactUploadResponseSchema = z.object({ artifact: artifactInfoSchema }).strict()
+export const artifactUploadResponseSchema = z.object({ artifact: artifactInfoSchema })
 
 export type ArtifactUploadResponse = z.infer<typeof artifactUploadResponseSchema>
 
-export const artifactListResponseSchema = z.object({ artifacts: z.array(artifactInfoSchema) }).strict()
+export const artifactListResponseSchema = z.object({ artifacts: z.array(artifactInfoSchema) })
 
 export type ArtifactListResponse = z.infer<typeof artifactListResponseSchema>
 
 /** DELETE /api/devices/:deviceId：移除设备（吊销凭据并断开连接）。 */
-export const removeDeviceResponseSchema = z.object({ removed: z.literal(true) }).strict()
+export const removeDeviceResponseSchema = z.object({ removed: z.literal(true) })
 
 /**
  * PATCH /api/devices/:deviceId：重命名设备。
@@ -389,12 +370,10 @@ export const renameDeviceRequestSchema = z
 
 export type RenameDeviceRequest = z.infer<typeof renameDeviceRequestSchema>
 
-export const renameDeviceResponseSchema = z
-  .object({
-    device: deviceSummarySchema,
-    systemHostname: nonEmptyStringSchema,
-    customName: nonEmptyStringSchema.nullable(),
-  })
-  .strict()
+export const renameDeviceResponseSchema = z.object({
+  device: deviceSummarySchema,
+  systemHostname: nonEmptyStringSchema,
+  customName: nonEmptyStringSchema.nullable(),
+})
 
 export type RenameDeviceResponse = z.infer<typeof renameDeviceResponseSchema>

@@ -1001,7 +1001,7 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
       os: process.platform,
       arch: process.arch,
       version: '0.29.0',
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'worker-node' }),
       updaterTimeouts: { drainMs: 500, downloadMs: 5_000, flushMs: 5 },
       updaterExit: code => {
@@ -1033,7 +1033,7 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
       os: process.platform,
       arch: process.arch,
       version: '0.29.0',
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'admin-node' }),
       mesh: {
         zeroHub: true,

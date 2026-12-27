@@ -53,7 +53,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'sourceTrust', 'taintSources', 'stagingDrafts',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'pendingMissionStartAuth', 'missionId', 'findingMeta', 'blueprintRef', 'sourceTrust', 'taintSources', 'stagingDrafts',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -449,7 +449,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     ? record.pendingNativeConfirms.filter((item): item is string => typeof item === 'string')
     : []
   const rawMode = record.mode as string
-  const mode = engine === 'dsh' && !isChatModeFor('dsh', rawMode) ? 'default' : rawMode
+  const mode = !isChatModeFor(engine as ChatEngine, rawMode) ? (engine === 'dsh' ? 'default' : engine === 'omo' ? 'full-access' : rawMode) : rawMode
   const meta: ChatMeta = {
     chatId: record.chatId as string,
     engine: engine as ChatEngine,

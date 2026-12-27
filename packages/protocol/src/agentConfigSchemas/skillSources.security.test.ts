@@ -19,14 +19,13 @@ function baseConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
       name: 'default',
       baseUrl: 'https://api.example.com',
       keySecret: { secretId: 'model' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { codex: 'main' },
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -44,7 +43,6 @@ function sampleSource(overrides: Partial<SkillRepoSource> = {}): SkillRepoSource
     subdir: 'skills',
     auth: { type: 'ssh' },
     defaultEngines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
       agy: { enabled: true },

@@ -56,9 +56,9 @@ describe('快捷键与浮层', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Codex · starhive/, 1)
 
-    const terminal = screen.getByRole('application', { name: '终端：Claude · starhive' })
+    const terminal = screen.getByRole('application', { name: '终端：Codex · starhive' })
     press(terminal, 'k', 'KeyK', { ctrlKey: true })
     expect(screen.queryByRole('dialog', { name: '命令面板' })).not.toBeInTheDocument()
 
@@ -129,7 +129,7 @@ describe('快捷键与浮层', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Codex · starhive/, 1)
 
     const panel = () => document.querySelector('.shell-panel')
     expect(panel()).not.toHaveClass('collapsed')
@@ -169,12 +169,12 @@ describe('快捷键与浮层', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [chatDevice])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Codex · starhive/, 1)
 
     const chats = [
       {
         chatId: 'chatfirst001',
-        engine: 'claude',
+        engine: 'agy',
         cwd: '/home/alpha/projects/starhive',
         mode: 'default',
         title: '第一个对话',
@@ -228,7 +228,7 @@ describe('快捷键与浮层', () => {
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [DEVICE])
-    await openFirstSession(sockets, /Claude · starhive/, 1)
+    await openFirstSession(sockets, /Codex · starhive/, 1)
 
     expectNoInternalWords()
 

@@ -107,7 +107,7 @@ export class DevicesApi {
     )
   }
 
-  /** 新建 tmux 会话（shell / claude / opencode / agy / codex）。 */
+  /** 新建 tmux 会话（shell / opencode / agy / codex）。 */
   createSession(
     deviceId: string,
     body: { kind: SessionKind; cwd: string; name?: string },

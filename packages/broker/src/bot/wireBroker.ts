@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
   type BrokerEvtBody,
   type FlowRemoteCheckResponse,
@@ -131,6 +132,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             registry.getBot(bot.id)?.attentionPolicy.eventAutonomy ??
             bot.attentionPolicy.eventAutonomy ??
             'l0',
+          getDefaultEngine: () =>
+            registry.getBot(bot.id)?.defaultEngine ?? bot.defaultEngine ?? DEFAULT_ENGINE,
         },
         onBotMemoryMutated: async mutatedBotId => {
           if (!registry.canWrite()) return
@@ -292,6 +295,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         brokerRoot: input.root,
         projectPath: targetProjectPath,
         finding,
+        defaultEngine: registry.getBot(bot.id)?.defaultEngine ?? bot.defaultEngine ?? DEFAULT_ENGINE,
         dedupeStore: findingDedupeStore,
         createTask: taskInput => runtime.getTaskBridge().createTask(taskInput),
         confirmations: runtime.confirmations,

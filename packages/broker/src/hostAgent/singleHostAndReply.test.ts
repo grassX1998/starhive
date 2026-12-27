@@ -39,7 +39,7 @@ async function writeTaskMeta(
   await writeChatMeta(root, {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,
@@ -127,7 +127,7 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
         name: 'Alpha 夜间架构巡检',
         enabled: true,
         trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查循环依赖' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: '检查循环依赖' },
       },
       DEVICE_HOST_SCOPE,
     )

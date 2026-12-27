@@ -253,7 +253,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       name: '每日巡检',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查健康度' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查健康度' },
     })
     expect(cronJob.name).toBe('每日巡检')
     expect(
@@ -397,14 +397,14 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         id: string
         ref?: string
         autoSyncIntervalMin?: number
-        defaultEngines: { claude: { enabled: boolean }; codex: { enabled: boolean } }
+        defaultEngines: { opencode: { enabled: boolean }; codex: { enabled: boolean } }
         lastSync?: { skillCount: number }
       }
     }
     expect(upsert2Body.created).toBe(false)
     expect(upsert2Body.source.ref).toBe('release')
     expect(upsert2Body.source.autoSyncIntervalMin).toBeUndefined()
-    expect(upsert2Body.source.defaultEngines.claude.enabled).toBe(true)
+    expect(upsert2Body.source.defaultEngines.opencode.enabled).toBe(true)
     expect(upsert2Body.source.defaultEngines.codex.enabled).toBe(false)
     expect(upsert2Body.source.lastSync?.skillCount).toBe(1)
 

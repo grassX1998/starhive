@@ -188,8 +188,9 @@ describe('BotUiRpcHandler, BotManager ui.* routing, peerAuthz & BotUiWatcher', (
 
       const data = (await botManager.dispatchBotRpc(botId, 'ui.readData', {
         key: 'summary.json',
-      })) as { json: { botId: string } }
-      expect(data.json.botId).toBe(botId)
+      })) as { content: string; json?: unknown }
+      expect(data.json).toBeUndefined()
+      expect((JSON.parse(data.content) as { botId: string }).botId).toBe(botId)
 
       const files = (await botManager.dispatchBotRpc(botId, 'ui.listProjectFiles', {
         projectPath: projectDir,

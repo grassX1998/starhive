@@ -308,8 +308,12 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                   {versionText !== '' ? <span>· 版本 {versionText}</span> : null}
                   {metrics !== undefined ? (
                     <span>
-                      · CPU {metrics.cpuLoad.load1.toFixed(2)} · 内存{' '}
-                      {formatGigabytes(metrics.mem.usedBytes)}/{formatGigabytes(metrics.mem.totalBytes)}
+                      · CPU{' '}
+                      {metrics.cpuPercent !== undefined
+                        ? `${metrics.cpuPercent.toFixed(1)}%`
+                        : metrics.cpuLoad.load1.toFixed(2)}{' '}
+                      · 内存 {formatGigabytes(metrics.mem.usedBytes)}/
+                      {formatGigabytes(metrics.mem.totalBytes)}
                     </span>
                   ) : null}
                   <span>· 托管项目 {deviceProjects.length}</span>

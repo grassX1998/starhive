@@ -159,7 +159,7 @@ export const proxyUrlSchema = z
 export const portSchema = z.number().int().min(1).max(65535)
 
 /** 标准 `{ ok: true }` 确认响应体。 */
-export const okResponseSchema = z.object({ ok: z.literal(true) }).strict()
+export const okResponseSchema = z.object({ ok: z.literal(true) })
 
 /**
  * 标准 base64（含 padding）且编码后长度不超过分块预算。
@@ -188,7 +188,18 @@ export const timestampSchema = z.string().datetime()
 /** u32：channelId / connGen。 */
 export const u32Schema = z.number().int().min(0).max(MAX_U32)
 
-/** 心跳 metrics：cpu load、内存、磁盘、uptime。 */
+/** 单个磁盘分区/盘符容量指标。 */
+export const diskMetricSchema = z
+  .object({
+    mount: nonEmptyStringSchema.max(256),
+    totalBytes: z.number().int().nonnegative(),
+    usedBytes: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type DiskMetric = z.infer<typeof diskMetricSchema>
+
+/** 心跳 metrics：cpu load、内存、磁盘、uptime 及可选跨平台扩展字段。 */
 export const metricsSchema = z
   .object({
     cpuLoad: z
@@ -211,36 +222,43 @@ export const metricsSchema = z
       })
       .strict(),
     uptimeSec: z.number().finite().nonnegative(),
+    /** 跨平台 CPU 利用率百分比（0..100，基于 os.cpus() 采样差分）。 */
+    cpuPercent: z.number().finite().min(0).max(100).optional(),
+    /** 逻辑 CPU 核数（os.cpus().length）。 */
+    cpuCores: z.number().int().positive().optional(),
+    /** 指标采样时间戳（ISO 8601 UTC）。 */
+    sampledAt: timestampSchema.optional(),
+    /** 可选多分区/多盘符容量明细（最多 8 个有效挂载点）。 */
+    disks: z.array(diskMetricSchema).max(8).optional(),
   })
   .strict()
 
 export type Metrics = z.infer<typeof metricsSchema>
 
 /**
- * tmux 会话类型。opencode / agy 与 codex / claude 并列，是托管在 tmux 里的 TUI 会话；
- * 旧数据里的 shell/codex/claude 不受影响。
+ * tmux 会话类型。opencode / agy 与 codex 并列，是托管在 tmux 里的 TUI 会话。
  */
-export const SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode', 'agy'] as const
+export const SESSION_KINDS = ['shell', 'codex', 'opencode', 'agy'] as const
 
 export const sessionKindSchema = z.enum(SESSION_KINDS)
 
 export type SessionKind = z.infer<typeof sessionKindSchema>
 
 /**
- * 允许从 Web 新建的 tmux 会话类型：除 shell 外，同时支持 claude / opencode / agy / codex
+ * 允许从 Web 新建的 tmux 会话类型：除 shell 外，同时支持 opencode / agy / codex
  * 的 TUI 会话作为图形对话的备用入口。
  */
-export const CREATABLE_SESSION_KINDS = ['shell', 'codex', 'claude', 'opencode', 'agy'] as const
+export const CREATABLE_SESSION_KINDS = ['shell', 'codex', 'opencode', 'agy'] as const
 
 export const creatableSessionKindSchema = z.enum(CREATABLE_SESSION_KINDS)
 
 export type CreatableSessionKind = z.infer<typeof creatableSessionKindSchema>
 
-/** tmux 会话描述（broker 侧 tmux -L starhive2）。 */
+/** tmux 会话描述（broker 侧 tmux -L starhive2）。3 天滚动升级窗口内对旧节点 claude kind 归一为 shell。 */
 export const sessionInfoSchema = z
   .object({
     name: nonEmptyStringSchema,
-    kind: sessionKindSchema,
+    kind: z.preprocess(value => (value === 'claude' ? 'shell' : value), sessionKindSchema),
     cwd: nonEmptyStringSchema,
     createdAt: timestampSchema,
     pid: z.number().int().positive().nullable(),
@@ -378,17 +396,15 @@ export function deviceHasCap(caps: readonly DeviceCap[] | undefined, cap: Device
 
 /**
  * 设备上可用的 agent 工具（broker 用登录 shell 的 PATH 检测）。
- * opencode 为 v2 新增可选字段，agy 为 engines.v2 新增可选字段；旧 broker 只上报 {codex,claude}。
+ * 使用默认 strip 容错（非 strict），在 3 天滚动升级窗口内静默剥离旧节点可能上报的已废弃工具键。
  */
-export const deviceToolsSchema = z
-  .object({
-    codex: z.boolean(),
-    claude: z.boolean(),
-    opencode: z.boolean().optional(),
-    agy: z.boolean().optional(),
-    dsh: z.boolean().optional(),
-  })
-  .strict()
+export const deviceToolsSchema = z.object({
+  codex: z.boolean(),
+  opencode: z.boolean().optional(),
+  agy: z.boolean().optional(),
+  dsh: z.boolean().optional(),
+  omo: z.boolean().optional(),
+})
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
 

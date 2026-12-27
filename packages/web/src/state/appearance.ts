@@ -1,3 +1,4 @@
+import { getClientBridge } from '../lib/clientBridge'
 import {
   BUILTIN_THEMES,
   applyThemeToDocument,
@@ -64,6 +65,7 @@ function apply(): void {
     document.documentElement.dataset.iconTheme = iconTheme
   }
   applyFaviconToDocument(iconTheme, effectiveTheme.meta.appearance)
+  getClientBridge().syncStatusBarTheme(effectiveTheme.meta.appearance)
 }
 
 function emit(): void {

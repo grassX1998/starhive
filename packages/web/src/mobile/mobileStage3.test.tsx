@@ -118,7 +118,7 @@ const MISSION_LEDGER: MissionGetResponse = {
 
 const MISSION_CHAT: ChatSummary = {
   chatId: 'chat-mission-1',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -134,7 +134,7 @@ const MISSION_CHAT: ChatSummary = {
 
 const STALLED_CHAT: ChatSummary = {
   chatId: 'chat-stage-2',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -151,7 +151,7 @@ const STALLED_CHAT: ChatSummary = {
 
 const DONE_CHAT: ChatSummary = {
   chatId: 'chat-stage-1',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -170,7 +170,7 @@ function makeMockConnection(): UiConnection {
     subscribe: vi.fn(() => () => undefined),
     openChat: vi.fn(async () => ({
       chatId: STALLED_CHAT.chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/home/dev/starhive',
       mode: 'default',
       turnState: 'running',

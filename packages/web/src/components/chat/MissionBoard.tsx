@@ -1,13 +1,12 @@
-import type { MissionControlAction, MissionGetResponse, MissionStage } from '@starhive/protocol'
+import type {
+  MissionControlAction,
+  MissionGetResponse,
+  MissionStage,
+  MissionStageWorkspaceTarget,
+} from '@starhive/protocol'
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties, type ReactNode,
 } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -15,19 +14,11 @@ import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import styles from './MissionBoard.module.css'
 import { useMissionLiveRefresh } from './useMissionLiveRefresh'
 import {
-  collectActiveChatIds,
-  computeMissionStageLevels,
-  extractStageObjective,
-  formatMissionBadge,
-  formatStageDuration,
-  measureVerticalDagEdges,
-  missionPhaseLabel,
-  missionPhaseTone,
-  missionStageStatusLabel,
-  pickFocusStageId,
-  type ComputedDagEdge,
-  type DagEdgeTone,
-  type SemanticTone,
+  collectActiveChatIds, computeMissionStageLevels, extractStageObjective,
+  formatMissionBadge, formatStageDuration, isCrossWorkspaceMission,
+  measureVerticalDagEdges, missionPhaseLabel, missionPhaseTone,
+  missionStageStatusLabel, pickFocusStageId, resolveStageWorkspaceTarget,
+  type ComputedDagEdge, type DagEdgeTone, type SemanticTone,
 } from './missionBoardHelpers'
 import { MissionCompletionBanner } from './MissionCompletionBanner'
 import { MissionStageDrawer } from './MissionStageDrawer'
@@ -56,7 +47,12 @@ export interface MissionBoardProps {
   initialData?: MissionGetResponse | null
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
   onDataChange?: (data: MissionGetResponse) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
   /** 当 Mission 由 Plan Task 托管时，一键跳回来源 Plan Task。 */
   onOpenOwnerPlan?: (target: { chatId: string; projectPath?: string }) => void
   /** 一键验收/归档当前 Mission 主控任务。 */
@@ -149,6 +145,7 @@ export function MissionBoard({
     onRefresh: fetchMission,
   })
   const layers = useMemo(() => computeMissionStageLevels(stages), [stages])
+  const crossWorkspace = useMemo(() => isCrossWorkspaceMission(stages), [stages])
   const stageTaskTitles = useMemo(() => buildTriggerTaskTitleMap(stages), [stages])
   const triggers = data?.triggers ?? []
 
@@ -172,6 +169,7 @@ export function MissionBoard({
           chatId: targetChatId,
           projectPath: stage.projectPath,
           ...(resolvedDeviceId !== undefined ? { deviceId: resolvedDeviceId } : {}),
+          workspaceTarget: resolveStageWorkspaceTarget(stage),
         })
         return
       }
@@ -305,6 +303,7 @@ export function MissionBoard({
           resume: '已恢复并继续推进 Mission',
           cancel: '已取消 Mission',
           skip_stage: `已跳过阶段 ${extra?.stageId ?? ''}`,
+          rerun_verify: '已触发重跑终态验收',
         }
         onNotice?.(toastMap[action])
       } catch (err) {
@@ -379,6 +378,14 @@ export function MissionBoard({
                 >
                   {missionPhaseLabel(ledger.phase)}
                 </span>
+                {crossWorkspace ? (
+                  <span
+                    className={`${styles.badge} ${styles.badgeCrossWs}`}
+                    data-testid="mission-cross-workspace-badge"
+                  >
+                    跨工作区
+                  </span>
+                ) : null}
                 {totalStages > 0 ? (
                   <span className={styles.statText} data-testid="mission-stage-progress">
                     {doneStages}/{totalStages} 阶段
@@ -478,7 +485,7 @@ export function MissionBoard({
           </div>
 
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -511,7 +518,7 @@ export function MissionBoard({
       ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
           {ledger.phase === 'completed' ? (
-            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
+            <MissionCompletionBanner stages={stages} disabled={!ready || busyAction !== null} {...(ledger.verificationPolicy !== undefined ? { verificationPolicy: ledger.verificationPolicy } : {})} {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})} {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})} />
           ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
@@ -590,6 +597,7 @@ export function MissionBoard({
                             key={stage.id}
                             stage={stage}
                             selected={drawerOpen && selectedStageId === stage.id}
+                            isCrossWorkspace={crossWorkspace}
                             taskArchived={taskArchived}
                             onSelect={id => selectStage(id, false)}
                             {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
@@ -609,6 +617,7 @@ export function MissionBoard({
           open={drawerOpen}
           stage={selectedStage}
           allStages={stages}
+          isCrossWorkspace={crossWorkspace}
           triggers={triggers}
           stageTaskTitles={stageTaskTitles}
           isTerminal={isTerminal}
@@ -624,6 +633,7 @@ export function MissionBoard({
           onSelectStage={selectStage}
           onRunControl={runControl}
           onOpenTriggerTask={handleOpenTriggerTask}
+          {...(ledger.acceptanceCriteria !== undefined ? { acceptanceCriteria: ledger.acceptanceCriteria } : {})}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
         ) : null}

@@ -243,7 +243,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       hostname: 'hub-node',
       version: '0.9.0-zh',
       tailnetDetector: async () => ({ ip: '100.64.0.3', name: 'hub-node' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       onReady: () => {
         workerReady = true
       },
@@ -283,7 +283,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       hostname: 'macbook-root',
       version: '0.9.0-zh',
       tailnetDetector: async () => ({ ip: '100.64.0.4', name: 'macbook' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       onReady: () => {
         adminReady = true
       },

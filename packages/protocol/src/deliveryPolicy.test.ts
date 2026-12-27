@@ -143,7 +143,7 @@ describe('deliveryPolicy resolution & schemas', () => {
       taskCreateBodySchema.safeParse({
         opId: 'op-delivery-1',
         projectPath: '/repo',
-        engine: 'claude',
+        engine: 'agy',
         deliveryOverride: { mode: 'autopilot', autoMerge: true },
       }).success,
     ).toBe(true)

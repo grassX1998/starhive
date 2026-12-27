@@ -558,7 +558,7 @@ describe('HostAgentView', () => {
             {
               chatId: 'task-auth',
               title: '修复鉴权超时',
-              engine: 'claude',
+              engine: 'agy',
               projectPath: '/workspace/starhive',
               branch: 'fix/auth-timeout',
               turnState: 'idle',
@@ -687,7 +687,7 @@ describe('HostAgentView', () => {
               inputJson: JSON.stringify({
                 title: '修复消息流卡片渲染',
                 prompt: '拆分委派工具为独立卡片',
-                engine: 'claude',
+                engine: 'agy',
               }),
               outputText: JSON.stringify({ chatId: 'chat_task_88', branch: 'fix/delegation-card' }),
             },
@@ -1335,7 +1335,7 @@ describe('HostAgentView', () => {
           {
             chatId: 'jg9vav6my3i4',
             title: '排查 Magpie 容器异常',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/home/ubuntu/magpie-docker',
             turnState: 'running',
             deviceId: 'dev-b',
@@ -1361,7 +1361,7 @@ describe('HostAgentView', () => {
           {
             chatId: 'jg9vav6my3i4',
             title: '排查 Magpie 容器异常',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/home/ubuntu/magpie-docker',
             turnState: 'idle',
             deviceId: 'dev-b',

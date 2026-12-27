@@ -104,6 +104,27 @@ describe('启动前 cwd 校验与重试风暴防护', () => {
     }
   })
 
+  it('prepareAdapterStartOptions 仅对外部污点会话（untrusted 或非空 taintSources）透传 tainted: true', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-taint-opt-'))
+    tempDirs.push(root)
+    const build = (patch: Partial<ChatMeta>) => {
+      const meta: ChatMeta = { ...makeMeta('taintopt0001', root), ...patch }
+      return prepareAdapterStartOptions({
+        root,
+        meta,
+        state: reconstructChat(meta, []),
+        runtime: makeRuntime(),
+        signal: new AbortController().signal,
+        host: { putBlob: vi.fn() },
+        persistMetaInBarrier: vi.fn().mockResolvedValue(undefined),
+      })
+    }
+    expect((await build({})).tainted).toBeUndefined()
+    expect((await build({ sourceTrust: 'trusted' })).tainted).toBeUndefined()
+    expect((await build({ sourceTrust: 'untrusted' })).tainted).toBe(true)
+    expect((await build({ taintSources: ['issue:#42'] })).tainted).toBe(true)
+  })
+
   it('OpenCode spawn ENOENT 错误在 waitOpencodeReady 与 adapter.start() 中透出而非笼统的“进程已退出”', async () => {
     const spawnErr = Object.assign(new Error('spawn /nonexistent/opencode ENOENT'), { code: 'ENOENT' })
     const fakeHost = {

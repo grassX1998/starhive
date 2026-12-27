@@ -59,9 +59,10 @@ export function createTaskWorkspaceOpHandlers(
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', 'invalid project.inspect body')
     }
-    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath).catch(() =>
-      resolve(parsed.data.projectPath),
-    )
+    const projectPath = await ctx.resolveChatCwd(parsed.data.projectPath).catch(error => {
+      if (error instanceof ChatOpError && error.code === 'UNAUTHORIZED') throw error
+      return resolve(parsed.data.projectPath)
+    })
     const dirInfo = await stat(projectPath).catch(() => null)
     const exists = dirInfo !== null && dirInfo.isDirectory()
 

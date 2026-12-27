@@ -88,10 +88,23 @@ function resolveDelegationStatus(
   liveTask: HostAgentTaskDigest | null | undefined,
   taskArchived: boolean | undefined,
   durationMs?: number,
-): { label: string; tone: 'ok' | 'err' | 'run'; icon: 'refresh' | 'check' | 'x'; spinning: boolean } {
+): {
+  label: string
+  tone: 'ok' | 'err' | 'run' | 'muted'
+  icon: 'refresh' | 'check' | 'x' | 'stop'
+  spinning: boolean
+} {
   const isAsyncDispatch = category === 'create_task' || category === 'create_subtask'
   if (status === 'failed') {
     return { label: DELEGATION_UI.statusFailed, tone: 'err', icon: 'x', spinning: false }
+  }
+  if (status === 'cancelled') {
+    const base = DELEGATION_UI.statusCancelled
+    const label =
+      durationMs === undefined
+        ? base
+        : `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+    return { label, tone: 'muted', icon: 'stop', spinning: false }
   }
   if (status === 'running' || status === 'started') {
     const base = isAsyncDispatch ? DELEGATION_UI.statusDispatching : DELEGATION_UI.statusRunning
@@ -234,6 +247,9 @@ export function DelegationToolCard({
     }
     if (item.status === 'failed') {
       return steps > 0 ? `子会话执行失败 · ${steps} 步` : '子会话执行失败'
+    }
+    if (item.status === 'cancelled') {
+      return steps > 0 ? `子会话已结束 · 共 ${steps} 步` : '子会话已结束'
     }
     return steps > 0 ? `子会话已完成 · 共 ${steps} 步` : '子会话已完成'
   })()

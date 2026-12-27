@@ -23,6 +23,7 @@ import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
+import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import { continuePromptForStopKind } from './HostAgentStopBanner'
@@ -60,9 +61,8 @@ export interface HostAgentViewProps {
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
-  showCronMenu?: boolean
-  onOpenGovernance?: (target: 'crons') => void
-  deviceOps?: HostDeviceOperations
+  showCronMenu?: boolean; defaultEnginePicker?: BotDefaultEnginePickerProps
+  onOpenGovernance?: (target: 'crons') => void; deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
 
@@ -433,6 +433,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
           } : {})}
           clusterDevices={state.board?.clusterDevices ?? []}
+          {...(props.defaultEnginePicker !== undefined ? { defaultEnginePicker: props.defaultEnginePicker } : {})}
         />
       }
       banners={

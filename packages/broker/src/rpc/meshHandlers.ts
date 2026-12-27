@@ -61,6 +61,7 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'tailnet.policy.publish',
   'tailnet.policy.rollback',
   'tailnet.policy.simulate',
+  'tailnet.issueClientPreAuthKey',
   'broker.directUpdate',
   'agentConfig.syncSkillSource',
   'agentConfig.fetchSkillSource',
@@ -146,6 +147,12 @@ export async function dispatchMeshRequest(
       return requireTailnetPolicy(ctx).rollback(frame.body, ctx.peerDeviceId ?? '')
     case 'tailnet.policy.simulate':
       return requireTailnetPolicy(ctx).simulate(frame.body)
+    case 'tailnet.issueClientPreAuthKey':
+      assertTrustedCaller(ctx, '签发客户端 Tailnet 一次性入网凭证')
+      return requireTailnetPolicy(ctx).issueClientPreAuthKey(
+        frame.body,
+        ctx.peerDeviceId ?? ctx.selfDeviceId ?? '',
+      )
     case 'broker.directUpdate': {
       assertTrustedCaller(ctx, '触发节点直连更新')
       if (ctx.updater === null || ctx.updater === undefined) {

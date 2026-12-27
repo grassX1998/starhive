@@ -210,6 +210,22 @@ export function toolPresentation(
       kind: 'message',
     }
   }
+  if (lowerName === 'update_steps') {
+    const rawSteps = Array.isArray(input.steps) ? input.steps.filter(isRecord) : []
+    const valid = rawSteps.filter(s => (stringField(s.title) ?? stringField(s.content) ?? stringField(s.text)) !== undefined)
+    if (valid.length === 0) return { summary: '更新执行步骤', kind: 'steps' }
+    const done = valid.filter(s => {
+      const st = typeof s.status === 'string' ? s.status.toLowerCase() : ''
+      return st === 'done' || st === 'completed'
+    }).length
+    const active = valid.find(s => {
+      const st = typeof s.status === 'string' ? s.status.toLowerCase() : ''
+      return st === 'in_progress' || st === 'inprogress'
+    })
+    const activeTitle = active !== undefined ? (stringField(active.title) ?? stringField(active.content) ?? stringField(active.text)) : undefined
+    const head = `执行步骤 · ${done}/${valid.length}`
+    return { summary: activeTitle !== undefined ? truncate(`${head} · ${activeTitle}`, SUMMARY_LIMIT) : head, kind: 'steps' }
+  }
   if (lowerName === 'exit_plan_mode') {
     const planText = stringField(input.plan)
     const firstLine = planText
@@ -355,13 +371,15 @@ export function parseAgyPlanEntries(raw: unknown): ChatTodoItem[] {
     const trimmed = rawText.trim()
     if (trimmed.length === 0) continue
     const text = truncate(trimmed, 2000)
-    const rawStatus = typeof entry.status === 'string' ? entry.status : ''
+    const rawStatus = typeof entry.status === 'string' ? entry.status.toLowerCase() : ''
     const status: ChatTodoItem['status'] =
       rawStatus === 'completed' || rawStatus === 'done'
         ? 'completed'
-        : rawStatus === 'in_progress' || rawStatus === 'inProgress'
+        : rawStatus === 'in_progress' || rawStatus === 'inprogress'
           ? 'in_progress'
-          : 'pending'
+          : rawStatus === 'skipped' || rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'canceled'
+            ? 'cancelled'
+            : 'pending'
     const rawId = typeof entry.id === 'string' ? entry.id.trim() : ''
     items.push({
       ...(rawId.length > 0 && rawId.length <= 128 ? { id: rawId } : {}),
