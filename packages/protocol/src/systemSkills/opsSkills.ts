@@ -173,7 +173,7 @@ Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（�
 
 - **高危操作先确认**：执行破坏性或系统级变更前，必须先通过原生问题卡列出目标节点、精确命令与影响范围，获得确认后再执行。
 - **严禁读取或回显敏感凭据**：禁止借 \`sudo\` 读取 \`<root>/state/\`、\`/etc/shadow\`、SSH 私钥、Headscale API key 或 release 签名私钥。
-- **优先无 shell 直传**：非必要不使用 \`--shell\`，避免命令拼接注入；严禁使用 \`pkill -f\` 等模糊杀进程命令。
+- **优先无 shell 直传**：远程 \`sudo.exec\` 禁止 \`--shell\`（须使用 \`-- <cmd> [args...]\`），且敏感凭据目录及其祖先目录均受策略硬拦截；严禁使用 \`pkill -f\` 等模糊杀进程命令。
 `,
   renderBrief(): string {
     return ''
