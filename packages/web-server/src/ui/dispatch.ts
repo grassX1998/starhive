@@ -125,7 +125,9 @@ export async function dispatchUiRequest(
         chatId: string
         fromSeq: number
       }
-      if (!conn.features.has('chat.v2')) return {}
+      if (!conn.features.has('chat.v2')) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2 for chat.subscribe')
+      }
       const subscribed = await ctx.subscriptions.subscribeChat(
         conn,
         body.deviceId,
@@ -392,12 +394,6 @@ function assertForwardedOpFeatures(
       )
     }
   }
-  if (op.startsWith('hostAgent.') && !op.startsWith('hostAgent.memory.')) {
-    throw protocolError(
-      'PROTOCOL_UNSUPPORTED',
-      `${op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
-    )
-  }
   if (
     (op === 'chat.create' || op === 'task.create') &&
     isSystemEngine((body as { engine?: string }).engine ?? '')
@@ -447,6 +443,12 @@ async function handleForwardedOp(
   frame: UiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
   assertUiWriteAllowed(conn, frame.op)
+  if (frame.op.startsWith('hostAgent.') && !frame.op.startsWith('hostAgent.memory.')) {
+    throw protocolError(
+      'PROTOCOL_UNSUPPORTED',
+      `${frame.op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
+    )
+  }
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }
