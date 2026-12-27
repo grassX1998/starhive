@@ -1,10 +1,12 @@
 import type {
   MissionAcceptanceCriterion,
   MissionLedger,
+  MissionProgress,
   MissionStage,
 } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
+import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { Logger } from '../log.js'
 import { isAutoRecyclableMissionLedger } from './missionAutoRecycle.js'
 import type { MissionRunnerNotification } from './types.js'
@@ -149,6 +151,28 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
     return text.length > MAX_NOTICE_CHARS ? `${text.slice(0, MAX_NOTICE_CHARS - 20)}\n…(已截断)` : text
   }
 
+  if (notification.kind === 'stage_stalled') {
+    const focusStage = stages.find(stage => stage.id === notification.stageId)
+    const sections: string[] = [
+      '[Starhive Mission 监护告警 · 阶段任务疑似停滞]',
+      `Mission ID：${notification.missionChatId}`,
+      `目标：${goal.slice(0, 300)}`,
+      `当前进度：${doneCount}/${totalCount} 阶段已完成`,
+      `停滞告警：${notification.reason ?? notification.summary}`,
+    ]
+    if (focusStage !== undefined) {
+      sections.push('', '【停滞阶段详情】', formatStageLine(focusStage, true, ledger?.acceptanceCriteria))
+    }
+    sections.push(
+      '',
+      '【监护处理建议】',
+      '- 严禁仅凭草稿输出放行验收或盲目跳过；请先检查该子任务是否因后台工具/交互命令挂起；',
+      '- 确认卡死后可按需重启该任务引擎、跳过阶段或通过 `control_mission(action="escalate", reason=...)` 上报人工处理。',
+    )
+    const text = sections.join('\n')
+    return text.length > MAX_NOTICE_CHARS ? `${text.slice(0, MAX_NOTICE_CHARS - 20)}\n…(已截断)` : text
+  }
+
   // mission_completed
   const sections: string[] = [
     '[Starhive Mission 监护通知 · 全部阶段已完成待验收]',
@@ -243,7 +267,9 @@ export async function routeMissionNotification(
     ev.ledger !== undefined &&
     isAutoRecyclableMissionLedger(ev.ledger)
   const shouldWakePlan =
-    ev.kind === 'mission_paused' || (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
+    ev.kind === 'mission_paused' ||
+    ev.kind === 'stage_stalled' ||
+    (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
   let notifiedOwnerPlan = false
   if (shouldWakePlan) {
     const planMeta = await readChatMeta(deps.brokerRoot, ownerPlanChatId).catch(() => null)
@@ -274,6 +300,36 @@ export async function routeMissionNotification(
   }
 
   return { notifiedOwnerPlan: true, notifiedHostAgent: false, fallbackToHostAgent: false }
+}
+
+/** 构造阶段任务达到 critical 停滞阈值时的 MissionRunner 告警通知（不强杀任务，不篡改阶段状态）。 */
+export function buildStageStalledNotification(input: {
+  missionChatId: string
+  ledger: MissionLedger
+  stage: MissionStage
+  notice: TaskStalledNotice
+  progress: MissionProgress
+}): MissionRunnerNotification {
+  const silentMin = Math.max(1, Math.round(input.notice.silentMs / 60_000))
+  const toolPart = input.notice.activeToolSummary
+    ? `（等待工具：${input.notice.activeToolSummary}）`
+    : ''
+  const reason = `阶段「${input.stage.title}」(${input.stage.id}) 子任务 ${input.notice.chatId} 已静默 ${silentMin}m 疑似停滞${toolPart}`
+  return {
+    kind: 'stage_stalled',
+    missionChatId: input.missionChatId,
+    stageId: input.stage.id,
+    stageChatId: input.notice.chatId,
+    reason,
+    summary: `Mission「${input.ledger.goal.slice(0, 80)}」${reason}`,
+    progress: input.progress,
+    ledger: input.ledger,
+    at: input.notice.stalledSince,
+    ...(input.ledger.ownerBotId !== undefined ? { ownerBotId: input.ledger.ownerBotId } : {}),
+    ...(input.ledger.ownerPlanChatId !== undefined
+      ? { ownerPlanChatId: input.ledger.ownerPlanChatId }
+      : {}),
+  }
 }
 
 /** 构造 Plan Task 显式上报给 HostAgent / Bot 的「需人工决策」摘要。 */

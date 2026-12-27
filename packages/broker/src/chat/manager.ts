@@ -294,6 +294,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     now,
     runtimes,
     knownTurnStates,
+    runtimeFor: hostPool.runtimeFor,
     isStopping: () => stopping,
     recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
     onStallStateChanged: chatId => {

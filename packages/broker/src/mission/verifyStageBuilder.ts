@@ -323,6 +323,7 @@ export function buildVerifyStagePrompt(input: {
     `> Mission 目标：${ledger.goal}`,
     `> 运行环境：${envNotice}`,
     '> **严格只读禁令**：本阶段为只读验收任务，严禁修改业务代码、严禁执行 `git commit` / `git push` 或创建 PR；如发现任何阻断性缺陷，如实写入结构化 Verdict 判 `fail`。',
+    '> **非交互执行纪律**：优先使用 `pnpm exec` / `npx --no-install`，禁止裸 `npx` 触发交互确认；所有后台子命令必须在结束前彻底清理。',
   ]
 
   if (stageLines.length > 0) {

@@ -110,7 +110,7 @@ export function decideStageAfterReconcile(args: {
   const prDraft = extracted.artifacts?.prDraft === true
   const prNumber = extracted.artifacts?.prNumber
   const isArchived = detail?.archived === true
-  const isTaskActive = detail !== null && !isArchived && detail.turnState !== 'idle'
+  const isTaskActive = detail !== null && !isArchived && detail.turnState === 'running'
 
   // 1) 远端已合并 -> 直接收口 merged，解绑监听，严禁重派
   if (prState === 'merged') {
@@ -241,7 +241,29 @@ export function decideStageAfterReconcile(args: {
     return { stage: resumedRunning }
   }
 
-  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed -> 彻底重置为 pending
+  // 5) 无活跃 PR（未建 PR 或 PR 已 closed）且处于 paused / 允许重试的 failed / 已中断的 running -> 彻底重置为 pending（或 Fail-Closed 失败）
+  if (stage.status === 'running' && detail !== null && detail.turnState === 'interrupted') {
+    if (canResetFailed) {
+      return {
+        stage: resetStageToPending(stage, nowIso),
+        unbindChatId: stage.chatId,
+      }
+    }
+    const reason = `阶段「${stage.title}」关联子任务已中断（interrupted），未正常完成`
+    return {
+      stage: {
+        ...stage,
+        status: 'failed',
+        failureCount: stage.failureCount + 1,
+        errorReason: reason.slice(0, 1000),
+        ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+        ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+        updatedAt: nowIso,
+      },
+      blockingPauseReason: reason,
+      unbindChatId: stage.chatId,
+    }
+  }
   if (stage.status === 'paused' || (stage.status === 'failed' && canResetFailed)) {
     return {
       stage: resetStageToPending(stage, nowIso),
@@ -352,6 +374,14 @@ export function extractReconcileSignal(
   }
   if (extracted.artifacts?.prState === 'open' && stage.status === 'running') {
     return { chatId: stage.chatId, event: 'pr_open' }
+  }
+  if (detail.turnState === 'interrupted' && extracted.artifacts?.prState !== 'open') {
+    return {
+      chatId: stage.chatId,
+      event: 'error',
+      reason: '阶段子任务已中断（interrupted），未正常完成',
+      terminal: true,
+    }
   }
   return null
 }
