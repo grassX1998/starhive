@@ -24,6 +24,7 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { redactUrlCredentials } from '../shared/redact.js'
 import {
   collectCanonicalSensitiveRootsSync,
+  isInsideSensitiveRoot,
   resolveWithNearestExistingRealpathSync,
 } from '../shared/sensitivePaths.js'
 
@@ -206,12 +207,26 @@ function matchesPattern(text: string, pattern: string): boolean {
   return text.includes(pattern)
 }
 
-function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): boolean {
+function isFilesystemRoot(p: string): boolean {
+  return dirname(p) === p
+}
+
+function touchesSensitiveDir(
+  candidate: string,
+  stateDirs: readonly string[],
+  forbidAncestors = false,
+): boolean {
   const norm = resolve(candidate)
   const real = resolveWithNearestExistingRealpathSync(norm)
   for (const dir of stateDirs) {
-    const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`
-    if (norm === dir || norm.startsWith(prefix) || real === dir || real.startsWith(prefix)) {
+    if (isInsideSensitiveRoot(dir, norm) || isInsideSensitiveRoot(dir, real)) {
+      return true
+    }
+    if (
+      forbidAncestors &&
+      ((!isFilesystemRoot(norm) && isInsideSensitiveRoot(norm, dir)) ||
+        (!isFilesystemRoot(real) && isInsideSensitiveRoot(real, dir)))
+    ) {
       return true
     }
   }
@@ -299,7 +314,7 @@ function referencesSensitiveDir(
     if (commandTextReferencesDir(commandText, dir)) return true
   }
   const baseCwd = req.cwd !== undefined ? resolve(req.cwd) : process.cwd()
-  if (req.cwd !== undefined && isPathInsideAnyDir(baseCwd, stateDirs)) {
+  if (req.cwd !== undefined && touchesSensitiveDir(baseCwd, stateDirs, false)) {
     return true
   }
 
@@ -314,7 +329,7 @@ function referencesSensitiveDir(
       if (nextDir.length > 0 && !nextDir.startsWith('-')) {
         for (const cwd of [...candidateCwds]) {
           const resolvedDir = resolve(cwd, nextDir)
-          if (isPathInsideAnyDir(resolvedDir, stateDirs)) return true
+          if (touchesSensitiveDir(resolvedDir, stateDirs, false)) return true
           if (!candidateCwds.includes(resolvedDir)) candidateCwds.push(resolvedDir)
         }
       }
@@ -324,7 +339,7 @@ function referencesSensitiveDir(
       if (expanded.length === 0) continue
       for (const cwd of candidateCwds) {
         const resolved = resolve(cwd, expanded)
-        if (isPathInsideAnyDir(resolved, stateDirs)) return true
+        if (touchesSensitiveDir(resolved, stateDirs, true)) return true
       }
     }
   }
@@ -334,8 +349,8 @@ function referencesSensitiveDir(
 /**
  * 在目标节点评估本地策略：
  * 1. 必须已显式开启 `enabled: true`；
- * 2. 远端调用必须满足 `allowRemote: true`；
- * 3. 禁止借 sudo 访问 `<brokerRoot>/state`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录（按 `req.cwd` 与 realpath 解析类路径参数）；
+ * 2. 远端调用必须满足 `allowRemote: true`，且禁止 `--shell` 脚本模式（防止通配符/变量拼接绕过静态路径检查）；
+ * 3. 禁止借 sudo 访问 `<brokerRoot>/state`、`/etc/starhive-sudod`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录及其祖先目录（排除文件系统根 `/`）；
  * 4. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
  * 5. 若命中 `deniedPatterns`，直接拒绝。
  */
@@ -359,13 +374,24 @@ export function evaluateSudoPolicy(
       reason: '目标节点已配置为仅允许本机执行 sudo（allowRemote=false），拒绝远程调用',
     }
   }
+  if (isRemote && (req.argv === undefined || req.argv.length === 0)) {
+    return {
+      allowed: false,
+      reason: '安全护栏拒绝：远程 sudo 调用禁止使用 --shell 脚本模式（请使用 -- <cmd> [args...]）',
+    }
+  }
 
   const commandText = formatSudoCommand(req)
-  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, [join(resolve(brokerRoot), 'state')])
+  const extraSensitiveDirs = [join(resolve(brokerRoot), 'state')]
+  if (process.platform !== 'win32') {
+    extraSensitiveDirs.push('/etc/starhive-sudod')
+  }
+  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, extraSensitiveDirs)
   if (referencesSensitiveDir(req, commandText, sensitiveDirs, home)) {
     return {
       allowed: false,
-      reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据目录（<root>/state、starhive-net、starhive-hub）',
+      reason:
+        '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据目录或其祖先目录（<root>/state、/etc/starhive-sudod、starhive-net、starhive-hub）',
     }
   }
 

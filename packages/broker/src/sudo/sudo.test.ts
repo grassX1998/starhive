@@ -223,6 +223,45 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(okSibling.allowed).toBe(true)
   })
 
+  it('rejects sensitive ancestor directories and remote --shell without allowedCommands while allowing safe commands', () => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'custom-broker')
+    const stateDir = join(brokerRoot, 'state')
+    const workDir = join(brokerRoot, 'work')
+    mkdirSync(stateDir, { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+
+    const policy = { enabled: true, allowRemote: true }
+    const blockedRemote: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1] }> = [
+      { name: 'tar <brokerRoot>', req: { argv: ['tar', '-cf', '-', brokerRoot] } },
+      { name: 'find <brokerRoot> via dot cwd', req: { argv: ['find', '.', '-name', 'root.key'], cwd: brokerRoot } },
+      { name: 'tar parent traversal to <brokerRoot>', req: { argv: ['tar', '-cf', '-', '..'], cwd: workDir } },
+      { name: 'tar home ancestor ~', req: { argv: ['tar', '-cf', '-', '~'] } },
+      { name: 'tar home/.local ancestor', req: { argv: ['tar', '-cf', '-', join(fakeHome, '.local')] } },
+      { name: 'find /etc ancestor of /etc/starhive-sudod', req: { argv: ['find', '/etc', '-name', 'auth.token'] } },
+      { name: 'cat /etc/starhive-sudod direct', req: { argv: ['cat', '/etc/starhive-sudod/auth.token'] } },
+      { name: 'remote --shell without allowedCommands', req: { shell: 'cat $HOME/.local/share/starhive-broker2/state/workspace/root.key' } },
+      { name: 'remote --shell benign script still blocked', req: { shell: 'id' } },
+    ]
+    for (const c of blockedRemote) {
+      const res = evaluateSudoPolicy(policy, c.req, true, brokerRoot, fakeHome)
+      expect(res.allowed, c.name).toBe(false)
+    }
+
+    // 根路径 '/' 与非敏感具体路径（如 /etc/hosts、state-other）以及本机合法 --shell 应保持放行
+    const allowedCases: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1]; isRemote: boolean }> = [
+      { name: 'remote df / root path not false-positive', req: { argv: ['df', '-h', '/'] }, isRemote: true },
+      { name: 'remote cat /etc/hosts', req: { argv: ['cat', '/etc/hosts'] }, isRemote: true },
+      { name: 'remote systemctl status nginx', req: { argv: ['systemctl', 'status', 'nginx'] }, isRemote: true },
+      { name: 'remote sibling state-other', req: { argv: ['cat', 'state-other/readme.md'], cwd: brokerRoot }, isRemote: true },
+      { name: 'local --shell without allowedCommands', req: { shell: 'echo ok' }, isRemote: false },
+    ]
+    for (const c of allowedCases) {
+      const res = evaluateSudoPolicy(policy, c.req, c.isRemote, brokerRoot, fakeHome)
+      expect(res.allowed, c.name).toBe(true)
+    }
+  })
+
   it('hardens sudod socket permissions, enforces fail-closed peer UID & SO_PEERCRED, and drops >1MiB lines', async () => {
     const root = makeTempRoot()
     const sockDir = join(root, 'sudod-run')
