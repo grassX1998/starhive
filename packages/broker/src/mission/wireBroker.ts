@@ -17,6 +17,7 @@ import type { ChatManager } from '../chat/manager.js'
 import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
 import type { DeviceRuntimeServices } from '../hostAgent/deviceRuntimeServices.js'
+import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
@@ -228,6 +229,18 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         clientProto: 3,
       })) as TaskApplyCopyResponse
     },
+    reconcileBotUiWorkspace: async ({ botId }) => {
+      const botMgr = input.getBotManager()
+      if (botMgr === null) {
+        return {
+          uiValid: false,
+          uiInvalidReason: 'BotManager 未初始化，无法校验 Bot UI 工作区',
+          pagesBroadcast: false,
+          dataBroadcast: false,
+        }
+      }
+      return botMgr.reconcileBotUiWorkspace(botId)
+    },
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
@@ -243,7 +256,22 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const initialText = `# ${stageInput.title}\n\n${stageInput.prompt}`
       const trimmedModel = stageInput.model?.trim()
       const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
-      const inspected = await input.getGit()?.inspectDirectory?.(stageInput.projectPath).catch(() => null)
+      const isVerifyStage = stageInput.stageKind === 'verify'
+      const workspaceTarget = stageInput.workspaceTarget ?? 'project'
+      const isDeviceWorkspaceStage = !isVerifyStage && workspaceTarget === 'device_workspace'
+      const isBotUiStage = !isVerifyStage && workspaceTarget === 'bot_ui'
+      const isCrossWorkspaceStage = isDeviceWorkspaceStage || isBotUiStage
+      if (isDeviceWorkspaceStage) {
+        await ensureDeviceWorkspace(input.brokerRoot, input.getGit() ?? undefined)
+      } else if (isBotUiStage) {
+        if (ownerBotId === undefined) {
+          throw new Error('bot_ui 阶段缺少归属 ownerBotId，无法初始化 Bot UI 工作区')
+        }
+        await input.getBotManager()?.ensureBotUiWorkspace(ownerBotId)
+      }
+      const inspected = isCrossWorkspaceStage
+        ? null
+        : await input.getGit()?.inspectDirectory?.(stageInput.projectPath).catch(() => null)
       const isNonGit = inspected?.vcsKind === 'non-git'
       const defaults = isNonGit
         ? await input.getProjectTaskDefaults?.(stageInput.projectPath).catch(() => null)
@@ -252,29 +280,36 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         defaults?.defaultTaskMode === 'copy' || defaults?.defaultTaskMode === 'inplace'
           ? defaults.defaultTaskMode
           : 'inplace'
-      const isVerifyStage = stageInput.stageKind === 'verify'
       const effectiveWorkspaceMode = isVerifyStage
         ? 'auto'
-        : (stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree'))
-      const effectiveFetchRemote = isNonGit ? false : (isVerifyStage ? true : stageInput.fetchRemote)
+        : isCrossWorkspaceStage
+          ? 'inplace'
+          : (stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree'))
+      const effectiveFetchRemote = isNonGit || isCrossWorkspaceStage ? false : stageInput.fetchRemote
+      const effectiveAllowSharedInplace = isCrossWorkspaceStage || stageInput.allowSharedInplace === true
       const baseBody = {
         opId: `mission-${randomUUID().slice(0, 12)}`,
         projectPath: stageInput.projectPath,
         engine,
         workspaceMode: effectiveWorkspaceMode,
         fetchRemote: effectiveFetchRemote,
+        ...(effectiveAllowSharedInplace ? { allowSharedInplace: true } : {}),
         ...(isVerifyStage
           ? { taskIntent: 'explore' as const, recyclePolicy: 'on_stage_done' as const }
-          : {
-              ...(stageInput.autoApplyCopy !== undefined
-                ? { autoApplyCopy: stageInput.autoApplyCopy }
-                : {}),
-              ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
-              ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
-              ...(stageInput.deliveryOverride !== undefined
-                ? { deliveryOverride: stageInput.deliveryOverride }
-                : {}),
-            }),
+          : isDeviceWorkspaceStage
+            ? { taskIntent: 'ops' as const }
+            : isBotUiStage
+              ? {}
+              : {
+                  ...(stageInput.autoApplyCopy !== undefined
+                    ? { autoApplyCopy: stageInput.autoApplyCopy }
+                    : {}),
+                  ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
+                  ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
+                  ...(stageInput.deliveryOverride !== undefined
+                    ? { deliveryOverride: stageInput.deliveryOverride }
+                    : {}),
+                }),
         triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }

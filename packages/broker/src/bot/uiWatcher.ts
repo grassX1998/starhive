@@ -32,6 +32,8 @@ export interface BotUiWatcherOptions {
 export interface BotUiReconcileResult {
   pagesBroadcast: boolean
   dataBroadcast: boolean
+  uiValid: boolean
+  uiInvalidReason?: string
 }
 
 interface BotUiWorkspaceSnapshot {
@@ -92,6 +94,13 @@ function hashDirectoryFilesSync(dirPath: string): string {
   }
   walk(dirPath)
   return hash.digest('hex')
+}
+
+export function validateBotUiWorkspaceSync(
+  wsDir: string,
+): { valid: true } | { valid: false; reason: string } {
+  const snap = collectUiSnapshotSync(wsDir)
+  return snap.valid ? { valid: true } : { valid: false, reason: snap.reason }
 }
 
 function collectUiSnapshotSync(
@@ -328,11 +337,11 @@ export class BotUiWatcher {
     scope: 'all' | 'ui' | 'data' = 'all',
   ): Promise<BotUiReconcileResult> {
     if (this.disposed) {
-      return Promise.resolve({ pagesBroadcast: false, dataBroadcast: false })
+      return Promise.resolve({ pagesBroadcast: false, dataBroadcast: false, uiValid: true })
     }
     const state = this.bots.get(botId)
     if (state === undefined) {
-      return Promise.resolve({ pagesBroadcast: false, dataBroadcast: false })
+      return Promise.resolve({ pagesBroadcast: false, dataBroadcast: false, uiValid: true })
     }
     this.attachBotWatchers(state)
     const next = state.reconcileChain
@@ -365,13 +374,17 @@ export class BotUiWatcher {
     state: WatchedBotState,
     scope: 'all' | 'ui' | 'data',
   ): Promise<BotUiReconcileResult> {
-    if (this.disposed) return { pagesBroadcast: false, dataBroadcast: false }
+    if (this.disposed) return { pagesBroadcast: false, dataBroadcast: false, uiValid: true }
     let pagesBroadcast = false
     let dataBroadcast = false
+    let uiValid = true
+    let uiInvalidReason: string | undefined
 
     if (scope === 'all' || scope === 'ui') {
       const uiSnap = collectUiSnapshotSync(state.wsDir)
       if (!uiSnap.valid) {
+        uiValid = false
+        uiInvalidReason = uiSnap.reason
         this.options.logger?.warn(`bot ui reconcile skipped invalid ui (${state.botId}): ${uiSnap.reason}`)
       } else {
         const changedPageIds: string[] = []
@@ -442,7 +455,12 @@ export class BotUiWatcher {
       }
     }
 
-    return { pagesBroadcast, dataBroadcast }
+    return {
+      pagesBroadcast,
+      dataBroadcast,
+      uiValid,
+      ...(uiInvalidReason !== undefined ? { uiInvalidReason } : {}),
+    }
   }
 
   private closeState(state: WatchedBotState): void {

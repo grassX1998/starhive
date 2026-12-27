@@ -20,6 +20,7 @@ import {
   deriveVerificationTier,
   ensureVerificationStage,
   findExecuteLeafStageIds,
+  prepareStageDispatchInput,
   syncVerifyStageOnUpdate,
 } from './verifyStageBuilder.js'
 import { createBrokerMissionRunner } from './wireBroker.js'
@@ -482,5 +483,118 @@ describe('verifyStageBuilder', () => {
       recyclePolicy: 'on_stage_done',
       fetchRemote: false,
     })
+  })
+
+  it('upgrades tier to L3 when upstream contains bot_ui and injects cross-workspace verification checklists', async () => {
+    const nowIso = '2026-12-27T08:00:00.000Z'
+    expect(
+      deriveVerificationTier({
+        changedFiles: ['packages/broker/src/api.ts'],
+        verificationPolicy: { mode: 'auto', depth: 'auto' },
+        hasBotUiStage: true,
+      }),
+    ).toBe('L3')
+    expect(
+      deriveVerificationTier({
+        changedFiles: ['packages/broker/src/api.ts'],
+        verificationPolicy: { mode: 'auto', depth: 'standard' },
+        hasBotUiStage: true,
+      }),
+    ).toBe('L2')
+
+    const ledger: MissionLedger = {
+      schemaVersion: 1,
+      goal: '跨工作区编排验收',
+      phase: 'running',
+      milestones: [],
+      stages: [
+        {
+          id: 'proj-1',
+          title: '后端接口',
+          prompt: '实现 API',
+          workspaceTarget: 'project',
+          projectPath: '/repo/starhive',
+          dependsOn: [],
+          status: 'merged',
+          advanceOn: 'pr_merged',
+          failureCount: 0,
+          artifacts: { changedFiles: ['packages/broker/src/api.ts'] },
+          updatedAt: nowIso,
+        },
+        {
+          id: 'ops-1',
+          title: '设备探针',
+          prompt: '采集指标',
+          workspaceTarget: 'device_workspace',
+          projectPath: '/tmp/broker/state/device-workspace',
+          dependsOn: ['proj-1'],
+          status: 'completed',
+          advanceOn: 'completed',
+          workspaceMode: 'inplace',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'ui-1',
+          title: 'Bot 自定义看板',
+          prompt: '更新 ui/pages.json',
+          workspaceTarget: 'bot_ui',
+          projectPath: '/tmp/broker/bot-workspaces/bot_test',
+          dependsOn: ['ops-1'],
+          status: 'completed',
+          advanceOn: 'completed',
+          workspaceMode: 'inplace',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+        {
+          id: MISSION_VERIFY_STAGE_ID,
+          kind: 'verify',
+          title: '自动验收',
+          prompt: '验收',
+          projectPath: '/repo/starhive',
+          dependsOn: ['ui-1'],
+          status: 'pending',
+          advanceOn: 'completed',
+          workspaceMode: 'auto',
+          failureCount: 0,
+          updatedAt: nowIso,
+        },
+      ],
+      budget: { maxAutoTurns: 8, autoTurnsUsed: 0, maxChildTasks: 8, childTasksCreated: 0, autoAdvanceEnabled: true },
+      updatedAt: nowIso,
+    }
+
+    const prompt = buildVerifyStagePrompt({ ledger, stage: ledger.stages![3]! })
+    expect(prompt).toContain('等级：L3')
+    expect(prompt).toContain('[业务项目] 阶段「后端接口」')
+    expect(prompt).toContain('[设备工作区] 阶段「设备探针」')
+    expect(prompt).toContain('[Bot UI 工作区] 阶段「Bot 自定义看板」')
+    expect(prompt).toContain('## 跨工作区关联核验清单')
+    expect(prompt).toContain('ui/pages.json')
+    expect(prompt).toContain('data/*.json')
+    expect(prompt).toContain('Playwright 真实浏览器加载对应 Bot 的自定义 Tab 页面')
+    expect(prompt).toContain('Device Workspace 关联核验（严格只读）')
+
+    // 纯非 project Mission：__verify__ 自动 fetchRemote=false 并适配环境说明
+    const pureNonProjectLedger: MissionLedger = {
+      ...ledger,
+      stages: [
+        { ...ledger.stages![1]!, dependsOn: [] },
+        { ...ledger.stages![2]!, dependsOn: ['ops-1'] },
+        { ...ledger.stages![3]!, projectPath: '/tmp/broker/bot-workspaces/bot_test', dependsOn: ['ui-1'] },
+      ],
+    }
+    const dispatchInput = await prepareStageDispatchInput({
+      brokerRoot: makeTempRoot(),
+      missionChatId: 'miss-pure-nonproj',
+      ledger: pureNonProjectLedger,
+      stage: pureNonProjectLedger.stages![2]!,
+      vcsKind: 'git-local',
+      fetchRemote: true,
+      autoApplyCopy: false,
+    })
+    expect(dispatchInput.fetchRemote).toBe(false)
+    expect(dispatchInput.prompt).toContain('纯非业务项目（设备工作区 / Bot UI 工作区）')
   })
 })
