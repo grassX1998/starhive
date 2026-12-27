@@ -44,7 +44,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
 
     const parentMeta: ChatMeta = {
       chatId: 'parentto0001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       kind: 'task',
@@ -102,7 +102,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
 
     await writeChatMeta(root, {
       chatId: mainChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       closedAt: '2026-11-25T00:10:00.000Z',
@@ -134,7 +134,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
 
     await writeChatMeta(root, {
       chatId: localChildId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: join(tmpBase, 'wt-local'),
       mode: 'default',
       kind: 'task',
@@ -264,7 +264,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
 
     await writeChatMeta(root, {
       chatId: parentId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wtParent,
       mode: 'default',
       kind: 'task',
@@ -289,7 +289,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
     })
     await writeChatMeta(root, {
       chatId: childId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wtChild,
       mode: 'default',
       kind: 'task',
@@ -427,7 +427,7 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
 
     await writeChatMeta(root, {
       chatId: parentId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wtParent,
       mode: 'default',
       kind: 'task',

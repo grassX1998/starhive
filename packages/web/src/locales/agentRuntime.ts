@@ -119,7 +119,7 @@ export const AGENT_RUNTIME_UI = {
     title: '导入现有配置',
     steps: ['选择设备', '选择内容', '补填密钥', '确认导入'],
     selectDeviceHint:
-      '选一台设备，读取它上面现有的 Claude、Codex、OpenCode 配置。只读取，不会改动那台设备。',
+      '选一台设备，读取它上面现有的 Codex、OpenCode 配置。只读取，不会改动那台设备。',
     local: '本机',
     offlineCannotRead: '离线，无法读取',
     reading: '正在读取…',
@@ -131,7 +131,7 @@ export const AGENT_RUNTIME_UI = {
     import: '导入',
     scanning: '正在读取…',
     emptyResult: (host: string): string => `${host} 上没有找到可导入的配置`,
-    emptyResultHint: '这台设备上没有 Claude、Codex 或 OpenCode 的个人配置。可以换一台设备，或从空白开始。',
+    emptyResultHint: '这台设备上没有 Codex 或 OpenCode 的个人配置。可以换一台设备，或从空白开始。',
     close: '关闭',
     step2Hint: (host: string): string => `在 ${host} 上找到以下内容，取消勾选的不会导入。`,
     groupCount: (count: number): string => `${count}`,
@@ -161,7 +161,7 @@ export const AGENT_RUNTIME_UI = {
     willImport: '将导入',
     needConfirm: (count: number): string => `导入后有 ${count} 项需要你确认`,
     needConfirmBody: (names: string): string =>
-      `${names} 限制了可用工具，Codex 无法表达这种限制。确认前它们不会出现在 Codex 对话里，Claude 和 OpenCode 不受影响。`,
+      `${names} 限制了可用工具，Codex 无法表达这种限制。确认前它们不会出现在 Codex 对话里，其他引擎不受影响。`,
     keyMissingTitle: '模型服务的密钥还没填',
     keyMissingBody: '导入后到「模型服务」填写，之前图形对话暂时不能用。',
     imported: (count: number, target: string): string => `已导入 ${count} 项${target}`,
@@ -192,7 +192,7 @@ export const AGENT_RUNTIME_UI = {
   empty: {
     welcomeTitle: '统一管理图形对话的 Agent 配置',
     welcomeBody:
-      '模型服务、全局指令、Skills、MCP 服务和 Subagents 在这里设置一次，所有设备上的 Claude、Codex、OpenCode 图形对话都会用上；也可以给某台设备单独调整。',
+      '模型服务、全局指令、Skills、MCP 服务和 Subagents 在这里设置一次，所有设备上的图形对话都会用上；也可以给某台设备单独调整。',
     importFrom: (host: string): string => `从 ${host} 导入现有配置`,
     startBlank: '从空白开始',
     footnote: '导入只读取那台设备上的配置，不会改动它。插件和 Hooks 本期不管理。',

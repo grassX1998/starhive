@@ -283,9 +283,6 @@ export function sanitizeUpdateError(raw: string): string {
 function permissionErrorHint(engine: EngineName, readonlyDir?: string): string {
   const binary = binaryNameFor(engine)
   const where = readonlyDir !== undefined ? `（${readonlyDir}）` : ''
-  if (engine === 'claude') {
-    return `权限不足：${binary} 安装在系统只读目录${where}，broker 无 sudo 权限。建议在设备终端执行 \`claude install\` 切换到用户级安装，或手动 sudo 更新。详情：`
-  }
   return `权限不足：${binary} 安装在系统只读目录${where}，broker 无 sudo 权限。建议在设备终端改用用户级安装（如 \`npm config set prefix ~/.local\` 后重装），或手动 sudo 更新。详情：`
 }
 

@@ -14,7 +14,7 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
  * 只在协商了 `engines.v2` 的连接上出现。
  */
-export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'] as const
+export const ENGINE_NAMES = ['agy', 'codex', 'opencode', 'dsh', 'omo'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
@@ -24,7 +24,7 @@ export type EngineName = z.infer<typeof engineNameSchema>
 export const DEFAULT_ENGINE: EngineName = 'agy'
 
 /** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['claude', 'codex', 'opencode', 'dsh', 'omo'] as const satisfies readonly EngineName[]
+export const MANAGED_ENGINES = ['codex', 'opencode', 'dsh', 'omo'] as const satisfies readonly EngineName[]
 
 export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
 
@@ -48,7 +48,6 @@ export function isSystemEngine(engine: string): engine is SystemEngine {
 /** 按引擎区分的模型别名（defaultModels / modelByEngine 共用）。 */
 export const engineModelMapSchema = z
   .object({
-    claude: z.string().min(1).max(128).optional(),
     codex: z.string().min(1).max(128).optional(),
     opencode: z.string().min(1).max(128).optional(),
     dsh: z.string().min(1).max(128).optional(),
@@ -110,19 +109,15 @@ export type EngineStatus = z.infer<typeof engineStatusSchema>
 
 /**
  * 引擎状态；整体可选，挂在 hello / heartbeat / DeviceSummary 上。
- * 三个托管引擎必填；系统引擎 agy 可选（缺失 = missing），只在两跳都协商
- * `engines.v2` 时出现（A4）。
+ * 使用默认 strip 容错（非 strict），在 3 天滚动升级窗口内静默剥离旧节点可能上报的已废弃引擎键。
  */
-export const engineStatusMapSchema = z
-  .object({
-    claude: engineStatusSchema,
-    codex: engineStatusSchema,
-    opencode: engineStatusSchema,
-    agy: engineStatusSchema.optional(),
-    dsh: engineStatusSchema.optional(),
-    omo: engineStatusSchema.optional(),
-  })
-  .strict()
+export const engineStatusMapSchema = z.object({
+  codex: engineStatusSchema,
+  opencode: engineStatusSchema,
+  agy: engineStatusSchema.optional(),
+  dsh: engineStatusSchema.optional(),
+  omo: engineStatusSchema.optional(),
+})
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
@@ -159,7 +154,6 @@ export const integritySchema = z
 export const ENGINE_TARBALL_URL_PREFIXES: Readonly<
   Partial<Record<EngineName, string | readonly string[]>>
 > = {
-  claude: 'https://registry.npmjs.org/',
   codex: 'https://registry.npmjs.org/',
   opencode: 'https://registry.npmjs.org/',
   dsh: 'https://registry.npmjs.org/',
@@ -241,13 +235,13 @@ export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
   Partial<Record<EnginePlatform, EngineLockEntry>>
 
 export type EngineLockMap = Readonly<
-  Record<'agy' | 'claude' | 'codex' | 'opencode', EngineLockByPlatform> &
+  Record<'agy' | 'codex' | 'opencode', EngineLockByPlatform> &
     Partial<Record<EngineName, EngineLockByPlatform>>
 >
 
 /**
- * 引擎锁定清单：四个内置锁表引擎 × 对应平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）；
- * dsh 等系统自管 CLI 无内置 tarball 锁表。
+ * 引擎锁定清单：内置锁表引擎 × 对应平台（codex / opencode 来自 npm registry，agy 来自官方 manifest，omo 来自 GitHub Releases）；
+ * dsh 等 npm-package 托管 CLI 无内置 tarball 锁表。
  * 数值现场核对（2026-11-27；agy win32-x64 核对 2026-12-09）。本常量编进已签名的 broker 制品；gateway 下发
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
@@ -288,34 +282,6 @@ export const ENGINE_LOCK: EngineLockMap = {
         'sha512-U2BdtwE9/tUejEFtUeDBejta0HUME9pWaZVLpKKBMYdGvgz4zeKyVs/bS/va3kutrRoFA5MfhFhBYYRUmvoGtg==',
       bin: 'antigravity.exe',
       unpackedSize: 245461240,
-    },
-  },
-  claude: {
-    'linux-x64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz',
-      integrity: 'sha512-f4JWhzwYutJIHScC7/dYOPX6s28tt7ZADhsOi8zwOHq5fFPEuUeChh2NMfinSg0GrUckYxaeebC4h0DqiKzLcw==',
-      bin: 'package/claude',
-      unpackedSize: 402326322,
-    },
-    'darwin-arm64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.332.tgz',
-      integrity:
-        'sha512-L/F5mypyB7SK59cesiAqGv1bVNd+8xTn0LF5kV6EGL6UMhofVJMFlokhDRoxNzANNC5i/5JdzfJyDOKUbZObiA==',
-      bin: 'package/claude',
-      unpackedSize: 383795857,
-    },
-    'darwin-x64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/claude-code-darwin-x64-2.1.332.tgz',
-      integrity:
-        'sha512-i0GV2ejBOeHMXs+XPCd1IaJj1GV3VdZl8hiQD6hLMR/N7f4Nt8q4Edj1GYJCKXPLJa/zsE9Uv6r9rZ/ldVFQPQ==',
-      bin: 'package/claude',
-      unpackedSize: 397278633,
     },
   },
   codex: {
@@ -444,7 +410,7 @@ export type EnginesStatusBody = z.infer<typeof enginesStatusBodySchema>
 
 /**
  * `engines.updateSystem`：gateway → broker。
- * 通知设备触发引擎原生自更新（`claude update` / `codex update` / `opencode upgrade` / `agy update`）；
+ * 通知设备触发引擎原生自更新（`codex update` / `opencode upgrade` / `agy update`）；
  * ACK 只表示已受理，进度与最新版本号经 `engines.status` 上报。
  */
 export const enginesUpdateSystemBodySchema = z
@@ -459,8 +425,6 @@ export type EnginesUpdateSystemBody = z.infer<typeof enginesUpdateSystemBodySche
 export const ENGINE_LOGIN_METHODS = [
   'device',
   'browser',
-  'claudeai',
-  'console',
   'opencode',
   'openai',
   'google',

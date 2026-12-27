@@ -366,7 +366,7 @@ describe('HostAgent remote overview & overlay resilience', () => {
                     {
                       chatId: 'rem-task-1',
                       title: '远端任务 1',
-                      engine: 'claude',
+                      engine: 'agy',
                       projectPath: '/srv/app',
                       turnState: 'running',
                       updatedAt: '2026-01-01T00:00:00.000Z',

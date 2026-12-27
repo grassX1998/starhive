@@ -234,7 +234,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
       os: process.platform,
       arch: process.arch,
       version: '0.9.0-zh',
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'glu-worker' }),
       updaterTimeouts: { drainMs: 500, downloadMs: 5_000 },
       updaterExit: code => {
@@ -268,7 +268,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
       os: process.platform,
       arch: process.arch,
       version: '0.9.0-zh',
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'macbook-root' }),
       mesh: {
         zeroHub: true,
@@ -360,7 +360,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
             name: 'Default',
             baseUrl: 'https://api.anthropic.com',
             keySecret: { secretId: 'model' },
-            defaultModels: { claude: 'claude-3-7-sonnet' },
+            defaultModels: { opencode: 'claude-3-7-sonnet' },
           },
           instructions: { text: 'Zero-Hub shared system prompt' },
           skills: [
@@ -371,7 +371,6 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
               body: 'Use scripts/run.sh',
               files: [uploadedFile],
               engines: {
-                claude: { enabled: true },
                 codex: { enabled: true },
                 opencode: { enabled: true },
               },
@@ -379,7 +378,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
           ],
           mcp: [],
           agents: [],
-          engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+          engines: { codex: { enabled: true }, opencode: { enabled: true } },
           deviceOverrides: {},
         },
       },

@@ -75,7 +75,6 @@ export type ModelEntry = z.infer<typeof modelEntrySchema>
 /** 按引擎区分的模型目录；未列出的引擎表示没有额外条目（只列默认模型）。 */
 export const modelCatalogSchema = z
   .object({
-    claude: z.array(modelEntrySchema).max(256).optional(),
     codex: z.array(modelEntrySchema).max(256).optional(),
     opencode: z.array(modelEntrySchema).max(256).optional(),
     dsh: z.array(modelEntrySchema).max(256).optional(),
@@ -131,7 +130,6 @@ export type EngineAuthConfig = z.infer<typeof engineAuthConfigSchema>
 
 export const engineAuthMapSchema = z
   .object({
-    claude: engineAuthConfigSchema.optional(),
     codex: engineAuthConfigSchema.optional(),
     opencode: engineAuthConfigSchema.optional(),
     dsh: engineAuthConfigSchema.optional(),
@@ -160,7 +158,6 @@ export type EngineVersionTarget = z.infer<typeof engineVersionTargetSchema>
 
 export const engineVersionTargetMapSchema = z
   .object({
-    claude: engineVersionTargetSchema.optional(),
     codex: engineVersionTargetSchema.optional(),
     opencode: engineVersionTargetSchema.optional(),
     agy: engineVersionTargetSchema.optional(),
@@ -198,7 +195,6 @@ export const instructionsObjectSchema = z
     text: agentTextSchema,
     byEngine: z
       .object({
-        claude: engineAppendSchema.optional(),
         codex: engineAppendSchema.optional(),
         opencode: engineAppendSchema.optional(),
         agy: engineAppendSchema.optional(),
@@ -347,7 +343,7 @@ export type DeviceOverride = z.infer<typeof deviceOverrideSchema>
 export const builtinSkillEngineSettingSchema = z.object({ enabled: z.boolean() }).strict()
 
 export const builtinSkillEnginesMapSchema = z.object({
-  claude: builtinSkillEngineSettingSchema.optional(), codex: builtinSkillEngineSettingSchema.optional(),
+  codex: builtinSkillEngineSettingSchema.optional(),
   opencode: builtinSkillEngineSettingSchema.optional(), agy: builtinSkillEngineSettingSchema.optional(),
   dsh: builtinSkillEngineSettingSchema.optional(), omo: builtinSkillEngineSettingSchema.optional(),
 }).strict()
@@ -365,7 +361,7 @@ export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
 export const effectiveBuiltinSkillSchema = z.object({
   enabled: z.boolean(),
   engines: z.object({
-    claude: z.boolean().optional(), codex: z.boolean().optional(), opencode: z.boolean().optional(),
+    codex: z.boolean().optional(), opencode: z.boolean().optional(),
     agy: z.boolean().optional(), dsh: z.boolean().optional(), omo: z.boolean().optional(),
   }).strict(),
 }).strict()
@@ -394,7 +390,6 @@ export const engineAutoUpdateConfigSchema = z
     checkIntervalMin: z.number().int().min(15).max(10080).optional(),
     byEngine: z
       .object({
-        claude: engineAutoUpdateEngineSchema.optional(),
         codex: engineAutoUpdateEngineSchema.optional(),
         opencode: engineAutoUpdateEngineSchema.optional(),
         agy: engineAutoUpdateEngineSchema.optional(),

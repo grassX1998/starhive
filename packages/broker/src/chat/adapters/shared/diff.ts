@@ -125,7 +125,7 @@ export function formatUnifiedHunks(
 }
 
 /**
- * 构建精简上下文的统一 Diff 与增删行数统计，共享给所有 Chat Adapter（agy / claude / codex / opencode）。
+ * 构建精简上下文的统一 Diff 与增删行数统计，共享给所有 Chat Adapter（agy / codex / opencode / dsh / omo）。
  */
 export function buildUnifiedDiff(
   path: string,

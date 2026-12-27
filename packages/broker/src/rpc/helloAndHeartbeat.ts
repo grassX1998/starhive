@@ -58,7 +58,7 @@ export async function collectBrokerHelloBody(
           })
   } catch (error) {
     opts.logger.warn(`tool detection failed: ${(error as Error).message}`)
-    tools = { codex: false, claude: false, opencode: false, agy: false }
+    tools = { codex: false, opencode: false, agy: false }
   }
 
   let tailnet: TailnetInfo | null

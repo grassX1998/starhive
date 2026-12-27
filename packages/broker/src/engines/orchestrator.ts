@@ -45,7 +45,6 @@ export function deviceEnginePolicyConfigKey(deviceId: string): string {
 
 function missingEngines(): EngineStatusMap {
   return {
-    claude: { status: 'missing' },
     codex: { status: 'missing' },
     opencode: { status: 'missing' },
     agy: { status: 'missing' },
@@ -76,7 +75,7 @@ export interface ZeroHubEngineOrchestratorOptions {
 }
 
 /**
- * Zero-Hub 统一四引擎安装策略与跨节点版本编排器（claude / codex / opencode / agy）：
+ * Zero-Hub 统一引擎安装策略与跨节点版本编排器（codex / opencode / agy / dsh / omo）：
  * - 设备级安装策略持久化于 Workspace NS2 `device.enginePolicy.<deviceId>`（默认 `auto`）；
  * - 自定义目标版本锁表读取与写入均经 `AgentConfig.engineVersions`（NS2 `agent.config`）；
  * - `ensure` / `updateSystem` / `updateSystemAllOnline` 通过 `PeerRouter` 直连本机或远端节点 RPC；

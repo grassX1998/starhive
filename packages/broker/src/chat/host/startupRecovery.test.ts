@@ -108,7 +108,7 @@ async function setupWithFactory(adapterFactory: () => EngineAdapter) {
     home,
     tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     chatSupported: true,
     chat: { runtimeProvider, launcher },
@@ -148,7 +148,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       const attempt = ++attempts
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(_options: EngineStartOptions) {
           if (attempt === 1) {
             throw new Error('agy session/new 超时：proxy CONNECT timeout')
@@ -173,7 +173,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -222,7 +222,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { root, home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>((resolve, reject) => {
@@ -246,7 +246,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
 
@@ -299,7 +299,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start() {
           startEntered()
           await new Promise<void>(resolve => {
@@ -333,7 +333,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
 
     try {
       const { chatId } = (await manager.dispatch('chat.create', {
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
       })) as { chatId: string }
 
@@ -361,7 +361,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const { home, connection } = await setupWithFactory(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'agy',
+        engine: 'dsh',
         async start(opts: EngineStartOptions) {
           startSignal = opts.signal
           startEntered()
@@ -383,7 +383,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
 
     const { chatId } = (await connection.request('chat.create', {
-      engine: 'agy',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
     await startedPromise
@@ -399,7 +399,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'repair000001'
     await writeChatMeta(root, {
       chatId,
-      engine: 'agy',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -466,7 +466,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const chatId = 'snap00000001'
     const meta = {
       chatId,
-      engine: 'agy' as const,
+      engine: 'dsh' as const,
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -545,7 +545,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send() {},
         async interrupt() {},
@@ -568,7 +568,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager1.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -585,7 +585,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const startFailLauncher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {
           throw new Error('dsh engine exited (code 1): invalid patch')
         },
@@ -610,7 +610,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager2.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -650,7 +650,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const launcher = new CustomLauncher(() => {
       const queue = new AsyncQueue<AdapterEvent>()
       return {
-        engine: 'claude',
+        engine: 'dsh',
         async start() {},
         async send(payload: SendPayload) {
           sentTexts.push(payload.text)
@@ -675,7 +675,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     })
     try {
       const created = (await manager.dispatch('chat.create', {
-        engine: 'claude',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
       })) as { chatId: string }
@@ -690,7 +690,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     // 验证 sendHostRuntime 挂起期间若 socket 提前断开，deliverHelloHandshake 不会误调用 resolveWaiters
     await writeChatMeta(root, {
       chatId: 'race00000001',
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: '2026-12-03T00:00:00.000Z',
@@ -810,7 +810,7 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     const seedRunningChat = async (chatId: string) => {
       await writeChatMeta(root, {
         chatId,
-        engine: 'agy',
+        engine: 'dsh',
         cwd: root,
         mode: 'default',
         createdAt: '2026-12-03T00:00:00.000Z',

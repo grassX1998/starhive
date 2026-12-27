@@ -100,9 +100,8 @@
 
 ## Agent 引擎支持清单与接入说明
 
-- **已接入引擎（6 个）**：
+- **已接入引擎（5 个）**：
   - `agy`（Antigravity，系统引擎，默认）：官方多平台 JSON manifest 分发（容忍单平台短暂延迟，按版本匹配平台增量生成锁表），本机订阅登录态，经 ACP over stdio 对话。
-  - `claude`（Claude Code，托管引擎）：Broker 统一托管版本，支持 Provider（`anthropic-messages`）或本机订阅登录态。
   - `codex`（Codex，托管引擎）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
   - `opencode`（OpenCode，托管引擎）：Broker 统一托管版本，支持多协议 Provider、扩展插件（`oh-my-opencode-slim` / `opencode-dcp`）或本机订阅登录态。
   - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持隔离前缀 `npm-package` 托管安装（`<root>/engines/dsh/<version>/` 下 `npm install --prefix`，支持 `latest` / `next` / `alpha` `distTag` 通道与 `retain`/`release` 零中断热切换）、多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。

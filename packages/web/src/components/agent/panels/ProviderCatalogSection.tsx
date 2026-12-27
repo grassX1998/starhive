@@ -87,7 +87,7 @@ export function ProviderCatalogSection(props: {
   onSync: () => void
   onChange: (next: ModelCatalog | undefined) => void
 }): ReactNode {
-  const [tab, setTab] = useState<ManagedEngine>('claude')
+  const [tab, setTab] = useState<ManagedEngine>('codex')
   const [editing, setEditing] = useState<Record<string, boolean>>({})
   const entries = props.models?.[tab] ?? []
 

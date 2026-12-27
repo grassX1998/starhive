@@ -16,7 +16,6 @@ function makeSkill(id: string, sourceId?: string): Skill {
     body: `body ${id}`,
     files: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
       agy: { enabled: true },
@@ -35,7 +34,6 @@ describe('withoutSkillSource', () => {
           name: 'Repo A',
           url: 'https://git.example.com/a/skills.git',
           defaultEngines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
             agy: { enabled: true },
@@ -46,7 +44,6 @@ describe('withoutSkillSource', () => {
           name: 'Repo B',
           url: 'https://git.example.com/b/skills.git',
           defaultEngines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
             agy: { enabled: true },
@@ -97,7 +94,6 @@ describe('withNewSkillSource & isDeviceExclusiveSkillSource', () => {
     expect(exclusiveSource?.devices).toEqual(['dev-a'])
     expect(exclusiveSource?.syncDeviceId).toBe('dev-a')
     expect(exclusiveSource?.defaultEngines).toEqual({
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
       dsh: { enabled: true },

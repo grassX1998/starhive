@@ -126,7 +126,7 @@ describe('tmux 托管模式（-N）', () => {
       root,
       tmuxSocket: socket,
       tmuxManaged: true,
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       timeouts: {
         reconnectMinMs: 50,
         reconnectMaxMs: 200,

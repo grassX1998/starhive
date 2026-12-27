@@ -459,7 +459,6 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         status: 'online',
         engines: {
           agy: { status: 'ready', activeVersion: '1.0.0' },
-          claude: { status: 'ready', activeVersion: '1.0.0' },
           codex: { status: 'missing' },
           opencode: { status: 'missing' },
           dsh: { status: 'missing' },
@@ -474,7 +473,6 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         version: '0.26.0',
         status: 'online',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'ready', activeVersion: '1.0.0' },
           opencode: { status: 'missing' },
           dsh: { status: 'missing' },
@@ -489,7 +487,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       'dev-linux': [
         {
           chatId: 'c-done',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/srv/starhive',
           mode: 'default',
           turnState: 'idle',
@@ -542,7 +540,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(screen.getByRole('dialog', { name: '新建任务 / 对话' })).toBeTruthy()
     const engineSelect = screen.getByLabelText('选择引擎') as HTMLSelectElement
     expect(engineSelect.value).toBe('agy')
-    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['agy', 'claude'])
+    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['agy'])
     fireEvent.change(screen.getByLabelText('选择设备'), { target: { value: 'dev-win' } })
     expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['codex'])
     expect(engineSelect.value).toBe('codex')
@@ -724,7 +722,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
           targetProjectKey: 'dev-1:/repo',
           targetProjectName: 'repo',
           targetProjectPath: '/repo',
-          engine: 'claude',
+          engine: 'agy',
           worktreePath: '/wt',
           baseBranch: 'main',
           viewTab: 'diff',
@@ -749,7 +747,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
 
     const roSummary: ChatSummary = {
       chatId: 'sub-ro',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo',
       kind: 'task',
       mode: 'default',

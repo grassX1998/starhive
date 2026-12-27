@@ -602,7 +602,7 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     await ensureChatDir(root, 't-closed-orphan')
     await writeChatMeta(root, {
       chatId: 't-closed-orphan',
-      engine: 'claude',
+      engine: 'agy',
       cwd: proj,
       projectPath: proj,
       mode: 'bypassPermissions',

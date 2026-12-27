@@ -122,11 +122,11 @@ export interface ChatMeta {
   pendingNativeConfirms: string[]
   /** chat.v3（V10）：OpenCode fork 家族的根 chatId；数据共享在 `<chatDir(familyRoot)>/opencode/`。 */
   familyRoot?: string
-  /** chat.v3（V9）：Claude 子会话首次启动时的 fork 参数；启动成功后清除。 */
+  /** chat.v3（V9）：子会话首次启动时的 fork 参数；启动成功后清除。 */
   forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   /** chat.v3（V9）：破坏性操作 opId 幂等记录。 */
   opRecords?: Record<string, unknown>
-  /** 本会话关联的引擎原生计划文件路径（例如 Claude Plan 模式写入的文件）。 */
+  /** 本会话关联的引擎原生计划文件路径。 */
   planFiles?: string[]
   /** 标记该会话由 Cron Scout 调度创建（不挂载 starhive-tasks MCP）。 */
   cronScout?: boolean

@@ -69,7 +69,7 @@ function makeCronJob(overrides: Partial<CronJob> = {}): CronJob {
     name: '凌晨巡检',
     enabled: true,
     trigger: { kind: 'schedule', expr: '0 3 * * *' },
-    action: { mode: 'plan', engine: 'claude', promptTemplate: '检查并发竞态' },
+    action: { mode: 'plan', engine: 'agy', promptTemplate: '检查并发竞态' },
     guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     createdAt: '2026-12-02T00:00:00.000Z',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -89,7 +89,7 @@ function writeFakeChatFiles(
     paths.metaPath,
     JSON.stringify({
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp',
       mode: 'plan',
       createdAt: '2026-12-02T00:00:00.000Z',
@@ -152,7 +152,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           proposedPlan: '增加空值守卫并补单测',
           affectedFiles: ['src/foo.ts'],
           verificationPlan: '运行 vitest',
-          suggestedEngine: 'claude',
+          suggestedEngine: 'agy',
         },
       ]),
       '```',
@@ -238,7 +238,6 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
   it('uses default read-write mode per engine and writable homeDir for device-scope scheduled task', async () => {
     expect(defaultModeForEngine('codex')).toBe('full-access')
-    expect(defaultModeForEngine('claude')).toBe('bypassPermissions')
     expect(defaultModeForEngine('opencode')).toBe('build')
     expect(defaultModeForEngine('agy')).toBe('bypassPermissions')
 
@@ -368,7 +367,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         id: 'cron-wait-approval',
         scope: { kind: 'project', projectPath: '/workspace/app' },
         name: '可交互定时任务',
-        action: { mode: 'task', engine: 'claude', promptTemplate: '运行测试并修复' },
+        action: { mode: 'task', engine: 'agy', promptTemplate: '运行测试并修复' },
         guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 10_000 },
       }),
       gate: { pass: true, reason: 'ok' },
@@ -446,7 +445,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo ok\nrm -rf /' },
-          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'agy', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
       ),
@@ -460,7 +459,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo hi' },
-          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'agy', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
         { kind: 'project', projectPath: '/workspace/app' },
@@ -473,7 +472,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       scope: { kind: 'device' },
       name: 'gate abort',
       gate: { command: 'sleep 10', timeoutMs: 30_000 },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
     })
     setTimeout(() => ctrl.abort(), 50)
     const startMs = Date.now()
@@ -533,7 +532,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
       gate: {},
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'check' },
     })
 
     const ctrl = new AbortController()
@@ -575,7 +574,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
       gate: {},
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'check' },
     })
 
     const started = scheduler.startNow(job.id, { kind: 'device' })
@@ -653,7 +652,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
               proposedPlan: '改为 try/finally 释放锁',
               affectedFiles: ['src/queue.ts'],
               verificationPlan: '运行队列单测',
-              suggestedEngine: 'claude',
+              suggestedEngine: 'agy',
             },
           ],
         }
@@ -667,7 +666,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
       gate: { requireGitChangesSinceLastRun: true },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查架构与 Bug' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查架构与 Bug' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })
 
@@ -784,7 +783,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'remote baseline check',
         lastHeadSha: shaV1,
         gate: { requireGitChangesSinceLastRun: true },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(changedRes.pass).toBe(true)
@@ -800,7 +799,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'remote skip check',
         lastHeadSha: shaV2,
         gate: { requireGitChangesSinceLastRun: true },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(skipRes.pass).toBe(false)
@@ -815,7 +814,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'daily forced run',
         lastHeadSha: shaV2,
         gate: { requireGitChangesSinceLastRun: false },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(dailyRes.pass).toBe(true)
@@ -842,7 +841,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 9 * * *' },
       gate: { requireGitChangesSinceLastRun: false },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查状态' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: '检查状态' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
       lastHeadSha: headSha,
       consecutiveFailures: 0,
@@ -859,7 +858,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const root = makeRoot()
     const mkMeta = (chatId: string, projectPath: string) => ({
       chatId,
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: projectPath,
       projectPath,
       mode: 'default' as const,
@@ -1105,7 +1104,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         scope: { kind: 'project', projectPath: repo },
         lastHeadSha: `--exec=${pwnScript}`,
         gate: { requireGitChangesSinceLastRun: true },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(gateRes.pass).toBe(true)

@@ -21,7 +21,6 @@ import { deviceHasCap } from '@starhive/protocol'
 export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
   shell: 'Shell',
   codex: 'Codex',
-  claude: 'Claude',
   opencode: 'OpenCode',
   agy: 'Antigravity',
   dsh: 'DeepSeek Harness',
@@ -31,14 +30,12 @@ export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
 export const KIND_DESCRIPTION: Record<SessionKind, string> = {
   shell: '普通终端，适合日常命令',
   codex: '在目录里启动 Codex',
-  claude: '在目录里启动 Claude',
   opencode: '在目录里启动 OpenCode',
   agy: '在目录里启动 Antigravity',
 }
 
 /** 新建对话时各图形对话引擎的说明（悬停提示）。 */
 export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
-  claude: '在项目里和 Claude 对话',
   codex: '在项目里和 Codex 对话',
   opencode: '在项目里和 OpenCode 对话',
   agy: 'Google Antigravity，使用设备上的 agy 登录',
@@ -46,7 +43,7 @@ export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
   omo: 'OmO Native，原生单文件智能体引擎',
 }
 
-export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'opencode', 'agy', 'codex']
+export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'opencode', 'agy', 'codex']
 
 /** 新会话类型是否可用：broker 未上报 tools 时按可用处理（向后兼容）。 */
 export function sessionKindAvailable(
@@ -152,8 +149,8 @@ export function gitErrorText(error: ProtocolError): string {
   return '操作没有完成，请稍后再试'
 }
 
-/** broker 自动生成的会话名形如 claude-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
-const AUTO_SESSION_NAME = /^(shell|codex|claude|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
+/** broker 自动生成的会话名形如 codex-mi3x8k-a1b2c3；用户自起的名字原样显示。 */
+const AUTO_SESSION_NAME = /^(shell|codex|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
 
 export function basename(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, '')

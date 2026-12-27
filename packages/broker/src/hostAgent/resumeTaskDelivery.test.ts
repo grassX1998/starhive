@@ -53,7 +53,7 @@ async function seedChat(
   const now = '2026-12-14T10:00:00.000Z'
   const meta: ChatMeta = {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,

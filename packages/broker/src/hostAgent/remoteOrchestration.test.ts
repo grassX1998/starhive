@@ -60,7 +60,7 @@ function makeFakeChat(root: string, ops: Array<{ op: string; body: unknown }>): 
       if (op === 'task.create') {
         seq += 1
         const chatId = `rem00000000${seq}`.slice(0, 12)
-        const b = body as { projectPath: string; engine: 'claude' | 'codex' | 'agy' | 'opencode'; branch?: string }
+        const b = body as { projectPath: string; engine: 'agy' | 'codex' | 'agy' | 'opencode'; branch?: string }
         const now = new Date().toISOString()
         const meta: ChatMeta = {
           chatId,
@@ -285,7 +285,7 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
                   projectPath: '/srv/api',
                   title: '修复跨设备鉴权',
                   prompt: '补齐单测并验证',
-                  engine: 'claude',
+                  engine: 'agy',
                   idempotencyKey: 'idem-001',
                 },
                 rawInputJson: '{}',

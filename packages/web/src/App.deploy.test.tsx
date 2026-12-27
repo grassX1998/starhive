@@ -39,11 +39,11 @@ afterEach(() => {
 })
 
 describe('终端入口', () => {
-  it('新建终端浮层提供 Shell / Claude / OpenCode / Antigravity / Codex，未安装的置灰并给出提示', async () => {
+  it('新建终端浮层提供 Shell / OpenCode / Antigravity / Codex，未安装的置灰并给出提示', async () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { codex: false, claude: true, opencode: true, agy: true },
+      tools: { codex: false, opencode: true, agy: true },
     })
     const api = createFakeApi({ devices: [device] })
     const { sockets } = renderApp(api)
@@ -56,7 +56,6 @@ describe('终端入口', () => {
     const dialog = await screen.findByRole('dialog', { name: '新建终端' })
 
     expect(within(dialog).getByRole('button', { name: '新建终端' })).toBeEnabled()
-    expect(within(dialog).getByRole('button', { name: '新建 Claude 会话' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '新建 OpenCode 会话' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '新建 Antigravity 会话' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
@@ -67,7 +66,12 @@ describe('终端入口', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { codex: false, claude: true, opencode: false, agy: true },
+      tools: { codex: false, opencode: false, agy: true },
+      engines: {
+        codex: { status: 'missing' },
+        opencode: { status: 'missing' },
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+      },
     })
     const api = createFakeApi({ devices: [device], sessions: { 'd-1': [] } })
     const { sockets } = renderApp(api)
@@ -77,16 +81,12 @@ describe('终端入口', () => {
     expect(screen.getByTestId('empty-step-device')).toHaveClass('done')
     expect(screen.getByTestId('empty-step-project')).not.toHaveClass('done')
     expect(screen.getByTestId('empty-step-engine')).toHaveClass('done')
-    expect(screen.getByTestId('empty-step-engine').textContent).toContain('Claude')
+    expect(screen.getByTestId('empty-step-engine').textContent).toContain('Antigravity')
 
     fireEvent.keyDown(document.body, { key: 'F1', code: 'F1' })
     const palette = await screen.findByRole('dialog', { name: '命令面板' })
     const terminal = await within(palette).findByRole('option', { name: /新建终端/ })
     expect(terminal).not.toHaveAttribute('aria-disabled', 'true')
-    expect(within(palette).getByRole('option', { name: /新建 Claude 会话/ })).not.toHaveAttribute(
-      'aria-disabled',
-      'true',
-    )
     expect(within(palette).getByRole('option', { name: /新建 Antigravity 会话/ })).not.toHaveAttribute(
       'aria-disabled',
       'true',
@@ -232,7 +232,7 @@ describe('新增界面的文案', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { codex: false, claude: false },
+      tools: { codex: false },
     })
     const api = createFakeApi({ devices: [device], gatewayTls: TLS, installCommand: INSTALL_COMMAND })
     const { sockets } = renderApp(api)

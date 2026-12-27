@@ -268,7 +268,7 @@ describe('ApprovalBar', () => {
 describe('ChatComposer', () => {
   function renderComposer(overrides: Partial<Parameters<typeof ChatComposer>[0]> = {}) {
     const props = {
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       mode: 'bypassPermissions' as const,
       modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const,
       busy: false,
@@ -409,7 +409,7 @@ describe('ChatComposer', () => {
     window.localStorage.clear()
     const draftKey = 'd-1:chat-draft-1'
     const baseProps = {
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       mode: 'bypassPermissions' as const,
       modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const,
       busy: false,
@@ -440,7 +440,7 @@ describe('ChatComposer', () => {
 
 describe('ChatView / MessageList', () => {
   it('断线时显示断线条，审批条仍可见但按钮禁用', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'plan' })
     state.approvals = [{ request, status: 'pending' }]
     render(
       <ChatView
@@ -515,7 +515,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('长对话默认窗口化只渲染最新的若干条，往上滚动或点击可渐进加载更早记录', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'claude', mode: 'default' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'agy', mode: 'default' })
     state.items = Array.from({ length: 65 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
@@ -556,7 +556,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('往上滚动到顶部附近自动触发服务端更早历史分页加载（hasMoreHistory）', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'claude', mode: 'default' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'agy', mode: 'default' })
     state.items = Array.from({ length: 8 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
@@ -594,7 +594,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('batch-events 合并连续 text_delta 与同 blockId reasoning_delta 并保持最新 seq', () => {
-    const initial = createChatState({ deviceId: 'd-1', chatId: 'batch-1', engine: 'claude', mode: 'default' })
+    const initial = createChatState({ deviceId: 'd-1', chatId: 'batch-1', engine: 'agy', mode: 'default' })
     const next = chatReducer(initial, {
       type: 'batch-events',
       events: [
@@ -654,7 +654,7 @@ describe('ChatView / MessageList', () => {
       const baseMs = Date.parse('2026-11-25T12:00:00.000Z')
       vi.setSystemTime(baseMs)
 
-      let state = createChatState({ deviceId: 'd-1', chatId: 'time-chat', engine: 'claude', mode: 'default' })
+      let state = createChatState({ deviceId: 'd-1', chatId: 'time-chat', engine: 'agy', mode: 'default' })
       state = chatReducer(state, {
         type: 'event',
         seq: 1,
@@ -701,7 +701,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('空白助手消息既不入流也不渲染孤立时间戳，且不打断工具聚合', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'empty-asst', engine: 'claude', mode: 'default' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'empty-asst', engine: 'agy', mode: 'default' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,

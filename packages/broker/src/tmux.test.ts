@@ -107,12 +107,11 @@ describe('TmuxManager', () => {
     const cwd = await newDir()
     const { manager } = setup({
       codex: 'sleep 3600',
-      claude: 'sleep 3600',
       opencode: 'sleep 3600',
       agy: 'sleep 3600',
     })
 
-    for (const kind of ['codex', 'claude', 'opencode', 'agy'] as const) {
+    for (const kind of ['codex', 'opencode', 'agy'] as const) {
       const session = await manager.create({ kind, cwd, name: `${kind}-test` })
       expect(session.name).toBe(`${kind}-test`)
       expect(session.kind).toBe(kind)
@@ -121,7 +120,7 @@ describe('TmuxManager', () => {
     }
 
     const listed = await manager.list()
-    for (const kind of ['codex', 'claude', 'opencode', 'agy'] as const) {
+    for (const kind of ['codex', 'opencode', 'agy'] as const) {
       expect(listed.find(item => item.name === `${kind}-test`)).toMatchObject({
         name: `${kind}-test`,
         kind,
@@ -237,7 +236,7 @@ describe('TmuxManager', () => {
     const manager = createTmuxManager({
       socket,
       logger,
-      commands: { claude: 'sleep 3600' },
+      commands: { codex: 'sleep 3600' },
       resolveEngineEnv: () => ({
         ANTHROPIC_API_KEY: sentinelKey,
         MCP_AUTH_TOKEN: sentinelToken,
@@ -245,8 +244,8 @@ describe('TmuxManager', () => {
     })
 
     // 先创建同名会话，第二次 create 稳定触发 tmux duplicate session 失败。
-    await manager.create({ kind: 'claude', cwd, name: 'claude-secret-dup' })
-    const err = await manager.create({ kind: 'claude', cwd, name: 'claude-secret-dup' }).then(
+    await manager.create({ kind: 'codex', cwd, name: 'claude-secret-dup' })
+    const err = await manager.create({ kind: 'codex', cwd, name: 'claude-secret-dup' }).then(
       () => null,
       (reason: unknown) => reason,
     )
@@ -274,12 +273,12 @@ describe('TmuxManager', () => {
       socket,
       logger: silentLogger,
       commands: {
-        claude: `/bin/sh -c 'printf "%s" "$ANTHROPIC_API_KEY" > "${outFile}"; sleep 30'`,
+        codex: `/bin/sh -c 'printf "%s" "$ANTHROPIC_API_KEY" > "${outFile}"; sleep 30'`,
       },
       resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
     })
 
-    const session = await manager.create({ kind: 'claude', cwd, name: 'claude-env-inject' })
+    const session = await manager.create({ kind: 'codex', cwd, name: 'claude-env-inject' })
     const { readFile } = await import('node:fs/promises')
     const deadline = Date.now() + 3_000
     let captured = ''
@@ -308,11 +307,11 @@ describe('TmuxManager', () => {
       socket,
       managed: true,
       logger,
-      commands: { claude: 'sleep 3600' },
+      commands: { codex: 'sleep 3600' },
       resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
     })
 
-    const err = await manager.create({ kind: 'claude', cwd, name: 'claude-no-server' }).then(
+    const err = await manager.create({ kind: 'codex', cwd, name: 'claude-no-server' }).then(
       () => null,
       (reason: unknown) => reason,
     )

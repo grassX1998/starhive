@@ -99,7 +99,7 @@ describe('Subtask 与委派类工具识别与解析', () => {
         projectPath: '/workspace/starhive-api',
         title: '补充协议字段',
         prompt: '在 protocol 中新增字段并补充单测',
-        engine: 'claude',
+        engine: 'agy',
         branch: 'feat/add-field',
       }),
       JSON.stringify({
@@ -116,7 +116,7 @@ describe('Subtask 与委派类工具识别与解析', () => {
       targetChatId: 'chat_sub_99',
       linkId: 'sub_abc123',
       nodeId: 'node-2',
-      engine: 'claude',
+      engine: 'agy',
       branch: 'feat/add-field',
       instruction: '在 protocol 中新增字段并补充单测',
       outputIsJson: true,

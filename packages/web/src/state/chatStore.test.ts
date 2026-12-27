@@ -17,7 +17,7 @@ import {
 function makeSummary(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'abc123def456',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/r/project',
     mode: 'bypassPermissions',
     turnState: 'idle',

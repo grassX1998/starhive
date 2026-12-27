@@ -97,7 +97,7 @@ export function TerminalView({ tab, active, connection, focusRequest = 0 }: Term
       { prefix: '?', final: 'l' },
       params => mouseBridge.handlePrivateModeReset(params),
     )
-    // 接收 tmux copy-mode 或 TUI（如 vim / claude）发出的 OSC 52 剪贴板写入。
+    // 接收 tmux copy-mode 或 TUI（如 vim / opencode）发出的 OSC 52 剪贴板写入。
     const osc52Subscription = terminal.parser?.registerOscHandler?.(52, data => {
       const text = decodeOsc52Text(data)
       if (text === null) return true

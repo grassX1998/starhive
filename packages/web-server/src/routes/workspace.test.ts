@@ -362,7 +362,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
           name: 'Src 1',
           url: 'https://git.example.com/team/skills.git',
           defaultEngines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
             agy: { enabled: true },
@@ -379,7 +378,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
           body: 'body',
           files: [],
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
             agy: { enabled: true },
@@ -391,7 +389,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       mcp: [],
       agents: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
       },
@@ -487,7 +484,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
               subdir: 'skills',
               auth: { type: 'ssh' },
               defaultEngines: {
-                claude: { enabled: true },
                 codex: { enabled: true },
                 opencode: { enabled: true },
                 agy: { enabled: true },

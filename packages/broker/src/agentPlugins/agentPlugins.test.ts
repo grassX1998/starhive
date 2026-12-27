@@ -16,17 +16,15 @@ function makeEffectiveConfig(overrides?: Partial<EffectiveAgentConfig>): Effecti
       name: 'magpie',
       baseUrl: 'https://example.invalid',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'group/main', codex: 'codex/main', opencode: 'group/main' },
+      defaultModels: { codex: 'codex/main', opencode: 'group/main' },
     },
     instructions: {
       text: 'Unified AGENTS.md core',
       byEngine: {
-        claude: { append: 'Claude plugin extra' },
         agy: { append: 'Agy plugin extra' },
       },
     },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -50,7 +48,7 @@ describe('broker agentPlugins', () => {
       builtinSkills: {
         'starhive-plan': {
           enabled: true,
-          engines: { claude: false },
+          engines: { codex: false },
         },
         'starhive-task-delivery': {
           enabled: false,
@@ -59,27 +57,26 @@ describe('broker agentPlugins', () => {
       },
     })
 
-    const claude = getBrokerAgentPlugin('claude').renderConfig!({
+    const codex = getBrokerAgentPlugin('codex').renderConfig!({
       config,
       blobs: new Map(),
       secrets: () => 'sk-test',
-      configDir: '/tmp/claude',
+      configDir: '/tmp/codex',
     })
-    const claudeMd = claude.files.find(f => f.path === 'CLAUDE.md')?.data.toString('utf8') ?? ''
-    expect(claudeMd).toContain('Unified AGENTS.md core')
-    expect(claudeMd).toContain('Claude plugin extra')
-    expect(claudeMd).not.toContain('starhive-plan')
-    expect(claudeMd).not.toContain('starhive-cross-task')
-    expect(claudeMd).not.toContain('starhive-prompt-slimming')
-    expect(claudeMd).not.toContain('starhive-tailnet-ops')
-    expect(claudeMd).not.toContain('starhive-task-delivery')
-    expect(claude.files.some(f => f.path === 'skills/starhive-plan/SKILL.md')).toBe(false)
-    expect(claude.files.some(f => f.path === 'skills/starhive-cross-task/SKILL.md')).toBe(true)
-    expect(claude.files.some(f => f.path === 'skills/starhive-prompt-slimming/SKILL.md')).toBe(true)
-    expect(claude.files.some(f => f.path === 'skills/starhive-tailnet-ops/SKILL.md')).toBe(true)
-    expect(claude.files.some(f => f.path === 'skills/starhive-node-governance/SKILL.md')).toBe(true)
-    expect(claude.files.some(f => f.path === 'skills/starhive-agent-cron-config/SKILL.md')).toBe(true)
-    expect(claude.files.some(f => f.path === 'skills/starhive-task-delivery/SKILL.md')).toBe(false)
+    const codexMd = codex.files.find(f => f.path === 'instructions.md')?.data.toString('utf8') ?? ''
+    expect(codexMd).toContain('Unified AGENTS.md core')
+    expect(codexMd).not.toContain('starhive-plan')
+    expect(codexMd).not.toContain('starhive-cross-task')
+    expect(codexMd).not.toContain('starhive-prompt-slimming')
+    expect(codexMd).not.toContain('starhive-tailnet-ops')
+    expect(codexMd).not.toContain('starhive-task-delivery')
+    expect(codex.files.some(f => f.path === 'skills/starhive-plan/SKILL.md')).toBe(false)
+    expect(codex.files.some(f => f.path === 'skills/starhive-cross-task/SKILL.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'skills/starhive-prompt-slimming/SKILL.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'skills/starhive-tailnet-ops/SKILL.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'skills/starhive-node-governance/SKILL.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'skills/starhive-agent-cron-config/SKILL.md')).toBe(true)
+    expect(codex.files.some(f => f.path === 'skills/starhive-task-delivery/SKILL.md')).toBe(false)
 
     const agyInstructions = getBrokerAgentPlugin('agy').renderRuntimeInstructions!(config, new Map())
     expect(agyInstructions).toContain('Unified AGENTS.md core')
@@ -104,7 +101,6 @@ describe('broker agentPlugins', () => {
           tools: ['read_file', 'grep_search'],
           prompt: 'SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE',
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
             agy: { enabled: true },

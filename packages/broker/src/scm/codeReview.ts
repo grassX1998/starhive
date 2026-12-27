@@ -35,12 +35,11 @@ const MAX_RAW_EXCERPT_CHARS = 4_000
  * 若所有异构引擎均不可用，最后才优雅降级回作者自身引擎并显式标注。
  */
 export const HETEROGENEOUS_ENGINE_PREFERENCE: Record<ChatEngine, readonly ChatEngine[]> = {
-  claude: ['codex', 'agy', 'opencode', 'dsh', 'omo'],
-  codex: ['claude', 'agy', 'opencode', 'dsh', 'omo'],
-  agy: ['claude', 'codex', 'opencode', 'dsh', 'omo'],
-  opencode: ['claude', 'codex', 'agy', 'dsh', 'omo'],
-  dsh: ['claude', 'codex', 'agy', 'opencode', 'omo'],
-  omo: ['codex', 'agy', 'opencode', 'dsh', 'claude'],
+  codex: ['agy', 'opencode', 'dsh', 'omo'],
+  agy: ['codex', 'opencode', 'dsh', 'omo'],
+  opencode: ['codex', 'agy', 'dsh', 'omo'],
+  dsh: ['codex', 'agy', 'opencode', 'omo'],
+  omo: ['codex', 'agy', 'opencode', 'dsh'],
 }
 
 export interface SelectedReviewerEngine {

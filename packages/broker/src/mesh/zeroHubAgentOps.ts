@@ -119,7 +119,6 @@ function mergeModelsIntoCatalog(
 
 function defaultEngineUseMap(): EngineUseMap {
   return {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   }

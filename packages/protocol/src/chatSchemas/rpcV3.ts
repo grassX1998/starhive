@@ -34,7 +34,7 @@ export const chatSendDeliverySchema = z.enum(CHAT_SEND_DELIVERIES)
 
 export type ChatSendDelivery = z.infer<typeof chatSendDeliverySchema>
 
-/** v3 提及：Claude 以 `@path[#Lx-y]` 文本发出；OpenCode 走原生 file part。 */
+/** v3 提及：文本引擎以 `@path[#Lx-y]` 发出；OpenCode 走原生 file part。 */
 export const chatMentionSchema = z
   .object({
     path: filePathSchema,

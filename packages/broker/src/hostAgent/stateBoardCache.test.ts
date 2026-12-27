@@ -176,7 +176,7 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
     await writeChatMeta(root, {
       chatId: 'task-bot-a',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: proj,
       projectPath: proj,

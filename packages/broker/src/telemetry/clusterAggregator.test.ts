@@ -350,7 +350,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
                 const chatId = `plan-${createdInputs.length}`
                 await writeChatMeta(rootDir, {
                   chatId,
-                  engine: 'claude',
+                  engine: 'agy',
                   cwd: taskInput.projectPath,
                   projectPath: taskInput.projectPath,
                   mode: 'plan',

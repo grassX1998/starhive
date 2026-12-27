@@ -48,7 +48,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     await ensureChatDir(brokerRoot, chatId)
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/wt-1',
       mode: 'default',
       kind: 'task',
@@ -193,7 +193,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       await ensureChatDir(brokerRoot, chatId)
       await writeChatMeta(brokerRoot, {
         chatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectPath,
         mode: 'default',
         kind: 'task',

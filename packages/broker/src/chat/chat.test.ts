@@ -103,7 +103,7 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
     home: context.home,
     tmuxSocket: context.tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     chatSupported: true,
     chat: {
@@ -184,7 +184,7 @@ async function connect(context: Context, index = 0): Promise<FakeConnection> {
 }
 
 async function createChat(connection: FakeConnection, cwd: string): Promise<string> {
-  const { chatId } = await connection.request('chat.create', { engine: 'claude', cwd })
+  const { chatId } = await connection.request('chat.create', { engine: 'dsh', cwd })
   return chatId
 }
 
@@ -434,11 +434,11 @@ describe('chat 全链路（stub 引擎）', () => {
     if (approval.event.type !== 'approval_req') throw new Error('expected approval_req')
     expect(approval.event.choices).toEqual(['once', 'reject'])
 
-    await connection.request('chat.setMode', { chatId, mode: 'plan' })
+    await connection.request('chat.setMode', { chatId, mode: 'default' })
     await waitForChatEvent(
       connection,
       chatId,
-      body => body.event.type === 'mode_changed' && body.event.mode === 'plan',
+      body => body.event.type === 'mode_changed' && body.event.mode === 'default',
     )
     await expect(
       connection.request('chat.approve', {

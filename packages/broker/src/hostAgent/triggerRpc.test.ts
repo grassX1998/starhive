@@ -27,7 +27,7 @@ async function writeChatMetaFile(
   await ensureChatDir(brokerRoot, chatId)
   await writeChatMeta(brokerRoot, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd,
     mode: 'default',
     title: `Task ${chatId}`,

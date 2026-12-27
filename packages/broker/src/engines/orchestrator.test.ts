@@ -32,7 +32,6 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
     status: 'online',
     lastSeenAt: new Date().toISOString(),
     engines: {
-      claude: { status: 'missing' },
       codex: { status: 'missing' },
       opencode: { status: 'missing' },
       agy: { status: 'missing' },
@@ -237,7 +236,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
         deviceId: 'dev-aligned',
         hostname: 'aligned-node',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
           opencode: { status: 'missing' },
           agy: { status: 'ready', activeVersion: readyVer },
@@ -266,7 +264,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     expect(byId.get('dev-fail')).toMatchObject({ status: 'failed', reason: 'disk full' })
 
     // claude 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
-    const claudeBulk = await orch.updateSystemAllOnline('claude')
+    const claudeBulk = await orch.updateSystemAllOnline('codex')
     const claudeById = new Map(claudeBulk.results.map(item => [item.deviceId, item]))
     expect(claudeById.get('dev-win')?.status).toBe('skipped')
 
@@ -315,9 +313,9 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
             latestVersion: '9.9.9',
           },
           {
-            engine: 'claude' as const,
-            lockedVersion: ENGINE_LOCK.claude['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.claude['linux-x64'].version,
+            engine: 'codex' as const,
+            lockedVersion: ENGINE_LOCK.codex['linux-x64'].version,
+            configuredVersion: ENGINE_LOCK.codex['linux-x64'].version,
             latestVersion: '0.0.1', // older -> must not downgrade
           },
           {
@@ -354,7 +352,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
 
     const autoRes = await delegating.runEngineAutoUpdate!()
     const agyItem = autoRes.items.find(i => i.engine === 'agy')
-    const claudeItem = autoRes.items.find(i => i.engine === 'claude')
+    const claudeItem = autoRes.items.find(i => i.engine === 'codex')
     expect(agyItem).toMatchObject({ status: 'updated', toVersion: '9.9.9', dispatchedDevices: 1 })
     expect(claudeItem).toMatchObject({ status: 'up-to-date' })
     expect(delegating.getEngineAutoUpdateStatus!().items.find(i => i.engine === 'agy')?.status).toBe(
@@ -398,7 +396,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       mcp: [],
       agents: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
       },

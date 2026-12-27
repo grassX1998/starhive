@@ -97,7 +97,7 @@ describe('extractAgentPlan', () => {
     expect(afterReply.artifacts[0]?.awaitingFeedback).toBe(false)
   })
 
-  it('忽略 UserFacing=false 与 scratch 目录文档，并识别 .claude/plans 与 brain/*.md', () => {
+  it('忽略 UserFacing=false 与 scratch 目录文档，并识别 brain/*.md', () => {
     const items: ChatItem[] = [
       {
         kind: 'tool',
@@ -125,18 +125,6 @@ describe('extractAgentPlan', () => {
       },
       {
         kind: 'tool',
-        id: 't3',
-        toolId: 'call_claude_plan',
-        name: 'Write',
-        status: 'succeeded',
-        summary: '写计划',
-        input: JSON.stringify({
-          file_path: '/home/u/.claude/plans/shiny-fox.md',
-          content: '# Claude Plan',
-        }),
-      },
-      {
-        kind: 'tool',
         id: 't4',
         toolId: 'call_brain_plan',
         name: 'write_file',
@@ -154,12 +142,6 @@ describe('extractAgentPlan', () => {
         name: 'implementation_plan.md',
         awaitingFeedback: false,
         toolId: 'call_brain_plan',
-      },
-      {
-        path: '/home/u/.claude/plans/shiny-fox.md',
-        name: 'shiny-fox.md',
-        awaitingFeedback: false,
-        toolId: 'call_claude_plan',
       },
     ])
   })

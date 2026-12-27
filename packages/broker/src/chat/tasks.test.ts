@@ -169,7 +169,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-alpha',
       setupCommand: 'echo setup-line-1 && echo setup-line-2',
@@ -190,7 +190,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createdAgain = (await manager.dispatch('task.create', {
       opId: 'create-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-alpha',
       clientProto: 3,
@@ -295,7 +295,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'cancel-op-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/to-cancel',
       setupCommand: 'sleep 15',
@@ -352,7 +352,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'fork-base-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/shared-wt',
       initialInput: { clientMessageId: 'm1', text: 'first turn' },
@@ -444,7 +444,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-img-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/task-img',
       initialInput: {
@@ -572,7 +572,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'sync-arch-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/orig-1',
       clientProto: 3,
@@ -655,7 +655,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'patch-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/runtime-patch',
       clientProto: 3,
@@ -718,7 +718,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'origin-ahead-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       fetchRemote: true,
       branch: 'task/origin-ahead',
@@ -781,7 +781,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const forced = (await manager.dispatch('task.create', {
       opId: 'force-skip-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/force-skip',
       clientProto: 3,
@@ -800,7 +800,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const partial = (await manager.dispatch('task.create', {
       opId: 'partial-recover-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/partial-recover',
       clientProto: 3,
@@ -858,7 +858,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'replay-closed-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/replay-closed',
       clientProto: 3,
@@ -910,7 +910,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'stop-abort-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'task/stop-abort',
       setupCommand: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
@@ -973,7 +973,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'cancel-wait-op-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/cancel-wait-retry',
       setupCommand: 'sleep 15',
@@ -997,7 +997,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const retried = (await manager.dispatch('task.create', {
       opId: 'cancel-wait-op-2',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/cancel-wait-retry',
       clientProto: 3,
@@ -1063,7 +1063,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const createPromise = manager.dispatch('task.create', {
       opId: 'cancel-during-send-1',
       projectPath: repo,
-      engine: 'claude',
+      engine: 'dsh',
       baseRef: 'main',
       branch: 'feat/cancel-during-send',
       initialInput: {
@@ -1160,7 +1160,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       const createPromise = handlers.handleTaskCreate({
         opId: 'cancel-timeout-op-1',
         projectPath: '/repo/demo',
-        engine: 'claude',
+        engine: 'dsh',
         branch: 'feat/cancel-timeout',
         initialInput: {
           clientMessageId: 'init-timeout-1',

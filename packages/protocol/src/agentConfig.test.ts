@@ -52,7 +52,6 @@ const at = '2026-11-21T00:00:00.000Z'
 const sha = 'a'.repeat(64)
 
 const allEngines = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
 }
@@ -100,13 +99,12 @@ const model = {
   name: 'magpie',
   baseUrl: 'http://192.0.2.23:3425',
   keySecret: { secretId: 'magpie-key' },
-  defaultModels: { claude: 'main', codex: 'main', opencode: 'main' },
+  defaultModels: { codex: 'main', opencode: 'main' },
 }
 
 const instructions = {
   text: '全局指令',
   byEngine: {
-    claude: { append: 'Claude 追加' },
     codex: { append: 'Codex 追加' },
   },
 }
@@ -340,13 +338,13 @@ describe('validateAgentConfig', () => {
     const config = makeConfig({
       instructions: {
         text: { blob: sha, size: MAX_EFFECTIVE_INSTRUCTIONS },
-        byEngine: { claude: { append: { blob: sha, size: 1 } } },
+        byEngine: { codex: { append: { blob: sha, size: 1 } } },
       },
     })
     const result = validateAgentConfig(config)
     expect(result.ok).toBe(false)
     if (!result.ok) {
-      expect(result.errors.some(error => error.path.endsWith('instructions.claude'))).toBe(true)
+      expect(result.errors.some(error => error.path.endsWith('instructions.codex'))).toBe(true)
     }
   })
 })
@@ -358,14 +356,6 @@ describe('engineCompat', () => {
       reasons: [ENGINE_COMPAT_REASONS.codexAgentTools],
     })
     expect(engineCompat('agent', agentAll, 'codex')).toEqual({ level: 'full', reasons: [] })
-  })
-
-  it('Claude 的 stdio MCP 带 cwd → partial', () => {
-    const mcp = { ...mcpStdio, transport: { ...mcpStdio.transport, cwd: '/home/user/work' } }
-    expect(engineCompat('mcp', mcp, 'claude')).toEqual({
-      level: 'partial',
-      reasons: [ENGINE_COMPAT_REASONS.claudeMcpCwd],
-    })
   })
 
   it('Codex / OpenCode 的 MCP 使用 SSE → off', () => {
@@ -383,7 +373,6 @@ describe('engineCompat', () => {
       level: 'off',
       reasons: [ENGINE_COMPAT_REASONS.opencodeMcpSse],
     })
-    expect(engineCompat('mcp', sse, 'claude')).toEqual({ level: 'full', reasons: [] })
   })
 
   it('Codex 的 http MCP 带非密钥 header → full', () => {
@@ -440,7 +429,7 @@ describe('resolveAgentConfig（确定性、单一副本）', () => {
     })
     const appended = resolveAgentConfig(appendConfig, 'dev-1')
     expect(appended.instructions.text).toBe('全局指令\n\n设备追加')
-    expect(appended.instructions.byEngine?.claude?.append).toBe('Claude 追加')
+    expect(appended.instructions.byEngine?.codex?.append).toBe('Codex 追加')
 
     const replaceConfig = makeConfig({
       deviceOverrides: {
@@ -474,7 +463,7 @@ describe('resolveAgentConfig（确定性、单一副本）', () => {
     const unconfirmed = resolveAgentConfig(makeConfig(), 'dev-1')
     const explorer = unconfirmed.agents.find(item => item.id === 'explorer')!
     expect(engineEnabled(explorer, 'codex')).toBe(false)
-    expect(engineEnabled(explorer, 'claude')).toBe(true)
+    expect(engineEnabled(explorer, 'opencode')).toBe(true)
 
     const confirmedConfig = makeConfig({
       agents: [
@@ -494,15 +483,12 @@ describe('resolveAgentConfig（确定性、单一副本）', () => {
       engines: allEngines,
     }
     const effective = resolveAgentConfig(makeConfig({ mcp: [mcpStdio, sse] }), 'dev-1')
-    const legacy = effective.mcp.find(item => item.id === 'legacy')!
-    expect(engineEnabled(legacy, 'claude')).toBe(true)
-    expect(engineEnabled(legacy, 'codex')).toBe(false)
-    expect(engineEnabled(legacy, 'opencode')).toBe(false)
+    expect(effective.mcp.find(item => item.id === 'legacy')).toBeUndefined()
   })
 
   it('设备级 engines 覆盖生效，并按引擎键合并 modelByEngine', () => {
     const config = makeConfig({
-      agents: [{ ...agentAll, modelByEngine: { claude: 'main' } }, agentLimited],
+      agents: [{ ...agentAll, modelByEngine: { opencode: 'main' } }, agentLimited],
       deviceOverrides: {
         'dev-1': {
           'agent:debugger': {
@@ -518,8 +504,8 @@ describe('resolveAgentConfig（确定性、单一副本）', () => {
     const effective = resolveAgentConfig(config, 'dev-1')
     const debuggerAgent = effective.agents.find(item => item.id === 'debugger')!
     expect(engineEnabled(debuggerAgent, 'codex')).toBe(false)
-    expect(engineEnabled(debuggerAgent, 'claude')).toBe(true)
-    expect(debuggerAgent.modelByEngine).toEqual({ claude: 'main', codex: 'flash' })
+    expect(engineEnabled(debuggerAgent, 'opencode')).toBe(true)
+    expect(debuggerAgent.modelByEngine).toEqual({ opencode: 'main', codex: 'flash' })
   })
 
   it('输出只含 SecretRef；未知覆盖字段不会泄漏（假哨兵）', () => {
@@ -822,13 +808,13 @@ describe('apply / applied / 导入选择', () => {
     expect(effectiveAgentConfigSchema.safeParse(effective).success).toBe(true)
     expect('byEngine' in effective).toBe(false)
     expect(effective.skills).toHaveLength(1)
-    expect(effective.skills[0]!.engines.claude.enabled).toBe(true)
+    expect(effective.skills[0]!.engines.codex.enabled).toBe(true)
   })
 })
 
 describe('agentConfig.v2 模型目录（V7）', () => {
   const models = {
-    claude: [
+    opencode: [
       {
         id: 'group/main',
         label: 'main',
@@ -852,7 +838,7 @@ describe('agentConfig.v2 模型目录（V7）', () => {
 
     expect(modelServiceSchema.safeParse({ ...model, models }).success).toBe(true)
     expect(
-      modelServiceSchema.safeParse({ ...model, models: { claude: [{ id: 'm', label: 1 }] } }).success,
+      modelServiceSchema.safeParse({ ...model, models: { opencode: [{ id: 'm', label: 1 }] } }).success,
     ).toBe(false)
     expect(modelServiceSchema.safeParse({ ...model, models: { unknown: [{ id: 'm' }] } }).success).toBe(
       false,
@@ -863,7 +849,7 @@ describe('agentConfig.v2 模型目录（V7）', () => {
     const parsed = agentConfigSchema.safeParse(
       makeConfig({
         deviceOverrides: {
-          dev1: { model: { mode: 'custom', fields: { models: { claude: [{ id: 'x' }] } } } },
+          dev1: { model: { mode: 'custom', fields: { models: { opencode: [{ id: 'x' }] } } } },
         },
       }),
     )
@@ -872,7 +858,7 @@ describe('agentConfig.v2 模型目录（V7）', () => {
     const allowed = agentConfigSchema.safeParse(
       makeConfig({
         deviceOverrides: {
-          dev1: { model: { mode: 'custom', fields: { defaultModels: { claude: 'group/main' } } } },
+          dev1: { model: { mode: 'custom', fields: { defaultModels: { opencode: 'group/main' } } } },
         },
       }),
     )
@@ -885,7 +871,7 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     const cfg = makeConfig({
       model: {
         ...model,
-        defaultModels: { claude: 'group/main', codex: 'group/codex' },
+        defaultModels: { codex: 'group/codex' },
       },
       providers: [
         {
@@ -896,13 +882,12 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'magpie' },
       },
     })
 
     const auth = effectiveEngineAuthOf(cfg)
-    expect(auth.claude).toEqual({ mode: 'provider', providerId: 'magpie' })
-    expect(auth.claude.defaultModel).toBeUndefined()
+    expect(auth.opencode).toEqual({ mode: 'provider', providerId: 'magpie' })
+    expect(auth.opencode.defaultModel).toBeUndefined()
     // 未显式配置 engineAuth.codex 时保持旧兼容回退。
     expect(auth.codex).toEqual({
       mode: 'provider',
@@ -925,12 +910,12 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+        opencode: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
         codex: { mode: 'subscription', defaultModel: 'gpt-5.3-codex' },
       },
       deviceOverrides: {
         'dev-1': {
-          'engineAuth:claude': { mode: 'custom', fields: { mode: 'subscription' } },
+          'engineAuth:opencode': { mode: 'custom', fields: { mode: 'subscription' } },
           'engineAuth:codex': {
             mode: 'custom',
             fields: { mode: 'provider', providerId: 'magpie' },
@@ -940,7 +925,7 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     })
 
     const effective = resolveAgentConfig(cfg, 'dev-1')
-    expect(effective.engineAuth?.claude).toEqual({ mode: 'subscription' })
+    expect(effective.engineAuth?.opencode).toEqual({ mode: 'subscription' })
     expect(effective.engineAuth?.codex).toEqual({ mode: 'provider', providerId: 'magpie' })
 
     // 同模式未写 defaultModel 时仍继承全局同模式默认值。
@@ -949,12 +934,12 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       engineAuth: cfg.engineAuth,
       deviceOverrides: {
         'dev-1': {
-          'engineAuth:claude': { mode: 'custom', fields: { mode: 'provider' } },
+          'engineAuth:opencode': { mode: 'custom', fields: { mode: 'provider' } },
         },
       },
     })
     const effectiveSameMode = resolveAgentConfig(cfgSameMode, 'dev-1')
-    expect(effectiveSameMode.engineAuth?.claude).toEqual({
+    expect(effectiveSameMode.engineAuth?.opencode).toEqual({
       mode: 'provider',
       providerId: 'magpie',
       defaultModel: 'group/main',
@@ -966,7 +951,7 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       model: {
         ...model,
         models: {
-          claude: [
+          opencode: [
             {
               id: 'claude-sonnet',
               protocols: ['anthropic-messages'],
@@ -1036,7 +1021,6 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       body: 'S'.repeat(60 * 1024),
       files: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
       },
@@ -1173,7 +1157,7 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
           description: 'desc',
           body: 'body',
           files: [],
-          engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+          engines: { codex: { enabled: true }, opencode: { enabled: true } },
         },
       ],
       hostAgent: { defaultModel: { providerId: 'p1', model: 'm1' } },

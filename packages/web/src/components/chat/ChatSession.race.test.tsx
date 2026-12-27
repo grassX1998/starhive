@@ -19,7 +19,7 @@ function deferred<T>() {
 function makeSummary(chatId: string): ChatSummary {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/tmp/proj',
     mode: 'default',
     title: `Chat ${chatId}`,
@@ -63,7 +63,7 @@ describe('ChatSession 异步竞态防护', () => {
         connection={connection}
         deviceId="dev-1"
         chatId="chat-a"
-        engine="claude"
+        engine="agy"
         summary={makeSummary('chat-a')}
         connectionOpen
         deviceOnline
@@ -85,7 +85,7 @@ describe('ChatSession 异步竞态防护', () => {
         connection={connection}
         deviceId="dev-1"
         chatId="chat-b"
-        engine="claude"
+        engine="agy"
         summary={makeSummary('chat-b')}
         connectionOpen
         deviceOnline
@@ -153,7 +153,7 @@ describe('ChatSession 异步竞态防护', () => {
         connection={connection}
         deviceId="dev-1"
         chatId="chat-1"
-        engine="claude"
+        engine="agy"
         summary={makeSummary('chat-1')}
         connectionOpen
         deviceOnline

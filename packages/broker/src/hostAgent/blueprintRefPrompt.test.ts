@@ -47,7 +47,7 @@ async function seedPlanTask(args: {
   }
   const meta: ChatMeta = {
     chatId: args.chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: args.projectPath,
     mode: 'bypassPermissions',
     kind: 'task',
@@ -74,7 +74,7 @@ async function seedMission(args: {
   await ensureChatDir(args.root, args.chatId)
   const meta: ChatMeta = {
     chatId: args.chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: args.projectPath,
     mode: 'bypassPermissions',
     kind: 'task',
@@ -309,7 +309,7 @@ describe('blueprintRefPrompt', () => {
     await ensureChatDir(root, chatId)
     await writeChatMeta(root, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/demo',
       mode: 'bypassPermissions',
       kind: 'task',
