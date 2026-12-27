@@ -207,13 +207,14 @@ export function syncVerifyStageOnUpdate(input: {
  * 确定性推导验收分层等级（L1 / L2 / L3）：
  * - 显式 `depth: 'e2e'` → `L3`；
  * - 显式 `depth: 'standard'` → `L2`；
- * - 默认 `auto`：存在 `verifyKind === 'ui_e2e'` AC 或上游生产源码命中通用 UI / 交互路径 → `L3`；
+ * - 默认 `auto`：存在 `verifyKind === 'ui_e2e'` AC、上游含 `bot_ui` 阶段或上游生产源码命中通用 UI / 交互路径 → `L3`；
  *   存在非空 `acceptanceCriteria`、`changedFiles` 或 Plan 文档 → `L2`；否则 `L1`。
  */
 export function deriveVerificationTier(input: {
   changedFiles: readonly string[]
   verificationPolicy?: MissionVerificationPolicy
   hasPlanDocs?: boolean
+  hasBotUiStage?: boolean
   acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
 }): MissionVerifyTier {
   const depth = input.verificationPolicy?.depth ?? 'auto'
@@ -221,7 +222,7 @@ export function deriveVerificationTier(input: {
   if (depth === 'standard') return 'L2'
   const hasUiE2eAc = input.acceptanceCriteria?.some(ac => ac.verifyKind === 'ui_e2e') === true
   const classified = classifyChangedFiles(input.changedFiles)
-  if (hasUiE2eAc || classified.productionFiles.some(isUiOrInteractionPath)) return 'L3'
+  if (hasUiE2eAc || input.hasBotUiStage === true || classified.productionFiles.some(isUiOrInteractionPath)) return 'L3'
   if (
     input.changedFiles.length > 0 ||
     input.hasPlanDocs === true ||
@@ -230,6 +231,19 @@ export function deriveVerificationTier(input: {
     return 'L2'
   }
   return 'L1'
+}
+
+function formatWorkspaceTargetLabel(target?: MissionStage['workspaceTarget']): string {
+  if (target === 'bot_ui') return '[Bot UI 工作区]'
+  if (target === 'device_workspace') return '[设备工作区]'
+  return '[业务项目]'
+}
+
+function isPureNonProjectExecuteStages(executeStages: readonly MissionStage[]): boolean {
+  return (
+    executeStages.length > 0 &&
+    !executeStages.some(s => (s.workspaceTarget ?? 'project') === 'project')
+  )
 }
 
 /** 收集关联 Owner Plan Task 的共享计划目录内 Markdown 文档路径。 */
@@ -275,24 +289,31 @@ export function buildVerifyStagePrompt(input: {
     const files = art?.changedFiles ?? []
     for (const file of files) changedFileSet.add(file)
     const fileNote = files.length > 0 ? `，变更 ${files.length} 个文件` : ''
-    stageLines.push(`- 阶段「${s.title}」(${s.id}) | 状态：${s.status} | ${prText}${fileNote}`)
+    const targetLabel = formatWorkspaceTargetLabel(s.workspaceTarget)
+    stageLines.push(`- ${targetLabel} 阶段「${s.title}」(${s.id}) | 状态：${s.status} | ${prText}${fileNote}`)
   }
 
   const allChangedFiles = [...changedFileSet]
   const classifiedFiles = classifyChangedFiles(allChangedFiles)
   const acceptanceCriteria = ledger.acceptanceCriteria ?? []
   const hasCutoverAc = acceptanceCriteria.some(ac => ac.verifyKind === 'cutover')
+  const hasBotUiStage = executeStages.some(s => s.workspaceTarget === 'bot_ui')
+  const hasDeviceWorkspaceStage = executeStages.some(s => s.workspaceTarget === 'device_workspace')
+  const hasCrossWorkspaceStage = hasBotUiStage || hasDeviceWorkspaceStage
+  const isPureNonProject = isPureNonProjectExecuteStages(executeStages)
   const tier = deriveVerificationTier({
     changedFiles: allChangedFiles,
     ...(ledger.verificationPolicy !== undefined
       ? { verificationPolicy: ledger.verificationPolicy }
       : {}),
     hasPlanDocs: planDocPaths.length > 0,
+    hasBotUiStage,
     ...(acceptanceCriteria.length > 0 ? { acceptanceCriteria } : {}),
   })
 
-  const envNotice =
-    vcsKind === 'non-git'
+  const envNotice = isPureNonProject
+    ? '当前处于纯非业务项目（设备工作区 / Bot UI 工作区）的只读跨工作区验收环境（未拉取远端 Git 仓库，所有上游阶段已在本地托管工作区就绪）。'
+    : vcsKind === 'non-git'
       ? '当前处于非 Git 项目的只读验收环境（全部上游阶段已回写至主目录）。'
       : '当前处于基于最新 `origin/<defaultBranch>` 拉起的只读隔离 detached Worktree（已同步全部上游已合并 PR）。'
 
@@ -374,8 +395,23 @@ export function buildVerifyStagePrompt(input: {
   }
   if (tier === 'L3') {
     sections.push(
-      '3. **L3 隔离环境端到端实测（Playwright E2E）**：本次上游改动命中 UI / 页面交互影响面（或存在 `verifyKind: "ui_e2e"` AC / 策略指定 `depth: "e2e"`），必须在隔离端口拉起本地服务并通过 Playwright 真实浏览器校验核心交互与关键页面表现，不得仅凭单测判定通过。',
+      '3. **L3 隔离环境端到端实测（Playwright E2E）**：本次上游改动命中 UI / 页面交互影响面（或存在 `verifyKind: "ui_e2e"` AC / 上游含 `bot_ui` 阶段 / 策略指定 `depth: "e2e"`），必须在隔离端口拉起本地服务并通过 Playwright 真实浏览器校验核心交互与关键页面表现，不得仅凭单测判定通过。',
     )
+  }
+
+  if (hasCrossWorkspaceStage) {
+    const crossLines: string[] = ['', '## 跨工作区关联核验清单']
+    if (hasBotUiStage) {
+      crossLines.push(
+        '- **Bot UI 关联核验（L3 强制）**：核验归属 Bot 工作区的 `ui/pages.json` 合法性、页面入口文件完整性及 `data/*.json` / `window.starhive` SDK 契约，并在隔离本地 `broker` + `web` 上通过 **Playwright 真实浏览器加载对应 Bot 的自定义 Tab 页面**，验证真实数据渲染、核心交互与零控制台报错。',
+      )
+    }
+    if (hasDeviceWorkspaceStage) {
+      crossLines.push(
+        '- **Device Workspace 关联核验（严格只读）**：以严格只读方式核验 `device_workspace` 阶段产出与主项目/下游阶段的契约衔接，严禁修改工作区文件或执行带生产写副作用的运维操作。',
+      )
+    }
+    sections.push(...crossLines)
   }
 
   const verdictTemplateLines = [
@@ -441,8 +477,12 @@ export async function prepareStageDispatchInput(args: {
     ...(vcsKind !== undefined ? { vcsKind } : {}),
     planDocPaths,
   })
+  const executeStages = (ledger.stages ?? []).filter(
+    s => !isVerifyMissionStage(s) && s.kind !== 'time_gate',
+  )
+  const effectiveFetchRemote = isPureNonProjectExecuteStages(executeStages) ? false : fetchRemote
   return buildCreateStageTaskInput(missionChatId, ledger, stage, {
-    fetchRemote,
+    fetchRemote: effectiveFetchRemote,
     workspaceMode: 'auto',
     overridePrompt,
   })

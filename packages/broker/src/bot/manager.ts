@@ -35,8 +35,8 @@ import {
 import type { BotIdeaRpcHandler } from './ideaRpc.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 import type { BotUiRpcHandler } from './uiRpc.js'
-import type { BotUiWatcher } from './uiWatcher.js'
-import { safeBotDirName } from './uiWorkspace.js'
+import { validateBotUiWorkspaceSync, type BotUiReconcileResult, type BotUiWatcher } from './uiWatcher.js'
+import { BotUiWorkspace, safeBotDirName } from './uiWorkspace.js'
 
 export interface BotInstanceMeta {
   botId: string
@@ -485,6 +485,26 @@ export class BotManager {
   async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(opts.reason); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
   dispose(): void { this.flowEngine?.stop(this.drainingReason ?? 'manual'); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
+
+  /** 幂等初始化托管 Bot 的自定义 UI 工作区与本地 Git 快照底座。 */
+  async ensureBotUiWorkspace(botId: string): Promise<string> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiRpc !== undefined) return this.uiRpc.ensureWorkspace(bot.id)
+    return new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).ensureWorkspace(bot.id)
+  }
+
+  /** 对指定托管 Bot 的 UI 工作区执行校验与广播对账（Fail-Closed）。 */
+  async reconcileBotUiWorkspace(botId: string): Promise<BotUiReconcileResult> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiWatcher !== undefined) {
+      this.uiWatcher.watchBot(bot.id)
+      return this.uiWatcher.reconcileBotWorkspace(bot.id, 'all')
+    }
+    const check = validateBotUiWorkspaceSync(new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).dirFor(bot.id))
+    return check.valid
+      ? { pagesBroadcast: false, dataBroadcast: false, uiValid: true }
+      : { pagesBroadcast: false, dataBroadcast: false, uiValid: false, uiInvalidReason: check.reason }
+  }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }

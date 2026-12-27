@@ -3,6 +3,7 @@ import type {
   MissionLedger,
   MissionProgress,
   MissionStageKind,
+  MissionStageWorkspaceTarget,
   TaskApplyCopyResponse,
   TaskDeliveryOverride,
   TaskRecyclePolicy,
@@ -37,10 +38,11 @@ export interface CreateMissionStageTaskInput {
   missionChatId: string
   stageId: string
   stageKind?: MissionStageKind
+  workspaceTarget?: MissionStageWorkspaceTarget
   projectPath: string
   title: string
   prompt: string
-  /** Git 项目确定性同步远端最新基线；非 Git 项目为 false。 */
+  /** Git 项目确定性同步远端最新基线；非 Git 项目或跨工作区阶段为 false。 */
   fetchRemote: boolean
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
@@ -49,8 +51,16 @@ export interface CreateMissionStageTaskInput {
   engine?: string
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+  allowSharedInplace?: boolean
   deviceId?: string
   ownerBotId?: string
+}
+
+export interface MissionBotUiReconcileResult {
+  uiValid: boolean
+  uiInvalidReason?: string
+  pagesBroadcast: boolean
+  dataBroadcast: boolean
 }
 
 export interface CreateMissionStageTaskResult {
@@ -113,6 +123,12 @@ export interface MissionRunnerDeps {
     chatId: string,
     options?: { autoApply?: boolean; deviceId?: string },
   ) => Promise<TaskApplyCopyResponse>
+  /** 可选：bot_ui 阶段完成时触发 ui/pages.json 校验与 ui_pages_changed 广播（Fail-Closed）。 */
+  reconcileBotUiWorkspace?: (input: {
+    botId: string
+    stageId: string
+    chatId: string
+  }) => Promise<MissionBotUiReconcileResult>
   /** 可选：无 PR 阶段产出提取落盘后，将阶段子任务调度为 `on_stage_done` 自动安全回收（严禁 force=true）。 */
   scheduleStageTaskRecycle?: (input: {
     chatId: string

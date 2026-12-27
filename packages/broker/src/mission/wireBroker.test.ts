@@ -1,18 +1,24 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  DEFAULT_ENGINE,
   chatSendAnyBodySchema,
   chatSendV3BodySchema,
+  type HostAgentStreamEvent,
   type MissionLedger,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { BotUiWatcher } from '../bot/uiWatcher.js'
+import { BotUiWorkspace } from '../bot/uiWorkspace.js'
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { createChatOpDispatcher } from '../chat/managerParts/ops.js'
 import type { ChatManagerOpsContext } from '../chat/managerParts/types.js'
-import { writeMissionLedger } from '../chat/storage/missionStore.js'
+import { readMissionLedger, writeMissionLedger } from '../chat/storage/missionStore.js'
+import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { Logger } from '../log.js'
 import { createBrokerMissionRunner } from './wireBroker.js'
 
@@ -250,5 +256,211 @@ describe('wireBroker chat.send v3 载荷契约与内部消息识别', () => {
     })
     expect(onUserChatSend).toHaveBeenCalledTimes(1)
     expect(onUserChatSend).toHaveBeenCalledWith(meta.chatId)
+  })
+})
+
+describe('wireBroker 跨工作区派发与 bot_ui Fail-Closed 校验广播', () => {
+  it('device_workspace 阶段幂等初始化目录并透传 ops + inplace + allowSharedInplace + fetchRemote=false，不走 PR 流', async () => {
+    const root = await makeRoot()
+    const missionId = 'missdevws001'
+    const dwPath = deviceWorkspacePathFor(root)
+    await writeChatMeta(root, makeMeta(missionId, { engine: DEFAULT_ENGINE, taskKind: 'orchestrator' }))
+    await writeMissionLedger(
+      root,
+      missionId,
+      makeLedger({
+        deliveryOverride: { mode: 'autopilot', autoMerge: true },
+        stages: [
+          {
+            id: 'ops-1',
+            title: '设备运维巡检',
+            prompt: '执行运维巡检',
+            workspaceTarget: 'device_workspace',
+            projectPath: dwPath,
+            dependsOn: [],
+            status: 'pending',
+            advanceOn: 'completed',
+            workspaceMode: 'inplace',
+            failureCount: 0,
+            updatedAt: NOW,
+          },
+        ],
+      }),
+    )
+
+    const createCalls: Array<Record<string, unknown>> = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.create') {
+          createCalls.push(body)
+          await writeChatMeta(root, makeMeta('stgops000001', { engine: DEFAULT_ENGINE, projectPath: dwPath }))
+          return { chatId: 'stgops000001' }
+        }
+        return {}
+      }),
+      invalidateChatSummary: vi.fn(),
+    }
+
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getHostAgent: () => null,
+      getBotManager: () => null,
+      logger: silentLogger,
+    })
+
+    await runner.startMission(missionId)
+
+    expect(existsSync(dwPath)).toBe(true)
+    expect(createCalls).toHaveLength(1)
+    expect(createCalls[0]).toMatchObject({
+      projectPath: dwPath,
+      taskIntent: 'ops',
+      workspaceMode: 'inplace',
+      allowSharedInplace: true,
+      fetchRemote: false,
+    })
+    expect('deliveryOverride' in createCalls[0]!).toBe(false)
+    expect('baseRef' in createCalls[0]!).toBe(false)
+    expect('branch' in createCalls[0]!).toBe(false)
+    expect('autoApplyCopy' in createCalls[0]!).toBe(false)
+  })
+
+  it('bot_ui 阶段派发前初始化工作区，完成时非法 ui/pages.json Fail-Closed 阻断推进，修复后广播 ui_pages_changed 并推进下游', async () => {
+    const root = await makeRoot()
+    const botId = 'bot:scn_ui_mission'
+    const missionId = 'missbotui001'
+    const uiWs = new BotUiWorkspace({ brokerRoot: root, homeDir: join(root, 'home') })
+    const uiDir = uiWs.dirFor(botId)
+    const events: Array<{ botId: string; event: HostAgentStreamEvent }> = []
+    const watcher = new BotUiWatcher({
+      brokerRoot: root,
+      debounceMs: 60_000,
+      publishBotEvent: (id, event) => {
+        events.push({ botId: id, event })
+        return true
+      },
+    })
+    watcher.watchBot(botId)
+
+    try {
+      const ensureBotUiWorkspace = vi.fn(async (id: string) => uiWs.ensureWorkspace(id))
+      const reconcileBotUiWorkspace = vi.fn(async (id: string) => watcher.reconcileBotWorkspace(id, 'all'))
+      const fakeBotMgr = {
+        listHostedBots: () => [{ id: botId, name: 'UI Bot', defaultEngine: DEFAULT_ENGINE }],
+        ensureBotUiWorkspace,
+        reconcileBotUiWorkspace,
+      }
+
+      await writeChatMeta(root, makeMeta(missionId, { engine: DEFAULT_ENGINE, taskKind: 'orchestrator' }))
+      await writeMissionLedger(
+        root,
+        missionId,
+        makeLedger({
+          ownerBotId: botId,
+          deliveryOverride: { mode: 'autopilot', autoMerge: true },
+          stages: [
+            {
+              id: 'ui-stage',
+              title: '开发 Bot 自定义页面',
+              prompt: '生成 ui/pages.json 与入口页',
+              workspaceTarget: 'bot_ui',
+              projectPath: uiDir,
+              dependsOn: [],
+              status: 'pending',
+              advanceOn: 'completed',
+              workspaceMode: 'inplace',
+              failureCount: 0,
+              updatedAt: NOW,
+            },
+            {
+              id: 'after-ui',
+              title: '下游验收阶段',
+              prompt: '核验页面产出',
+              workspaceTarget: 'device_workspace',
+              projectPath: deviceWorkspacePathFor(root),
+              dependsOn: ['ui-stage'],
+              status: 'pending',
+              advanceOn: 'completed',
+              workspaceMode: 'inplace',
+              failureCount: 0,
+              updatedAt: NOW,
+            },
+          ],
+        }),
+      )
+
+      const createCalls: Array<Record<string, unknown>> = []
+      let seq = 0
+      const fakeChat = {
+        dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+          if (op === 'task.create') {
+            seq += 1
+            const id = `stgbotui000${seq}`
+            createCalls.push(body)
+            await writeChatMeta(root, makeMeta(id, { engine: DEFAULT_ENGINE, projectPath: String(body.projectPath) }))
+            return { chatId: id }
+          }
+          return {}
+        }),
+        invalidateChatSummary: vi.fn(),
+      }
+
+      const runner = createBrokerMissionRunner({
+        brokerRoot: root,
+        getChat: () => fakeChat as never,
+        getGit: () => null,
+        getHostAgent: () => null,
+        getBotManager: () => fakeBotMgr as never,
+        logger: silentLogger,
+      })
+
+      await runner.startMission(missionId)
+
+      expect(ensureBotUiWorkspace).toHaveBeenCalledWith(botId)
+      expect(createCalls).toHaveLength(1)
+      expect(createCalls[0]).toMatchObject({
+        projectPath: uiDir,
+        workspaceMode: 'inplace',
+        allowSharedInplace: true,
+        fetchRemote: false,
+      })
+      expect('deliveryOverride' in createCalls[0]!).toBe(false)
+
+      // 1) 写入非法 ui/pages.json 后触发 completed：Fail-Closed 阻断推进并暂停 Mission
+      await writeFile(join(uiDir, 'ui', 'pages.json'), '{ invalid json', 'utf8')
+      await runner.onTaskSignal({ chatId: 'stgbotui0001', event: 'completed' })
+
+      const pausedLedger = await readMissionLedger(root, missionId)
+      expect(pausedLedger?.phase).toBe('paused')
+      const failedStage = pausedLedger?.stages?.find(s => s.id === 'ui-stage')
+      expect(failedStage?.status).toBe('failed')
+      expect(failedStage?.failureCount).toBe(1)
+      expect(failedStage?.errorReason).toContain('Bot UI 校验失败')
+      expect(pausedLedger?.stages?.find(s => s.id === 'after-ui')?.status).toBe('pending')
+      expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(false)
+
+      // 2) 修复 ui/pages.json 与入口文件，续跑重派并完成：广播 ui_pages_changed 并自动推进下游阶段
+      await mkdir(join(uiDir, 'ui', 'metrics'), { recursive: true })
+      await writeFile(
+        join(uiDir, 'ui', 'pages.json'),
+        JSON.stringify({ schemaVersion: 1, pages: [{ id: 'metrics', title: '指标看板', entry: 'index.html', order: 0 }] }),
+        'utf8',
+      )
+      await writeFile(join(uiDir, 'ui', 'metrics', 'index.html'), '<h1>Ready</h1>', 'utf8')
+
+      await runner.resumeMission(missionId)
+      await runner.onTaskSignal({ chatId: 'stgbotui0002', event: 'completed' })
+
+      const advancedLedger = await readMissionLedger(root, missionId)
+      expect(advancedLedger?.pausedReason).toBeUndefined()
+      expect(advancedLedger?.phase).toBe('running')
+      expect(advancedLedger?.stages?.find(s => s.id === 'ui-stage')?.status).toBe('completed')
+      expect(advancedLedger?.stages?.find(s => s.id === 'after-ui')?.status).toBe('running')
+      expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(true)
+    } finally {
+      watcher.dispose()
+    }
   })
 })

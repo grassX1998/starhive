@@ -237,31 +237,43 @@ export function buildCreateStageTaskInput(
   },
 ): CreateMissionStageTaskInput {
   const isVerify = stage.kind === 'verify'
+  const isCrossWorkspaceTarget =
+    !isVerify && (stage.workspaceTarget === 'device_workspace' || stage.workspaceTarget === 'bot_ui')
   const promptWithCtx = options?.overridePrompt ?? buildStagePromptWithUpstreamContext(ledger, stage)
-  const deliveryOverride = isVerify
-    ? undefined
-    : mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
+  const deliveryOverride =
+    isVerify || isCrossWorkspaceTarget
+      ? undefined
+      : mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
   const effectiveWorkspaceMode = isVerify
     ? 'auto'
-    : (options?.workspaceMode ?? stage.workspaceMode)
-  const effectiveAutoApplyCopy = isVerify
-    ? undefined
-    : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
+    : isCrossWorkspaceTarget
+      ? 'inplace'
+      : (options?.workspaceMode ?? stage.workspaceMode)
+  const effectiveAutoApplyCopy =
+    isVerify || isCrossWorkspaceTarget
+      ? undefined
+      : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
   return {
     missionChatId,
     stageId: stage.id,
     ...(stage.kind !== undefined ? { stageKind: stage.kind } : {}),
+    ...(stage.workspaceTarget !== undefined ? { workspaceTarget: stage.workspaceTarget } : {}),
     projectPath: stage.projectPath,
     title: stage.title,
     prompt: promptWithCtx,
-    fetchRemote: options?.fetchRemote ?? true,
+    fetchRemote: isCrossWorkspaceTarget ? false : (options?.fetchRemote ?? true),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(effectiveAutoApplyCopy !== undefined ? { autoApplyCopy: effectiveAutoApplyCopy } : {}),
-    ...(!isVerify && stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
-    ...(!isVerify && stage.branch !== undefined ? { branch: stage.branch } : {}),
+    ...(!isVerify && !isCrossWorkspaceTarget && stage.baseRef !== undefined
+      ? { baseRef: stage.baseRef }
+      : {}),
+    ...(!isVerify && !isCrossWorkspaceTarget && stage.branch !== undefined
+      ? { branch: stage.branch }
+      : {}),
     ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
     ...(stage.model !== undefined ? { model: stage.model } : {}),
     ...(effectiveWorkspaceMode !== undefined ? { workspaceMode: effectiveWorkspaceMode } : {}),
+    ...(isCrossWorkspaceTarget ? { allowSharedInplace: true } : {}),
     ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
     ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
   }

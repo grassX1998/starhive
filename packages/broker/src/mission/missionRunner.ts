@@ -386,29 +386,26 @@ export class MissionRunner {
           else await this.handleVerifyFailedLocked(missionChatId, current, stage, verdict, nowIso)
           return true
         }
+        if (stage.workspaceTarget === 'bot_ui' && current.ownerBotId !== undefined && this.deps.reconcileBotUiWorkspace !== undefined) {
+          const uiCheck = await this.deps.reconcileBotUiWorkspace({ botId: current.ownerBotId, stageId, chatId: signal.chatId }).catch(err => ({ uiValid: false, uiInvalidReason: err instanceof Error ? err.message : String(err), pagesBroadcast: false, dataBroadcast: false }))
+          if (!uiCheck.uiValid) {
+            const failReason = `Bot UI 校验失败：${uiCheck.uiInvalidReason ?? 'ui/pages.json 非法或入口文件缺失'}`
+            await this.pauseMissionLocked(missionChatId, failReason, { stageId, status: 'failed', failureCount: stage.failureCount + 1, ...extracted }, nowIso)
+            return true
+          }
+        }
         const decision = await evaluateCopyStageHandoff({
           ledger: current, stage, detail: mergedDetail,
           ...(this.deps.inspectProject !== undefined ? { inspectProject: this.deps.inspectProject } : {}),
           ...(this.deps.applyCopyStage !== undefined ? { applyCopyStage: this.deps.applyCopyStage } : {}),
         })
-        if (decision.action === 'pause') {
-          await this.pauseMissionLocked(missionChatId, decision.reason, { stageId, status: 'paused', ...extracted }, nowIso)
-          return true
-        }
-        if (decision.action === 'wait_user') {
-          await this.updateLedger(missionChatId, prev => ({
-            ...applyStageSnapshot(prev, stageId, extracted, nowIso),
-            waitingReason: decision.waitingReason.slice(0, 300),
-          }))
-          return true
-        }
+        if (decision.action === 'pause') { await this.pauseMissionLocked(missionChatId, decision.reason, { stageId, status: 'paused', ...extracted }, nowIso); return true }
+        if (decision.action === 'wait_user') { await this.updateLedger(missionChatId, prev => ({ ...applyStageSnapshot(prev, stageId, extracted, nowIso), waitingReason: decision.waitingReason.slice(0, 300) })); return true }
         await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', extracted, nowIso)
         return true
       }
       if (!areStageArtifactsEqual(stage.artifacts, extracted.artifacts)) {
-        await this.updateLedger(missionChatId, prev =>
-          applyStageSnapshot(prev, stageId, { artifacts: extracted.artifacts }, nowIso),
-        )
+        await this.updateLedger(missionChatId, prev => applyStageSnapshot(prev, stageId, { artifacts: extracted.artifacts }, nowIso))
       }
       return false
     }

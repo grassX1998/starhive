@@ -45,6 +45,10 @@ function parsePayload<T>(schema: SafeParseSchema<T>, payload: Record<string, unk
 export class BotUiRpcHandler {
   constructor(private readonly deps: BotUiRpcDeps) {}
 
+  ensureWorkspace(botId: string): Promise<string> {
+    return this.deps.workspace.ensureWorkspace(botId)
+  }
+
   async dispatch(
     bot: BotDefinition,
     action: BotRpcAction,
