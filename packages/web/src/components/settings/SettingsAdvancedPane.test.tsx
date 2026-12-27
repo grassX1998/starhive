@@ -15,13 +15,13 @@ function makeAgentConfig(): AgentConfig {
       name: 'default',
       baseUrl: 'https://api.example.invalid',
       keySecret: { secretId: 'k1' },
-      defaultModels: { claude: 'group/main' },
+      defaultModels: { codex: 'group/main' },
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
     agents: [],
-    engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    engines: { codex: { enabled: true }, opencode: { enabled: true } },
     deviceOverrides: {},
     providers: [
       {
@@ -30,7 +30,7 @@ function makeAgentConfig(): AgentConfig {
         baseUrl: 'https://api.example.invalid',
         keySecret: { secretId: 'k1' },
         models: {
-          claude: [
+          codex: [
             { id: 'group/main', label: 'Main' },
             { id: 'group/fast-dream', label: 'Fast Dream' },
           ],

@@ -31,36 +31,12 @@ describe('probeLocalEngineAuth', () => {
     const home = await tempHome()
     const all = await probeAllLocalEngineAuth(home, {})
     expect(all).toEqual({
-      claude: { loggedIn: false },
       codex: { loggedIn: false },
       opencode: { loggedIn: false },
       agy: { loggedIn: false },
       dsh: { loggedIn: false },
       omo: { loggedIn: false },
     })
-  })
-
-  it('Claude 读取 .credentials.json + .claude.json email，绝不回传 token 原文', async () => {
-    const home = await tempHome()
-    await mkdir(join(home, '.claude'), { recursive: true })
-    const secretToken = 'sk-ant-test-super-secret-claude-token'
-    await writeFile(
-      join(home, '.claude', '.credentials.json'),
-      JSON.stringify({ claudeAiOauth: { accessToken: secretToken, refreshToken: 'rt-secret' } }),
-    )
-    await writeFile(
-      join(home, '.claude.json'),
-      JSON.stringify({ oauthAccount: { emailAddress: 'alice@example.com' } }),
-    )
-
-    const status = await probeLocalEngineAuth(home, 'claude')
-    expect(status).toEqual({
-      loggedIn: true,
-      account: 'alice@example.com',
-      source: 'host-credentials',
-    })
-    expect(JSON.stringify(status)).not.toContain(secretToken)
-    expect(JSON.stringify(status)).not.toContain('rt-secret')
   })
 
   it('Codex 从 id_token JWT 解析邮箱且支持 OPENAI_API_KEY 回退，不泄露密钥', async () => {

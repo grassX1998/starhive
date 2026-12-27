@@ -27,14 +27,13 @@ describe('chatCache & composerUtils dsh 契约', () => {
     expect(MANAGED_CHAT_ENGINES).toContain('dsh')
 
     const device = makeDevice({
-      claude: { status: 'missing' },
       codex: { status: 'missing' },
       opencode: { status: 'missing' },
       dsh: { status: 'ready', activeVersion: '0.12.0' },
       agy: { status: 'ready', activeVersion: '1.5.0' },
     })
 
-    expect(pickerEngines(device)).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh', 'omo'])
+    expect(pickerEngines(device)).toEqual(['agy', 'codex', 'opencode', 'dsh', 'omo'])
     expect(pickerEngines(device, new Set(['dsh']))).toEqual(['dsh'])
     expect(engineState(device, 'dsh')).toBe('ready')
     expect(engineState(makeDevice(), 'dsh')).toBe('missing')

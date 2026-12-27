@@ -29,7 +29,6 @@ interface StubEngines {
 
 function stubEngines(): StubEngines {
   const map: EngineStatusMap = {
-    claude: { status: 'missing' },
     codex: { status: 'missing' },
     opencode: { status: 'missing' },
     // 系统引擎状态：只有协商 engines.v2 时才上报（A4）。
@@ -70,11 +69,10 @@ function makeConfig(): EffectiveAgentConfig {
       name: 'magpie',
       baseUrl: 'https://magpie.example',
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
+      defaultModels: { codex: 'group/codex', opencode: 'group/opencode' },
     },
     instructions: { text: 'hello' },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -106,7 +104,7 @@ async function setup(options: {
     root,
     tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false }),
+    toolsDetector: async () => ({ codex: false }),
     tailnetDetector: async () => null,
     chatSupported: options.chatSupported === true,
     engines: stub.manager,
@@ -147,7 +145,7 @@ describe('broker feature negotiation', () => {
     expect(connection.events.some(event => event.op === 'engines.status')).toBe(false)
 
     await expect(
-      connection.request('engines.ensure', { engine: 'claude', version: '1.0.0' }),
+      connection.request('engines.ensure', { engine: 'agy', version: '1.0.0' }),
     ).rejects.toThrow(/BAD_REQUEST/)
     await expect(connection.request('agentConfig.scan', {})).rejects.toThrow(/BAD_REQUEST/)
     await expect(
@@ -165,7 +163,6 @@ describe('broker feature negotiation', () => {
 
     expect(hello.caps).toContain('chat')
     expect(hello.engines).toMatchObject({
-      claude: { status: 'missing' },
       codex: { status: 'missing' },
       opencode: { status: 'missing' },
     })
@@ -175,9 +172,9 @@ describe('broker feature negotiation', () => {
     await connection.waitForEvent('engines.status')
 
     await expect(
-      connection.request('engines.ensure', { engine: 'claude', version: '1.0.0' }),
+      connection.request('engines.ensure', { engine: 'codex', version: '1.0.0' }),
     ).resolves.toEqual({})
-    expect(stub.ensureCalls).toEqual([['claude', '1.0.0']])
+    expect(stub.ensureCalls).toEqual([['codex', '1.0.0']])
 
     await expect(
       connection.request('agentConfig.apply', {
@@ -264,7 +261,7 @@ describe('broker feature negotiation', () => {
     expect(secondHello.caps).toEqual(['fs', 'git'])
     expect(secondHello.engines).toBeUndefined()
     await expect(
-      second.request('engines.ensure', { engine: 'claude', version: '1.0.0' }),
+      second.request('engines.ensure', { engine: 'agy', version: '1.0.0' }),
     ).rejects.toThrow(/BAD_REQUEST/)
   })
 })

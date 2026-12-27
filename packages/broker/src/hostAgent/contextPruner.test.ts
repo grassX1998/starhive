@@ -92,7 +92,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
         {
           chatId: 't-active',
           title: '实现支付重试\n带换行',
-          engine: 'claude',
+          engine: 'agy',
           projectPath: '/repo/alpha',
           turnState: 'running',
           branch: 'task/retry',

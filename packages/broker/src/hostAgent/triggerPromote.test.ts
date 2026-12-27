@@ -462,7 +462,7 @@ describe('TaskTrigger promote_task & 3A safeguards', () => {
       title: 'Project A Plan',
       cwd: '/workspace/proj-a',
       projectPath: '/workspace/proj-a',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       kind: 'task',
       createdAt: '2026-12-16T00:00:00.000Z',

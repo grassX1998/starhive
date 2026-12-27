@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildEngineEnv,
-  renderClaude,
   renderCodex,
   renderEngine,
   renderOpencode,
@@ -42,7 +41,6 @@ const skill: Skill = {
     },
   ],
   engines: {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   },
@@ -62,7 +60,6 @@ const stdioMcp: McpServer = {
     },
   },
   engines: {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   },
@@ -81,7 +78,6 @@ const httpMcp: McpServer = {
   },
   startupTimeoutSec: 30,
   engines: {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   },
@@ -93,10 +89,9 @@ const agent: Subagent = {
   description: 'Review agent',
   prompt: agentPrompt,
   model: 'group/fallback',
-  modelByEngine: { claude: 'group/claude-review' },
+  modelByEngine: { opencode: 'group/opencode-review' },
   tools: ['read', 'grep'],
   engines: {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   },
@@ -111,17 +106,15 @@ const config: EffectiveAgentConfig = {
     baseUrl: 'https://magpie.example',
     keySecret: { secretId: 'magpie-key' },
     defaultModels: {
-      claude: 'group/claude',
       codex: 'group/codex',
       opencode: 'group/opencode',
     },
   },
   instructions: {
     text: { blob: sha256(instructionsBlobText), size: Buffer.byteLength(instructionsBlobText) },
-    byEngine: { claude: { append: 'Claude only.' } },
+    byEngine: { codex: { append: 'Codex only.' } },
   },
   engines: {
-    claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
   },
@@ -158,34 +151,6 @@ function expectNoSecrets(files: { data: Buffer }[]): void {
     expect(text).not.toContain(MCP_SECRET)
   }
 }
-
-describe('render Claude config', () => {
-  it('生成 CLAUDE_CONFIG_DIR 目录布局，密钥只用变量名引用', () => {
-    const rendered = renderClaude(context('/root/agent-config/7/claude'))
-    const files = fileMap(rendered.files)
-    expect(files.get('CLAUDE.md')).toContain('Blob global instructions.')
-    expect(files.get('CLAUDE.md')).toContain('Claude only.')
-    expect(files.get('skills/commit-zh/SKILL.md')).toContain('name: "commit-zh"')
-    expect(files.get('skills/commit-zh/scripts/run.sh')).toBe(fileContent)
-    expect(files.get('agents/oracle.md')).toContain('name: oracle')
-    expect(files.get('agents/oracle.md')).toContain('model: group/claude-review')
-    expect(files.get('agents/oracle.md')).toContain('tools: read, grep')
-    const mcp = JSON.parse(files.get('mcp.json') ?? '{}') as {
-      mcpServers: Record<string, { env?: Record<string, string>; headers?: Record<string, string> }>
-    }
-    expect(mcp.mcpServers.wolai?.env?.WOLAI_BASE).toBe('https://wolai.example')
-    expect(mcp.mcpServers.wolai?.env?.WOLAI_TOKEN).toBe(`\${${secretEnvName('wolai-token')}}`)
-    expect(mcp.mcpServers.remote?.headers?.Authorization).toBe(
-      `\${${secretEnvName('remote-token')}}`,
-    )
-    expect(rendered.env.ANTHROPIC_BASE_URL).toBe('https://magpie.example')
-    expect(rendered.env.ANTHROPIC_AUTH_TOKEN).toBe(MAGPIE_SECRET)
-    expect(rendered.env.ANTHROPIC_MODEL).toBe('group/claude')
-    expect(rendered.env[secretEnvName('wolai-token')]).toBe(MCP_SECRET)
-    expect(rendered.model).toBe('group/claude')
-    expectNoSecrets(rendered.files)
-  })
-})
 
 describe('render Codex config', () => {
   it('生成 CODEX_HOME：provider、全局指令、模型目录、MCP 与子代理', () => {
@@ -245,10 +210,9 @@ describe('render OpenCode config', () => {
     expect(json.providers.magpie?.env).toEqual(['MAGPIE_KEY'])
     expect(json.providers.magpie?.settings.baseURL).toBe('https://magpie.example')
     expect(Object.keys(json.providers.magpie?.models ?? {}).sort()).toEqual([
-      'group/claude',
       'group/codex',
-      'group/fallback',
       'group/opencode',
+      'group/opencode-review',
     ])
     expect(json.mcp.servers.wolai?.type).toBe('local')
     expect(json.mcp.servers.wolai?.command).toEqual(['/usr/bin/node', 'server.mjs'])
@@ -301,7 +265,6 @@ describe('render OpenCode config', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'subscription', defaultModel: 'claude-sonnet-4-6' },
         codex: { mode: 'provider', providerId: 'alt', defaultModel: 'gpt-5-alt' },
         opencode: { mode: 'subscription' },
       },
@@ -313,16 +276,6 @@ describe('render OpenCode config', () => {
       if (secretId === 'remote-token') return MCP_SECRET
       return undefined
     }
-
-    const claudeRendered = renderClaude({
-      ...context('/root/agent-config/8/claude'),
-      config: multiConfig,
-      secrets: secretsLookup,
-    })
-    expect(claudeRendered.env.ANTHROPIC_BASE_URL).toBeUndefined()
-    expect(claudeRendered.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
-    expect(claudeRendered.env[secretEnvName('wolai-token')]).toBe(MCP_SECRET)
-    expect(claudeRendered.model).toBe('claude-sonnet-4-6')
 
     const codexRendered = renderCodex({
       ...context('/root/agent-config/8/codex'),
@@ -358,7 +311,7 @@ describe('render OpenCode config', () => {
           transport: { type: 'stdio', command: '/home/u/.local/bin/serena', args: ['start-mcp-server'] },
           startupTimeoutSec: 120,
           toolTimeoutSec: 30,
-          engines: { claude: { enabled: false }, codex: { enabled: false }, opencode: { enabled: true } },
+          engines: { codex: { enabled: false }, opencode: { enabled: true } },
         },
       ],
       providers: [
@@ -378,7 +331,6 @@ describe('render OpenCode config', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
         codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'codex/gpt-6.2-sol' },
         opencode: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/orchestrator' },
       },
@@ -390,7 +342,7 @@ describe('render OpenCode config', () => {
           prompt: '只读评审',
           model: 'group/oracle',
           tools: 'all',
-          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+          engines: { codex: { enabled: false }, opencode: { enabled: true } },
         },
         {
           id: 'debugger',
@@ -399,7 +351,7 @@ describe('render OpenCode config', () => {
           prompt: '只诊断不修改',
           model: 'group/debugger',
           tools: 'all',
-          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+          engines: { codex: { enabled: false }, opencode: { enabled: true } },
         },
       ],
       opencode: {
@@ -517,7 +469,7 @@ describe('render OpenCode config', () => {
           description: '只读诊断',
           prompt: '只诊断不改文件',
           tools: 'all',
-          engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: true } },
+          engines: { codex: { enabled: false }, opencode: { enabled: true } },
         },
       ],
       opencode: {
@@ -570,19 +522,7 @@ describe('render OpenCode config', () => {
       skills: [],
       instructions: { text: '' },
     }
-    const baseCtx = { ...context('/root/agent-config/12/claude'), config: emptySkillsConfig }
-
-    const claudeFiles = fileMap(renderClaude(baseCtx).files)
-    expect(claudeFiles.get('skills/starhive-plan/SKILL.md')).toContain('name: "starhive-plan"')
-    expect(claudeFiles.get('skills/starhive-prompt-slimming/SKILL.md')).toContain(
-      'name: "starhive-prompt-slimming"',
-    )
-    expect(claudeFiles.get('skills/starhive-tailnet-ops/SKILL.md')).toContain(
-      'name: "starhive-tailnet-ops"',
-    )
-    expect(claudeFiles.get('CLAUDE.md')).toContain('STARHIVE_PLAN_DIR')
-    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-prompt-slimming')
-    expect(claudeFiles.get('CLAUDE.md')).not.toContain('starhive-tailnet-ops')
+    const baseCtx = { ...context('/root/agent-config/12/codex'), config: emptySkillsConfig }
 
     const codexFiles = fileMap(
       renderCodex({ ...baseCtx, configDir: '/root/agent-config/12/codex' }).files,
@@ -631,7 +571,6 @@ describe('render OpenCode config', () => {
           ...skill,
           description: 'Use when: triage #prod "alerts"\nline2',
           engines: {
-            claude: { enabled: true },
             codex: { enabled: false },
             opencode: { enabled: false },
             agy: { enabled: true },
@@ -705,7 +644,7 @@ describe('render OpenCode config', () => {
         name: 'Default',
         baseUrl: 'https://generic.example.com/v1',
         keySecret: { secretId: 'p1-key' },
-        defaultModels: { claude: 'claude-sonnet', codex: 'gpt-5', opencode: 'claude-sonnet' },
+        defaultModels: { codex: 'gpt-5', opencode: 'claude-sonnet' },
       },
       providers: [
         {
@@ -718,7 +657,6 @@ describe('render OpenCode config', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
         codex: { mode: 'provider', providerId: 'p1', defaultModel: 'gpt-5' },
         opencode: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
       },
@@ -726,10 +664,9 @@ describe('render OpenCode config', () => {
       skills: [],
       mcp: [],
       agents: [],
-      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+      engines: { codex: { enabled: true }, opencode: { enabled: true } },
     }
     const ctx: RenderContext = { config, blobs: new Map(), secrets: () => 'sk-test', configDir: '/tmp/cfg' }
-    expect(renderEngine(ctx, 'claude').env.ANTHROPIC_BASE_URL).toBe('https://anthropic.example.com')
 
     const codexToml = renderEngine(ctx, 'codex').files.find(f => f.path === 'config.toml')?.data.toString('utf8') ?? ''
     expect(codexToml).toContain('base_url = "https://openai.example.com/v1"')

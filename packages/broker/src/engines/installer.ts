@@ -50,9 +50,9 @@ import {
 export { EngineError, isExecutable }
 
 /**
- * 统一四引擎托管安装器（claude / codex / opencode / agy）：
+ * 统一引擎托管安装器（codex / opencode / agy / dsh / omo）：
  *
- * - 全部 4 个引擎统一安装到 `<root>/engines/<engine>/<version>/`，不依赖或污染系统目录；
+ * - 全部引擎统一安装到 `<root>/engines/<engine>/<version>/`，不依赖或污染系统目录；
  * - 接受内置 `ENGINE_LOCK` 或经官方白名单校验的动态 `lockEntry`；
  * - 流式下载 tarball 并校验 sha512，严格解包后原子切换并维护 `<root>/engines/bin/<binary>` 符号链接；
  * - 失败保留旧 `activeVersion`；同目标在途合并；GC 保留锁定、活跃与仍被 `retain` 引用的版本。

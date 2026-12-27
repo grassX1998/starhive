@@ -294,7 +294,7 @@ export function overlayLiveProviderProxy(
 }
 
 /**
- * 为引擎子进程环境（Codex / Claude / OpenCode）统一注入 Provider 代理策略：
+ * 为引擎子进程环境（Codex / OpenCode / DSH / OmO）统一注入 Provider 代理策略：
  * - 先清理空字符串代理键，避免空的大写 HTTP_PROXY / NO_PROXY 遮蔽非空小写变量（如 Rust hyper-util）；
  * - 补齐缺失的 shell 代理环境变量（不覆盖已显式设置的项）；
  * - direct 或 auto+私网目标：将精确主机名加入 NO_PROXY / no_proxy，既绕过 env 代理也绕过 macOS 系统代理，

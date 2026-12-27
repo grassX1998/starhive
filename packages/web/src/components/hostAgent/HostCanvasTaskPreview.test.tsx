@@ -21,7 +21,7 @@ function makeMockConnection() {
   const subscribeChat = vi.fn(async () => ({ ok: true }))
   const unsubscribeChat = vi.fn(async () => ({ ok: true }))
   const catalogChat = vi.fn(async () => ({
-    engine: 'claude' as const,
+    engine: 'agy' as const,
     features: [
       'subagents',
       'toolOutput',
@@ -104,7 +104,7 @@ function makeMockConnection() {
 const TASK_A: HostAgentTaskDigest = {
   chatId: 'taskaaaa0001',
   title: '重构右侧任务实时预览',
-  engine: 'claude',
+  engine: 'agy',
   projectPath: '/workspace/starhive',
   turnState: 'running',
   runningSubagents: 1,
@@ -130,7 +130,7 @@ const TASK_B: HostAgentTaskDigest = {
 
 const LIVE_SUMMARY_A: ChatSummary = {
   chatId: 'taskaaaa0001',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/workspace/.worktrees/preview-a',
   projectPath: '/workspace/starhive',
   mode: 'bypassPermissions',
@@ -526,7 +526,7 @@ describe('HostCanvasTaskPreview', () => {
     const missionTask: HostAgentTaskDigest = {
       chatId: 'mission00001',
       title: '自动化发布 Mission',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/workspace/starhive',
       turnState: 'idle',
       taskKind: 'orchestrator',
@@ -595,7 +595,7 @@ describe('HostCanvasTaskPreview', () => {
   it('BotSubtaskModal 打开 Mission 时隐藏 LLM 补充指令输入框，且 resolveBotSubtaskDigest 保留 Mission 标识', async () => {
     const liveSummary: ChatSummary = {
       chatId: 'mission00002',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/workspace/starhive',
       projectPath: '/workspace/starhive',
       mode: 'default',
@@ -663,7 +663,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'miss00000010',
       title: '统一编排 Mission',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskKind: 'orchestrator',
       ownerPlanChatId: 'plan00000010',
@@ -683,7 +683,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'plan00000010',
       title: '统一编排方案',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskIntent: 'plan',
       managedMissionId: 'miss00000010',
@@ -693,7 +693,7 @@ describe('HostCanvasTaskPreview', () => {
       chatId: 'stage0000010',
       title: 'Stage 1',
       projectPath: '/workspace/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'running',
       orchestrator: {
         deviceId: 'dev-1',

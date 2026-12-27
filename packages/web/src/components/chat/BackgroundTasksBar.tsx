@@ -18,7 +18,7 @@ import {
 const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
 
-/** 判断工具输入或输出是否显式声明后台运行（Claude run_in_background / Agy IsDaemon 或异步转后台等）。 */
+/** 判断工具输入或输出是否显式声明后台运行（run_in_background / Agy IsDaemon 或异步转后台等）。 */
 export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   if (EXPLICIT_BG_TOOL_NAMES.has(item.name.toLowerCase())) return true
   if (item.output !== undefined && item.output.includes('running as a background task')) return true
@@ -57,7 +57,7 @@ export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
  * 提取当前仍在运行中的子代理与后台任务：
  * - 运行中的子代理（含 childRef 或 task 类工具，同一 childRef 去重保留最新活跃项）
  * - 显式后台任务（run_in_background / IsDaemon / schedule / Monitor 等）
- * - 主对话已空闲但仍处于 running/started 的工具（如 Agy 异步后台命令、Claude 自动转后台的 Bash）
+ * - 主对话已空闲但仍处于 running/started 的工具（如 Agy 异步后台命令等）
  */
 export function activeBackgroundTasks(
   items: readonly ChatItem[],

@@ -342,7 +342,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subA.reused).toBe(false)
@@ -357,7 +357,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub B',
       goal: 'Goal B',
       prompt: 'Prompt B',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subB.reused).toBe(false)
@@ -373,7 +373,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subARetry.reused).toBe(true)

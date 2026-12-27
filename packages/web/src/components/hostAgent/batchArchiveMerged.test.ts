@@ -15,7 +15,7 @@ function makeTask(
   return {
     chatId,
     title: `任务 ${chatId}`,
-    engine: 'claude',
+    engine: 'agy',
     projectPath: '/workspace/starhive',
     turnState: 'idle',
     prNumber: 100,

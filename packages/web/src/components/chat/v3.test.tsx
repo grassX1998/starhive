@@ -97,7 +97,7 @@ describe('chat.v3 展示组件', () => {
     render(
       <ChatInteractionDock
         visible
-        engine="claude"
+        engine="agy"
         v3
         offline={false}
         synced
@@ -160,7 +160,7 @@ describe('chat.v3 展示组件', () => {
     const onDecidePlan = vi.fn()
     const baseProps = {
       visible: true,
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       v3: true,
       offline: false,
       synced: true,
@@ -381,7 +381,7 @@ describe('chat.v3 展示组件', () => {
   })
 
   it('edit 请求显示提案卡而不是通用审批按钮；plan 仍只给不可操作提示', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'default' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'default' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,
@@ -439,7 +439,7 @@ describe('chat.v3 展示组件', () => {
   })
 
   it('todo / usage / compaction 仅在 catalog 公布对应能力时显示', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'default' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'default' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,
@@ -512,7 +512,7 @@ describe('chat.v3 展示组件', () => {
   })
 
   it('旧 host 限制态显示原型文案', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy' })
     render(
       <ChatView
         state={state}

@@ -327,7 +327,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     // 2. 重叠领地本机 inplace 锁冲突时，BotManager 附带占用方 Bot 名称
     await writeChatMeta(nasDir, {
       chatId: 'chat-holder',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       title: 'Backup NAS',
       cwd: '/srv/infra',
@@ -383,7 +383,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     })
     await writeChatMeta(nasDir, {
       chatId: 'chat-cron-scout',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       kind: 'task',
       cwd: '/srv/infra',
@@ -463,7 +463,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     const seedBlockedTask = async (chatId: string, title: string, botId?: string) => {
       await writeChatMeta(brokerRoot, {
         chatId,
-        engine: 'claude',
+        engine: 'agy',
         mode: 'default',
         kind: 'task',
         projectPath,

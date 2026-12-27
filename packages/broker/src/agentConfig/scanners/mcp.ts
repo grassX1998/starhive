@@ -16,45 +16,6 @@ function keyValue(key: string, value: unknown, secretHint: boolean): ImportKeyVa
   return { key, value: { literal: String(value) } }
 }
 
-export function parseClaudeMcp(name: string, entry: Record<string, unknown>): ImportMcpServer | null {
-  const id = `claude-mcp-${safeName(name)}`
-  if (typeof entry.command === 'string') {
-    const args = Array.isArray(entry.args)
-      ? entry.args.filter((v): v is string => typeof v === 'string')
-      : undefined
-    const env = isRecord(entry.env)
-      ? Object.entries(entry.env).map(([key, value]) => keyValue(key, value, false))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type: 'stdio',
-        command: entry.command,
-        ...(args !== undefined && args.length > 0 ? { args } : {}),
-        ...(typeof entry.cwd === 'string' ? { cwd: entry.cwd } : {}),
-        ...(env !== undefined && env.length > 0 ? { env } : {}),
-      },
-    }
-  }
-  if (typeof entry.url === 'string') {
-    const type = entry.type === 'sse' ? 'sse' : 'http'
-    const headers = isRecord(entry.headers)
-      ? Object.entries(entry.headers).map(([key, value]) => keyValue(key, value, false))
-      : undefined
-    return {
-      id,
-      name,
-      transport: {
-        type,
-        url: entry.url,
-        ...(headers !== undefined && headers.length > 0 ? { headers } : {}),
-      },
-    }
-  }
-  return null
-}
-
 export function parseCodexMcp(name: string, entry: Record<string, unknown>): ImportMcpServer | null {
   const id = `codex-mcp-${safeName(name)}`
   const timeout = typeof entry.startup_timeout_sec === 'number' ? entry.startup_timeout_sec : undefined

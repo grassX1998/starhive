@@ -13,7 +13,6 @@ export {
   buildEngineEnv,
   providerEnvKey,
   renderAllEngines,
-  renderClaude,
   renderCodex,
   renderEngine,
   renderOpencode,

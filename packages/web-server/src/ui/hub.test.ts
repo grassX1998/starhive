@@ -50,7 +50,7 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     version: '0.24.0',
     lastSeenAt: null,
     caps: ['fs', 'git', 'chat'],
-    tools: { codex: true, claude: true, opencode: true, agy: true },
+    tools: { codex: true, opencode: true, agy: true },
   }
   return {
     selfDeviceId: 'dev-1',
@@ -218,7 +218,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
             replayTo: 1,
             summary: {
               chatId: body.chatId,
-              engine: 'claude',
+              engine: 'agy',
               cwd: '/repo',
               mode: 'bypassPermissions',
               turnState: 'idle',

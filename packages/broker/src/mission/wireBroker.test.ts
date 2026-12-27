@@ -47,7 +47,7 @@ afterEach(async () => {
 function makeMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/demo',
     mode: 'bypassPermissions',
     title: `Task ${chatId}`,

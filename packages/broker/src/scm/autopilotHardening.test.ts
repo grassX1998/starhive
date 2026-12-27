@@ -144,7 +144,7 @@ describe('SCM Autopilot, TaskMonitor, Pagination, and IPC hardening (P0-7 / P1-2
     await ensureChatDir(root, chatId)
     const meta: ChatMeta = {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: join(root, 'wt'),
       mode: 'default',
       kind: 'task',
@@ -280,7 +280,7 @@ describe('SCM Autopilot, TaskMonitor, Pagination, and IPC hardening (P0-7 / P1-2
     await ensureChatDir(brokerRoot, chatId)
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wt.path,
       mode: 'default',
       kind: 'task',

@@ -274,7 +274,6 @@ async function postJson(
 
 function allProviderCatalogEntries(provider: ProviderConfig): ModelEntry[] {
   return [
-    ...(provider.models?.claude ?? []),
     ...(provider.models?.codex ?? []),
     ...(provider.models?.opencode ?? []),
   ]
@@ -297,12 +296,9 @@ function pickModelForProtocol(
 
   if (protocol === 'anthropic-messages') {
     return (
-      authDefaultOf('claude') ??
       authDefaultOf('opencode') ??
       nativeForProtocol ??
-      provider.models?.claude?.[0]?.id ??
       provider.models?.opencode?.[0]?.id ??
-      config.model?.defaultModels.claude ??
       config.model?.defaultModels.opencode ??
       authDefaultOf('codex') ??
       provider.models?.codex?.[0]?.id ??
@@ -316,20 +312,16 @@ function pickModelForProtocol(
       nativeForProtocol ??
       provider.models?.codex?.[0]?.id ??
       config.model?.defaultModels.codex ??
-      authDefaultOf('claude') ??
       authDefaultOf('opencode')
     )
   }
 
   return (
     nativeForProtocol ??
-    authDefaultOf('claude') ??
     authDefaultOf('codex') ??
     authDefaultOf('opencode') ??
-    provider.models?.claude?.[0]?.id ??
     provider.models?.codex?.[0]?.id ??
     provider.models?.opencode?.[0]?.id ??
-    config.model?.defaultModels.claude ??
     config.model?.defaultModels.codex ??
     config.model?.defaultModels.opencode
   )
@@ -513,7 +505,6 @@ export async function runModelConnectivityTest(
           item.providerId === targetProvider.id &&
           item.defaultModel !== undefined,
       )?.defaultModel ??
-      config.model?.defaultModels.claude ??
       config.model?.defaultModels.codex ??
       config.model?.defaultModels.opencode
     if (fallbackModel === undefined) {

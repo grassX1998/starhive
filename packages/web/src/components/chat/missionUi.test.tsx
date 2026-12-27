@@ -148,7 +148,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
   it('renders mission progress badge in sidebar and promotes paused/failed mission to attention', () => {
     const pausedMission: ChatSummary = {
       chatId: 'mission-paused-1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/starhive',
       mode: 'auto',
       turnState: 'idle',

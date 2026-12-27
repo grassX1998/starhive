@@ -52,7 +52,7 @@ async function seedTriagingPlanTask(
   const meta: ChatMeta = {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     cwd: PROJECT_PATH,
     projectPath: PROJECT_PATH,
     mode: 'bypassPermissions',
@@ -374,7 +374,7 @@ describe('materializeFindingToPlanTask({ deferConfirmation: true })', () => {
       await writeChatMeta(root, {
         chatId,
         kind: 'task',
-        engine: 'claude',
+        engine: 'agy',
         cwd: input.projectPath,
         projectPath: input.projectPath,
         mode: 'bypassPermissions',

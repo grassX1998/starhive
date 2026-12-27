@@ -31,7 +31,7 @@ function makeMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   const now = '2026-12-18T00:00:00.000Z'
   return {
     chatId: 'chat00000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/demo',
     projectPath: '/repo/demo',
     mode: 'bypassPermissions',
@@ -279,7 +279,7 @@ describe('StallWatchdog & Activity Tracking', () => {
     const runningDigest: HostAgentTaskDigest = {
       chatId: 'chat00000006',
       title: 'Long Build',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/repo/demo',
       turnState: 'running',
       prNumber: 42,

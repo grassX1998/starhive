@@ -56,11 +56,10 @@ function makeConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}):
       name: 'magpie',
       baseUrl: 'https://magpie.example',
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
+      defaultModels: { codex: 'group/codex', opencode: 'group/opencode' },
     },
     instructions: { text: 'global instructions' },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -166,14 +165,14 @@ describe('agent config apply', () => {
     expect(manager.currentRev()).toBe(1)
     expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('1\n')
 
-    const claudeConfig = await readState(root, 1, 'claude/CLAUDE.md')
-    expect(claudeConfig).toContain('global instructions')
+    const codexInstr = await readState(root, 1, 'codex/instructions.md')
+    expect(codexInstr).toContain('global instructions')
     const codexToml = await readState(root, 1, 'codex/config.toml')
     expect(codexToml).toContain('model_provider = "magpie"')
     const opencodeJson = await readState(root, 1, 'opencode/opencode.json')
     expect(opencodeJson).toContain('@opencode/ai/providers/anthropic-compatible')
 
-    for (const directory of ['claude', 'codex', 'opencode']) {
+    for (const directory of ['codex', 'opencode']) {
       const entries = await readdir(join(root, 'state', 'agent-config', '1', directory), {
         recursive: true,
       })
@@ -205,25 +204,25 @@ describe('agent config apply', () => {
         name: 'magpie',
         baseUrl: 'https://magpie.example',
         keySecret: { secretId: 'magpie-key' },
-        defaultModels: { claude: 'group/claude', codex: 'group/codex', opencode: 'group/opencode' },
+        defaultModels: { codex: 'group/codex', opencode: 'group/opencode' },
         models: {
-          claude: [{ id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true }],
+          codex: [{ id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true }],
         },
       },
     })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'K' } })
 
-    const runtime = await manager.resolve('claude')
+    const runtime = await manager.resolve('codex')
     expect('unavailable' in runtime).toBe(false)
     if (!('unavailable' in runtime)) {
-      expect(runtime.model).toBe('group/claude')
+      expect(runtime.model).toBe('group/codex')
       expect(runtime.models).toEqual([
         { id: 'group/alt', variants: ['fast'], efforts: ['low'], thinking: true },
       ])
     }
     // 未配置目录的引擎不带 models。
-    const codex = await manager.resolve('codex')
-    if (!('unavailable' in codex)) expect(codex.models).toBeUndefined()
+    const opencode = await manager.resolve('opencode')
+    if (!('unavailable' in opencode)) expect(opencode.models).toBeUndefined()
   })
 
   it('分块拉取 blob 并校验 sha256；篡改时失败且保留旧配置', async () => {
@@ -239,7 +238,7 @@ describe('agent config apply', () => {
     const applied = await manager.apply({ deliveryId: 'd2', config: rev2, secrets: {} })
     expect(applied).toEqual({ deliveryId: 'd2', rev: 2, ok: true })
     expect(calls.length).toBeGreaterThan(1)
-    expect(await readState(root, 2, 'claude/CLAUDE.md')).toContain('TAIL-MARKER')
+    expect(await readState(root, 2, 'codex/instructions.md')).toContain('TAIL-MARKER')
 
     // 篡改：same sha 但内容不同 → 校验失败，current 保持在 2。
     const tampered = Buffer.from(bigText, 'utf8')
@@ -278,12 +277,12 @@ describe('agent config apply', () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'OLD' } })
-    const before = await readState(root, 1, 'claude/CLAUDE.md')
+    const before = await readState(root, 1, 'codex/instructions.md')
     await manager.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: { 'magpie-key': 'NEW' } })
-    expect(await readState(root, 1, 'claude/CLAUDE.md')).toBe(before)
-    const runtime = await manager.resolve('claude')
+    expect(await readState(root, 1, 'codex/instructions.md')).toBe(before)
+    const runtime = await manager.resolve('codex')
     if (!('unavailable' in runtime)) {
-      expect(runtime.env.ANTHROPIC_AUTH_TOKEN).toBe('NEW')
+      expect(runtime.env.MAGPIE_API_KEY).toBe('NEW')
     }
   })
 
@@ -293,7 +292,7 @@ describe('agent config apply', () => {
     await manager.apply({ deliveryId: 'd1', config: makeConfig(1), secrets: { 'magpie-key': 'K' } })
 
     const { manager: restarted } = makeManager({ root })
-    const unavailable = await restarted.resolve('claude')
+    const unavailable = await restarted.resolve('codex')
     expect('unavailable' in unavailable).toBe(true)
     if ('unavailable' in unavailable) {
       expect(unavailable.unavailable.reason).toBe('missing-secret')
@@ -309,14 +308,14 @@ describe('agent runtime provider', () => {
       root,
       engines: readyEngines({ status: 'missing' }),
     })
-    const missingResult = await missing.resolve('claude')
+    const missingResult = await missing.resolve('codex')
     expect('unavailable' in missingResult && missingResult.unavailable.reason).toBe('not-installed')
 
     const { manager: installing } = makeManager({
       root,
       engines: readyEngines({ status: 'installing', activeVersion: undefined }),
     })
-    const installingResult = await installing.resolve('claude')
+    const installingResult = await installing.resolve('codex')
     expect('unavailable' in installingResult && installingResult.unavailable.reason).toBe(
       'installing',
     )
@@ -325,14 +324,14 @@ describe('agent runtime provider', () => {
       root,
       engines: readyEngines({ status: 'failed' }),
     })
-    const failedResult = await failed.resolve('claude')
+    const failedResult = await failed.resolve('codex')
     expect('unavailable' in failedResult && failedResult.unavailable.reason).toBe('install-failed')
   })
 
   it('无配置 / 引擎被停用 / 缺模型密钥', async () => {
     const root = await tempDir()
     const { manager } = makeManager({ root })
-    const noConfig = await manager.resolve('claude')
+    const noConfig = await manager.resolve('codex')
     expect('unavailable' in noConfig && noConfig.unavailable.reason).toBe('no-config')
 
     const disabled = makeConfig(1)
@@ -344,7 +343,7 @@ describe('agent runtime provider', () => {
     const root2 = await tempDir()
     const { manager: noSecret } = makeManager({ root: root2 })
     await noSecret.apply({ deliveryId: 'd2', config: makeConfig(1), secrets: {} })
-    const missingSecret = await noSecret.resolve('claude')
+    const missingSecret = await noSecret.resolve('codex')
     expect('unavailable' in missingSecret && missingSecret.unavailable.reason).toBe(
       'missing-secret',
     )
@@ -375,7 +374,7 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
   return makeConfig(rev, {
     instructions: {
       text: 'global instructions',
-      byEngine: { claude: { append: 'claude only' } },
+      byEngine: { codex: { append: 'codex only' } },
     },
     mcp: [
       {
@@ -390,7 +389,7 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
             WOLAI_TOKEN: { secret: { secretId: 'wolai-token' } },
           },
         },
-        engines: { claude: { enabled: true }, codex: { enabled: false }, opencode: { enabled: false } },
+        engines: { codex: { enabled: false }, opencode: { enabled: false }, agy: { enabled: true } },
       },
       {
         id: 'mcp-http',
@@ -400,19 +399,19 @@ function agyConfig(rev: number, overrides: Partial<EffectiveAgentConfig> = {}): 
           url: 'https://remote.example/mcp',
           headers: { Authorization: { secret: { secretId: 'remote-token' } } },
         },
-        engines: { claude: { enabled: false }, codex: { enabled: true }, opencode: { enabled: false } },
+        engines: { codex: { enabled: true }, opencode: { enabled: false } },
       },
       {
         id: 'mcp-sse',
         name: 'legacy',
         transport: { type: 'sse', url: 'https://legacy.example/sse' },
-        engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+        engines: { codex: { enabled: true }, opencode: { enabled: true } },
       },
       {
         id: 'mcp-off',
         name: 'off',
         transport: { type: 'stdio', command: 'off-server' },
-        engines: { claude: { enabled: false }, codex: { enabled: false }, opencode: { enabled: false } },
+        engines: { codex: { enabled: false }, opencode: { enabled: false } },
       },
     ],
     ...overrides,
@@ -803,6 +802,14 @@ describe('agent config scan', () => {
         plugin: ['some-plugin'],
       }),
     )
+    await mkdir(join(opencode, 'skills', 'commit-zh', 'scripts'), { recursive: true })
+    await writeFile(
+      join(opencode, 'skills', 'commit-zh', 'SKILL.md'),
+      `---\nname: commit-zh\ndescription: Commit in Chinese\n---\n\n${bigBody}`,
+    )
+    await writeFile(join(opencode, 'skills', 'commit-zh', 'scripts', 'run.sh'), '#!/bin/sh\necho committed\n', {
+      mode: 0o755,
+    })
     await writeFile(
       join(opencode, 'skills', 'oc-skill', 'SKILL.md'),
       '---\nname: oc-skill\ndescription: OpenCode skill\n---\n\ndo it\n',
@@ -830,16 +837,10 @@ describe('agent config scan', () => {
     )
 
     expect(scan.model).toMatchObject({
-      baseUrl: 'https://magpie.example',
-      needsSecret: true,
+      baseUrl: 'https://magpie.example/v1',
     })
-    expect(scan.plugins.map(item => item.name).sort()).toEqual([
-      'bar',
-      'plugin-market@foo',
-      'some-plugin',
-    ])
-    expect(scan.hooks.map(item => item.name)).toContain('Stop')
-    expect(scan.agents.map(item => item.name).sort()).toEqual(['oc-agent', 'oracle', 'reviewer'])
+    expect(scan.plugins.map(item => item.name).sort()).toEqual(['some-plugin'])
+    expect(scan.agents.map(item => item.name).sort()).toEqual(['oc-agent', 'reviewer'])
 
     const claudeSkill = scan.skills.find(skill => skill.name === 'commit-zh')
     expect(claudeSkill).toBeDefined()
@@ -882,13 +883,11 @@ describe('agent config scan', () => {
     expect(scan.skills.some(skill => skill.name === 'builtin')).toBe(false)
 
     // 密钥字段只标 needsSecret。
-    const wolai = scan.mcp.find(server => server.name === 'wolai')
-    expect(wolai?.transport.type).toBe('stdio')
-    if (wolai?.transport.type === 'stdio') {
-      const token = wolai.transport.env?.find(item => item.key === 'WOLAI_TOKEN')
-      const base = wolai.transport.env?.find(item => item.key === 'WOLAI_BASE')
+    const localMcp = scan.mcp.find(server => server.name === 'local')
+    expect(localMcp?.transport.type).toBe('stdio')
+    if (localMcp?.transport.type === 'stdio') {
+      const token = localMcp.transport.env?.find(item => item.key === 'TOKEN')
       expect(token?.value).toEqual({ needsSecret: true })
-      expect(base?.value).toEqual({ literal: 'https://wolai.example' })
     }
     const remote = scan.mcp.find(server => server.name === 'remote')
     if (remote?.transport.type === 'http') {
@@ -951,7 +950,7 @@ describe('agent config model test', () => {
       name: 'magpie',
       baseUrl: base,
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main' },
+      defaultModels: { opencode: 'group/main' },
     }
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
@@ -972,7 +971,7 @@ describe('agent config model test', () => {
       name: 'magpie',
       baseUrl: base,
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main' },
+      defaultModels: { opencode: 'group/main' },
     }
     const { manager } = makeManager({ root })
     await manager.apply({ deliveryId: 'd1', config, secrets: { 'magpie-key': 'SENTINEL-KEY' } })
@@ -1008,11 +1007,10 @@ describe('agent config model test', () => {
           name: 'alt',
           baseUrl: base,
           keySecret: { secretId: 'alt-key' },
-          models: { claude: [{ id: 'alt-sonnet' }] },
+          models: { codex: [{ id: 'alt-sonnet' }] },
         },
       ],
       engineAuth: {
-        claude: { mode: 'subscription', defaultModel: 'claude-sonnet-4-6' },
         codex: { mode: 'subscription' },
         opencode: { mode: 'provider', providerId: 'alt', defaultModel: 'alt-sonnet' },
       },
@@ -1033,15 +1031,6 @@ describe('agent config model test', () => {
     const altTest = await manager.modelTest('alt')
     expect(altTest.ok).toBe(true)
     expect(seenAuths).toEqual(['KEY-ALT'])
-
-    // Claude / Codex 订阅模式：无需 provider 密钥也可 resolve，并软链本机凭据
-    const claudeRuntime = await manager.resolve('claude')
-    expect('unavailable' in claudeRuntime).toBe(false)
-    if (!('unavailable' in claudeRuntime)) {
-      expect(claudeRuntime.authMode).toBe('subscription')
-      const credsContent = await readFile(join(claudeRuntime.configDir, '.credentials.json'), 'utf8')
-      expect(credsContent).toContain('claudeAiOauth')
-    }
 
     const codexRuntime = await manager.resolve('codex')
     expect('unavailable' in codexRuntime).toBe(false)
@@ -1115,7 +1104,6 @@ describe('agent config model test', () => {
     const { manager } = makeManager({ root, engines, system })
     const config = makeConfig(1, {
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
         dsh: { enabled: true },
@@ -1148,7 +1136,6 @@ describe('agent config model test', () => {
     const config = makeConfig(76, {
       instructions: { text: { blob: blobSha, size: blobContent.byteLength } },
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
         dsh: { enabled: true },

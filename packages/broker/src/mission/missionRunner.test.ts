@@ -740,7 +740,7 @@ describe('MissionRunner deterministic DAG engine', () => {
         await ensureChatDir(root, chatId)
         await writeChatMeta(root, {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           mode: 'bypassPermissions',
           kind: 'task',
           cwd: '/repo/starhive',

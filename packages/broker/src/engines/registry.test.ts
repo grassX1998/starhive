@@ -32,13 +32,13 @@ describe('createEngineRegistry', () => {
           sha512: VALID_HEX_SHA512,
         })
       }
-      if (url.includes('claude')) {
-        return jsonResponse({ 'dist-tags': { latest: '2.2.0' } })
+      if (url.includes('opencode')) {
+        return jsonResponse({ 'dist-tags': { latest: '1.9.0' } })
       }
       if (url.includes('codex')) {
         return new Response('upstream error', { status: 502 })
       }
-      return jsonResponse({ 'dist-tags': { latest: '1.9.0' } })
+      return jsonResponse({ 'dist-tags': { latest: '2.2.0' } })
     }
 
     const registry = createEngineRegistry({
@@ -49,7 +49,6 @@ describe('createEngineRegistry', () => {
     expect(res.checkedAt).toBe('2026-12-04T08:00:00.000Z')
     const byEngine = new Map(res.engines.map(item => [item.engine, item]))
     expect(byEngine.get('agy')?.latestVersion).toBe('1.6.2')
-    expect(byEngine.get('claude')?.latestVersion).toBe('2.2.0')
     expect(byEngine.get('codex')?.error).toContain('HTTP 502')
     expect(byEngine.get('opencode')?.latestVersion).toBe('1.9.0')
   })

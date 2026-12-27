@@ -177,7 +177,7 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
     })
     state = chatReducer(state, {
