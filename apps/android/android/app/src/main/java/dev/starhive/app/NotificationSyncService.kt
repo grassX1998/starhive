@@ -420,6 +420,7 @@ class NotificationSyncService : Service() {
     }
 
     private fun handleDeviceRevoked() {
+        runCatching { app.fcmPushRegistrar.unregisterOnLogoutOrRevocation(app) }
         upstreamCookies.clear()
         activeNode = null
         NotificationWatchdogWorker.cancel(applicationContext)

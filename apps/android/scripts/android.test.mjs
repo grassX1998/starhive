@@ -193,7 +193,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(manifest).toContain('android.intent.action.BOOT_COMPLETED')
     expect(manifest).toContain('android.intent.action.MY_PACKAGE_REPLACED')
     expect(manifest).toContain('android:name=".ApkInstallResultReceiver"')
-    expect(manifest).not.toContain('com.google.firebase')
+    expect(manifest).toContain('android:name=".StarhiveFcmService"')
+    expect(manifest).not.toContain('firebase.analytics')
+    expect(manifest).not.toContain('firebase.crashlytics')
 
     const portraitKt = readFileSync(join(kotlinDir, 'PortraitCaptureActivity.kt'), 'utf8')
     expect(portraitKt).toContain('class PortraitCaptureActivity : CaptureActivity()')
@@ -999,5 +1001,26 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(() =>
       verifyArchiveElf16kAlignment(missingSoAar, { requiredEntrySuffix: 'arm64-v8a/libgojni.so' }),
     ).toThrow(/arm64-v8a\/libgojni\.so/)
+  })
+
+  it('conditionally applies google-services plugin and supports optional CI Base64 injection with cleanup', () => {
+    const appGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')
+    expect(appGradle).toContain('firebase-messaging-ktx')
+    expect(appGradle).toMatch(/if\s*\(\s*file\(['"]google-services\.json['"]\)\.exists\(\)\s*\)/)
+    expect(appGradle).toContain("apply plugin: 'com.google.gms.google-services'")
+
+    const manifest = readFileSync(
+      join(androidDir, 'android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    )
+    expect(manifest).toContain('android:name=".StarhiveFcmService"')
+    expect(manifest).toContain('com.google.firebase.MESSAGING_EVENT')
+
+    const releaseYml = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseYml).toContain('ANDROID_GOOGLE_SERVICES_JSON_B64')
+    expect(releaseYml).toContain('GOOGLE_SERVICES_PATH="apps/android/android/app/google-services.json"')
+    expect(releaseYml).toMatch(/trap\s+'rm -f .*\$GOOGLE_SERVICES_PATH/)
+
+    expect(existsSync(join(androidDir, 'android/app/google-services.json'))).toBe(false)
   })
 })

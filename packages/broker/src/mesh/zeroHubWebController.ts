@@ -12,6 +12,10 @@ import type { EngineRegistryService } from '../engines/registry.js'
 import type { Logger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import {
+  applyDevicePushEndpointDelete,
+  applyDevicePushEndpointUpdate,
+} from '../workspace/devicePushEndpoint.js'
 import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
@@ -303,6 +307,18 @@ export function createZeroHubWebController(
       }
     },
 
+    async setDevicePushToken(deviceId, body) {
+      const { endpoint, delta } = applyDevicePushEndpointUpdate(workspace.store, deviceId, body)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      return { ok: true, kind: endpoint.kind, updatedAt: endpoint.updatedAt }
+    },
+
+    async deleteDevicePushToken(deviceId) {
+      const { delta } = applyDevicePushEndpointDelete(workspace.store, deviceId)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      return { ok: true }
+    },
+
     getDeviceEngines: deviceId => orchestrator.getDeviceEngines(deviceId),
     updateDeviceEnginePolicy: (deviceId, policy) => orchestrator.setDevicePolicy(deviceId, policy),
     ensureDeviceEngine: (deviceId, engine) => orchestrator.ensure(deviceId, engine),
@@ -456,6 +472,8 @@ export function createDelegatingZeroHubWebController(
     rejectWorkspaceJoin: (requestId, reason) => requireCtrl().rejectWorkspaceJoin(requestId, reason),
     revokeWorkspaceMember: (deviceId, reason) => requireCtrl().revokeWorkspaceMember(deviceId, reason),
     renameDevice: (deviceId, name) => requireMethod('renameDevice')(deviceId, name),
+    setDevicePushToken: (deviceId, body) => requireMethod('setDevicePushToken')(deviceId, body),
+    deleteDevicePushToken: deviceId => requireMethod('deleteDevicePushToken')(deviceId),
     getAgentConfig: () => requireMethod('getAgentConfig')(),
     putAgentConfig: body => requireMethod('putAgentConfig')(body),
     putAgentConfigSecret: (secretId, value) => requireMethod('putAgentConfigSecret')(secretId, value),

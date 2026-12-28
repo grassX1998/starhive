@@ -280,6 +280,10 @@ class LocalProxyServer(
     /** Wipes workspace + embedded tsnet state + rotates device identity so a revoked client can re-pair cleanly. */
     fun handleRevocation(reason: String) {
         pairingClient.cancelPairing()
+        runCatching {
+            val app = StarhiveApplication.from(context)
+            app.fcmPushRegistrar.unregisterOnLogoutOrRevocation(app)
+        }
         upstreamCookies.clear()
         activeNode = null
         runCatching { tsnetController?.stopAndWipeState() }

@@ -533,6 +533,7 @@ export class WorkspaceRuntime {
 
   async acceptJoinRequest(request: SignedJoinRequest): Promise<void> {
     const { delta } = this.store.acceptJoinRequest(request)
+    this.emitStateChanged(delta, null)
     await this.syncEngine.broadcastLocalDelta(delta)
   }
 

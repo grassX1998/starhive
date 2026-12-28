@@ -600,11 +600,20 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_GOOGLE_SERVICES_JSON_B64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}
         shell: bash
         run: |
           umask 077
           KEYSTORE_TMP="$RUNNER_TEMP/starhive-release.jks"
-          trap 'rm -f "$KEYSTORE_TMP"' EXIT
+          GOOGLE_SERVICES_PATH="apps/android/android/app/google-services.json"
+          trap 'rm -f "$KEYSTORE_TMP" "$GOOGLE_SERVICES_PATH"' EXIT
+          if [ -n "$ANDROID_GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$ANDROID_GOOGLE_SERVICES_JSON_B64" | base64 -d > "$GOOGLE_SERVICES_PATH"
+            chmod 600 "$GOOGLE_SERVICES_PATH"
+            echo "Injected optional google-services.json for FCM wakeup build"
+          else
+            echo "ANDROID_GOOGLE_SERVICES_JSON_B64 not set; building Android APK without google-services.json (WorkManager fallback enabled)"
+          fi
           ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android --signing-pub-key "$RUNNER_TEMP/release-signing.pub.pem" --skip-web-build)
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
             if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then

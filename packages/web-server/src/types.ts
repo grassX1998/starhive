@@ -39,6 +39,9 @@ import type {
   DeviceCap,
   DeviceEnginesResponse,
   DeviceLoginChallengeResponse,
+  DevicePushTokenDeleteResponse,
+  DevicePushTokenPutRequest,
+  DevicePushTokenPutResponse,
   DeviceSummary,
   EngineAutoUpdateRunResponse,
   EngineAutoUpdateStatusResponse,
@@ -198,6 +201,11 @@ export interface ZeroHubWebController {
   rejectWorkspaceJoin(requestId: string, reason?: string): Promise<WorkspaceRejectJoinResponse>
   revokeWorkspaceMember(deviceId: string, reason?: string): Promise<WorkspaceRevokeMemberResponse>
   renameDevice?(deviceId: string, name: string | null): Promise<RenameDeviceResponse>
+  setDevicePushToken?(
+    deviceId: string,
+    body: DevicePushTokenPutRequest,
+  ): Promise<DevicePushTokenPutResponse>
+  deleteDevicePushToken?(deviceId: string): Promise<DevicePushTokenDeleteResponse>
 
   getAgentConfig?(): AgentConfigGetResponse
   putAgentConfig?(
