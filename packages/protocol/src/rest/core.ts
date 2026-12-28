@@ -377,3 +377,32 @@ export const renameDeviceResponseSchema = z.object({
 })
 
 export type RenameDeviceResponse = z.infer<typeof renameDeviceResponseSchema>
+
+/** POST /api/devices/self/push-token：已配对客户端注册或刷新 FCM Registration Token（严禁回显或打印 token）。 */
+export const devicePushTokenPutRequestSchema = z
+  .object({
+    kind: z.literal('fcm'),
+    token: z
+      .string()
+      .min(1)
+      .max(4096)
+      .refine(value => !/[\r\n\0\s]/.test(value), {
+        message: 'push token must not contain whitespace or control characters',
+      }),
+  })
+  .strict()
+
+export type DevicePushTokenPutRequest = z.infer<typeof devicePushTokenPutRequestSchema>
+
+export const devicePushTokenPutResponseSchema = z.object({
+  ok: z.literal(true),
+  kind: z.literal('fcm'),
+  updatedAt: timestampSchema,
+})
+
+export type DevicePushTokenPutResponse = z.infer<typeof devicePushTokenPutResponseSchema>
+
+/** DELETE /api/devices/self/push-token：已配对客户端登出/吊销前主动清除推送端点。 */
+export const devicePushTokenDeleteResponseSchema = okResponseSchema
+
+export type DevicePushTokenDeleteResponse = z.infer<typeof devicePushTokenDeleteResponseSchema>

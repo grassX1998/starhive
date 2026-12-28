@@ -18,7 +18,9 @@ import {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
+import { FcmWakeupSender, isHighPriorityBotEventForWakeup } from '../push/fcmWakeupSender.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { listActiveDevicePushEndpoints } from '../workspace/devicePushEndpoint.js'
 import type {
   BrokerDirectReleaseService,
   PeerAutoUpdateTransport,
@@ -89,6 +91,7 @@ export class LocalWebService implements WebConfigController {
   private readonly pool: MtlsPeerPool
   private readonly router: MeshPeerRouter
   private readonly uiHub: MeshUiHub
+  private readonly fcmWakeupSender: FcmWakeupSender | null = null
   private readonly engineRuntime: ZeroHubEngineRuntime | null = null
   private readonly unsubscribeReleaseSync: (() => void) | null = null
   private config: NodeWebConfig
@@ -180,7 +183,10 @@ export class LocalWebService implements WebConfigController {
         uiHubRef?.taskSetupProgress(deviceId, body),
       onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
         uiHubRef?.taskRemoteStatus(deviceId, body),
-      onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => uiHubRef?.botEvent(deviceId, body),
+      onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => {
+        uiHubRef?.botEvent(deviceId, body)
+        if (isHighPriorityBotEventForWakeup(body.event)) void this.fcmWakeupSender?.notifyHighPriorityAttention()
+      },
       onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
         uiHubRef?.enginesStatus(deviceId, body.engines),
       onProjectsChanged: (
@@ -253,7 +259,12 @@ export class LocalWebService implements WebConfigController {
 
     const botReg = wsRuntime !== null ? new WorkspaceBotRegistryService(wsRuntime) : null
     if (wsRuntime !== null && botReg !== null) {
-      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }) }) } })
+      wsRuntime.addListeners({
+        onStateChanged: delta => {
+          uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }) })
+          if ((delta.ns3?.requests?.length ?? 0) > 0) void this.fcmWakeupSender?.notifyHighPriorityAttention()
+        },
+      })
     }
     this.uiHub = new MeshUiHub({
       router: this.router,
@@ -266,6 +277,11 @@ export class LocalWebService implements WebConfigController {
     })
     uiHubRef = this.uiHub
     if (wsRuntime !== null) {
+      this.fcmWakeupSender = new FcmWakeupSender({
+        root: options.root, workspaceId: wsRuntime.workspaceId, logger: this.logger,
+        listEndpoints: () => listActiveDevicePushEndpoints(wsRuntime.store),
+        isDeviceActiveOnUi: deviceId => this.uiHub.hasActiveDeviceConnection(deviceId),
+      })
       this.engineRuntime = createZeroHubEngineRuntime({
         workspace: wsRuntime, router: this.router, agentConfig: options.workspaceAgentConfig ?? null,
         directReleases: options.directReleases ?? null, uiHub: this.uiHub,
@@ -292,47 +308,25 @@ export class LocalWebService implements WebConfigController {
     }
   }
 
-  get peerPool(): MtlsPeerPool {
-    return this.pool
-  }
-
-  get peerRouter(): MeshPeerRouter {
-    return this.router
-  }
-
-  get activePort(): number {
-    return this.boundPort
-  }
-
-  get isRunning(): boolean {
-    return this.server !== null
-  }
+  get peerPool(): MtlsPeerPool { return this.pool }
+  get peerRouter(): MeshPeerRouter { return this.router }
+  get activePort(): number { return this.boundPort }
+  get isRunning(): boolean { return this.server !== null }
 
   getConfig(): { config: NodeWebConfig; urls: string[] } {
     const effectivePort =
       this.ephemeralFallback && this.boundPort > 0
         ? this.boundPort
-        : this.config.port > 0
-          ? this.config.port
-          : this.boundPort > 0
-            ? this.boundPort
-            : DEFAULT_WEB_PORT
-    return {
-      config: { ...this.config, port: effectivePort },
-      urls: this.currentUrls(),
-    }
+        : this.config.port > 0 ? this.config.port : this.boundPort > 0 ? this.boundPort : DEFAULT_WEB_PORT
+    return { config: { ...this.config, port: effectivePort }, urls: this.currentUrls() }
   }
 
   onDirectoryUpdated(doc: PeerDirectoryDocument): void {
     this.pool.syncDirectory(doc)
-    for (const summary of this.router.listSummaries()) {
-      this.uiHub.deviceStatus(summary)
-    }
+    for (const summary of this.router.listSummaries()) this.uiHub.deviceStatus(summary)
   }
 
-  reloadTls(material: DeviceTlsMaterial): void {
-    this.server?.reloadTls(material)
-  }
+  reloadTls(material: DeviceTlsMaterial): void { this.server?.reloadTls(material) }
 
   /** Tailnet 网卡晚就绪或 IP 变更时，仅在 `bind === 'tailnet'` 且非临时回环兜底态下动态补绑并更新 `boundHosts`。 */
   syncTailnetIp(tailnetIp?: string): Promise<void> {

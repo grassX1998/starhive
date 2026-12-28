@@ -117,6 +117,27 @@ export class MeshUiHub {
     return this.connections.size
   }
 
+  /** 判断指定设备当前是否存在活跃的 `/ws/ui` 实时连接（用于 FCM 唤醒抑制，避免重复打扰）。 */
+  hasActiveDeviceConnection(deviceId: string): boolean {
+    for (const conn of this.connections) {
+      if (!conn.closed && conn.ws.readyState === WS_OPEN && conn.principal?.kind === 'device' && conn.principal.id === deviceId) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** 返回当前持有活跃 `/ws/ui` 连接的设备 ID 集合。 */
+  listActiveUiDeviceIds(): ReadonlySet<string> {
+    const ids = new Set<string>()
+    for (const conn of this.connections) {
+      if (!conn.closed && conn.ws.readyState === WS_OPEN && conn.principal?.kind === 'device') {
+        ids.add(conn.principal.id)
+      }
+    }
+    return ids
+  }
+
   channelCount(): number {
     return this.terminals.channelCount()
   }

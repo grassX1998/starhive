@@ -15,7 +15,9 @@ apps/android/android/app/libs/*.aar
 apps/android/android/app/libs/*.jar
 apps/android/android/app/libs/*.input-sha256
 apps/android/android/app/src/main/assets/public/
+apps/android/android/app/google-services.json
 apps/android/android/.gradle/
+fcm-service-account.json
 .env
 .env.local
 .env.*.local

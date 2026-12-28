@@ -44,6 +44,9 @@ class StarhiveApplication : Application() {
     lateinit var powerModeController: PowerModeController
         private set
 
+    lateinit var fcmPushRegistrar: FcmPushRegistrar
+        private set
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var powerReceiver: BroadcastReceiver? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,6 +59,7 @@ class StarhiveApplication : Application() {
         super.onCreate()
         vault = IdentityVault(applicationContext)
         dedupeStore = ConfirmationDedupeStore(applicationContext)
+        fcmPushRegistrar = FcmPushRegistrar(applicationContext)
         tsnetController = TsnetController(vault, applicationContext)
         tsnetController.setNetworkInterfacesProvider {
             collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
@@ -89,6 +93,7 @@ class StarhiveApplication : Application() {
         registerNetworkRoamingCallback()
         if (vault.isPaired()) {
             ensureNetworkReadyPreferringLan()
+            fcmPushRegistrar.syncRegistrationAsync(this)
         }
     }
 
@@ -128,6 +133,9 @@ class StarhiveApplication : Application() {
         foregroundActivities.incrementAndGet()
         if (::powerModeController.isInitialized) {
             powerModeController.onForeground()
+        }
+        if (::fcmPushRegistrar.isInitialized && vault.isPaired() && !fcmPushRegistrar.isHealthyRegistered()) {
+            fcmPushRegistrar.syncRegistrationAsync(this)
         }
     }
 

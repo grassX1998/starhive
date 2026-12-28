@@ -101,6 +101,11 @@ dependencies {
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'com.google.zxing:core:3.5.3'
 
+    // Optional GMS / FCM zero-plaintext wakeup (runtime-probed; gracefully degrades when GMS or google-services.json is absent)
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging-ktx'
+    implementation 'com.google.android.gms:play-services-base:18.5.0'
+
     // Embedded userspace tsnet AAR (built by apps/android/scripts/build-tsnet-aar.mjs; optional for pure JVM tests)
     def tsnetAarFile = file('libs/tsnet-go.aar')
     if (tsnetAarFile.exists()) {
@@ -109,4 +114,10 @@ dependencies {
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+}
+
+// Conditionally apply google-services plugin ONLY when google-services.json is present,
+// so open-source / local / CI builds without Firebase credentials never fail.
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
 }

@@ -63,8 +63,8 @@ const FORBIDDEN_FILE_PATTERNS = [
   },
   {
     id: 'sensitive-file-credentials',
-    re: /(?:^|\/)(?:credentials\.json|admin-token|headscale-api-key|recovery-phrase\.txt)$/i,
-    message: '禁止提交运行时凭证或恢复短语文件',
+    re: /(?:^|\/)(?:credentials\.json|admin-token|headscale-api-key|recovery-phrase\.txt|google-services\.json|fcm-service-account\.json)$/i,
+    message: '禁止提交运行时凭证、Firebase 配置文件或恢复短语文件',
   },
 ]
 

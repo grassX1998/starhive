@@ -135,6 +135,17 @@ export interface SignedRecord<T> {
 // NS1: Membership & Trust
 // ---------------------------------------------------------------------------
 
+/** 设备推送唤醒端点（仅保存无业务明文唤醒通道凭据，严禁在日志或前端接口打印 token）。 */
+export const devicePushEndpointSchema = z
+  .object({
+    kind: z.literal('fcm'),
+    token: z.string().min(1).max(4096),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type DevicePushEndpoint = z.infer<typeof devicePushEndpointSchema>
+
 export const memberRecordSchema = z
   .object({
     workspaceId: workspaceIdSchema,
@@ -146,6 +157,7 @@ export const memberRecordSchema = z
     label: nonEmptyStringSchema,
     approvedAt: timestampSchema,
     approvedBy: nonEmptyStringSchema,
+    pushEndpoint: devicePushEndpointSchema.optional(),
     hlc: hlcSchema,
   })
   .strict()
