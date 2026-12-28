@@ -626,6 +626,14 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             },
+            onNotifyForeground = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnForeground==='function')window.__starhiveAndroidOnForeground();}catch(_){}",
+                        null,
+                    )
+                }
+            },
             onDisconnectWebSockets = {
                 if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
             },

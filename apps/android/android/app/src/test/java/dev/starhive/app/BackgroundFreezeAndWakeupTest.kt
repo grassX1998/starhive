@@ -17,6 +17,8 @@ class BackgroundFreezeAndWakeupTest {
     @Test
     fun webViewFreezeDelaysFiveSecondsCancelsOnQuickReturnAndRestoresAfterFreeze() {
         var bgNotifyCount = 0
+        var fgNotifyCount = 0
+        val events = ArrayList<String>()
         var disconnectCount = 0
         var freezeCount = 0
         var unfreezeCount = 0
@@ -37,10 +39,23 @@ class BackgroundFreezeAndWakeupTest {
                     }
                 }
             },
-            onNotifyBackground = { bgNotifyCount += 1 },
+            onNotifyBackground = {
+                bgNotifyCount += 1
+                events.add("bg")
+            },
+            onNotifyForeground = {
+                fgNotifyCount += 1
+                events.add("fg")
+            },
             onDisconnectWebSockets = { disconnectCount += 1 },
-            onFreezeWebView = { freezeCount += 1 },
-            onUnfreezeWebView = { unfreezeCount += 1 },
+            onFreezeWebView = {
+                freezeCount += 1
+                events.add("freeze")
+            },
+            onUnfreezeWebView = {
+                unfreezeCount += 1
+                events.add("unfreeze")
+            },
             onNotifyTrimMemory = { level -> trimLevels.add(level) },
             onCloseIdleConnections = { closeIdleCount += 1 },
         )
@@ -56,6 +71,7 @@ class BackgroundFreezeAndWakeupTest {
 
         controller.onForeground()
         assertEquals(1, cancelledCount)
+        assertEquals(1, fgNotifyCount)
         assertFalse(controller.hasPendingFreeze)
         assertFalse(controller.isFrozen)
         assertEquals(0, disconnectCount)
@@ -73,12 +89,15 @@ class BackgroundFreezeAndWakeupTest {
         assertEquals(1, disconnectCount)
         assertEquals(1, freezeCount)
 
-        // 3. Return to foreground after freeze: unfreezes exactly once
+        // 3. Return to foreground after freeze: unfreezes first, then notifies JS foreground
         controller.onForeground()
         assertFalse(controller.isFrozen)
         assertEquals(1, unfreezeCount)
+        assertEquals(2, fgNotifyCount)
+        assertEquals(listOf("bg", "fg", "bg", "freeze", "unfreeze", "fg"), events)
         controller.onForeground()
         assertEquals(1, unfreezeCount)
+        assertEquals(3, fgNotifyCount)
 
         // 4. onTrimMemory ignores RUNNING_MODERATE (5) and releases on RUNNING_LOW (10) & UI_HIDDEN (20)
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_MODERATE)

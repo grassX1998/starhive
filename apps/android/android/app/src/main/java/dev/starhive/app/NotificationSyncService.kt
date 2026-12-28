@@ -63,7 +63,9 @@ class NotificationSyncService : Service() {
         /** Reconciles both [NotificationSyncService] and [NotificationWatchdogWorker] with settings & pairing. */
         fun syncWithSettings(context: Context): Boolean {
             val app = runCatching { StarhiveApplication.from(context) }.getOrNull() ?: return false
-            val enabled = app.dedupeStore.getSettings().backgroundSyncEnabled && app.vault.isPaired()
+            val enabled = app.dedupeStore.getSettings().backgroundSyncEnabled &&
+                app.vault.isPaired() &&
+                app.powerModeController.shouldPrewarmForegroundServiceInL2()
             NotificationWatchdogWorker.syncWithSettings(context)
             return if (enabled) {
                 start(context)
@@ -71,6 +73,19 @@ class NotificationSyncService : Service() {
                 stop(context)
                 false
             }
+        }
+
+        /**
+         * Decides how `onEnterL1` should handle `NotificationSyncService` without violating
+         * Android 12+ background `startForegroundService()` restrictions.
+         */
+        internal fun evaluateL1FgsAction(
+            isServiceRunning: Boolean,
+            isAppInForeground: Boolean,
+        ): L1KeepAliveOutcome {
+            if (isServiceRunning) return L1KeepAliveOutcome.ALREADY_RUNNING
+            if (isAppInForeground) return L1KeepAliveOutcome.STARTED_IN_FOREGROUND
+            return L1KeepAliveOutcome.BLOCKED_IN_BACKGROUND
         }
 
         internal fun buildWsPathWithFeatures(): String = "/ws/ui?features=bot.v1&mode=bg"
@@ -144,6 +159,12 @@ class NotificationSyncService : Service() {
             }
             return posted
         }
+    }
+
+    internal enum class L1KeepAliveOutcome {
+        ALREADY_RUNNING,
+        STARTED_IN_FOREGROUND,
+        BLOCKED_IN_BACKGROUND,
     }
 
     internal enum class ConnectPrecondition {

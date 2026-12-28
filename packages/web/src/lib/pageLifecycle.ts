@@ -6,6 +6,8 @@
  * - 为全局定时器 Hook 与 `BotPageSandbox` iframe 回收提供零依赖订阅接口。
  */
 
+import { getClientBridge } from './clientBridge'
+
 interface BatteryManagerLike {
   charging: boolean
   level: number
@@ -15,6 +17,7 @@ interface BatteryManagerLike {
 
 interface LifecycleWindow extends Window {
   __starhiveAndroidOnBackground?: () => void
+  __starhiveAndroidOnForeground?: () => void
   __starhiveAndroidOnTrimMemory?: (level: number) => void
   __starhiveSetLowPowerMode?: (enabled: boolean) => void
 }
@@ -28,6 +31,7 @@ const visibilityListeners = new Set<VisibilityListener>()
 const trimMemoryListeners = new Set<TrimMemoryListener>()
 
 let initialized = false
+let activeCleanup: (() => void) | null = null
 let androidBackgroundForced = false
 let manualLowPower: boolean | null = null
 let batteryLowPower = false
@@ -134,8 +138,10 @@ function bindBatteryMonitor(): void {
     .catch(() => undefined)
 }
 
-export function initPageLifecycle(): void {
-  if (initialized || typeof window === 'undefined' || typeof document === 'undefined') return
+export function initPageLifecycle(): () => void {
+  if (initialized || typeof window === 'undefined' || typeof document === 'undefined') {
+    return activeCleanup ?? (() => undefined)
+  }
   initialized = true
   lastHidden = computePageHidden()
   syncDocumentAttrs()
@@ -164,6 +170,11 @@ export function initPageLifecycle(): void {
     notifyPageBackground()
     prevOnBg?.()
   }
+  const prevOnFg = win.__starhiveAndroidOnForeground
+  win.__starhiveAndroidOnForeground = () => {
+    notifyPageForeground()
+    prevOnFg?.()
+  }
   const prevOnTrim = win.__starhiveAndroidOnTrimMemory
   win.__starhiveAndroidOnTrimMemory = (level: number) => {
     notifyTrimMemory(level)
@@ -173,7 +184,33 @@ export function initPageLifecycle(): void {
     setLowPowerMode(enabled)
   }
 
+  const unsubAppResume = getClientBridge().onAppResume(() => {
+    notifyPageForeground()
+  })
+
   bindBatteryMonitor()
+
+  const cleanup = (): void => {
+    document.removeEventListener('visibilitychange', handleVisibility)
+    window.removeEventListener('pagehide', handlePageHide)
+    window.removeEventListener('pageshow', handlePageShow)
+    unsubAppResume()
+    if (prevOnBg !== undefined) win.__starhiveAndroidOnBackground = prevOnBg
+    else delete win.__starhiveAndroidOnBackground
+    if (prevOnFg !== undefined) win.__starhiveAndroidOnForeground = prevOnFg
+    else delete win.__starhiveAndroidOnForeground
+    if (prevOnTrim !== undefined) win.__starhiveAndroidOnTrimMemory = prevOnTrim
+    else delete win.__starhiveAndroidOnTrimMemory
+    delete win.__starhiveSetLowPowerMode
+    initialized = false
+    activeCleanup = null
+  }
+  activeCleanup = cleanup
+  return cleanup
+}
+
+export function disposePageLifecycle(): void {
+  activeCleanup?.()
 }
 
 export function resetPageLifecycleForTest(): void {

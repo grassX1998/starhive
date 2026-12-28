@@ -120,6 +120,19 @@ class PowerModeController(
     fun hasPendingIdleDowngradeTimer(): Boolean = synchronized(lock) { cancelIdleDowngradeTimer != null }
 
     /**
+     * Whether `NotificationSyncService` should be proactively started/kept alive while in
+     * `L2_FOREGROUND` (when Android 12+ foreground FGS start exemption is active), so that:
+     * 1. `NotificationSyncStateMachine` continuously syncs `runningTasksCount` before backgrounding;
+     * 2. Entering `L1_LOW_POWER_LIVE` after the 20s background grace period never requires an
+     *    illegal background `startForegroundService()` call.
+     */
+    fun shouldPrewarmForegroundServiceInL2(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        if (!isBackgroundSyncEnabledProvider()) return false
+        mode != PowerMode.EXTREME
+    }
+
+    /**
      * Returns whether background FGS (`NotificationSyncService`) should be kept alive right now
      * when the app is in background (used by `NotificationWatchdogWorker` and `BootCompletedReceiver`).
      */
@@ -226,6 +239,23 @@ class PowerModeController(
                 null
             } else {
                 null
+            }
+        }
+        action?.invoke()
+    }
+
+    /**
+     * Gracefully degrades from `L1_LOW_POWER_LIVE` to `L0_DEEP_SLEEP` when the FGS is not
+     * running and cannot be legally started from background (Android 12+ restriction).
+     */
+    fun onForegroundServiceUnavailable() {
+        val action: (() -> Unit)? = synchronized(lock) {
+            ensureLoadedLocked()
+            if (foreground || tier != PowerTier.L1_LOW_POWER_LIVE) {
+                null
+            } else {
+                cancelIdleDowngradeLocked()
+                transitionToLocked(PowerTier.L0_DEEP_SLEEP)
             }
         }
         action?.invoke()

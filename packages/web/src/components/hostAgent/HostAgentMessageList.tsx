@@ -9,11 +9,7 @@ import { useVisibleRelativeClock } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
-import {
-  computeMessageListWindow,
-  MESSAGE_LIST_WINDOW_STEP,
-  MESSAGE_LIST_WINDOW_THRESHOLD,
-} from '../../lib/messageListWindow'
+import { useMessageListWindow } from '../../lib/messageListWindow'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
@@ -142,7 +138,11 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     () => (props.activeTasks === undefined ? undefined : new Map(props.activeTasks.map(t => [t.chatId, t]))),
     [props.activeTasks],
   )
-  const [visibleCount, setVisibleCount] = useState(MESSAGE_LIST_WINDOW_THRESHOLD)
+  const sessionKey = `${props.deviceId}\0${props.scopeKind}\0${props.baseDir ?? ''}\0${props.title}`
+  const blockKeys = useMemo(
+    () => groupedBlocks.map(b => (b.kind === 'activities' ? `act-${b.key}` : `entry-${b.entry.seq}`)),
+    [groupedBlocks],
+  )
   const requiredBlockIndex = useMemo(() => {
     if (props.highlightedSeq === undefined || props.highlightedSeq === null) return undefined
     const targetSeq = props.highlightedSeq
@@ -153,7 +153,11 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     )
     return idx >= 0 ? idx : undefined
   }, [groupedBlocks, props.highlightedSeq])
-  const windowSlice = computeMessageListWindow(groupedBlocks.length, visibleCount, requiredBlockIndex)
+  const { windowSlice, expandMore } = useMessageListWindow({
+    sessionKey,
+    blockKeys,
+    requiredIndex: requiredBlockIndex,
+  })
   const visibleBlocks =
     windowSlice.startIndex > 0 ? groupedBlocks.slice(windowSlice.startIndex) : groupedBlocks
   const latestEntryAt = props.entries[props.entries.length - 1]?.at
@@ -243,7 +247,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
   return (
     <div className="cmessages" role="log" aria-live="polite">
-      {props.hasMore ? (
+      {props.hasMore && windowSlice.hiddenCount === 0 ? (
         <div ref={props.olderSentinelRef} className={styles.historyBar}>
           <button
             type="button"
@@ -305,7 +309,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             type="button"
             className={styles.historyBtn}
             data-testid="host-agent-window-expand"
-            onClick={() => setVisibleCount(count => count + MESSAGE_LIST_WINDOW_STEP)}
+            onClick={expandMore}
           >
             显示更早 {windowSlice.hiddenCount} 条消息
           </button>
