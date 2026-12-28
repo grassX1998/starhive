@@ -511,7 +511,9 @@ export async function buildDrainedSteerResult(drained: {
         entry.replyTo.taskRef !== undefined
           ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）`
           : ''
-      parts.push(`【引用回复 #${entry.replyTo.replyToSeq}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
+      const lead =
+        entry.replyTo.replyToSeq !== undefined ? `引用回复 #${entry.replyTo.replyToSeq}` : '引用任务'
+      parts.push(`【${lead}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
     }
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {

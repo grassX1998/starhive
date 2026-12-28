@@ -110,14 +110,15 @@ async function buildReplyInjectionPrefix(
   board: HostAgentStateBoard,
 ): Promise<string> {
   const lines: string[] = ['【用户引用回复上下文】']
-  const original = deps.store.readTranscriptEntryBySeq(hostId, replyTo.replyToSeq)
-  const quotedText =
-    original !== null
-      ? safeSliceChars(extractEntryText(original), 1500)
-      : replyTo.quotedExcerpt
-  const timePart = original !== null ? ` · ${original.at}` : ''
-  lines.push(`- 引用历史消息 #${replyTo.replyToSeq}（${replyTo.quotedRole}${timePart}）：`)
-  lines.push(`  > ${quotedText.replace(/\n/g, '\n  > ')}`)
+  if (replyTo.replyToSeq !== undefined) {
+    const original = deps.store.readTranscriptEntryBySeq(hostId, replyTo.replyToSeq)
+    const quotedText = original !== null ? safeSliceChars(extractEntryText(original), 1500) : replyTo.quotedExcerpt
+    const timePart = original !== null ? ` · ${original.at}` : ''
+    lines.push(`- 引用历史消息 #${replyTo.replyToSeq}（${replyTo.quotedRole}${timePart}）：`)
+    lines.push(`  > ${quotedText.replace(/\n/g, '\n  > ')}`)
+  } else if (replyTo.quotedExcerpt.trim().length > 0) {
+    lines.push(`- 引用任务摘要：${replyTo.quotedExcerpt}`)
+  }
 
   if (replyTo.taskRef !== undefined) {
     const ref = replyTo.taskRef

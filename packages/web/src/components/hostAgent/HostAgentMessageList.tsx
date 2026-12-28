@@ -343,28 +343,28 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               data-entry-seq={entry.seq}
               className={`cmsg user${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
             >
-              {entry.replyTo !== undefined ? (
-                <button
-                  type="button"
-                  className={styles.quoteBlock}
-                  data-testid={`host-quote-ref-${entry.seq}`}
-                  title={`点击定位原消息 #${entry.replyTo.replyToSeq}`}
-                  onClick={() => props.onJumpToSeq?.(entry.replyTo!.replyToSeq)}
-                >
-                  <span className={styles.quoteHead}>
-                    <span>↩ 回复 #{entry.replyTo.replyToSeq}</span>
-                    {entry.replyTo.taskRef !== undefined ? (
-                      <span className={styles.quoteTaskPill}>
-                        {entry.replyTo.taskRef.deviceHostname !== undefined || entry.replyTo.taskRef.deviceId !== undefined
-                          ? `[${entry.replyTo.taskRef.deviceHostname ?? entry.replyTo.taskRef.deviceId}] `
-                          : ''}
-                        {basename(entry.replyTo.taskRef.projectPath)} · {entry.replyTo.taskRef.title}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className={styles.quoteExcerpt}>{entry.replyTo.quotedExcerpt}</span>
-                </button>
-              ) : null}
+              {entry.replyTo !== undefined ? (() => {
+                const { replyToSeq, taskRef, quotedExcerpt } = entry.replyTo
+                const quoteInner = (
+                  <>
+                    <span className={styles.quoteHead}>
+                      <span>{replyToSeq !== undefined ? `↩ 回复 #${replyToSeq}` : '↩ 引用任务'}</span>
+                      {taskRef !== undefined ? (
+                        <span className={styles.quoteTaskPill}>
+                          {taskRef.deviceHostname !== undefined || taskRef.deviceId !== undefined ? `[${taskRef.deviceHostname ?? taskRef.deviceId}] ` : ''}
+                          {basename(taskRef.projectPath)} · {taskRef.title}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className={styles.quoteExcerpt}>{quotedExcerpt}</span>
+                  </>
+                )
+                return replyToSeq !== undefined ? (
+                  <button type="button" className={styles.quoteBlock} data-testid={`host-quote-ref-${entry.seq}`} title={`点击定位原消息 #${replyToSeq}`} onClick={() => props.onJumpToSeq?.(replyToSeq)}>{quoteInner}</button>
+                ) : (
+                  <div className={styles.quoteBlock} data-testid={`host-quote-ref-${entry.seq}`}>{quoteInner}</div>
+                )
+              })() : null}
               {imgs.length > 0 ? (
                 <div className="cimages">
                   {imgs.map((att, idx) => (

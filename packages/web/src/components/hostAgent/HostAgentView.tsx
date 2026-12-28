@@ -129,9 +129,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   const reply = useHostAgentReply({
-    viewKey,
-    listRef: scroll.listRef,
-    composerRef,
+    viewKey, entries: state.entries, listRef: scroll.listRef, composerRef,
     loadHistoryAround: state.loadHistoryAround,
     ...(props.externalReply !== undefined ? { externalReply: props.externalReply } : {}),
     ...(props.externalJumpSeq !== undefined ? { externalJumpSeq: props.externalJumpSeq } : {}),

@@ -1410,4 +1410,60 @@ describe('HostAgentView', () => {
     expect(streamingEl.textContent).not.toContain('正在思考…')
     expect(streamingEl.querySelectorAll('.spin')).toHaveLength(1)
   })
+
+  it('无 replyToSeq 的任务引用在 Composer 与 MessageList 展示「↩ 引用任务」且不误引 #1', async () => {
+    const { connection, hostAgent } = createMockConnection({
+      entries: [
+        { seq: 1, at: '2026-04-20T00:00:00.000Z', kind: 'user', text: '无关的历史第一条消息' },
+        {
+          seq: 2,
+          at: '2026-04-20T00:01:00.000Z',
+          kind: 'user',
+          text: '按这个调研继续推进',
+          replyTo: {
+            quotedExcerpt: '调研完成卡片 A',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-report', title: '调研完成卡片 A', projectPath: '/workspace/starhive' },
+          },
+        },
+      ],
+    })
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="dev-box"
+        connection={connection as unknown as UiConnection}
+        connectionOpen
+        onToast={vi.fn()}
+        externalReply={{
+          seq: 1,
+          replyTo: {
+            quotedExcerpt: '调研完成卡片 A',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-report', title: '调研完成卡片 A', projectPath: '/workspace/starhive' },
+          },
+        }}
+      />,
+    )
+
+    const banner = await screen.findByTestId('host-reply-banner')
+    expect(banner.textContent).toContain('↩ 引用任务')
+    expect(banner.textContent).not.toContain('#1')
+
+    const quote = await screen.findByTestId('host-quote-ref-2')
+    expect(quote.tagName).toBe('DIV')
+    expect(quote.textContent).toContain('↩ 引用任务')
+    expect(quote.textContent).not.toContain('#1')
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '请按任务继续' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(hostAgent.send).toHaveBeenCalled())
+    const sentReplyTo = (hostAgent.send.mock.calls[0] as unknown[] | undefined)?.[4] as { replyToSeq?: number; taskRef?: { chatId: string } }
+    expect(sentReplyTo.replyToSeq).toBeUndefined()
+    expect(sentReplyTo.taskRef?.chatId).toBe('task-no-report')
+  })
 })
