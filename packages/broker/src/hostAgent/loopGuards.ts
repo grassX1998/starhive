@@ -148,7 +148,7 @@ export function enforceLoopStepBudget(
     const availForLatest = Math.max(256, hardBudgetTokens - otherTokens)
     const perBlockChars = Math.max(
       120,
-      Math.floor(((availForLatest / latest.results.length) - 24) / 0.75),
+      Math.floor(((availForLatest / latest.results.length) - 24) / 1.6),
     )
     workingMessages[workingMessages.length - 1] = {
       role: 'user_tool_results',

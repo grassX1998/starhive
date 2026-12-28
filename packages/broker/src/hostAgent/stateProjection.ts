@@ -445,7 +445,7 @@ export function renderLayer2LiveStateBoard(input: {
     const recentDigests = archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
     lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
     for (const item of recentDigests) {
-      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`)
+      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 140)}`)
     }
   }
 
