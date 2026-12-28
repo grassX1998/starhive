@@ -124,6 +124,7 @@ export function createFsUploadController(deps: {
 }) {
   const { resolvePath, assertPathAllowed, uploadTtlMs, maxUploads, logger } = deps
   const uploads = new Map<string, UploadRecord>()
+  let reservedUploads = 0
   let resetEpoch = 0
 
   function clearUploadTimer(record: UploadRecord): void {
@@ -186,50 +187,60 @@ export function createFsUploadController(deps: {
     input: BrokerReqBody<'fs.writeBegin'>,
   ): Promise<BrokerResBody<'fs.writeBegin'>> {
     const epoch = resetEpoch
-    if (uploads.size >= maxUploads) {
+    if (uploads.size + reservedUploads >= maxUploads) {
       throw new FsError('SERVICE_UNAVAILABLE', '同时进行的保存过多，请稍后重试')
     }
-    const requested = resolvePath(input.path)
-    await assertPathAllowed(requested)
-    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    const target = await resolveWriteTarget(requested)
-    await assertPathAllowed(target.path)
-    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    if (target.stats !== null && target.stats.isDirectory()) {
-      throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
-    }
-
-    const uploadId = `u-${randomUUID()}`
-    const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
-    let handle: FileHandle
+    reservedUploads += 1
+    let committed = false
     try {
-      handle = await open(tempPath, 'wx', 0o600)
-    } catch (error) {
-      throw mapFsError(error, dirname(target.path))
-    }
+      const requested = resolvePath(input.path)
+      await assertPathAllowed(requested)
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      const target = await resolveWriteTarget(requested)
+      await assertPathAllowed(target.path)
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      if (target.stats !== null && target.stats.isDirectory()) {
+        throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
+      }
 
-    if (epoch !== resetEpoch) {
-      await handle.close().catch(() => undefined)
-      await unlink(tempPath).catch(() => undefined)
-      throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    }
+      const uploadId = `u-${randomUUID()}`
+      const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
+      let handle: FileHandle
+      try {
+        handle = await open(tempPath, 'wx', 0o600)
+      } catch (error) {
+        throw mapFsError(error, dirname(target.path))
+      }
 
-    const record: UploadRecord = {
-      id: uploadId,
-      path: target.path,
-      baseSha256: input.baseSha256,
-      size: input.size,
-      written: 0,
-      inFlight: false,
-      tempPath,
-      handle,
-      handleClosed: false,
-      hash: createHash('sha256'),
-      timer: null,
+      if (epoch !== resetEpoch) {
+        await handle.close().catch(() => undefined)
+        await unlink(tempPath).catch(() => undefined)
+        throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      }
+
+      const record: UploadRecord = {
+        id: uploadId,
+        path: target.path,
+        baseSha256: input.baseSha256,
+        size: input.size,
+        written: 0,
+        inFlight: false,
+        tempPath,
+        handle,
+        handleClosed: false,
+        hash: createHash('sha256'),
+        timer: null,
+      }
+      uploads.set(uploadId, record)
+      reservedUploads = Math.max(0, reservedUploads - 1)
+      committed = true
+      touchUpload(record)
+      return { uploadId }
+    } finally {
+      if (!committed && epoch === resetEpoch) {
+        reservedUploads = Math.max(0, reservedUploads - 1)
+      }
     }
-    uploads.set(uploadId, record)
-    touchUpload(record)
-    return { uploadId }
   }
 
   async function writeChunk(input: BrokerReqBody<'fs.writeChunk'>): Promise<void> {
@@ -347,6 +358,7 @@ export function createFsUploadController(deps: {
 
   async function reset(): Promise<void> {
     resetEpoch += 1
+    reservedUploads = 0
     await Promise.all(
       [...uploads.values()].map(record =>
         discardUpload(record).catch(error => {

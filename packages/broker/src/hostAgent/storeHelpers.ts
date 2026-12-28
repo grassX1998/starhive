@@ -15,6 +15,7 @@ import {
   hostAgentScopeSchema,
   isAbsolutePath,
   isWindowsPath,
+  modelProtocolSchema,
   normalizeCrossPlatformPath,
   projectDisplayName,
   type HostAgentCacheDiagnosticsSummary,
@@ -22,6 +23,7 @@ import {
   type HostAgentModelSelection,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
+  type ModelProtocol,
 } from '@starhive/protocol'
 
 export {
@@ -51,11 +53,13 @@ export interface HostCacheDiagnostics {
   eligibleTurns: number
   totalInputTokens: number
   totalCacheReadTokens: number
+  /** 按当轮协议折算的累计总输入 Token 分母（anthropic 计 input+cacheRead+cacheWrite，openai 计 input）。 */
+  totalPromptTokens?: number
   consecutiveZeroCacheTurns: number
   consecutiveZeroCacheInputTokens: number
   zeroCacheAlertCount: number
   lastZeroCacheAlertAt?: string
-  routeProtocol?: 'anthropic-messages' | 'openai-chat'
+  routeProtocol?: ModelProtocol
   updatedAt: string
 }
 
@@ -231,10 +235,9 @@ export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics 
   ) {
     return null
   }
-  const routeProtocol =
-    value.routeProtocol === 'anthropic-messages' || value.routeProtocol === 'openai-chat'
-      ? value.routeProtocol
-      : undefined
+  const parsedProtocol = modelProtocolSchema.safeParse(value.routeProtocol)
+  const routeProtocol = parsedProtocol.success ? parsedProtocol.data : undefined
+  const totalPromptTokens = nonNegInt(value.totalPromptTokens) ?? undefined
   const lastZeroCacheAlertAt =
     typeof value.lastZeroCacheAlertAt === 'string' && value.lastZeroCacheAlertAt.length > 0
       ? value.lastZeroCacheAlertAt
@@ -243,6 +246,7 @@ export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics 
     eligibleTurns,
     totalInputTokens,
     totalCacheReadTokens,
+    ...(totalPromptTokens !== undefined ? { totalPromptTokens } : {}),
     consecutiveZeroCacheTurns,
     consecutiveZeroCacheInputTokens,
     zeroCacheAlertCount,
@@ -253,31 +257,53 @@ export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics 
 }
 
 /**
+ * 计算缓存命中率分母（总输入 Token）：
+ * - 新数据直接取按当轮协议累计的 `totalPromptTokens`；
+ * - 旧持久化数据无该字段时，按 `routeProtocol` 兼容推算：`anthropic-messages` 的 `inputTokens`
+ *   不含 `cacheReadTokens`，需相加作为分母；`openai-responses`/`openai-chat` 已包含，不重复相加。
+ */
+function resolveHostCachePromptTokensDenominator(diagnostics: HostCacheDiagnostics): number {
+  if (diagnostics.totalPromptTokens !== undefined) return diagnostics.totalPromptTokens
+  return diagnostics.routeProtocol === 'anthropic-messages'
+    ? diagnostics.totalInputTokens + diagnostics.totalCacheReadTokens
+    : diagnostics.totalInputTokens
+}
+
+/**
  * 更新脱敏 Prompt Cache 诊断计数：
- * 当连续零命中轮次与累计 inputTokens 均达到阈值且 cacheReadTokens 仍为 0 时递增告警计数。
+ * 当连续零命中轮次与累计输入 Token 均达到阈值且 cacheReadTokens 仍为 0 时递增告警计数。
  */
 export function updateHostCacheDiagnostics(
   prev: HostCacheDiagnostics | null,
   sample: {
     inputTokens?: number
     cacheReadTokens?: number
-    routeProtocol?: 'anthropic-messages' | 'openai-chat'
+    cacheWriteTokens?: number
+    routeProtocol?: ModelProtocol
     at: string
   },
   thresholds?: { minTurns?: number; minInputTokens?: number },
 ): HostCacheDiagnostics {
   const inputTokens = Math.max(0, Math.floor(sample.inputTokens ?? 0))
   const cacheReadTokens = Math.max(0, Math.floor(sample.cacheReadTokens ?? 0))
+  const cacheWriteTokens = Math.max(0, Math.floor(sample.cacheWriteTokens ?? 0))
   const base: HostCacheDiagnostics = prev ?? {
     eligibleTurns: 0,
     totalInputTokens: 0,
     totalCacheReadTokens: 0,
+    totalPromptTokens: 0,
     consecutiveZeroCacheTurns: 0,
     consecutiveZeroCacheInputTokens: 0,
     zeroCacheAlertCount: 0,
     updatedAt: sample.at,
   }
-  if (inputTokens <= 0) {
+  const effectiveProtocol = sample.routeProtocol ?? base.routeProtocol
+  // anthropic-messages 的 inputTokens 仅计未命中且未写入缓存的新增输入；openai-* 的 inputTokens 已含 cached_tokens。
+  const promptTokens =
+    effectiveProtocol === 'anthropic-messages'
+      ? inputTokens + cacheReadTokens + cacheWriteTokens
+      : inputTokens
+  if (promptTokens <= 0) {
     return {
       ...base,
       ...(sample.routeProtocol !== undefined ? { routeProtocol: sample.routeProtocol } : {}),
@@ -292,15 +318,17 @@ export function updateHostCacheDiagnostics(
   const consecutiveZeroCacheTurns =
     cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheTurns + 1
   const consecutiveZeroCacheInputTokens =
-    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheInputTokens + inputTokens
+    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheInputTokens + promptTokens
   const triggered =
     cacheReadTokens === 0 &&
     consecutiveZeroCacheTurns >= minTurns &&
     consecutiveZeroCacheInputTokens >= minInputTokens
+  const prevTotalPromptTokens = resolveHostCachePromptTokensDenominator(base)
   return {
     eligibleTurns: base.eligibleTurns + 1,
     totalInputTokens: base.totalInputTokens + inputTokens,
     totalCacheReadTokens: base.totalCacheReadTokens + cacheReadTokens,
+    totalPromptTokens: prevTotalPromptTokens + promptTokens,
     consecutiveZeroCacheTurns,
     consecutiveZeroCacheInputTokens,
     zeroCacheAlertCount: triggered ? base.zeroCacheAlertCount + 1 : base.zeroCacheAlertCount,
@@ -391,15 +419,10 @@ export function summarizeHostCacheDiagnostics(
   if (diagnostics === null || diagnostics === undefined || diagnostics.eligibleTurns <= 0) {
     return undefined
   }
+  const denominator = resolveHostCachePromptTokensDenominator(diagnostics)
   const hitRatePct =
-    diagnostics.totalInputTokens > 0
-      ? Math.min(
-          100,
-          Math.max(
-            0,
-            Math.round((diagnostics.totalCacheReadTokens / diagnostics.totalInputTokens) * 100),
-          ),
-        )
+    denominator > 0
+      ? Math.min(100, Math.max(0, Math.round((diagnostics.totalCacheReadTokens / denominator) * 100)))
       : 0
   return {
     hitRatePct,

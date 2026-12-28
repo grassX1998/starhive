@@ -448,13 +448,14 @@ export class MtlsPeerPool {
       link.stopHeartbeat = heartbeat.stop
       link.connected = true
       link.openedAtMs = Date.now()
-      link.gen = ++this.genSeq
+      const expectedGen = ++this.genSeq
+      link.gen = expectedGen
       link.summary = { ...link.summary, status: 'online', linkMode: 'direct' }
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerConnected?.(link.deviceId)
       this.eventHub.emit('onDeviceChanged', link.summary)
       this.eventHub.emit('onPeerConnected', link.deviceId)
-      void this.refreshPeerInfo(link, tls)
+      void this.refreshPeerInfo(link, tls, expectedGen)
     })
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
@@ -550,11 +551,11 @@ export class MtlsPeerPool {
     })
   }
 
-  private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial): Promise<void> {
+  private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial, expectedGen: number = link.gen): Promise<void> {
     const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
     try {
       const info = await fetchPeerInfo(link.host, link.port, agent)
-      if (!link.connected || info.device === undefined) return
+      if (this.closed || !link.connected || link.closing || link.gen !== expectedGen || info.device === undefined) return
       link.caps = new Set(info.device.caps ?? [])
       const dirHostname = this.directoryEntries.get(link.deviceId)?.hostname
       link.summary = {

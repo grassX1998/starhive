@@ -437,6 +437,69 @@ describe('fs.reset 清理未提交上传', () => {
     }
   })
 
+  it('enforces maxUploads under concurrent writeBegin without leaking temp files or reservations', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-fs-maxuploads-'))
+    const maxUploads = 3
+    let releaseGate!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve
+    })
+    const uploadCtrl = createFsUploadController({
+      resolvePath: p => p,
+      assertPathAllowed: async () => {
+        await gate
+      },
+      uploadTtlMs: 5_000,
+      maxUploads,
+      logger: silentLogger,
+    })
+    try {
+      const promises = Array.from({ length: maxUploads + 4 }, (_, i) =>
+        uploadCtrl.writeBegin({
+          path: join(dir, `file-${i}.txt`),
+          size: 4,
+          baseSha256: null,
+        }),
+      )
+      releaseGate()
+      const results = await Promise.allSettled(promises)
+      const succeeded = results.filter(
+        (r): r is PromiseFulfilledResult<{ uploadId: string }> => r.status === 'fulfilled',
+      )
+      const rejected = results.filter(
+        (r): r is PromiseRejectedResult => r.status === 'rejected',
+      )
+
+      expect(succeeded).toHaveLength(maxUploads)
+      expect(rejected).toHaveLength(4)
+      for (const r of rejected) {
+        expect(r.reason).toBeInstanceOf(FsError)
+        expect((r.reason as FsError).code).toBe('SERVICE_UNAVAILABLE')
+      }
+      expect(uploadCtrl.activeCount()).toBe(maxUploads)
+      expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toHaveLength(
+        maxUploads,
+      )
+
+      // 释放其中一个上传后，计数准确回落，允许新的 writeBegin 成功
+      await uploadCtrl.writeAbort({ uploadId: succeeded[0]!.value.uploadId })
+      const extra = await uploadCtrl.writeBegin({
+        path: join(dir, 'extra.txt'),
+        size: 4,
+        baseSha256: null,
+      })
+      expect(extra.uploadId).toMatch(/^u-/)
+      expect(uploadCtrl.activeCount()).toBe(maxUploads)
+
+      await uploadCtrl.reset()
+      expect(uploadCtrl.activeCount()).toBe(0)
+      expect((await readdir(dir)).filter(f => f.startsWith('.starhive-upload-'))).toEqual([])
+    } finally {
+      await uploadCtrl.reset()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('同 uploadId 同 offset 并发 writeChunk 拒绝重叠写入且不损坏校验和', async () => {
     const dir = await newDir()
     const target = join(dir, 'concurrent.txt')

@@ -9,6 +9,7 @@ import type {
   HostAgentSummary,
   HostAgentToolCallInfo,
   HostAgentUsage,
+  ModelProtocol,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -441,7 +442,7 @@ export function recordHostCacheUsageAndAlert(input: {
   meta: HostAgentMetaRecord
   store: HostAgentStore
   usage: HostAgentUsage
-  routeProtocol: 'anthropic-messages' | 'openai-chat'
+  routeProtocol: ModelProtocol
   at: string
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
 }): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
