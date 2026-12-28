@@ -108,7 +108,7 @@ export function buildHostControlTools(
           },
           textMaxChars: {
             type: 'number',
-            description: '可选：单次切片最大字符数（上限自动限制为 9000）',
+            description: '可选：单次切片最大字符数（上限自动限制为 8000）',
           },
         },
         additionalProperties: false,

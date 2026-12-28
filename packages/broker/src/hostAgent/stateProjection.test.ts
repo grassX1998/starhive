@@ -499,4 +499,48 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(driftedLine).toContain('⚠️主目录非默认分支(feat/legacy≠master, 落后5)')
     expect(healthyLine).not.toContain('⚠️主目录非默认分支')
   })
+
+  it('caps Layer 2 archiveDigests to recent 8 entries and filters incrementally by lastCompressedAt', () => {
+    const manyDigests: ArchiveDigestRecord[] = Array.from({ length: 30 }, (_, i) => ({
+      at: `2026-12-${String((i % 28) + 1).padStart(2, '0')}T${String(i % 24).padStart(2, '0')}:00:00.000Z`,
+      kind: 'task',
+      refId: `t-${i + 1}`,
+      line: `归档任务 #${i + 1}`,
+    }))
+
+    // 未传 lastCompressedAt：最多保留最近 8 条
+    const capped = renderLayer2LiveStateBoard({
+      board: makeBoard(),
+      crons: [],
+      archiveDigests: manyDigests,
+    })
+    expect(capped).toContain('### 已归档里程碑 (最近 8 条')
+    expect(capped).toContain('[task:t-30]')
+    expect(capped).toContain('[task:t-23]')
+    expect(capped).not.toContain('[task:t-22]')
+
+    // 传入 lastCompressedAt：仅增量注入 at > lastCompressedAt 的条目
+    const orderedDigests: ArchiveDigestRecord[] = [
+      { at: '2026-12-20T01:00:00.000Z', kind: 'task', refId: 'old-1', line: '已压缩旧归档' },
+      { at: '2026-12-21T01:00:00.000Z', kind: 'task', refId: 'new-1', line: '压缩后新增归档' },
+    ]
+    const incremental = renderLayer2LiveStateBoard({
+      board: makeBoard(),
+      crons: [],
+      archiveDigests: orderedDigests,
+      lastCompressedAt: '2026-12-20T12:00:00.000Z',
+    })
+    expect(incremental).toContain('### 已归档里程碑 (最近 1 条')
+    expect(incremental).toContain('[task:new-1] 压缩后新增归档')
+    expect(incremental).not.toContain('[task:old-1]')
+
+    // 所有归档均早于 lastCompressedAt 时完全省略区块（0 uncached tokens）
+    const emptyTail = renderLayer2LiveStateBoard({
+      board: makeBoard(),
+      crons: [],
+      archiveDigests: orderedDigests,
+      lastCompressedAt: '2026-12-25T00:00:00.000Z',
+    })
+    expect(emptyTail).not.toContain('已归档里程碑')
+  })
 })

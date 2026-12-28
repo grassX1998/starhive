@@ -1,5 +1,5 @@
 export const DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS = 6_000
-export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 9_000
+export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 8_000
 
 export interface TaskDetailTextOptions {
   textOffset?: number

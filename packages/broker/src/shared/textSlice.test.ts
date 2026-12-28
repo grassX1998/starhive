@@ -59,11 +59,11 @@ describe('textSlice helpers', () => {
     expect(slice.meta.nextOffset).toBe(100)
   })
 
-  it('supports exact pagination slicing, clamps textMaxChars to 9,000, reconstructs full text, and handles offset >= totalChars', () => {
+  it('supports exact pagination slicing, clamps textMaxChars to 8,000, reconstructs full text, and handles offset >= totalChars', () => {
     const full = Array.from({ length: 200 }, (_, i) => `[段${i}]🚀${'a'.repeat(110)}`).join('\n')
     expect(full.length).toBeGreaterThan(20_000)
 
-    // Clamp > 9,000
+    // Clamp > 8,000
     const clamped = formatTaskDetailAssistantText(full, { textOffset: 0, textMaxChars: 50_000 })
     expect(clamped.text.length).toBeLessThanOrEqual(MAX_TASK_DETAIL_TEXT_SLICE_CHARS)
     expect(clamped.meta.truncated).toBe(true)

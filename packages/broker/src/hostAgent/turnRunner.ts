@@ -308,6 +308,7 @@ export async function executeHostTurn(
       board,
       crons: deps.listCrons(scope),
       ...(digests.length > 0 ? { archiveDigests: digests } : {}),
+      ...(meta.compression.lastCompressedAt !== undefined ? { lastCompressedAt: meta.compression.lastCompressedAt } : {}),
       ...(pendingTriggers !== undefined && pendingTriggers.length > 0 ? { pendingTriggers } : {}),
       ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
     })

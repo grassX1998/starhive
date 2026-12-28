@@ -171,6 +171,7 @@ export async function finalizeTurnCompression(
       board: latestBoard,
       crons: listCrons(scope),
       ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
+      ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
     })
     const recomputed = buildPrunedLlmMessages({
       systemPrefix: latestSystemPrefix,
@@ -313,6 +314,7 @@ export async function compressDeviceHostContextImpl(
       board,
       crons: deps.listCrons(),
       ...(digests.length > 0 ? { archiveDigests: digests } : {}),
+      ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
     }),
     ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
     softBudgetTokens,

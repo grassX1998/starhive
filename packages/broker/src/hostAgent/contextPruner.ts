@@ -3,7 +3,13 @@ import type {
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 
-import { extractKeyToolArgs } from './historyRecall.js'
+import {
+  RECENT_FULL_COMPRESSED_SPANS,
+  coalesceAdjacentCompressedChunks,
+  compactColdSpanSummaryLine,
+  summarizeAssistantToolHistory,
+  type RenderedPrunerChunk,
+} from './contextPrunerHelpers.js'
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
@@ -12,37 +18,19 @@ import {
 } from './store.js'
 import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
 
+export {
+  RECENT_FULL_COMPRESSED_SPANS,
+  summarizeDetailToolOutput,
+} from './contextPrunerHelpers.js'
 export { searchTranscriptHistory } from './historyRecall.js'
 export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSummarizer.js'
-
-const SNAPSHOT_TOOL_NAMES = new Set([
-  'get_state_snapshot',
-  'list_devices',
-  'list_projects',
-  'list_tasks',
-  'list_pending_decisions',
-  'list_crons',
-  'list_missions',
-  'list_flows',
-  'list_bots',
-])
-
-const DETAIL_TOOL_NAMES = new Set([
-  'get_task_detail',
-  'get_flow',
-  'list_flow_runs',
-  'memory_list',
-  'memory_read',
-  'get_mission',
-  'search_history',
-  'read_history',
-])
 
 export const ACTIVE_WINDOW_TURNS = 8
 export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
+export const CJK_TOKENS_PER_CHAR = 1.2
+const ASCII_TOKENS_PER_CHAR = 0.3
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
-const MAX_COMPRESSED_INDEX_BATCH = 12
 const MAX_HISTORY_EVENT_CHARS = 320
 const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
 const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 160_000
@@ -105,16 +93,18 @@ export function computeContextBudgets(contextWindow?: number): {
   return { softBudgetTokens, hardBudgetTokens }
 }
 
-/** 快速中英混合 Token 估算器（保守偏高估计，宁早压缩不爆窗）。 */
+/** 快速中英混合 Token 估算器（校准 CJK 与全角标点系数至 1.2，避免中文场景长期低估）。 */
 export function estimateTokens(text: string): number {
   if (text.length === 0) return 0
   let cjkCount = 0
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i)
-    if (code >= 0x2e80 && code <= 0x9fff) cjkCount += 1
+    if ((code >= 0x2e80 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef)) {
+      cjkCount += 1
+    }
   }
   const asciiCount = text.length - cjkCount
-  return Math.ceil(cjkCount * 0.75 + asciiCount * 0.3) + 4
+  return Math.ceil(cjkCount * CJK_TOKENS_PER_CHAR + asciiCount * ASCII_TOKENS_PER_CHAR) + 4
 }
 
 export function estimateLlmMessageTokens(msg: LlmMessage): number {
@@ -170,7 +160,7 @@ function clampSingleText(text: string, maxChars: number): string {
 /** 按 Token 预算循环校准截断，确保全中文等高密度文本也严格满足 estimateTokens <= maxTokens。 */
 function clampTextToTokenBudget(text: string, maxTokens: number): string {
   if (estimateTokens(text) <= maxTokens) return text
-  let charBudget = Math.max(64, Math.floor((maxTokens - 8) / 0.75))
+  let charBudget = Math.max(64, Math.floor((maxTokens - 8) / CJK_TOKENS_PER_CHAR))
   let candidate = clampSingleText(text, charBudget)
   for (let i = 0; i < 8 && estimateTokens(candidate) > maxTokens && charBudget > 32; i += 1) {
     const currentTokens = estimateTokens(candidate)
@@ -184,68 +174,23 @@ function clampTextToTokenBudget(text: string, maxTokens: number): string {
   return candidate
 }
 
-interface RenderedChunk {
-  startSeq: number
-  endSeq: number
-  messages: LlmMessage[]
-  isCompressed: boolean
-  tokens: number
-}
+type RenderedChunk = RenderedPrunerChunk
 
 function makeChunk(
   startSeq: number,
   endSeq: number,
   messages: LlmMessage[],
   isCompressed: boolean,
+  isColdIndex?: boolean,
 ): RenderedChunk {
   return {
     startSeq,
     endSeq,
     messages,
     isCompressed,
+    ...(isColdIndex === true ? { isColdIndex: true } : {}),
     tokens: messages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0),
   }
-}
-
-/**
- * 稳定化历史工具投影（跨轮次字节恒定以提升 Prompt Cache 命中率），
- * 同时保留关键业务入参（chatId / title / deviceId 等）。
- */
-function summarizeAssistantToolHistory(
-  entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>,
-): { text: string; prunedCount: number } {
-  const calls = entry.toolCalls
-  if (calls === undefined || calls.length === 0) {
-    return {
-      text: `[seq:${entry.seq}] ${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`,
-      prunedCount: 0,
-    }
-  }
-  let prunedCount = 0
-  const notes: string[] = []
-  for (const call of calls) {
-    const keyArgs = extractKeyToolArgs(call.inputJson)
-    const callLabel = keyArgs.length > 0 ? `${call.name}(${keyArgs})` : call.name
-    if (SNAPSHOT_TOOL_NAMES.has(call.name)) {
-      prunedCount += 1
-      notes.push(`[工具 ${callLabel} 历史快照已过期裁剪，以实时状态板为准]`)
-    } else if (call.isError) {
-      prunedCount += 1
-      notes.push(`[工具 ${callLabel} 历史报错已清理]`)
-    } else if (DETAIL_TOOL_NAMES.has(call.name)) {
-      prunedCount += 1
-      const snippet = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200)
-      notes.push(`[工具 ${callLabel} 详情摘要: ${snippet}]`)
-    } else {
-      const compactOut = (call.outputText ?? '').replace(/[\r\n]+/g, ' ').slice(0, 280)
-      notes.push(`[调用 ${callLabel} -> ${compactOut}]`)
-    }
-  }
-  const combined =
-    entry.text.trim().length > 0
-      ? `[seq:${entry.seq}] ${notes.join('\n')}\n${entry.text.trim()}`
-      : `[seq:${entry.seq}] ${notes.join('\n')}`
-  return { text: clampSingleText(combined, MAX_SINGLE_MESSAGE_CHARS), prunedCount }
 }
 
 /** 合并相邻同角色消息，严格满足 Anthropic/OpenAI 角色交替约束。 */
@@ -389,45 +334,6 @@ function findFallbackSoftRange(
   return undefined
 }
 
-/** 将连续的早期压缩段合并为单消息索引块，消除重复模板回复并降低消息条数与 Token 开销。 */
-function coalesceAdjacentCompressedChunks(chunks: readonly RenderedChunk[]): RenderedChunk[] {
-  const out: RenderedChunk[] = []
-  let run: RenderedChunk[] = []
-  const flush = (): void => {
-    if (run.length <= 1) {
-      if (run.length === 1) out.push(run[0]!)
-      run = []
-      return
-    }
-    for (let idx = 0; idx < run.length; ) {
-      const batch: RenderedChunk[] = []
-      const lines: string[] = []
-      let chars = 0
-      while (idx < run.length && batch.length < MAX_COMPRESSED_INDEX_BATCH) {
-        const c = run[idx]!
-        const body = c.messages[0]?.role === 'user' ? c.messages[0].content : ''
-        const line = `- ${body.replace(/^\[历史阶段折叠 (seq:\d+-\d+)\]\s*/, '[$1] ')}`
-        if (batch.length > 0 && chars + line.length + 1 > MAX_SINGLE_MESSAGE_CHARS) break
-        batch.push(c); lines.push(line); chars += line.length + 1; idx += 1
-      }
-      if (batch.length === 1) { out.push(batch[0]!); continue }
-      const s = batch[0]!.startSeq
-      const e = batch[batch.length - 1]!.endSeq
-      out.push(makeChunk(s, e, [
-        { role: 'user', content: `[历史阶段索引 seq:${s}-${e}，共 ${batch.length} 段]\n${lines.join('\n')}` },
-        { role: 'assistant', text: '已记录。', toolCalls: [] },
-      ], true))
-    }
-    run = []
-  }
-  for (const chunk of chunks) {
-    if (chunk.isCompressed) run.push(chunk)
-    else { flush(); out.push(chunk) }
-  }
-  flush()
-  return out
-}
-
 /**
  * DCP 上下文裁剪管线：
  * - 磁盘 transcript.jsonl 永不修改，只在发往 LLM 前动态投影；
@@ -461,9 +367,26 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const chunks: RenderedChunk[] = []
   const emittedSpanIdx = new Set<number>()
   let spanCursor = 0
+  // 仅最近 RECENT_FULL_COMPRESSED_SPANS 段在 Layer 1 完整展开，更早的历史段折叠为紧凑冷索引（跨轮次字节稳定）
+  const coldSpanCutoffIdx = Math.max(0, sortedSpans.length - RECENT_FULL_COMPRESSED_SPANS)
   const pushSpanChunk = (idx: number, span: CompressionSpan): void => {
     if (emittedSpanIdx.has(idx)) return
     emittedSpanIdx.add(idx)
+    if (idx < coldSpanCutoffIdx) {
+      chunks.push(
+        makeChunk(
+          span.startSeq,
+          span.endSeq,
+          [
+            { role: 'user', content: compactColdSpanSummaryLine(span) },
+            { role: 'assistant', text: '已记录。', toolCalls: [] },
+          ],
+          true,
+          true,
+        ),
+      )
+      return
+    }
     chunks.push(makeChunk(span.startSeq, span.endSeq, [
       { role: 'user', content: `[历史阶段折叠 seq:${span.startSeq}-${span.endSeq}] ${span.summary}` },
       { role: 'assistant', text: '已记录。', toolCalls: [] },
@@ -510,7 +433,11 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
         ),
       )
     } else if (entry.kind === 'assistant') {
-      const { text, prunedCount } = summarizeAssistantToolHistory(entry)
+      const { text, prunedCount } = summarizeAssistantToolHistory(
+        entry,
+        clampSingleText,
+        MAX_SINGLE_MESSAGE_CHARS,
+      )
       prunedToolResults += prunedCount
       chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'assistant', text, toolCalls: [] }], false))
     } else if (entry.kind === 'error') {
@@ -543,7 +470,11 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
-  const normalizedChunks = coalesceAdjacentCompressedChunks(chunks)
+  const normalizedChunks = coalesceAdjacentCompressedChunks(
+    chunks,
+    makeChunk,
+    MAX_SINGLE_MESSAGE_CHARS,
+  )
   const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
 

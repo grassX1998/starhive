@@ -10,10 +10,13 @@ import {
 } from '@starhive/protocol'
 
 import {
+  RECENT_FULL_COMPRESSED_SPANS,
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
+  estimateTokens,
   mergeCompressionSpan,
   searchTranscriptHistory,
+  summarizeDetailToolOutput,
 } from './contextPruner.js'
 import {
   attachLiveBoardToPayload,
@@ -565,5 +568,84 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(serialized).toContain('list_missions 历史快照已过期裁剪')
     expect(serialized).toContain('list_flows 历史快照已过期裁剪')
     expect(serialized).toContain('list_bots 历史快照已过期裁剪')
+  })
+
+  it('folds older compressed spans into compact cold milestone index while keeping recent spans full and prefix byte-stable', () => {
+    const spans = Array.from({ length: 18 }, (_, i) => ({
+      startSeq: i * 10 + 1,
+      endSeq: (i + 1) * 10,
+      summary: `阶段 #${i + 1} 里程碑结论：完成模块 M${i + 1} 改造与单测验收。\n` + '背景排查与过程记录。'.repeat(90),
+      createdAt: `2026-12-${String(i + 1).padStart(2, '0')}T08:00:00.000Z`,
+    }))
+    const transcript: HostAgentTranscriptEntry[] = [
+      { seq: 181, at: '2026-12-19T01:00:00.000Z', kind: 'user', text: '当前进展如何？' },
+      { seq: 182, at: '2026-12-19T01:00:05.000Z', kind: 'assistant', text: '全部绿灯。', origin: 'user' },
+    ]
+    const fullColdChars = spans.slice(0, 18 - RECENT_FULL_COMPRESSED_SPANS).reduce((s, x) => s + x.summary.length, 0)
+
+    const turnA = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript,
+      compressions: spans,
+      liveTailMessage: '下一轮请求 A',
+      softBudgetTokens: 80_000,
+      hardBudgetTokens: 160_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const turnB = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript,
+      compressions: spans,
+      liveTailMessage: '下一轮请求 B',
+      softBudgetTokens: 80_000,
+      hardBudgetTokens: 160_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+
+    const serializedA = JSON.stringify(turnA.messages)
+    expect(serializedA).toContain('历史里程碑冷索引 seq:1-100，共 10 段')
+    expect(serializedA).toContain('阶段 #1 里程碑结论')
+    expect(serializedA).toContain('阶段 #18 里程碑结论')
+    // 冷索引体积远小于 10 段完整摘要原文
+    const coldMsg = turnA.messages.find(m => m.role === 'user' && m.content.includes('历史里程碑冷索引'))
+    expect(coldMsg?.role === 'user' ? coldMsg.content.length : fullColdChars).toBeLessThan(fullColdChars * 0.25)
+    // 跨轮次 Layer 1 前缀字节恒定以保证 Prompt Cache 命中
+    expect(JSON.stringify(turnB.messages.slice(0, -1))).toBe(JSON.stringify(turnA.messages.slice(0, -1)))
+  })
+
+  it('calibrates CJK token estimation to ~1.2/char and extracts structured fields from detail tool JSON outputs', () => {
+    const pureChinese = '中文上下文估算校准测试文本，包含全角标点。'.repeat(10) // 200 CJK + fullwidth chars
+    expect(estimateTokens(pureChinese)).toBeGreaterThanOrEqual(240)
+    expect(estimateTokens('a'.repeat(100))).toBe(34)
+
+    const verboseTaskDetail = JSON.stringify(
+      {
+        projectPath: '/very/long/workspace/path/that/would/otherwise/consume/the/first/two/hundred/chars/of/json/metadata/header/starhive',
+        engine: 'agy',
+        createdAt: '2026-12-28T00:00:00.000Z',
+        updatedAt: '2026-12-28T01:00:00.000Z',
+        chatId: 'task-dcp-42',
+        turnState: 'idle',
+        archived: false,
+        remoteStatus: {
+          pr: { number: 318, state: 'merged', ciState: 'passed' },
+          delivery: { phase: 'merged', mode: 'pr' },
+        },
+        lastAssistantText: '已完成二级冷摘要与尾段减负改造，pnpm verify 全绿。',
+      },
+      null,
+      2,
+    )
+    const structured = summarizeDetailToolOutput('get_task_detail', verboseTaskDetail)
+    expect(structured).toContain('chatId=task-dcp-42')
+    expect(structured).toContain('turnState=idle')
+    expect(structured).toContain('archived=false')
+    expect(structured).toContain('pr=PR#318(merged,CI:passed)')
+    expect(structured).toContain('delivery=merged/pr')
+    expect(structured).toContain('已完成二级冷摘要与尾段减负改造')
+    // 非 JSON 纯文本安全回退
+    expect(summarizeDetailToolOutput('get_flow', 'plain text output')).toBe('plain text output')
   })
 })

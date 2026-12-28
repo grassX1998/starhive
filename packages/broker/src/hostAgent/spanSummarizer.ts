@@ -412,6 +412,174 @@ export async function summarizeSpanWithLlm(
 }
 
 export const DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT = 2
+export const DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS = 8
+export const DEFAULT_META_COMPRESS_MIN_OLD_SPANS = 6
+export const DEFAULT_META_COMPRESS_BATCH_SIZE = 6
+export const DEFAULT_META_COMPRESS_MAX_MERGED_SEQ = 400
+
+const META_SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的二级冷摘要归档压缩器。
+请将多段早期历史摘要合并提炼为一段极紧凑的中文阶段里程碑摘要，严格遵守：
+1. 仅保留长期仍有价值的里程碑结论、架构/产品关键拍板、关键 PR/任务编号与未闭环风险；
+2. 删除过程性排查细节、已完成的临时进度汇报与重复背景说明；
+3. 直接输出简洁要点，控制在 400 字以内。`
+
+export interface ColdMetaCompressionGroup {
+  startSeq: number
+  endSeq: number
+  spans: CompressionSpan[]
+}
+
+/** 判断两个已排序压缩段之间是否存在未覆盖的原始 transcript 记录。 */
+export function areSpansAdjacent(
+  prev: CompressionSpan,
+  curr: CompressionSpan,
+  entries?: readonly HostAgentTranscriptEntry[],
+): boolean {
+  if (curr.startSeq <= prev.endSeq + 1) return true
+  if (entries === undefined || entries.length === 0) return false
+  for (const entry of entries) {
+    if (entry.seq > prev.endSeq && entry.seq < curr.startSeq) return false
+  }
+  return true
+}
+
+/**
+ * 筛选可合并为二级冷摘要（Meta-Compression）的早期历史压缩段分组：
+ * - 严格保留最近 `keepRecentSpans`（默认 8）段原样不动；
+ * - 当冷区旧段数达到 `minOldSpans`（默认 6）时，从最早段起选取连续相邻且总跨度 <= `maxMergedSeq` 的至多 `batchSize` 段；
+ * - 跳过与 `excludeRanges` 重叠的段，避免与微碎片合并冲突。
+ */
+export function selectColdMetaCompressionGroup(
+  existingSpans: readonly CompressionSpan[],
+  entries?: readonly HostAgentTranscriptEntry[],
+  options?: {
+    keepRecentSpans?: number
+    minOldSpans?: number
+    batchSize?: number
+    maxMergedSeq?: number
+    excludeRanges?: readonly SeqRange[]
+  },
+): ColdMetaCompressionGroup | null {
+  const keepRecent = Math.max(1, options?.keepRecentSpans ?? DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS)
+  const minOld = Math.max(2, options?.minOldSpans ?? DEFAULT_META_COMPRESS_MIN_OLD_SPANS)
+  const batchSize = Math.max(2, options?.batchSize ?? DEFAULT_META_COMPRESS_BATCH_SIZE)
+  const maxMergedSeq = Math.max(20, options?.maxMergedSeq ?? DEFAULT_META_COMPRESS_MAX_MERGED_SEQ)
+  if (existingSpans.length < keepRecent + minOld) return null
+
+  const sorted = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+  const coldZone = sorted.slice(0, sorted.length - keepRecent)
+  const exclude = options?.excludeRanges ?? []
+  const isExcluded = (span: CompressionSpan): boolean =>
+    exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)
+
+  let run: CompressionSpan[] = []
+  for (const span of coldZone) {
+    if (isExcluded(span)) {
+      if (run.length >= 2) break
+      run = []
+      continue
+    }
+    if (run.length === 0) {
+      run.push(span)
+      continue
+    }
+    const prev = run[run.length - 1]!
+    const mergedLen = span.endSeq - run[0]!.startSeq + 1
+    if (run.length < batchSize && areSpansAdjacent(prev, span, entries) && mergedLen <= maxMergedSeq) {
+      run.push(span)
+    } else if (run.length >= 2) {
+      break
+    } else {
+      run = [span]
+    }
+  }
+  if (run.length < 2) return null
+  return {
+    startSeq: run[0]!.startSeq,
+    endSeq: run[run.length - 1]!.endSeq,
+    spans: run,
+  }
+}
+
+/** 确定性二级冷摘要降级生成器：逐段提取紧凑单行里程碑并限长输出。 */
+export function buildDeterministicMetaSpanSummary(spans: readonly CompressionSpan[]): string {
+  const lines = spans.map(span => {
+    const dateTag = span.createdAt.length >= 10 ? `[${span.createdAt.slice(0, 10)}]` : ''
+    return `- [seq:${span.startSeq}-${span.endSeq}]${dateTag} ${compactOneLine(span.summary, 150)}`
+  })
+  return truncateSummaryTailCleanly(
+    `[阶段冷摘要汇总 seq:${spans[0]?.startSeq ?? 0}-${spans[spans.length - 1]?.endSeq ?? 0}]\n${lines.join('\n')}`,
+    MAX_DETERMINISTIC_SUMMARY_CHARS,
+  )
+}
+
+/** 基于多段一级摘要执行二级冷摘要提炼（不重读原始大体积 transcript，失败时自动确定性降级）。 */
+export async function summarizeMetaSpansWithLlm(options: {
+  spans: readonly CompressionSpan[]
+  route?: ResolvedHostLlmRoute
+  signal?: AbortSignal
+  timeoutMs?: number
+  maxTokens?: number
+  proxyEnv?: Readonly<Record<string, string | undefined>>
+  fetchImpl?: HostLlmFetch
+  streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+}): Promise<SummarizeSpanResult> {
+  const fallback = (fallbackReason: string): SummarizeSpanResult => ({
+    summary: buildDeterministicMetaSpanSummary(options.spans),
+    source: 'deterministic',
+    fallbackReason,
+  })
+  if (options.spans.length === 0) return fallback('empty_input')
+  if (options.signal?.aborted) return fallback('aborted')
+  if (options.route === undefined) return fallback('no_route')
+
+  const startSeq = options.spans[0]!.startSeq
+  const endSeq = options.spans[options.spans.length - 1]!.endSeq
+  const body = options.spans
+    .map(s => `[seq:${s.startSeq}-${s.endSeq} | ${s.createdAt.slice(0, 10)}]\n${s.summary.trim()}`)
+    .join('\n\n')
+    .slice(0, MAX_LLM_SUMMARY_INPUT_CHARS)
+
+  const timeoutMs = Math.max(1_000, options.timeoutMs ?? DEFAULT_SUMMARIZE_TIMEOUT_MS)
+  const maxTokens = Math.max(DEFAULT_SUMMARIZE_MAX_TOKENS, options.maxTokens ?? DEFAULT_SUMMARIZE_MAX_TOKENS)
+  const callStream =
+    options.streamImpl ??
+    ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
+      streamHostLlm(
+        route,
+        options.proxyEnv !== undefined ? { ...req, proxyEnv: options.proxyEnv } : req,
+        options.fetchImpl,
+      ))
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const combinedSignal =
+    options.signal !== undefined ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
+
+  try {
+    const res = await callStream(options.route, {
+      systemPrefix: META_SUMMARIZE_SYSTEM_PROMPT,
+      messages: [
+        {
+          role: 'user',
+          content: `请将以下 ${options.spans.length} 段早期历史摘要 [seq:${startSeq}-${endSeq}] 归档合并为一段紧凑里程碑摘要：\n\n${body}`,
+        },
+      ],
+      tools: [],
+      maxTokens,
+      signal: combinedSignal,
+      timeoutMs,
+    })
+    const cleaned = res.text.trim().slice(0, MAX_LLM_SUMMARY_OUTPUT_CHARS)
+    if (cleaned.length >= MIN_COMPRESSION_SUMMARY_CHARS) {
+      return { summary: cleaned, source: 'llm' }
+    }
+    return fallback(cleaned.length === 0 ? 'empty_output' : `short_output(${cleaned.length})`)
+  } catch (error) {
+    if (options.signal?.aborted) return fallback('aborted')
+    const { reason } = classifySummarizeError(error, timeoutSignal.aborted)
+    return fallback(reason)
+  }
+}
 
 /** 用合并/升级后的单个 span 替换被其完全覆盖的历史 span，并保持按 startSeq 严格有序。 */
 export function replaceMergedSpanGroup(

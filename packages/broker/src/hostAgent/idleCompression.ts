@@ -8,17 +8,31 @@ import {
 } from './contextPruner.js'
 import {
   DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
+  DEFAULT_META_COMPRESS_BATCH_SIZE,
+  DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
+  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ,
+  DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
+  areSpansAdjacent,
   findUncoveredSeqRanges,
   mergeCompressionSpan,
   replaceMergedSpanGroup,
+  selectColdMetaCompressionGroup,
   selectDeterministicUpgradeSpans,
+  summarizeMetaSpansWithLlm,
   summarizeSpanWithLlm,
+  type ColdMetaCompressionGroup,
   type SeqRange,
 } from './spanSummarizer.js'
 export {
   DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
+  DEFAULT_META_COMPRESS_BATCH_SIZE,
+  DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS,
+  DEFAULT_META_COMPRESS_MAX_MERGED_SEQ,
+  DEFAULT_META_COMPRESS_MIN_OLD_SPANS,
   replaceMergedSpanGroup,
+  selectColdMetaCompressionGroup,
   selectDeterministicUpgradeSpans,
+  type ColdMetaCompressionGroup,
 }
 import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
@@ -62,6 +76,14 @@ export interface HostIdleCompressionOptions {
   microSpanMaxMergedSeq?: number
   /** 单次空闲窗口限量对历史 deterministic 摘要执行 LLM 重摘要升级的段数上限（默认 2，0 关闭）。 */
   maxDeterministicUpgradesPerIdle?: number
+  /** 二级冷摘要（Meta-Compression）保留不合并的近期段数（默认 8）。 */
+  metaCompressKeepRecentSpans?: number
+  /** 触发二级冷摘要的最小冷区旧段数（默认 6，0 关闭）。 */
+  metaCompressMinOldSpans?: number
+  /** 单次空闲窗口二级冷摘要最多合并的早期段数（默认 6）。 */
+  metaCompressBatchSize?: number
+  /** 单次二级冷摘要合并后的最大 seq 跨度上限（默认 400）。 */
+  metaCompressMaxMergedSeq?: number
   /** 后台无感 Dreaming 记忆巩固调度选项（默认启用，与 DCP 互斥错峰协同）。 */
   dream?: HostIdleDreamOptions
 }
@@ -159,19 +181,6 @@ export function selectIdleCompressionRanges(
   return { eligible, ranges: eligible ? ranges : [], uncoveredEntries, estimatedTokens }
 }
 
-function areSpansAdjacent(
-  prev: CompressionSpan,
-  curr: CompressionSpan,
-  entries?: readonly HostAgentTranscriptEntry[],
-): boolean {
-  if (curr.startSeq <= prev.endSeq + 1) return true
-  if (entries === undefined || entries.length === 0) return false
-  for (const entry of entries) {
-    if (entry.seq > prev.endSeq && entry.seq < curr.startSeq) return false
-  }
-  return true
-}
-
 /**
  * 筛选可合并的历史相邻微碎片（单段跨度 <= maxMicroSpanSeq，默认 <= 4 seq）：
  * - 连续 >= minMergeCount（默认 3）个微碎片直接成组合并；
@@ -248,32 +257,25 @@ export function selectAdjacentMicroSpanGroups(
     const rightIdx = orphan.endIdx + 1
 
     const leftCandidate =
-      leftIdx >= 0 &&
-      !claimed.has(leftIdx) &&
+      leftIdx >= 0 && !claimed.has(leftIdx) &&
       sorted[leftIdx]!.endSeq - sorted[leftIdx]!.startSeq + 1 > maxMicroSpanSeq &&
       areSpansAdjacent(sorted[leftIdx]!, first, entries) &&
       last.endSeq - sorted[leftIdx]!.startSeq + 1 <= maxMergedSeq
-        ? leftIdx
-        : -1
-
+        ? leftIdx : -1
     const rightCandidate =
-      rightIdx < sorted.length &&
-      !claimed.has(rightIdx) &&
+      rightIdx < sorted.length && !claimed.has(rightIdx) &&
       sorted[rightIdx]!.endSeq - sorted[rightIdx]!.startSeq + 1 > maxMicroSpanSeq &&
       areSpansAdjacent(last, sorted[rightIdx]!, entries) &&
       sorted[rightIdx]!.endSeq - first.startSeq + 1 <= maxMergedSeq
-        ? rightIdx
-        : -1
+        ? rightIdx : -1
 
     let targetIdx = -1
     if (leftCandidate >= 0 && rightCandidate >= 0) {
       const leftLen = sorted[leftCandidate]!.endSeq - sorted[leftCandidate]!.startSeq + 1
       const rightLen = sorted[rightCandidate]!.endSeq - sorted[rightCandidate]!.startSeq + 1
       targetIdx = rightLen < leftLen ? rightCandidate : leftCandidate
-    } else if (leftCandidate >= 0) {
-      targetIdx = leftCandidate
-    } else if (rightCandidate >= 0) {
-      targetIdx = rightCandidate
+    } else {
+      targetIdx = leftCandidate >= 0 ? leftCandidate : rightCandidate
     }
 
     if (targetIdx < 0) continue
@@ -315,6 +317,10 @@ export class HostIdleCompressor {
   private readonly microSpanMinMergeCount: number
   private readonly microSpanMaxMergedSeq: number
   private readonly maxDeterministicUpgradesPerIdle: number
+  private readonly metaCompressKeepRecentSpans: number
+  private readonly metaCompressMinOldSpans: number
+  private readonly metaCompressBatchSize: number
+  private readonly metaCompressMaxMergedSeq: number
   private readonly logger: Logger
   private readonly dreamRunner: HostIdleDreamRunner
   private timer: NodeJS.Timeout | null = null
@@ -341,6 +347,10 @@ export class HostIdleCompressor {
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
     )
     this.maxDeterministicUpgradesPerIdle = Math.max(0, options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
+    this.metaCompressKeepRecentSpans = Math.max(1, options?.metaCompressKeepRecentSpans ?? DEFAULT_META_COMPRESS_KEEP_RECENT_SPANS)
+    this.metaCompressMinOldSpans = Math.max(0, options?.metaCompressMinOldSpans ?? DEFAULT_META_COMPRESS_MIN_OLD_SPANS)
+    this.metaCompressBatchSize = Math.max(2, options?.metaCompressBatchSize ?? DEFAULT_META_COMPRESS_BATCH_SIZE)
+    this.metaCompressMaxMergedSeq = Math.max(20, options?.metaCompressMaxMergedSeq ?? DEFAULT_META_COMPRESS_MAX_MERGED_SEQ)
     this.logger = deps.logger ?? silentLogger
     this.dreamRunner = new HostIdleDreamRunner({ ...deps, isCompressionRunning: () => this.activeRun !== null }, options?.dream)
   }
@@ -446,11 +456,22 @@ export class HostIdleCompressor {
       microSpanMinMergeCount: this.microSpanMinMergeCount,
       microSpanMaxMergedSeq: this.microSpanMaxMergedSeq,
     })
+    const metaGroup =
+      this.metaCompressMinOldSpans > 0
+        ? selectColdMetaCompressionGroup(existingSpans, entries, {
+            keepRecentSpans: this.metaCompressKeepRecentSpans,
+            minOldSpans: this.metaCompressMinOldSpans,
+            batchSize: this.metaCompressBatchSize,
+            maxMergedSeq: this.metaCompressMaxMergedSeq,
+            excludeRanges: microGroups,
+          })
+        : null
+    const upgradeExclude: SeqRange[] = [...microGroups, ...(metaGroup !== null ? [metaGroup] : [])]
     const upgradeSpans = selectDeterministicUpgradeSpans(existingSpans, entries, {
       maxCount: this.maxDeterministicUpgradesPerIdle,
-      excludeRanges: microGroups,
+      excludeRanges: upgradeExclude,
     })
-    if (!selection.eligible && microGroups.length === 0 && upgradeSpans.length === 0) {
+    if (!selection.eligible && microGroups.length === 0 && metaGroup === null && upgradeSpans.length === 0) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
       return false
     }
@@ -474,20 +495,18 @@ export class HostIdleCompressor {
           ? { ...shellProxy, ...process.env }
           : undefined
 
+      const llmCommon = {
+        route: routeRes.route,
+        signal: abortCtrl.signal,
+        ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+        ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
+        ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
+      }
       const generated: CompressionSpan[] = []
       const nowIso = this.deps.now().toISOString()
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const res = await summarizeSpanWithLlm({
-          entries,
-          startSeq: range.startSeq,
-          endSeq: range.endSeq,
-          route: routeRes.route,
-          signal: abortCtrl.signal,
-          ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-          ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-        })
+        const res = await summarizeSpanWithLlm({ entries, startSeq: range.startSeq, endSeq: range.endSeq, ...llmCommon })
         if (this.isInterrupted(abortCtrl.signal)) return false
         generated.push({
           startSeq: range.startSeq,
@@ -502,69 +521,51 @@ export class HostIdleCompressor {
       const mergedMicroSpans: CompressionSpan[] = []
       for (const group of microGroups) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const hasEntriesInGroup = entries.some(
-          entry => entry.seq >= group.startSeq && entry.seq <= group.endSeq,
-        )
-        let summary: string
-        let source: 'llm' | 'deterministic' | undefined
-        let fallbackReason: string | undefined
-        if (hasEntriesInGroup) {
-          const res = await summarizeSpanWithLlm({
-            entries,
-            startSeq: group.startSeq,
-            endSeq: group.endSeq,
-            route: routeRes.route,
-            signal: abortCtrl.signal,
-            ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-            ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-            ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-          })
-          if (this.isInterrupted(abortCtrl.signal)) return false
-          summary = res.summary
-          source = res.source
-          fallbackReason = res.fallbackReason
-        } else {
-          summary = group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n')
-          source = 'deterministic'
-          fallbackReason = 'micro_span_concat'
-        }
+        const hasEntriesInGroup = entries.some(e => e.seq >= group.startSeq && e.seq <= group.endSeq)
+        const res = hasEntriesInGroup
+          ? await summarizeSpanWithLlm({ entries, startSeq: group.startSeq, endSeq: group.endSeq, ...llmCommon })
+          : {
+              summary: group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n'),
+              source: 'deterministic' as const,
+              fallbackReason: 'micro_span_concat',
+            }
+        if (this.isInterrupted(abortCtrl.signal)) return false
         mergedMicroSpans.push({
           startSeq: group.startSeq,
           endSeq: group.endSeq,
-          summary,
+          summary: res.summary,
           createdAt: nowIso,
-          ...(source !== undefined ? { source } : {}),
-          ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+          source: res.source,
+          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
         })
+      }
+
+      let metaMergedSpan: CompressionSpan | null = null
+      if (metaGroup !== null && !this.isInterrupted(abortCtrl.signal)) {
+        const res = await summarizeMetaSpansWithLlm({ spans: metaGroup.spans, ...llmCommon })
+        if (this.isInterrupted(abortCtrl.signal)) return false
+        metaMergedSpan = {
+          startSeq: metaGroup.startSeq,
+          endSeq: metaGroup.endSeq,
+          summary: res.summary,
+          createdAt: nowIso,
+          source: res.source,
+          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
+        }
       }
 
       const upgradedSpans: CompressionSpan[] = []
       for (const span of upgradeSpans) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const res = await summarizeSpanWithLlm({
-          entries,
-          startSeq: span.startSeq,
-          endSeq: span.endSeq,
-          route: routeRes.route,
-          signal: abortCtrl.signal,
-          ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-          ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
-          ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
-        })
+        const res = await summarizeSpanWithLlm({ entries, startSeq: span.startSeq, endSeq: span.endSeq, ...llmCommon })
         if (this.isInterrupted(abortCtrl.signal)) return false
         if (res.source === 'llm') {
-          upgradedSpans.push({
-            startSeq: span.startSeq,
-            endSeq: span.endSeq,
-            summary: res.summary,
-            createdAt: nowIso,
-            source: 'llm',
-          })
+          upgradedSpans.push({ startSeq: span.startSeq, endSeq: span.endSeq, summary: res.summary, createdAt: nowIso, source: 'llm' })
         }
       }
 
       if (
-        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) ||
+        (generated.length === 0 && mergedMicroSpans.length === 0 && metaMergedSpan === null && upgradedSpans.length === 0) ||
         this.isInterrupted(abortCtrl.signal)
       ) {
         this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
@@ -573,15 +574,10 @@ export class HostIdleCompressor {
 
       if ((this.deps.store.readMeta(DEVICE_HOST_ID)?.contextStartSeq ?? 0) !== contextStartSeq) return false
       let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-      for (const span of mergedMicroSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
-      }
-      for (const span of upgradedSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
-      }
-      for (const span of generated) {
-        merged = mergeCompressionSpan(merged, span)
-      }
+      for (const span of mergedMicroSpans) merged = replaceMergedSpanGroup(merged, span)
+      if (metaMergedSpan !== null) merged = replaceMergedSpanGroup(merged, metaMergedSpan)
+      for (const span of upgradedSpans) merged = replaceMergedSpanGroup(merged, span)
+      for (const span of generated) merged = mergeCompressionSpan(merged, span)
       this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
 
@@ -617,6 +613,7 @@ export class HostIdleCompressor {
           board,
           crons: this.deps.listCrons(),
           ...(digests.length > 0 ? { archiveDigests: digests } : {}),
+          lastCompressedAt: nowIso,
         }),
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
         softBudgetTokens,

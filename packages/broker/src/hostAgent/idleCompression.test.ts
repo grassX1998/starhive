@@ -10,6 +10,7 @@ import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
   selectAdjacentMicroSpanGroups,
+  selectColdMetaCompressionGroup,
   selectDeterministicUpgradeSpans,
   selectIdleCompressionRanges,
 } from './idleCompression.js'
@@ -881,6 +882,75 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(compressor.hasPendingDreamTimer()).toBe(true)
       compressor.cancel()
       expect(compressor.hasPendingDreamTimer()).toBe(false)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('meta-compresses old cold spans during idle window without mutating transcript.jsonl and keeps legacy spans compatible', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-01T00:00:00.000Z')
+    // 写入 140 条原始 transcript（14 段 × 10 seq），确保合并后原始记录完好无损
+    for (let i = 1; i <= 140; i += 1) {
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at: '2026-12-10T01:00:00.000Z', kind: 'user', text: `原始消息 #${i}` }
+          : { at: '2026-12-10T01:00:01.000Z', kind: 'assistant', text: `原始回复 #${i}`, origin: 'user' },
+      )
+    }
+    const existingSpans = Array.from({ length: 14 }, (_, idx) => ({
+      startSeq: idx * 10 + 1,
+      endSeq: (idx + 1) * 10,
+      summary: `历史阶段 ${idx + 1}：已完成核心任务与验证。`,
+      createdAt: `2026-12-${String(idx + 1).padStart(2, '0')}T08:00:00.000Z`,
+      // 模拟存量无 source 字段与 llm 字段混存
+      ...(idx >= 2 ? { source: 'llm' as const } : {}),
+    }))
+    store.writeCompressions(DEVICE_HOST_ID, existingSpans)
+
+    const selected = selectColdMetaCompressionGroup(existingSpans)
+    expect(selected).not.toBeNull()
+    expect(selected?.startSeq).toBe(1)
+    expect(selected?.endSeq).toBe(60)
+    expect(selected?.spans).toHaveLength(6)
+
+    const metaPrompts: string[] = []
+    const deps = makeIdleCompressorDeps(store, async (_route, req) => {
+      const msg = req.messages[0]?.role === 'user' ? req.messages[0].content : ''
+      metaPrompts.push(msg)
+      return {
+        text: '二级冷摘要里程碑 [seq:1-60]：汇总前 6 阶段核心交付与关键决策，无未决阻塞。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 120, outputTokens: 45 },
+      }
+    })
+    const compressor = new HostIdleCompressor(deps, {
+      idleAfterMs: 10,
+      minEntries: 100,
+      minTokens: 999_999,
+      maxDeterministicUpgradesPerIdle: 0,
+      dream: { enabled: false },
+    })
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 9)
+      const afterSpans = store.readCompressions(DEVICE_HOST_ID)
+      expect(afterSpans).toHaveLength(9)
+      expect(afterSpans[0]).toMatchObject({
+        startSeq: 1,
+        endSeq: 60,
+        source: 'llm',
+      })
+      expect(afterSpans[0]?.summary).toContain('二级冷摘要里程碑 [seq:1-60]')
+      // 最近 8 段原样保留
+      expect(afterSpans.slice(1).map(s => s.startSeq)).toEqual([61, 71, 81, 91, 101, 111, 121, 131])
+      expect(metaPrompts).toHaveLength(1)
+      // 原始 transcript.jsonl 完好无损
+      expect(store.readAllTranscript(DEVICE_HOST_ID)).toHaveLength(140)
     } finally {
       compressor.stop()
     }
