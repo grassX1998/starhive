@@ -10,18 +10,14 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -55,26 +51,9 @@ class StarhiveBridgePlugin(
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
-        private const val GITHUB_RELEASES_API =
-            "https://api.github.com/repos/grassX1998/starhive/releases/latest"
         private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         private const val PLAY_STORE_TAILSCALE =
             "https://play.google.com/store/apps/details?id=com.tailscale.ipn"
-        private val SEMVER_STRICT = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)$")
-        private val ALLOWED_GITHUB_HOSTS = setOf(
-            "api.github.com",
-            "github.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "github-releases.githubusercontent.com",
-        )
-        private const val MAX_APK_BYTES = 250L * 1024 * 1024
-
-        internal data class PendingUpdate(
-            val version: String,
-            val apkUrl: String,
-            val shaUrl: String,
-        )
 
         internal data class ParsedBridgeMessage(
             val type: String,
@@ -144,21 +123,7 @@ class StarhiveBridgePlugin(
     }
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
-    private val publicHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        // Verify every redirect hop stays on HTTPS + whitelisted GitHub release domains
-        .addNetworkInterceptor { chain ->
-            val req = chain.request()
-            val url = req.url
-            if (url.scheme != "https" || url.host.lowercase() !in ALLOWED_GITHUB_HOSTS) {
-                throw SecurityException("blocked redirect to untrusted host: ${url.host}")
-            }
-            chain.proceed(req)
-        }
-        .build()
-
-    private val pendingUpdate = AtomicReference<PendingUpdate?>(null)
+    private val apkUpdater = AndroidApkUpdater()
     private val legacyBridgeToken = AtomicReference<String>(CryptoUtils.randomTokenHex(24))
 
     @Volatile
@@ -167,7 +132,6 @@ class StarhiveBridgePlugin(
     @Volatile
     private var webMessageListenerEnabled: Boolean = false
 
-    private val installInProgress = AtomicBoolean(false)
     private val notificationPermissionRequested = AtomicBoolean(false)
 
     fun setWebMessageListenerEnabled(enabled: Boolean) {
@@ -757,151 +721,40 @@ class StarhiveBridgePlugin(
         }.getOrNull()
     }
 
-    private fun isAllowedGithubAssetUrl(rawUrl: String): Boolean {
-        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase() ?: return false
-        return uri.scheme?.lowercase() == "https" && host in ALLOWED_GITHUB_HOSTS
-    }
-
-    private fun isNewerSemver(candidate: String, current: String): Boolean {
-        val cMatch = SEMVER_STRICT.matchEntire(candidate.trim().removePrefix("v")) ?: return false
-        val curClean = current.trim().removePrefix("v").substringBefore('-').substringBefore('+')
-        val curMatch = SEMVER_STRICT.matchEntire(curClean) ?: return false
-        for (i in 1..3) {
-            val cv = cMatch.groupValues[i].toInt()
-            val curV = curMatch.groupValues[i].toInt()
-            if (cv != curV) return cv > curV
-        }
-        return false
-    }
-
     private fun checkGithubApkUpdate(): JSONObject {
-        return try {
-            val req = Request.Builder()
-                .url(GITHUB_RELEASES_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "starhive-android/${BuildConfig.VERSION_NAME}")
-                .build()
-            publicHttpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    return JSONObject().put("status", "error").put("error", "GitHub API HTTP ${res.code}")
-                }
-                val release = JSONObject(res.body?.string().orEmpty())
-                val tag = release.optString("tag_name").trim().removePrefix("v")
-                val assets = release.optJSONArray("assets")
-                var apkUrl: String? = null
-                var shaUrl: String? = null
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val a = assets.getJSONObject(i)
-                        val name = a.optString("name")
-                        val dl = a.optString("browser_download_url")
-                        if (name.endsWith("-android-arm64.apk") && isAllowedGithubAssetUrl(dl)) apkUrl = dl
-                        if (name.endsWith("-android-arm64.apk.sha256") && isAllowedGithubAssetUrl(dl)) shaUrl = dl
-                    }
-                }
-                if (SEMVER_STRICT.matches(tag) &&
-                    isNewerSemver(tag, BuildConfig.VERSION_NAME) &&
-                    apkUrl != null &&
-                    shaUrl != null
-                ) {
-                    pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
-                    JSONObject().put("status", "available").put("version", tag)
-                } else {
-                    pendingUpdate.set(null)
-                    JSONObject().put("status", "idle").put("version", BuildConfig.VERSION_NAME)
-                }
-            }
-        } catch (e: Exception) {
-            JSONObject().put("status", "error").put("error", e.message ?: "update check failed")
-        }
+        return apkUpdater.checkForUpdates()
     }
 
     private fun downloadVerifyAndPromptInstallApk() {
-        if (!installInProgress.compareAndSet(false, true)) {
-            throw IllegalStateException("APK update already in progress")
-        }
-        try {
-            val pending = pendingUpdate.get() ?: throw IllegalStateException("no pending APK update")
-            val apkUrl = pending.apkUrl
-            val shaUrl = pending.shaUrl
-            val ver = pending.version.takeIf { SEMVER_STRICT.matches(it) }
-                ?: throw IllegalStateException("invalid release version format")
-            require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
-                "untrusted APK download URL"
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !activity.packageManager.canRequestPackageInstalls()
-            ) {
-                activity.runOnUiThread {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${activity.packageName}"),
-                    )
-                    activity.startActivity(intent)
-                }
-                throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
-            }
-
-            val expectedSha = publicHttpClient.newCall(Request.Builder().url(shaUrl).build()).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("failed to fetch APK sha256")
-                res.body?.string().orEmpty().trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
-                    ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-                    ?: throw IllegalStateException("invalid APK sha256 file format")
-            }
-
-            val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-            val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
-            val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
-
-            // Stream APK directly to disk while hashing (prevents OOM on large APKs)
-            publicHttpClient.newCall(Request.Builder().url(apkUrl).build()).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("failed to download APK (HTTP ${res.code})")
-                val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(32 * 1024)
-                var total = 0L
-                try {
-                    FileOutputStream(tmpApk).use { fos ->
-                        while (true) {
-                            val n = bodyStream.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
-                            digest.update(buf, 0, n)
-                            fos.write(buf, 0, n)
-                        }
-                        fos.fd.sync()
+        val updatesDir = File(activity.cacheDir, "updates")
+        apkUpdater.downloadVerifyAndInstall(
+            updatesDir = updatesDir,
+            ensureInstallPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !activity.packageManager.canRequestPackageInstalls()
+                ) {
+                    activity.runOnUiThread {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${activity.packageName}"),
+                        )
+                        activity.startActivity(intent)
                     }
-                } catch (e: Exception) {
-                    tmpApk.delete()
-                    throw e
+                    throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
                 }
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
-                    tmpApk.delete()
-                    throw SecurityException("APK SHA-256 verification failed")
+            },
+            launchInstaller = { finalApk ->
+                val apkUri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.fileprovider",
+                    finalApk,
+                )
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                if (finalApk.exists()) finalApk.delete()
-                if (!tmpApk.renameTo(finalApk)) {
-                    tmpApk.delete()
-                    throw IllegalStateException("failed to finalize downloaded APK")
-                }
-            }
-
-            val apkUri = FileProvider.getUriForFile(
-                activity,
-                "${activity.packageName}.fileprovider",
-                finalApk,
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.runOnUiThread { activity.startActivity(intent) }
-        } finally {
-            installInProgress.set(false)
-        }
+                activity.runOnUiThread { activity.startActivity(intent) }
+            },
+        )
     }
 }
