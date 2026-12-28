@@ -259,6 +259,7 @@ export function createMobileBotImageLoader(
 
 export interface MobileBotChatPaneProps {
   visible: boolean
+  paneClassName?: string
   botLabel: string
   offline: boolean
   online: boolean
@@ -306,6 +307,7 @@ export interface MobileBotChatPaneProps {
 export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
   const {
     visible,
+    paneClassName,
     botLabel,
     offline,
     online,
@@ -332,12 +334,8 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
 
   return (
     <div
-      style={{
-        display: visible ? 'flex' : 'none',
-        flexDirection: 'column',
-        flex: 1,
-        minHeight: 0,
-      }}
+      className={`m-bot-pane${paneClassName ? ` ${paneClassName}` : ''}`}
+      style={{ display: visible ? 'flex' : 'none' }}
       data-testid="mobile-bot-pane-chat"
     >
       <div

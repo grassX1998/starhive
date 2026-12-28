@@ -1248,4 +1248,70 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       expect(screen.queryByTestId('mobile-bot-confirm-all-btn')).toBeNull()
     })
   })
+
+  it('Bot 工作区支持 2 栏左右手势滑切（草稿保活与触觉反馈），且输入栏与 ActionSheet 不误切', () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    const haptic = vi.fn()
+    window.__STARHIVE_ANDROID__ = { haptic } as unknown as typeof window.__STARHIVE_ANDROID__
+    const { conn } = createMockConnection()
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+
+    const input = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '滑切保活草稿' } })
+
+    const swipe = (el: HTMLElement, fromX: number, toX: number) => {
+      fireEvent.touchStart(el, { touches: [{ clientX: fromX, clientY: 220 }] })
+      fireEvent.touchMove(el, { touches: [{ clientX: (fromX + toX) / 2, clientY: 220 }] })
+      fireEvent.touchMove(el, { touches: [{ clientX: toX, clientY: 220 }] })
+      fireEvent.touchEnd(el, { changedTouches: [{ clientX: toX, clientY: 220 }] })
+    }
+
+    // 1. 输入栏区域（data-swipe-ignore="true"）左滑不误切
+    swipe(input, 260, 120)
+    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+
+    // 2. 对话内容区左滑切入展示区
+    swipe(screen.getByTestId('mobile-bot-chat-scroll'), 280, 140)
+    expect(screen.getByTestId('mobile-bot-seg-display')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('mobile-bot-display-pane')).toBeInTheDocument()
+    expect(haptic).toHaveBeenCalledWith('light')
+
+    // 3. 打开 Bot 操作菜单（aria-modal 浮层）后右滑不误切
+    fireEvent.click(screen.getByTestId('mobile-bot-menu-btn'))
+    expect(screen.getByTestId('mobile-bot-menu-sheet')).toBeInTheDocument()
+    swipe(screen.getByTestId('mobile-bot-workspace'), 120, 260)
+    expect(screen.getByTestId('mobile-bot-seg-display')).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }))
+
+    // 4. 展示区右滑切回对话，草稿完好保活
+    swipe(screen.getByTestId('mobile-bot-seg-display'), 120, 260)
+    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
+      '滑切保活草稿',
+    )
+  })
 })

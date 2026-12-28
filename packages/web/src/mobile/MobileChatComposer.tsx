@@ -137,6 +137,7 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
 
   return (
     <>
+      <div className="m-composer-root" data-swipe-ignore="true">
       {visibleQueue.length > 0 ? (
         <div className="m-queue-wrap" data-testid={`${testIdPrefix}-queue-bar`}>
           <ComposerQueueBar
@@ -358,6 +359,7 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
             停止
           </Button>
         )}
+      </div>
       </div>
 
       {replyTo !== undefined && replyTo !== null && onChangeReplyTask !== undefined ? (
