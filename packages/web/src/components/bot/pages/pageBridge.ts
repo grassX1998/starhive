@@ -11,6 +11,14 @@ import { themeToCssVars, type StarhiveTheme } from '../../../theme'
 export const BOT_PAGE_INTERACTION_LIMIT = 10
 export const BOT_PAGE_INTERACTION_WINDOW_MS = 10_000
 const MAX_PREFILL_CHARS = 16_000
+const BOT_PAGE_SWIPE_MAX_DX = 2_000
+
+export type BotPageSwipePhase = 'start' | 'move' | 'end' | 'cancel'
+
+export interface BotPageSwipeEvent {
+  phase: BotPageSwipePhase
+  dx?: number
+}
 
 /** L1 宿主只读投影快照。 */
 export interface HostBridgeSnapshot {
@@ -69,6 +77,8 @@ export interface PageBridgeHandlers {
   openExternal?: (url: string) => void
   onReady?: () => void
   onRuntimeError?: (error: PageRuntimeError) => void
+  /** 移动端沙箱内右滑返回宿主轨道的桥接回调（独立于 4A 限频）。 */
+  onSwipe?: (event: BotPageSwipeEvent) => void
 }
 
 export interface CreateBotPageBridgeOptions {
@@ -142,6 +152,7 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
   const hostWindow = options.hostWindow ?? window
   const interactionTimestamps: number[] = []
   let disposed = false
+  let swipeActive = false
 
   const postToIframe = (payload: Record<string, unknown>): void => {
     if (disposed) return
@@ -280,6 +291,36 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
       return
     }
 
+    if (msgType === 'starhive:swipe') {
+      if (handlers.onSwipe === undefined) return
+      const phase = event.data.phase
+      if (phase === 'start') {
+        swipeActive = true
+        handlers.onSwipe({ phase: 'start' })
+        return
+      }
+      if (!swipeActive) return
+      if (phase === 'cancel') {
+        swipeActive = false
+        handlers.onSwipe({ phase: 'cancel' })
+        return
+      }
+      if (phase === 'move' || phase === 'end') {
+        const rawDx = event.data.dx
+        if (typeof rawDx !== 'number' || !Number.isFinite(rawDx)) {
+          if (phase === 'end') {
+            swipeActive = false
+            handlers.onSwipe({ phase: 'cancel' })
+          }
+          return
+        }
+        const clampedDx = Math.max(-BOT_PAGE_SWIPE_MAX_DX, Math.min(BOT_PAGE_SWIPE_MAX_DX, rawDx))
+        if (phase === 'end') swipeActive = false
+        handlers.onSwipe({ phase, dx: clampedDx })
+      }
+      return
+    }
+
     if (msgType === 'starhive:rpc') {
       const reqId = event.data.reqId
       const method = event.data.method
@@ -322,6 +363,10 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
     },
     dispose: () => {
       disposed = true
+      if (swipeActive) {
+        swipeActive = false
+        handlers.onSwipe?.({ phase: 'cancel' })
+      }
       hostWindow.removeEventListener('message', handleMessage)
     },
   }

@@ -3419,7 +3419,7 @@ html[data-scheme='light'] .m-custom-pane-dot {
   transition: none;
 }
 
-.m-swipe-track.dragging iframe {
+.m-swipe-viewport:not([data-swipe-source='iframe']) .m-swipe-track.dragging iframe {
   pointer-events: none;
 }
 

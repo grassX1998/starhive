@@ -14,6 +14,7 @@ import {
   BotPageErrorBoundary,
   BotPageSandbox,
   useBotUiPages,
+  type BotPageSwipeEvent,
   type HostBridgeSnapshot,
   type UseBotUiPagesResult,
 } from '../components/bot/pages'
@@ -22,7 +23,10 @@ import { useActiveTheme, useResolvedScheme } from '../hooks/useScheme'
 import { Button } from '../ui'
 import type { BotWorkspacePane } from './MobileBotActionSheets'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import type { HorizontalSwipeEdgeBind } from './useHorizontalTabSwipe'
+import type {
+  HorizontalSwipeEdgeBind,
+  HorizontalSwipeExternalDriver,
+} from './useHorizontalTabSwipe'
 
 const BOT_WORKSPACE_PANES_2: readonly BotWorkspacePane[] = ['chat', 'display']
 const BOT_WORKSPACE_PANES_3: readonly BotWorkspacePane[] = ['chat', 'display', 'custom']
@@ -225,6 +229,8 @@ export interface MobileBotCustomPagesPaneProps {
   edgeBackBind?: HorizontalSwipeEdgeBind
   /** 绑定至槽 2 左侧边缘返回把手的回调 ref（用于注册原生非 passive `touchmove`）。 */
   edgeHandleRef?: (el: HTMLElement | null) => void
+  /** 外部手势驱动器：供沙箱 iframe 内部右滑通过安全 postMessage 实时驱动宿主轨道。 */
+  externalSwipe?: HorizontalSwipeExternalDriver
   onBackToOverview: () => void
   onPrefillChat: (text: string) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
@@ -389,6 +395,18 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
     [onSelectPage, pages, props],
   )
 
+  const { externalSwipe } = props
+  const handleSandboxSwipeBack = useCallback(
+    (ev: BotPageSwipeEvent): void => {
+      if (externalSwipe === undefined) return
+      if (ev.phase === 'start') externalSwipe.start()
+      else if (ev.phase === 'move' && ev.dx !== undefined) externalSwipe.move(ev.dx)
+      else if (ev.phase === 'end') externalSwipe.end(ev.dx)
+      else if (ev.phase === 'cancel') externalSwipe.cancel()
+    },
+    [externalSwipe],
+  )
+
   if (activePage === null) return null
 
   const activeIsProxy = activePage.kind === 'proxy-embed'
@@ -542,6 +560,7 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
                   hidden={hidden || !isCurrent}
                   hiddenRecycleMs={MOBILE_BOT_PAGE_HIDDEN_RECYCLE_MS}
                   onBackToOverview={props.onBackToOverview}
+                  {...(externalSwipe !== undefined ? { onSwipeBack: handleSandboxSwipeBack } : {})}
                 />
               </BotPageErrorBoundary>
             </div>

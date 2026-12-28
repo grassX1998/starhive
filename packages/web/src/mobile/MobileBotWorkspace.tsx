@@ -609,7 +609,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                       board={session.board} crons={session.crons} flows={flows}
                       uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}
                       onSelectPage={customPane.selectCustomPage} hidden={pane !== 'custom'}
-                      edgeBackBind={swipe.edgeBackBind} edgeHandleRef={swipe.edgeHandleRef}
+                      edgeBackBind={swipe.edgeBackBind} edgeHandleRef={swipe.edgeHandleRef} externalSwipe={swipe.externalSwipe}
                       onBackToOverview={() => openPane('display')}
                       onPrefillChat={handlePrefillFromChild} onOpenTask={props.onOpenTask} onRunFlowNow={handleRunFlowNow}
                     />
