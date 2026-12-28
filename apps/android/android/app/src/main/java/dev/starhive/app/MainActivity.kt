@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         )
         webBundleManager.prepareActiveBundleOnBoot()
         if (vault.isPaired()) {
-            tsnetController.ensureStartedFromVaultAsync()
+            app.ensureNetworkReadyPreferringLan()
             if (LocalNotificationHelper.canPostNotifications(this)) {
                 NotificationSettingsController.onNotificationPermissionGranted(
                     context = applicationContext,
@@ -342,6 +342,7 @@ class MainActivity : AppCompatActivity() {
                 NotificationWatchdogWorker.cancel(applicationContext)
                 NotificationSyncService.stop(applicationContext)
                 dedupeStore.clearAll()
+                app.powerModeController.clearAll()
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
                 if (::bridge.isInitialized) bridge.dispatchRevokedToJs(reason)
             },
@@ -371,6 +372,7 @@ class MainActivity : AppCompatActivity() {
             tsnetController = tsnetController,
             webBundleManager = webBundleManager,
             dedupeStore = dedupeStore,
+            powerModeController = app.powerModeController,
             launchQrScanner = { callback ->
                 startQrScanFlow(callback)
             },

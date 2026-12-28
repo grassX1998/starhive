@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type {
   AndroidNotificationChannel,
+  AndroidPowerMode,
   ClientBridge,
   NativeNotificationSettings,
   NativeNotificationSettingsPatch,
+  NativePowerModeState,
 } from '../lib/clientBridge'
 import { Button, StatusDot } from '../ui'
 
@@ -22,19 +24,66 @@ const DEFAULT_SETTINGS: NativeNotificationSettings = {
   serviceRunning: false,
 }
 
+const DEFAULT_POWER_STATE: NativePowerModeState = {
+  mode: 'smart',
+  tier: 'L2_FOREGROUND',
+  runningTasksCount: 0,
+  isCharging: false,
+  lanBypassActive: false,
+}
+
+const POWER_MODE_OPTIONS: ReadonlyArray<{
+  mode: AndroidPowerMode
+  label: string
+  hint: string
+}> = [
+  {
+    mode: 'smart',
+    label: '智能省电',
+    hint: '有活跃任务或充电时实时监听，空闲 5 分钟后自动深度休眠（推荐）',
+  },
+  {
+    mode: 'extreme',
+    label: '极致省电',
+    hint: '切后台 20 秒即停止安全网络与常驻服务，交由系统冻结并定时短连对账',
+  },
+  {
+    mode: 'realtime',
+    label: '实时保活',
+    hint: '切后台始终维持低功耗长连监听，优先保证秒级提醒响应',
+  },
+]
+
+function formatPowerTierLabel(state: NativePowerModeState): string {
+  const tierText =
+    state.tier === 'L0_DEEP_SLEEP'
+      ? 'L0 深度休眠'
+      : state.tier === 'L1_LOW_POWER_LIVE'
+        ? 'L1 低功耗监听'
+        : 'L2 前台活跃'
+  return state.lanBypassActive ? `${tierText} · LAN 直连省电` : tierText
+}
+
 /** 移动端设置页「系统通知与后台提醒」卡片：双向同步原生 FGS 保活、双渠道开关与系统权限/电池优化引导。 */
 export function MobileNotificationSettingsCard(
   props: MobileNotificationSettingsCardProps,
 ): ReactNode {
   const { bridge, onToast } = props
   const [settings, setSettings] = useState<NativeNotificationSettings>(DEFAULT_SETTINGS)
+  const [powerState, setPowerState] = useState<NativePowerModeState>(DEFAULT_POWER_STATE)
   const [loading, setLoading] = useState(true)
   const [savingKey, setSavingKey] = useState<string | null>(null)
 
   const refreshSettings = useCallback(async (): Promise<void> => {
     try {
-      const next = await bridge.getNotificationSettings()
+      const [next, nextPower] = await Promise.all([
+        bridge.getNotificationSettings(),
+        bridge.supportsBackgroundSync
+          ? bridge.getPowerMode().catch(() => DEFAULT_POWER_STATE)
+          : Promise.resolve(DEFAULT_POWER_STATE),
+      ])
       setSettings(next)
+      setPowerState(nextPower)
     } catch (error) {
       onToast(error instanceof Error ? error.message : '读取通知设置失败')
     } finally {
@@ -61,6 +110,21 @@ export function MobileNotificationSettingsCard(
       onToast(successToast)
     } catch (error) {
       onToast(error instanceof Error ? error.message : '更新通知设置失败')
+    } finally {
+      setSavingKey(null)
+    }
+  }
+
+  const handleSelectPowerMode = async (mode: AndroidPowerMode): Promise<void> => {
+    if (powerState.mode === mode) return
+    setSavingKey(`power:${mode}`)
+    try {
+      const updated = await bridge.setPowerMode(mode)
+      setPowerState(updated)
+      const label = POWER_MODE_OPTIONS.find(item => item.mode === mode)?.label ?? mode
+      onToast(`已切换为「${label}」模式`)
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '切换后台省电模式失败')
     } finally {
       setSavingKey(null)
     }
@@ -234,7 +298,53 @@ export function MobileNotificationSettingsCard(
         </div>
 
         {bridge.supportsBackgroundSync ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 14, fontWeight: 500 }}>后台省电模式</div>
+                <span
+                  className="pill"
+                  data-testid="mobile-power-tier-badge"
+                  style={{ fontSize: 11, padding: '2px 7px' }}
+                >
+                  {formatPowerTierLabel(powerState)}
+                </span>
+              </div>
+              <div
+                style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
+                role="group"
+                aria-label="后台省电模式"
+              >
+                {POWER_MODE_OPTIONS.map(opt => {
+                  const active = powerState.mode === opt.mode
+                  return (
+                    <Button
+                      key={opt.mode}
+                      size="sm"
+                      variant={active ? 'primary' : 'default'}
+                      disabled={loading}
+                      loading={savingKey === `power:${opt.mode}`}
+                      aria-pressed={active}
+                      data-testid={`power-mode-${opt.mode}`}
+                      onClick={() => void handleSelectPowerMode(opt.mode)}
+                    >
+                      {opt.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              <div className="muted small" data-testid="mobile-power-mode-hint">
+                {POWER_MODE_OPTIONS.find(item => item.mode === powerState.mode)?.hint}
+              </div>
+            </div>
+
             <div className="m-card-meta">
               <span data-testid="mobile-battery-opt-status">
                 电池优化：

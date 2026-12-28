@@ -159,12 +159,14 @@ class NotificationSyncService : Service() {
         onNotify: (LocalNotificationHelper.AttentionPayload) -> Unit,
         onCancel: (String) -> Unit,
         subscribeDevicesOnOpen: Boolean = false,
+        onRunningTasksCountChanged: (Int) -> Unit = {},
     ) : NotificationSyncStateMachine(
         dedupeStore = dedupeStore,
         sendFrame = sendFrame,
         onNotify = onNotify,
         onCancel = onCancel,
         subscribeDevicesOnOpen = subscribeDevicesOnOpen,
+        onRunningTasksCountChanged = onRunningTasksCountChanged,
     )
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
@@ -198,6 +200,9 @@ class NotificationSyncService : Service() {
                 LocalNotificationHelper.cancelAttentionNotification(applicationContext, cancelId)
             },
             subscribeDevicesOnOpen = true,
+            onRunningTasksCountChanged = { count ->
+                app.powerModeController.onRunningTasksCountChanged(count)
+            },
         )
         app.addNetworkAvailableListener(networkListener)
     }
@@ -229,7 +234,7 @@ class NotificationSyncService : Service() {
         stopped.set(false)
 
         if (activeWs.get() == null) {
-            app.tsnetController.ensureStartedFromVaultAsync()
+            app.ensureNetworkReadyPreferringLan()
             scheduleConnect(delayMs = 0L)
         }
         return START_STICKY
@@ -421,6 +426,7 @@ class NotificationSyncService : Service() {
         runCatching { app.tsnetController.stopAndWipeState() }
         runCatching { app.vault.wipeAllIdentityAndWorkspace() }
         runCatching { app.dedupeStore.clearAll() }
+        runCatching { app.powerModeController.clearAll() }
         stopSelf()
     }
 
@@ -439,7 +445,7 @@ class NotificationSyncService : Service() {
             )
         }
         val proxyConfig = app.tsnetController.activeProxyConfig()
-            ?: app.tsnetController.awaitReadyIfStarting(TSNET_WAIT_MS)
+            ?: app.tsnetController.ensureStartedOnDemandForTailnet(TSNET_WAIT_MS)
         return CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,
