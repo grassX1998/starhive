@@ -1,17 +1,18 @@
 import { CHAT_IMAGE_MIME_TYPES, isSubtaskSummary, type ChatSummary } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { useChatImages } from '../components/chat/chatImages'
+import { loadChatImagePreview, useChatImages } from '../components/chat/chatImages'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import { CopyTaskIdButton } from '../components/CopyTaskIdButton'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge } from '../lib/clientBridge'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
 import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileChatMessageItem } from './MobileChatMessageItem'
+import { MobileChatLightbox, MobileChatMessageItem } from './MobileChatMessageItem'
 import { MobileDiffSheet } from './MobileDiffSheet'
 import { MobileInteractionDock } from './MobileInteractionDock'
 
@@ -48,9 +49,24 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
   const [keyboardOffset, setKeyboardOffset] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pinnedToBottomRef = useRef(true)
+
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (props.connection === null) return Promise.reject(new Error('not connected'))
+      return loadChatImagePreview(
+        props.connection,
+        props.deviceId,
+        path,
+        mimeType,
+        MAX_PREVIEW_IMAGE_BYTES,
+      )
+    },
+    [props.connection, props.deviceId],
+  )
 
   const { state } = useChatSubscription({
     connection: props.connection,
@@ -363,7 +379,15 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             暂无消息，在下方输入指令开始对话。
           </div>
         ) : (
-          state.items.map(item => <MobileChatMessageItem key={item.id} item={item} />)
+          state.items.map(item => (
+            <MobileChatMessageItem
+              key={item.id}
+              item={item}
+              deviceId={props.deviceId}
+              loadImage={loadImage}
+              onPreviewImage={(url, path) => setLightbox({ url, path })}
+            />
+          ))
         )}
         {state.error !== undefined ? (
           <div className="mark-err small" role="alert" style={{ padding: '8px 10px' }}>
@@ -572,6 +596,8 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
           </Button>
         </div>
       </MobileBottomSheet>
+
+      <MobileChatLightbox lightbox={lightbox} onClose={() => setLightbox(null)} />
     </div>
   )
 }

@@ -11,6 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
+import { resetChatImagePreviews } from '../components/chat/chatImages'
 import { ChatInteractionDock } from '../components/chat/ChatInteractionDock'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
@@ -28,6 +29,7 @@ import { quickApproveMobileChat } from './useMobileHostConfirmations'
 
 afterEach(() => {
   cleanup()
+  resetChatImagePreviews()
   vi.useRealTimers()
 })
 
@@ -827,5 +829,138 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     // 无匹配项目时点击 host_attention 降级切换至「节点」Tab
     fireEvent.click(screen.getByTestId('mobile-attention-host-host:dev-1'))
     expect(screen.getByTestId('mobile-devices-view')).toBeInTheDocument()
+  })
+
+  it('AC-3: MobileChatPage 渲染用户带图/纯图缩略图、点击弹出并关闭全屏 Lightbox，且 MarkdownView 传入 loadImage', async () => {
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:mobile-task-img'),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => undefined),
+    })
+    try {
+      let listener: ((ev: unknown) => void) | null = null
+      const readFileBytes = vi.fn(async () => new Uint8Array([137, 80, 78, 71]))
+      const conn = {
+        subscribe: vi.fn((fn: (ev: unknown) => void) => {
+          listener = fn
+          return () => {
+            listener = null
+          }
+        }),
+        subscribeChat: vi.fn(async () => ({ subscriptionId: 'sub-img', replayTo: 3 })),
+        unsubscribeChat: vi.fn(async () => undefined),
+        sendChat: vi.fn(async () => undefined),
+        interruptChat: vi.fn(async () => undefined),
+        approveChat: vi.fn(async () => undefined),
+        chatAnswer: vi.fn(async () => undefined),
+        readFileBytes,
+      } as unknown as UiConnection
+
+      const summary: ChatSummary = {
+        chatId: 'c-img',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'default',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        lastSeq: 3,
+        createdAt: '2026-12-10T00:00:00Z',
+        updatedAt: '2026-12-10T00:00:00Z',
+      }
+
+      render(
+        <MobileChatPage
+          connection={conn}
+          deviceId="dev-1"
+          deviceHostname="box-1"
+          projectPath="/repo"
+          summary={summary}
+          connectionOpen
+          deviceOnline
+          onBack={vi.fn()}
+          onOpenTerminal={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
+
+      act(() => {
+        listener?.({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: 'c-img',
+          seq: 1,
+          event: {
+            type: 'message',
+            message: {
+              id: 'u-img-1',
+              role: 'user',
+              text: '请看这张报错截图',
+              attachments: [{ kind: 'image', path: '/repo/error.png', mimeType: 'image/png' }],
+            },
+          },
+        })
+        listener?.({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: 'c-img',
+          seq: 2,
+          event: {
+            type: 'message',
+            message: {
+              id: 'u-img-2',
+              role: 'user',
+              text: '',
+              attachments: [{ kind: 'image', path: '/repo/pure.png', mimeType: 'image/png' }],
+            },
+          },
+        })
+        listener?.({
+          type: 'chat-event',
+          deviceId: 'dev-1',
+          chatId: 'c-img',
+          seq: 3,
+          event: {
+            type: 'message',
+            message: {
+              id: 'a-img-3',
+              role: 'assistant',
+              text: '修复后效果图：\n\n![修复图](/repo/result.png)',
+            },
+          },
+        })
+      })
+
+      const errThumb = await screen.findByAltText('error.png')
+      const pureThumb = await screen.findByAltText('pure.png')
+      expect(errThumb).toHaveAttribute('src', 'blob:mobile-task-img')
+      expect(pureThumb).toHaveAttribute('src', 'blob:mobile-task-img')
+      expect(pureThumb.closest('[data-testid="mobile-user-msg"]')?.querySelector('.m-chat-user-bubble')).toBeNull()
+
+      // MarkdownView 传入 loadImage 并加载助手回复中的图片
+      await waitFor(() =>
+        expect(readFileBytes).toHaveBeenCalledWith('dev-1', '/repo/result.png', expect.any(Number)),
+      )
+
+      // 点击用户图片缩略图打开全屏 Lightbox，支持按钮关闭与 Esc 关闭
+      fireEvent.click(errThumb.closest('button')!)
+      expect(await screen.findByTestId('mobile-chat-lightbox')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('mobile-chat-lightbox-close'))
+      expect(screen.queryByTestId('mobile-chat-lightbox')).toBeNull()
+
+      fireEvent.click(pureThumb.closest('button')!)
+      expect(await screen.findByTestId('mobile-chat-lightbox')).toBeInTheDocument()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByTestId('mobile-chat-lightbox')).toBeNull()
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreate })
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevoke })
+    }
   })
 })
