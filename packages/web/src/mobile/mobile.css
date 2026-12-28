@@ -1822,22 +1822,7 @@ html[data-scheme='dark'] .m-composer-shell:focus-within {
   overflow-wrap: anywhere;
 }
 
-/* 移动端 Bot 工作区 2-Tab 分栏容器、左右滑切阻尼舞台与概览紧凑状态条 / 折叠区块 */
-.m-bot-pane-stage {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-  touch-action: pan-y;
-  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.m-bot-pane-stage[data-swipe-dragging='true'] {
-  transition: none;
-  will-change: transform;
-}
-
+/* 移动端 Bot 工作区分栏容器与横向滚动内容触控让步 */
 .m-bot-pane {
   display: flex;
   flex-direction: column;
@@ -1847,49 +1832,9 @@ html[data-scheme='dark'] .m-composer-shell:focus-within {
 }
 
 .m-bot-pane pre,
+.m-bot-pane table,
 .m-bot-pane .m-chips {
   touch-action: pan-x pan-y;
-}
-
-.m-bot-pane-enter-from-right {
-  animation: m-bot-pane-in-right 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.m-bot-pane-enter-from-left {
-  animation: m-bot-pane-in-left 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-@keyframes m-bot-pane-in-right {
-  from {
-    opacity: 0.88;
-    transform: translate3d(18px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes m-bot-pane-in-left {
-  from {
-    opacity: 0.88;
-    transform: translate3d(-18px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .m-bot-pane-stage {
-    transition: none;
-  }
-
-  .m-bot-pane-enter-from-right,
-  .m-bot-pane-enter-from-left {
-    animation: none;
-  }
 }
 
 .m-overview-stack {
@@ -3490,13 +3435,13 @@ html[data-scheme='light'] .m-custom-pane-dot {
   overflow: hidden;
 }
 
-/* BotPageSandbox 左侧 20px 透明边缘返回把手（蓝条视觉保持 4px，z-index 高于 iframe，不破坏 allow-scripts 沙箱） */
+/* BotPageSandbox 左侧 24px 透明边缘返回把手（蓝条视觉保持 4px，z-index 高于 iframe，不破坏 allow-scripts 沙箱） */
 .m-iframe-edge-handle {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 20px;
+  width: 24px;
   z-index: 12;
   touch-action: none;
   cursor: ew-resize;

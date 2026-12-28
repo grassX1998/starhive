@@ -13,7 +13,7 @@ import {
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { filterBotDispatchedSubtasks } from '../components/bot/BotWorkspaceRightPane'
 import {
@@ -75,7 +75,9 @@ export interface MobileBotDisplayPaneProps {
  * - 已将自定义页独立拆出至槽 2 `MobileBotCustomPagesPane`，此处彻底移除 `.m-display-chips`（首屏增高 ~48px）；
  * - 通过 `MobileBotOverviewSection` 单层滚动承载状态条、任务与 Mission、折叠 Idea / Flows。
  */
-export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNode {
+export const MobileBotDisplayPane = memo(function MobileBotDisplayPane(
+  props: MobileBotDisplayPaneProps,
+): ReactNode {
   const { bot, allBots, devices, projects, connection, online, canWrite } = props
   const [ideaLightbox, setIdeaLightbox] = useState<{
     items: readonly IdeaLightboxItem[]
@@ -212,4 +214,4 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
       ) : null}
     </div>
   )
-}
+})

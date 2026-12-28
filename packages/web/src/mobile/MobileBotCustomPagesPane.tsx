@@ -221,8 +221,10 @@ export interface MobileBotCustomPagesPaneProps {
   onSelectPage: (pageId: string) => void
   /** 槽 2 当前是否处于隐藏态（切离槽 2 时透传 `true`，触发 30s 自动回收 iframe）。 */
   hidden: boolean
-  /** 绑定至槽 2 左侧 20px 透明边缘返回把手的拖拽事件（右滑返回槽 1 概览）。 */
+  /** 绑定至槽 2 左侧 24px 透明边缘返回把手的拖拽事件（右滑返回槽 1 概览）。 */
   edgeBackBind?: HorizontalSwipeEdgeBind
+  /** 绑定至槽 2 左侧边缘返回把手的回调 ref（用于注册原生非 passive `touchmove`）。 */
+  edgeHandleRef?: (el: HTMLElement | null) => void
   onBackToOverview: () => void
   onPrefillChat: (text: string) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
@@ -456,6 +458,7 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
         data-testid={`mobile-bot-custom-page-${activePage.id}`}
       >
         <div
+          ref={props.edgeHandleRef}
           className="m-iframe-edge-handle"
           data-testid="mobile-sandbox-edge-handle"
           role="presentation"

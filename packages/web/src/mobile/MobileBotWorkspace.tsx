@@ -14,6 +14,7 @@ import {
   type Project,
 } from '@starhive/protocol'
 import {
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -131,6 +132,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const enterFlipRef = useRef(false)
   const botIdRef = useRef(botId); botIdRef.current = botId
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
 
   const hostDeviceId = bot?.hostDeviceId ?? ''
   const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
@@ -193,11 +195,14 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onChangeTab: openPane,
     trackMode: true,
     viewportRef,
+    trackRef,
     edgeGuardPx: 0,
     rightEdgeGuardPx: 24,
     disabled: menuOpen || clearConfirmOpen || filePreview.active !== undefined || lightbox !== null,
     onDragStart: direction => {
-      if (direction === 'left' && paneRef.current === 'chat') setDisplayMounted(true)
+      if (direction === 'left' && paneRef.current === 'chat') {
+        startTransition(() => setDisplayMounted(true))
+      }
     },
     onSwitch: () => bridge.haptic('light'),
   })
@@ -527,6 +532,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         {...swipe.bind}
       >
         <div
+          ref={trackRef}
           className={`m-swipe-track${swipe.dragging ? ' dragging' : ''}`}
           data-testid="mobile-bot-swipe-track"
           style={{ transform: swipe.trackTransform }}
@@ -569,7 +575,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                   <MobileBotDisplayPane
                     bot={bot} allBots={allBots} devices={props.devices} projects={props.projects}
                     chatsByDevice={botScopedChatsByDevice} connection={connection} connectionOpen={connectionOpen}
-                    online={online} canWrite={props.canWrite} now={props.now ?? Date.now()}
+                    online={online} canWrite={props.canWrite}
+                    {...(props.now !== undefined ? { now: props.now } : {})}
                     board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns} busyAction={session.busyAction}
                     {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
                     {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
@@ -602,12 +609,13 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                       board={session.board} crons={session.crons} flows={flows}
                       uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}
                       onSelectPage={customPane.selectCustomPage} hidden={pane !== 'custom'}
-                      edgeBackBind={swipe.edgeBackBind} onBackToOverview={() => openPane('display')}
+                      edgeBackBind={swipe.edgeBackBind} edgeHandleRef={swipe.edgeHandleRef}
+                      onBackToOverview={() => openPane('display')}
                       onPrefillChat={handlePrefillFromChild} onOpenTask={props.onOpenTask} onRunFlowNow={handleRunFlowNow}
                     />
                   ) : null}
                 </div>
-              ) : pane === 'display' && swipe.dragging && swipe.offsetX < 0 ? (
+              ) : pane === 'display' && swipe.dragging && swipe.dragDirection === 'left' ? (
                 <MobileBotCustomPageSkeleton page={customPane.resolvedCustomPage} />
               ) : null}
             </section>
