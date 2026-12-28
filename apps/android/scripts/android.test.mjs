@@ -344,6 +344,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'checkForUpdates',
       'installUpdate',
       'notifyAttention',
+      'cancelAttentionNotification',
       'onNotificationClick',
       'onBackButton',
       'onAppResume',
@@ -355,7 +356,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       expect(bridgeKt).toContain(`${method}:`)
     }
     const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
-    expect(notifKt).toContain('CHANNEL_ID = "starhive_attention"')
+    expect(notifKt).toContain('CHANNEL_CONFIRMATIONS_ID = "starhive_confirmations"')
+    expect(notifKt).toContain('CHANNEL_DECISIONS_ID = "starhive_decisions"')
+    expect(notifKt).toContain('cancelAttentionNotification(')
     expect(notifKt).toContain('EXTRA_NOTIFICATION_TARGET_JSON')
     expect(notifKt).toContain('POST_NOTIFICATIONS')
     expect(notifKt).not.toContain('firebase')

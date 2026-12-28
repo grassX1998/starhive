@@ -267,6 +267,7 @@ class StarhiveBridgePlugin(
             checkForUpdates: function() { return callAsync('checkForUpdates'); },
             installUpdate: function() { return callAsync('installUpdate'); },
             notifyAttention: function(payload) { return callAsync('notifyAttention', payload || {}); },
+            cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
             onNotificationClick: function(listener) {
               notificationClickListeners.add(listener);
               if (pendingNotificationTarget !== null) {
@@ -470,6 +471,15 @@ class StarhiveBridgePlugin(
                 } else {
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                 }
+            }
+            "cancelAttentionNotification" -> {
+                val id = LocalNotificationHelper.parseCancelId(argJson)
+                if (id == null) {
+                    resolveJs(callId, true, JSONObject().put("cancelled", false).toString())
+                    return
+                }
+                val cancelled = LocalNotificationHelper.cancelAttentionNotification(activity, id)
+                resolveJs(callId, true, JSONObject().put("cancelled", cancelled).toString())
             }
             "checkForUpdates" -> ioExecutor.execute {
                 resolveJs(callId, true, checkGithubApkUpdate().toString())

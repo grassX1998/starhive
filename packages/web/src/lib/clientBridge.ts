@@ -17,13 +17,20 @@ export interface DesktopUpdateState {
 export type DesktopNotificationTarget =
   | { kind: 'chat'; projectKey: string; chatId: string }
   | { kind: 'host'; deviceId: string; projectKey?: string }
-  | { kind: 'bot'; botId: string }
+  | {
+      kind: 'bot'
+      botId: string
+      reportSeq?: number
+      confirmationId?: string
+      chatId?: string
+    }
   | { kind: 'workspace-settings' }
 
 export interface DesktopAttentionNotificationPayload {
   id: string
   title: string
   body: string
+  channel?: 'confirmations' | 'decisions'
   target?: DesktopNotificationTarget
   badgeCount?: number
 }
@@ -75,6 +82,7 @@ interface RawDesktopBridge {
   notifyAttention?(
     payload: DesktopAttentionNotificationPayload,
   ): Promise<{ notified: boolean; badgeCount?: number }>
+  cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
 }
 
@@ -97,6 +105,7 @@ interface RawAndroidBridge {
   notifyAttention?(
     payload: DesktopAttentionNotificationPayload,
   ): Promise<{ notified: boolean; badgeCount?: number }>
+  cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
   onBackButton?(listener: () => boolean): () => void
   onAppResume?(listener: () => void): () => void
@@ -137,6 +146,7 @@ export interface ClientBridge {
   setAttentionBadge(count: number): void
   showNotification(payload: DesktopAttentionNotificationPayload): void
   notifyAttention(payload: DesktopAttentionNotificationPayload): void
+  cancelAttentionNotification(id: string): void
   onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
   exitApp(): void
 }
@@ -364,6 +374,16 @@ export function getClientBridge(): ClientBridge {
       }
       if (payload.badgeCount !== undefined) void desktop?.setAttentionBadge?.(payload.badgeCount)
       void desktop?.showNotification?.(payload)
+    },
+
+    cancelAttentionNotification(id: string): void {
+      const trimmed = id.trim()
+      if (trimmed.length === 0) return
+      if (android?.cancelAttentionNotification !== undefined) {
+        void android.cancelAttentionNotification(trimmed)
+        return
+      }
+      void desktop?.cancelAttentionNotification?.(trimmed)
     },
 
     onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
