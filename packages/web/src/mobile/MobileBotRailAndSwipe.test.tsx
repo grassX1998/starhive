@@ -558,4 +558,67 @@ describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIF
     })
     expect(exitApp).toHaveBeenCalledTimes(1)
   })
+
+  it('左侧 Bot Rail 空白区上下滑连续步进预览并松手一次性切换 Bot，底部工具区与溢出滚动隔离', () => {
+    const conn = makeMockConn()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_STAR, BOT_OPS, BOT_OFFLINE]}
+        botSummaries={{
+          'bot:starhive': makeSummary('bot:starhive'),
+          'bot-ops': makeSummary('bot-ops'),
+          'bot-off': makeSummary('bot-off'),
+        }}
+        offlineBotIds={new Set(['bot-off'])}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    const spacer = screen.getByTestId('mobile-rail-swipe-spacer')
+    const subscribeMock = conn.bot.subscribe as ReturnType<typeof vi.fn>
+    subscribeMock.mockClear()
+
+    // 固定默认顺序为 ['bot:starhive', 'bot-off', 'bot-ops']（同 createdAt 按 id 升序）
+    // 向下拖动 2 步（~96px）：途中出现浮层胶囊并跳过 bot-off，不触发中间 subscribe
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 320 }] })
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 368 }] })
+    expect(screen.getByTestId('mobile-rail-swipe-pill')).toHaveTextContent('离线研究')
+    expect(screen.getByTestId('mobile-rail-bot-bot-off')).toHaveAttribute('data-active', 'true')
+    expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('Starhive 总控')
+
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 416 }] })
+    expect(screen.getByTestId('mobile-rail-swipe-pill')).toHaveTextContent('运维巡检')
+    expect(subscribeMock).not.toHaveBeenCalled()
+
+    // 松手后一次性切换到第 3 个 Bot
+    fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 416 }] })
+    expect(screen.queryByTestId('mobile-rail-swipe-pill')).toBeNull()
+    expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('运维巡检')
+
+    // 底部工具区纵向滑动不触发切 Bot
+    const settingsBtn = screen.getByTestId('mobile-open-settings-btn')
+    fireEvent.touchStart(settingsBtn, { touches: [{ clientX: 26, clientY: 780 }] })
+    fireEvent.touchMove(settingsBtn, { touches: [{ clientX: 26, clientY: 700 }] })
+    fireEvent.touchEnd(settingsBtn, { changedTouches: [{ clientX: 26, clientY: 700 }] })
+    expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('运维巡检')
+
+    // 空白区向上滑 2 步回到首位
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 420 }] })
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 324 }] })
+    fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 324 }] })
+    expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('Starhive 总控')
+  })
 })

@@ -1,7 +1,9 @@
 import type { BotDefinition } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 
+import { getClientBridge } from '../lib/clientBridge'
 import type { MobileBotListEntry } from './mobileShellHelpers'
+import { useVerticalBotRailSwipe } from './useVerticalBotRailSwipe'
 
 export interface MobileBotRailProps {
   entries: readonly MobileBotListEntry[]
@@ -31,6 +33,7 @@ function formatBadgeCount(count: number): string {
 /**
  * 移动端常驻 52px 左侧 Bot Icon Rail：
  * - 上部纵向滚动展示所有活跃 Bot 图标/首字母、左侧活跃指示条、运行态呼吸脉冲环、待办红/橙数字角标与离线态；
+ * - 列表下方空白区支持垂直上下滑连续步进切换 Bot（松手一次性提交，附旁侧名称胶囊与轻震反馈）；
  * - 底部固定整合「🔔 急件抽屉」「🖥️ 节点/项目/终端抽屉」「⚙️ 设置」入口，彻底取代底部 2-Tab 导航栏。
  */
 export function MobileBotRail(props: MobileBotRailProps): ReactNode {
@@ -47,15 +50,58 @@ export function MobileBotRail(props: MobileBotRailProps): ReactNode {
     onOpenSettings,
   } = props
 
+  const listRef = useRef<HTMLDivElement>(null)
+  const spacerRef = useRef<HTMLDivElement>(null)
+  const bridge = useMemo(() => getClientBridge(), [])
+  const botIds = useMemo(() => entries.map(entry => entry.bot.id), [entries])
+
+  const { dragging, previewBotId, overscrollY, shouldSuppressClick, bind } = useVerticalBotRailSwipe({
+    botIds,
+    activeBotId,
+    onSelectBot,
+    listRef,
+    spacerRef,
+    onStepPreview: () => bridge.haptic('light'),
+    onBoundaryHit: () => bridge.haptic('light'),
+  })
+
+  useEffect(() => {
+    if (previewBotId === null || listRef.current === null) return
+    const buttons = listRef.current.querySelectorAll<HTMLElement>('.m-rail-item')
+    for (const btn of buttons) {
+      if (btn.dataset.botId === previewBotId) {
+        btn.scrollIntoView?.({ block: 'nearest' })
+        break
+      }
+    }
+  }, [previewBotId])
+
+  const displayActiveBotId = previewBotId ?? activeBotId
+  const previewEntry =
+    dragging && previewBotId !== null
+      ? entries.find(entry => entry.bot.id === previewBotId)
+      : undefined
+
   return (
     <aside
       className="m-bot-rail"
       aria-label="Bot 快捷切换栏"
       data-testid="mobile-bot-rail"
+      data-swipe-dragging={dragging ? 'true' : undefined}
+      data-preview-bot={previewBotId ?? undefined}
     >
-      <div className="m-rail-bots" role="tablist" aria-orientation="vertical" aria-label="场景助手列表">
+      <div
+        ref={listRef}
+        className={`m-rail-bots${dragging ? ' dragging' : ''}`}
+        role="tablist"
+        aria-orientation="vertical"
+        aria-label="场景助手列表"
+        data-testid="mobile-rail-bots"
+        style={overscrollY !== 0 ? { transform: `translate3d(0, ${overscrollY}px, 0)` } : undefined}
+        {...bind}
+      >
         {entries.map(({ bot, offline, summary, taskStats, botPendingCount, urgentCount }) => {
-          const active = bot.id === activeBotId
+          const active = bot.id === displayActiveBotId
           const running =
             !offline && (summary?.turnState === 'running' || taskStats.runningCount > 0)
           const label = railBotLabel(bot)
@@ -70,10 +116,14 @@ export function MobileBotRail(props: MobileBotRailProps): ReactNode {
               aria-label={`${bot.name}${offline ? '（离线）' : running ? '（运行中）' : ''}${urgentCount > 0 ? `，${urgentCount} 项待办` : ''}`}
               title={bot.name}
               className={`m-rail-item${active ? ' active' : ''}${offline ? ' offline' : ''}`}
+              data-bot-id={bot.id}
               data-testid={`mobile-rail-bot-${bot.id}`}
               data-active={active ? 'true' : undefined}
               data-offline={offline ? 'true' : undefined}
-              onClick={() => onSelectBot(bot.id)}
+              onClick={() => {
+                if (shouldSuppressClick()) return
+                onSelectBot(bot.id)
+              }}
             >
               <span className={isEmojiOrSymbol ? 'm-rail-glyph' : 'm-rail-initial'} aria-hidden="true">
                 {label}
@@ -96,7 +146,30 @@ export function MobileBotRail(props: MobileBotRailProps): ReactNode {
             </button>
           )
         })}
+
+        <div
+          ref={spacerRef}
+          className="m-rail-swipe-spacer"
+          data-testid="mobile-rail-swipe-spacer"
+          aria-hidden="true"
+        >
+          {entries.length > 1 ? <span className="m-rail-swipe-grip" /> : null}
+        </div>
       </div>
+
+      {previewEntry !== undefined ? (
+        <div
+          className="m-rail-swipe-pill"
+          role="status"
+          aria-live="polite"
+          data-testid="mobile-rail-swipe-pill"
+        >
+          <span className="m-rail-swipe-pill-icon" aria-hidden="true">
+            {railBotLabel(previewEntry.bot)}
+          </span>
+          <span className="m-rail-swipe-pill-name">{previewEntry.bot.name}</span>
+        </div>
+      ) : null}
 
       <div className="m-rail-divider" aria-hidden="true" />
 
