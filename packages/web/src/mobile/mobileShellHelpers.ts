@@ -12,7 +12,10 @@ import {
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
+  type Project,
+  type SessionInfo,
 } from '@starhive/protocol'
+import { chatOwnerProject, projectForCwd } from '../state/projects'
 
 import {
   buildTaskReplyContext,
@@ -453,4 +456,46 @@ export function buildMobileChatReplyContext(params: {
     },
     confirmation,
   )
+}
+
+const MOBILE_ACTIVE_BOT_STORAGE_KEY = 'starhive.mobile.activeBotId'
+
+export function readStoredMobileActiveBotId(): string | undefined {
+  try {
+    const val = window.localStorage.getItem(MOBILE_ACTIVE_BOT_STORAGE_KEY)?.trim()
+    return val ? val : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function writeStoredMobileActiveBotId(botId: string): void {
+  try {
+    window.localStorage.setItem(MOBILE_ACTIVE_BOT_STORAGE_KEY, botId)
+  } catch {
+    // 忽略隐私模式或存储受限
+  }
+}
+
+/** 过滤归属于指定托管项目的移动端未归档任务与终端会话。 */
+export function filterProjectScopedMobileData(params: {
+  project: Project
+  projects: readonly Project[]
+  device: DeviceSummary | undefined
+  chats: readonly ChatSummary[]
+  sessions: readonly SessionInfo[]
+}): { projChats: ChatSummary[]; projSessions: SessionInfo[] } {
+  const { project, projects, device, chats, sessions } = params
+  const projChats = chats.filter(
+    c =>
+      !c.archived &&
+      chatOwnerProject(projects, project.deviceId, c, device?.home)?.path === project.path,
+  )
+  const taskWorktreePaths = new Set(projChats.filter(c => c.kind === 'task').map(c => c.cwd))
+  const projSessions = sessions.filter(
+    s =>
+      projectForCwd(projects, project.deviceId, s.cwd, device?.home)?.path === project.path ||
+      taskWorktreePaths.has(s.cwd),
+  )
+  return { projChats, projSessions }
 }

@@ -1,0 +1,429 @@
+import {
+  DEFAULT_BOT_ATTENTION_POLICY,
+  type BotDefinition,
+  type BotUiPageBundle,
+  type BotUiPageDefinition,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentSummary,
+  type Project,
+} from '@starhive/protocol'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ApiClient } from '../api/client'
+import type { UiConnection } from '../conn/UiConnection'
+import { MobileShell } from './MobileShell'
+
+const DEV: DeviceSummary = {
+  deviceId: 'dev-1',
+  hostname: 'gpu-node',
+  os: 'linux',
+  arch: 'x64',
+  version: '0.176.0',
+  home: '/home/dev',
+  status: 'online',
+  lastSeenAt: '2026-12-28T00:00:00Z',
+}
+
+const PROJ: Project = {
+  deviceId: 'dev-1',
+  path: '/home/dev/starhive',
+  addedAt: '2026-12-28T00:00:00Z',
+}
+
+const BOT_STAR: BotDefinition = {
+  id: 'bot:starhive',
+  kind: 'starhive',
+  name: 'Starhive 总控',
+  avatar: '✦',
+  description: '',
+  personaPrompt: '',
+  attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+  hostDeviceId: 'dev-1',
+  createdAt: 1000,
+  updatedAt: 2000,
+}
+
+const BOT_OPS: BotDefinition = {
+  id: 'bot-ops',
+  kind: 'scenario',
+  name: '运维巡检',
+  description: '',
+  personaPrompt: '',
+  attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+  hostDeviceId: 'dev-1',
+  createdAt: 1000,
+  updatedAt: 1500,
+}
+
+const BOT_OFFLINE: BotDefinition = {
+  id: 'bot-off',
+  kind: 'scenario',
+  name: '离线研究',
+  description: '',
+  personaPrompt: '',
+  attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+  hostDeviceId: 'dev-offline',
+  createdAt: 1000,
+  updatedAt: 1200,
+}
+
+const CUSTOM_PAGE: BotUiPageDefinition = {
+  id: 'metrics',
+  title: '集群大盘',
+  icon: '📈',
+  entry: 'index.html',
+  order: 1,
+}
+
+const CUSTOM_BUNDLE: BotUiPageBundle = {
+  page: CUSTOM_PAGE,
+  rev: 'rev-1',
+  entry: 'index.html',
+  totalBytes: 64,
+  files: [
+    {
+      path: 'index.html',
+      mimeType: 'text/html',
+      encoding: 'utf8',
+      content: '<!doctype html><html><body><h1>Metrics Dashboard</h1></body></html>',
+      sizeBytes: 64,
+    },
+  ],
+}
+
+function makeSummary(hostId: string, overrides: Partial<HostAgentSummary> = {}): HostAgentSummary {
+  return {
+    hostId,
+    scope: { kind: 'device' },
+    title: hostId,
+    turnState: 'idle',
+    modelSelection: {},
+    activeTasksCount: 0,
+    pendingDecisionsCount: 0,
+    unconfirmedTasksCount: 0,
+    enabledCronsCount: 0,
+    lastSeq: 1,
+    updatedAt: '2026-12-28T00:00:00Z',
+    ...overrides,
+  } as HostAgentSummary
+}
+
+function makeMockConn(): UiConnection {
+  return {
+    subscribe: vi.fn(() => () => undefined),
+    handleForegroundResume: vi.fn(),
+    bot: {
+      get: vi.fn(async (botId: string) => ({
+        bot: botId === 'bot-ops' ? BOT_OPS : BOT_STAR,
+        summary: makeSummary(botId),
+        board: {
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingTaskConfirmations: [],
+          activeTriggersCount: 0,
+        },
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: [],
+        hasMore: false,
+      })),
+      subscribe: vi.fn(async (botId: string) => ({
+        hostId: botId,
+        summary: makeSummary(botId),
+        board: {
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingTaskConfirmations: [],
+          activeTriggersCount: 0,
+        },
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: [],
+        hasMore: false,
+      })),
+      unsubscribe: vi.fn(async () => ({ ok: true })),
+      history: vi.fn(async () => ({ entries: [], hasMore: false })),
+      listCrons: vi.fn(async () => ({ crons: [] })),
+      listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
+      listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+      ideas: {
+        list: vi.fn(async () => ({ ideas: [] })),
+      },
+      ui: {
+        listPages: vi.fn(async () => ({
+          schemaVersion: 1 as const,
+          rev: 'rev-1',
+          lastKnownGoodCommit: null,
+          pages: [CUSTOM_PAGE],
+        })),
+        readPageBundle: vi.fn(async () => ({ bundle: CUSTOM_BUNDLE })),
+        readData: vi.fn(async () => ({ ok: true, value: null })),
+        listProjectFiles: vi.fn(async () => ({ entries: [] })),
+        readProjectFile: vi.fn(async () => ({ content: '' })),
+      },
+    },
+  } as unknown as UiConnection
+}
+
+describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIFO 返回栈', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+  })
+
+  afterEach(() => {
+    cleanup()
+    delete window.__STARHIVE_ANDROID__
+  })
+
+  it('AC-7: 渲染常驻左侧 Bot Icon Rail（运行态脉冲、待办红/橙角标、离线态、底部急件/节点/设置），取消底栏与二级 Tab 条', () => {
+    const conn = makeMockConn()
+    const pendingTask: ChatSummary = {
+      chatId: 't-ops-1',
+      engine: 'agy',
+      cwd: '/home/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 2,
+      title: '运维待审批任务',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'bot-ops',
+        botId: 'bot-ops',
+        boundAt: '2026-12-28T00:00:00Z',
+      },
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T00:01:00Z',
+    }
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [pendingTask] }}
+        sessionsByDevice={{ 'dev-1': [] }}
+        bots={[BOT_STAR, BOT_OPS, BOT_OFFLINE]}
+        botSummaries={{
+          'bot:starhive': makeSummary('bot:starhive', {
+            turnState: 'running',
+            pendingDecisionsCount: 2,
+            resolvedModel: 'claude-sonnet-4',
+          }),
+          'bot-ops': makeSummary('bot-ops'),
+          'bot-off': makeSummary('bot-off'),
+        }}
+        offlineBotIds={new Set(['bot-off'])}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 取消底部 2-Tab 与二级 Tab 条
+    expect(screen.queryByTestId('mobile-tab-bots')).toBeNull()
+    expect(screen.queryByTestId('mobile-tab-nodes')).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-seg-chat')).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-seg-display')).toBeNull()
+
+    // 左侧 Rail 状态指示：运行态脉冲、红色待办角标、橙色任务审批角标、离线降透明
+    expect(screen.getByTestId('mobile-rail-pulse-bot:starhive')).toBeInTheDocument()
+    const starBadge = screen.getByTestId('mobile-rail-badge-bot:starhive')
+    expect(starBadge).toHaveTextContent('2')
+    expect(starBadge.classList.contains('warn')).toBe(false)
+
+    const opsBadge = screen.getByTestId('mobile-rail-badge-bot-ops')
+    expect(opsBadge).toHaveTextContent('1')
+    expect(opsBadge.classList.contains('warn')).toBe(true)
+
+    expect(screen.getByTestId('mobile-rail-bot-bot-off')).toHaveAttribute('data-offline', 'true')
+
+    // 底部急件/节点/设置入口齐备
+    expect(screen.getByTestId('mobile-open-urgent-inbox-btn')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-rail-nodes-btn')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-open-settings-btn')).toBeInTheDocument()
+
+    // 一键 0 延迟切换 Bot
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-ops'))
+    expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('运维巡检')
+  })
+
+  it('AC-8: 200% 轨道滑切与 BotPageSandbox 左侧 18px 边缘把手右滑返回对话，且保活不重载 iframe、不丢草稿', async () => {
+    const conn = makeMockConn()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_STAR]}
+        botSummaries={{ 'bot:starhive': makeSummary('bot:starhive') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 先写草稿
+    const input = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '沙箱滑回保活草稿' } })
+
+    // 切入展示区并打开自定义页（渲染 BotPageSandbox iframe + 18px 边缘把手）
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(-50%, 0, 0)',
+    })
+    const customPill = await screen.findByTestId('mobile-bot-pill-page-metrics')
+    fireEvent.click(customPill)
+
+    const edgeHandle = await screen.findByTestId('mobile-sandbox-edge-handle')
+    const sandboxWrap = screen.getByTestId('mobile-bot-custom-page-metrics')
+    const iframeBefore = await waitFor(() => {
+      const el = sandboxWrap.querySelector('iframe')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    // 验证严格沙箱属性未被破坏
+    expect(iframeBefore.getAttribute('sandbox')).toContain('allow-scripts')
+    expect(iframeBefore.getAttribute('sandbox')).not.toContain('allow-same-origin')
+
+    // 拖动左侧 18px 边缘把手向右滑动 >28% 视口宽（338 * 0.28 ≈ 95px），返回对话区
+    fireEvent.touchStart(edgeHandle, { touches: [{ clientX: 60, clientY: 300 }] })
+    fireEvent.touchMove(edgeHandle, { touches: [{ clientX: 130, clientY: 300 }] })
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-swipe-dragging', 'true')
+    fireEvent.touchMove(edgeHandle, { touches: [{ clientX: 200, clientY: 300 }] })
+    fireEvent.touchEnd(edgeHandle, { changedTouches: [{ clientX: 200, clientY: 300 }] })
+
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(0%, 0, 0)',
+    })
+    // 草稿完好保活
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
+      '沙箱滑回保活草稿',
+    )
+
+    // 再次切回展示区：同一 iframe DOM 节点仍在（未卸载重载）
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    const iframeAfter = screen.getByTestId('mobile-bot-custom-page-metrics').querySelector('iframe')
+    expect(iframeAfter).toBe(iframeBefore)
+  })
+
+  it('AC-8: Android 返回键严格按 LIFO 退栈：抽屉 → 软键盘 → 二级页 → 展示区(pane 1→0) → 2 秒双击退出', async () => {
+    let backCb: (() => boolean) | null = null
+    const exitApp = vi.fn()
+    const onToast = vi.fn()
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      onBackButton: (cb: () => boolean) => {
+        backCb = cb
+        return () => {
+          backCb = null
+        }
+      },
+      exitApp,
+    } as never
+
+    const conn = makeMockConn()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_STAR]}
+        botSummaries={{ 'bot:starhive': makeSummary('bot:starhive') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(backCb).not.toBeNull()
+
+    // 1. 切入展示区，再推入全屏设置页，再在节点抽屉打开前先验证顺序：
+    // 先打开展示区（pane = 1）
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+
+    // 打开节点抽屉（最高优先级 BottomSheet）
+    fireEvent.click(screen.getByTestId('mobile-rail-nodes-btn'))
+    expect(screen.getByTestId('mobile-nodes-drawer')).toBeInTheDocument()
+    act(() => {
+      backCb!()
+    })
+    await waitFor(() => expect(screen.queryByTestId('mobile-nodes-drawer')).toBeNull())
+    // 仍在展示区
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+
+    // 打开全屏设置页（二级路由），按返回键退回主工作区且保留展示区
+    fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
+    expect(screen.getByTestId('mobile-settings-view')).toBeInTheDocument()
+    act(() => {
+      backCb!()
+    })
+    await waitFor(() => expect(screen.queryByTestId('mobile-settings-view')).toBeNull())
+
+    // 若此时有输入框聚焦，先收起软键盘（blur）
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+    const composer = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
+    composer.focus()
+    expect(document.activeElement).toBe(composer)
+    act(() => {
+      backCb!()
+    })
+    expect(document.activeElement).not.toBe(composer)
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+
+    // 再按返回键：展示区退回对话（pane 1 → 0）
+    act(() => {
+      backCb!()
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat'),
+    )
+
+    // 已在对话根页：第一次提示再按一次退出，2 秒内第二次调用 exitApp
+    act(() => {
+      backCb!()
+    })
+    expect(onToast).toHaveBeenCalledWith('再按一次返回退出 Starhive')
+    expect(exitApp).not.toHaveBeenCalled()
+
+    act(() => {
+      backCb!()
+    })
+    expect(exitApp).toHaveBeenCalledTimes(1)
+  })
+})

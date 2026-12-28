@@ -531,14 +531,14 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
 
-    // 冷启动默认落「助手」首页，底栏收敛为 2-Tab（无 mobile-tab-inbox）
-    expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+    // 冷启动直出左侧 52px Bot Icon Rail + 主工作区，彻底取消底部 2-Tab 导航栏
+    expect(screen.getByTestId('mobile-bot-rail')).toBeTruthy()
     expect(screen.queryByTestId('mobile-tab-inbox')).toBeNull()
     expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
-    expect(screen.getByTestId('mobile-tab-bots')).toBeTruthy()
-    expect(screen.getByTestId('mobile-tab-nodes')).toBeTruthy()
+    expect(screen.queryByTestId('mobile-tab-bots')).toBeNull()
+    expect(screen.queryByTestId('mobile-tab-nodes')).toBeNull()
 
-    // 顶栏 🔔 (N) 弹出全高急件抽屉，展示待审批任务；Android 返回键优先关闭抽屉
+    // 左下角 🔔 (N) 弹出急件抽屉，展示待审批任务；Android 返回键优先关闭抽屉
     expect(screen.getByTestId('mobile-urgent-inbox-badge')).toHaveTextContent('1')
     fireEvent.click(screen.getByTestId('mobile-open-urgent-inbox-btn'))
     expect(screen.getByTestId('mobile-urgent-inbox-sheet')).toBeTruthy()
@@ -549,20 +549,19 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       expect(screen.queryByTestId('mobile-urgent-inbox-sheet')).toBeNull()
     })
 
-    // 全屏设置页与「节点」Tab 切换 -> Android 返回键依次退栈并回到「助手」首页
+    // 全屏设置页与节点抽屉 -> Android 返回键依次退栈并回到主工作区
     fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
     expect(screen.getByTestId('mobile-settings-view')).toBeTruthy()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+      expect(screen.getByTestId('mobile-bot-rail')).toBeTruthy()
     })
-    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    fireEvent.click(screen.getByTestId('mobile-rail-nodes-btn'))
+    expect(screen.getByTestId('mobile-nodes-drawer')).toBeTruthy()
     expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
-    // 节点页顶栏同样常驻 🔔 急件按钮
-    expect(screen.getByTestId('mobile-open-urgent-inbox-btn')).toBeTruthy()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+      expect(screen.queryByTestId('mobile-nodes-drawer')).toBeNull()
     })
 
     // MobileNewChatSheet 按设备过滤引擎：默认 agy，切换设备回落 codex
