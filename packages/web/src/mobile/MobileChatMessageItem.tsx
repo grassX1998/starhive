@@ -136,6 +136,47 @@ function MobileUserImage({
   )
 }
 
+export const MOBILE_USER_PROMPT_COLLAPSE_CHARS = 260
+export const MOBILE_USER_PROMPT_COLLAPSE_LINES = 6
+
+/** 判断移动端用户消息是否属于长 Prompt（超过 260 字或超过 6 行时默认折叠）。 */
+export function isLongUserPrompt(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length > MOBILE_USER_PROMPT_COLLAPSE_CHARS) return true
+  return trimmed.split(/\r?\n/).length > MOBILE_USER_PROMPT_COLLAPSE_LINES
+}
+
+function MobileUserBubble({ text }: { text: string }): ReactNode {
+  const collapsible = isLongUserPrompt(text)
+  const [expanded, setExpanded] = useState(false)
+  const collapsed = collapsible && !expanded
+
+  return (
+    <div
+      className={`m-chat-user-bubble${collapsed ? ' is-collapsed' : ''}`}
+      data-testid="mobile-user-bubble"
+    >
+      <div
+        className={`m-chat-user-text${collapsed ? ' is-collapsed' : ''}`}
+        data-testid="mobile-user-bubble-text"
+      >
+        {text}
+      </div>
+      {collapsible ? (
+        <button
+          type="button"
+          className="m-chat-user-toggle"
+          data-testid="mobile-user-bubble-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(prev => !prev)}
+        >
+          {expanded ? '收起' : '展开全部'}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
 export interface MobileChatMessageItemProps {
   item: ChatItem
   deviceId?: string
@@ -171,7 +212,7 @@ export function MobileChatMessageItem({
             ))}
           </div>
         ) : null}
-        {hasText ? <div className="m-chat-user-bubble">{item.text}</div> : null}
+        {hasText ? <MobileUserBubble text={item.text} /> : null}
       </div>
     )
   }

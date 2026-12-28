@@ -385,4 +385,209 @@ class AndroidApkUpdaterTest {
         }
         assertEquals(0, updatesDir.listFiles()?.size ?: 0)
     }
+
+    @Test
+    fun checkForUpdates_respectsPersistentCooldownAndAllowsForceOverride() {
+        var nowMs = 1_700_000_000_000L
+        var redirectHits = 0
+        val expectedSha = sha256Hex("apk-v170".toByteArray())
+        val client = mockClient { req ->
+            when (req.url.toString()) {
+                AndroidApkUpdater.GITHUB_RELEASES_LATEST_WEB -> {
+                    redirectHits += 1
+                    response(
+                        req,
+                        302,
+                        headers = mapOf("Location" to "https://github.com/grassX1998/starhive/releases/tag/v0.170.0"),
+                    )
+                }
+                else -> response(req, 200, expectedSha)
+            }
+        }
+        val prefs = InMemoryApkUpdatePrefsStore()
+        val updater = AndroidApkUpdater(
+            currentVersion = "0.169.0",
+            httpClient = client,
+            nowMillis = { nowMs },
+            prefsStore = prefs,
+        )
+
+        val first = updater.checkForUpdates(force = false, autoDownload = false)
+        assertEquals("available", first.getString("status"))
+        assertEquals(1, redirectHits)
+        assertEquals(nowMs, prefs.getLastCheckAtMs())
+
+        // Within 2-hour cooldown: silent check skips network
+        nowMs += 30L * 60 * 1000
+        assertFalse(updater.shouldRunAutoCheck(nowMs))
+        val throttled = updater.checkForUpdates(force = false, autoDownload = false)
+        assertEquals("available", throttled.getString("status"))
+        assertEquals(1, redirectHits)
+
+        // Manual force check bypasses cooldown
+        val forced = updater.checkForUpdates(force = true, autoDownload = false)
+        assertEquals("available", forced.getString("status"))
+        assertEquals(2, redirectHits)
+
+        // After 2 hours: silent check runs again
+        nowMs += AndroidApkUpdater.DEFAULT_CHECK_COOLDOWN_MS + 1_000L
+        assertTrue(updater.shouldRunAutoCheck(nowMs))
+        updater.checkForUpdates(force = false, autoDownload = false)
+        assertEquals(3, redirectHits)
+    }
+
+    @Test
+    fun checkForUpdates_enforcesAutoUpdatePolicyWifiOnlyAlwaysAndManual() {
+        val apkBytes = ByteArray(96 * 1024) { (it % 251).toByte() }
+        val expectedSha = sha256Hex(apkBytes)
+        var apkDownloads = 0
+        var unmetered = false
+        val client = mockClient { req ->
+            when {
+                req.url.toString() == AndroidApkUpdater.GITHUB_RELEASES_LATEST_WEB -> response(
+                    req,
+                    302,
+                    headers = mapOf("Location" to "https://github.com/grassX1998/starhive/releases/tag/v0.170.0"),
+                )
+                req.url.toString().endsWith(".sha256") -> response(req, 200, expectedSha)
+                req.url.toString().endsWith(".apk") -> {
+                    apkDownloads += 1
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(apkBytes.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                        .build()
+                }
+                else -> throw AssertionError("unexpected url: ${req.url}")
+            }
+        }
+        val updatesDir = tempFolder.newFolder("updates-policy")
+        val prefs = InMemoryApkUpdatePrefsStore()
+        val states = mutableListOf<String>()
+        val updater = AndroidApkUpdater(
+            currentVersion = "0.169.0",
+            httpClient = client,
+            prefsStore = prefs,
+            isUnmeteredNetwork = { unmetered },
+            updatesDirProvider = { updatesDir },
+            onStateChanged = { states.add(it.getString("status")) },
+        )
+
+        // Default wifi_only on metered network: stays available without downloading
+        assertEquals(AutoUpdatePolicy.WIFI_ONLY, updater.getAutoUpdatePolicy())
+        val meteredRes = updater.checkForUpdates(force = true, autoDownload = true, updatesDir = updatesDir)
+        assertEquals("available", meteredRes.getString("status"))
+        assertEquals("wifi_only", meteredRes.getString("policy"))
+        assertEquals(0, apkDownloads)
+
+        // Switching to manual still skips auto-download even on Wi-Fi
+        unmetered = true
+        updater.setAutoUpdatePolicy("manual")
+        assertEquals(AutoUpdatePolicy.MANUAL, updater.getAutoUpdatePolicy())
+        val manualRes = updater.checkForUpdates(force = true, autoDownload = true, updatesDir = updatesDir)
+        assertEquals("available", manualRes.getString("status"))
+        assertEquals(0, apkDownloads)
+
+        // Switching to always on metered network downloads immediately
+        unmetered = false
+        updater.setAutoUpdatePolicy("always")
+        val alwaysRes = updater.checkForUpdates(force = true, autoDownload = true, updatesDir = updatesDir)
+        assertEquals("downloaded", alwaysRes.getString("status"))
+        assertEquals(100, alwaysRes.getInt("progress"))
+        assertEquals(1, apkDownloads)
+        assertTrue(states.contains("downloading"))
+        assertTrue(states.contains("downloaded"))
+    }
+
+    @Test
+    fun checkForUpdates_reusesVerifiedCachedApkAndCleansStaleFiles() {
+        val apkBytes = "verified-cached-apk-payload".toByteArray()
+        val expectedSha = sha256Hex(apkBytes)
+        var apkDownloads = 0
+        val client = mockClient { req ->
+            when {
+                req.url.toString() == AndroidApkUpdater.GITHUB_RELEASES_LATEST_WEB -> response(
+                    req,
+                    302,
+                    headers = mapOf("Location" to "https://github.com/grassX1998/starhive/releases/tag/v0.175.0"),
+                )
+                req.url.toString().endsWith(".sha256") -> response(req, 200, expectedSha)
+                req.url.toString().endsWith(".apk") -> {
+                    apkDownloads += 1
+                    throw AssertionError("should reuse verified cache without re-downloading APK")
+                }
+                else -> throw AssertionError("unexpected url: ${req.url}")
+            }
+        }
+
+        val updatesDir = tempFolder.newFolder("updates-cache-hit")
+        val cachedApk = File(updatesDir, "Starhive-0.175.0-android-arm64.apk").apply { writeBytes(apkBytes) }
+        val staleApk = File(updatesDir, "Starhive-0.170.0-android-arm64.apk").apply { writeText("old") }
+        val staleTmp = File(updatesDir, ".Starhive-0.174.0-android-arm64.apk.tmp").apply { writeText("partial") }
+
+        val updater = AndroidApkUpdater(
+            currentVersion = "0.174.0",
+            httpClient = client,
+            updatesDirProvider = { updatesDir },
+        )
+        val res = updater.checkForUpdates(force = true, autoDownload = true, updatesDir = updatesDir)
+
+        assertEquals("downloaded", res.getString("status"))
+        assertEquals("0.175.0", res.getString("version"))
+        assertEquals(100, res.getInt("progress"))
+        assertEquals(0, apkDownloads)
+        assertTrue(cachedApk.exists())
+        assertFalse(staleApk.exists())
+        assertFalse(staleTmp.exists())
+
+        // Dismiss version persists across state snapshots
+        val dismissed = updater.dismissUpdateVersion("v0.175.0")
+        assertEquals("0.175.0", dismissed.getString("dismissedVersion"))
+        assertEquals("0.175.0", updater.getDismissedVersion())
+
+        // Install lifecycle transitions: installing -> aborted returns to downloaded -> error
+        val installing = updater.markInstalling("0.175.0")
+        assertEquals("installing", installing.getString("status"))
+        val aborted = updater.markInstallAborted(updatesDir)
+        assertEquals("downloaded", aborted.getString("status"))
+        val errored = updater.markInstallError("存储空间不足")
+        assertEquals("error", errored.getString("status"))
+        assertEquals("存储空间不足", errored.getString("error"))
+    }
+
+    @Test
+    fun downloadPendingApk_reportsStreamingProgressFromZeroToHundred() {
+        val apkBytes = ByteArray(128 * 1024) { (it % 199).toByte() }
+        val expectedSha = sha256Hex(apkBytes)
+        val client = mockClient { req ->
+            when {
+                req.url.toString() == AndroidApkUpdater.GITHUB_RELEASES_LATEST_WEB -> response(
+                    req,
+                    302,
+                    headers = mapOf("Location" to "https://github.com/grassX1998/starhive/releases/tag/v0.176.0"),
+                )
+                req.url.toString().endsWith(".sha256") -> response(req, 200, expectedSha)
+                else -> Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .header("Content-Length", apkBytes.size.toString())
+                    .body(apkBytes.toResponseBody("application/vnd.android.package-archive".toMediaType()))
+                    .build()
+            }
+        }
+        val updatesDir = tempFolder.newFolder("updates-progress")
+        val progressEvents = mutableListOf<Int>()
+        val updater = AndroidApkUpdater(currentVersion = "0.175.0", httpClient = client)
+        assertEquals("available", updater.checkForUpdates(force = true, autoDownload = false).getString("status"))
+
+        val file = updater.downloadPendingApk(updatesDir) { pct -> progressEvents.add(pct) }
+        assertTrue(file.exists())
+        assertEquals(0, progressEvents.first())
+        assertEquals(100, progressEvents.last())
+        assertTrue(progressEvents.size >= 3)
+    }
 }

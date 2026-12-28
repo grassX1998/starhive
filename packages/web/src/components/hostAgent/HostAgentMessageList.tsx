@@ -129,8 +129,7 @@ export interface HostAgentMessageListProps {
   hasMore: boolean
   loadingOlder: boolean
   entries: readonly HostAgentTranscriptEntry[]
-  isRunning: boolean
-  ready?: boolean
+  isRunning: boolean; ready?: boolean; queueSupported?: boolean; queuedIds?: ReadonlySet<string>
   streamingText: string
   streamingReasoning: string
   retryStatus?: HostAgentRetryStatus | null
@@ -157,7 +156,7 @@ export interface HostAgentMessageListProps {
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
-  onContinueTurn?: (stopKind: HostAgentStopKind) => void
+  onContinueTurn?: (stopKind: HostAgentStopKind, entrySeq?: number) => void
   confirmationActions?: HostAgentConfirmationActionsBundle
 }
 
@@ -428,7 +427,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         const hasReasoning = entry.reasoning !== undefined && entry.reasoning.trim().length > 0
         const hasRegularTools = regularTools.length > 0
         const usageBadge = formatUsageBadge(entry.usage)
-        const isLatestAssistant = entry.seq === lastEntrySeq && !props.isRunning
+        const isLatestAssistant = entry.seq === lastEntrySeq && (!props.isRunning || props.queueSupported === true)
+        const continueQueued = props.queuedIds?.has(`continue:${entry.seq}`) === true
         const copyId = `a-${entry.seq}`
 
         const workSection =
@@ -484,19 +484,18 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             />
             {entry.stopKind !== undefined && entry.stopKind !== 'normal' ? (
               <HostAgentStopBanner
-                stopKind={entry.stopKind}
-                showContinue={isLatestAssistant}
-                disabled={props.ready === false}
+                stopKind={entry.stopKind} showContinue={isLatestAssistant} queued={continueQueued}
+                disabled={props.ready === false || (props.isRunning && props.queueSupported !== true)}
                 {...(entry.stopDetail !== undefined ? { stopDetail: entry.stopDetail } : {})}
                 {...(entry.usage !== undefined ? { usage: entry.usage } : {})}
-                {...(props.onContinueTurn !== undefined ? { onContinue: props.onContinueTurn } : {})}
+                {...(props.onContinueTurn !== undefined ? { onContinue: sk => props.onContinueTurn?.(sk, entry.seq) } : {})}
               />
             ) : null}
             {props.confirmationActions !== undefined ? (
               <HostAgentConfirmationActions
-                entry={entry}
-                bundle={props.confirmationActions}
-                disabled={props.isRunning || props.ready === false}
+                entry={entry} bundle={props.confirmationActions}
+                disabled={props.ready === false}
+                sendDisabled={props.ready === false || (props.isRunning && props.queueSupported !== true)}
               />
             ) : null}
             {relatedTasks.length > 0 ? (

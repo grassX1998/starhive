@@ -22,6 +22,7 @@ import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
 import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
+import { buildQuickQueueSendOptions, continueQueueKey } from '../components/hostAgent/hostAgentQuickSend'
 import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
 import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
 import { useHostAgentScrollWindow } from '../components/hostAgent/useHostAgentScrollWindow'
@@ -330,13 +331,21 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     })
   }, [adaptedConn, hostDeviceId, onToast, session])
 
-  const handleContinueTurn = useCallback(async (stopKind: HostAgentStopKind): Promise<void> => {
+  const handleContinueTurn = useCallback(async (stopKind: HostAgentStopKind, entrySeq?: number): Promise<void> => {
     if (!ready || adaptedConn === null || sending) return
+    if (isRunning && !session.queueSupported) return
+    const qKey = entrySeq !== undefined ? continueQueueKey(entrySeq) : undefined
+    if (qKey !== undefined && decisions.queuedIds.has(qKey)) return
     scroll.pinToBottom()
+    const opts = buildQuickQueueSendOptions(session.queueSupported)
     await session.runAction(async () => {
-      await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, continuePromptForStopKind(stopKind))
+      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, continuePromptForStopKind(stopKind), undefined, undefined, opts)
+      if (res?.outcome === 'queued') {
+        if (qKey !== undefined && opts !== undefined) decisions.markQueued(qKey, opts.clientMessageId)
+        onToast(CHAT_UI.sendQueued)
+      }
     })
-  }, [adaptedConn, hostDeviceId, ready, scroll, sending, session])
+  }, [adaptedConn, decisions, hostDeviceId, isRunning, onToast, ready, scroll, sending, session])
 
   const handleRequestClear = useCallback((): void => {
     setMenuOpen(false)
@@ -387,24 +396,11 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
       const replyContext = reply.replyTo ?? undefined
-      const opts =
-        delivery !== undefined
-          ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) }
-          : undefined
-      const res = await adaptedConn.hostAgent.send(
-        hostDeviceId,
-        BOT_DEVICE_SCOPE,
-        text,
-        attachments,
-        replyContext,
-        opts,
-      )
+      const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
+      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments, replyContext, opts)
       if (delivery !== undefined) {
-        if (res.outcome === 'queued') {
-          onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
-        } else if (res.outcome === 'steered') {
-          onToast(CHAT_UI.sendSteerQueued)
-        }
+        if (res.outcome === 'queued') onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+        else if (res.outcome === 'steered') onToast(CHAT_UI.sendSteerQueued)
       }
       setDraft('')
       writeChatDraft(draftKey, '')
@@ -461,8 +457,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     olderSentinelRef: scroll.olderSentinelRef,
     onTriggerLoadOlder: scroll.triggerLoadOlder,
     activeTaskIds,
-    triggerContext,
-    confirmationActions: decisions.confirmationActions,
+    triggerContext, confirmationActions: decisions.confirmationActions, queuedIds: decisions.queuedIds,
     highlightedSeq: reply.highlightedSeq,
     onReplyToEntry: reply.replyToEntry,
     onJumpToSeq: seq => void reply.jumpToSeq(seq),
@@ -517,9 +512,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
           confirmations: decisions.effectiveConfirmations,
           confirmBatch: decisions.confirmBatch,
           pendingConfirmCount: decisions.pendingConfirmCount,
-          canWrite: props.canWrite,
-          online,
-          isRunning,
+          canWrite: props.canWrite, online, isRunning, queueSupported: session.queueSupported, queuedIds: decisions.queuedIds,
           confirmBusy: decisions.confirmBusy,
           confirmingItemId: decisions.confirmingItemId,
           busyDecisionKey: decisions.busyDecisionKey,

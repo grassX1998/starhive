@@ -18,6 +18,7 @@ import { BotForwardContext, useBotForwardController } from '../components/chat/B
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
+import { useNativeClientUpdate } from '../hooks/useDesktopClientUpdate'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { chatOwnerProject, projectForCwd } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'
@@ -37,6 +38,7 @@ import {
   resolveMobileTaskRoute,
 } from './mobileShellHelpers'
 import { MobileTerminalPage } from './MobileTerminalPage'
+import { MobileUpdateBanner } from './MobileUpdateBanner'
 import { buildMobileUrgentInbox } from './mobileUrgentInbox'
 import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
@@ -98,6 +100,7 @@ export interface MobileShellProps {
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
+  const nativeUpdate = useNativeClientUpdate()
   const [tab, setTab] = useState<MobileTab>('bots')
   const [stack, setStack] = useState<MobileRoute[]>([])
   const [urgentInboxOpen, setUrgentInboxOpen] = useState(false)
@@ -378,6 +381,14 @@ export function MobileShell(props: MobileShellProps): ReactNode {
         <div className="m-shell" data-testid="mobile-shell">
           {props.connectionPhase !== 'open' ? (
             <div className="m-reconnect-bar" role="status" aria-label="正在重连" />
+          ) : null}
+          {currentRoute.kind !== 'settings' ? (
+            <MobileUpdateBanner
+              updateState={nativeUpdate.updateState}
+              onInstall={nativeUpdate.installUpdate}
+              onDismiss={nativeUpdate.dismissUpdateVersion}
+              onToast={props.onToast}
+            />
           ) : null}
 
           {currentRoute.kind === 'settings' ? (

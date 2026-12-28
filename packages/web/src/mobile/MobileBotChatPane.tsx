@@ -123,12 +123,17 @@ export function buildMobileBotTriggerContext(params: {
 
 export function buildMobileBotConfirmationActions(params: {
   items: readonly import('@starhive/protocol').HostAgentTaskConfirmation[]
+  queuedIds?: ReadonlySet<string>
   online: boolean
   isRunning: boolean
+  queueSupported?: boolean
   sending: boolean
   setSending: (value: boolean) => void
   pinToBottom: () => void
-  sendConfirm: (prompt: string, replyTo: HostAgentReplyContext) => Promise<unknown>
+  sendConfirm: (
+    prompt: string,
+    replyTo: HostAgentReplyContext,
+  ) => Promise<import('@starhive/protocol').HostAgentSendResponse | undefined> | Promise<unknown>
   onHaptic: () => void
   onToast: (message: string) => void
   startReply: (replyTo: HostAgentReplyContext) => void
@@ -138,8 +143,10 @@ export function buildMobileBotConfirmationActions(params: {
 }): HostAgentConfirmationActionsBundle {
   return {
     items: params.items,
+    ...(params.queuedIds !== undefined ? { queuedIds: params.queuedIds } : {}),
     onSend: async (prompt, replyTo) => {
-      if (!params.online || params.sending || params.isRunning) return false
+      const blockedByRunning = params.isRunning && params.queueSupported !== true
+      if (!params.online || params.sending || blockedByRunning) return false
       params.setSending(true)
       params.pinToBottom()
       try {
@@ -176,12 +183,13 @@ export function buildMobileBotMessageListProps(params: {
   activeTaskIds: ReadonlySet<string> | undefined
   triggerContext: HostAgentTriggerContext
   confirmationActions?: HostAgentConfirmationActionsBundle
+  queuedIds?: ReadonlySet<string>
   highlightedSeq: number | null
   onReplyToEntry: HostAgentMessageListProps['onReplyToEntry']
   onJumpToSeq: (seq: number) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
   onStopTask: (chatId: string, targetDeviceId?: string) => Promise<void>
-  onContinueTurn: (stopKind: HostAgentStopKind) => Promise<void>
+  onContinueTurn: (stopKind: HostAgentStopKind, entrySeq?: number) => Promise<void>
   loadImage: (path: string, mimeType: string) => Promise<string>
 }): HostAgentMessageListProps {
   const {
@@ -198,6 +206,7 @@ export function buildMobileBotMessageListProps(params: {
     activeTaskIds,
     triggerContext,
     confirmationActions,
+    queuedIds,
     highlightedSeq,
     onReplyToEntry,
     onJumpToSeq,
@@ -206,6 +215,7 @@ export function buildMobileBotMessageListProps(params: {
     onContinueTurn,
     loadImage,
   } = params
+  const canContinueTurn = ready && (!isRunning || session.queueSupported)
   return {
     title,
     scopeKind: 'device',
@@ -221,6 +231,8 @@ export function buildMobileBotMessageListProps(params: {
     entries: session.entries,
     isRunning,
     ready,
+    queueSupported: session.queueSupported,
+    ...(queuedIds !== undefined ? { queuedIds } : {}),
     streamingText: session.streamingText,
     streamingReasoning: session.streamingReasoning,
     retryStatus: session.retryStatus,
@@ -243,7 +255,9 @@ export function buildMobileBotMessageListProps(params: {
     highlightedSeq,
     ...(onReplyToEntry !== undefined ? { onReplyToEntry } : {}),
     onJumpToSeq,
-    ...(!isRunning && ready ? { onContinueTurn: stopKind => void onContinueTurn(stopKind) } : {}),
+    ...(canContinueTurn
+      ? { onContinueTurn: (stopKind, entrySeq) => void onContinueTurn(stopKind, entrySeq) }
+      : {}),
   }
 }
 

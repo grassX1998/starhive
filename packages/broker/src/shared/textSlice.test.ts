@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  DEFAULT_TASK_DETAIL_SLICE_MAX_CHARS,
   DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS,
   MAX_TASK_DETAIL_TEXT_SLICE_CHARS,
   extractLatestAssistantText,
   formatHeadTailText,
   formatTaskDetailAssistantText,
+  projectTaskDetailSlicePayload,
 } from './textSlice.js'
 
 function hasLoneSurrogate(text: string): boolean {
@@ -135,5 +137,48 @@ describe('textSlice helpers', () => {
     expect(res.text.length).toBeLessThanOrEqual(8_000)
     expect(res.text.startsWith('SUBTASK_HEAD_')).toBe(true)
     expect(res.text.endsWith('_SUBTASK_TAIL')).toBe(true)
+  })
+
+  it('uses 10,000-char default stride in slice mode and emits remainingChars + nextParallelOffsets (max 4)', () => {
+    const huge = 'Z'.repeat(45_000)
+    const first = formatTaskDetailAssistantText(huge, { textOffset: 0 })
+    expect(first.meta.mode).toBe('slice')
+    expect(first.meta.returnedChars).toBe(DEFAULT_TASK_DETAIL_SLICE_MAX_CHARS)
+    expect(first.meta.nextOffset).toBe(10_000)
+    expect(first.meta.remainingChars).toBe(35_000)
+    expect(first.meta.nextParallelOffsets).toEqual([10_000, 20_000, 30_000, 40_000])
+
+    const nearEnd = formatTaskDetailAssistantText(huge, { textOffset: 25_000 })
+    expect(nearEnd.meta.remainingChars).toBe(10_000)
+    expect(nearEnd.meta.nextParallelOffsets).toEqual([35_000])
+
+    const finalPage = formatTaskDetailAssistantText(huge, { textOffset: 40_000 })
+    expect(finalPage.meta.truncated).toBe(false)
+    expect(finalPage.meta.remainingChars).toBeUndefined()
+    expect(finalPage.meta.nextParallelOffsets).toBeUndefined()
+  })
+
+  it('projects lightweight continuation payload only when textOffset > 0 with meta before text', () => {
+    const raw = {
+      chatId: 'c1',
+      title: 'T',
+      turnState: 'idle',
+      plan: { steps: [] },
+      changedFiles: ['a.ts'],
+      lastAssistantText: 'body',
+      lastAssistantTextMeta: { totalChars: 100, returnedChars: 4, truncated: true, mode: 'slice' },
+    }
+    expect(projectTaskDetailSlicePayload(raw)).toBe(raw)
+    expect(projectTaskDetailSlicePayload(raw, { textOffset: 0 })).toBe(raw)
+    const light = projectTaskDetailSlicePayload(raw, { textOffset: 50 })
+    expect(Object.keys(light)).toEqual([
+      'chatId',
+      'title',
+      'turnState',
+      'lastAssistantTextMeta',
+      'lastAssistantText',
+    ])
+    expect(light.plan).toBeUndefined()
+    expect(light.changedFiles).toBeUndefined()
   })
 })

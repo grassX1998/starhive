@@ -1,10 +1,12 @@
 import type { HostAgentScope, HostAgentToolCallInfo } from '@starhive/protocol'
 
 import {
+  hashToolOutput,
   isEmptyToolOutput,
   toolCallFingerprint,
   truncateToolOutput,
   type HostLoopGuard,
+  type StepToolCallSummary,
 } from './loopGuards.js'
 import type {
   HostAgentLoopHooks,
@@ -62,6 +64,7 @@ export interface ExecuteToolBatchResult {
   resultBlocks: LlmToolResultBlock[]
   stepFingerprints: Set<string>
   stepToolNames: Set<string>
+  stepCallSummaries: StepToolCallSummary[]
   anyIntercepted: boolean
   allErrored: boolean
   allEmptyResults: boolean
@@ -228,12 +231,23 @@ export async function executeToolBatch(
 
   // 严格按原始 tool_use 顺序落盘与组装 resultBlocks
   const resultBlocks: LlmToolResultBlock[] = []
+  const stepCallSummaries: StepToolCallSummary[] = []
   let allErrored = true
   let allEmptyResults = calls.length > 0
   for (let i = 0; i < calls.length; i += 1) {
     const out = outcomes[i]!
+    const isEmpty = !out.isError && isEmptyToolOutput(out.outputText)
     if (!out.isError) allErrored = false
-    if (out.isError || !isEmptyToolOutput(out.outputText)) allEmptyResults = false
+    if (out.isError || !isEmpty) allEmptyResults = false
+    stepCallSummaries.push({
+      toolName: out.call.name,
+      input: out.call.input,
+      isPureReadOnly: isPureReadOnlyTool(toolMap.get(out.call.name)),
+      outputHash: hashToolOutput(out.outputText),
+      outputChars: out.outputText.length,
+      isError: out.isError,
+      isEmpty,
+    })
     recordedCalls.push({
       callId: out.call.callId,
       name: out.call.name,
@@ -255,6 +269,7 @@ export async function executeToolBatch(
     resultBlocks,
     stepFingerprints,
     stepToolNames,
+    stepCallSummaries,
     anyIntercepted,
     allErrored,
     allEmptyResults: !allErrored && !anyIntercepted && allEmptyResults,
@@ -269,6 +284,7 @@ async function executeToolBatchSequential(
 ): Promise<ExecuteToolBatchResult> {
   const { calls, toolMap, loopGuard, origin, disallowMutation, signal, hooks, recordedCalls } = opts
   const resultBlocks: LlmToolResultBlock[] = []
+  const stepCallSummaries: StepToolCallSummary[] = []
   const ctx = buildExecContext(opts)
   let anyIntercepted = false
   let allErrored = true
@@ -327,8 +343,18 @@ async function executeToolBatchSequential(
       autoHandled = res.autoHandled
     }
 
+    const isEmpty = !isError && isEmptyToolOutput(outputText)
     if (!isError) allErrored = false
-    if (isError || !isEmptyToolOutput(outputText)) allEmptyResults = false
+    if (isError || !isEmpty) allEmptyResults = false
+    stepCallSummaries.push({
+      toolName: call.name,
+      input: call.input,
+      isPureReadOnly: isPureReadOnlyTool(def),
+      outputHash: hashToolOutput(outputText),
+      outputChars: outputText.length,
+      isError,
+      isEmpty,
+    })
     hooks?.onToolEnd?.(call.callId, call.name, outputText, isError, autoHandled || undefined)
     recordedCalls.push({
       callId: call.callId,
@@ -351,6 +377,7 @@ async function executeToolBatchSequential(
     resultBlocks,
     stepFingerprints,
     stepToolNames,
+    stepCallSummaries,
     anyIntercepted,
     allErrored,
     allEmptyResults: !allErrored && !anyIntercepted && allEmptyResults,

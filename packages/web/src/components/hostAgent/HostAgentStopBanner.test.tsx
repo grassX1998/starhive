@@ -99,7 +99,7 @@ describe('HostAgentMessageList 非 normal 收尾提示条与继续按钮', () =>
       expect(screen.getByTestId('host-usage-1').textContent).toContain('末步上下文 16.0k')
 
       fireEvent.click(screen.getByTestId('host-agent-continue-btn'))
-      expect(onContinueTurn).toHaveBeenCalledWith(stopKind)
+      expect(onContinueTurn).toHaveBeenCalledWith(stopKind, 1)
     },
   )
 })

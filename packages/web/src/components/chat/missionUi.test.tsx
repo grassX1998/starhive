@@ -741,4 +741,80 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(container.textContent).not.toContain('/state/device-workspace')
     expect(container.textContent).not.toContain('/bot-workspaces/')
   })
+
+  it('renders overlay drawer scrim in narrow board and closes drawer on scrim click', () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        x: 0,
+        y: 0,
+        width: 680,
+        height: 600,
+        top: 0,
+        right: 680,
+        bottom: 600,
+        left: 0,
+        toJSON: () => ({}),
+      })
+    try {
+      const initial: MissionGetResponse = {
+        chatId: 'mission-narrow-scrim',
+        title: '窄栏抽屉遮罩回归',
+        projectPath: '/repo/starhive',
+        ledger: {
+          schemaVersion: 1,
+          goal: '验证窄栏叠加抽屉遮罩点击收起',
+          phase: 'running',
+          milestones: [],
+          stages: [
+            makeStage('s1', '前端修复', [], { status: 'running', chatId: 'task-s1' }),
+          ],
+          budget: {
+            maxAutoTurns: 10,
+            autoTurnsUsed: 0,
+            maxChildTasks: 12,
+            childTasksCreated: 1,
+            autoAdvanceEnabled: true,
+          },
+          updatedAt: NOW,
+        },
+        progress: {
+          phase: 'running',
+          doneMilestones: 0,
+          totalMilestones: 0,
+          activeChildCount: 1,
+          autoAdvanceEnabled: true,
+          doneStages: 0,
+          totalStages: 1,
+          runningStages: 1,
+        },
+      }
+
+      render(
+        <MissionBoard
+          connection={null}
+          connectionOpen={false}
+          deviceOnline={false}
+          deviceId="dev-1"
+          chatId="mission-narrow-scrim"
+          initialData={initial}
+        />,
+      )
+
+      expect(screen.getByTestId('mission-board').getAttribute('data-overlay-drawer')).toBe('true')
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('true')
+      const scrim = screen.getByTestId('mission-drawer-scrim')
+      expect(scrim.getAttribute('aria-hidden')).toBe('true')
+
+      fireEvent.click(scrim)
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('false')
+      expect(screen.queryByTestId('mission-drawer-scrim')).toBeNull()
+
+      fireEvent.click(screen.getByTestId('mission-stage-s1'))
+      expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('true')
+      expect(screen.getByTestId('mission-drawer-scrim')).toBeTruthy()
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
 })

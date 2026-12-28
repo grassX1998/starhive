@@ -71,6 +71,10 @@ export function ToolGroup({
   loadBlob,
   onOpenDiff,
   onOpenFile,
+  defaultOpen = false,
+  initialExpandedIds,
+  onOpenChange,
+  onToggleItem,
 }: {
   items: readonly ChatToolItem[]
   /** 紧跟在写入/修改工具后的配对文件改动卡（按 toolId 索引）。 */
@@ -86,9 +90,19 @@ export function ToolGroup({
   loadBlob?: BlobLoader
   onOpenDiff?: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  /** 初始是否展开（用于单条工具升组或工作块重挂时保活展开态）。 */
+  defaultOpen?: boolean
+  /** 初始已展开的单条明细 id 映射（用于单条工具升组时继承展开态）。 */
+  initialExpandedIds?: Readonly<Record<string, boolean>>
+  /** 组头展开/收起时通知父级。 */
+  onOpenChange?: (open: boolean) => void
+  /** 组内单条明细展开/收起时通知父级。 */
+  onToggleItem?: (id: string, open: boolean) => void
 }): ReactNode {
-  const [open, setOpen] = useState(false)
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [open, setOpen] = useState(defaultOpen)
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>(() =>
+    initialExpandedIds === undefined ? {} : { ...initialExpandedIds },
+  )
   const handledFocusSeqRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -97,8 +111,9 @@ export function ToolGroup({
     if (items.some(item => item.toolId === focusTarget.toolId)) {
       handledFocusSeqRef.current = focusTarget.seq
       setOpen(true)
+      onOpenChange?.(true)
     }
-  }, [focusTarget, items])
+  }, [focusTarget, items, onOpenChange])
 
   let readCount = 0
   let searchCount = 0
@@ -149,16 +164,26 @@ export function ToolGroup({
   const groupIcon = onlyShell ? 'shell' : onlyWriteEdit ? 'diff' : 'search'
 
   const toggleItem = (id: string): void => {
-    setExpandedIds(current => ({ ...current, [id]: !current[id] }))
+    setExpandedIds(current => {
+      const next = !current[id]
+      onToggleItem?.(id, next)
+      return { ...current, [id]: next }
+    })
   }
 
   return (
-    <div className={`ctool ctool-group${open ? ' open' : ''}`}>
+    <div className={`ctool ctool-group${open ? ' open' : ''}${status === 'failed' ? ' has-err' : ''}`}>
       <button
         type="button"
         className="ctool-head"
         aria-expanded={open}
-        onClick={() => setOpen(value => !value)}
+        onClick={() =>
+          setOpen(value => {
+            const next = !value
+            onOpenChange?.(next)
+            return next
+          })
+        }
       >
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={TOOL_STATUS_ICON[status]} />

@@ -112,7 +112,18 @@ function createMockConnection(options?: {
     'bot-alpha': [...(options?.ideasByBot?.['bot-alpha'] ?? [])],
     'bot-beta': [...(options?.ideasByBot?.['bot-beta'] ?? [])],
   }
-  const sendBot = vi.fn(async () => ({ hostId: 'bot-alpha', seq: 99 }))
+  const sendBot = vi.fn(
+    async (
+      _botId?: string,
+      _text?: string,
+      _attachments?: unknown,
+      _replyTo?: unknown,
+      _options?: { delivery?: string; clientMessageId?: string },
+    ): Promise<{ hostId: string; seq?: number; outcome?: string; clientMessageId?: string }> => ({
+      hostId: 'bot-alpha',
+      seq: 99,
+    }),
+  )
   const retryBot = vi.fn(async () => ({ hostId: 'bot-alpha', seq: 100 }))
   const interruptChat = vi.fn(async () => undefined)
   const readFileBytes = vi.fn(async () => new Uint8Array([137, 80, 78, 71]))
@@ -1205,7 +1216,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     )
     expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('回复 #5')
 
-    // 点击一键推荐确认直发带 replyTo 的消息
+    // 点击一键推荐确认直发带 replyTo 与 delivery:'queue' 的消息
     fireEvent.click(sendBtn)
     await waitFor(() =>
       expect(sendBot).toHaveBeenCalledWith(
@@ -1216,11 +1227,11 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
           replyToSeq: 5,
           confirmationId: 'conf:task-rec-1',
         }),
-        undefined,
+        { delivery: 'queue', clientMessageId: expect.any(String) },
       ),
     )
 
-    // 运行中（summary.turnState === 'running'）禁用底部批量确认按钮防连点
+    // 支持队列时，运行中（summary.turnState === 'running'）底部批量确认按钮仍可点击自动加入排队
     act(() => {
       emitEvent({
         type: 'bot-event',
@@ -1232,7 +1243,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       })
     })
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-confirm-all-btn')).toBeDisabled()
+      expect(screen.getByTestId('mobile-bot-confirm-all-btn')).not.toBeDisabled()
     })
 
     // 实时收到 state_board 清空后立即收起，不回退到 fallbackConfirmations
@@ -1531,5 +1542,164 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     }
     expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('Alpha 助手')
     expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('项目无主手工对话')
+  })
+
+  it('移动端 Bot 运行中点击消息流推荐确认、吸底 Dock 与「继续」自动入队，队列取消后按钮恢复可点', async () => {
+    const conf: HostAgentTaskConfirmation = {
+      id: 'conf-run-1',
+      taskRef: { chatId: 'task-run-1', deviceId: 'dev-1', projectPath: '/Users/dev/starhive', title: '移动端排队确认' },
+      category: 'plan_approval',
+      summary: '方案已就绪',
+      recommendedAction: { label: '按推荐推进', prompt: '按推荐推进移动端改造' },
+      reportSeq: 8,
+      state: 'pending',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    }
+    const { conn, sendBot, emitEvent } = createMockConnection({
+      entriesByBot: {
+        'bot-alpha': [
+          {
+            seq: 8,
+            kind: 'assistant',
+            origin: 'event',
+            at: '2026-12-18T00:00:00Z',
+            text: '调研已完成',
+            stopKind: 'max_steps',
+          },
+        ],
+      },
+      subscribeBoardByBot: {
+        'bot-alpha': {
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingTaskConfirmations: [conf],
+          activeTriggersCount: 0,
+        },
+      },
+    })
+    // 覆盖 subscribe 使 Bot 处于 running 且支持 queue
+    const origSubscribe = conn.bot.subscribe as ReturnType<typeof vi.fn>
+    origSubscribe.mockImplementationOnce(async () => ({
+      hostId: 'bot-alpha',
+      summary: { ...makeSummary('bot-alpha'), turnState: 'running' },
+      board: {
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingTaskConfirmations: [conf],
+        activeTriggersCount: 0,
+      },
+      entries: [
+        {
+          seq: 8,
+          kind: 'assistant',
+          origin: 'event',
+          at: '2026-12-18T00:00:00Z',
+          text: '调研已完成',
+          stopKind: 'max_steps',
+        },
+      ],
+      hasMore: false,
+      queue: [],
+    }))
+    sendBot.mockImplementation(async (_botId, _text, _att, _rep, opts) => ({
+      hostId: 'bot-alpha',
+      outcome: 'queued',
+      ...(opts?.clientMessageId !== undefined ? { clientMessageId: opts.clientMessageId } : {}),
+    }))
+
+    const onToast = vi.fn()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': { ...makeSummary('bot-alpha'), turnState: 'running' } }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+
+    const msgConfirmBtn = (await screen.findByTestId(
+      'host-confirm-send-task-run-1',
+    )) as HTMLButtonElement
+    const dockConfirmBtn = screen.getByTestId('mobile-bot-confirm-all-btn') as HTMLButtonElement
+    const continueBtn = screen.getByTestId('host-agent-continue-btn') as HTMLButtonElement
+    expect(msgConfirmBtn.disabled).toBe(false)
+    expect(dockConfirmBtn.disabled).toBe(false)
+    expect(continueBtn.disabled).toBe(false)
+
+    // 点击消息流推荐确认 -> 走 delivery:'queue'，消息流与底部 Dock 同步变为「已排队」
+    fireEvent.click(msgConfirmBtn)
+    await waitFor(() => expect(sendBot).toHaveBeenCalledTimes(1))
+    const sentClientMsgId = (sendBot.mock.calls[0]?.[4] as { clientMessageId?: string } | undefined)
+      ?.clientMessageId
+    expect(sendBot.mock.calls[0]?.[4]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    await waitFor(() => {
+      expect(msgConfirmBtn.textContent).toBe('已排队')
+      expect(dockConfirmBtn.textContent).toBe('已排队')
+    })
+    expect(dockConfirmBtn.disabled).toBe(true)
+
+    // 模拟 WS 推入队列后再取消 -> 按钮恢复可点
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        deviceId: 'dev-1',
+        event: {
+          type: 'queue',
+          items: [
+            {
+              clientMessageId: sentClientMsgId!,
+              preview: '按推荐推进移动端改造',
+              delivery: 'queue',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel'],
+            },
+          ],
+        },
+      })
+    })
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        deviceId: 'dev-1',
+        event: { type: 'queue', items: [] },
+      })
+    })
+    await waitFor(() => {
+      expect(msgConfirmBtn.textContent).toBe('✓ 按推荐推进')
+      expect(msgConfirmBtn.disabled).toBe(false)
+      expect(dockConfirmBtn.disabled).toBe(false)
+    })
+
+    // 点击「继续」-> 也自动走 delivery:'queue'
+    fireEvent.click(continueBtn)
+    await waitFor(() => expect(sendBot).toHaveBeenCalledTimes(2))
+    expect(sendBot.mock.calls[1]?.[4]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    await waitFor(() => expect(continueBtn.textContent).toBe('已排队'))
   })
 })

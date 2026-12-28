@@ -4,11 +4,9 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
 import okhttp3.Request
 import org.json.JSONObject
@@ -123,8 +121,35 @@ class StarhiveBridgePlugin(
     }
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
-    private val apkUpdater = AndroidApkUpdater()
+    private val apkUpdater = AndroidApkUpdater(
+        prefsStore = SharedPrefsApkUpdatePrefsStore(activity.applicationContext),
+        isUnmeteredNetwork = { AndroidApkUpdater.isUnmeteredNetwork(activity.applicationContext) },
+        updatesDirProvider = { File(activity.cacheDir, "updates") },
+        onStateChanged = { stateJson -> dispatchUpdateStateToJs(stateJson.toString()) },
+    )
     private val legacyBridgeToken = AtomicReference<String>(CryptoUtils.randomTokenHex(24))
+    private val pendingInstallAfterPermissionGrant = AtomicBoolean(false)
+
+    private val installResultListener: (ApkPackageInstaller.Companion.InstallResultEvent) -> Unit = { event ->
+        when (event.kind) {
+            ApkPackageInstaller.Companion.InstallResultKind.PENDING_USER_ACTION -> {
+                apkUpdater.markInstalling(event.version)
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.SUCCESS -> {
+                apkUpdater.markInstallSucceeded()
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.ABORTED -> {
+                apkUpdater.markInstallAborted(File(activity.cacheDir, "updates"))
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.FAILURE -> {
+                apkUpdater.markInstallError(event.message)
+            }
+        }
+    }
+
+    init {
+        ApkPackageInstaller.addResultListener(installResultListener)
+    }
 
     @Volatile
     private var currentWebViewUrl: String? = null
@@ -158,6 +183,7 @@ class StarhiveBridgePlugin(
           const resumeListeners = new Set();
           const revokedListeners = new Set();
           const notificationClickListeners = new Set();
+          const updateStateListeners = new Set();
           let pendingNotificationTarget = null;
           let seq = 0;
 
@@ -199,6 +225,13 @@ class StarhiveBridgePlugin(
             notificationClickListeners.forEach(function(fn) { try { fn(parsed); } catch (_) {} });
           };
 
+          window.__starhiveAndroidDispatchUpdateState = function(stateJson) {
+            let parsed = null;
+            try { parsed = stateJson ? JSON.parse(stateJson) : null; } catch (_) {}
+            if (!parsed) return;
+            updateStateListeners.forEach(function(fn) { try { fn(parsed); } catch (_) {} });
+          };
+
           function callAsync(method, arg) {
             return new Promise(function(resolve, reject) {
               const id = ++seq;
@@ -229,8 +262,19 @@ class StarhiveBridgePlugin(
             openExternal: function(url) { return callAsync('openExternal', { url: String(url || '') }); },
             syncStatusBarTheme: function(theme) { return callAsync('syncStatusBarTheme', { theme: theme }); },
             haptic: function(kind) { return callAsync('haptic', { kind: kind }); },
+            getUpdateState: function() { return callAsync('getUpdateState'); },
             checkForUpdates: function() { return callAsync('checkForUpdates'); },
             installUpdate: function() { return callAsync('installUpdate'); },
+            setAutoUpdatePolicy: function(policy) {
+              return callAsync('setAutoUpdatePolicy', { policy: String(policy || '') });
+            },
+            dismissUpdateVersion: function(version) {
+              return callAsync('dismissUpdateVersion', { version: String(version || '') });
+            },
+            onUpdateState: function(listener) {
+              updateStateListeners.add(listener);
+              return function() { updateStateListeners.delete(listener); };
+            },
             notifyAttention: function(payload) { return callAsync('notifyAttention', payload || {}); },
             cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
             getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
@@ -488,6 +532,24 @@ class StarhiveBridgePlugin(
                     resolveJs(callId, true, ok.toString())
                 }
             }
+            "getUpdateState" -> {
+                resolveJs(callId, true, apkUpdater.getUpdateState().toString())
+            }
+            "setAutoUpdatePolicy" -> {
+                val rawPolicy = runCatching { JSONObject(argJson).optString("policy", "") }.getOrDefault("")
+                val next = apkUpdater.setAutoUpdatePolicy(rawPolicy)
+                resolveJs(callId, true, next.toString())
+                ioExecutor.execute {
+                    runCatching {
+                        apkUpdater.triggerAutoDownloadIfEligible(File(activity.cacheDir, "updates"))
+                    }
+                }
+            }
+            "dismissUpdateVersion" -> {
+                val version = runCatching { JSONObject(argJson).optString("version", "") }.getOrDefault("")
+                val next = apkUpdater.dismissUpdateVersion(version)
+                resolveJs(callId, true, next.toString())
+            }
             "checkForUpdates" -> ioExecutor.execute {
                 resolveJs(callId, true, checkGithubApkUpdate().toString())
             }
@@ -544,7 +606,41 @@ class StarhiveBridgePlugin(
         }
     }
 
+    fun dispatchUpdateStateToJs(stateJson: String) {
+        val escaped = JSONObject.quote(stateJson)
+        activity.runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__starhiveAndroidDispatchUpdateState && window.__starhiveAndroidDispatchUpdateState($escaped);",
+                null,
+            )
+        }
+    }
+
+    fun triggerSilentUpdateCheckIfDue() {
+        ioExecutor.execute {
+            runCatching {
+                apkUpdater.checkForUpdates(
+                    force = false,
+                    autoDownload = true,
+                    updatesDir = File(activity.cacheDir, "updates"),
+                )
+            }
+        }
+    }
+
+    fun resumePendingInstallIfAuthorized() {
+        if (!pendingInstallAfterPermissionGrant.compareAndSet(true, false)) return
+        if (ApkPackageInstaller.hasInstallPermission(activity)) {
+            ioExecutor.execute {
+                runCatching { downloadVerifyAndPromptInstallApk() }
+            }
+        } else {
+            apkUpdater.markInstallAborted(File(activity.cacheDir, "updates"))
+        }
+    }
+
     fun shutdown() {
+        ApkPackageInstaller.removeResultListener(installResultListener)
         ioExecutor.shutdownNow()
     }
 
@@ -718,7 +814,11 @@ class StarhiveBridgePlugin(
     }
 
     private fun checkGithubApkUpdate(): JSONObject {
-        return apkUpdater.checkForUpdates()
+        return apkUpdater.checkForUpdates(
+            force = true,
+            autoDownload = true,
+            updatesDir = File(activity.cacheDir, "updates"),
+        )
     }
 
     private fun downloadVerifyAndPromptInstallApk() {
@@ -726,30 +826,17 @@ class StarhiveBridgePlugin(
         apkUpdater.downloadVerifyAndInstall(
             updatesDir = updatesDir,
             ensureInstallPermission = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    !activity.packageManager.canRequestPackageInstalls()
-                ) {
+                if (!ApkPackageInstaller.hasInstallPermission(activity)) {
+                    pendingInstallAfterPermissionGrant.set(true)
                     activity.runOnUiThread {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:${activity.packageName}"),
-                        )
-                        activity.startActivity(intent)
+                        ApkPackageInstaller.openUnknownSourcesSettings(activity)
                     }
-                    throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
+                    throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权返回后将自动继续安装")
                 }
             },
             launchInstaller = { finalApk ->
-                val apkUri = FileProvider.getUriForFile(
-                    activity,
-                    "${activity.packageName}.fileprovider",
-                    finalApk,
-                )
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(apkUri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                activity.runOnUiThread { activity.startActivity(intent) }
+                val ver = apkUpdater.currentPendingUpdate()?.version ?: BuildConfig.VERSION_NAME
+                ApkPackageInstaller.installApk(activity, finalApk, ver)
             },
         )
     }

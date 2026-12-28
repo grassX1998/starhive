@@ -774,7 +774,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     },
   )
 
-  it('换参高频同工具停滞检测：event 连续 4 步软提醒、6 步熔断为 loop_broken', async () => {
+  it('换参高频同工具停滞检测：无进展 event 连续 4 步软提醒、6 步触发 Grace Step（继续调工具才熔断为 loop_broken）', async () => {
+    const { logger, warn } = makeLogger()
     let step = 0
     const requests: LlmStreamRequest[] = []
     const res = await runHostAgentLoop({
@@ -787,11 +788,17 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       tools: [makeReadTool('get_task_detail', async input => ({ text: `chunk-${String(input.offset)}` }))],
       signal: new AbortController().signal,
       maxSteps: 20,
+      logger,
       streamImpl: async (_route, req) => {
         requests.push({ ...req, messages: [...req.messages] })
         step += 1
         if (step <= 6) {
           return toolUseResponse(`c${step}`, 'get_task_detail', { offset: step * 100 })
+        }
+        if (step === 7) {
+          // Grace Step 保留完整 toolSchemas，但模型仍企图调工具 -> 拦截并进入无工具收尾
+          expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
+          return toolUseResponse('c7', 'get_task_detail', { offset: 700 })
         }
         expect(req.tools).toEqual([])
         return {
@@ -805,13 +812,197 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
 
     expect(res.stopKind).toBe('loop_broken')
     expect(res.stopDetail).toContain('连续 6 步仅调用工具 "get_task_detail"')
-    expect(res.steps).toBe(7)
-    // 第 4 步后（传给第 5 步）应注入软提醒
+    expect(res.toolCalls).toHaveLength(6)
+    expect(res.steps).toBe(8)
+    // 第 4 步后（传给第 5 步）应注入软提醒（含并行分页建议）
     const step5ToolMsgs = requests[4]!.messages.filter(m => m.role === 'user_tool_results')
     const step4Result = step5ToolMsgs[step5ToolMsgs.length - 1]
     expect(
       step4Result?.role === 'user_tool_results' &&
-        step4Result.results[0]?.content.includes('连续 4 步仅调用工具 "get_task_detail"'),
+        step4Result.results[0]?.content.includes('连续 4 步仅调用工具 "get_task_detail"') &&
+        step4Result.results[0]?.content.includes('nextParallelOffsets'),
+    ).toBe(true)
+    expect(warn).toHaveBeenCalledWith(
+      'HostAgent 轮次非正常收尾诊断',
+      expect.objectContaining({ breakReason: 'same_tool_stall', progressSteps: 0 }),
+    )
+  })
+
+  it('same_tool_stall 触发 Grace Step 后模型自然收尾标记 normal 且保住 toolSchemas', async () => {
+    const { logger, warn } = makeLogger()
+    let step = 0
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '检索历史' }],
+      tools: [makeReadTool('search_history', async input => ({ text: `hit-${String(input.query)}` }))],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      logger,
+      streamImpl: async (_route, req) => {
+        step += 1
+        if (step <= 6) {
+          return toolUseResponse(`s${step}`, 'search_history', { query: `kw-${step}` })
+        }
+        // Step 7 Grace Step 仍保留 toolSchemas，模型自然收尾
+        expect(req.tools.map(t => t.name)).toEqual(['search_history'])
+        return {
+          text: '已基于 6 次检索结果总结完毕。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 40 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('normal')
+    expect(res.stopDetail).toBeUndefined()
+    expect(res.steps).toBe(7)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('Progress-Aware 停滞检测：get_task_detail 严格递增分页放宽至 event 8 软 / 12 断，非进展与写工具维持严格阈值', async () => {
+    const { logger, warn } = makeLogger()
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '分页读取长报告' }],
+      tools: [
+        makeReadTool('get_task_detail', async input => ({
+          text: `page-${String(input.chatId)}-${String(input.textOffset)}`,
+        })),
+      ],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      logger,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step <= 12) {
+          return toolUseResponse(`p${step}`, 'get_task_detail', {
+            chatId: 'chat-long-1',
+            textOffset: (step - 1) * 1_000,
+          })
+        }
+        if (step === 13) {
+          // 12 步进展触顶进入 Grace Step，仍试图继续调用工具 -> 触发 loop_broken
+          expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
+          return toolUseResponse('p13', 'get_task_detail', { chatId: 'chat-long-1', textOffset: 12_000 })
+        }
+        expect(req.tools).toEqual([])
+        return {
+          text: '已达分页上限并汇总。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 300, outputTokens: 40 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('loop_broken')
+    expect(res.toolCalls).toHaveLength(12)
+    // 第 4 步不应有软提醒，第 8 步才出现进展型软提醒
+    const step5Msgs = requests[4]!.messages.filter(m => m.role === 'user_tool_results')
+    const step4Res = step5Msgs[step5Msgs.length - 1]
+    expect(
+      step4Res?.role === 'user_tool_results' && step4Res.results[0]?.content.includes('[系统提醒'),
+    ).toBe(false)
+    const step9Msgs = requests[8]!.messages.filter(m => m.role === 'user_tool_results')
+    const step8Res = step9Msgs[step9Msgs.length - 1]
+    expect(
+      step8Res?.role === 'user_tool_results' &&
+        step8Res.results[0]?.content.includes('连续 8 步仅调用工具 "get_task_detail"'),
+    ).toBe(true)
+    expect(warn).toHaveBeenCalledWith(
+      'HostAgent 轮次非正常收尾诊断',
+      expect.objectContaining({ breakReason: 'same_tool_stall', progressSteps: 12 }),
+    )
+  })
+
+  it('Progress-Aware 停滞检测：未读新实体巡检（memory_read）与 read_history 区间推进放宽至 8 步以上正常收敛', async () => {
+    let step = 0
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '巡检记忆条目' }],
+      tools: [makeReadTool('memory_read', async input => ({ text: `mem-${String(input.uri)}` }))],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      streamImpl: async () => {
+        step += 1
+        if (step <= 7) {
+          return toolUseResponse(`m${step}`, 'memory_read', { uri: `global/topic-${step}` })
+        }
+        return {
+          text: '已读取 7 份记忆并完成汇总。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 200, outputTokens: 30 },
+        }
+      },
+    })
+    expect(res.stopKind).toBe('normal')
+    expect(res.toolCalls).toHaveLength(7)
+  })
+
+  it('单实体累计读取字符数护栏：event 45,000 软提醒、90,000 触发 Grace Step 受控收尾，且单次 15,000 字符不被截断', async () => {
+    let step = 0
+    const requests: LlmStreamRequest[] = []
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '读取超长输出' }],
+      tools: [
+        makeReadTool('get_task_detail', async input => ({
+          text: `P${String(input.textOffset)}_${'X'.repeat(15_000)}`,
+        })),
+      ],
+      signal: new AbortController().signal,
+      maxSteps: 20,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        step += 1
+        if (step <= 6) {
+          return toolUseResponse(`b${step}`, 'get_task_detail', {
+            chatId: 'chat-giant',
+            textOffset: (step - 1) * 10_000,
+          })
+        }
+        // 第 6 步累计超 90,000 字符 -> 触发 Grace Step，模型自然收尾
+        expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
+        return {
+          text: '已基于前 90k 字符总结核心结论。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 500, outputTokens: 60 },
+        }
+      },
+    })
+
+    expect(res.stopKind).toBe('normal')
+    expect(res.toolCalls).toHaveLength(6)
+    // 验证 MAX_TOOL_OUTPUT_CHARS=16_000 未截断 15,000+ 字符返回
+    expect(res.toolCalls[0]?.outputText).not.toContain('…[已截断')
+    // 第 3 步累计 >= 45,000 字符应注入单实体字符软提醒
+    const step4Msgs = requests[3]!.messages.filter(m => m.role === 'user_tool_results')
+    const step3Res = step4Msgs[step4Msgs.length - 1]
+    expect(
+      step3Res?.role === 'user_tool_results' &&
+        step3Res.results[0]?.content.includes('累计读取约'),
     ).toBe(true)
   })
 
