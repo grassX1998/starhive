@@ -117,7 +117,6 @@ class AgyEngineAdapter implements EngineAdapter {
   private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
   private requestedModel: string | undefined
-  private modelReady = true
   private active: ActiveTurn | null = null
   private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
@@ -498,7 +497,6 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private updateCurrentModel(model: string, publish = true): void {
-    this.modelReady = true
     if (model === this.currentModel) return
     this.currentModel = model
     if (!this.models.some(entry => entry.id === model) && this.models.length < 256) this.models.push({ id: model })
@@ -570,8 +568,6 @@ class AgyEngineAdapter implements EngineAdapter {
       getCurrentModel: () => this.currentModel,
       setCurrentModelValue: model => { this.currentModel = model },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
-      isModelReady: () => this.modelReady,
-      setModelReady: ready => { this.modelReady = ready },
       getRequestedModel: () => this.requestedModel,
       setRequestedModel: model => { this.requestedModel = model },
       getCommands: () => this.commands,

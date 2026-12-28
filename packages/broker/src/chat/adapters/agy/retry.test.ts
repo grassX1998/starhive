@@ -1,10 +1,19 @@
+import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
-import { extractTrailingAgyWarning, resolveAgyTurnOutcome } from './protocol.js'
+import {
+  currentModelFromOptions,
+  extractTrailingAgyWarning,
+  normalizeAgyModelId,
+  parseAgySessionModels,
+  resolveAgyTurnOutcome,
+} from './protocol.js'
 import {
   isAgyColdStartModelWarning,
   isAgyRetryableError,
   isAgyTransientTurnWarning,
+  selectColdStartRetryModels,
+  selectInitialAgyModel,
 } from './retry.js'
 
 describe('isAgyRetryableError', () => {
@@ -57,6 +66,9 @@ describe('agy 尾部告警识别与分类', () => {
   it.each([
     ['⚠ failed to construct executor: plan model not specified; you must specify a valid model', true],
     ['⚠ failed to construct executor: plan model not specified', true],
+    ['failed to construct executor: plan model not specified; you must specify a valid model', true],
+    ['agy JSON-RPC -32603: failed to construct executor: plan model not specified; you must specify a valid model', true],
+    ['Note: failed to construct executor: plan model not specified', false],
     ['⚠ NOT_FOUND (code 404): Requested entity was not found.', false],
     ['⚠ Individual quota reached. Resets in 1h.', false],
   ])('isAgyColdStartModelWarning(%s) => %s', (text, expected) => {
@@ -142,5 +154,125 @@ describe('agy 尾部告警识别与分类', () => {
     expect(outcome.state).toBe(state)
     const err = outcome.events.find(e => e.type === 'error')
     expect(err?.kind).toBe(errorKind)
+  })
+})
+
+describe('agy 模型占位值过滤与冷启动绑定策略', () => {
+  it.each([
+    ['', undefined],
+    ['   ', undefined],
+    ['None', undefined],
+    ['none', undefined],
+    ['  UNSPECIFIED ', undefined],
+    ['null', undefined],
+    ['undefined', undefined],
+    [' gemini-4-neon-medium ', 'gemini-4-neon-medium'],
+  ])('normalizeAgyModelId(%j) => %j', (raw, expected) => {
+    expect(normalizeAgyModelId(raw)).toBe(expected)
+  })
+
+  it('parseAgySessionModels 过滤占位值，currentModelFromOptions 兼容空目录异步更新', () => {
+    const parsed = parseAgySessionModels({
+      models: {
+        availableModels: [
+          { modelId: 'None', name: 'None' },
+          { modelId: 'unspecified', name: 'Unspecified' },
+          { modelId: ' m-high ', name: 'M High' },
+        ],
+        currentModelId: 'None',
+      },
+    })
+    expect(parsed).toEqual({
+      models: [{ id: 'm-high', label: 'M High' }],
+      currentModel: undefined,
+    })
+
+    expect(
+      currentModelFromOptions(
+        [
+          { id: 'model', currentValue: 'None' },
+          { id: 'thought_level', currentValue: 'high' },
+        ],
+        [],
+      ),
+    ).toBeUndefined()
+    expect(
+      currentModelFromOptions(
+        [
+          { id: 'model', currentValue: 'gemini-4-neon' },
+          { id: 'thought_level', currentValue: 'medium' },
+        ],
+        [],
+      ),
+    ).toBe('gemini-4-neon-medium')
+    expect(
+      currentModelFromOptions(
+        [
+          { id: 'model', currentValue: 'flash' },
+          { id: 'thought_level', currentValue: 'none' },
+        ],
+        [],
+      ),
+    ).toBe('flash')
+  })
+
+  it('selectInitialAgyModel 与 selectColdStartRetryModels 按约定选择目标与回退模型', () => {
+    expect(
+      selectInitialAgyModel({
+        requestedModel: undefined,
+        isNewSession: true,
+        models: [{ id: 'm-high' }, { id: 'm-low' }],
+        currentModel: undefined,
+      }),
+    ).toBe('m-high')
+    expect(
+      selectInitialAgyModel({
+        requestedModel: undefined,
+        isNewSession: false,
+        models: [{ id: 'm-high' }, { id: DEFAULT_AGY_MODEL }],
+        currentModel: undefined,
+      }),
+    ).toBe(DEFAULT_AGY_MODEL)
+    expect(
+      selectInitialAgyModel({
+        requestedModel: undefined,
+        isNewSession: false,
+        models: [{ id: 'm-high' }, { id: DEFAULT_AGY_MODEL }],
+        currentModel: 'm-high',
+      }),
+    ).toBeUndefined()
+
+    expect(
+      selectColdStartRetryModels({
+        requestedModel: undefined,
+        currentModel: undefined,
+        models: [],
+        attempt: 1,
+      }),
+    ).toEqual([])
+    expect(
+      selectColdStartRetryModels({
+        requestedModel: undefined,
+        currentModel: undefined,
+        models: [],
+        attempt: 2,
+      }),
+    ).toEqual([DEFAULT_AGY_MODEL])
+    expect(
+      selectColdStartRetryModels({
+        requestedModel: undefined,
+        currentModel: undefined,
+        models: [{ id: 'm-high' }],
+        attempt: 2,
+      }),
+    ).toEqual([DEFAULT_AGY_MODEL, 'm-high'])
+    expect(
+      selectColdStartRetryModels({
+        requestedModel: 'custom-model',
+        currentModel: undefined,
+        models: [],
+        attempt: 1,
+      }),
+    ).toEqual(['custom-model'])
   })
 })

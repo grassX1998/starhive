@@ -28,7 +28,18 @@ const readline = require('node:readline')
 const logPath = process.env.FAKE_AGY_LOG
 const secret = process.env.STARHIVE_SECRET_TEST || 'missing-secret'
 const models = process.env.FAKE_AGY_EMPTY_MODELS
-  ? { availableModels: [], currentModelId: '' }
+  ? {
+      availableModels: process.env.FAKE_AGY_PLACEHOLDER_MODEL ? [{ modelId: 'None', name: 'None' }] : [],
+      currentModelId: process.env.FAKE_AGY_PLACEHOLDER_MODEL || '',
+    }
+  : process.env.FAKE_AGY_NO_CURRENT_CATALOG
+  ? {
+      availableModels: [
+        { modelId: 'm-high', name: 'M (High)' },
+        { modelId: 'm-low', name: 'M (Low)' },
+      ],
+      currentModelId: 'None',
+    }
   : process.env.FAKE_AGY_NEON_CATALOG
   ? {
       availableModels: [
@@ -105,6 +116,18 @@ rl.on('line', function (line) {
       }
       sessionId = 'ses-1'
       send({ id: message.id, result: { sessionId, models, modes } })
+      if (process.env.FAKE_AGY_ASYNC_CONFIG_MODEL) {
+        const parts = /^(.*)-(low|medium|high|xhigh)$/.exec(process.env.FAKE_AGY_ASYNC_CONFIG_MODEL)
+        setTimeout(() => {
+          update({
+            sessionUpdate: 'config_option_update',
+            configOptions: [
+              { id: 'model', currentValue: parts ? parts[1] : process.env.FAKE_AGY_ASYNC_CONFIG_MODEL },
+              ...(parts ? [{ id: 'thought_level', currentValue: parts[2] }] : []),
+            ],
+          })
+        }, 20)
+      }
       if (process.env.FAKE_AGY_COMMANDS) {
         update({
           sessionUpdate: 'available_commands_update',
@@ -324,6 +347,16 @@ rl.on('line', function (line) {
       if (process.env.FAKE_AGY_COLD_START_WITH_TOOL === '1') {
         tool('tool_call', 'call_cs_1', { name: 'run_command', kind: 'execute', status: 'in_progress', title: 'echo hi', rawInput: { CommandLine: 'echo hi' } })
         tool('tool_call_update', 'call_cs_1', { name: 'run_command', kind: 'execute', status: 'completed', title: 'echo hi' })
+      }
+      if (process.env.FAKE_AGY_COLD_START_MODE === 'rpc-error') {
+        send({
+          id: message.id,
+          error: {
+            code: -32603,
+            message: 'failed to construct executor: plan model not specified; you must specify a valid model',
+          },
+        })
+        return
       }
       chunk('agent_message_chunk', '⚠ failed to construct executor: plan model not specified; you must specify a valid model')
       endTurn(message.id, false)
@@ -1759,38 +1792,124 @@ describe('agy 引擎适配器', () => {
     expect(findEvent(secondTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
   })
 
-  it('握手返回空模型目录时不覆盖本机默认模型；零副作用首轮报 plan model not specified 时退避原样重发原始 prompt', async () => {
-    const context = await newFakeContext()
-    const adapter = await startAdapter(context, {
+  it('握手返回空模型目录时不覆盖本机默认模型；未指定 model 冷启动第 1 次保留本机默认，第 2 次起自愈绑定 DEFAULT_AGY_MODEL', async () => {
+    // 1. 第 1 次重试即成功：绝不调用 session/set_model（保留本机默认，兼容 PR #410）
+    const firstRetryCtx = await newFakeContext()
+    const firstRetryAdapter = await startAdapter(firstRetryCtx, {
       runtime: {
         env: {
-          FAKE_AGY_LOG: context.logPath,
+          FAKE_AGY_LOG: firstRetryCtx.logPath,
+          FAKE_AGY_EMPTY_MODELS: '1',
+          FAKE_AGY_COLD_START_FAILS: '1',
+        },
+      },
+      adapterOptions: { coldStartRetryDelaysMs: [10, 10, 10] },
+    })
+    const firstCursor = eventCursor(firstRetryAdapter)
+    const initEvents = await firstCursor.until('catalog')
+    expect(filterEvents(initEvents, 'notice').some(n => n.code === 'agy_model_catalog_empty')).toBe(true)
+    expect(paramsOf(await readMessages(firstRetryCtx), 'session/set_model')).toEqual([])
+
+    const originalPrompt = '请检查冷启动后的原始用户指令'
+    await firstRetryAdapter.send({ text: originalPrompt })
+    const firstTurnEvents = await firstCursor.until('turn_finished')
+    expect(findEvent(firstTurnEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(firstTurnEvents, 'error')).toEqual([])
+    expect(filterEvents(firstTurnEvents, 'notice').filter(n => n.code === 'agy_cold_start_model_retry')).toHaveLength(1)
+    expect(filterEvents(firstTurnEvents, 'assistant_message').map(m => m.text)).toEqual(['ok'])
+
+    const firstMessages = await readMessages(firstRetryCtx)
+    expect(paramsOf(firstMessages, 'session/set_model')).toEqual([])
+    const firstPrompts = paramsOf(firstMessages, 'session/prompt')
+    expect(firstPrompts).toHaveLength(2)
+    for (const p of firstPrompts) {
+      expect(p.prompt).toEqual([{ type: 'text', text: originalPrompt }])
+    }
+
+    // 2. 第 1 次重试仍失败 → 第 2 次重试前自动绑定 DEFAULT_AGY_MODEL 破局
+    const secondRetryCtx = await newFakeContext()
+    const secondRetryAdapter = await startAdapter(secondRetryCtx, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: secondRetryCtx.logPath,
           FAKE_AGY_EMPTY_MODELS: '1',
           FAKE_AGY_COLD_START_FAILS: '2',
         },
       },
       adapterOptions: { coldStartRetryDelaysMs: [10, 10, 10] },
     })
-    const cursor = eventCursor(adapter)
-    const initEvents = await cursor.until('catalog')
+    const secondCursor = eventCursor(secondRetryAdapter)
+    await secondCursor.until('catalog')
+
+    await secondRetryAdapter.send({ text: originalPrompt })
+    const secondTurnEvents = await secondCursor.until('turn_finished')
+    expect(findEvent(secondTurnEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(secondTurnEvents, 'notice').filter(n => n.code === 'agy_cold_start_model_retry')).toHaveLength(2)
+    const secondMessages = await readMessages(secondRetryCtx)
+    expect(paramsOf(secondMessages, 'session/set_model')).toEqual([
+      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
+    ])
+    expect((await secondRetryAdapter.catalog?.())?.current?.model).toBe(DEFAULT_AGY_MODEL)
+  })
+
+  it('占位值 None 过滤、空目录异步 config_option_update 补录、非空目录无默认模型回退 models[0] 与 JSON-RPC 错误形态重试', async () => {
+    // 1. 占位值 None 过滤 + 异步 config_option_update 补录 catalog
+    const placeholderCtx = await newFakeContext()
+    const placeholderAdapter = await startAdapter(placeholderCtx, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: placeholderCtx.logPath,
+          FAKE_AGY_EMPTY_MODELS: '1',
+          FAKE_AGY_PLACEHOLDER_MODEL: 'None',
+          FAKE_AGY_ASYNC_CONFIG_MODEL: 'gemini-4-neon-medium',
+        },
+      },
+    })
+    const placeholderCursor = eventCursor(placeholderAdapter)
+    const initEvents = await placeholderCursor.until('catalog')
     expect(filterEvents(initEvents, 'notice').some(n => n.code === 'agy_model_catalog_empty')).toBe(true)
-    expect(paramsOf(await readMessages(context), 'session/set_model')).toEqual([])
+    expect(findEvent(initEvents, 'catalog')?.catalog.current).toBeUndefined()
+    expect(findEvent(initEvents, 'catalog')?.catalog.models).toEqual([])
+    const asyncCatalogEvents = await placeholderCursor.until('catalog')
+    expect(findEvent(asyncCatalogEvents, 'catalog')?.catalog.current?.model).toBe('gemini-4-neon-medium')
 
-    const originalPrompt = '请检查冷启动后的原始用户指令'
-    await adapter.send({ text: originalPrompt })
-    const turnEvents = await cursor.until('turn_finished')
-    expect(findEvent(turnEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
-    expect(filterEvents(turnEvents, 'error')).toEqual([])
-    expect(filterEvents(turnEvents, 'notice').filter(n => n.code === 'agy_cold_start_model_retry')).toHaveLength(2)
-    expect(filterEvents(turnEvents, 'assistant_message').map(m => m.text)).toEqual(['ok'])
+    // 2. 非空目录不含 DEFAULT_AGY_MODEL 且 currentModelId 为 None（含 resume 场景）→ 初始化回退 models[0].id
+    const fallbackCtx = await newFakeContext()
+    const fallbackAdapter = await startAdapter(fallbackCtx, {
+      resumeId: 'ses-resume-1',
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: fallbackCtx.logPath,
+          FAKE_AGY_NO_CURRENT_CATALOG: '1',
+        },
+      },
+    })
+    const fallbackCursor = eventCursor(fallbackAdapter)
+    await fallbackCursor.until('catalog')
+    expect(paramsOf(await readMessages(fallbackCtx), 'session/set_model')).toEqual([
+      { sessionId: 'ses-resume-1', modelId: 'm-high' },
+    ])
+    expect((await fallbackAdapter.catalog?.())?.current?.model).toBe('m-high')
 
-    const messages = await readMessages(context)
-    expect(paramsOf(messages, 'session/set_model')).toEqual([])
-    const prompts = paramsOf(messages, 'session/prompt')
-    expect(prompts).toHaveLength(3)
-    for (const p of prompts) {
-      expect(p.prompt).toEqual([{ type: 'text', text: originalPrompt }])
-    }
+    // 3. JSON-RPC error 形态的 plan model not specified 零副作用下同样触发冷启动重试
+    const rpcErrCtx = await newFakeContext()
+    const rpcErrAdapter = await startAdapter(rpcErrCtx, {
+      runtime: {
+        env: {
+          FAKE_AGY_LOG: rpcErrCtx.logPath,
+          FAKE_AGY_EMPTY_MODELS: '1',
+          FAKE_AGY_COLD_START_FAILS: '1',
+          FAKE_AGY_COLD_START_MODE: 'rpc-error',
+        },
+      },
+      adapterOptions: { coldStartRetryDelaysMs: [10, 10] },
+    })
+    const rpcErrCursor = eventCursor(rpcErrAdapter)
+    await rpcErrCursor.until('catalog')
+    await rpcErrAdapter.send({ text: 'rpc-error-cold-start' })
+    const rpcErrEvents = await rpcErrCursor.until('turn_finished')
+    expect(findEvent(rpcErrEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
+    expect(filterEvents(rpcErrEvents, 'notice').filter(n => n.code === 'agy_cold_start_model_retry')).toHaveLength(1)
   })
 
   it('显式指定 model 握手失败时区分降级与无有效模型，并在冷启动重试前同步恢复指定模型', async () => {
