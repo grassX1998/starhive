@@ -409,7 +409,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   )
   const handleUpsertFlow = useCallback(
     (flow: ScenarioFlowUpsertInput) =>
-      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存 Scenario Flow') : Promise.resolve(false),
+      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存自动化规则') : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
   const handleToggleFlow = useCallback(
@@ -417,26 +417,15 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       connection?.bot?.toggleFlow ? runFlowAction(() => connection.bot.toggleFlow(bot.id, flowId, enabled)) : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
-  const handleDeleteFlow = useCallback(
-    (flowId: string) =>
-      connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除 Scenario Flow') : Promise.resolve(false),
-    [bot.id, connection, runFlowAction],
-  )
-  const handleRunFlowNow = useCallback(
-    (flowId: string): Promise<boolean> => {
-      if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
-      return session.runAction(async () => {
-        const res = await connection.bot!.runFlowNow(bot.id, flowId)
-        await reloadFlows()
-        onToast(
-          res.accepted === false || res.run.status === 'skipped'
-            ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
-            : '已在后台启动 Flow，完成后将自动汇报',
-        )
-      })
-    },
-    [bot.id, connection, onToast, ready, reloadFlows, session],
-  )
+  const handleDeleteFlow = useCallback((flowId: string) => (connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除自动化规则') : Promise.resolve(false)), [bot.id, connection, runFlowAction])
+  const handleRunFlowNow = useCallback((flowId: string): Promise<boolean> => {
+    if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
+    return session.runAction(async () => {
+      const res = await connection.bot!.runFlowNow(bot.id, flowId)
+      await reloadFlows()
+      onToast(res.accepted === false || res.run.status === 'skipped' ? (res.run.preflightReason ?? '自动化规则正在运行中，已跳过本次触发') : '已在后台启动自动化规则，完成后将自动汇报')
+    })
+  }, [bot.id, connection, onToast, ready, reloadFlows, session])
 
   const handleOnboardingDismissChange = useCallback((next: boolean) => { writeOnboardingDismissed(next); setOnboardingDismissed(next) }, [])
   const handleSelectDefaultEngine = useCallback(async (nextEngine: EngineName | null): Promise<void> => {
@@ -447,6 +436,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     } catch (err) { onToast(err instanceof Error ? err.message : '更新默认引擎失败') }
   }, [bot.id, connection, onToast])
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
+  const chatVisible = (!narrow && !chatCollapsed) || (narrow && mobilePane === 'chat')
+  const decisionDeckVisible = chatVisible && !hostOffline && !session.unsupported && (session.board?.pendingDecisions.length ?? subtasks.decisions.length) > 0
 
   return (
     <PreviewOverlayScopeProvider container={previewOverlayHost}>
@@ -549,6 +540,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onRequestNewPage={handleRequestNewPage}
               onRequestMemoryInspect={handleRequestMemoryInspect}
               subtasks={subtasks}
+              deemphasizeAlerts={decisionDeckVisible}
               {...(session.board?.recentAutoArchived !== undefined
                 ? { recentAutoArchived: session.board.recentAutoArchived }
                 : {})}

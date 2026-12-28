@@ -63,12 +63,11 @@ export interface HostControlPanelProps {
   onTaskFilterChange?: (next: HostTaskFilter) => void
   kpiTestIdPrefix?: string
   highlightedChatIds?: ReadonlySet<string>
+  /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，降噪为中性态。 */
+  deemphasizeAlerts?: boolean
 }
 
-function callTaskTarget(
-  fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined,
-  t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>,
-): void {
+function callTaskTarget(fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined, t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>): void {
   if (t.deviceId !== undefined) fn?.(t.chatId, t.projectPath, t.deviceId)
   else fn?.(t.chatId, t.projectPath)
 }
@@ -116,10 +115,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   const archivingMergedRef = useRef(false)
   const mountedRef = useRef(true)
 
-  useEffect(() => {
-    mountedRef.current = true
-    return () => { mountedRef.current = false }
-  }, [])
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
   const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
 
@@ -210,6 +206,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   }, [props.managedProjects, props.tasks])
 
   const embedded = props.embedded === true
+  const deemphasizeAlerts = props.deemphasizeAlerts === true
+  const panelClassName = [embedded ? undefined : styles.sideScroll, deemphasizeAlerts ? styles.alertsMuted : undefined].filter(Boolean).join(' ') || undefined
 
   return (
     <>
@@ -225,9 +223,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
       ) : null}
 
       <div
-        className={embedded ? undefined : styles.sideScroll}
+        className={panelClassName}
         style={embedded ? { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } : undefined}
         data-testid="host-control-panel"
+        data-alerts-deemphasized={deemphasizeAlerts ? 'true' : 'false'}
       >
         {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
           <div style={{ padding: '0 0 8px', minWidth: 0, maxWidth: '100%' }}>

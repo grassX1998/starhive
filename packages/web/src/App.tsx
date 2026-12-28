@@ -391,6 +391,7 @@ export function App(props: AppProps): ReactNode {
   const openAddDevice = (): void => { if (!canWrite) { showToast('正在重新连接，稍候…'); return }; dispatch({ type: 'modal', modal: { type: 'add-device' } }) }
   const openDeviceInfo = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
   const openRunCommand = (deviceId: string): void => { dispatch({ type: 'exec-device', deviceId }); dispatch({ type: 'panel', open: true }) }
+  const activeBotDecisionDeckVisible = ws.active?.type === 'bot' && !botShell.offlineBotIds.has(ws.active.botId) && (botShell.summaries[ws.active.botId]?.pendingDecisionsCount ?? 0) > 0
 
   return (
     <BotForwardContext.Provider value={botForward.contextValue}>
@@ -444,6 +445,7 @@ export function App(props: AppProps): ReactNode {
           onPalette={openPalette}
           onUnsupported={showToast}
           unifiedAttention={unifiedAttention}
+          deemphasizeAlerts={activeBotDecisionDeckVisible}
           canManageWorkspace={inbox.canManageWorkspace}
           inboxBusyIds={inbox.busyIds}
           chatApprovalPreviews={inbox.approvalPreviewsByChat}

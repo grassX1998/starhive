@@ -258,8 +258,8 @@ export function useMobileBotFlows(params: {
         await reloadFlows()
         onToast(
           res.accepted === false || res.run.status === 'skipped'
-            ? (res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发')
-            : '已在后台启动 Flow',
+            ? (res.run.preflightReason ?? '自动化规则正在运行中，已跳过本次触发')
+            : '已在后台启动自动化规则',
         )
       })
     },

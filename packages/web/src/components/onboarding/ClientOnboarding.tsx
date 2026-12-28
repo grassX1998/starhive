@@ -261,7 +261,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const handleImportBundle = async (): Promise<void> => {
     const trimmed = bundleJson.trim()
     if (!trimmed) {
-      setErrorText('请粘贴或上传离线成员包 JSON 内容')
+      setErrorText('请粘贴或上传离线接入文件 JSON 内容')
       return
     }
     setBusy(true)
@@ -270,7 +270,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
       const next = await props.api.importDesktopBundle({ bundleJson: trimmed })
       setStatus(next)
       if (next.mode === 'paired') {
-        onToast?.('成员包导入成功，正在接入工作区…')
+        onToast?.('离线接入文件导入成功，正在接入工作区…')
         notifyPairedOnce()
       }
     } catch (error) {
@@ -609,7 +609,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 <div style={{ marginTop: 2 }}>
                   <textarea
                     className="input"
-                    aria-label="离线成员包 JSON"
+                    aria-label="离线接入文件 JSON"
                     rows={4}
                     value={bundleJson}
                     onChange={e => setBundleJson(e.target.value)}

@@ -351,7 +351,7 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                     <div className={hostStyles.emptyCard}>
                       {normFocused !== null
                         ? `项目「${basename(normFocused)}」当前暂无活跃任务。`
-                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过 Scenario Bot 下发。'}
+                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过场景助手下发。'}
                     </div>
                   ) : (
                     <div className={styles.deviceOverviewCronList}>

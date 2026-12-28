@@ -174,7 +174,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       />,
     )
 
-    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (2/2)')
+    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('自动化规则 (2/2)')
     expect(screen.getByTestId('flow-security-badge-flow_issue_1')).toHaveTextContent('外部仅分诊')
     // 最近执行轨迹默认折叠，并在折叠态给出异常高亮提示
     expect(screen.getByTestId('flow-recent-runs-toggle')).toHaveAttribute('aria-expanded', 'false')

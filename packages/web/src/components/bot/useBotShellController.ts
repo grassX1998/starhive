@@ -64,7 +64,7 @@ export function useBotShellController(params: {
   const handleSubmitBot = useCallback(
     async (input: BotUpsertInput) => {
       const saved = await botsState.upsertBot(input)
-      params.onToast(input.id !== undefined ? `已更新 Scenario Bot「${saved.name}」` : `已创建 Scenario Bot「${saved.name}」`)
+      params.onToast(input.id !== undefined ? `已更新场景助手「${saved.name}」` : `已创建场景助手「${saved.name}」`)
       params.wsDispatch({ type: 'activate-bot', botId: saved.id })
       writeActive({ type: 'bot', botId: saved.id })
     },
@@ -74,7 +74,7 @@ export function useBotShellController(params: {
   const handleArchiveBot = useCallback(
     async (botId: string) => {
       const archived = await botsState.archiveBot(botId)
-      params.onToast(`已归档 Scenario Bot「${archived.name}」`)
+      params.onToast(`已归档场景助手「${archived.name}」`)
       if (params.active?.type === 'bot' && params.active.botId === botId) {
         const starhive = botsState.bots.find(
           b => b.archived !== true && (b.id === STARHIVE_BOT_ID || b.kind === 'starhive'),
