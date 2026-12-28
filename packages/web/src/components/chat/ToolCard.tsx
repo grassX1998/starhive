@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import type { ChatToolItem } from '../../state/chatStore'
 import { FilePathText } from './FilePathText'
@@ -149,12 +150,8 @@ export function ToolCard({
     (resolvedKind === 'agent' || item.childRef !== undefined)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (isDelegation || !isSubagent || !isActive || item.startedAt === undefined) return
-    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [isDelegation, isSubagent, isActive, item.startedAt])
+  const shouldTick = !isDelegation && isSubagent && isActive && item.startedAt !== undefined
+  useVisibleInterval(() => setNowMs(Date.now()), shouldTick ? 1_000 : null)
 
   if (resolvedKind === 'steps') {
     return (

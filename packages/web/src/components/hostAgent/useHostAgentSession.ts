@@ -19,6 +19,7 @@ import { getAdaptedBotId, readCachedHostAgent, writeCachedHostAgent } from '../.
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
+import { createStreamDeltaBatcher, type StreamDeltaBatcher } from '../../lib/rafBatcher'
 import {
   HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS,
   appendLiveToolStart,
@@ -103,12 +104,17 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const idbHydratePromiseRef = useRef<Promise<void> | null>(null)
   const transientRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transientRetryAttemptRef = useRef(0)
+  const deltaBatcherRef = useRef<StreamDeltaBatcher | null>(null)
+  if (deltaBatcherRef.current === null) {
+    deltaBatcherRef.current = createStreamDeltaBatcher(({ text, reasoning, clearRetry }) => {
+      if (text !== '') setStreamingText(prev => prev + text)
+      if (reasoning !== '') setStreamingReasoning(prev => prev + reasoning)
+      if (clearRetry) setRetryStatus(null)
+    })
+  }
 
   const clearTransientRetry = useCallback(() => {
-    if (transientRetryTimerRef.current !== null) {
-      clearTimeout(transientRetryTimerRef.current)
-      transientRetryTimerRef.current = null
-    }
+    if (transientRetryTimerRef.current !== null) { clearTimeout(transientRetryTimerRef.current); transientRetryTimerRef.current = null }
   }, [])
 
   activeKeyRef.current = scopeKey
@@ -119,6 +125,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   contextStartSeqRef.current = summary?.contextStartSeq ?? 0
 
   const resetStreamUi = useCallback(() => {
+    deltaBatcherRef.current?.clear()
     setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
   }, [])
 
@@ -152,7 +159,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
     setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggerTaskMeta(cached?.triggerTaskMeta ?? {}); setTriggersLoaded(cached?.triggers !== undefined)
     setMemoryDraft(cached?.memoryDraft ?? ''); setProjectMemories(cached?.projectMemories ?? {})
-    setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
+    deltaBatcherRef.current?.clear(); setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
     queueEventSeqRef.current = 0; setQueue(cached?.queue ?? []); setQueueSupported(cached?.queueSupported ?? false)
     abortingRef.current = false; setAborting(false); clearingRef.current = false; setClearing(false)
     hostIdRef.current = cached?.summary?.hostId ?? null
@@ -187,13 +194,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
 
   // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅并清理瞬态重试定时器
   useEffect(() => {
-    if (!enabled) {
-      setLoading(false)
-      clearTransientRetry()
-      transientRetryAttemptRef.current = 0
-    }
+    if (!enabled) { setLoading(false); clearTransientRetry(); transientRetryAttemptRef.current = 0 }
     return () => {
-      clearTransientRetry()
+      clearTransientRetry(); deltaBatcherRef.current?.clear()
       const sub = subscribedRef.current
       if (sub === null) return
       subscribedRef.current = null
@@ -287,16 +290,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       } catch (err) {
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         if (isHostAgentUnsupportedError(err)) {
-          transientRetryAttemptRef.current = 0
-          clearTransientRetry()
-          setUnsupported(true)
-          setErrorMsg(null)
+          transientRetryAttemptRef.current = 0; clearTransientRetry(); setUnsupported(true); setErrorMsg(null)
         } else {
           setErrorMsg(err instanceof Error ? err.message : String(err))
           const retryIdx = transientRetryAttemptRef.current
           if (isHostAgentTransientError(err) && retryIdx < HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS.length) {
-            transientRetryAttemptRef.current = retryIdx + 1
-            clearTransientRetry()
+            transientRetryAttemptRef.current = retryIdx + 1; clearTransientRetry()
             transientRetryTimerRef.current = setTimeout(() => {
               transientRetryTimerRef.current = null
               if (activeKeyRef.current !== reqKey) return
@@ -305,9 +304,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           }
         }
       } finally {
-        if (loadSeqRef.current === reqSeq && activeKeyRef.current === reqKey) {
-          setLoading(false)
-        }
+        if (loadSeqRef.current === reqSeq && activeKeyRef.current === reqKey) setLoading(false)
       }
     },
     [enabled, connection, deviceId, scopeKey, resolvedBotId, clearTransientRetry, resetStreamUi],
@@ -376,14 +373,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setErrorMsg(null); resetStreamUi()
           break
         case 'text_delta':
-          setStreamingText(prev => prev + payload.delta)
-          setRetryStatus(null)
+          deltaBatcherRef.current?.appendText(payload.delta)
           break
         case 'reasoning_delta':
-          setStreamingReasoning(prev => prev + payload.delta)
-          setRetryStatus(null)
+          deltaBatcherRef.current?.appendReasoning(payload.delta)
           break
         case 'tool_start':
+          deltaBatcherRef.current?.flush()
           setLiveTools(prev => appendLiveToolStart(prev, payload))
           setRetryStatus(null)
           break
@@ -391,12 +387,14 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setLiveTools(prev => markLiveToolEnded(prev, payload))
           break
         case 'entry_appended':
+          deltaBatcherRef.current?.flush()
           if (payload.entry.seq > contextStartSeqRef.current) {
             setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           }
           if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') resetStreamUi()
           break
         case 'context_cleared':
+          deltaBatcherRef.current?.flush()
           applyClearedSnapshot(payload.contextStartSeq, payload.summary)
           break
         case 'state_board':
@@ -426,15 +424,18 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setQueue(payload.items)
           break
         case 'turn_end':
+          deltaBatcherRef.current?.flush()
           turnStateRef.current = 'idle'; abortingRef.current = false; setAborting(false)
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
           resetStreamUi()
           break
         case 'error':
+          deltaBatcherRef.current?.flush()
           setErrorMsg(payload.message)
           setRetryStatus(null)
           break
         case 'turn_retrying':
+          deltaBatcherRef.current?.flush()
           setRetryStatus({ attempt: payload.attempt, maxRetries: payload.maxRetries, message: payload.message })
           setStreamingReasoning('')
           setStreamingText(prev => (payload.discardChars > 0 ? prev.slice(0, Math.max(0, prev.length - payload.discardChars)) : prev))

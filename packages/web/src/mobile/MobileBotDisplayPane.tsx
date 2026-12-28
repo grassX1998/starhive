@@ -57,6 +57,8 @@ export interface MobileBotDisplayPaneProps {
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
+  /** 展示区分栏当前是否处于隐藏保活态（用于触发不可见 BotPageSandbox iframe 回收）。 */
+  hidden?: boolean
   /** 外部提交 Idea 后递增此计数器以即时刷新列表。 */
   ideaRefreshNonce?: number
   onPrefillChat: (text: string) => void
@@ -366,6 +368,7 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
                 }
                 resolveFlowName={resolveFlowName}
                 subscribeDataPush={uiPages.subscribeDataPush}
+                hidden={props.hidden === true}
                 onBackToOverview={() => setSection('overview')}
               />
             </BotPageErrorBoundary>

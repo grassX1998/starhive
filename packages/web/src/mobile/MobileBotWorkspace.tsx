@@ -580,6 +580,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
               connectionOpen={connectionOpen}
               online={online}
               canWrite={props.canWrite}
+              hidden={pane !== 'display'}
               now={props.now ?? Date.now()}
               board={session.board}
               crons={session.crons}
