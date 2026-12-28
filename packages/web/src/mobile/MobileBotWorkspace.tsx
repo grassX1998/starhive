@@ -46,7 +46,6 @@ import {
   mergeBotBoardTasksIntoMobileChats,
   summarizeMobileBotTasks,
 } from './mobileShellHelpers'
-import { MobileTasksView } from './MobileTasksView'
 import { useMobileBotDecisions } from './useMobileBotDecisions'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
@@ -94,19 +93,15 @@ export interface MobileBotWorkspaceProps {
 /**
  * 移动端全屏 Bot 工作区：
  * - 顶栏：返回按钮 + Bot 切换胶囊（弹出快速切换 Bot Bottom Sheet）+ 在线态指示点；
- * - 顶部同维度 3-Tab 切换：`💬 对话` | `📋 任务` | `🧩 展示区`，采用懒挂载 + `display: none` 保活（零重载）；
+ * - 顶部同维度 2-Tab 切换：`💬 对话` | `🧩 展示区`，采用懒挂载 + `display: none` 保活（零重载）；
  * - 对话分栏：经 `MobileBotChatPane` 复用桌面端 `HostAgentMessageList`、`useHostAgentScrollWindow` 与 `useHostAgentReply`，按 `botDraftKey(bot.id)` 隔离草稿；
- * - 任务分栏：复用 `MobileTasksView`（embedded + 按 Bot 过滤 + 预选宿主节点）；
- * - 展示区分栏：由 `MobileBotDisplayPane` 承载（概览 / Idea / Flows / 自定义页）。
+ * - 展示区分栏：由 `MobileBotDisplayPane` 承载（概览并入任务与 Mission、折叠 Idea / Flows 与自定义页）。
  */
 export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const { bot, botId, allBots, botSummaries, offlineBotIds, connection, connectionOpen, onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
   const [pane, setPane] = useState<BotWorkspacePane>('chat')
-  const [mountedPanes, setMountedPanes] = useState<{ tasks: boolean; display: boolean }>({
-    tasks: false,
-    display: false,
-  })
+  const [displayMounted, setDisplayMounted] = useState(false)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
@@ -116,10 +111,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const openPane = useCallback((next: BotWorkspacePane): void => {
     setPane(next)
-    if (next === 'tasks') {
-      setMountedPanes(prev => (prev.tasks ? prev : { ...prev, tasks: true }))
-    } else if (next === 'display') {
-      setMountedPanes(prev => (prev.display ? prev : { ...prev, display: true }))
+    if (next === 'display') {
+      setDisplayMounted(true)
     }
   }, [])
 
@@ -188,7 +181,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       prevDraftKeyRef.current = draftKey
       setDraft(readChatDraft(draftKey))
       setPane('chat')
-      setMountedPanes({ tasks: false, display: false })
+      setDisplayMounted(false)
       setMenuOpen(false)
       setClearConfirmOpen(false)
       images.clear()
@@ -522,59 +515,10 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         onQueueEdit={session.queueEdit}
       />
 
-      {mountedPanes.tasks || pane === 'tasks' ? (
+      {displayMounted || pane === 'display' ? (
         <div
-          style={{
-            display: pane === 'tasks' ? 'flex' : 'none',
-            flexDirection: 'column',
-            flex: 1,
-            minHeight: 0,
-          }}
-          data-testid="mobile-bot-pane-tasks"
-        >
-          <MobileTasksView
-            embedded
-            {...(bot?.hostDeviceId ? { defaultDeviceId: bot.hostDeviceId } : {})}
-            devices={props.devices}
-            projects={props.projects}
-            chatsByDevice={botScopedChatsByDevice}
-            connection={connection}
-            connectionOpen={connectionOpen}
-            {...(props.initialMissionDataByChatId !== undefined
-              ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-              : {})}
-            {...(props.chatApprovalPreviews !== undefined
-              ? { chatApprovalPreviews: props.chatApprovalPreviews }
-              : {})}
-            {...(props.enabledEnginesByDevice !== undefined
-              ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-              : {})}
-            canWrite={props.canWrite}
-            now={props.now ?? Date.now()}
-            onOpenChat={(deviceId, chat) => {
-              if (props.onOpenChat !== undefined) {
-                props.onOpenChat(deviceId, chat)
-              } else {
-                props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
-              }
-            }}
-            onOpenStageTask={props.onOpenTask}
-            {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
-            {...(props.onQuickApproveChat !== undefined
-              ? { onQuickApproveChat: props.onQuickApproveChat }
-              : {})}
-          />
-        </div>
-      ) : null}
-
-      {mountedPanes.display || pane === 'display' ? (
-        <div
-          style={{
-            display: pane === 'display' ? 'flex' : 'none',
-            flexDirection: 'column',
-            flex: 1,
-            minHeight: 0,
-          }}
+          className="m-bot-pane"
+          style={{ display: pane === 'display' ? 'flex' : 'none' }}
           data-testid="mobile-bot-pane-display"
         >
           {bot !== undefined ? (
@@ -583,22 +527,42 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
               allBots={allBots}
               devices={props.devices}
               projects={props.projects}
+              chatsByDevice={botScopedChatsByDevice}
               connection={connection}
+              connectionOpen={connectionOpen}
               online={online}
               canWrite={props.canWrite}
+              now={props.now ?? Date.now()}
               board={session.board}
               crons={session.crons}
               flows={flows}
               flowRuns={flowRuns}
               busyAction={session.busyAction}
-              activeTasksCount={taskStats.activeCount}
-              pendingApprovalsCount={taskStats.pendingApprovalCount}
+              {...(props.initialMissionDataByChatId !== undefined
+                ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+                : {})}
+              {...(props.chatApprovalPreviews !== undefined
+                ? { chatApprovalPreviews: props.chatApprovalPreviews }
+                : {})}
+              {...(props.enabledEnginesByDevice !== undefined
+                ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+                : {})}
               {...(props.ideaRefreshNonce !== undefined
                 ? { ideaRefreshNonce: props.ideaRefreshNonce }
                 : {})}
               onPrefillChat={handlePrefillFromChild}
+              onOpenChat={(deviceId, chat) => {
+                if (props.onOpenChat !== undefined) {
+                  props.onOpenChat(deviceId, chat)
+                } else {
+                  props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
+                }
+              }}
               onOpenTask={props.onOpenTask}
-              onOpenTasksTab={() => openPane('tasks')}
+              {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
+              {...(props.onQuickApproveChat !== undefined
+                ? { onQuickApproveChat: props.onQuickApproveChat }
+                : {})}
               onOpenQuickIdea={props.onOpenQuickIdea}
               onRunFlowNow={handleRunFlowNow}
               onToast={onToast}
