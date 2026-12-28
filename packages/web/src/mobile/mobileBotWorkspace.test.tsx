@@ -19,8 +19,9 @@ import type { ApiClient } from '../api/client'
 import { resetChatImagePreviews } from '../components/chat/chatImages'
 import type { UiConnection } from '../conn/UiConnection'
 import { botDraftKey, writeChatDraft } from '../state/persistence'
+import { buildMobileBotTriggerContext } from './MobileBotChatPane'
 import { MobileShell } from './MobileShell'
-import { filterMobileChatsForBot } from './mobileShellHelpers'
+import { filterMobileChatsForBot, mergeBotBoardTasksIntoMobileChats } from './mobileShellHelpers'
 
 const DEV: DeviceSummary = {
   deviceId: 'dev-1',
@@ -167,7 +168,20 @@ function createMockConnection(options?: {
       subscribe: vi.fn(async (botId: string) => ({
         hostId: botId,
         summary: makeSummary(botId),
-        ...(options?.subscribeBoardByBot?.[botId] !== undefined ? { board: options.subscribeBoardByBot[botId] } : {}),
+        ...(options?.subscribeBoardByBot?.[botId] !== undefined
+          ? { board: options.subscribeBoardByBot[botId] }
+          : options?.activeTasksByBot?.[botId] !== undefined
+            ? {
+                board: {
+                  generatedAt: '2026-12-18T00:00:00Z',
+                  activeTasks: options.activeTasksByBot[botId],
+                  pendingDecisions: [],
+                  pendingTaskConfirmations: [],
+                  recentCompleted: [],
+                  activeTriggersCount: (options?.triggersByBot?.[botId] ?? []).length,
+                },
+              }
+            : {}),
         entries: options?.entriesByBot?.[botId] ?? [],
         hasMore: false,
         queue: [],
@@ -901,6 +915,182 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '切 Tab 不丢草稿',
     )
+  })
+
+  it('mergeBotBoardTasksIntoMobileChats 补齐缺失 orchestrator 并合入缺失的 board 归属任务且兜底 hostDeviceId', () => {
+    const dev2Bot: BotDefinition = { ...BOT_B, hostDeviceId: 'dev-remote' }
+    const allBots: BotDefinition[] = [
+      { ...BOT_A, id: STARHIVE_BOT_ID, kind: 'starhive' },
+      dev2Bot,
+    ]
+    const rawChatWithoutOrchestrator: ChatSummary = {
+      chatId: 'chat-beta-legacy',
+      engine: 'agy',
+      cwd: '/repo/trade',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'running',
+      pendingApprovals: 1,
+      lastSeq: 4,
+      title: '未升级 Broker 返回的归属任务',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:05:00Z',
+    }
+    const boardTasks: HostAgentTaskDigest[] = [
+      {
+        chatId: 'chat-beta-legacy',
+        title: '未升级 Broker 返回的归属任务',
+        engine: 'agy',
+        projectPath: '/repo/trade',
+        turnState: 'running',
+        deviceId: 'dev-remote',
+        orchestrator: {
+          deviceId: 'dev-remote',
+          hostId: 'bot-beta',
+          botId: 'bot-beta',
+          boundAt: '2026-12-18T00:00:00Z',
+        },
+        updatedAt: '2026-12-18T00:05:00Z',
+      },
+      {
+        chatId: 'chat-beta-board-only',
+        title: '仅在状态板出现的归属任务',
+        engine: 'codex',
+        projectPath: '/repo/trade',
+        turnState: 'running',
+        blockedKind: 'approval',
+        orchestrator: {
+          deviceId: 'dev-remote',
+          hostId: 'bot-beta',
+          botId: 'bot-beta',
+          boundAt: '2026-12-18T00:01:00Z',
+        },
+        updatedAt: '2026-12-18T00:06:00Z',
+      },
+      {
+        chatId: 'chat-starhive-other',
+        title: '主助手任务不应串入场景 Bot',
+        engine: 'agy',
+        projectPath: '/repo/starhive',
+        turnState: 'running',
+        orchestrator: {
+          deviceId: 'dev-1',
+          hostId: STARHIVE_BOT_ID,
+          botId: STARHIVE_BOT_ID,
+          boundAt: '2026-12-18T00:01:00Z',
+        },
+        updatedAt: '2026-12-18T00:06:00Z',
+      },
+    ]
+
+    const merged = mergeBotBoardTasksIntoMobileChats(
+      { 'dev-remote': [rawChatWithoutOrchestrator] },
+      boardTasks,
+      dev2Bot,
+      allBots,
+    )
+    const filtered = filterMobileChatsForBot(merged, dev2Bot, allBots)
+    expect((filtered['dev-remote'] ?? []).map(c => c.chatId)).toEqual([
+      'chat-beta-legacy',
+      'chat-beta-board-only',
+    ])
+    expect(filtered['dev-remote']?.[0]?.pendingApprovals).toBe(1)
+    expect(filtered['dev-remote']?.[1]?.pendingApprovals).toBe(1)
+  })
+
+  it('buildMobileBotTriggerContext 缺省 deviceId 时回落 hostDeviceId，且工作区顶栏包裹 mobile-bot-status', async () => {
+    const onOpenTask = vi.fn()
+    const ctx = buildMobileBotTriggerContext({
+      session: {
+        board: {
+          generatedAt: '2026-12-18T00:00:00Z',
+          activeTasks: [
+            {
+              chatId: 'chat-remote-1',
+              title: '远端宿主任务',
+              engine: 'agy',
+              projectPath: '/repo/trade',
+              turnState: 'running',
+              updatedAt: '2026-12-18T00:00:00Z',
+            },
+          ],
+          pendingDecisions: [],
+          recentCompleted: [],
+        },
+        triggers: [],
+        triggerRecentRuns: [],
+        triggerTaskMeta: {},
+        cancelTrigger: vi.fn(async () => undefined),
+      } as never,
+      hostDeviceId: 'dev-remote-glu',
+      actionDisabled: false,
+      onOpenTask,
+      onToast: vi.fn(),
+    })
+    ctx.onOpenTask?.('chat-remote-1')
+    expect(onOpenTask).toHaveBeenCalledWith('chat-remote-1', '/repo/trade', 'dev-remote-glu')
+
+    const devRemote: DeviceSummary = { ...DEV, deviceId: 'dev-remote-glu', hostname: 'glu-research' }
+    const longNameBot: BotDefinition = {
+      ...BOT_B,
+      id: 'bot:scn_gluttonous_trade',
+      name: 'Gluttonous 交易与数据流 Bot',
+      hostDeviceId: 'dev-remote-glu',
+    }
+    const { conn } = createMockConnection({
+      activeTasksByBot: {
+        'bot:scn_gluttonous_trade': [
+          {
+            chatId: 'chat-glu-1',
+            title: '实时行情回放',
+            engine: 'agy',
+            projectPath: '/repo/trade',
+            turnState: 'running',
+            orchestrator: {
+              deviceId: 'dev-remote-glu',
+              hostId: 'bot:scn_gluttonous_trade',
+              botId: 'bot:scn_gluttonous_trade',
+              boundAt: '2026-12-18T00:00:00Z',
+            },
+            updatedAt: '2026-12-18T00:05:00Z',
+          },
+        ],
+      },
+    })
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV, devRemote]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A, longNameBot]}
+        botSummaries={{
+          'bot-alpha': makeSummary('bot-alpha'),
+          'bot:scn_gluttonous_trade': makeSummary('bot:scn_gluttonous_trade'),
+        }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot:scn_gluttonous_trade'))
+    expect(screen.getByTestId('mobile-bot-status')).toHaveTextContent('在线')
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bot-seg-tasks-badge')).toHaveTextContent('1')
+    })
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-tasks'))
+    expect(await screen.findByTestId('mobile-task-card-chat-glu-1')).toBeInTheDocument()
   })
 
   it('移动端消息底部实时渲染推荐快捷确认按钮、支持编辑预填与一键直发，且实时清空后不残留 fallback 按钮', async () => {

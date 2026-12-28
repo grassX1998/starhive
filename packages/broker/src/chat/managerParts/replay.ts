@@ -122,6 +122,7 @@ export function buildSummaryFromCached(
   if (meta.archiveReason !== undefined) summary.archiveReason = meta.archiveReason
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
+  if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId

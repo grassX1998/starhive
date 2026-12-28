@@ -10,6 +10,7 @@ import {
   type DeviceSummary,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
 } from '@starhive/protocol'
 
 import {
@@ -134,6 +135,102 @@ export function isMobileChatOwnedByBot(
     botKind,
     listActiveScenarioBotIds: () => activeScenarioBotIds,
   })
+}
+
+function normalizeBoardTurnState(raw: string): ChatSummary['turnState'] {
+  if (raw === 'idle' || raw === 'running' || raw === 'interrupted' || raw === 'unknown') {
+    return raw
+  }
+  return 'idle'
+}
+
+function buildFallbackChatSummaryFromBoardDigest(digest: HostAgentTaskDigest): ChatSummary {
+  const summary: ChatSummary = {
+    chatId: digest.chatId,
+    engine: digest.engine,
+    cwd: digest.projectPath,
+    projectPath: digest.projectPath,
+    mode: 'default',
+    kind: 'task',
+    turnState: normalizeBoardTurnState(digest.turnState),
+    pendingApprovals: digest.blockedKind !== undefined ? 1 : 0,
+    lastSeq: 0,
+    title: digest.title,
+    createdAt: digest.updatedAt,
+    updatedAt: digest.updatedAt,
+  }
+  if (digest.orchestrator !== undefined) summary.orchestrator = digest.orchestrator
+  if (digest.taskKind !== undefined) summary.taskKind = digest.taskKind
+  if (digest.taskIntent !== undefined) summary.taskIntent = digest.taskIntent
+  if (digest.recyclePolicy !== undefined) summary.recyclePolicy = digest.recyclePolicy
+  if (digest.deliveryMode !== undefined) summary.deliveryMode = digest.deliveryMode
+  if (digest.autoRecycleAt !== undefined) summary.autoRecycleAt = digest.autoRecycleAt
+  if (digest.recycleStalled !== undefined) summary.recycleStalled = digest.recycleStalled
+  if (digest.managedMissionId !== undefined) summary.managedMissionId = digest.managedMissionId
+  if (digest.missionProgress !== undefined) summary.missionProgress = digest.missionProgress
+  if (digest.stallLevel !== undefined) summary.stallLevel = digest.stallLevel
+  if (digest.stalledSince !== undefined) summary.stalledSince = digest.stalledSince
+  if (digest.runningSubagents !== undefined) summary.runningSubagents = digest.runningSubagents
+  if (digest.runningBgTasks !== undefined) summary.runningBgTasks = digest.runningBgTasks
+  return summary
+}
+
+/**
+ * 将 Bot 实时状态板 `session.board?.activeTasks` 合入移动端 `chatsByDevice`：
+ * - 已有同 `chatId` 但缺 `orchestrator`（如远端 Broker 尚未升级重启）时补齐 `orchestrator`；
+ * - 尚未出现在 `chatsByDevice` 的归属活跃任务构造轻量 `ChatSummary` 合入目标设备（缺省 `deviceId` 回落 `bot.hostDeviceId`），
+ *   确保移动端「任务」Tab 与桌面端状态板口径一致。
+ */
+export function mergeBotBoardTasksIntoMobileChats(
+  chatsByDevice: Record<string, readonly ChatSummary[]>,
+  boardTasks: readonly HostAgentTaskDigest[] | undefined,
+  bot: Pick<BotDefinition, 'id' | 'kind' | 'hostDeviceId'> | undefined,
+  allBots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
+): Record<string, readonly ChatSummary[]> {
+  if (bot === undefined || boardTasks === undefined || boardTasks.length === 0) {
+    return chatsByDevice
+  }
+  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(allBots)
+  const ownedTasks = boardTasks.filter(task =>
+    isMobileChatOwnedByBot({ orchestrator: task.orchestrator }, bot.id, bot.kind, activeScenarioBotIds),
+  )
+  if (ownedTasks.length === 0) return chatsByDevice
+
+  const merged: Record<string, ChatSummary[]> = {}
+  const existingByChatId = new Map<string, { deviceId: string; index: number }>()
+  for (const [deviceId, list] of Object.entries(chatsByDevice)) {
+    const copy = [...list]
+    merged[deviceId] = copy
+    for (let i = 0; i < copy.length; i += 1) {
+      const item = copy[i]!
+      if (!existingByChatId.has(item.chatId)) {
+        existingByChatId.set(item.chatId, { deviceId, index: i })
+      }
+    }
+  }
+
+  let changed = false
+  for (const digest of ownedTasks) {
+    const hit = existingByChatId.get(digest.chatId)
+    if (hit !== undefined) {
+      const list = merged[hit.deviceId]!
+      const existing = list[hit.index]!
+      if (existing.orchestrator === undefined && digest.orchestrator !== undefined) {
+        list[hit.index] = { ...existing, orchestrator: digest.orchestrator }
+        changed = true
+      }
+      continue
+    }
+    const targetDeviceId = digest.deviceId ?? bot.hostDeviceId
+    if (!targetDeviceId) continue
+    const list = merged[targetDeviceId] ?? []
+    merged[targetDeviceId] = list
+    existingByChatId.set(digest.chatId, { deviceId: targetDeviceId, index: list.length })
+    list.push(buildFallbackChatSummaryFromBoardDigest(digest))
+    changed = true
+  }
+
+  return changed ? merged : chatsByDevice
 }
 
 /** 按指定 Bot 过滤移动端各设备未归档任务列表。 */
