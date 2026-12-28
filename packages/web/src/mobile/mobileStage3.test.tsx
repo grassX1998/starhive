@@ -508,9 +508,19 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       backgroundSyncEnabled: false,
       confirmationsEnabled: true,
       decisionsEnabled: true,
+      repliesEnabled: true,
       permissionGranted: true,
+      notificationsEnabled: true,
+      urgentChannelImportance: 4,
+      urgentChannelMuted: false,
       batteryOptimizationIgnored: false,
       serviceRunning: false,
+      wsState: 'connected' as 'connected' | 'connecting' | 'disconnected' | 'offline',
+      activeNodeLabel: 'MacBook-Pro',
+      lastSyncAtMs: Date.now() - 5_000,
+      lastError: undefined as string | undefined,
+      wakeupChannelMode: 'local_live' as 'fcm' | 'local_live',
+      bgPingIntervalSec: 50,
     }
     const getNotificationSettings = vi.fn(async () => ({ ...state }))
     const setNotificationSettings = vi.fn(async (patch: Partial<typeof state>) => {
@@ -521,6 +531,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       }
       return { ...state }
     })
+    const sendTestNotification = vi.fn(async () => ({ sent: true }))
     let powerState = {
       mode: 'smart' as 'smart' | 'extreme' | 'realtime',
       tier: 'L2_FOREGROUND' as 'L2_FOREGROUND' | 'L1_LOW_POWER_LIVE' | 'L0_DEEP_SLEEP',
@@ -546,6 +557,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       installUpdate: async () => undefined,
       getNotificationSettings,
       setNotificationSettings,
+      sendTestNotification,
       getPowerMode,
       setPowerMode,
       openBatteryOptimizationSettings,
@@ -602,6 +614,23 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     fireEvent.click(screen.getByTestId('toggle-decisions-notif'))
     await waitFor(() => {
       expect(setNotificationSettings).toHaveBeenCalledWith({ decisionsEnabled: false })
+    })
+
+    // 关闭 Bot 回复与任务汇报提醒
+    fireEvent.click(screen.getByTestId('toggle-replies-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ repliesEnabled: false })
+    })
+
+    // 校验通知链路诊断卡内容与一键发送测试通知
+    expect(screen.getByTestId('mobile-notif-diagnostics')).toBeTruthy()
+    expect(screen.getByTestId('diag-ws-status').textContent).toContain('MacBook-Pro')
+    expect(screen.getByTestId('diag-ws-status').textContent).toContain('50s 心跳')
+    expect(screen.getByTestId('diag-last-error').textContent).toContain('无异常')
+    fireEvent.click(screen.getByTestId('btn-send-test-notif'))
+    await waitFor(() => {
+      expect(sendTestNotification).toHaveBeenCalledTimes(1)
+      expect(onToast).toHaveBeenCalledWith('测试通知已发送，请查看系统通知栏')
     })
 
     // 后台省电模式三档切换与 LAN 直连标识

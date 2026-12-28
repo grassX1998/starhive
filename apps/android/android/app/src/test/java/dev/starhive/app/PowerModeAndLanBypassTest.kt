@@ -496,4 +496,49 @@ class PowerModeAndLanBypassTest {
             NotificationSyncService.evaluateL1FgsAction(isServiceRunning = false, isAppInForeground = false),
         )
     }
+
+    @Test
+    fun smartModeStaysInL1WithoutHealthyCloudPushAndOnlyDropsToL0InExtremeOrWithPush() {
+        val scheduler = FakeScheduler()
+        var hasCloudPush = false
+        val stateFile = tempFile("power-mode-no-push.json")
+
+        val ctl = PowerModeController(
+            stateFile = stateFile,
+            scheduleDelayed = scheduler::schedule,
+            isChargingProvider = { false },
+            isBackgroundSyncEnabledProvider = { true },
+            hasHealthyWakeupChannelProvider = { hasCloudPush },
+        )
+
+        // 1. Without cloud push, SMART mode stays in L1_LOW_POWER_LIVE even when idle & unplugged
+        ctl.onBackground()
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L1_LOW_POWER_LIVE, ctl.getTier())
+        assertTrue(ctl.shouldKeepForegroundServiceInBackground())
+        assertFalse(ctl.hasPendingIdleDowngradeTimer())
+        assertFalse(ctl.toStatusJson().getBoolean("hasHealthyWakeupChannel"))
+
+        // 2. Completing tasks still keeps L1 (no 5m downgrade timer scheduled)
+        ctl.onRunningTasksCountChanged(1)
+        ctl.onRunningTasksCountChanged(0)
+        assertFalse(ctl.hasPendingIdleDowngradeTimer())
+        assertEquals(PowerTier.L1_LOW_POWER_LIVE, ctl.getTier())
+
+        // 3. Explicit EXTREME mode overrides and drops immediately to L0
+        ctl.setMode(PowerMode.EXTREME)
+        assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
+        assertFalse(ctl.shouldKeepForegroundServiceInBackground())
+
+        // 4. Switching back to SMART without cloud push restores L1
+        ctl.setMode(PowerMode.SMART)
+        assertEquals(PowerTier.L1_LOW_POWER_LIVE, ctl.getTier())
+
+        // 5. Once cloud push becomes healthy, SMART mode schedules 5m idle downgrade to L0
+        hasCloudPush = true
+        ctl.onWakeupChannelHealthChanged(true)
+        assertTrue(ctl.hasPendingIdleDowngradeTimer())
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
+    }
 }

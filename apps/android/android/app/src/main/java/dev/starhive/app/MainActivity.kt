@@ -285,6 +285,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureNotificationPermissionAndSync() {
+        if (!::dedupeStore.isInitialized || !::vault.isInitialized || !vault.isPaired()) return
+        if (LocalNotificationHelper.canPostNotifications(this)) {
+            NotificationSettingsController.onNotificationPermissionGranted(
+                context = applicationContext,
+                dedupeStore = dedupeStore,
+                isPaired = true,
+            )
+            NotificationSyncService.syncWithSettings(applicationContext)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !dedupeStore.hasPromptedNotificationPermission()
+        ) {
+            dedupeStore.markNotificationPermissionPrompted()
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
     private fun applySystemBarAppearance(isLight: Boolean) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = isLight
@@ -310,25 +327,11 @@ class MainActivity : AppCompatActivity() {
         webBundleManager.prepareActiveBundleOnBoot()
         if (vault.isPaired()) {
             app.ensureNetworkReadyPreferringLan()
-            if (LocalNotificationHelper.canPostNotifications(this)) {
-                NotificationSettingsController.onNotificationPermissionGranted(
-                    context = applicationContext,
-                    dedupeStore = dedupeStore,
-                    isPaired = true,
-                )
-            }
-            NotificationSyncService.syncWithSettings(applicationContext)
+            ensureNotificationPermissionAndSync()
         }
         pairingClient = PairingClient(vault, tsnetController) {
-            if (LocalNotificationHelper.canPostNotifications(this)) {
-                NotificationSettingsController.onNotificationPermissionGranted(
-                    context = applicationContext,
-                    dedupeStore = dedupeStore,
-                    isPaired = true,
-                )
-            }
-            NotificationSyncService.syncWithSettings(applicationContext)
             runOnUiThread {
+                ensureNotificationPermissionAndSync()
                 if (::webView.isInitialized) webView.reload()
             }
         }

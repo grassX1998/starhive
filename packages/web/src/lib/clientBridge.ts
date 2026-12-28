@@ -47,25 +47,41 @@ export interface DesktopAttentionNotificationPayload {
   badgeCount?: number
 }
 
-export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'bg_sync'
+export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'replies' | 'urgent' | 'bg_sync'
 
 export interface NativeNotificationSettings {
   backgroundSyncEnabled: boolean
   confirmationsEnabled: boolean
   decisionsEnabled: boolean
+  repliesEnabled?: boolean
   permissionGranted: boolean
+  notificationsEnabled?: boolean
+  urgentChannelImportance?: number
+  urgentChannelMuted?: boolean
   batteryOptimizationIgnored: boolean
   serviceRunning: boolean
+  wsState?: 'connected' | 'connecting' | 'disconnected' | 'offline'
+  activeNodeLabel?: string
+  lastSyncAtMs?: number
+  lastError?: string
+  lastErrorAtMs?: number
+  wakeupChannelMode?: 'fcm' | 'local_live'
+  bgPingIntervalSec?: number
 }
 
 export interface NativeNotificationSettingsPatch {
   backgroundSyncEnabled?: boolean
   confirmationsEnabled?: boolean
   decisionsEnabled?: boolean
+  repliesEnabled?: boolean
+}
+
+export interface TestNotificationResult {
+  sent: boolean
+  reason?: string
 }
 
 export type AndroidPowerMode = 'smart' | 'extreme' | 'realtime'
-
 export type AndroidPowerTier = 'L2_FOREGROUND' | 'L1_LOW_POWER_LIVE' | 'L0_DEEP_SLEEP'
 
 export interface NativePowerModeState {
@@ -74,6 +90,7 @@ export interface NativePowerModeState {
   runningTasksCount: number
   isCharging: boolean
   lanBypassActive: boolean
+  hasHealthyWakeupChannel?: boolean
 }
 
 export type ConnectionMode = 'lan' | 'embedded' | 'external' | 'none'
@@ -125,9 +142,8 @@ interface RawDesktopBridge {
   ): Promise<{ notified: boolean; badgeCount?: number }>
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   getNotificationSettings?(): Promise<NativeNotificationSettings>
-  setNotificationSettings?(
-    patch: NativeNotificationSettingsPatch,
-  ): Promise<NativeNotificationSettings>
+  setNotificationSettings?(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
+  sendTestNotification?(): Promise<TestNotificationResult>
   getPowerMode?(): Promise<NativePowerModeState>
   setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
@@ -162,9 +178,8 @@ interface RawAndroidBridge {
   ): Promise<{ notified: boolean; badgeCount?: number }>
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   getNotificationSettings?(): Promise<NativeNotificationSettings>
-  setNotificationSettings?(
-    patch: NativeNotificationSettingsPatch,
-  ): Promise<NativeNotificationSettings>
+  setNotificationSettings?(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
+  sendTestNotification?(): Promise<TestNotificationResult>
   getPowerMode?(): Promise<NativePowerModeState>
   setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
@@ -215,9 +230,8 @@ export interface ClientBridge {
   notifyAttention(payload: DesktopAttentionNotificationPayload): void
   cancelAttentionNotification(id: string): void
   getNotificationSettings(): Promise<NativeNotificationSettings>
-  setNotificationSettings(
-    patch: NativeNotificationSettingsPatch,
-  ): Promise<NativeNotificationSettings>
+  setNotificationSettings(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
+  sendTestNotification(): Promise<TestNotificationResult>
   getPowerMode(): Promise<NativePowerModeState>
   setPowerMode(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings(): Promise<boolean>
@@ -231,42 +245,37 @@ const WEB_NOTIFICATION_SETTINGS_KEY = 'starhive:web-notification-settings:v1'
 function readWebNotificationSettings(): NativeNotificationSettings {
   let confirmationsEnabled = true
   let decisionsEnabled = true
+  let repliesEnabled = true
   if (typeof window !== 'undefined') {
     try {
       const raw = window.localStorage.getItem(WEB_NOTIFICATION_SETTINGS_KEY)
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<NativeNotificationSettings>
-        if (typeof parsed.confirmationsEnabled === 'boolean') {
-          confirmationsEnabled = parsed.confirmationsEnabled
-        }
-        if (typeof parsed.decisionsEnabled === 'boolean') {
-          decisionsEnabled = parsed.decisionsEnabled
-        }
+        if (typeof parsed.confirmationsEnabled === 'boolean') confirmationsEnabled = parsed.confirmationsEnabled
+        if (typeof parsed.decisionsEnabled === 'boolean') decisionsEnabled = parsed.decisionsEnabled
+        if (typeof parsed.repliesEnabled === 'boolean') repliesEnabled = parsed.repliesEnabled
       }
-    } catch {
-      // 忽略本地存储异常
-    }
+    } catch { /* ignore */ }
   }
-  const permissionGranted =
-    typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  const permissionGranted = typeof Notification !== 'undefined' && Notification.permission === 'granted'
   return {
     backgroundSyncEnabled: false,
     confirmationsEnabled,
     decisionsEnabled,
+    repliesEnabled,
     permissionGranted,
     batteryOptimizationIgnored: false,
     serviceRunning: false,
   }
 }
 
-function writeWebNotificationSettings(
-  patch: NativeNotificationSettingsPatch,
-): NativeNotificationSettings {
+function writeWebNotificationSettings(patch: NativeNotificationSettingsPatch): NativeNotificationSettings {
   const current = readWebNotificationSettings()
   const next: NativeNotificationSettings = {
     ...current,
     confirmationsEnabled: patch.confirmationsEnabled ?? current.confirmationsEnabled,
     decisionsEnabled: patch.decisionsEnabled ?? current.decisionsEnabled,
+    repliesEnabled: patch.repliesEnabled ?? current.repliesEnabled,
   }
   if (typeof window !== 'undefined') {
     try {
@@ -275,11 +284,10 @@ function writeWebNotificationSettings(
         JSON.stringify({
           confirmationsEnabled: next.confirmationsEnabled,
           decisionsEnabled: next.decisionsEnabled,
+          repliesEnabled: next.repliesEnabled,
         }),
       )
-    } catch {
-      // 忽略本地存储异常
-    }
+    } catch { /* ignore */ }
   }
   return next
 }
@@ -568,10 +576,19 @@ export function getClientBridge(): ClientBridge {
     async setNotificationSettings(
       patch: NativeNotificationSettingsPatch,
     ): Promise<NativeNotificationSettings> {
-      if (android?.setNotificationSettings !== undefined) {
-        return android.setNotificationSettings(patch)
-      }
+      if (android?.setNotificationSettings !== undefined) return android.setNotificationSettings(patch)
       return writeWebNotificationSettings(patch)
+    },
+    async sendTestNotification(): Promise<TestNotificationResult> {
+      if (android?.sendTestNotification !== undefined) return android.sendTestNotification()
+      if (typeof Notification === 'undefined') return { sent: false, reason: 'unsupported' }
+      if (Notification.permission !== 'granted') return { sent: false, reason: 'permission_denied' }
+      try {
+        new Notification('Starhive 测试通知', { body: '浏览器本地通知链路正常' })
+        return { sent: true }
+      } catch {
+        return { sent: false, reason: 'post_failed' }
+      }
     },
 
     async getPowerMode(): Promise<NativePowerModeState> {

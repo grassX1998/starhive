@@ -12,12 +12,34 @@ import org.json.JSONObject
  */
 object NotificationAttentionParser {
     internal fun isHighPriorityConfirmation(category: String, severity: String?): Boolean {
-        val cleanCat = category.trim()
-        val cleanSev = severity?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanCat == "plan_approval" && cleanSev != null) {
-            return cleanSev == "high" || cleanSev == "critical"
+        // All pending confirmations (including plan_approval regardless of severity) require timely user attention.
+        return category.trim().isNotEmpty() || severity != null || true
+    }
+
+    internal fun buildReplyNotificationId(botId: String, seq: Int): String = "reply:$botId:$seq"
+
+    internal fun buildReplyNotification(
+        botId: String,
+        botLabel: String,
+        seq: Int,
+        origin: String,
+        rawText: String,
+    ): LocalNotificationHelper.AttentionPayload {
+        val normalized = rawText.replace(Regex("\\s+"), " ").trim()
+        val body = formatNotificationBody("", normalized, "Bot 已完成本轮回复，点击查看详情")
+        val titlePrefix = if (origin == "event") "任务汇报" else "新回复"
+        val target = JSONObject().apply {
+            put("kind", "bot")
+            put("botId", botId)
+            if (seq > 0) put("reportSeq", seq)
         }
-        return true
+        return LocalNotificationHelper.AttentionPayload(
+            id = buildReplyNotificationId(botId, seq),
+            title = "$titlePrefix · $botLabel",
+            body = body,
+            channelId = LocalNotificationHelper.CHANNEL_REPLIES_ID,
+            targetJson = target.toString(),
+        )
     }
 
     internal fun buildConfirmationNotificationId(

@@ -315,7 +315,7 @@ private fun reconcileNodeBurst(
         onCancel = { cancelId ->
             LocalNotificationHelper.cancelAttentionNotification(appContext, cancelId)
         },
-        subscribeDevicesOnOpen = false,
+        subscribeDevicesOnOpen = true,
         onRunningTasksCountChanged = { count ->
             app.powerModeController.onRunningTasksCountChanged(count)
         },
@@ -340,6 +340,7 @@ private fun reconcileNodeBurst(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 stateMachine.onTextFrame(text)
                 if (stateMachine.baselineCompleted) {
+                    NotificationDiagnostics.markSynced()
                     reconciled.set(true)
                     doneLatch.countDown()
                 }

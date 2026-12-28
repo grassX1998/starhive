@@ -12,6 +12,7 @@ data class NotificationSettings(
     val backgroundSyncEnabled: Boolean = false,
     val confirmationsEnabled: Boolean = true,
     val decisionsEnabled: Boolean = true,
+    val repliesEnabled: Boolean = true,
 ) {
     fun toJson(
         permissionGranted: Boolean = false,
@@ -21,6 +22,7 @@ data class NotificationSettings(
         .put("backgroundSyncEnabled", backgroundSyncEnabled)
         .put("confirmationsEnabled", confirmationsEnabled)
         .put("decisionsEnabled", decisionsEnabled)
+        .put("repliesEnabled", repliesEnabled)
         .put("permissionGranted", permissionGranted)
         .put("batteryOptimizationIgnored", batteryOptimizationIgnored)
         .put("serviceRunning", serviceRunning)
@@ -47,6 +49,22 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         private const val STATE_VERSION = 1
         internal const val MAX_SEEN_KEYS = 200
         internal const val MAX_ACTIVE_POSTED_IDS = 100
+
+        /**
+         * Stateful notification IDs (without a per-round sequence number) that should be removed
+         * from `seenKeys` once resolved so a subsequent occurrence on the same chat notifies again.
+         */
+        internal fun isRecurrentStatefulKey(key: String): Boolean =
+            key.startsWith("chat:waiting:") ||
+                key.startsWith("chat:ci_failed:") ||
+                key.startsWith("chat:mission:")
+
+        /**
+         * One-shot event notifications that are not part of the state-board active set and must
+         * not be auto-cancelled during periodic state reconciliation.
+         */
+        internal fun isEphemeralEventKey(key: String): Boolean =
+            key.startsWith("reply:") || key.startsWith("test:")
     }
 
     private val lock = Any()
@@ -56,6 +74,7 @@ class ConfirmationDedupeStore(private val stateFile: File) {
     private var baselineInitialized = false
     private var lastReconciledAtMs = 0L
     private var backgroundSyncAutoEnabledOnce = false
+    private var permissionPromptedOnce = false
     private var loaded = false
 
     fun getSettings(): NotificationSettings = synchronized(lock) {
@@ -87,6 +106,19 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         backgroundSyncAutoEnabledOnce
     }
 
+    fun hasPromptedNotificationPermission(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        permissionPromptedOnce
+    }
+
+    fun markNotificationPermissionPrompted() = synchronized(lock) {
+        ensureLoadedLocked()
+        if (!permissionPromptedOnce) {
+            permissionPromptedOnce = true
+            persistLocked()
+        }
+    }
+
     /**
      * Automatically enables `backgroundSyncEnabled = true` once upon the user's first
      * notification permission grant. Subsequent calls are no-ops so an explicit user opt-out
@@ -107,12 +139,14 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         backgroundSyncEnabled: Boolean? = null,
         confirmationsEnabled: Boolean? = null,
         decisionsEnabled: Boolean? = null,
+        repliesEnabled: Boolean? = null,
     ): NotificationSettings = synchronized(lock) {
         ensureLoadedLocked()
         val next = settings.copy(
             backgroundSyncEnabled = backgroundSyncEnabled ?: settings.backgroundSyncEnabled,
             confirmationsEnabled = confirmationsEnabled ?: settings.confirmationsEnabled,
             decisionsEnabled = decisionsEnabled ?: settings.decisionsEnabled,
+            repliesEnabled = repliesEnabled ?: settings.repliesEnabled,
         )
         var dirty = next != settings
         if (backgroundSyncEnabled != null && !backgroundSyncAutoEnabledOnce) {
@@ -131,7 +165,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         when (channelId) {
             LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID -> settings.confirmationsEnabled
             LocalNotificationHelper.CHANNEL_DECISIONS_ID -> settings.decisionsEnabled
-            LocalNotificationHelper.CHANNEL_URGENT_ID -> settings.confirmationsEnabled || settings.decisionsEnabled
+            LocalNotificationHelper.CHANNEL_REPLIES_ID -> settings.repliesEnabled
+            LocalNotificationHelper.CHANNEL_URGENT_ID ->
+                settings.confirmationsEnabled || settings.decisionsEnabled || settings.repliesEnabled
             else -> true
         }
     }
@@ -275,9 +311,21 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         val iter = activePostedIds.iterator()
         while (iter.hasNext()) {
             val postedId = iter.next()
+            if (isEphemeralEventKey(postedId)) continue
             if (postedId !in currentKeys) {
                 toCancel.add(postedId)
                 iter.remove()
+                dirty = true
+            }
+        }
+
+        // Clear resolved stateful keys (`chat:waiting:*`, `chat:ci_failed:*`, `chat:mission:*`)
+        // from `seenKeys` so a second approval/CI failure on the same chat notifies again.
+        val seenIter = seenKeys.iterator()
+        while (seenIter.hasNext()) {
+            val seenKey = seenIter.next()
+            if (isRecurrentStatefulKey(seenKey) && seenKey !in currentKeys) {
+                seenIter.remove()
                 dirty = true
             }
         }
@@ -298,6 +346,7 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         baselineInitialized = false
         lastReconciledAtMs = 0L
         backgroundSyncAutoEnabledOnce = false
+        permissionPromptedOnce = false
         loaded = true
         runCatching { if (stateFile.exists()) stateFile.delete() }
     }
@@ -314,11 +363,13 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                     backgroundSyncEnabled = settingsObj.optBoolean("backgroundSyncEnabled", false),
                     confirmationsEnabled = settingsObj.optBoolean("confirmationsEnabled", true),
                     decisionsEnabled = settingsObj.optBoolean("decisionsEnabled", true),
+                    repliesEnabled = settingsObj.optBoolean("repliesEnabled", true),
                 )
             }
             baselineInitialized = obj.optBoolean("baselineInitialized", false)
             lastReconciledAtMs = obj.optLong("lastReconciledAtMs", 0L).coerceAtLeast(0L)
             backgroundSyncAutoEnabledOnce = obj.optBoolean("backgroundSyncAutoEnabledOnce", false)
+            permissionPromptedOnce = obj.optBoolean("permissionPromptedOnce", false)
             val seenArr = obj.optJSONArray("seenKeys")
             if (seenArr != null) {
                 for (i in 0 until seenArr.length()) {
@@ -359,11 +410,13 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                     JSONObject()
                         .put("backgroundSyncEnabled", settings.backgroundSyncEnabled)
                         .put("confirmationsEnabled", settings.confirmationsEnabled)
-                        .put("decisionsEnabled", settings.decisionsEnabled),
+                        .put("decisionsEnabled", settings.decisionsEnabled)
+                        .put("repliesEnabled", settings.repliesEnabled),
                 )
                 .put("baselineInitialized", baselineInitialized)
                 .put("lastReconciledAtMs", lastReconciledAtMs)
                 .put("backgroundSyncAutoEnabledOnce", backgroundSyncAutoEnabledOnce)
+                .put("permissionPromptedOnce", permissionPromptedOnce)
                 .put("seenKeys", seenArr)
                 .put("activePostedIds", postedArr)
             val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")

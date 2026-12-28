@@ -20,6 +20,12 @@ internal open class NotificationSyncStateMachine(
     private val subscribeDevicesOnOpen: Boolean = false,
     private val onRunningTasksCountChanged: (Int) -> Unit = {},
 ) {
+    private data class PendingBotReply(
+        val seq: Int,
+        val origin: String,
+        val text: String,
+    )
+
     private val reqSeq = AtomicInteger(0)
     private val pendingRequests = ConcurrentHashMap<String, Pair<String, String>>() // reqId -> (kind, targetId)
     private val botLabels = ConcurrentHashMap<String, String>()
@@ -30,6 +36,7 @@ internal open class NotificationSyncStateMachine(
     private val activeItemsByDeviceChats = ConcurrentHashMap<String, List<LocalNotificationHelper.AttentionPayload>>()
     private val activeJoinRequests = AtomicReference<List<LocalNotificationHelper.AttentionPayload>>(emptyList())
     private val pendingBaselineGets = ConcurrentHashMap.newKeySet<String>()
+    private val pendingReplyByBot = ConcurrentHashMap<String, PendingBotReply>()
 
     @Volatile
     var baselineCompleted: Boolean = false
@@ -42,6 +49,7 @@ internal open class NotificationSyncStateMachine(
         pendingBaselineGets.clear()
         activeItemsByBot.clear()
         activeItemsByDeviceChats.clear()
+        pendingReplyByBot.clear()
         baselineCompleted = false
         requestBotSummaries()
         if (subscribeDevicesOnOpen) {
@@ -267,6 +275,38 @@ internal open class NotificationSyncStateMachine(
                 }
                 if (!baselineCompleted) return
                 reconcileAll(isBaseline = false)
+            }
+            "entry_appended" -> {
+                val entry = ev.optJSONObject("entry") ?: return
+                if (entry.optString("kind") != "assistant") return
+                val seq = entry.optInt("seq", 0)
+                if (seq <= 0) return
+                pendingReplyByBot[botId] = PendingBotReply(
+                    seq = seq,
+                    origin = entry.optString("origin", "user").trim().ifEmpty { "user" },
+                    text = entry.optString("text", ""),
+                )
+            }
+            "turn_end" -> {
+                val pending = pendingReplyByBot.remove(botId) ?: return
+                if (ev.optBoolean("aborted", false)) return
+                if (!baselineCompleted) return
+                // Dedupe against pending confirmations referencing the exact same reportSeq so
+                // a single turn never pops two overlapping notifications.
+                val hasMatchingConfirmation = activeItemsByBot[botId].orEmpty().any { item ->
+                    item.channelId == LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID &&
+                        item.id.endsWith(":${pending.seq}")
+                }
+                if (hasMatchingConfirmation) return
+                val label = botLabels[botId] ?: botId
+                val payload = NotificationAttentionParser.buildReplyNotification(
+                    botId = botId,
+                    botLabel = label,
+                    seq = pending.seq,
+                    origin = pending.origin,
+                    rawText = pending.text,
+                )
+                onNotify(payload)
             }
         }
     }

@@ -56,6 +56,7 @@ class PowerModeController(
     private val isChargingProvider: () -> Boolean = { false },
     private val isBackgroundSyncEnabledProvider: () -> Boolean = { true },
     private val isLanBypassActiveProvider: () -> Boolean = { false },
+    private val hasHealthyWakeupChannelProvider: () -> Boolean = { true },
     private val onEnterL2: (previousTier: PowerTier) -> Unit = {},
     private val onEnterL1: (previousTier: PowerTier) -> Unit = {},
     private val onEnterL0: (previousTier: PowerTier) -> Unit = {},
@@ -68,6 +69,7 @@ class PowerModeController(
         isChargingProvider: () -> Boolean,
         isBackgroundSyncEnabledProvider: () -> Boolean,
         isLanBypassActiveProvider: () -> Boolean = { false },
+        hasHealthyWakeupChannelProvider: () -> Boolean = { true },
         onEnterL2: (previousTier: PowerTier) -> Unit = {},
         onEnterL1: (previousTier: PowerTier) -> Unit = {},
         onEnterL0: (previousTier: PowerTier) -> Unit = {},
@@ -77,6 +79,7 @@ class PowerModeController(
         isChargingProvider = isChargingProvider,
         isBackgroundSyncEnabledProvider = isBackgroundSyncEnabledProvider,
         isLanBypassActiveProvider = isLanBypassActiveProvider,
+        hasHealthyWakeupChannelProvider = hasHealthyWakeupChannelProvider,
         onEnterL2 = onEnterL2,
         onEnterL1 = onEnterL1,
         onEnterL0 = onEnterL0,
@@ -135,6 +138,9 @@ class PowerModeController(
     /**
      * Returns whether background FGS (`NotificationSyncService`) should be kept alive right now
      * when the app is in background (used by `NotificationWatchdogWorker` and `BootCompletedReceiver`).
+     *
+     * Under [PowerMode.SMART], when no external wakeup channel (FCM/Webhook) is healthy, we stay
+     * in lightweight `L1_LOW_POWER_LIVE` instead of dropping into 15~60m WorkManager blackouts.
      */
     fun shouldKeepForegroundServiceInBackground(): Boolean = synchronized(lock) {
         ensureLoadedLocked()
@@ -143,6 +149,7 @@ class PowerModeController(
             PowerMode.EXTREME -> false
             PowerMode.REALTIME -> true
             PowerMode.SMART -> {
+                if (!hasHealthyWakeupChannelProvider()) return true
                 if (tier == PowerTier.L0_DEEP_SLEEP) return false
                 runningTasksCount > 0 || isChargingProvider()
             }
@@ -212,7 +219,7 @@ class PowerModeController(
             if (foreground || cancelGraceTimer != null) {
                 null
             } else if (tier == PowerTier.L1_LOW_POWER_LIVE && mode == PowerMode.SMART) {
-                if (normalized > 0 || isChargingProvider()) {
+                if (normalized > 0 || isChargingProvider() || !hasHealthyWakeupChannelProvider()) {
                     cancelIdleDowngradeLocked()
                 } else {
                     scheduleIdleDowngradeIfNeededLocked()
@@ -231,11 +238,33 @@ class PowerModeController(
             if (foreground || cancelGraceTimer != null) {
                 null
             } else if (tier == PowerTier.L1_LOW_POWER_LIVE && mode == PowerMode.SMART) {
-                if (charging || runningTasksCount > 0) {
+                if (charging || runningTasksCount > 0 || !hasHealthyWakeupChannelProvider()) {
                     cancelIdleDowngradeLocked()
                 } else {
                     scheduleIdleDowngradeIfNeededLocked()
                 }
+                null
+            } else {
+                null
+            }
+        }
+        action?.invoke()
+    }
+
+    fun onWakeupChannelHealthChanged(healthy: Boolean) {
+        val action: (() -> Unit)? = synchronized(lock) {
+            ensureLoadedLocked()
+            if (foreground || cancelGraceTimer != null || mode != PowerMode.SMART) {
+                null
+            } else if (!healthy) {
+                cancelIdleDowngradeLocked()
+                if (isBackgroundSyncEnabledProvider()) {
+                    transitionToLocked(PowerTier.L1_LOW_POWER_LIVE)
+                } else {
+                    null
+                }
+            } else if (tier == PowerTier.L1_LOW_POWER_LIVE && runningTasksCount == 0 && !isChargingProvider()) {
+                scheduleIdleDowngradeIfNeededLocked()
                 null
             } else {
                 null
@@ -284,6 +313,10 @@ class PowerModeController(
             .put("runningTasksCount", runningTasksCount)
             .put("isCharging", runCatching { isChargingProvider() }.getOrDefault(false))
             .put("lanBypassActive", runCatching { isLanBypassActiveProvider() }.getOrDefault(false))
+            .put(
+                "hasHealthyWakeupChannel",
+                runCatching { hasHealthyWakeupChannelProvider() }.getOrDefault(false),
+            )
     }
 
     fun clearAll() = synchronized(lock) {
@@ -310,8 +343,9 @@ class PowerModeController(
                 transitionToLocked(PowerTier.L1_LOW_POWER_LIVE)
             }
             PowerMode.SMART -> {
-                val activeOrCharging = runningTasksCount > 0 || isChargingProvider()
-                if (activeOrCharging) {
+                val keepLive =
+                    runningTasksCount > 0 || isChargingProvider() || !hasHealthyWakeupChannelProvider()
+                if (keepLive) {
                     cancelIdleDowngradeLocked()
                     transitionToLocked(PowerTier.L1_LOW_POWER_LIVE)
                 } else if (tier == PowerTier.L1_LOW_POWER_LIVE && !fromGraceExpiry) {
@@ -336,7 +370,8 @@ class PowerModeController(
                     cancelIdleDowngradeTimer = null
                     val stillIdle = mode == PowerMode.SMART &&
                         runningTasksCount == 0 &&
-                        !isChargingProvider()
+                        !isChargingProvider() &&
+                        hasHealthyWakeupChannelProvider()
                     if (stillIdle || !isBackgroundSyncEnabledProvider() || mode == PowerMode.EXTREME) {
                         transitionToLocked(PowerTier.L0_DEEP_SLEEP)
                     } else {

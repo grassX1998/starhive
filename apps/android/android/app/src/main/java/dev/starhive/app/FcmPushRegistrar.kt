@@ -212,7 +212,8 @@ class FcmPushRegistrar(
                     isPaired = app.vault.isPaired(),
                     workspaceId = app.vault.getWorkspaceId(),
                     uploadToken = { token -> uploadTokenToCluster(app, token) },
-                    onHealthChanged = { _ ->
+                    onHealthChanged = { healthy ->
+                        app.powerModeController.onWakeupChannelHealthChanged(healthy)
                         context?.let { NotificationWatchdogWorker.syncWithSettings(it) }
                     },
                 )

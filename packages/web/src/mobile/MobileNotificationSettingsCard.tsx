@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS: NativeNotificationSettings = {
   backgroundSyncEnabled: false,
   confirmationsEnabled: true,
   decisionsEnabled: true,
+  repliesEnabled: true,
   permissionGranted: false,
   batteryOptimizationIgnored: false,
   serviceRunning: false,
@@ -30,6 +31,7 @@ const DEFAULT_POWER_STATE: NativePowerModeState = {
   runningTasksCount: 0,
   isCharging: false,
   lanBypassActive: false,
+  hasHealthyWakeupChannel: false,
 }
 
 const POWER_MODE_OPTIONS: ReadonlyArray<{
@@ -40,7 +42,7 @@ const POWER_MODE_OPTIONS: ReadonlyArray<{
   {
     mode: 'smart',
     label: '智能省电',
-    hint: '有活跃任务或充电时实时监听，空闲 5 分钟后自动深度休眠（推荐）',
+    hint: '未配置云推送时自动保持轻量长连防失联；配置云推送后在空闲 5 分钟自动深度休眠（推荐）',
   },
   {
     mode: 'extreme',
@@ -62,6 +64,28 @@ function formatPowerTierLabel(state: NativePowerModeState): string {
         ? 'L1 低功耗监听'
         : 'L2 前台活跃'
   return state.lanBypassActive ? `${tierText} · LAN 直连省电` : tierText
+}
+
+function formatWsStateLabel(settings: NativeNotificationSettings): string {
+  switch (settings.wsState) {
+    case 'connected':
+      return settings.activeNodeLabel ? `已连接 ${settings.activeNodeLabel}` : '已连接集群'
+    case 'connecting':
+      return '正在连接集群…'
+    case 'offline':
+      return '无可用网络'
+    case 'disconnected':
+    default:
+      return settings.serviceRunning ? '已断开（等待重连）' : '未连接'
+  }
+}
+
+function formatSyncTimeLabel(ts?: number): string {
+  if (!ts || ts <= 0) return '尚未同步'
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+  if (diffSec < 60) return `${diffSec} 秒前`
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
+  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
 /** 移动端设置页「系统通知与后台提醒」卡片：双向同步原生 FGS 保活、双渠道开关与系统权限/电池优化引导。 */
@@ -147,6 +171,31 @@ export function MobileNotificationSettingsCard(
       onToast(error instanceof Error ? error.message : '无法打开电池优化设置')
     }
   }
+
+  const handleSendTestNotification = async (): Promise<void> => {
+    setSavingKey('test')
+    try {
+      const res = await bridge.sendTestNotification()
+      if (res.sent && res.reason === 'channel_muted') {
+        onToast('测试通知已发出，但高优渠道被系统静音/降级，请检查系统通知渠道')
+      } else if (res.sent) {
+        onToast('测试通知已发送，请查看系统通知栏')
+      } else if (res.reason === 'permission_denied') {
+        onToast('未授予系统通知权限，请在系统设置中开启后重试')
+      } else if (res.reason === 'notifications_disabled') {
+        onToast('系统已关闭应用总通知开关，请先在系统通知设置中开启')
+      } else {
+        onToast('发送测试通知失败，请检查系统通知权限与渠道设置')
+      }
+      await refreshSettings()
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '发送测试通知失败')
+    } finally {
+      setSavingKey(null)
+    }
+  }
+
+  const repliesEnabled = settings.repliesEnabled ?? true
 
   const statusTone = loading
     ? 'off'
@@ -295,6 +344,37 @@ export function MobileNotificationSettingsCard(
               {settings.decisionsEnabled ? '已开启' : '已关闭'}
             </Button>
           </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 500 }}>Bot 回复与任务汇报提醒</div>
+              <div className="muted small">后台或锁屏时，Bot 回复完成或任务完成汇报立即发送通知</div>
+            </div>
+            <Button
+              size="sm"
+              variant={repliesEnabled ? 'primary' : 'default'}
+              disabled={loading}
+              loading={savingKey === 'replies'}
+              aria-pressed={repliesEnabled}
+              data-testid="toggle-replies-notif"
+              onClick={() =>
+                void applyPatch(
+                  'replies',
+                  { repliesEnabled: !repliesEnabled },
+                  !repliesEnabled ? '已开启 Bot 回复与任务汇报提醒' : '已关闭 Bot 回复与任务汇报提醒',
+                )
+              }
+            >
+              {repliesEnabled ? '已开启' : '已关闭'}
+            </Button>
+          </div>
         </div>
 
         {bridge.supportsBackgroundSync ? (
@@ -345,6 +425,60 @@ export function MobileNotificationSettingsCard(
               </div>
             </div>
 
+            <div
+              data-testid="mobile-notif-diagnostics"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-subtle, rgba(128,128,128,0.08))',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                }}
+              >
+                <span style={{ fontWeight: 600 }}>通知链路诊断</span>
+                <Button
+                  size="sm"
+                  disabled={loading}
+                  data-testid="btn-refresh-notif-diag"
+                  onClick={() => void refreshSettings()}
+                >
+                  刷新
+                </Button>
+              </div>
+              <div data-testid="diag-channel-status">
+                高优渠道：
+                {settings.notificationsEnabled === false
+                  ? '系统总通知开关已关闭（需开启）'
+                  : settings.urgentChannelMuted
+                    ? '已被系统静音/降级（请点下方恢复横幅）'
+                    : '正常（横幅 + 震动 + 锁屏可见）'}
+              </div>
+              <div data-testid="diag-ws-status">
+                后台连接：{formatWsStateLabel(settings)}
+                {settings.bgPingIntervalSec ? ` · ${settings.bgPingIntervalSec}s 心跳` : ''}
+                {settings.wakeupChannelMode === 'fcm' ? ' · FCM 云唤醒' : ' · 本地防失联长连'}
+              </div>
+              <div data-testid="diag-last-sync">
+                最近同步：{formatSyncTimeLabel(settings.lastSyncAtMs)}
+              </div>
+              <div
+                data-testid="diag-last-error"
+                style={{ color: settings.lastError ? 'var(--danger, #e5484d)' : undefined }}
+              >
+                最近错误：{settings.lastError ?? '无异常'}
+              </div>
+            </div>
+
             <div className="m-card-meta">
               <span data-testid="mobile-battery-opt-status">
                 电池优化：
@@ -353,11 +487,21 @@ export function MobileNotificationSettingsCard(
                   : '受系统限制（建议关闭电池优化防断连）'}
               </span>
             </div>
-            <div className="m-inline-actions">
+            <div className="m-inline-actions" style={{ flexWrap: 'wrap' }}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={loading}
+                loading={savingKey === 'test'}
+                data-testid="btn-send-test-notif"
+                onClick={() => void handleSendTestNotification()}
+              >
+                发送测试通知
+              </Button>
               <Button
                 size="sm"
                 data-testid="btn-open-notif-settings"
-                onClick={() => void handleOpenChannelSettings()}
+                onClick={() => void handleOpenChannelSettings('urgent')}
               >
                 系统通知渠道
               </Button>

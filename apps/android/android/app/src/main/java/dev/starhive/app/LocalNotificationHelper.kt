@@ -26,6 +26,8 @@ object LocalNotificationHelper {
     const val CHANNEL_CONFIRMATIONS_NAME = "待确认事项"
     const val CHANNEL_DECISIONS_ID = "starhive_decisions"
     const val CHANNEL_DECISIONS_NAME = "待审批与异常"
+    const val CHANNEL_REPLIES_ID = "starhive_replies"
+    const val CHANNEL_REPLIES_NAME = "Bot 回复与汇报"
     const val CHANNEL_URGENT_ID = "starhive_urgent_v2"
     const val CHANNEL_URGENT_NAME = "高优待办提醒"
     const val CHANNEL_BG_SYNC_ID = "starhive_bg_sync"
@@ -46,6 +48,7 @@ object LocalNotificationHelper {
     internal fun resolveChannelId(rawChannel: String?): String = when (rawChannel?.trim()) {
         "confirmations" -> CHANNEL_CONFIRMATIONS_ID
         "decisions" -> CHANNEL_DECISIONS_ID
+        "replies" -> CHANNEL_REPLIES_ID
         "urgent" -> CHANNEL_URGENT_ID
         "bg_sync" -> CHANNEL_BG_SYNC_ID
         else -> CHANNEL_DECISIONS_ID
@@ -170,6 +173,42 @@ object LocalNotificationHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun areNotificationsEnabled(context: Context): Boolean =
+        runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+            .getOrDefault(true)
+
+    fun getUrgentChannelImportance(context: Context): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return NotificationManager.IMPORTANCE_HIGH
+        ensureChannels(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return NotificationManager.IMPORTANCE_HIGH
+        return runCatching {
+            manager.getNotificationChannel(CHANNEL_URGENT_ID)?.importance
+                ?: NotificationManager.IMPORTANCE_HIGH
+        }.getOrDefault(NotificationManager.IMPORTANCE_HIGH)
+    }
+
+    fun isUrgentChannelMuted(context: Context): Boolean {
+        if (!areNotificationsEnabled(context)) return true
+        return getUrgentChannelImportance(context) < NotificationManager.IMPORTANCE_DEFAULT
+    }
+
+    fun sendTestNotification(context: Context): Pair<Boolean, String?> {
+        if (!canPostNotifications(context)) return false to "permission_denied"
+        if (!areNotificationsEnabled(context)) return false to "notifications_disabled"
+        val muted = isUrgentChannelMuted(context)
+        val payload = AttentionPayload(
+            id = "test:${System.currentTimeMillis()}",
+            title = "Starhive 测试通知",
+            body = "通知链路正常，手机可及时接收待办决策与 Bot 回复提醒",
+            channelId = CHANNEL_URGENT_ID,
+            targetJson = null,
+        )
+        val posted = postAttentionNotification(context, payload)
+        if (!posted) return false to "post_failed"
+        return true to if (muted) "channel_muted" else null
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -196,6 +235,7 @@ object LocalNotificationHelper {
             description = "Starhive 高优待确认、待审批、Mission 阻塞与新设备入域申请横幅提醒"
             enableVibration(true)
             setShowBadge(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         val bgSyncChannel = NotificationChannel(
             CHANNEL_BG_SYNC_ID,
@@ -250,6 +290,7 @@ object LocalNotificationHelper {
                 .setPriority(
                     if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
                 )
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)

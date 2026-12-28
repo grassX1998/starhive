@@ -225,9 +225,13 @@ class BackgroundFreezeAndWakeupTest {
     }
 
     @Test
-    fun cryptoUtilsSplitsForeground45sAndBackground180sWsPingIntervals() {
+    fun cryptoUtilsSplitsForeground45sAndAdaptiveBackgroundWsPingIntervals() {
         assertEquals(45L, CryptoUtils.WS_PING_INTERVAL_FG_SEC)
-        assertEquals(180L, CryptoUtils.WS_PING_INTERVAL_BG_SEC)
+        assertEquals(50L, CryptoUtils.WS_PING_INTERVAL_BG_CELLULAR_SEC)
+        assertEquals(90L, CryptoUtils.WS_PING_INTERVAL_BG_WIFI_SEC)
+        assertEquals(90L, CryptoUtils.WS_PING_INTERVAL_BG_SEC)
+        assertEquals(50L, CryptoUtils.resolveBgWsPingIntervalSec(isCellular = true))
+        assertEquals(90L, CryptoUtils.resolveBgWsPingIntervalSec(isCellular = false))
 
         val pin = "sha256//${"A".repeat(43)}="
         val fgClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = true)
@@ -236,18 +240,53 @@ class BackgroundFreezeAndWakeupTest {
             wsMode = true,
             wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_FG_SEC,
         )
-        val bgClient = CryptoUtils.getPinnedOkHttpClient(
+        val bgWifiClient = CryptoUtils.getPinnedOkHttpClient(
             expectedSpkiPin = pin,
             wsMode = true,
-            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_SEC,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_WIFI_SEC,
+        )
+        val bgCellularClient = CryptoUtils.getPinnedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_CELLULAR_SEC,
         )
         val httpClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = false)
 
         assertSame(fgClient, fgClientCached)
-        assertNotSame(fgClient, bgClient)
+        assertNotSame(fgClient, bgWifiClient)
+        assertNotSame(bgWifiClient, bgCellularClient)
         assertEquals(45_000, fgClient.pingIntervalMillis)
-        assertEquals(180_000, bgClient.pingIntervalMillis)
+        assertEquals(90_000, bgWifiClient.pingIntervalMillis)
+        assertEquals(50_000, bgCellularClient.pingIntervalMillis)
         assertEquals(0, httpClient.pingIntervalMillis)
+
+        // Lockscreen / screen-off foreground detection & substantive network change reconnect
+        assertTrue(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = true, isKeyguardLocked = false))
+        assertFalse(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = false, isKeyguardLocked = false))
+        assertFalse(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = true, isKeyguardLocked = true))
+        assertFalse(StarhiveApplication.evaluateForegroundState(0, isScreenInteractive = true, isKeyguardLocked = false))
+
+        assertTrue(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = false,
+                hasActiveSocket = true,
+                isSubstantiveChange = true,
+            ),
+        )
+        assertFalse(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = false,
+                hasActiveSocket = false,
+                isSubstantiveChange = true,
+            ),
+        )
+        assertFalse(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = true,
+                hasActiveSocket = true,
+                isSubstantiveChange = true,
+            ),
+        )
     }
 
     @Test
