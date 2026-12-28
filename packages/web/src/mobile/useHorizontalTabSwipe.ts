@@ -67,7 +67,7 @@ export interface UseHorizontalTabSwipeResult {
   dragging: boolean
   /** 最近一次手势切换后的入场微动效方向（约 220ms 后自动清空）。 */
   enterDirection: HorizontalSwipeEnterDirection
-  /** `trackMode` 下 200% 轨道的 `transform` 字符串（如 `translate3d(-50%, 0, 0)` 或拖拽中的像素值）。 */
+  /** `trackMode` 下视口基准轨道的 `transform` 字符串（如 `translate3d(-100%, 0, 0)` 或拖拽中的像素值）。 */
   trackTransform: string
   /** 绑定到目标视口容器的 React Touch 事件处理器。 */
   bind: HorizontalSwipeTouchBind
@@ -474,15 +474,14 @@ export function useHorizontalTabSwipe<T extends string>(
 
   const activeIndex = Math.max(0, options.tabs.indexOf(options.activeTab))
   const trackTransform = useMemo(() => {
-    const paneCount = Math.max(1, options.tabs.length)
-    const basePercent = -(activeIndex * (100 / paneCount))
+    const basePercent = activeIndex === 0 ? 0 : -(activeIndex * 100)
     if (options.trackMode === true && (dragging || offsetX !== 0)) {
       const viewportW = options.viewportRef?.current?.clientWidth || DEFAULT_VIEWPORT_WIDTH_PX
       const nextPx = -activeIndex * viewportW + offsetX
       return `translate3d(${Math.round(nextPx * 10) / 10}px, 0, 0)`
     }
     return `translate3d(${basePercent}%, 0, 0)`
-  }, [activeIndex, dragging, offsetX, options.tabs.length, options.trackMode, options.viewportRef])
+  }, [activeIndex, dragging, offsetX, options.trackMode, options.viewportRef])
 
   return { offsetX, dragging, enterDirection, trackTransform, bind, edgeBackBind }
 }

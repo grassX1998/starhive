@@ -2835,9 +2835,10 @@ html[data-scheme='light'] .m-rail-util:hover {
 
 /* 48px 单行紧凑顶栏 */
 .m-appbar-compact {
+  position: relative;
   height: 48px;
   padding: 0 6px 0 10px;
-  gap: 6px;
+  gap: 5px;
 }
 
 .m-appbar-meta {
@@ -2942,12 +2943,77 @@ html[data-scheme='light'] .m-pane-toggle:not(.active) {
 }
 
 .m-icon-btn-compact {
-  min-width: 34px;
-  min-height: 34px;
-  padding: 0 6px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 5px;
 }
 
-/* 200% translate3d 1:1 跟手滑切轨道 */
+/* 28px 自定义页直达图标按钮（含聚合红点） */
+.m-custom-pane-btn {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--card, #1b2130);
+  color: var(--text, #eef2f8);
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+html[data-scheme='light'] .m-custom-pane-btn {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: var(--text, #0f172a);
+}
+
+.m-custom-pane-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err, #ef4444);
+  border: 1.5px solid var(--panel, #141923);
+}
+
+html[data-scheme='light'] .m-custom-pane-dot {
+  border-color: #ffffff;
+}
+
+/* 顶栏底边轻量 2 点 / 3 点位置指示器（不占额外垂直高度） */
+.m-pane-dots {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.m-pane-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted, #8b96ab) 42%, transparent);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.m-pane-dot.active {
+  width: 12px;
+  background: var(--run, #3b82f6);
+}
+
+/* 视口基准 translate3d 1:1 跟手滑切轨道（2↔3 槽切换零闪屏） */
 .m-swipe-viewport {
   flex: 1;
   min-height: 0;
@@ -2961,7 +3027,7 @@ html[data-scheme='light'] .m-pane-toggle:not(.active) {
 .m-swipe-track {
   display: flex;
   flex-direction: row;
-  width: 200%;
+  width: 100%;
   height: 100%;
   will-change: transform;
   transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
@@ -2971,10 +3037,14 @@ html[data-scheme='light'] .m-pane-toggle:not(.active) {
   transition: none;
 }
 
+.m-swipe-track.dragging iframe {
+  pointer-events: none;
+}
+
 .m-swipe-pane {
-  width: 50%;
+  flex: 0 0 100%;
+  width: 100%;
   height: 100%;
-  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2983,13 +3053,13 @@ html[data-scheme='light'] .m-pane-toggle:not(.active) {
   overflow: hidden;
 }
 
-/* BotPageSandbox 左侧 18px 透明边缘返回把手（z-index 高于 iframe，不破坏 allow-scripts 沙箱） */
+/* BotPageSandbox 左侧 20px 透明边缘返回把手（蓝条视觉保持 4px，z-index 高于 iframe，不破坏 allow-scripts 沙箱） */
 .m-iframe-edge-handle {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 18px;
+  width: 20px;
   z-index: 12;
   touch-action: none;
   cursor: ew-resize;
@@ -3011,6 +3081,79 @@ html[data-scheme='light'] .m-pane-toggle:not(.active) {
 
 .m-iframe-edge-handle:active .m-iframe-edge-pill {
   opacity: 0.92;
+}
+
+/* 槽 2 拖拽首次露出时的原生骨架预览（零预热不挂载 iframe） */
+.m-custom-skeleton {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 14px 16px 24px;
+  gap: 14px;
+  background: var(--bg, #0e1117);
+}
+
+.m-custom-skeleton-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.m-custom-skeleton-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--card, #1b2130);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+html[data-scheme='light'] .m-custom-skeleton-icon {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.m-custom-skeleton-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #eef2f8);
+}
+
+.m-custom-skeleton-sub {
+  font-size: 11.5px;
+  color: var(--muted, #8b96ab);
+}
+
+.m-custom-skeleton-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.m-custom-skeleton-bar {
+  height: 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted, #8b96ab) 16%, transparent);
+}
+
+.m-custom-skeleton-card {
+  height: 112px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted, #8b96ab) 12%, transparent);
+}
+
+.m-custom-more-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--err, #ef4444);
+  display: inline-block;
+  flex-shrink: 0;
 }
 
 /* 338px 主工作区精细适配与零横向溢出保护 */

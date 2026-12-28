@@ -103,8 +103,8 @@ afterEach(() => {
   resetChatImagePreviews()
 })
 
-describe('MobileBotDisplayPane 概览合并任务与自定义页子 Tab 收敛', () => {
-  it('有自定义页时仅展示「概览 + 自定义页」二级条；选中自定义页维持全高 .m-sandbox-wrap 并脱离 .m-scroll', async () => {
+describe('MobileBotDisplayPane 槽 1 纯概览页（移除 .m-display-chips）', () => {
+  it('彻底移除顶部 .m-display-chips，保持唯一单层 .m-scroll.m-display-scroll 且不拉取自定义页 bundle', async () => {
     const { conn, readPageBundle } = createMockConnection({ withCustomPage: true })
     render(
       <MobileBotDisplayPane
@@ -126,42 +126,20 @@ describe('MobileBotDisplayPane 概览合并任务与自定义页子 Tab 收敛',
     )
 
     const pane = screen.getByTestId('mobile-bot-display-pane')
-    const pagePill = await screen.findByTestId('mobile-bot-pill-page-dashboard')
-    const tablist = screen.getByRole('tablist', { name: '展示区子页' })
+    // 槽 1 概览页不再渲染任何顶部子页 Chip 条或沙箱容器
+    expect(pane.querySelector('.m-display-chips')).toBeNull()
+    expect(screen.queryByRole('tablist', { name: '展示区子页' })).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-pill-overview')).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-pill-page-dashboard')).toBeNull()
+    expect(readPageBundle).not.toHaveBeenCalled()
 
-    // 二级子 Tab 仅含「📊 概览」与自定义页，不含已并入概览的 Idea / Flows 胶囊
-    expect(tablist.parentElement).toBe(pane)
-    expect(tablist.classList.contains('m-display-chips')).toBe(true)
-    expect(tablist.querySelectorAll('button')).toHaveLength(2)
-    expect(screen.queryByTestId('mobile-bot-pill-ideas')).toBeNull()
-    expect(screen.queryByTestId('mobile-bot-pill-flows')).toBeNull()
-
-    // 概览态：仅有唯一一层 .m-scroll.m-display-scroll，无双层滚动
+    // 仅有唯一一层 .m-scroll.m-display-scroll，无双层滚动
     const overviewSection = screen.getByTestId('mobile-bot-section-overview')
     const scrollEl = overviewSection.parentElement
     expect(scrollEl).not.toBeNull()
     expect(scrollEl!.classList.contains('m-scroll')).toBe(true)
     expect(scrollEl!.classList.contains('m-display-scroll')).toBe(true)
     expect(pane.querySelectorAll('.m-scroll')).toHaveLength(1)
-
-    // 切换到自定义页：脱离 .m-scroll，直接渲染 .m-sandbox-wrap 与 iframe
-    fireEvent.click(pagePill)
-
-    const sandboxWrap = await screen.findByTestId('mobile-bot-custom-page-dashboard')
-    expect(sandboxWrap.parentElement).toBe(pane)
-    expect(sandboxWrap.classList.contains('m-sandbox-wrap')).toBe(true)
-    expect(pane.querySelector('.m-scroll')).toBeNull()
-
-    await waitFor(() => expect(readPageBundle).toHaveBeenCalledWith(BOT.id, 'dashboard'))
-    await waitFor(() => {
-      const iframe = sandboxWrap.querySelector('iframe')
-      expect(iframe).not.toBeNull()
-    })
-
-    // 切回概览：恢复 .m-scroll.m-display-scroll
-    fireEvent.click(screen.getByTestId('mobile-bot-pill-overview'))
-    expect(screen.getByTestId('mobile-bot-section-overview').parentElement?.classList.contains('m-display-scroll')).toBe(true)
-    expect(pane.querySelector('.m-sandbox-wrap')).toBeNull()
   })
 
   it('无自定义页时自动隐藏二级条；概览依次承载紧凑状态条、单层滚动任务区与默认折叠的 Idea / Flows 区', async () => {

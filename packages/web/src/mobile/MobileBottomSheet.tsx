@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 import { useMobileBackHandler } from './mobileBackStack'
 
@@ -38,7 +39,7 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
 
   if (!open) return null
 
-  return (
+  const content = (
     <div
       className="m-sheet-backdrop"
       role="dialog"
@@ -81,4 +82,6 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

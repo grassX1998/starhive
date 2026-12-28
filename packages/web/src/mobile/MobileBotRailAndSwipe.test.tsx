@@ -422,15 +422,19 @@ describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIF
     const input = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '沙箱滑回保活草稿' } })
 
-    // 切入展示区并打开自定义页（渲染 BotPageSandbox iframe + 18px 边缘把手）
+    // 切入概览（槽 1）并直达自定义页（槽 2，渲染 BotPageSandbox iframe + 20px 边缘把手）
     fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
-      transform: 'translate3d(-50%, 0, 0)',
+      transform: 'translate3d(-100%, 0, 0)',
     })
-    const customPill = await screen.findByTestId('mobile-bot-pill-page-metrics')
-    fireEvent.click(customPill)
+    const customBtn = await screen.findByTestId('mobile-bot-custom-pane-btn')
+    fireEvent.click(customBtn)
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(-200%, 0, 0)',
+    })
 
     const edgeHandle = await screen.findByTestId('mobile-sandbox-edge-handle')
+    expect(edgeHandle).toHaveAttribute('aria-label', '向右滑动返回概览')
     const sandboxWrap = screen.getByTestId('mobile-bot-custom-page-metrics')
     const iframeBefore = await waitFor(() => {
       const el = sandboxWrap.querySelector('iframe')
@@ -441,24 +445,30 @@ describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIF
     expect(iframeBefore.getAttribute('sandbox')).toContain('allow-scripts')
     expect(iframeBefore.getAttribute('sandbox')).not.toContain('allow-same-origin')
 
-    // 拖动左侧 18px 边缘把手向右滑动 >28% 视口宽（338 * 0.28 ≈ 95px），返回对话区
+    // 拖动左侧 20px 边缘把手向右滑动 >28% 视口宽（338 * 0.28 ≈ 95px），返回概览（槽 1）
     fireEvent.touchStart(edgeHandle, { touches: [{ clientX: 60, clientY: 300 }] })
     fireEvent.touchMove(edgeHandle, { touches: [{ clientX: 130, clientY: 300 }] })
     expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-swipe-dragging', 'true')
     fireEvent.touchMove(edgeHandle, { touches: [{ clientX: 200, clientY: 300 }] })
     fireEvent.touchEnd(edgeHandle, { changedTouches: [{ clientX: 200, clientY: 300 }] })
 
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(-100%, 0, 0)',
+    })
+
+    // 再点顶栏「← 对话」返回槽 0，草稿完好保活
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
     expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
       transform: 'translate3d(0%, 0, 0)',
     })
-    // 草稿完好保活
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '沙箱滑回保活草稿',
     )
 
-    // 再次切回展示区：同一 iframe DOM 节点仍在（未卸载重载）
-    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    // 再次从对话 1 步直达槽 2 自定义页：同一 iframe DOM 节点仍在（未卸载重载）
+    fireEvent.click(screen.getByTestId('mobile-bot-custom-pane-btn'))
     const iframeAfter = screen.getByTestId('mobile-bot-custom-page-metrics').querySelector('iframe')
     expect(iframeAfter).toBe(iframeBefore)
   })

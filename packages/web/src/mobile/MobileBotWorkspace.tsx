@@ -51,6 +51,11 @@ import {
   MobileBotChatPane,
   useMobileBotNotificationFocus,
 } from './MobileBotChatPane'
+import {
+  MobileBotCustomPagesPane,
+  MobileBotCustomPageSkeleton,
+  useMobileBotCustomPane,
+} from './MobileBotCustomPagesPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { MobileChatLightbox } from './MobileChatMessageItem'
 import { MobileFilePreviewLayer } from './MobileFilePreviewLayer'
@@ -64,7 +69,6 @@ import { useMobileBotFlows } from './useMobileBotTaskActions'
 import { useHorizontalTabSwipe } from './useHorizontalTabSwipe'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
-const BOT_WORKSPACE_PANES: readonly BotWorkspacePane[] = ['chat', 'display']
 
 export interface MobileBotWorkspaceProps {
   bot: BotDefinition | undefined
@@ -108,9 +112,9 @@ export interface MobileBotWorkspaceProps {
 
 /**
  * 移动端 Bot 主工作区（338px @ 390×844，配合左侧常驻 52px Bot Icon Rail）：
- * - 单行紧凑 48px 顶栏（取消二级 Tab 条），右侧胶囊一键切换「展示区 / ← 对话」；
- * - 200% `translate3d` 1:1 跟手横向滑切轨道，展示区首次打开/拖拽后永久保活不重载自定义页 iframe、不丢对话滚动位置与草稿；
- * - `BotPageSandbox` 左侧叠加 18px 透明边缘把手支持右滑返回对话，并完整保留 `MobileFilePreviewLayer` Plan/文件预览能力。
+ * - 单行紧凑 48px 顶栏 + 底边 2/3 点位置指示器；
+ * - 视口基准 3 段固定主轨（`[对话] ↔ [概览] ↔ [自定义页容器]`，0 页自动退化为 2 槽，零闪屏）；
+ * - 槽 2 零预热懒挂载、首次拖拽骨架预览、左侧 20px 把手右滑回概览、LRU `maxMounted=2` 与 `30s` 隐藏回收。
  */
 export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const { bot, botId, allBots, offlineBotIds, connection, connectionOpen, onToast } = props
@@ -125,6 +129,22 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const hostDeviceId = bot?.hostDeviceId ?? ''
   const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
+  const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
+  const online = connection !== null && connectionOpen && !offline && bot !== undefined
+
+  const fallbackToDisplay = useCallback((): void => {
+    setPane('display')
+    setDisplayMounted(true)
+  }, [])
+  const customPane = useMobileBotCustomPane({
+    botId,
+    botDefined: bot !== undefined,
+    connection,
+    online,
+    pane,
+    onFallbackToDisplay: fallbackToDisplay,
+  })
+
   const filePreview = useHostAgentFilePreview({
     resetKey: `bot:${botId}`,
     resolveBaseDir: () => hostDevice?.home,
@@ -133,15 +153,24 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const openPane = useCallback((next: BotWorkspacePane): void => {
     setPane(next)
     if (next === 'display') setDisplayMounted(true)
-  }, [])
+    if (next === 'custom') {
+      setDisplayMounted(true)
+      customPane.setCustomMounted(true)
+    }
+  }, [customPane.setCustomMounted])
 
-  // 向 MobileShell 暴露展示区退回对话的返回键消费器（优先级位于全屏二级页退栈之后、双击退出之前）
+  // 向 MobileShell 暴露逐级返回键消费器（2 → 1 → 0：自定义页 → 概览 → 对话）
   const paneRef = useRef(pane)
   paneRef.current = pane
   const { paneBackHandlerRef } = props
   useEffect(() => {
     if (paneBackHandlerRef === undefined) return
     paneBackHandlerRef.current = () => {
+      if (paneRef.current === 'custom') {
+        setPane('display')
+        setDisplayMounted(true)
+        return true
+      }
       if (paneRef.current === 'display') {
         setPane('chat')
         return true
@@ -154,7 +183,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   }, [paneBackHandlerRef])
 
   const swipe = useHorizontalTabSwipe({
-    tabs: BOT_WORKSPACE_PANES,
+    tabs: customPane.workspacePanes,
     activeTab: pane,
     onChangeTab: openPane,
     trackMode: true,
@@ -163,7 +192,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     rightEdgeGuardPx: 24,
     disabled: menuOpen || clearConfirmOpen || filePreview.active !== undefined || lightbox !== null,
     onDragStart: direction => {
-      if (direction === 'left') setDisplayMounted(true)
+      if (direction === 'left' && paneRef.current === 'chat') setDisplayMounted(true)
     },
     onSwitch: () => bridge.haptic('light'),
   })
@@ -174,9 +203,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const appliedInitialPrefillRef = useRef<string | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
-
-  const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
-  const online = connection !== null && connectionOpen && !offline && bot !== undefined
 
   const adaptedConn = useMemo(() => (bot !== undefined ? createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId) : null), [bot, connection])
 
@@ -238,13 +264,14 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       setDraft(readChatDraft(draftKey))
       setPane('chat')
       setDisplayMounted(false)
+      customPane.resetForBotSwitch(botId)
       setMenuOpen(false)
       setClearConfirmOpen(false)
       images.clear()
       return
     }
     writeChatDraft(draftKey, draft)
-  }, [draft, draftKey])
+  }, [botId, draft, draftKey])
 
   // 接收待办页预填草稿（安全追加，绝不自动发送）
   useEffect(() => {
@@ -487,6 +514,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         bot={bot} botId={botId} offline={offline} isRunning={isRunning} online={online}
         canWrite={props.canWrite} pane={pane} pendingConfirmCount={decisions.totalPendingCount}
         taskPendingApprovalCount={taskStats.pendingApprovalCount} taskActiveCount={taskStats.activeCount}
+        hasCustomPages={customPane.hasCustomPages} customPagesHasBadge={customPane.customPagesHasBadge}
         {...(session.summary?.resolvedModel !== undefined ? { resolvedModel: session.summary.resolvedModel } : {})}
         {...(props.showBack !== undefined ? { showBack: props.showBack } : {})}
         {...(props.onBack !== undefined ? { onBack: props.onBack } : {})}
@@ -544,20 +572,14 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                   <MobileBotDisplayPane
                     bot={bot} allBots={allBots} devices={props.devices} projects={props.projects}
                     chatsByDevice={botScopedChatsByDevice} connection={connection} connectionOpen={connectionOpen}
-                    online={online} canWrite={props.canWrite} hidden={pane !== 'display'} now={props.now ?? Date.now()}
-                    board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns}
-                    busyAction={session.busyAction}
+                    online={online} canWrite={props.canWrite} now={props.now ?? Date.now()}
+                    board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns} busyAction={session.busyAction}
                     {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
                     {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
                     {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
                     {...(props.ideaRefreshNonce !== undefined ? { ideaRefreshNonce: props.ideaRefreshNonce } : {})}
-                    edgeBackBind={swipe.edgeBackBind} onSwipeBackToChat={openChatPane}
                     onPrefillChat={handlePrefillFromChild}
-                    onOpenChat={(deviceId, chat) =>
-                      props.onOpenChat !== undefined
-                        ? props.onOpenChat(deviceId, chat)
-                        : props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
-                    }
+                    onOpenChat={(deviceId, chat) => (props.onOpenChat !== undefined ? props.onOpenChat(deviceId, chat) : props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId))}
                     onOpenTask={props.onOpenTask} onQuoteTask={handleQuoteTask}
                     {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
                     {...(props.onQuickApproveChat !== undefined ? { onQuickApproveChat: props.onQuickApproveChat } : {})}
@@ -567,15 +589,32 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                     onToast={onToast}
                   />
                 ) : (
-                  <div className="m-scroll">
-                    <div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>
-                      未找到该 Bot 定义（{botId}）。
-                    </div>
-                  </div>
+                  <div className="m-scroll"><div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>未找到该 Bot 定义（{botId}）。</div></div>
                 )}
               </div>
             ) : null}
           </section>
+
+          {customPane.hasCustomPages ? (
+            <section className="m-swipe-pane" aria-hidden={pane !== 'custom'} data-testid="mobile-bot-pane-custom-slot">
+              {customPane.customMounted || pane === 'custom' ? (
+                <div className="m-bot-pane" data-testid="mobile-bot-pane-custom">
+                  {bot !== undefined ? (
+                    <MobileBotCustomPagesPane
+                      bot={bot} allBots={allBots} projects={props.projects} connection={connection} online={online}
+                      board={session.board} crons={session.crons} flows={flows}
+                      uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}
+                      onSelectPage={customPane.selectCustomPage} hidden={pane !== 'custom'}
+                      edgeBackBind={swipe.edgeBackBind} onBackToOverview={() => openPane('display')}
+                      onPrefillChat={handlePrefillFromChild} onOpenTask={props.onOpenTask} onRunFlowNow={handleRunFlowNow}
+                    />
+                  ) : null}
+                </div>
+              ) : pane === 'display' && swipe.dragging && swipe.offsetX < 0 ? (
+                <MobileBotCustomPageSkeleton page={customPane.resolvedCustomPage} />
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </div>
 
