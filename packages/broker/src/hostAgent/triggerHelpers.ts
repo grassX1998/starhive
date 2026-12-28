@@ -328,10 +328,13 @@ export function detectReconciledEvent(
     if (ev === 'copy_applied' && appliedCopyAt !== undefined && appliedCopyAt !== baseline?.appliedCopyAt) return ev
     if (ev === 'archived' && archived && baseline?.archived !== true) return ev
     if (ev === 'completed' && turnState === 'idle') {
-      const seqAdvanced =
-        lastSeq !== undefined && baseline?.lastSeq !== undefined && lastSeq > baseline.lastSeq
-      const transitionedFromRunning = baseline?.turnState === 'running'
-      if (seqAdvanced || transitionedFromRunning) return ev
+      const hasBgOrDecision =
+        (asNum(detail.runningSubagents) ?? 0) > 0 || (asNum(detail.runningBgTasks) ?? 0) > 0 || detail.hasPendingDecision === true ||
+        (Array.isArray(detail.pendingQuestions) && detail.pendingQuestions.length > 0) || (Array.isArray(detail.pendingApprovals) && detail.pendingApprovals.length > 0)
+      if (!hasBgOrDecision) {
+        const seqAdvanced = lastSeq !== undefined && baseline?.lastSeq !== undefined && lastSeq > baseline.lastSeq
+        if (seqAdvanced || baseline?.turnState === 'running') return ev
+      }
     }
   }
   return null

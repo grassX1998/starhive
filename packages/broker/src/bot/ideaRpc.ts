@@ -19,15 +19,15 @@ import {
 } from '@starhive/protocol'
 
 import { prepareImageAttachments, resolveImagePath } from '../chat/images.js'
+import type { HostSendQueueInput } from '../hostAgent/queueOrchestrator.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { BotIdeaStore } from './ideaStore.js'
 
 export interface BotIdeaRpcRuntime {
-  sendUserMessage: (
+  sendUserMessageWithDelivery: (
     scope: typeof DEVICE_HOST_SCOPE,
-    text: string,
-    attachments?: readonly ChatAttachment[],
+    input: HostSendQueueInput,
   ) => Promise<HostAgentSendResponse>
 }
 
@@ -245,16 +245,17 @@ export class BotIdeaRpcHandler {
     })
     try {
       const runtime = this.deps.getRuntime(bot.id)
-      const sent = await runtime.sendUserMessage(
-        DEVICE_HOST_SCOPE,
-        prompt,
-        attachments.length > 0 ? attachments : undefined,
-      )
+      const sent = await runtime.sendUserMessageWithDelivery(DEVICE_HOST_SCOPE, {
+        text: prompt,
+        delivery: 'queue',
+        ...(attachments.length > 0 ? { attachments } : {}),
+      })
       this.deps.touchInteraction?.(bot.id)
       return {
         idea: begun.idea,
         accepted: true,
         ...(sent.acceptedSeq !== undefined ? { seq: sent.acceptedSeq } : {}),
+        ...(sent.outcome !== undefined ? { outcome: sent.outcome } : {}),
       }
     } catch (error) {
       await this.deps.store

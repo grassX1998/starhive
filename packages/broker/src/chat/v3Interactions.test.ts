@@ -51,7 +51,7 @@ function findQuestion(frames: Frame[], chatId: string) {
 
 /** 问题卡适配器：按 mode 决定发出多小/多大的问题，以及回答时的确认语义。 */
 class QuestionAdapter implements EngineAdapter {
-  readonly engine: ChatEngine = 'claude'
+  readonly engine: ChatEngine = 'dsh'
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private turn = 0
   readonly answers: Array<{ nativeRef: string; response: AdapterQuestionAnswer }> = []
@@ -115,7 +115,7 @@ class QuestionAdapter implements EngineAdapter {
 
 /** setModel 失败适配器：catalog 公开 setModel 能力，但回传失败。 */
 class FailingSetModelAdapter implements EngineAdapter {
-  readonly engine: ChatEngine = 'claude'
+  readonly engine: ChatEngine = 'dsh'
   private readonly queue = new AsyncQueue<AdapterEvent>()
 
   async start(_options: EngineStartOptions): Promise<void> {}
@@ -661,7 +661,7 @@ describe('chat.v3 第二批：运行中 setMode', () => {
       'pending approval (running)',
     )
 
-    await manager.dispatch('chat.setMode', { chatId, mode: 'acceptEdits' })
+    await manager.dispatch('chat.setMode', { chatId, mode: 'auto' })
     const changed = await waitFor(
       () =>
         frames.find(
@@ -670,7 +670,7 @@ describe('chat.v3 第二批：运行中 setMode', () => {
       5_000,
       'running mode_changed',
     )
-    expect(changed.mode).toBe('acceptEdits')
+    expect(changed.mode).toBe('auto')
   })
 })
 
@@ -961,7 +961,7 @@ describe('chat.v3 第二批：host 能力协商', () => {
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 0,
       caps: ['catalog', 'blob', 'v3events'],
     })

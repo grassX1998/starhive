@@ -32,7 +32,6 @@ vi.mock('../editor/MonacoPane', () => ({
 const NOW = '2026-11-21T10:00:00.000Z'
 
 const engines = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
 }
@@ -45,7 +44,7 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
       name: 'magpie',
       baseUrl: 'http://10.0.0.1:3425',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { codex: 'main' },
     },
     instructions: { text: '全局说明' },
     skills: [
@@ -83,7 +82,6 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
       },
     ],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },
@@ -99,8 +97,7 @@ function makeDevices(): DeviceSummary[] {
       hostname: 'alpha',
       status: 'online',
       engines: {
-        claude: { status: 'ready', activeVersion: '2.1.330' },
-        codex: { status: 'missing' },
+        codex: { status: 'ready', activeVersion: '0.160.0' },
         opencode: { status: 'failed', error: '网络超时，已中止' },
       },
     }),
@@ -140,7 +137,7 @@ interface FakeApi extends AgentConfigApi {
 const DEFAULT_UPDATES: EngineVersionsCheckResponse = {
   checkedAt: NOW,
   engines: [
-    { engine: 'claude', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
+    { engine: 'agy', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
     { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
     { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', latestVersion: '1.2.15' },
   ],
@@ -182,7 +179,7 @@ const DEFAULT_USAGE: UsageQueryResponse = {
           projectPath: '/work/starhive',
           projectName: 'starhive',
           matched: true,
-          engines: ['claude'],
+          engines: ['codex'],
           inputTokens: 900_000,
           outputTokens: 200_000,
           reasoningTokens: 0,
@@ -199,7 +196,7 @@ const DEFAULT_USAGE: UsageQueryResponse = {
           projectPath: '__unmatched__',
           projectName: '其他目录',
           matched: false,
-          engines: ['claude'],
+          engines: ['codex'],
           inputTokens: 300_000,
           outputTokens: 100_000,
           reasoningTokens: 0,
@@ -216,7 +213,7 @@ const DEFAULT_USAGE: UsageQueryResponse = {
   ],
   byEngine: [
     {
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       inputTokens: 1_200_000,
       outputTokens: 300_000,
@@ -232,7 +229,7 @@ const DEFAULT_USAGE: UsageQueryResponse = {
   ],
   byModel: [
     {
-      engine: 'claude',
+      engine: 'agy',
       authMode: 'provider',
       model: 'claude-sonnet-4-6',
       pricingSource: 'custom',
@@ -316,7 +313,7 @@ function makeFakeApi(
     }),
     getDeviceEngines: vi.fn(async () => ({
       policy: 'auto' as const,
-      engines: { claude: { status: 'ready' as const }, codex: { status: 'missing' as const }, opencode: { status: 'missing' as const } },
+      engines: { codex: { status: 'missing' as const }, opencode: { status: 'missing' as const } },
     })),
     updateDeviceEnginePolicy: vi.fn(async () => ({ policy: 'auto' as const })),
     ensureDeviceEngine: vi.fn(async () => ({ engine: 'codex' as const, version: '0.162.1' })),
@@ -330,14 +327,13 @@ function makeFakeApi(
     updateEngineVersions: vi.fn(async body => ({
       rev: 6,
       updatedAt: NOW,
-      dispatched: body.targets.claude ? [{ deviceId: 'd-1', engine: 'claude' as const, version: body.targets.claude }] : [],
+      dispatched: body.targets.codex ? [{ deviceId: 'd-1', engine: 'agy' as const, version: body.targets.codex }] : [],
       engineVersions: {
-        ...(body.targets.claude ? { claude: { version: body.targets.claude, entries: {} } } : {}),
+        ...(body.targets.codex ? { codex: { version: body.targets.codex, entries: {} } } : {}),
       },
     })),
     probeDeviceEngineAuth: vi.fn(async () => ({
       engines: {
-        claude: { status: 'ready' as const, activeVersion: '2.1.330', auth: { loggedIn: true, account: 'alice@example.com' } },
         codex: { status: 'ready' as const, activeVersion: '0.162.1', auth: { loggedIn: false } },
         opencode: { status: 'missing' as const },
       },
@@ -391,7 +387,7 @@ function makeFakeApi(
     getEngineAutoUpdateStatus: vi.fn(async () => ({
       running: false,
       items: [
-        { engine: 'claude' as const, effectiveEnabled: false, status: 'idle' as const },
+        { engine: 'agy' as const, effectiveEnabled: false, status: 'idle' as const },
         { engine: 'codex' as const, effectiveEnabled: false, status: 'idle' as const },
         { engine: 'opencode' as const, effectiveEnabled: false, status: 'idle' as const },
         { engine: 'agy' as const, effectiveEnabled: false, status: 'idle' as const },
@@ -401,7 +397,7 @@ function makeFakeApi(
       checkedAt: NOW,
       items: [
         {
-          engine: 'claude' as const,
+          engine: 'agy' as const,
           effectiveEnabled: true,
           status: 'updated' as const,
           fromVersion: '2.1.330',
@@ -489,10 +485,6 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^MCP 服务/ }))
     fireEvent.click(await screen.findByRole('button', { name: /^fs/ }))
-    expect(screen.getByRole('button', { name: /Claude.*部分生效/ })).toBeInTheDocument()
-    expect(
-      screen.getByText(/Claude 不支持单独的工作目录，Claude 对话里会忽略这一项/),
-    ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /^wolai/ }))
     const codexSse = screen.getByRole('button', { name: /Codex.*不可用/ })
@@ -564,12 +556,12 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
 
     // 展开 Claude 插件卡片：设备版本低于目标版本时显示「同步」按钮，点击调用 ensureDeviceEngine
-    fireEvent.click(screen.getByRole('button', { name: /Claude.*目标 v/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Codex.*目标 v/ }))
     expect(await screen.findByText(/已安装 · v/)).toBeInTheDocument()
-    const syncClaudeBtn = screen.getByRole('button', { name: '同步 alpha 上的 Claude' })
+    const syncClaudeBtn = screen.getByRole('button', { name: '同步 alpha 上的 Codex' })
     fireEvent.click(syncClaudeBtn)
-    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'claude'))
-    expect(onToast).toHaveBeenCalledWith(expect.stringContaining('已向 alpha 下发 Claude'))
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'codex'))
+    expect(onToast).toHaveBeenCalledWith(expect.stringContaining('已向 alpha 下发 Codex'))
 
     // 切换到「按设备」视角，可查看各设备下的插件明细与安装策略
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
@@ -596,7 +588,6 @@ describe('AgentConfigView', () => {
         hostname: 'gamma',
         status: 'online',
         engines: {
-          claude: { status: 'ready', activeVersion: '2.1.330' },
           codex: { status: 'ready', activeVersion: '0.162.1' },
           opencode: { status: 'ready', activeVersion: '2.2.1' },
         },
@@ -645,14 +636,14 @@ describe('AgentConfigView', () => {
     await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'agy'))
 
     // 触发非 Antigravity 引擎同步同样走 ensureDeviceEngine
-    fireEvent.click(screen.getByRole('button', { name: /Claude.*目标 v/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Codex.*目标 v/ }))
     const claudeCard = screen
-      .getByRole('button', { name: /Claude.*目标 v/ })
+      .getByRole('button', { name: /Codex.*目标 v/ })
       .closest('.rt-card') as HTMLElement
     fireEvent.click(
-      within(claudeCard).getByRole('button', { name: '同步 alpha 上的 Claude' }),
+      within(claudeCard).getByRole('button', { name: '同步 alpha 上的 Codex' }),
     )
-    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'claude'))
+    await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'codex'))
   })
 
   it('未安装引擎展示一键安装入口，安装/状态错误可展开查看原因', async () => {
@@ -662,8 +653,7 @@ describe('AgentConfigView', () => {
         ? {
             ...device,
             engines: {
-              claude: { status: 'missing' as const },
-              codex: { status: 'ready' as const, activeVersion: '0.162.1' },
+              codex: { status: 'missing' as const },
               opencode: {
                 status: 'missing' as const,
                 error: 'download failed with HTTP 503',
@@ -707,7 +697,7 @@ describe('AgentConfigView', () => {
       .closest('.rt-card') as HTMLElement
     fireEvent.click(within(alphaCard).getByRole('button', { name: '展开明细' }))
     expect(
-      within(alphaCard).getByRole('button', { name: '安装 alpha 上的 Claude' }),
+      within(alphaCard).getByRole('button', { name: '安装 alpha 上的 Codex' }),
     ).toBeInTheDocument()
     expect(
       within(alphaCard).getByRole('button', { name: '安装 alpha 上的 Antigravity' }),
@@ -804,16 +794,16 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: '新增 Provider' }))
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'anthropic-direct' } })
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://api.anthropic.com' } })
-    fireEvent.click(screen.getByRole('button', { name: /为 Claude 添加模型/ }))
-    fireEvent.change(screen.getByLabelText('Claude 模型 ID 1'), { target: { value: 'claude-sonnet-4-6' } })
-    fireEvent.change(screen.getByLabelText('Claude 输入 $/1M 1'), { target: { value: '3' } })
-    fireEvent.change(screen.getByLabelText('Claude 输出 $/1M 1'), { target: { value: '15' } })
+    fireEvent.click(screen.getByRole('button', { name: /为 Codex 添加模型/ }))
+    fireEvent.change(screen.getByLabelText('Codex 模型 ID 1'), { target: { value: 'claude-sonnet-4-6' } })
+    fireEvent.change(screen.getByLabelText('Codex 输入 $/1M 1'), { target: { value: '3' } })
+    fireEvent.change(screen.getByLabelText('Codex 输出 $/1M 1'), { target: { value: '15' } })
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
     const savedProviders = api.lastPut?.providers ?? []
     expect(savedProviders.map(p => p.name)).toEqual(['magpie', 'anthropic-direct'])
-    expect(savedProviders[1]?.models?.claude?.[0]?.pricing).toEqual({
+    expect(savedProviders[1]?.models?.codex?.[0]?.pricing).toEqual({
       inputPer1M: 3,
       outputPer1M: 15,
     })
@@ -835,9 +825,9 @@ describe('AgentConfigView', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
       // 1. 总览中全部四个引擎均支持一键同步全部在线设备
-      fireEvent.click(await screen.findByRole('button', { name: '全部同步 Claude' }))
+      fireEvent.click(await screen.findByRole('button', { name: '全部同步 Codex' }))
       await waitFor(() =>
-        expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'claude' }),
+        expect(api.updateSystemEngineAll).toHaveBeenCalledWith({ engine: 'codex' }),
       )
 
       // 2. 切到 Codex 插件详情切换官方订阅登录并保存
@@ -885,9 +875,9 @@ describe('AgentConfigView', () => {
         name: 'magpie',
         baseUrl: 'http://10.0.0.1:3425',
         keySecret: { secretId: 'model.key' },
-        defaultModels: { claude: 'group/main', codex: 'group/main', opencode: 'group/main' },
+        defaultModels: { codex: 'group/main', opencode: 'group/main' },
         models: {
-          claude: [
+          opencode: [
             { id: 'group/main', label: '主力模型' },
             { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
           ],
@@ -901,22 +891,22 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    // 选 Claude 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
-    fireEvent.click(within(pluginList).getByRole('button', { name: /Claude/ }))
-    const claudeSelect = (await screen.findByRole('combobox', {
-      name: 'Claude 默认模型',
+    // 选 OpenCode 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
+    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
+    const ocSelect = (await screen.findByRole('combobox', {
+      name: 'OpenCode 默认模型',
     })) as HTMLSelectElement
-    expect(claudeSelect.tagName).toBe('SELECT')
-    expect(claudeSelect.value).toBe('group/main')
-    const claudeOptionLabels = Array.from(claudeSelect.options).map(o => o.textContent)
-    expect(claudeOptionLabels).toContain('未指定（跟随后端默认）')
-    expect(claudeOptionLabels).toContain('主力模型 (group/main)')
-    expect(claudeOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
+    expect(ocSelect.tagName).toBe('SELECT')
+    expect(ocSelect.value).toBe('group/main')
+    const ocOptionLabels = Array.from(ocSelect.options).map(o => o.textContent)
+    expect(ocOptionLabels).toContain('未指定（跟随后端默认）')
+    expect(ocOptionLabels).toContain('主力模型 (group/main)')
+    expect(ocOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
 
-    fireEvent.change(claudeSelect, { target: { value: 'claude-sonnet-4-6' } })
-    expect(claudeSelect.value).toBe('claude-sonnet-4-6')
-    fireEvent.change(claudeSelect, { target: { value: '' } })
-    expect(claudeSelect.value).toBe('')
+    fireEvent.change(ocSelect, { target: { value: 'claude-sonnet-4-6' } })
+    expect(ocSelect.value).toBe('claude-sonnet-4-6')
+    fireEvent.change(ocSelect, { target: { value: '' } })
+    expect(ocSelect.value).toBe('')
 
     // 切 Codex 插件：无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
     fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
@@ -938,11 +928,11 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.claude).toEqual({ mode: 'provider', providerId: 'magpie' })
+    expect(api.lastPut?.engineAuth?.opencode).toEqual({ mode: 'provider', providerId: 'magpie' })
     expect(api.lastPut?.engineAuth?.codex).toEqual({ mode: 'subscription', defaultModel: 'gpt-5.4' })
 
-    // 切到 OpenCode 空目录插件并点「去 Provider 添加」跳回 Provider 页
-    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
+    // 切到 DeepSeek Harness 空目录插件并点「去 Provider 添加」跳回 Provider 页
+    fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
     fireEvent.click(await screen.findByRole('button', { name: '去 Provider 添加' }))
     expect(await screen.findByLabelText('Base URL')).toBeInTheDocument()
   })
@@ -1014,7 +1004,7 @@ describe('AgentConfigView', () => {
             baseUrl: current.model.baseUrl,
             keySecret: current.model.keySecret,
             protocols: ['anthropic-messages', 'openai-responses', 'openai-chat'],
-            models: { claude: syncedModels, codex: syncedModels, opencode: syncedModels },
+            models: { codex: syncedModels, opencode: syncedModels },
           },
         ],
       }
@@ -1054,7 +1044,7 @@ describe('AgentConfigView', () => {
 
     // 点「编辑」可展开表单修改，取消勾选 OpenAI Chat 并保存
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!)
-    expect(screen.getByLabelText('Claude 模型 ID 1')).toHaveValue('group/main')
+    expect(screen.getByLabelText('Codex 模型 ID 1')).toHaveValue('group/main')
     fireEvent.click(within(protoGroup).getByLabelText('OpenAI Chat'))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
@@ -1093,7 +1083,7 @@ describe('AgentConfigView', () => {
         providers: [
           {
             ...stored.providers![0]!,
-            models: { claude: syncedModels, codex: syncedModels, opencode: syncedModels },
+            models: { codex: syncedModels, opencode: syncedModels },
           },
         ],
       }
@@ -1154,7 +1144,6 @@ describe('AgentConfigView', () => {
             modelByEngine: { opencode: 'custom/special-model' },
             tools: ['read'],
             engines: {
-              claude: { enabled: true },
               codex: { enabled: true },
               opencode: { enabled: true },
             },
@@ -1182,11 +1171,6 @@ describe('AgentConfigView', () => {
     fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
     expect(await screen.findByText(/Codex 专属 Subagents/)).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: '工具与权限' })).toBeNull()
-
-    // Claude Subagents（包含工具权限限制）
-    fireEvent.click(within(pluginList).getByRole('button', { name: /Claude/ }))
-    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
-    expect(await screen.findByRole('group', { name: '工具与权限' })).toBeInTheDocument()
   })
 
   it('v4 新能力：内置 Skills 支持全局/按插件启停，统一 AGENTS.md 支持 Antigravity 追加与实时预览，版本支持自动热更新下发', async () => {
@@ -1261,7 +1245,6 @@ describe('AgentConfigView', () => {
         hostname: 'alpha',
         status: 'online',
         engines: {
-          claude: { status: 'ready', activeVersion: '2.1.330' },
           codex: { status: 'ready', activeVersion: '0.172.0' },
           opencode: { status: 'ready', activeVersion: '2.4.2' },
           agy: { status: 'ready', activeVersion: '1.5.18' },
@@ -1287,14 +1270,20 @@ describe('AgentConfigView', () => {
     const pluginNames = Array.from(pluginList.querySelectorAll('.it .n'))
       .map(el => el.textContent?.trim())
       .filter(name => name !== '全部 Agent 与运行状态')
-    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode', 'DeepSeek Harness'])
+    expect(pluginNames).toEqual([
+      'Antigravity',
+      'Codex',
+      'OpenCode',
+      'DeepSeek Harness',
+      'OmO Native',
+    ])
 
     // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
     fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
     fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
 
-    const claudeSwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Claude' })
+    const claudeSwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Codex' })
     const agySwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Antigravity' })
     expect(claudeSwitch).toHaveAttribute('aria-checked', 'true')
     expect(agySwitch).toHaveAttribute('aria-checked', 'true')
@@ -1306,7 +1295,7 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.deviceOverrides['d-1']?.['engineAuth:claude']).toEqual({ mode: 'off' })
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engineAuth:codex']).toEqual({ mode: 'off' })
     expect(api.lastPut?.systemEngines?.agy).toEqual({
       enabled: true,
       devices: { 'd-1': { enabled: false } },
@@ -1324,7 +1313,6 @@ describe('AgentConfigView', () => {
         subdir: 'skills',
         auth: { type: 'ssh' },
         defaultEngines: {
-          claude: { enabled: true },
           codex: { enabled: true },
           opencode: { enabled: true },
           agy: { enabled: true },
@@ -1343,7 +1331,6 @@ describe('AgentConfigView', () => {
       body: '# Diag\n',
       files: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
         agy: { enabled: true },
@@ -1436,7 +1423,7 @@ describe('AgentConfigView', () => {
             keySecret: { secretId: 'model.key' },
             protocols: ['anthropic-messages', 'openai-chat'],
             models: {
-              claude: [
+              codex: [
                 { id: 'group/main', label: 'main', protocols: ['anthropic-messages'] },
                 { id: 'group/neon', label: 'neon', protocols: ['anthropic-messages'] },
               ],
@@ -1444,7 +1431,7 @@ describe('AgentConfigView', () => {
           },
         ],
         engineAuth: {
-          claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+          codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
         },
       }),
     )
@@ -1464,7 +1451,7 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.hostAgent).toEqual({
       defaultModel: { providerId: 'magpie', model: 'group/neon' },
     })
-    expect(api.lastPut?.engineAuth?.claude?.defaultModel).toBe('group/main')
+    expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('group/main')
 
     fireEvent.change(hostSelect, { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -1540,11 +1527,11 @@ describe('AgentConfigView', () => {
       subdir: 'skills',
       auth: { type: 'ssh' },
       defaultEngines: {
-        claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
         dsh: { enabled: true },
         agy: { enabled: true },
+        omo: { enabled: true },
       },
       devices: ['dev-member-1'],
     })
@@ -1631,7 +1618,6 @@ describe('AgentConfigView', () => {
             hostname: 'VM-0-5-ubuntu',
             status: 'online',
             engines: {
-              claude: { status: 'missing' },
               codex: { status: 'missing' },
               opencode: { status: 'missing' },
               agy: { status: 'missing' },
@@ -1696,7 +1682,6 @@ describe('AgentConfigView', () => {
             arch: 'x64',
             status: 'online',
             engines: {
-              claude: { status: 'missing' },
               codex: { status: 'missing' },
               opencode: { status: 'missing' },
               dsh: { status: 'ready', activeVersion: '0.12.0' },
@@ -1719,6 +1704,11 @@ describe('AgentConfigView', () => {
     // 绑定 Provider 与默认模型
     const modelSelect = await screen.findByLabelText('DeepSeek Harness 默认模型')
     fireEvent.change(modelSelect, { target: { value: 'group/ds' } })
+
+    // dsh 本机自管模式下展示「内置锁 本机自管」「当前目标 本机自管」，严禁出现 vsystem
+    expect(screen.getByText('内置锁 本机自管')).toBeInTheDocument()
+    expect(screen.getByText(/当前目标 本机自管/)).toBeInTheDocument()
+    expect(document.body.textContent ?? '').not.toMatch(/vsystem/i)
 
     // 切到 Subagents 子标签并新建专属 Subagent
     fireEvent.click(screen.getByRole('tab', { name: /Subagents/ }))

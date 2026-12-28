@@ -48,6 +48,7 @@ describe('useAppConnection desktop bootstrap backoff retry', () => {
   afterEach(() => {
     cleanup()
     delete window.__STARHIVE_DESKTOP__
+    delete window.__STARHIVE_ANDROID__
   })
 
   it('retries with backoff on 502/503/network errors in desktop shell without kicking to login page', async () => {
@@ -187,5 +188,100 @@ describe('useAppConnection desktop bootstrap backoff retry', () => {
     })
     expect(getDevicesBrowser).toHaveBeenCalledTimes(1)
     expect(actionsBrowser).toContainEqual({ type: 'auth', auth: 'login' })
+  })
+
+  it('retries with backoff on Android cold start 502 and triggers immediate retry on app resume or manual retry', async () => {
+    const resumeListeners = new Set<() => void>()
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({
+        version: '0.168.0',
+        wsBaseUrl: 'ws://127.0.0.1:41234',
+        mode: 'paired',
+      }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({
+        checked: true,
+        reachable: false,
+        mode: 'embedded',
+        embeddedAvailable: true,
+        hint: '正在接入内嵌安全网络…',
+      }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      onAppResume: listener => {
+        resumeListeners.add(listener)
+        return () => resumeListeners.delete(listener)
+      },
+    }
+
+    let calls = 0
+    const api = makeFakeApi({
+      getDevices: vi.fn().mockImplementation(async () => {
+        calls += 1
+        if (calls <= 2) throw new ApiError(502, 'BAD_GATEWAY', 'tsnet starting')
+        return { devices: [] }
+      }),
+    })
+
+    const actions: Action[] = []
+    const dispatch = (action: Action) => {
+      actions.push(action)
+    }
+    const wsDispatch = vi.fn()
+    const setTerminalRuntime = vi.fn()
+    const showToast = vi.fn()
+    const clearMenu = vi.fn()
+    const now = () => Date.now()
+    const stateRef = { current: { ...initialAppState } as AppState }
+    const wsRef = { current: { ...initialWorkspaceV2State } as WorkspaceV2State }
+    const connectionRef = { current: null as UiConnection | null }
+    const connGenRef = { current: 0 }
+
+    const { result } = renderHook(() =>
+      useAppConnection({
+        api,
+        auth: 'checking',
+        // Use long backoff so only onAppResume / manual retry can fire immediately within test window
+        bootstrapRetryBaseMs: 30_000,
+        now,
+        stateRef,
+        wsRef,
+        connectionRef,
+        connGenRef,
+        dispatch,
+        wsDispatch,
+        setTerminalRuntime,
+        showToast,
+        clearMenu,
+      }),
+    )
+
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(calls).toBe(1)
+    expect(result.current.bootstrapRetry.attempt).toBe(1)
+    expect(result.current.bootstrapRetry.nextRetryAt).not.toBeNull()
+    expect(actions.some(a => a.type === 'auth' && a.auth === 'login')).toBe(false)
+
+    // App resumes from background -> immediately triggers 2nd attempt (still 502)
+    await act(async () => {
+      resumeListeners.forEach(fn => fn())
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(calls).toBe(2)
+    expect(result.current.bootstrapRetry.attempt).toBe(2)
+
+    // Manual retry triggers 3rd attempt -> succeeds and enters authed
+    await act(async () => {
+      result.current.retryBootstrap()
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(calls).toBe(3)
+    expect(result.current.bootstrapRetry.attempt).toBe(0)
+    expect(actions.some(a => a.type === 'auth' && a.auth === 'authed')).toBe(true)
+    expect(actions.some(a => a.type === 'auth' && a.auth === 'login')).toBe(false)
   })
 })

@@ -56,6 +56,7 @@ export const STARHIVE_BOT_UI_SKILL: SystemSkillDefinition = {
   - \`starhive.ui.prefillChat(text)\`（仅预填输入框，严禁静默发送）；
   - \`starhive.ui.openTab(tabId)\` / \`starhive.ui.openTask(chatId)\`；
   - \`starhive.ui.requestRunFlow(flowId)\` / \`starhive.ui.openExternal(httpsUrl)\`（强制经宿主原生确认弹窗放行）。
+- **移动端手势避让**：框架自动支持在自定义页右滑切回概览并智能避让横滚/滑块/画布；自定义横向交互区可加 \`data-starhive-no-swipe="true"\` 显式避让。
 
 ## 4. 免构建 ESM 骨架示例
 

@@ -43,7 +43,7 @@ describe('tasks.v2 protocol schemas & projections', () => {
     const req = taskCreateBodySchema.parse({
       opId: 'op-1',
       projectPath: '/tmp/non-git-dir',
-      engine: 'claude',
+      engine: 'agy',
       workspaceMode: 'inplace',
       allowSharedInplace: true,
     })

@@ -30,7 +30,7 @@ function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
         kind: 'dispatch_task',
         target: { deviceId: 'dev-1', projectPath: '/srv/app' },
         mode: 'readonly_scout',
-        engine: 'claude',
+        engine: 'agy',
         promptTemplate: '巡检近期提交',
         awaitCompletion: true,
         autoRecycleWorktree: true,
@@ -96,7 +96,7 @@ function makeWorkflowRunFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlo
 function makeIssuePlanTask(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'plan_issue_42',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/srv/app',
     mode: 'default',
     kind: 'task',

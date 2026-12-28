@@ -1,4 +1,4 @@
-import type { ChatSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
+import type { ChatSummary, HostAgentSendOutcome, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { classifyApprovalRisk, type ApprovalRiskInput } from '../components/chat/approvalRisk'
@@ -6,11 +6,15 @@ import {
   buildConfirmationReplyContext,
   classifyConfirmationQuickAction,
 } from '../components/hostAgent/HostAgentConfirmationActions'
+import {
+  createQueueSendOptions,
+  formatQuickSendBatchToast,
+} from '../components/hostAgent/hostAgentQuickSend'
 import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import type { ClientBridge } from '../lib/clientBridge'
 import { parseProjectKey } from '../state/projects'
-import type { HostAttentionExplicitItem } from './MobileInboxView'
+import type { HostAttentionExplicitItem } from './mobileShellHelpers'
 
 /**
  * 为移动端「待办」与「助手」按需拉取 `host_attention` 对应的 `pendingTaskConfirmations`，
@@ -49,7 +53,22 @@ export function useMobileHostConfirmations(params: {
   )
 
   useEffect(() => {
-    if (connection === null || connectionPhase !== 'open' || hostAttentionItems.length === 0) return
+    if (unifiedAttention === undefined) return
+    if (hostAttentionItems.length === 0) {
+      setConfirmationsByAttentionId(prev => (Object.keys(prev).length === 0 ? prev : {}))
+      return
+    }
+    const activeIds = new Set(hostAttentionItems.map(a => a.id))
+    setConfirmationsByAttentionId(prev => {
+      let changed = false
+      const pruned: Record<string, readonly HostAgentTaskConfirmation[]> = {}
+      for (const [id, list] of Object.entries(prev)) {
+        if (activeIds.has(id)) pruned[id] = list
+        else changed = true
+      }
+      return changed ? pruned : prev
+    })
+    if (connection === null || connectionPhase !== 'open') return
     let cancelled = false
     void Promise.all(
       hostAttentionItems.map(async attention => {
@@ -76,16 +95,21 @@ export function useMobileHostConfirmations(params: {
       if (cancelled) return
       const next: Record<string, readonly HostAgentTaskConfirmation[]> = {}
       for (const pair of results) {
-        if (pair !== null) next[pair[0]] = pair[1]
+        if (pair !== null && activeIds.has(pair[0])) next[pair[0]] = pair[1]
       }
-      if (Object.keys(next).length > 0) {
-        setConfirmationsByAttentionId(prev => ({ ...prev, ...next }))
-      }
+      setConfirmationsByAttentionId(prev => {
+        const merged: Record<string, readonly HostAgentTaskConfirmation[]> = {}
+        for (const [id, list] of Object.entries(prev)) {
+          if (activeIds.has(id)) merged[id] = list
+        }
+        Object.assign(merged, next)
+        return merged
+      })
     })
     return () => {
       cancelled = true
     }
-  }, [connection, connectionPhase, hostAttentionItems, hostAttentionKey])
+  }, [connection, connectionPhase, hostAttentionItems, hostAttentionKey, unifiedAttention])
 
   const handleConfirmHostRecommended = useCallback(
     async (
@@ -103,27 +127,39 @@ export function useMobileHostConfirmations(params: {
       if (safeItems.length === 0) return
 
       try {
+        const outcomes: (HostAgentSendOutcome | undefined)[] = []
         for (const { item, action } of safeItems) {
           const replyTo = buildConfirmationReplyContext(item)
+          const opts = createQueueSendOptions()
           if (attention.sourceKind === 'bot') {
-            await connection.bot.send(attention.targetId, action.prompt, undefined, replyTo)
+            const res = await connection.bot.send(
+              attention.targetId,
+              action.prompt,
+              undefined,
+              replyTo,
+              opts,
+            )
+            outcomes.push(res?.outcome)
           } else {
             const parsed = attention.projectKey ? parseProjectKey(attention.projectKey) : undefined
             const scope =
               parsed !== undefined
                 ? ({ kind: 'project', projectPath: parsed.path } as const)
                 : ({ kind: 'device' } as const)
-            await connection.hostAgent.send(
+            const res = await connection.hostAgent.send(
               attention.targetId,
               scope,
               action.prompt,
               undefined,
               replyTo,
+              opts,
             )
+            outcomes.push(res?.outcome)
           }
         }
         bridge.haptic('success')
-        onToast(`已按推荐确认 ${safeItems.length} 项`)
+        const toastMsg = formatQuickSendBatchToast(outcomes)
+        if (toastMsg !== null) onToast(toastMsg)
       } catch (error) {
         onToast(error instanceof Error ? error.message : '推荐确认发送失败')
         throw error

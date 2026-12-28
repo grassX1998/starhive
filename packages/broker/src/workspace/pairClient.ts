@@ -13,7 +13,7 @@ import {
 } from '@starhive/protocol'
 
 import type { DeviceIdentity } from './crypto.js'
-import { computeCertSpkiPin } from './pairing.js'
+import { collectPairingEndpoints, computeCertSpkiPin } from './pairing.js'
 import { buildSignedJoinRequest } from './storeBootstrap.js'
 
 const DEFAULT_PAIR_TIMEOUT_MS = 10_000
@@ -215,7 +215,7 @@ async function requestWithEndpointFallback(input: {
   timeoutMs?: number
 }): Promise<{ status: number; json: unknown }> {
   let lastError: unknown
-  for (const endpoint of input.token.endpoints) {
+  for (const endpoint of collectPairingEndpoints(input.token)) {
     try {
       return await pinnedHttpsJson({
         endpoint,

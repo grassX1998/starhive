@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { ENGINE_NPM_DIST_TAGS } from '../agentPlugins/types.js'
 import {
   filePathSchema,
   httpUrlSchema,
@@ -74,10 +75,10 @@ export type ModelEntry = z.infer<typeof modelEntrySchema>
 /** 按引擎区分的模型目录；未列出的引擎表示没有额外条目（只列默认模型）。 */
 export const modelCatalogSchema = z
   .object({
-    claude: z.array(modelEntrySchema).max(256).optional(),
     codex: z.array(modelEntrySchema).max(256).optional(),
     opencode: z.array(modelEntrySchema).max(256).optional(),
     dsh: z.array(modelEntrySchema).max(256).optional(),
+    omo: z.array(modelEntrySchema).max(256).optional(),
   })
   .strict()
 
@@ -129,10 +130,10 @@ export type EngineAuthConfig = z.infer<typeof engineAuthConfigSchema>
 
 export const engineAuthMapSchema = z
   .object({
-    claude: engineAuthConfigSchema.optional(),
     codex: engineAuthConfigSchema.optional(),
     opencode: engineAuthConfigSchema.optional(),
     dsh: engineAuthConfigSchema.optional(),
+    omo: engineAuthConfigSchema.optional(),
   })
   .strict()
 
@@ -157,11 +158,11 @@ export type EngineVersionTarget = z.infer<typeof engineVersionTargetSchema>
 
 export const engineVersionTargetMapSchema = z
   .object({
-    claude: engineVersionTargetSchema.optional(),
     codex: engineVersionTargetSchema.optional(),
     opencode: engineVersionTargetSchema.optional(),
     agy: engineVersionTargetSchema.optional(),
     dsh: engineVersionTargetSchema.optional(),
+    omo: engineVersionTargetSchema.optional(),
   })
   .strict()
 
@@ -194,11 +195,11 @@ export const instructionsObjectSchema = z
     text: agentTextSchema,
     byEngine: z
       .object({
-        claude: engineAppendSchema.optional(),
         codex: engineAppendSchema.optional(),
         opencode: engineAppendSchema.optional(),
         agy: engineAppendSchema.optional(),
         dsh: engineAppendSchema.optional(),
+        omo: engineAppendSchema.optional(),
       })
       .strict()
       .optional(),
@@ -341,15 +342,11 @@ export type DeviceOverride = z.infer<typeof deviceOverrideSchema>
 /** agentConfig.v4：内置 Skill 按插件开关与启停配置（缺省 = 全部启用）。 */
 export const builtinSkillEngineSettingSchema = z.object({ enabled: z.boolean() }).strict()
 
-export const builtinSkillEnginesMapSchema = z
-  .object({
-    claude: builtinSkillEngineSettingSchema.optional(),
-    codex: builtinSkillEngineSettingSchema.optional(),
-    opencode: builtinSkillEngineSettingSchema.optional(),
-    agy: builtinSkillEngineSettingSchema.optional(),
-    dsh: builtinSkillEngineSettingSchema.optional(),
-  })
-  .strict()
+export const builtinSkillEnginesMapSchema = z.object({
+  codex: builtinSkillEngineSettingSchema.optional(),
+  opencode: builtinSkillEngineSettingSchema.optional(), agy: builtinSkillEngineSettingSchema.optional(),
+  dsh: builtinSkillEngineSettingSchema.optional(), omo: builtinSkillEngineSettingSchema.optional(),
+}).strict()
 
 export const builtinSkillSettingSchema = z
   .object({ enabled: z.boolean().optional(), engines: builtinSkillEnginesMapSchema.optional() })
@@ -361,20 +358,13 @@ export const builtinSkillsConfigSchema = z.record(nonEmptyStringSchema.max(128),
 
 export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
 
-export const effectiveBuiltinSkillSchema = z
-  .object({
-    enabled: z.boolean(),
-    engines: z
-      .object({
-        claude: z.boolean().optional(),
-        codex: z.boolean().optional(),
-        opencode: z.boolean().optional(),
-        agy: z.boolean().optional(),
-        dsh: z.boolean().optional(),
-      })
-      .strict(),
-  })
-  .strict()
+export const effectiveBuiltinSkillSchema = z.object({
+  enabled: z.boolean(),
+  engines: z.object({
+    codex: z.boolean().optional(), opencode: z.boolean().optional(),
+    agy: z.boolean().optional(), dsh: z.boolean().optional(), omo: z.boolean().optional(),
+  }).strict(),
+}).strict()
 
 export type EffectiveBuiltinSkill = z.infer<typeof effectiveBuiltinSkillSchema>
 
@@ -382,8 +372,16 @@ export const effectiveBuiltinSkillsSchema = z.record(nonEmptyStringSchema.max(12
 
 export type EffectiveBuiltinSkills = z.infer<typeof effectiveBuiltinSkillsSchema>
 
-/** agentConfig.v4：Agent 版本自动热更新与下发策略（缺省关闭）。 */
-export const engineAutoUpdateEngineSchema = z.object({ enabled: z.boolean() }).strict()
+/** agentConfig.v4：Agent 版本自动热更新与下发策略（缺省关闭；开启总开关时默认启用声明了 autoUpdateDefault 的插件）。 */
+export const engineNpmDistTagSchema = z.enum(ENGINE_NPM_DIST_TAGS)
+
+export const engineAutoUpdateEngineSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    /** 支持多通道的 npm-package 托管引擎发布通道（如 dsh 的 latest / next / alpha）。 */
+    distTag: engineNpmDistTagSchema.optional(),
+  })
+  .strict()
 
 export const engineAutoUpdateConfigSchema = z
   .object({
@@ -392,11 +390,11 @@ export const engineAutoUpdateConfigSchema = z
     checkIntervalMin: z.number().int().min(15).max(10080).optional(),
     byEngine: z
       .object({
-        claude: engineAutoUpdateEngineSchema.optional(),
         codex: engineAutoUpdateEngineSchema.optional(),
         opencode: engineAutoUpdateEngineSchema.optional(),
         agy: engineAutoUpdateEngineSchema.optional(),
         dsh: engineAutoUpdateEngineSchema.optional(),
+        omo: engineAutoUpdateEngineSchema.optional(),
       })
       .strict()
       .optional(),

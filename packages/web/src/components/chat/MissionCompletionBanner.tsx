@@ -1,4 +1,8 @@
-import type { MissionStage, MissionVerificationPolicy } from '@starhive/protocol'
+import type {
+  MissionAcceptanceCriterion,
+  MissionStage,
+  MissionVerificationPolicy,
+} from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import styles from './MissionBoard.module.css'
@@ -10,6 +14,7 @@ import {
 export interface MissionCompletionBannerProps {
   stages: readonly MissionStage[]
   verificationPolicy?: MissionVerificationPolicy
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   disabled?: boolean
   archiving?: boolean
   onAcceptArchive?: () => void
@@ -19,14 +24,22 @@ export interface MissionCompletionBannerProps {
 export function MissionCompletionBanner({
   stages,
   verificationPolicy,
+  acceptanceCriteria,
   disabled = false,
   archiving = false,
   onAcceptArchive,
 }: MissionCompletionBannerProps): ReactNode {
   const summary = collectMissionDeliverySummary(stages)
-  const verifySummary = collectMissionVerifySummary(stages, verificationPolicy)
+  const verifySummary = collectMissionVerifySummary(stages, verificationPolicy, acceptanceCriteria)
   const isVerifiedPass = verifySummary.status === 'verified_pass' && summary.skippedCount === 0
   const isSkippedVerify = verifySummary.status === 'skipped'
+  const rtm = verifySummary.rtm
+  const rtmBadgeText =
+    rtm !== undefined && rtm.total > 0
+      ? rtm.waived > 0
+        ? `RTM ${rtm.met}/${rtm.total} · ${rtm.waived} 豁免`
+        : `RTM ${rtm.met}/${rtm.total}`
+      : null
 
   const title = isVerifiedPass
     ? '已完成 · 验收通过'
@@ -68,6 +81,14 @@ export function MissionCompletionBanner({
               data-testid="mission-completion-verify-badge"
             >
               豁免验收
+            </span>
+          ) : null}
+          {isVerifiedPass && rtmBadgeText !== null ? (
+            <span
+              className={styles.verifyRtmBadge}
+              data-testid="mission-completion-rtm-badge"
+            >
+              {rtmBadgeText}
             </span>
           ) : null}
           <span className={styles.completionSubtitle}>{subtitle}</span>

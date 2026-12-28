@@ -121,7 +121,7 @@ export class HostSessionOps {
     )
   }
 
-  /** V9 `chat.rewindFiles`：Claude 文件检查点回退（支持 opId 幂等）。 */
+  /** V9 `chat.rewindFiles`：文件检查点回退（支持 opId 幂等）。 */
   async opRewindFiles(body: unknown): Promise<ChatRewindFilesResponse> {
     const meta = this.ctx.getMeta()
     const state = this.ctx.getState()
@@ -144,15 +144,8 @@ export class HostSessionOps {
     }
 
     this.requireDestructiveIdle()
-    const { anchor } = this.requireValidUserAnchor(parsed.data.messageId)
-    if (anchor.claude?.userUuid === undefined || anchor.claude.userUuid.length === 0) {
-      throw new ChatOpError('CONFLICT', '该消息缺少文件检查点锚点')
-    }
-
-    const result = await adapter.rewindFiles({ userUuid: anchor.claude.userUuid })
-    meta.opRecords = { ...(meta.opRecords ?? {}), [parsed.data.opId]: result }
-    await this.ctx.persistMetaInBarrier()
-    return result
+    this.requireValidUserAnchor(parsed.data.messageId)
+    throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
   }
 
   /** V9 `chat.revert`：OpenCode 暂存 / 取消 / 提交回退（支持 opId 幂等与 version 递增）。 */
@@ -376,7 +369,6 @@ export class HostSessionOps {
       const res = await adapter.diff({
         scope: parsed.data.scope,
         ...(parsed.data.messageId !== undefined ? { messageId: parsed.data.messageId } : {}),
-        ...(anchor?.claude !== undefined ? { claude: anchor.claude } : {}),
         ...(anchor?.opencode !== undefined
           ? {
               opencode: {

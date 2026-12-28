@@ -31,7 +31,7 @@ describe('DeviceOverviewWorkspace 纯设备 / 节点管理面板', () => {
     const chats: ChatSummary[] = [
       {
         chatId: 'c-1',
-        engine: 'claude',
+        engine: 'agy',
         cwd: projA.path,
         projectPath: projA.path,
         mode: 'default',
@@ -142,5 +142,39 @@ describe('DeviceOverviewWorkspace 纯设备 / 节点管理面板', () => {
     expect(onNewSession).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('device-overview-device-info'))
     expect(onDeviceInfo).toHaveBeenCalledTimes(1)
+  })
+
+  it('Windows 节点（loadavg=[0,0,0]）在概览条优先展示 cpuPercent 百分比', () => {
+    const winDevice = makeDevice({
+      deviceId: 'dev-win',
+      hostname: 'win-builder',
+      os: 'win32',
+      arch: 'x64',
+      version: '0.160.0',
+      status: 'online',
+      metrics: {
+        cpuLoad: { load1: 0, load5: 0, load15: 0 },
+        cpuPercent: 42.6,
+        cpuCores: 16,
+        mem: { usedBytes: 16 * 1024 ** 3, totalBytes: 64 * 1024 ** 3 },
+        disk: { usedBytes: 200 * 1024 ** 3, totalBytes: 1000 * 1024 ** 3 },
+        uptimeSec: 1200,
+      },
+    })
+    render(
+      <DeviceOverviewWorkspace
+        device={winDevice}
+        projects={[]}
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    const metricsEl = screen.getByTestId('device-overview-metrics-dev-win')
+    expect(metricsEl).toHaveTextContent('CPU')
+    expect(metricsEl).toHaveTextContent('43%')
+    expect(metricsEl).toHaveTextContent('25%')
+    expect(metricsEl).toHaveTextContent('20%')
+    expect(metricsEl.getAttribute('title')).toContain('CPU 42.6%')
   })
 })

@@ -5,6 +5,8 @@ import { homedir } from 'node:os'
 
 import type { CronJob } from '@starhive/protocol'
 
+import { buildGitEnv, buildSafeGitArgs, collectRepoDriverDisableArgs } from '../git/env.js'
+import { isValidGitRefName } from '../git/worktree.js'
 import { sanitizeSubprocessEnv } from '../shared/sanitizeEnv.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 
@@ -16,8 +18,30 @@ export interface GateCheckResult {
   gateCommandOutput?: string
 }
 
-export function buildSanitizedGateEnv(): NodeJS.ProcessEnv {
-  return sanitizeSubprocessEnv(process.env)
+export function buildSanitizedGateEnv(
+  source: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const sanitized = sanitizeSubprocessEnv(source)
+  for (const key of Object.keys(sanitized)) {
+    if (/^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)) {
+      delete sanitized[key]
+    }
+  }
+  return sanitized
+}
+
+/** 校验并拆分远端基线引用（`<remote>/<branch>`），拒绝以 `-` 开头或非法 Git 引用名。 */
+export function parseSafeRemoteRef(
+  raw: string,
+): { remoteRef: string; remoteName: string; branchName: string } | null {
+  const remoteRef = raw.trim()
+  if (!isValidGitRefName(remoteRef)) return null
+  const slashIdx = remoteRef.indexOf('/')
+  if (slashIdx <= 0 || slashIdx >= remoteRef.length - 1) return null
+  const remoteName = remoteRef.slice(0, slashIdx)
+  const branchName = remoteRef.slice(slashIdx + 1)
+  if (!isValidGitRefName(remoteName) || !isValidGitRefName(branchName)) return null
+  return { remoteRef, remoteName, branchName }
 }
 
 function killProcessTree(child: ReturnType<typeof spawn>, isPosix: boolean): void {
@@ -102,6 +126,22 @@ function runProcessGroupCmd(
   })
 }
 
+/** 统一通过防投毒安全配置与洁净 Git 环境执行 git 子进程。 */
+async function runSafeGitCmd(
+  args: readonly string[],
+  cwd: string,
+  timeoutMs: number,
+  safeEnv: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+  options: { optionalLocks?: boolean; driverDisableArgs?: readonly string[] } = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string; aborted?: boolean }> {
+  const driverDisableArgs =
+    options.driverDisableArgs ?? (await collectRepoDriverDisableArgs(cwd))
+  const safeArgs = buildSafeGitArgs(args, driverDisableArgs)
+  const gitEnv = buildGitEnv(safeEnv, process.platform, options.optionalLocks ?? true)
+  return runProcessGroupCmd('git', safeArgs, cwd, timeoutMs, gitEnv, signal)
+}
+
 /**
  * 优先解析并轻量刷新远端基线分支（origin/HEAD -> origin/main -> origin/master -> @{u} -> HEAD），
  * 避免主工作区停留在旧特性分支或本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
@@ -112,91 +152,87 @@ export async function resolveGitBaseline(
   safeEnv: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<{ aborted?: boolean; headSha?: string; baselineRef: string }> {
-  let remoteRef: string | undefined
-  const symRes = await runProcessGroupCmd(
-    'git',
+  const driverDisableArgs = await collectRepoDriverDisableArgs(cwd)
+  let parsedRemote: { remoteRef: string; remoteName: string; branchName: string } | null = null
+  const symRes = await runSafeGitCmd(
     ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
     cwd,
     5_000,
     safeEnv,
     signal,
+    { driverDisableArgs },
   )
   if (symRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
   if (symRes.exitCode === 0 && symRes.stdout.trim().length > 0) {
-    remoteRef = symRes.stdout.trim()
+    parsedRemote = parseSafeRemoteRef(symRes.stdout)
   }
 
-  if (remoteRef === undefined) {
+  if (parsedRemote === null) {
     for (const candidate of ['origin/main', 'origin/master']) {
-      const checkRes = await runProcessGroupCmd(
-        'git',
+      const checkRes = await runSafeGitCmd(
         ['rev-parse', '--verify', '--quiet', `refs/remotes/${candidate}`],
         cwd,
         5_000,
         safeEnv,
         signal,
+        { driverDisableArgs },
       )
       if (checkRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
       if (checkRes.exitCode === 0) {
-        remoteRef = candidate
+        parsedRemote = parseSafeRemoteRef(candidate)
         break
       }
     }
   }
 
-  if (remoteRef === undefined) {
-    const upRes = await runProcessGroupCmd(
-      'git',
+  if (parsedRemote === null) {
+    const upRes = await runSafeGitCmd(
       ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
       cwd,
       5_000,
       safeEnv,
       signal,
+      { driverDisableArgs },
     )
     if (upRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
     if (upRes.exitCode === 0 && upRes.stdout.trim().length > 0) {
-      remoteRef = upRes.stdout.trim()
+      parsedRemote = parseSafeRemoteRef(upRes.stdout)
     }
   }
 
-  if (remoteRef !== undefined) {
-    let fetchSucceeded = false
-    const slashIdx = remoteRef.indexOf('/')
-    if (slashIdx > 0 && slashIdx < remoteRef.length - 1) {
-      const remoteName = remoteRef.slice(0, slashIdx)
-      const branchName = remoteRef.slice(slashIdx + 1)
-      const fetchRes = await runProcessGroupCmd(
-        'git',
-        ['fetch', '--no-tags', '--quiet', remoteName, branchName],
-        cwd,
-        10_000,
-        { ...safeEnv, GIT_TERMINAL_PROMPT: '0' },
-        signal,
-      )
-      if (fetchRes.aborted) return { aborted: true, baselineRef: remoteRef }
-      fetchSucceeded = fetchRes.exitCode === 0
-    }
+  if (parsedRemote !== null) {
+    const { remoteRef, remoteName, branchName } = parsedRemote
+    const fetchRes = await runSafeGitCmd(
+      ['fetch', '--no-tags', '--quiet', '--', remoteName, branchName],
+      cwd,
+      10_000,
+      safeEnv,
+      signal,
+      { optionalLocks: false, driverDisableArgs },
+    )
+    if (fetchRes.aborted) return { aborted: true, baselineRef: remoteRef }
+    const fetchSucceeded = fetchRes.exitCode === 0
     if (fetchSucceeded) {
-      const fetchHeadRes = await runProcessGroupCmd(
-        'git',
+      const fetchHeadRes = await runSafeGitCmd(
         ['rev-parse', '--verify', '--quiet', 'FETCH_HEAD^{commit}'],
         cwd,
         5_000,
         safeEnv,
         signal,
+        { driverDisableArgs },
       )
       if (fetchHeadRes.aborted) return { aborted: true, baselineRef: remoteRef }
       if (fetchHeadRes.exitCode === 0 && fetchHeadRes.stdout.trim().length > 0) {
         return { headSha: fetchHeadRes.stdout.trim(), baselineRef: remoteRef }
       }
     }
-    const remoteShaRes = await runProcessGroupCmd(
-      'git',
-      ['rev-parse', '--verify', '--quiet', remoteRef],
+    const remoteShaRes = await runSafeGitCmd(
+      ['rev-parse', '--verify', '--quiet', `refs/remotes/${remoteRef}`],
       cwd,
       5_000,
       safeEnv,
       signal,
+      { driverDisableArgs },
     )
     if (remoteShaRes.aborted) return { aborted: true, baselineRef: remoteRef }
     if (remoteShaRes.exitCode === 0 && remoteShaRes.stdout.trim().length > 0) {
@@ -204,7 +240,14 @@ export async function resolveGitBaseline(
     }
   }
 
-  const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv, signal)
+  const headRes = await runSafeGitCmd(
+    ['rev-parse', '--verify', '--quiet', 'HEAD'],
+    cwd,
+    10_000,
+    safeEnv,
+    signal,
+    { driverDisableArgs },
+  )
   if (headRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
   return {
     ...(headRes.exitCode === 0 && headRes.stdout.trim().length > 0
@@ -306,28 +349,33 @@ export async function runCronGate(
   }
 
   let recentChanges: string | undefined
-  if (headSha !== undefined && !headSha.startsWith('dir:') && !gitUnchanged) {
-    let logRes =
-      job.lastHeadSha !== undefined && !job.lastHeadSha.startsWith('dir:') && job.lastHeadSha !== headSha
-        ? await runProcessGroupCmd(
-            'git',
-            ['log', '--stat', '-n', '20', `${job.lastHeadSha}..${headSha}`],
-            cwd,
-            15_000,
-            safeEnv,
-            signal,
-          )
-        : { exitCode: 1, stdout: '', stderr: '' }
+  if (headSha !== undefined && !headSha.startsWith('dir:') && !gitUnchanged && isValidGitRefName(headSha)) {
+    const driverDisableArgs = await collectRepoDriverDisableArgs(cwd)
+    const canDiffFromLast =
+      job.lastHeadSha !== undefined &&
+      !job.lastHeadSha.startsWith('dir:') &&
+      job.lastHeadSha !== headSha &&
+      isValidGitRefName(job.lastHeadSha)
+    let logRes = canDiffFromLast
+      ? await runSafeGitCmd(
+          ['log', '--stat', '-n', '20', '--end-of-options', `${job.lastHeadSha}..${headSha}`, '--'],
+          cwd,
+          15_000,
+          safeEnv,
+          signal,
+          { driverDisableArgs },
+        )
+      : { exitCode: 1, stdout: '', stderr: '' }
     if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
     // 若 lastHeadSha 缺失、无新提交或因 rebase/gc 失效，基于远端基线回退采集最近 24h 提交日志
     if (logRes.exitCode !== 0) {
-      logRes = await runProcessGroupCmd(
-        'git',
-        ['log', '--stat', '-n', '10', '--since=24 hours ago', headSha],
+      logRes = await runSafeGitCmd(
+        ['log', '--stat', '-n', '10', '--since=24 hours ago', '--end-of-options', headSha, '--'],
         cwd,
         15_000,
         safeEnv,
         signal,
+        { driverDisableArgs },
       )
       if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
     }

@@ -339,11 +339,6 @@ export class SessionPlanWatcher {
     if (engine === 'agy') {
       return resolveAgyBrainDir(this.options.getResumeId())
     }
-    if (engine === 'claude') {
-      const files = this.options.getPlanFiles()
-      const first = files[0]
-      return first !== undefined ? dirname(first) : undefined
-    }
     return undefined
   }
 
@@ -399,11 +394,6 @@ export class SessionPlanWatcher {
     if (engine === 'agy' && nativeDir !== undefined) {
       for (const item of await scanMarkdownDir(nativeDir, 'native')) {
         scannedByPath.set(resolvePath(item.doc.path), item)
-      }
-    } else if (engine === 'claude') {
-      for (const filePath of this.options.getPlanFiles()) {
-        const scanned = await readPlanDoc(filePath, 'native')
-        if (scanned !== null) scannedByPath.set(resolvePath(scanned.doc.path), scanned)
       }
     }
 

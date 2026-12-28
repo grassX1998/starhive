@@ -28,7 +28,7 @@ function sampleRecord(seq: number, overrides: Partial<UsageLedgerRecord> = {}): 
     seq,
     ts: '2026-11-23T10:00:00.000Z',
     cwd: '/workspace/app',
-    engine: 'claude',
+    engine: 'agy',
     authMode: 'provider',
     providerId: 'magpie',
     model: 'claude-sonnet-4-6',

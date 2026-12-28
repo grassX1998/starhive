@@ -34,13 +34,11 @@ const session = {
 }
 
 const engines = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
   codex: { status: 'missing' },
   opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
 }
 
 const engineUse = {
-  claude: { enabled: true },
   codex: { enabled: true },
   opencode: { enabled: true },
 }
@@ -53,7 +51,7 @@ const effectiveConfig = {
     name: 'magpie',
     baseUrl: 'http://192.0.2.23:3425',
     keySecret: { secretId: 'magpie-key' },
-    defaultModels: { claude: 'main' },
+    defaultModels: { codex: 'main' },
   },
   instructions: { text: '全局指令' },
   engines: engineUse,

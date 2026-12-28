@@ -1,5 +1,6 @@
 import type { ChatEngine } from '@starhive/protocol'
 
+import { getPersistentCache } from '../cache'
 import type { UiConnection } from '../conn/UiConnection'
 import type { ChatItem, ChatState } from '../state/chat/types'
 import type {
@@ -12,18 +13,44 @@ import type {
 const MAX_STANDARD_CACHE = 48
 /** 子 Agent 会话 SWR 内存 LRU 上限。 */
 const MAX_CHILD_CACHE = 48
-/** Host Agent 作用域 SWR 内存 LRU 上限。 */
-const MAX_HOST_AGENT_CACHE = 16
+/** Host Agent 作用域 SWR 内存 LRU 上限（与 IDB 配额对齐）。 */
+const MAX_HOST_AGENT_CACHE = 24
+
+/** Bot 连接代理暴露底层真实 UiConnection 引用的内部符号。 */
+export const UNDERLYING_CONNECTION_SYMBOL = Symbol.for('starhive.underlyingUiConnection')
+/** Bot 连接代理暴露所绑定 botId 的内部符号。 */
+export const BOT_ADAPTER_ID_SYMBOL = Symbol.for('starhive.botAdapterId')
+
+/** 解包 createBotConnectionAdapter 包装代理，返回真实底层 UiConnection 引用。 */
+export function unwrapUiConnection(connection: UiConnection | null): UiConnection | null {
+  if (connection === null) return null
+  const underlying = (connection as unknown as Record<symbol, unknown>)[UNDERLYING_CONNECTION_SYMBOL]
+  return (underlying as UiConnection | undefined) ?? connection
+}
+
+/** 读取 createBotConnectionAdapter 代理绑定的 botId（普通连接返回 undefined）。 */
+export function getAdaptedBotId(connection: UiConnection | null): string | undefined {
+  if (connection === null) return undefined
+  const botId = (connection as unknown as Record<symbol, unknown>)[BOT_ADAPTER_ID_SYMBOL]
+  return typeof botId === 'string' && botId.length > 0 ? botId : undefined
+}
 
 /**
- * 以 UiConnection 实例为作用域的 WeakMap 缓存池：
+ * 以真实底层 UiConnection 实例为作用域的 WeakMap 缓存池：
  * - 生产环境中单标签页整个生命周期复用同一个 UiConnection（WS 断线重连不换实例），
- *   跨重连与跨视图切换（工作区 ↔ 设备总控预览 ↔ Subtask ↔ 子会话 ↔ Host Agent）均可 0ms SWR 命中；
+ *   跨重连、跨 Bot 切换（不再因 createBotConnectionAdapter 重建 Proxy 而穿透）与跨视图切换均可 0ms SWR 命中；
  * - 登出或释放连接后自动 GC，同时天然保证多组单测 mock 连接之间的完全隔离。
  */
-const standardCaches = new WeakMap<UiConnection, Map<string, CachedStandardChatSnapshot>>()
-const childCaches = new WeakMap<UiConnection, Map<string, CachedChildSessionSnapshot>>()
-const hostAgentCaches = new WeakMap<UiConnection, Map<string, CachedHostAgentSnapshot>>()
+let standardCaches = new WeakMap<UiConnection, Map<string, CachedStandardChatSnapshot>>()
+let childCaches = new WeakMap<UiConnection, Map<string, CachedChildSessionSnapshot>>()
+let hostAgentCaches = new WeakMap<UiConnection, Map<string, CachedHostAgentSnapshot>>()
+
+/** 登出 / 设备吊销 / 切换工作区时原子清空全部内存 SWR 缓存。 */
+export function clearAllInMemoryChatCaches(): void {
+  standardCaches = new WeakMap()
+  childCaches = new WeakMap()
+  hostAgentCaches = new WeakMap()
+}
 
 function mapFor<V>(
   bucket: WeakMap<UiConnection, Map<string, V>>,
@@ -60,8 +87,9 @@ export function readCachedStandardChat(
   chatId: string,
   engine?: ChatEngine,
 ): ChatState | undefined {
-  if (connection === null) return undefined
-  const map = standardCaches.get(connection)
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return undefined
+  const map = standardCaches.get(realConn)
   if (map === undefined) return undefined
   const key = standardChatCacheKey(deviceId, chatId)
   const entry = map.get(key)
@@ -73,15 +101,26 @@ export function readCachedStandardChat(
 }
 
 export function writeCachedStandardChat(connection: UiConnection | null, state: ChatState): void {
-  if (connection === null) return
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return
   if (state.lastSeq <= 0 && state.items.length === 0) return
   const key = standardChatCacheKey(state.deviceId, state.chatId)
   touchLru(
-    mapFor(standardCaches, connection),
+    mapFor(standardCaches, realConn),
     key,
     { engine: state.engine, state, updatedAt: Date.now() },
     MAX_STANDARD_CACHE,
   )
+  getPersistentCache().scheduleWriteChatSnapshot({
+    deviceId: state.deviceId,
+    chatId: state.chatId,
+    engine: state.engine,
+    ...(state.summary !== undefined ? { summary: state.summary } : {}),
+    items: state.items,
+    lastSeq: state.lastSeq,
+    ...(state.historyBeforeSeq !== undefined ? { historyBeforeSeq: state.historyBeforeSeq } : {}),
+    turnState: state.turnState,
+  })
 }
 
 export function readCachedChildChat(
@@ -90,8 +129,9 @@ export function readCachedChildChat(
   chatId: string,
   childRef: string,
 ): readonly ChatItem[] | undefined {
-  if (connection === null) return undefined
-  const map = childCaches.get(connection)
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return undefined
+  const map = childCaches.get(realConn)
   if (map === undefined) return undefined
   const key = childChatCacheKey(deviceId, chatId, childRef)
   const entry = map.get(key)
@@ -108,10 +148,11 @@ export function writeCachedChildChat(
   childRef: string,
   items: readonly ChatItem[],
 ): void {
-  if (connection === null || items.length === 0) return
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null || items.length === 0) return
   const key = childChatCacheKey(deviceId, chatId, childRef)
   touchLru(
-    mapFor(childCaches, connection),
+    mapFor(childCaches, realConn),
     key,
     { items, updatedAt: Date.now() },
     MAX_CHILD_CACHE,
@@ -122,8 +163,9 @@ export function readCachedHostAgent(
   connection: UiConnection | null,
   scopeKey: string,
 ): CachedHostAgentSnapshot | undefined {
-  if (connection === null) return undefined
-  const map = hostAgentCaches.get(connection)
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return undefined
+  const map = hostAgentCaches.get(realConn)
   if (map === undefined) return undefined
   const entry = map.get(scopeKey)
   if (entry === undefined) return undefined
@@ -137,10 +179,11 @@ export function writeCachedHostAgent(
   scopeKey: string,
   snapshot: Omit<CachedHostAgentSnapshot, 'updatedAt'>,
 ): void {
-  if (connection === null) return
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return
   if (snapshot.summary === null && snapshot.entries.length === 0) return
   touchLru(
-    mapFor(hostAgentCaches, connection),
+    mapFor(hostAgentCaches, realConn),
     scopeKey,
     { ...snapshot, updatedAt: Date.now() },
     MAX_HOST_AGENT_CACHE,

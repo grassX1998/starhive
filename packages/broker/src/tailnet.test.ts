@@ -136,7 +136,7 @@ esac
       root,
       tmuxSocket: socket,
       tailnetDetector: async () => ({ ip: '100.64.0.9', name: 'device-nine' }),
-      toolsDetector: async () => ({ codex: false, claude: false }),
+      toolsDetector: async () => ({ codex: false }),
       logger: silentLogger,
     })
     brokers.push(broker)

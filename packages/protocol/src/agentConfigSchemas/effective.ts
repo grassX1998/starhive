@@ -461,16 +461,6 @@ export function isBuiltinSkillEnabledInEffective(
   return setting.engines[engine] ?? true
 }
 
-/** 某 Agent 插件是否启用了版本自动热更新（按插件覆盖 → 全局默认 → false）。 */
-export function isEngineAutoUpdateEnabled(
-  config: Pick<AgentConfig, 'engineAutoUpdate'>,
-  engine: EngineName,
-): boolean {
-  const autoUpdate = config.engineAutoUpdate
-  if (autoUpdate === undefined) return false
-  return autoUpdate.byEngine?.[engine]?.enabled ?? autoUpdate.enabled
-}
-
 function resolveEngineAuthForDevice(
   config: AgentConfig,
   overrides: Record<string, DeviceOverride>,

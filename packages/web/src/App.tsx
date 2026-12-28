@@ -170,10 +170,9 @@ export function App(props: AppProps): ReactNode {
     connection,
     loginError,
     loginBusy,
-    login,
-    logout,
-    refreshGatewayInfo,
-    loadProjects,
+    bootstrapRetry,
+    retryBootstrap,
+    login, logout, refreshGatewayInfo, refreshDevices, loadProjects,
     refreshSessions,
     applyUpdateSideEffects,
     applyDeviceRemoved,
@@ -336,10 +335,17 @@ export function App(props: AppProps): ReactNode {
     pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
+  const botLabelsById = useMemo(
+    () => Object.fromEntries(botShell.bots.map(b => [b.id, b.name])),
+    [botShell.bots],
+  )
   const { jumpToNextAttention } = useAttentionNotifications({
-    items: unifiedAttention, activeAttentionId, onOpenProjectChat: chatActions.openProjectChat,
-    onOpenProject: openProject, onOpenDevice: handleActivateDevice,
-    onOpenBot: botShell.activateBot,
+    items: unifiedAttention, activeAttentionId,
+    taskConfirmationsByBotId: botShell.confirmationsByBotId, botLabelsById,
+    offlineBotIds: botShell.offlineBotIds, confirmationsReady: botShell.confirmationsReady,
+    handleNotificationClicks: viewportMode !== 'mobile',
+    onOpenProjectChat: chatActions.openProjectChat, onOpenProject: openProject,
+    onOpenDevice: handleActivateDevice, onOpenBot: botShell.activateBot,
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
   })
   const { deviceMenu, projectMenu, shellMenu } = useAppHotkeysAndMenus({
@@ -361,6 +367,7 @@ export function App(props: AppProps): ReactNode {
   const connectionPhase: ConnectionPhase = state.connection
   const gated = renderAppEntryGate({
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
+    bootstrapRetry, onRetryBootstrap: retryBootstrap,
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
     bots: botShell.bots, botSummaries: botShell.summaries,
@@ -370,7 +377,7 @@ export function App(props: AppProps): ReactNode {
     ...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice }),
     canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
-    onRefreshGatewayInfo: refreshGatewayInfo,
+    onRefreshGatewayInfo: refreshGatewayInfo, onRefreshDevices: refreshDevices,
     onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
     onRefreshChats: refreshDeviceChats, onToast: showToast, onLogout: logout,
   })
@@ -428,6 +435,7 @@ export function App(props: AppProps): ReactNode {
           onDeviceInfo={openDeviceInfo}
           onDeviceMenu={deviceMenu}
           onDeviceUpdate={ops.deviceUpdate}
+          onRefreshDevices={refreshDevices}
           onClearNew={deviceId => dispatch({ type: 'clear-new', deviceId })}
           onAddDevice={openAddDevice}
           onSettings={openSettingsGeneral}

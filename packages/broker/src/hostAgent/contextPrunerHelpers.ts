@@ -201,12 +201,15 @@ export interface RenderedPrunerChunk {
   endSeq: number
   messages: LlmMessage[]
   isCompressed: boolean
+  isColdAnchor?: boolean
   isColdIndex?: boolean
+  entryCount: number
   tokens: number
 }
 
 /**
  * 将连续的早期压缩段按冷/热两层合并为索引块：
+ * - 头部固定冷归档锚点（isColdAnchor=true）原样透传；
  * - 冷摘要段（isColdIndex=true）按每批最多 24 段聚合为极紧凑的「历史里程碑冷索引」；
  * - 热摘要段（最近 N 段完整摘要）按每批最多 12 段合并，消除重复模板回复并降低消息条数。
  */
@@ -217,6 +220,8 @@ export function coalesceAdjacentCompressedChunks(
     endSeq: number,
     messages: LlmMessage[],
     isCompressed: boolean,
+    isColdAnchor?: boolean,
+    entryCount?: number,
     isColdIndex?: boolean,
   ) => RenderedPrunerChunk,
   maxSingleMessageChars: number,
@@ -267,6 +272,8 @@ export function coalesceAdjacentCompressedChunks(
             { role: 'assistant', text: '已记录。', toolCalls: [] },
           ],
           true,
+          false,
+          1,
           runCold,
         ),
       )
@@ -275,7 +282,10 @@ export function coalesceAdjacentCompressedChunks(
   }
 
   for (const chunk of chunks) {
-    if (chunk.isCompressed) {
+    if (chunk.isColdAnchor) {
+      flush()
+      out.push(chunk)
+    } else if (chunk.isCompressed) {
       const chunkCold = chunk.isColdIndex === true
       if (run.length > 0 && chunkCold !== runCold) {
         flush()

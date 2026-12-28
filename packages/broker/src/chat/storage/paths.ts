@@ -6,6 +6,7 @@ import {
   flowStagingDraftSchema,
   parseLegacySourceTrust,
   sourceTrustSchema,
+  taskBlueprintRefSchema,
   taskFindingMetaSchema,
   type ChatArchiveReason,
   type ChatEngine,
@@ -19,6 +20,7 @@ import {
   type LinkedSubtaskRef,
   type ParentTaskLink,
   type SourceTrust,
+  type TaskBlueprintRef,
   type TaskDeliveryOverride,
   type TaskFindingMeta,
   type TaskIntent,
@@ -120,11 +122,11 @@ export interface ChatMeta {
   pendingNativeConfirms: string[]
   /** chat.v3（V10）：OpenCode fork 家族的根 chatId；数据共享在 `<chatDir(familyRoot)>/opencode/`。 */
   familyRoot?: string
-  /** chat.v3（V9）：Claude 子会话首次启动时的 fork 参数；启动成功后清除。 */
+  /** chat.v3（V9）：子会话首次启动时的 fork 参数；启动成功后清除。 */
   forkFrom?: { resumeId: string; prevUuid?: string; messageId?: string }
   /** chat.v3（V9）：破坏性操作 opId 幂等记录。 */
   opRecords?: Record<string, unknown>
-  /** 本会话关联的引擎原生计划文件路径（例如 Claude Plan 模式写入的文件）。 */
+  /** 本会话关联的引擎原生计划文件路径。 */
   planFiles?: string[]
   /** 标记该会话由 Cron Scout 调度创建（不挂载 starhive-tasks MCP）。 */
   cronScout?: boolean
@@ -148,6 +150,8 @@ export interface ChatMeta {
   missionId?: string
   /** 巡检/遥测 Finding 治理元数据（指纹去重、频次、证据与采纳时间）。 */
   findingMeta?: TaskFindingMeta
+  /** 二次派发补修/后续任务关联的蓝图防忘引用（复用已有 Plan / Mission 存储）。 */
+  blueprintRef?: TaskBlueprintRef
   /** 来源信任级别（trusted / untrusted）。 */
   sourceTrust?: SourceTrust
   /** 外部污点来源列表（非空时强制只读 Plan 隔离）。 */
@@ -321,6 +325,7 @@ export function parseTaskGovernanceMetaFields(
 ): Pick<
   ChatMeta,
   | 'findingMeta'
+  | 'blueprintRef'
   | 'sourceTrust'
   | 'taintSources'
   | 'stagingDrafts'
@@ -329,6 +334,7 @@ export function parseTaskGovernanceMetaFields(
   const out: Pick<
     ChatMeta,
     | 'findingMeta'
+    | 'blueprintRef'
     | 'sourceTrust'
     | 'taintSources'
     | 'stagingDrafts'
@@ -337,6 +343,10 @@ export function parseTaskGovernanceMetaFields(
   if (record.findingMeta !== undefined) {
     const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
     if (parsed.success) out.findingMeta = parsed.data
+  }
+  if (record.blueprintRef !== undefined) {
+    const parsed = taskBlueprintRefSchema.safeParse(record.blueprintRef)
+    if (parsed.success) out.blueprintRef = parsed.data
   }
   if (record.sourceTrust !== undefined) {
     const parsed = sourceTrustSchema.safeParse(record.sourceTrust)

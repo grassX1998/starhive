@@ -323,12 +323,9 @@ export function emptyAgentConfig(now: string): AgentConfig {
     skills: [],
     mcp: [],
     agents: [],
-    engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-      dsh: { enabled: true },
-    },
+    engines: Object.fromEntries(
+      ENGINES.map(engine => [engine, { enabled: true }]),
+    ) as AgentConfig['engines'],
     deviceOverrides: {},
   }
 }

@@ -32,7 +32,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, parentChatId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectA,
         mode: 'default',
         title: '主任务 A',
@@ -330,7 +330,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, parentChatId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectA,
         mode: 'default',
         title: '主任务管理子任务',
@@ -813,7 +813,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       await ensureChatDir(root, localChildId)
       await writeChatMeta(root, {
         chatId: parentChatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: wtParent,
         mode: 'default',
         title: '主任务',
@@ -847,7 +847,7 @@ describe('decentralized Subtask lifecycle, IPC, and built-in task-mcp', () => {
       })
       await writeChatMeta(root, {
         chatId: localChildId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: wtLocalChild,
         mode: 'default',
         title: '本地子任务',

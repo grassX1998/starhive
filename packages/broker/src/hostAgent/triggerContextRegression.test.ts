@@ -48,7 +48,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     await ensureChatDir(brokerRoot, chatId)
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/wt-1',
       mode: 'default',
       kind: 'task',
@@ -193,7 +193,7 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       await ensureChatDir(brokerRoot, chatId)
       await writeChatMeta(brokerRoot, {
         chatId,
-        engine: 'claude',
+        engine: 'agy',
         cwd: projectPath,
         mode: 'default',
         kind: 'task',
@@ -328,5 +328,43 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     })
     expect(partialRemote.lastAssistantText).toBe('REAL_OPENING_SECTION_')
     expect((partialRemote.lastAssistantTextMeta as { truncated: boolean; nextOffset?: number }).nextOffset).toBe(21)
+
+    // 4) 续页（textOffset > 0）本地与远端均返回轻量载荷，且 lastAssistantTextMeta 位于 lastAssistantText 之前，满 11k 切片不触发 16k 截断
+    const localCont = await bridge.getTaskDetail('task-long-5k', DEVICE_HOST_SCOPE, {
+      textOffset: 21,
+      textMaxChars: 11_000,
+    })
+    expect(Object.keys(localCont)).toEqual([
+      'chatId',
+      'title',
+      'turnState',
+      'lastAssistantTextMeta',
+      'lastAssistantText',
+    ])
+    expect(localCont.plan).toBeUndefined()
+    expect(localCont.changedFiles).toBeUndefined()
+    expect(localCont.remoteStatus).toBeUndefined()
+    expect(JSON.stringify(localCont, null, 2).length).toBeLessThanOrEqual(16_000)
+
+    const remoteCont = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {
+      textOffset: 21,
+      textMaxChars: 100,
+    })
+    expect(Object.keys(remoteCont)).toEqual([
+      'chatId',
+      'title',
+      'turnState',
+      'lastAssistantTextMeta',
+      'lastAssistantText',
+      'deviceId',
+      'deviceHostname',
+      'isRemote',
+    ])
+    expect(remoteCont.plan).toBeUndefined()
+    expect(remoteCont.changedFiles).toBeUndefined()
+    expect(
+      (remoteCont.lastAssistantTextMeta as { remainingChars?: number; nextParallelOffsets?: number[] })
+        .nextParallelOffsets,
+    ).toEqual([121, 221, 321, 421])
   })
 })

@@ -4,14 +4,19 @@ import {
   access,
   constants as fsConstants,
   lstat,
+  mkdir,
   readFile,
   rename,
+  rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import {
   engineLockEntrySchema,
+  getAgentPlugin,
   isAllowedEngineTarballUrl,
   type EngineLockEntry,
   type EngineName,
@@ -28,7 +33,14 @@ export class EngineError extends Error {
   }
 }
 
-export const INTEGRITY_PREFIX = 'sha512-'
+export const INTEGRITY_PREFIX_SHA512 = 'sha512-'
+export const INTEGRITY_PREFIX_SHA256 = 'sha256-'
+export const INTEGRITY_PREFIX = INTEGRITY_PREFIX_SHA512
+
+export interface DecodedIntegrity {
+  algorithm: 'sha512' | 'sha256'
+  digest: Buffer
+}
 export const MIN_DOWNLOAD_LIMIT = 64 * 1024 * 1024
 export const ERROR_MAX_CHARS = 400
 export const VERSION_PATTERN = /^[0-9A-Za-z._+-]{1,64}$/
@@ -51,24 +63,33 @@ export function isSafeRelativeBin(bin: string): boolean {
   return bin.split('/').every(part => part.length > 0 && part !== '.' && part !== '..')
 }
 
-/** 判断下载地址是否为单文件可执行程序（如 Windows 的 `.exe`），而非 `.tar.gz`/`.tgz` 归档。 */
+/** 判断下载地址是否为单文件可执行程序（如 `.exe` 或无归档后缀的原生二进制），而非 `.tar.gz`/`.tgz` 归档。 */
 export function isStandaloneExecutableUrl(rawUrl: string): boolean {
+  let pathname: string
   try {
-    return /\.exe$/i.test(new URL(rawUrl).pathname)
+    pathname = new URL(rawUrl).pathname
   } catch {
-    return /\.exe(?:$|\?)/i.test(rawUrl)
+    pathname = rawUrl.split(/[?#]/)[0] ?? rawUrl
   }
+  return !/\.(?:tar\.gz|tgz|tar)$/i.test(pathname)
 }
 
-export function decodeIntegrity(integrity: string): Buffer {
-  if (!integrity.startsWith(INTEGRITY_PREFIX)) {
-    throw new EngineError('INTERNAL', 'engine lock integrity is not sha512')
+export function decodeIntegrity(integrity: string): DecodedIntegrity {
+  if (integrity.startsWith(INTEGRITY_PREFIX_SHA512)) {
+    const digest = Buffer.from(integrity.slice(INTEGRITY_PREFIX_SHA512.length), 'base64')
+    if (digest.length !== 64) {
+      throw new EngineError('INTERNAL', 'engine lock sha512 integrity must decode to 64 bytes')
+    }
+    return { algorithm: 'sha512', digest }
   }
-  const decoded = Buffer.from(integrity.slice(INTEGRITY_PREFIX.length), 'base64')
-  if (decoded.length !== 64) {
-    throw new EngineError('INTERNAL', 'engine lock integrity must decode to 64 bytes')
+  if (integrity.startsWith(INTEGRITY_PREFIX_SHA256)) {
+    const digest = Buffer.from(integrity.slice(INTEGRITY_PREFIX_SHA256.length), 'base64')
+    if (digest.length !== 32) {
+      throw new EngineError('INTERNAL', 'engine lock sha256 integrity must decode to 32 bytes')
+    }
+    return { algorithm: 'sha256', digest }
   }
-  return decoded
+  throw new EngineError('INTERNAL', 'engine lock integrity must be sha512 or sha256')
 }
 
 export async function clearMacosQuarantine(filePath: string): Promise<void> {
@@ -166,6 +187,15 @@ export function validateCustomEngineLockEntry(params: {
     if (expectedBin !== undefined && parsed.data.bin !== expectedBin) {
       throw new EngineError('BAD_REQUEST', `unexpected bin path ${parsed.data.bin} for ${engine}`)
     }
+    if (parsed.data.installKind === 'npm-package') {
+      const expectedPkg = getAgentPlugin(engine).lifecycle.npmPackage?.packageName
+      if (expectedPkg === undefined || parsed.data.npmPackage !== expectedPkg) {
+        throw new EngineError(
+          'BAD_REQUEST',
+          `unexpected npmPackage ${parsed.data.npmPackage ?? 'missing'} for ${engine}`,
+        )
+      }
+    }
   }
   if (lockEntry.version !== version) {
     throw new EngineError(
@@ -178,4 +208,43 @@ export function validateCustomEngineLockEntry(params: {
   }
   decodeIntegrity(lockEntry.integrity)
   return lockEntry
+}
+
+export async function syncManagedBinLink(params: {
+  binRoot: string
+  engine: EngineName
+  targetOs: NodeJS.Platform
+  targetBinPath: string | null
+  warn: (message: string) => void
+}): Promise<void> {
+  const { binRoot, engine, targetOs, targetBinPath, warn } = params
+  const binaryName = getAgentPlugin(engine).lifecycle.binary
+  const linkPath = join(binRoot, binaryName)
+  const cmdShimPath = join(binRoot, `${binaryName}.cmd`)
+  if (targetBinPath === null) {
+    await rm(linkPath, { force: true }).catch(() => undefined)
+    await rm(cmdShimPath, { force: true }).catch(() => undefined)
+    return
+  }
+  await mkdir(binRoot, { recursive: true, mode: 0o700 })
+  if (targetOs === 'win32') {
+    const tmpCmd = `${cmdShimPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+    const safeTarget = targetBinPath.replace(/"/g, '""')
+    try {
+      await writeFile(tmpCmd, `@echo off\r\n"${safeTarget}" %*\r\n`, 'utf8')
+      await rename(tmpCmd, cmdShimPath)
+    } catch (error) {
+      await rm(tmpCmd, { force: true }).catch(() => undefined)
+      warn(`failed to update managed bin cmd shim for ${engine}: ${describeError(error)}`)
+    }
+    return
+  }
+  const tmpLink = `${linkPath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
+  try {
+    await symlink(targetBinPath, tmpLink)
+    await rename(tmpLink, linkPath)
+  } catch (error) {
+    await rm(tmpLink, { force: true }).catch(() => undefined)
+    warn(`failed to update managed bin symlink for ${engine}: ${describeError(error)}`)
+  }
 }

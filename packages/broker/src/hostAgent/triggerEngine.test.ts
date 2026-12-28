@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { appendChatEvent, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -15,6 +15,7 @@ import {
   renderTriggerText,
   type TaskTriggerWakeEvent,
 } from './triggerEngine.js'
+import { detectReconciledEvent } from './triggerHelpers.js'
 import { TERMINAL_TRIGGER_RETENTION_MS, TaskTriggerStore, isExpiredTerminalTrigger } from './triggerStore.js'
 import { createTriggerToolsBridge, notifyTriggersFromControlEvent } from './triggerWiring.js'
 import type { HostToolsBackend } from './toolsShared.js'
@@ -60,7 +61,15 @@ describe('TaskTriggerEngine', () => {
       expectWake: 0,
     },
     {
-      name: 'skip_and_notify 错过即跳过',
+      name: 'skip_and_notify 正常到点（含 tick 抖动）必触发',
+      misfirePolicy: 'skip_and_notify' as const,
+      advanceSec: 15,
+      expectStatus: 'fired',
+      expectDirect: 1,
+      expectWake: 0,
+    },
+    {
+      name: 'skip_and_notify 超出窗口真超期跳过',
       misfirePolicy: 'skip_and_notify' as const,
       advanceSec: 120,
       expectStatus: 'expired',
@@ -847,5 +856,68 @@ describe('TaskTriggerEngine', () => {
     store.save(makeRecord('trg_fresh_pending', 'pending', 0), nowMs)
     expect(store.get('trg_stale_no_firedAt')).toBeNull()
     expect(store.get('trg_fresh_pending')).not.toBeNull()
+  })
+
+  it('有效空闲门控：后台子代理活跃期间 idle 不误触发 completed，tool_call 终态归零后补发且 60s 对账同步拦截', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-trigger-bg-idle-'))
+    tempDirs.push(root)
+    const chatId = 't-bg-idle'
+    await ensureChatDir(root, chatId)
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: '/repo/app',
+      projectPath: '/repo/app',
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '后台子代理任务',
+      createdAt: '2026-12-28T01:00:00.000Z',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'running',
+      summary: '运行子代理',
+    })
+    await appendChatEvent(root, chatId, 2, { type: 'turn_state', state: 'idle' })
+
+    const translator = new TaskBridgeEventTranslator({
+      brokerRoot: root,
+      now: () => new Date('2026-12-28T01:02:00.000Z'),
+    })
+    expect(
+      await translator.translateChatEvent({ chatId, seq: 2, event: { type: 'turn_state', state: 'idle' } }),
+    ).toBeNull()
+
+    const baseline = { lastSeq: 1, turnState: 'running', capturedAt: '2026-12-28T01:00:00.000Z' }
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, runningSubagents: 1 }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, hasPendingDecision: true }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 3, runningSubagents: 0 }, baseline),
+    ).toBe('completed')
+
+    await appendChatEvent(root, chatId, 3, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'succeeded',
+      summary: '子代理完成',
+    })
+    const completedEv = await translator.translateChatEvent({
+      chatId,
+      seq: 3,
+      event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    expect(completedEv).toMatchObject({ source: 'task.completed', chatId })
   })
 })

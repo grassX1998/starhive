@@ -35,16 +35,12 @@ export function buildAdminControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'list_projects',
-      description: '列出本机、指定设备或全集群（deviceId="*"）已托管项目。',
+      description: 'List projects (deviceId="*" for cluster).',
       inputSchema: {
         type: 'object',
         properties: {
-          deviceId: {
-            type: 'string',
-            description: '设备 ID（省略本机，"*" 全集群）',
-          },
+          deviceId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -55,35 +51,34 @@ export function buildAdminControlTools(
             return { text: '当前环境未启用跨设备托管项目查询能力', isError: true }
           }
           const projects = await backend.listClusterProjects(deviceId)
-          return { text: JSON.stringify({ projects }, null, 2) }
+          return { text: JSON.stringify({ projects }) }
         }
         if (backend.listProjects === undefined) {
           if (backend.listClusterProjects !== undefined) {
             const projects = await backend.listClusterProjects()
-            return { text: JSON.stringify({ projects }, null, 2) }
+            return { text: JSON.stringify({ projects }) }
           }
           return { text: '当前环境未启用托管项目查询能力', isError: true }
         }
         const projects = await backend.listProjects()
-        return { text: JSON.stringify({ projects }, null, 2) }
+        return { text: JSON.stringify({ projects }) }
       },
     },
     {
       name: 'register_project',
-      description: '将目标节点白名单内目录注册为托管项目（可选建目录/脚手架/初始化 Git）。',
+      description: 'Register allowlisted dir as project.',
       inputSchema: {
         type: 'object',
         required: ['projectPath'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          projectPath: { type: 'string', description: '白名单内绝对路径或 ~/...' },
+          deviceId: { type: 'string' },
+          projectPath: { type: 'string' },
           name: { type: 'string' },
-          createDir: { type: 'boolean', description: '不存在时自动创建（默认 false）' },
-          initGit: { type: 'boolean', description: '自动初始化 Git 与初始提交' },
-          scaffold: { type: 'boolean', description: '生成 README.md/.gitignore（不覆盖已有）' },
-          description: { type: 'string', description: '写入 README.md 的简介' },
+          createDir: { type: 'boolean' },
+          initGit: { type: 'boolean' },
+          scaffold: { type: 'boolean' },
+          description: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -122,7 +117,7 @@ export function buildAdminControlTools(
           ...(input.scaffold !== undefined ? { scaffold: input.scaffold } : {}),
           ...(description !== undefined ? { description } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
   ]
@@ -132,8 +127,8 @@ export function buildAdminControlTools(
   tools.push(
     {
       name: 'list_skill_sources',
-      description: '查看 Workspace Skills Git 订阅源列表。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'List Skills Git sources.',
+      inputSchema: { type: 'object', properties: {} },
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async () => {
@@ -141,31 +136,30 @@ export function buildAdminControlTools(
           return { text: '当前节点未启用 Skills 订阅源查询能力', isError: true }
         }
         const res = await backend.listSkillSources()
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
     {
       name: 'manage_skill_source',
-      description: '管理 Workspace Skills Git 订阅源（action: upsert/sync/delete，仅管理节点可写）。',
+      description: 'Manage Skills source (sync/delete need sourceId).',
       inputSchema: {
         type: 'object',
         required: ['action'],
         properties: {
           action: { type: 'string', enum: ['upsert', 'sync', 'delete'] },
-          sourceId: { type: 'string', description: 'sync/delete 必填' },
-          id: { type: 'string', description: 'upsert 源 ID' },
+          sourceId: { type: 'string' },
+          id: { type: 'string' },
           name: { type: 'string' },
-          repoUrl: { type: 'string', description: 'https://、ssh:// 或 user@host:path' },
-          branch: { type: 'string', description: '分支/Tag/Commit（空串追踪默认分支）' },
-          subdir: { type: 'string', description: '子目录（默认 skills，空串为根）' },
-          authType: { type: 'string', enum: ['ssh', 'token'], description: '默认 ssh' },
+          repoUrl: { type: 'string' },
+          branch: { type: 'string' },
+          subdir: { type: 'string' },
+          authType: { type: 'string', enum: ['ssh', 'token'] },
           tokenSecretId: { type: 'string' },
           enabled: { type: 'boolean' },
-          defaultEngines: { type: 'object', description: '按引擎名（claude/codex/opencode/agy/dsh）的布尔映射' },
-          autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080，null/0 关闭' },
+          defaultEngines: { type: 'object', description: 'engine->bool' },
+          autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080, 0/null off' },
           syncNow: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -180,7 +174,7 @@ export function buildAdminControlTools(
             return { text: '缺少必填参数 sourceId', isError: true }
           }
           const res = await backend.syncSkillSource(sourceId)
-          return { text: JSON.stringify(res, null, 2), ...(res.ok ? {} : { isError: true }) }
+          return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
         }
         if (action === 'delete') {
           if (backend.deleteSkillSource === undefined) {
@@ -191,7 +185,7 @@ export function buildAdminControlTools(
             return { text: '缺少必填参数 sourceId', isError: true }
           }
           const res = await backend.deleteSkillSource(sourceId)
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: JSON.stringify(res) }
         }
         if (action !== 'upsert') {
           return { text: '参数无效：action 仅支持 upsert、sync 或 delete', isError: true }
@@ -244,7 +238,7 @@ export function buildAdminControlTools(
           ...(typeof input.syncNow === 'boolean' ? { syncNow: input.syncNow } : {}),
         }
         const res = await backend.upsertSkillSource(payload)
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
   )

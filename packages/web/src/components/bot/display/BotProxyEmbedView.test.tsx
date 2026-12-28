@@ -28,6 +28,7 @@ describe('BotProxyEmbedView', () => {
 
   afterEach(() => {
     delete window.__STARHIVE_DESKTOP__
+    delete window.__STARHIVE_ANDROID__
     cleanup()
     vi.unstubAllGlobals()
   })
@@ -315,5 +316,19 @@ describe('BotProxyEmbedView', () => {
       expect(screen.getByTestId('proxy-embed-token-btn')).toHaveAttribute('data-auth-required', 'true')
       expect(screen.getByTestId('proxy-embed-token-btn')).toHaveTextContent('需 Token 授权')
     })
+
+    // Android 宿主下「新标签页打开」应通过 clientBridge 透传至 __STARHIVE_ANDROID__.openExternal
+    const androidOpenExternal = vi.fn().mockResolvedValue(true)
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn().mockResolvedValue({ version: '0.1.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: vi.fn().mockResolvedValue(null),
+      probeTailnet: vi.fn().mockResolvedValue({ checked: true, reachable: true }),
+      openExternal: androidOpenExternal,
+      checkForUpdates: vi.fn().mockResolvedValue({ status: 'idle' }),
+      installUpdate: vi.fn().mockResolvedValue(undefined),
+    }
+    fireEvent.click(screen.getByTestId('proxy-embed-open-tab-btn'))
+    expect(androidOpenExternal).toHaveBeenCalledWith('/proxy/dsh-grass-fam/')
   })
 })

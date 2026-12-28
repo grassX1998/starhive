@@ -1,52 +1,55 @@
 import type { IconThemeId, ThemeAppearance } from './types'
 
 /**
- * 生成浏览器标签页静态 SVG Favicon Data URL：
- * - 精密星盘（orbital）：精简双切口斜轨星芒，自动随浅色/暖暗灰深色外观切换柔和底座；
- * - 星曜微光（luminous）：深空夜蓝底座与蓝紫青微光斜轨星芒。
+ * 09 · 银翼星环（Orbital Eclipse）在 108x108 居中坐标系下的偏心日食月牙路径。
+ * 与 `scripts/generate-app-icons.mjs` 及 Android VectorDrawable 共享同一几何源。
+ */
+export const ORBITAL_ECLIPSE_CRESCENT_PATH =
+  'M 26.638 -6.831 A 27.5 27.5 0 1 1 6.831 -26.638 A 21.5 21.5 0 1 0 26.638 -6.831 Z'
+
+/**
+ * 生成浏览器标签页静态 SVG Favicon（09 · 银翼星环）：
+ * - 星曜微光（luminous）：全彩深海午夜蓝黑底 + 铂金光环 + 冷蓝高光主星；
+ * - 精密星盘（orbital）：同源银翼星环构型，随浅色/深色外观微调午夜蓝底座明度以保证标签栏清晰度。
  */
 export function buildFaviconSvg(iconTheme: IconThemeId, scheme: ThemeAppearance): string {
-  if (iconTheme === 'luminous') {
-    return [
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">',
-      '<defs>',
-      '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">',
-      '<stop offset="0%" stop-color="#21283d"/>',
-      '<stop offset="55%" stop-color="#2b2152"/>',
-      '<stop offset="100%" stop-color="#1d2e3d"/>',
-      '</linearGradient>',
-      '<linearGradient id="arm" x1="0" y1="0" x2="1" y2="1">',
-      '<stop offset="0%" stop-color="#60a5fa"/>',
-      '<stop offset="55%" stop-color="#a78bfa"/>',
-      '<stop offset="100%" stop-color="#5eead4"/>',
-      '</linearGradient>',
-      '</defs>',
-      '<rect width="24" height="24" rx="6" fill="url(#bg)"/>',
-      '<g transform="translate(12,12) scale(0.84)">',
-      '<g transform="rotate(-32)">',
-      '<path d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7" fill="none" stroke="url(#arm)" stroke-width="2.1" stroke-linecap="round" opacity="0.76"/>',
-      '<path d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7" fill="none" stroke="url(#arm)" stroke-width="2.1" stroke-linecap="round"/>',
-      '</g>',
-      '<path d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z" fill="#ffffff"/>',
-      '<circle cx="7.4" cy="-6.6" r="1.5" fill="#5eead4"/>',
-      '</g>',
-      '</svg>',
-    ].join('')
-  }
+  const bgStart = iconTheme === 'luminous' ? '#141e3b' : scheme === 'dark' ? '#1d2a4d' : '#141e3b'
+  const bgMid = iconTheme === 'luminous' ? '#0b1124' : scheme === 'dark' ? '#121b33' : '#0b1124'
+  const bgEnd = iconTheme === 'luminous' ? '#050812' : scheme === 'dark' ? '#090e1c' : '#050812'
+  const haloOpacity = iconTheme === 'luminous' ? '0.42' : '0.28'
+  const dotMid = iconTheme === 'luminous' ? '#bae6fd' : '#e0f2fe'
+  const dotEnd = iconTheme === 'luminous' ? '#38bdf8' : '#7dd3fc'
 
-  const bg = scheme === 'dark' ? '#332e29' : '#27272c'
-  const fg = scheme === 'dark' ? '#eee7dd' : '#fafafa'
-  const orbit = scheme === 'dark' ? '#c4b8a8' : '#d4d4d8'
   return [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">',
-    `<rect width="24" height="24" rx="6" fill="${bg}"/>`,
-    '<g transform="translate(12,12) scale(0.84)">',
-    '<g transform="rotate(-32)">',
-    `<path d="M -10.2 -0.6 A 10.2 4.8 0 0 1 8.4 -2.7" fill="none" stroke="${orbit}" stroke-width="2.1" stroke-linecap="round" opacity="0.72"/>`,
-    `<path d="M 10.2 0.6 A 10.2 4.8 0 0 1 -8.4 2.7" fill="none" stroke="${orbit}" stroke-width="2.1" stroke-linecap="round" opacity="0.94"/>`,
-    '</g>',
-    `<path d="M 0 -6.4 C 0.85 -1.6 1.6 -0.85 6.4 0 C 1.6 0.85 0.85 1.6 0 6.4 C -0.85 1.6 -1.6 0.85 -6.4 0 C -1.6 -0.85 -0.85 -1.6 0 -6.4 Z" fill="${fg}"/>`,
-    `<circle cx="7.4" cy="-6.6" r="1.5" fill="${fg}"/>`,
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">',
+    '<defs>',
+    '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">',
+    `<stop offset="0%" stop-color="${bgStart}"/>`,
+    `<stop offset="50%" stop-color="${bgMid}"/>`,
+    `<stop offset="100%" stop-color="${bgEnd}"/>`,
+    '</linearGradient>',
+    '<radialGradient id="halo" cx="65%" cy="34%" r="52%">',
+    `<stop offset="0%" stop-color="#60a5fa" stop-opacity="${haloOpacity}"/>`,
+    '<stop offset="55%" stop-color="#3b82f6" stop-opacity="0.08"/>',
+    '<stop offset="100%" stop-color="#000000" stop-opacity="0"/>',
+    '</radialGradient>',
+    '<linearGradient id="ring" x1="0" y1="1" x2="1" y2="0">',
+    '<stop offset="0%" stop-color="#64748b"/>',
+    '<stop offset="45%" stop-color="#e2e8f0"/>',
+    '<stop offset="100%" stop-color="#ffffff"/>',
+    '</linearGradient>',
+    '<radialGradient id="dot" cx="35%" cy="35%" r="65%">',
+    '<stop offset="0%" stop-color="#ffffff"/>',
+    `<stop offset="60%" stop-color="${dotMid}"/>`,
+    `<stop offset="100%" stop-color="${dotEnd}"/>`,
+    '</radialGradient>',
+    '</defs>',
+    '<rect width="108" height="108" rx="24" fill="url(#bg)"/>',
+    '<rect width="108" height="108" rx="24" fill="url(#halo)"/>',
+    '<g transform="translate(54,54) scale(1.22)">',
+    `<path d="${ORBITAL_ECLIPSE_CRESCENT_PATH}" fill="url(#ring)"/>`,
+    '<circle cx="0" cy="0" r="27.2" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>',
+    '<circle cx="15.5" cy="-15.5" r="7.8" fill="url(#dot)"/>',
     '</g>',
     '</svg>',
   ].join('')

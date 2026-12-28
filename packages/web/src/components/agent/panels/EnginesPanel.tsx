@@ -16,7 +16,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { isApiError } from '../../../api/transport'
-import { AGENT_UI } from '../../../copy'
+import { AGENT_UI, formatEngineVersionLabel } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
   engineAuthInScope,
@@ -476,9 +476,7 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             const subCount = subagentsForPlugin(ctx.config, ctx.scope, id).length
             const autoEnabled = autoUpdate.effectiveFor(id)
             const descParts = [
-              targetVersions[id] === 'system'
-                ? '本机自管'
-                : `v${targetVersions[id].replace(/^v/i, '')}`,
+              formatEngineVersionLabel(targetVersions[id]),
               `${readyCount}/${devices.length} 就绪`,
               `${subCount} Subagents`,
             ]

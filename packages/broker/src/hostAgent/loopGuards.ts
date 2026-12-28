@@ -2,33 +2,69 @@ import type { HostAgentStopKind, HostAgentUsage, ModelProtocol } from '@starhive
 
 import type { Logger } from '../log.js'
 import { estimateLlmMessageTokens } from './contextPruner.js'
+import { computeEffectiveTokens } from './loopBudget.js'
+import {
+  buildSameToolSoftReminder,
+  createProgressTrackerState,
+  evaluateAndTrackStepProgress,
+  extractReadOnlyEntityKey,
+  type StepToolCallSummary,
+} from './loopProgress.js'
 import type { HostTurnOrigin, LlmMessage, LlmToolResultBlock } from './types.js'
+
+export { hashToolOutput, type StepToolCallSummary } from './loopProgress.js'
+
+export {
+  computeEffectiveTokens,
+  DEFAULT_EVENT_DURATION_SOFT_REMAINING_MS,
+  DEFAULT_EVENT_MAX_DURATION_MS,
+  DEFAULT_EVENT_MAX_EFFECTIVE_TOKENS,
+  DEFAULT_EVENT_MAX_OUTPUT_TOKENS,
+  DEFAULT_EVENT_MAX_STEPS,
+  DEFAULT_USER_DURATION_SOFT_REMAINING_MS,
+  DEFAULT_USER_MAX_DURATION_MS,
+  DEFAULT_USER_MAX_EFFECTIVE_TOKENS,
+  DEFAULT_USER_MAX_OUTPUT_TOKENS,
+  DEFAULT_USER_MAX_STEPS,
+  evaluateTurnBudget,
+  formatBudgetDuration,
+  formatCompactTokens,
+  HOST_AGENT_EVENT_MAX_DURATION_MS_ENV,
+  HOST_AGENT_EVENT_MAX_EFFECTIVE_TOKENS_ENV,
+  HOST_AGENT_EVENT_MAX_OUTPUT_TOKENS_ENV,
+  HOST_AGENT_EVENT_MAX_STEPS_ENV,
+  HOST_AGENT_MAX_DURATION_MS_ENV,
+  HOST_AGENT_MAX_EFFECTIVE_TOKENS_ENV,
+  HOST_AGENT_MAX_OUTPUT_TOKENS_ENV,
+  HOST_AGENT_MAX_STEPS_ENV,
+  HOST_AGENT_USER_MAX_DURATION_MS_ENV,
+  HOST_AGENT_USER_MAX_EFFECTIVE_TOKENS_ENV,
+  HOST_AGENT_USER_MAX_OUTPUT_TOKENS_ENV,
+  HOST_AGENT_USER_MAX_STEPS_ENV,
+  MAX_HOST_AGENT_MAX_STEPS,
+  MIN_HOST_AGENT_MAX_STEPS,
+  resolveHostAgentMaxSteps,
+  resolveHostAgentTurnBudget,
+  TOKEN_BUDGET_SOFT_RATIO,
+  type BudgetExceedKind,
+  type HostAgentTurnBudget,
+  type TurnBudgetEvaluation,
+} from './loopBudget.js'
 
 const MAX_CONSECUTIVE_INTERCEPTS = 2
 const MAX_CONSECUTIVE_ALL_ERROR_STEPS = 3
-const MAX_TOOL_OUTPUT_CHARS = 12_000
+export const MAX_TOOL_OUTPUT_CHARS = 8_000
 const MAX_TOOL_CALL_ID_CHARS = 128
 const MAX_TOOL_NAME_CHARS = 64
 
-export const DEFAULT_USER_MAX_STEPS = 20
-export const DEFAULT_EVENT_MAX_STEPS = 12
-export const MIN_HOST_AGENT_MAX_STEPS = 4
-export const MAX_HOST_AGENT_MAX_STEPS = 40
-export const HOST_AGENT_MAX_STEPS_ENV = 'STARHIVE_HOST_AGENT_MAX_STEPS'
-
-/** 按轮次来源解析默认最大工具步数上限，支持 STARHIVE_HOST_AGENT_MAX_STEPS 环境变量覆盖并 clamp 至 [4, 40]。 */
-export function resolveHostAgentMaxSteps(
-  origin: HostTurnOrigin,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): number {
-  const fallback = origin === 'event' ? DEFAULT_EVENT_MAX_STEPS : DEFAULT_USER_MAX_STEPS
-  const raw = env[HOST_AGENT_MAX_STEPS_ENV]?.trim()
-  if (raw === undefined || raw.length === 0) return fallback
-  if (!/^-?\d+$/.test(raw)) return fallback
-  const parsed = Number.parseInt(raw, 10)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.min(MAX_HOST_AGENT_MAX_STEPS, Math.max(MIN_HOST_AGENT_MAX_STEPS, parsed))
-}
+const SAME_TOOL_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 5, event: 4 }
+const SAME_TOOL_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 8, event: 6 }
+const SAME_TOOL_PROGRESS_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 10, event: 8 }
+const SAME_TOOL_PROGRESS_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 16, event: 12 }
+const ENTITY_CHARS_SOFT_LIMIT: Record<HostTurnOrigin, number> = { user: 80_000, event: 45_000 }
+const ENTITY_CHARS_HARD_LIMIT: Record<HostTurnOrigin, number> = { user: 160_000, event: 90_000 }
+const EMPTY_RESULT_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 3, event: 2 }
+const EMPTY_RESULT_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 5, event: 4 }
 
 export function truncateToolOutput(text: string): string {
   if (text.length <= MAX_TOOL_OUTPUT_CHARS) return text
@@ -125,7 +161,7 @@ export function enforceLoopStepBudget(
     const availForLatest = Math.max(256, hardBudgetTokens - otherTokens)
     const perBlockChars = Math.max(
       120,
-      Math.floor(((availForLatest / latest.results.length) - 24) / 1.2),
+      Math.floor(((availForLatest / latest.results.length) - 24) / 1.6),
     )
     workingMessages[workingMessages.length - 1] = {
       role: 'user_tool_results',
@@ -165,24 +201,92 @@ export function toolCallFingerprint(name: string, input: Record<string, unknown>
   return `${name}:${canonicalizeJson(input)}`
 }
 
+const EMPTY_TEXT_HINT_RE =
+  /^(?:\(无结果\)|（无结果）|无结果|未找到[^\n]{0,40}|无匹配[^\n]{0,40}|暂无[^\n]{0,40}|没有找到[^\n]{0,40}|no\s+(?:results?|matches?|items?)\s*(?:found)?\.?)$/i
+
+/** 保守判定工具输出是否为空结果（避免误杀正常内容）。 */
+export function isEmptyToolOutput(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return true
+  if (trimmed === '[]' || trimmed === '{}' || trimmed === 'null' || trimmed === '""') return true
+  if (trimmed.length <= 80 && EMPTY_TEXT_HINT_RE.test(trimmed)) return true
+  if (trimmed.length <= 240 && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) return parsed.length === 0
+      if (parsed !== null && typeof parsed === 'object') {
+        const entries = Object.entries(parsed as Record<string, unknown>)
+        if (entries.length === 0) return true
+        let hasEmptyCollection = false
+        for (const [, val] of entries) {
+          if (Array.isArray(val)) {
+            if (val.length > 0) return false
+            hasEmptyCollection = true
+          } else if (typeof val === 'string') {
+            if (val.trim().length > 0) return false
+          } else if (typeof val === 'number') {
+            if (val !== 0) return false
+          } else if (typeof val === 'boolean') {
+            continue
+          } else if (val !== null) {
+            return false
+          }
+        }
+        return hasEmptyCollection
+      }
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 export interface RepeatCheckResult {
   intercepted: boolean
   message?: string
 }
 
-export type LoopBreakReason = 'repeated_tool_call' | 'consecutive_tool_errors'
+export type LoopBreakReason =
+  | 'repeated_tool_call'
+  | 'consecutive_tool_errors'
+  | 'same_tool_stall'
+  | 'consecutive_empty_results'
+
+export interface LoopGuardStepOutcome {
+  breakReason: LoopBreakReason | null
+  breakDetail?: string
+  softReminders: string[]
+}
 
 /**
- * 单轮多步工具调用防死循环守卫：
- * - 同参重复检测：连续第 2 次或本轮第 3 次及以上调用同一 (name, canonicalJson(input)) 时拦截提醒；
- * - 连续拦截 >= 2 次时触发熔断，跳出循环进入无工具收尾步；
- * - 连续 3 步全部工具均报错时触发熔断，跳出循环进入无工具收尾步。
+ * 单轮多步工具调用防死循环与停滞守卫：
+ * 1) 同参重复检测：连续第 2 次或本轮第 3 次及以上调用同一 (name, canonicalJson(input)) 时拦截提醒，连续拦截 >= 2 次熔断；
+ * 2) 连续全报错熔断：连续 3 步全部工具均报错时熔断；
+ * 3) 换参高频同工具停滞检测：连续多步仅调用同一工具（user 5 步软提醒 / 8 步熔断；event 4 步软提醒 / 6 步熔断）；
+ * 4) 连续空结果停滞检测：连续多步全部工具返回空结果（user 3 步软提醒 / 5 步熔断；event 2 步软提醒 / 4 步熔断）。
  */
 export class HostLoopGuard {
+  private readonly origin: HostTurnOrigin
   private readonly totalCounts = new Map<string, number>()
   private prevStepFingerprints = new Set<string>()
   private consecutiveIntercepts = 0
   private consecutiveAllErrorSteps = 0
+  private consecutiveSameToolName: string | undefined
+  private consecutiveSameToolSteps = 0
+  private consecutiveSameToolNoProgressSteps = 0
+  private consecutiveEmptyResultSteps = 0
+  private totalProgressSteps = 0
+  private readonly progressState = createProgressTrackerState()
+  private readonly entityCharsRead = new Map<string, number>()
+  private readonly entityCharsSoftReminded = new Set<string>()
+
+  constructor(origin: HostTurnOrigin = 'user') {
+    this.origin = origin
+  }
+
+  getProgressSteps(): number {
+    return this.totalProgressSteps
+  }
 
   checkAndRecord(name: string, input: Record<string, unknown>): RepeatCheckResult {
     const fp = toolCallFingerprint(name, input)
@@ -204,22 +308,147 @@ export class HostLoopGuard {
 
   finishStep(params: {
     stepFingerprints: ReadonlySet<string>
+    stepToolNames?: ReadonlySet<string>
+    stepCalls?: readonly StepToolCallSummary[]
     allErrored: boolean
     anyIntercepted: boolean
-  }): LoopBreakReason | null {
+    allEmptyResults?: boolean
+  }): LoopGuardStepOutcome {
     this.prevStepFingerprints = new Set(params.stepFingerprints)
     if (this.consecutiveIntercepts >= MAX_CONSECUTIVE_INTERCEPTS) {
-      return 'repeated_tool_call'
+      return {
+        breakReason: 'repeated_tool_call',
+        breakDetail: '检测到连续重复工具调用，已提前停止循环',
+        softReminders: [],
+      }
     }
     if (params.allErrored && !params.anyIntercepted) {
       this.consecutiveAllErrorSteps += 1
       if (this.consecutiveAllErrorSteps >= MAX_CONSECUTIVE_ALL_ERROR_STEPS) {
-        return 'consecutive_tool_errors'
+        return {
+          breakReason: 'consecutive_tool_errors',
+          breakDetail: `连续 ${this.consecutiveAllErrorSteps} 步工具调用全部报错，已提前停止循环`,
+          softReminders: [],
+        }
       }
     } else if (!params.allErrored) {
       this.consecutiveAllErrorSteps = 0
     }
-    return null
+
+    const softReminders: string[] = []
+    const isProgressStep = evaluateAndTrackStepProgress(
+      this.progressState,
+      params.stepCalls,
+      params.anyIntercepted,
+      params.allErrored,
+    )
+    if (isProgressStep) this.totalProgressSteps += 1
+
+    // 单实体累计读取字符数护栏（防止超长垃圾输出烧光上下文）
+    if (params.stepCalls !== undefined) {
+      const charSoft = ENTITY_CHARS_SOFT_LIMIT[this.origin]
+      const charHard = ENTITY_CHARS_HARD_LIMIT[this.origin]
+      for (const call of params.stepCalls) {
+        if (!call.isPureReadOnly || call.isError || call.isEmpty) continue
+        const entityKey = extractReadOnlyEntityKey(call.toolName, call.input)
+        if (entityKey === undefined) continue
+        const scopedKey = `${call.toolName}::${entityKey}`
+        const nextTotal = (this.entityCharsRead.get(scopedKey) ?? 0) + call.outputChars
+        this.entityCharsRead.set(scopedKey, nextTotal)
+        if (nextTotal >= charHard) {
+          const detail = `单实体 "${call.toolName}"(${entityKey}) 累计读取已达 ${nextTotal} 字符上限，已触发收敛收尾`
+          return {
+            breakReason: 'same_tool_stall',
+            breakDetail: detail,
+            softReminders: [
+              `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+            ],
+          }
+        }
+        if (nextTotal >= charSoft && !this.entityCharsSoftReminded.has(scopedKey)) {
+          this.entityCharsSoftReminded.add(scopedKey)
+          softReminders.push(
+            `[系统提醒：已从 "${call.toolName}"(${entityKey}) 累计读取约 ${nextTotal} 字符（上限 ${charHard} 字符），请评估是否已获取关键结论并尽快汇总答复，避免继续无界拉取超长正文。]`,
+          )
+        }
+      }
+    }
+
+    // 换参高频同工具停滞检测（Progress-Aware：有效只读进展步走独立上限，无进展/盲搜/写工具维持原严格上限）
+    const names = params.stepToolNames
+    if (names !== undefined && names.size === 1) {
+      const onlyTool = [...names][0]!
+      if (onlyTool === this.consecutiveSameToolName) {
+        this.consecutiveSameToolSteps += 1
+        this.consecutiveSameToolNoProgressSteps = isProgressStep
+          ? 0
+          : this.consecutiveSameToolNoProgressSteps + 1
+      } else {
+        this.consecutiveSameToolName = onlyTool
+        this.consecutiveSameToolSteps = 1
+        this.consecutiveSameToolNoProgressSteps = isProgressStep ? 0 : 1
+      }
+      const noProgBreak = SAME_TOOL_BREAK_STEPS[this.origin]
+      const noProgSoft = SAME_TOOL_SOFT_STEPS[this.origin]
+      const progBreak = SAME_TOOL_PROGRESS_BREAK_STEPS[this.origin]
+      const progSoft = SAME_TOOL_PROGRESS_SOFT_STEPS[this.origin]
+      if (!isProgressStep && this.consecutiveSameToolNoProgressSteps >= noProgBreak) {
+        const detail = `连续 ${this.consecutiveSameToolNoProgressSteps} 步仅调用工具 "${onlyTool}" 未收敛，已提前停止`
+        return {
+          breakReason: 'same_tool_stall',
+          breakDetail: detail,
+          softReminders: [
+            `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+          ],
+        }
+      }
+      if (this.consecutiveSameToolSteps >= progBreak) {
+        const detail = `连续 ${this.consecutiveSameToolSteps} 步仅调用工具 "${onlyTool}" 已达分页/巡检上限，已提前停止`
+        return {
+          breakReason: 'same_tool_stall',
+          breakDetail: detail,
+          softReminders: [
+            `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+          ],
+        }
+      }
+      if (!isProgressStep && this.consecutiveSameToolNoProgressSteps === noProgSoft) {
+        softReminders.push(
+          buildSameToolSoftReminder(onlyTool, this.consecutiveSameToolNoProgressSteps, noProgBreak),
+        )
+      } else if (isProgressStep && this.consecutiveSameToolSteps === progSoft) {
+        softReminders.push(
+          buildSameToolSoftReminder(onlyTool, this.consecutiveSameToolSteps, progBreak),
+        )
+      }
+    } else {
+      this.consecutiveSameToolName = undefined
+      this.consecutiveSameToolSteps = 0
+      this.consecutiveSameToolNoProgressSteps = 0
+    }
+
+    // 连续空结果停滞检测
+    if (!params.allErrored && !params.anyIntercepted && params.allEmptyResults === true) {
+      this.consecutiveEmptyResultSteps += 1
+      const emptyBreak = EMPTY_RESULT_BREAK_STEPS[this.origin]
+      const emptySoft = EMPTY_RESULT_SOFT_STEPS[this.origin]
+      if (this.consecutiveEmptyResultSteps >= emptyBreak) {
+        return {
+          breakReason: 'consecutive_empty_results',
+          breakDetail: `连续 ${this.consecutiveEmptyResultSteps} 步工具查询均返回空结果，已提前停止`,
+          softReminders: [],
+        }
+      }
+      if (this.consecutiveEmptyResultSteps === emptySoft) {
+        softReminders.push(
+          `[系统提醒：已连续 ${this.consecutiveEmptyResultSteps} 步工具查询返回空结果（累计 ${emptyBreak} 步将自动熔断），请更换检索策略或直接向用户说明当前未检索到相关内容。]`,
+        )
+      }
+    } else {
+      this.consecutiveEmptyResultSteps = 0
+    }
+
+    return { breakReason: null, softReminders }
   }
 }
 
@@ -230,17 +459,35 @@ export function appendSoftLimitReminder(
   maxSteps: number,
 ): void {
   if (maxSteps < 3 || steps !== maxSteps - 2 || blocks.length === 0) return
-  const last = blocks[blocks.length - 1]!
   const remaining = maxSteps - steps
+  appendRemindersToLastResult(blocks, [
+    `[系统提醒：本轮已执行 ${steps}/${maxSteps} 轮工具调用，剩余 ${remaining} 轮工具调用额度（用完后将直接进入最终总结，不可再调用工具），请尽快收敛查询并在额度内完成操作后直接汇总答复用户。]`,
+  ])
+}
+
+/** 向末条 tool_result 尾部追加一条或多条系统软提醒。 */
+export function appendRemindersToLastResult(
+  blocks: LlmToolResultBlock[],
+  reminders: readonly string[],
+): void {
+  if (blocks.length === 0 || reminders.length === 0) return
+  const last = blocks[blocks.length - 1]!
   blocks[blocks.length - 1] = {
     ...last,
-    content: `${last.content}\n\n[系统提醒：本轮已执行 ${steps}/${maxSteps} 轮工具调用，剩余 ${remaining} 轮工具调用额度（用完后将直接进入最终总结，不可再调用工具），请尽快收敛查询并在额度内完成操作后直接汇总答复用户。]`,
+    content: `${last.content}\n\n${reminders.join('\n')}`,
   }
 }
 
-export function buildForcedSummaryPrompt(reason: 'max_steps' | 'loop_broken'): string {
+export function buildForcedSummaryPrompt(
+  reason: 'max_steps' | 'budget_exceeded' | 'loop_broken',
+  detail?: string,
+): string {
+  const detailNote = detail !== undefined && detail.trim().length > 0 ? `（${detail.trim()}）` : ''
   if (reason === 'loop_broken') {
-    return '【系统收尾指令】检测到重复工具调用或连续工具报错，本轮工具调用已提前终止且当前步骤已禁用工具。请基于已获取的全部信息，直接向用户输出清晰的阶段性结论、遇到的限制与下一步建议。'
+    return `【系统收尾指令】检测到重复工具调用、停滞空转或连续工具报错${detailNote}，本轮工具调用已提前终止且当前步骤已禁用工具。请基于已获取的全部信息，直接向用户输出清晰的阶段性结论、遇到的限制与下一步建议。`
+  }
+  if (reason === 'budget_exceeded') {
+    return `【系统收尾指令】本轮已达到运行预算上限${detailNote}，当前步骤已禁用工具。请消费上述最新工具输出并基于已获取的全部信息，直接为用户输出清晰、完整的阶段性总结与下一步建议（如有未完成项请明确说明）。`
   }
   return '【系统收尾指令】本轮已达到最大工具调用步数上限，当前步骤已禁用工具。请消费上述最新工具输出并基于已获取的全部信息，直接为用户输出完整、清晰的总结与结论（如有未完成项请明确说明）。'
 }
@@ -279,8 +526,10 @@ export function resolveTurnFallbackText(stopKind: HostAgentStopKind, aborted: bo
   switch (stopKind) {
     case 'max_steps':
       return '（已达本轮最大步数上限，但模型未能生成总结回复，请点击「继续」或缩小范围重试）'
+    case 'budget_exceeded':
+      return '（已达本轮耗时或有效 Token 预算上限，但模型未能生成总结回复，请点击「继续」或缩小范围重试）'
     case 'loop_broken':
-      return '（检测到重复调用或连续工具报错已提前停止，模型未能生成总结，请查看上方工具记录后继续）'
+      return '（检测到重复调用、停滞空转或连续工具报错已提前停止，模型未能生成总结，请查看上方工具记录后继续）'
     case 'max_tokens':
       return '（回复因输出长度上限被截断且未能补全，请点击「继续」获取剩余内容）'
     case 'empty_fallback':
@@ -299,12 +548,14 @@ export function logLoopStopDiagnostics(
     model: string
     protocol: ModelProtocol
     stopKind: HostAgentStopKind
+    stopDetail?: string
     steps: number
     maxSteps: number
     toolCallsCount: number
     lastStopReason: string
     usage: HostAgentUsage
     breakReason?: LoopBreakReason
+    progressSteps?: number
     hasTailText: boolean
   },
 ): void {
@@ -316,16 +567,20 @@ export function logLoopStopDiagnostics(
     model: params.model,
     protocol: params.protocol,
     stopKind: params.stopKind,
+    ...(params.stopDetail !== undefined ? { stopDetail: params.stopDetail } : {}),
     steps: params.steps,
     maxSteps: params.maxSteps,
     toolCallsCount: params.toolCallsCount,
     lastStopReason: params.lastStopReason,
     inputTokens: params.usage.inputTokens,
     outputTokens: params.usage.outputTokens,
+    effectiveTokens: computeEffectiveTokens(params.usage, params.protocol),
+    ...(params.usage.durationMs !== undefined ? { durationMs: params.usage.durationMs } : {}),
     ...(params.usage.lastInputTokens !== undefined
       ? { lastInputTokens: params.usage.lastInputTokens }
       : {}),
     ...(params.breakReason !== undefined ? { breakReason: params.breakReason } : {}),
+    ...(params.progressSteps !== undefined ? { progressSteps: params.progressSteps } : {}),
     hasTailText: params.hasTailText,
   })
 }

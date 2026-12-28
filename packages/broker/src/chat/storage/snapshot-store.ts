@@ -223,6 +223,8 @@ export async function loadChatState(
   })
   if (meta.engine === 'dsh' && !isChatModeFor('dsh', state.mode)) {
     state.mode = 'default'
+  } else if (meta.engine === 'omo' && !isChatModeFor('omo', state.mode)) {
+    state.mode = 'full-access'
   }
   state.lastSeq = Math.max(state.lastSeq, baseSeq)
   return { state, log, base, baseSeq }

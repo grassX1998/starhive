@@ -30,7 +30,7 @@ function makeTempRoot(): string {
 function makePlanMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: 'plan00000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/a',
     projectPath: '/repo/a',
     mode: 'default',

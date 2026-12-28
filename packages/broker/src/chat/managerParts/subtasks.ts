@@ -386,7 +386,7 @@ export function createSubtaskOpHandlers(
         error instanceof ChatOpError &&
         error.code === 'UNSUPPORTED_BY_DEVICE'
       ) {
-        // 不支持 steer 的引擎（如 Claude）自动回退为 queue，并在返回体明确告知实际投递策略。
+        // 不支持 steer 的引擎自动回退为 queue，并在返回体明确告知实际投递策略。
         effectiveDelivery = 'queue'
         sendRes = await sendToHost(effectiveDelivery)
       } else {

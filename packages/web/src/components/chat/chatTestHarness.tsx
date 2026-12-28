@@ -35,9 +35,9 @@ export function makeComposerProps(
   overrides: Partial<ChatComposerProps> = {},
 ): ChatComposerProps {
   return {
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
-    modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
+    modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
     busy: false,
     connectionOpen: true,
     deviceOnline: true,

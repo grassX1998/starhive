@@ -69,7 +69,6 @@ export function emptyWorkspaceAgentConfig(): AgentConfig {
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },

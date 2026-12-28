@@ -1,34 +1,75 @@
 import {
-  CHAT_IMAGE_MIME_TYPES,
   type BotDefinition,
+  type ChatEngine,
+  type ChatSummary,
   type DeviceSummary,
+  type HostAgentDelivery,
+  type HostAgentModelSelection,
+  type HostAgentReplyContext,
   type HostAgentScope,
+  type HostAgentStopKind,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
+  type MissionGetResponse,
   type Project,
-  type ScenarioFlow,
-  type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react'
 
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
-import { MarkdownView } from '../components/chat/MarkdownView'
-import { buildConfirmationReplyContext } from '../components/hostAgent/HostAgentConfirmationActions'
+import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
+import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
+import { buildQuickQueueSendOptions, continueQueueKey } from '../components/hostAgent/hostAgentQuickSend'
+import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
+import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
+import { useHostAgentScrollWindow } from '../components/hostAgent/useHostAgentScrollWindow'
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
+import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UiConnection } from '../conn/UiConnection'
+import { CHAT_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { botDraftKey, mergeForwardDraft, readChatDraft, writeChatDraft } from '../state/persistence'
-import { Button, StatusDot } from '../ui'
-import { MobileBotActionSheets } from './MobileBotActionSheets'
+import {
+  MobileBotActionSheets,
+  MobileBotWorkspaceHeader,
+  type BotWorkspacePane,
+} from './MobileBotActionSheets'
+import {
+  buildMobileBotMessageListProps,
+  buildMobileBotTriggerContext,
+  createMobileBotImageLoader,
+  MobileBotChatPane,
+  useMobileBotNotificationFocus,
+} from './MobileBotChatPane'
+import {
+  MobileBotCustomPagesPane,
+  MobileBotCustomPageSkeleton,
+  useMobileBotCustomPane,
+} from './MobileBotCustomPagesPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
-import { MobileBottomSheet } from './MobileBottomSheet'
-import { classifyHostAttentionBatchAction } from './MobileInboxView'
+import { MobileChatLightbox } from './MobileChatMessageItem'
+import { MobileFilePreviewLayer } from './MobileFilePreviewLayer'
+import {
+  filterMobileChatsForBot,
+  mergeBotBoardTasksIntoMobileChats,
+  summarizeMobileBotTasks,
+} from './mobileShellHelpers'
+import { useMobileBotDecisions } from './useMobileBotDecisions'
+import { useMobileBotFlows } from './useMobileBotTaskActions'
+import { useHorizontalTabSwipe } from './useHorizontalTabSwipe'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface MobileBotWorkspaceProps {
   bot: BotDefinition | undefined
@@ -38,72 +79,149 @@ export interface MobileBotWorkspaceProps {
   offlineBotIds: ReadonlySet<string>
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  chatsByDevice?: Record<string, readonly ChatSummary[]>
+  initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
+  enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   connection: UiConnection | null
   connectionOpen: boolean
   canWrite: boolean
+  now?: number
   fallbackConfirmations?: readonly HostAgentTaskConfirmation[]
   initialPrefillPrompt?: string
+  initialReplyTo?: HostAgentReplyContext
+  replyNonce?: number
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusNonce?: number
   pendingForwardPrefill?: PendingBotForward | null
   onConsumeForwardPrefill?: (seq: number) => void
   ideaRefreshNonce?: number
-  onBack: () => void
-  onSwitchBot: (botId: string) => void
+  /** 由 `MobileShell` 传入：在无全屏二级页时响应 Android 返回键将展示区退回对话（pane 1 → 0）。 */
+  paneBackHandlerRef?: MutableRefObject<(() => boolean) | null>
+  /** 切 Bot 方向，用于触发 120ms 纯合成层方向微过渡。 */
+  switchDirection?: 'up' | 'down' | null
+  showBack?: boolean
+  onBack?: () => void
+  onSwitchBot?: (botId: string) => void
+  onOpenChat?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onCreateChat?: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+  onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
   onOpenQuickIdea: (botId: string) => void
+  onRefreshChats?: (deviceId: string) => void
   onToast: (message: string) => void
 }
 
-function botIcon(bot: BotDefinition | undefined): string {
-  if (bot?.avatar?.trim()) return bot.avatar.trim()
-  return bot?.kind === 'starhive' ? '✦' : '🤖'
-}
-
 /**
- * 移动端全屏 Bot 工作区（决策 2A + 3A）：
- * - 顶栏：返回按钮 + Bot 切换胶囊（弹出快速切换 Bot Bottom Sheet）+ 在线态指示点；
- * - 顶部双段切换：`💬 对话` | `🧩 展示区`；
- * - 对话分栏：复用 `createBotConnectionAdapter`、`useHostAgentSession`、`MarkdownView`（含引用复制与跨 Bot 转发卡），
- *   强制按 `botDraftKey(bot.id)` 隔离草稿，吸底 Fail-Closed 待确认停靠条与支持图片附件的输入框；
- * - 展示区分栏：由 `MobileBotDisplayPane` 承载（概览 / Idea / Flows / 自定义页）。
+ * 移动端 Bot 主工作区（338px @ 390×844，配合左侧常驻 52px Bot Icon Rail）：
+ * - 单行紧凑 48px 顶栏 + 底边 2/3 点位置指示器；
+ * - 视口基准 3 段固定主轨（`[对话] ↔ [概览] ↔ [自定义页容器]`，0 页自动退化为 2 槽，零闪屏）；
+ * - 槽 2 零预热懒挂载、首次拖拽骨架预览、左侧 20px 把手右滑回概览、LRU `maxMounted=2` 与 `30s` 隐藏回收。
  */
 export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
-  const { bot, botId, allBots, botSummaries, offlineBotIds, connection, connectionOpen, onToast } = props
+  const { bot, botId, allBots, offlineBotIds, connection, connectionOpen, onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
-  const [pane, setPane] = useState<'chat' | 'display'>('chat')
-  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [pane, setPane] = useState<BotWorkspacePane>('chat')
+  const [displayMounted, setDisplayMounted] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [sending, setSending] = useState(false)
-  const [confirmBusy, setConfirmBusy] = useState(false)
-  const [flows, setFlows] = useState<ScenarioFlow[]>([])
-  const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+  const [enterAnim, setEnterAnim] = useState('')
+  const enterFlipRef = useRef(false)
+  const botIdRef = useRef(botId); botIdRef.current = botId
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+
+  const hostDeviceId = bot?.hostDeviceId ?? ''
+  const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
+  const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
+  const online = connection !== null && connectionOpen && !offline && bot !== undefined
+
+  const fallbackToDisplay = useCallback((): void => {
+    setPane('display')
+    setDisplayMounted(true)
+  }, [])
+  const customPane = useMobileBotCustomPane({
+    botId,
+    botDefined: bot !== undefined,
+    connection,
+    online,
+    pane,
+    onFallbackToDisplay: fallbackToDisplay,
+  })
+
+  const filePreview = useHostAgentFilePreview({
+    resetKey: `bot:${botId}`,
+    resolveBaseDir: () => hostDevice?.home,
+  })
+
+  const openPane = useCallback((next: BotWorkspacePane): void => {
+    setPane(next)
+    if (next === 'display') setDisplayMounted(true)
+    if (next === 'custom') {
+      setDisplayMounted(true)
+      customPane.setCustomMounted(true)
+    }
+  }, [customPane.setCustomMounted])
+
+  // 向 MobileShell 暴露逐级返回键消费器（2 → 1 → 0：自定义页 → 概览 → 对话）
+  const paneRef = useRef(pane)
+  paneRef.current = pane
+  const { paneBackHandlerRef } = props
+  useEffect(() => {
+    if (paneBackHandlerRef === undefined) return
+    paneBackHandlerRef.current = () => {
+      if (paneRef.current === 'custom') {
+        setPane('display')
+        setDisplayMounted(true)
+        return true
+      }
+      if (paneRef.current === 'display') {
+        setPane('chat')
+        return true
+      }
+      return false
+    }
+    return () => {
+      paneBackHandlerRef.current = null
+    }
+  }, [paneBackHandlerRef])
+
+  const swipe = useHorizontalTabSwipe({
+    tabs: customPane.workspacePanes,
+    activeTab: pane,
+    onChangeTab: openPane,
+    trackMode: true,
+    viewportRef,
+    trackRef,
+    edgeGuardPx: 0,
+    rightEdgeGuardPx: 24,
+    disabled: menuOpen || clearConfirmOpen || filePreview.active !== undefined || lightbox !== null,
+    onDragStart: direction => {
+      if (direction === 'left' && paneRef.current === 'chat') {
+        startTransition(() => setDisplayMounted(true))
+      }
+    },
+    onSwitch: () => bridge.haptic('light'),
+  })
 
   const draftKey = botDraftKey(botId)
   const [draft, setDraft] = useState(() => readChatDraft(draftKey))
   const prevDraftKeyRef = useRef(draftKey)
   const appliedInitialPrefillRef = useRef<string | undefined>(undefined)
-  const scrollRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const hostDeviceId = bot?.hostDeviceId ?? ''
-  const hostDevice = useMemo(
-    () => props.devices.find(d => d.deviceId === hostDeviceId),
-    [hostDeviceId, props.devices],
-  )
-  const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
-  const online = connection !== null && connectionOpen && !offline && bot !== undefined
-
-  const adaptedConn = useMemo(
-    () => (bot !== undefined ? createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId) : null),
-    [bot, connection],
-  )
+  const adaptedConn = useMemo(() => (bot !== undefined ? createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId) : null), [bot, connection])
 
   const session = useHostAgentSession({
     enabled: online,
     connection: adaptedConn,
     deviceId: hostDeviceId,
     scope: BOT_DEVICE_SCOPE,
+    botId,
     onToast,
   })
 
@@ -115,19 +233,56 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onNotice: onToast,
   })
 
-  // 切换 Bot 时按 `bot:${botId}` 严格隔离草稿，不串线
+  const scroll = useHostAgentScrollWindow({
+    viewKey: `bot:${botId}`,
+    entries: session.entries,
+    streamingText: session.streamingText,
+    liveToolsCount: session.liveTools.length,
+    queueCount: session.queue.length,
+    hasMore: session.hasMore,
+    loadingOlder: session.loadingOlder,
+    onLoadOlder: session.loadOlderHistory,
+  })
+
+  const externalReply = useMemo(
+    () =>
+      props.initialReplyTo !== undefined && props.replyNonce !== undefined
+        ? { replyTo: props.initialReplyTo, seq: props.replyNonce }
+        : null,
+    [props.initialReplyTo, props.replyNonce],
+  )
+
+  const reply = useHostAgentReply({
+    viewKey: `bot:${botId}`,
+    entries: session.entries,
+    listRef: scroll.listRef,
+    composerRef,
+    loadHistoryAround: session.loadHistoryAround,
+    externalReply,
+  })
+
+  useEffect(() => {
+    if (externalReply !== null) setPane('chat')
+  }, [externalReply])
+
+  const loadImage = useMemo(() => createMobileBotImageLoader(connection, hostDeviceId), [connection, hostDeviceId])
+
+  // 切换 Bot 时按 `bot:${botId}` 严格就地重置所有局部状态（无卸载重建），并触发 120ms 方向微过渡
   useEffect(() => {
     if (prevDraftKeyRef.current !== draftKey) {
       prevDraftKeyRef.current = draftKey
-      setDraft(readChatDraft(draftKey))
-      setPane('chat')
-      setMenuOpen(false)
-      setClearConfirmOpen(false)
-      images.clear()
+      setDraft(readChatDraft(draftKey)); setPane('chat'); setDisplayMounted(false)
+      customPane.resetForBotSwitch(botId)
+      setMenuOpen(false); setClearConfirmOpen(false); setLightbox(null); setSending(false)
+      filePreview.close(); images.clear()
+      if (props.switchDirection === 'up' || props.switchDirection === 'down') {
+        enterFlipRef.current = !enterFlipRef.current
+        setEnterAnim(`m-ws-enter-${props.switchDirection}-${enterFlipRef.current ? 'a' : 'b'}`)
+      }
       return
     }
     writeChatDraft(draftKey, draft)
-  }, [draft, draftKey])
+  }, [botId, draft, draftKey])
 
   // 接收待办页预填草稿（安全追加，绝不自动发送）
   useEffect(() => {
@@ -148,45 +303,114 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     window.setTimeout(() => composerRef.current?.focus(), 10)
   }, [botId, props.onConsumeForwardPrefill, props.pendingForwardPrefill])
 
-  // 加载 Flows
-  const reloadFlows = useCallback(async () => {
-    if (!online || connection?.bot?.listFlows === undefined) return
-    try {
-      const res = await connection.bot.listFlows(botId)
-      setFlows(res.flows)
-      setFlowRuns(res.recentRuns)
-    } catch {
-      // 静默降级至 session.crons
-    }
-  }, [botId, connection, online])
+  const { flows, flowRuns, runFlowNow: handleRunFlowNow } = useMobileBotFlows({
+    botId,
+    connection,
+    online,
+    runAction: session.runAction,
+    onToast,
+  })
 
-  useEffect(() => {
-    void reloadFlows()
-  }, [reloadFlows])
-
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el && pane === 'chat') {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [pane, session.entries.length, session.streamingText])
-
-  const effectiveConfirmations = useMemo(() => {
-    const fromBoard = session.board?.pendingTaskConfirmations
-    if (fromBoard !== undefined && fromBoard.length > 0) return fromBoard
-    return props.fallbackConfirmations ?? []
-  }, [props.fallbackConfirmations, session.board?.pendingTaskConfirmations])
-
-  const confirmBatch = useMemo(
-    () => classifyHostAttentionBatchAction(effectiveConfirmations),
-    [effectiveConfirmations],
-  )
-  const pendingConfirmCount =
-    confirmBatch.explicit.length + confirmBatch.prefill.length + confirmBatch.blockedCount
+  const { botScopedChatsByDevice, taskStats } = useMemo(() => {
+    const merged = mergeBotBoardTasksIntoMobileChats(props.chatsByDevice ?? {}, session.board?.activeTasks, bot, allBots)
+    const scoped = filterMobileChatsForBot(merged, bot, allBots)
+    return { botScopedChatsByDevice: scoped, taskStats: summarizeMobileBotTasks(scoped) }
+  }, [allBots, bot, props.chatsByDevice, session.board?.activeTasks])
 
   const isRunning = online && session.summary?.turnState === 'running'
-  const hasContextToClear =
-    session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+  const ready = online && props.canWrite
+  const actionDisabled = !ready || session.loading || session.busyAction || session.unsupported
+  const hasContextToClear = session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+
+  const focusComposer = useCallback(() => {
+    window.setTimeout(() => composerRef.current?.focus(), 10)
+  }, [])
+  const openChatPane = useCallback(() => setPane('chat'), [])
+
+  const decisions = useMobileBotDecisions({
+    connection,
+    adaptedConn,
+    hostDeviceId,
+    scope: BOT_DEVICE_SCOPE,
+    online,
+    canWrite: props.canWrite,
+    isRunning,
+    sending,
+    setSending,
+    session,
+    fallbackConfirmations: props.fallbackConfirmations,
+    bridge,
+    pinToBottom: scroll.pinToBottom,
+    startReply: reply.startReply,
+    setDraft,
+    openChatPane,
+    focusComposer,
+    onToast,
+  })
+
+  useMobileBotNotificationFocus({
+    ...(props.focusReportSeq !== undefined ? { focusReportSeq: props.focusReportSeq } : {}),
+    ...(props.focusConfirmationId !== undefined ? { focusConfirmationId: props.focusConfirmationId } : {}),
+    ...(props.focusNonce !== undefined ? { focusNonce: props.focusNonce } : {}),
+    loading: session.loading,
+    entries: session.entries,
+    confirmations: decisions.effectiveConfirmations,
+    onOpenChatPane: openChatPane,
+    onJumpToSeq: reply.jumpToSeq,
+  })
+
+  const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
+    () => (session.board != null ? new Set(session.board.activeTasks.map(t => t.chatId)) : undefined),
+    [session.board],
+  )
+  const triggerContext = useMemo(
+    () => buildMobileBotTriggerContext({ session, hostDeviceId, actionDisabled, onOpenTask: props.onOpenTask, onToast }),
+    [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
+  )
+
+  const handleStopTask = useCallback(async (chatId: string, targetDeviceId?: string): Promise<void> => {
+    if (connection === null) return
+    try {
+      await connection.interruptChat(targetDeviceId ?? hostDeviceId, chatId)
+      onToast('已发送停止指令')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '停止任务失败')
+    }
+  }, [connection, hostDeviceId, onToast])
+
+  const handleSelectModel = useCallback((modelSelection: HostAgentModelSelection): void => {
+    if (adaptedConn === null) return
+    void session.runAction(async isStillCurrent => {
+      const res = await adaptedConn.hostAgent.configure(hostDeviceId, { scope: BOT_DEVICE_SCOPE, modelSelection })
+      if (isStillCurrent()) session.setSummary(res.summary)
+    }, '已更新模型')
+  }, [adaptedConn, hostDeviceId, session])
+
+  const handleCompress = useCallback((): void => {
+    if (adaptedConn === null) return
+    void session.runAction(async isStillCurrent => {
+      const res = await adaptedConn.hostAgent.compress(hostDeviceId, BOT_DEVICE_SCOPE)
+      if (!isStillCurrent()) return
+      session.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
+      onToast(`已压缩上下文，当前约 ${formatTokenCount(res.compression.estimatedTokens)} tokens`)
+    })
+  }, [adaptedConn, hostDeviceId, onToast, session])
+
+  const handleContinueTurn = useCallback(async (stopKind: HostAgentStopKind, entrySeq?: number): Promise<void> => {
+    if (!ready || adaptedConn === null || sending) return
+    if (isRunning && !session.queueSupported) return
+    const qKey = entrySeq !== undefined ? continueQueueKey(entrySeq) : undefined
+    if (qKey !== undefined && decisions.queuedIds.has(qKey)) return
+    scroll.pinToBottom()
+    const opts = buildQuickQueueSendOptions(session.queueSupported)
+    await session.runAction(async () => {
+      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, continuePromptForStopKind(stopKind), undefined, undefined, opts)
+      if (res?.outcome === 'queued') {
+        if (qKey !== undefined && opts !== undefined) decisions.markQueued(qKey, opts.clientMessageId)
+        onToast(CHAT_UI.sendQueued)
+      }
+    })
+  }, [adaptedConn, decisions, hostDeviceId, isRunning, onToast, ready, scroll, sending, session])
 
   const handleRequestClear = useCallback((): void => {
     setMenuOpen(false)
@@ -211,418 +435,214 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       writeChatDraft(draftKey, '')
     }
     images.clear()
+    reply.clearReply()
     bridge.haptic('light')
     onToast('已清空会话上下文')
   }
 
-  const handleSend = async (): Promise<void> => {
+  const handleSend = async (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> => {
     const text = draft.trim()
-    if (images.attachments.length === 0 && isClearCommand(text)) {
-      handleRequestClear()
-      return
-    }
-    if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) {
-      return
-    }
-    if (images.uploading) {
-      onToast('图片正在上传，请稍候…')
-      return
-    }
-    setSending(true)
+    if (images.attachments.length === 0 && isClearCommand(text)) { handleRequestClear(); return false }
+    if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) return false
+    if (images.uploading) { onToast('图片正在上传，请稍候…'); return false }
+    const originBotId = botId
+    setSending(true); scroll.pinToBottom()
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
-      await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments)
-      setDraft('')
+      const replyContext = reply.replyTo ?? undefined
+      const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
+      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments, replyContext, opts)
+      if (delivery !== undefined) {
+        if (res.outcome === 'queued') onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+        else if (res.outcome === 'steered') onToast(CHAT_UI.sendSteerQueued)
+      }
       writeChatDraft(draftKey, '')
-      images.clear()
+      if (botIdRef.current === originBotId) { setDraft(''); images.clear(); reply.clearReply() }
       bridge.haptic('light')
+      return true
     } catch (err) {
       onToast(err instanceof Error ? err.message : '发送失败')
+      return false
     } finally {
-      setSending(false)
-    }
-  }
-
-  const handleConfirmRecommendedAll = async (): Promise<void> => {
-    if (!online || adaptedConn === null || confirmBusy || confirmBatch.explicit.length === 0) return
-    setConfirmBusy(true)
-    try {
-      for (const { item, action } of confirmBatch.explicit) {
-        await adaptedConn.hostAgent.send(
-          hostDeviceId,
-          BOT_DEVICE_SCOPE,
-          action.prompt,
-          undefined,
-          buildConfirmationReplyContext(item),
-        )
-      }
-      bridge.haptic('success')
-      onToast(`已按推荐确认 ${confirmBatch.explicit.length} 项`)
-      await session.reloadAll()
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : '推荐确认发送失败')
-    } finally {
-      setConfirmBusy(false)
+      if (botIdRef.current === originBotId) setSending(false)
     }
   }
 
   const handlePrefillFromChild = useCallback((text: string) => {
     setDraft(prev => mergeForwardDraft(prev, text).nextDraft)
     setPane('chat')
-    window.setTimeout(() => composerRef.current?.focus(), 10)
-  }, [])
+    focusComposer()
+  }, [focusComposer])
 
-  const handleRunFlowNow = useCallback(
-    async (flowId: string): Promise<void> => {
-      if (!online || connection?.bot?.runFlowNow === undefined) return
-      await session.runAction(async () => {
-        const res = await connection.bot.runFlowNow(botId, flowId)
-        await reloadFlows()
-        onToast(
-          res.accepted === false || res.run.status === 'skipped'
-            ? (res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发')
-            : '已在后台启动 Flow',
-        )
-      })
-    },
-    [botId, connection, onToast, online, reloadFlows, session],
-  )
+  const handleQuoteTask = useCallback((replyTo: HostAgentReplyContext) => {
+    reply.startReply(replyTo)
+    setPane('chat')
+    focusComposer()
+    bridge.haptic('light')
+    onToast(`已引用任务「${replyTo.taskRef?.title ?? '任务'}」`)
+  }, [bridge, focusComposer, onToast, reply])
 
-  const switchableBots = useMemo(
-    () => allBots.filter(b => b.archived !== true),
-    [allBots],
-  )
-
-  const hostName = hostDevice?.hostname ?? (hostDeviceId || '未知节点')
+  const messageListProps = buildMobileBotMessageListProps({
+    title: bot?.name ?? botId,
+    hostDevice,
+    hostDeviceId,
+    online,
+    ready,
+    isRunning,
+    connection,
+    session,
+    olderSentinelRef: scroll.olderSentinelRef,
+    onTriggerLoadOlder: scroll.triggerLoadOlder,
+    activeTaskIds,
+    triggerContext, confirmationActions: decisions.confirmationActions, queuedIds: decisions.queuedIds,
+    highlightedSeq: reply.highlightedSeq,
+    onReplyToEntry: reply.replyToEntry,
+    onJumpToSeq: seq => void reply.jumpToSeq(seq),
+    onOpenTask: props.onOpenTask,
+    onStopTask: handleStopTask,
+    onContinueTurn: handleContinueTurn,
+    loadImage,
+    onOpenFile: filePreview.openFile,
+    onPreviewImage: (url, path) => setLightbox({ url, path }),
+  })
 
   return (
     <div
-      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      className={`m-workspace${enterAnim ? ` ${enterAnim}` : ''}`}
       data-testid="mobile-bot-workspace"
+      data-switch-dir={props.switchDirection ?? undefined}
     >
-      <header className="m-appbar">
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="返回"
-          data-testid="mobile-bot-workspace-back"
-          onClick={props.onBack}
-        >
-          ←
-        </button>
-
-        <button
-          type="button"
-          className="m-bot-switcher"
-          data-testid="mobile-bot-switcher-btn"
-          onClick={() => setSwitcherOpen(true)}
-        >
-          <span>{botIcon(bot)}</span>
-          <span className="m-bot-switcher-name">{bot?.name ?? botId}</span>
-          <span className="muted" style={{ fontSize: 11 }}>
-            ▾
-          </span>
-        </button>
-
-        <div style={{ flex: 1 }} />
-        <StatusDot tone={offline ? 'off' : isRunning ? 'warn' : 'ok'} />
-        <span className="muted small">{offline ? '离线' : isRunning ? '运行中' : '在线'}</span>
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="更多操作"
-          data-testid="mobile-bot-menu-btn"
-          disabled={!online || !props.canWrite}
-          onClick={() => setMenuOpen(true)}
-        >
-          ⋯
-        </button>
-      </header>
-
-      <div className="m-segmented m-segmented-2" role="tablist" aria-label="Bot 工作区视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={pane === 'chat'}
-          className={pane === 'chat' ? 'active' : undefined}
-          data-testid="mobile-bot-seg-chat"
-          onClick={() => setPane('chat')}
-        >
-          💬 对话
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={pane === 'display'}
-          className={pane === 'display' ? 'active' : undefined}
-          data-testid="mobile-bot-seg-display"
-          onClick={() => setPane('display')}
-        >
-          🧩 展示区
-        </button>
-      </div>
-
-      {pane === 'chat' ? (
-        <>
-          <div ref={scrollRef} className="m-scroll" data-testid="mobile-bot-chat-scroll">
-            {session.hasMore ? (
-              <div style={{ textAlign: 'center', marginBottom: 10 }}>
-                <Button
-                  size="sm"
-                  loading={session.loadingOlder}
-                  onClick={() => void session.loadOlderHistory()}
-                >
-                  加载更早消息
-                </Button>
-              </div>
-            ) : null}
-
-            {session.entries.length === 0 && !session.streamingText ? (
-              <div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>
-                {offline
-                  ? `宿主节点（${hostName}）当前离线，可预填草稿待上线后发送。`
-                  : session.loading
-                    ? '正在同步 Bot 会话…'
-                    : `与「${bot?.name ?? botId}」开始对话。`}
-              </div>
-            ) : (
-              session.entries.map(entry => {
-                if (entry.kind === 'user') {
-                  return (
-                    <div key={entry.seq} className="m-msg-user">
-                      <div className="m-msg-bubble user">{entry.text}</div>
-                    </div>
-                  )
-                }
-                if (entry.kind === 'assistant') {
-                  return (
-                    <div key={entry.seq} className="m-msg-assistant">
-                      <div className="m-msg-bubble assistant m-md">
-                        <MarkdownView text={entry.text} />
-                      </div>
-                    </div>
-                  )
-                }
-                return null
-              })
-            )}
-
-            {session.streamingText ? (
-              <div className="m-msg-assistant">
-                <div className="m-msg-bubble assistant m-md">
-                  <MarkdownView text={session.streamingText} />
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {pendingConfirmCount > 0 ? (
-            <div className="m-interaction-dock" data-testid="mobile-bot-confirm-dock">
-              <div className="m-card-row" style={{ marginBottom: 6 }}>
-                <StatusDot tone="warn" />
-                <strong style={{ fontSize: 13, flex: 1 }}>
-                  待确认事项 ({pendingConfirmCount})
-                </strong>
-              </div>
-              {confirmBatch.blockedCount > 0 && confirmBatch.explicit.length === 0 ? (
-                <div className="muted small" data-testid="mobile-bot-confirm-blocked">
-                  含污点或高危待确认项，禁止一键直发，请审阅后在下方手动回复。
-                </div>
-              ) : null}
-              <div className="m-inline-actions">
-                {confirmBatch.explicit.length > 0 && props.canWrite && online ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    data-testid="mobile-bot-confirm-all-btn"
-                    loading={confirmBusy}
-                    disabled={confirmBusy}
-                    onClick={() => void handleConfirmRecommendedAll()}
-                  >
-                    ✓ 全部按推荐确认
-                    {confirmBatch.explicit.length > 1 ? ` (${confirmBatch.explicit.length})` : ''}
-                  </Button>
-                ) : null}
-                {confirmBatch.prefill.length > 0 ? (
-                  <Button
-                    size="sm"
-                    data-testid="mobile-bot-confirm-prefill-btn"
-                    onClick={() => handlePrefillFromChild(confirmBatch.prefill[0]!.action.prompt)}
-                  >
-                    预填确认草稿
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          {images.images.length > 0 ? (
-            <div className="m-attach-strip" data-testid="mobile-bot-attach-strip">
-              {images.images.map(img => (
-                <div key={img.id} className="m-attach-chip">
-                  <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
-                  <span className="m-attach-name">{img.name}</span>
-                  <button
-                    type="button"
-                    aria-label="移除附件"
-                    onClick={() => images.remove(img.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="m-composer">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={IMAGE_ACCEPT}
-              multiple
-              style={{ display: 'none' }}
-              data-testid="mobile-bot-image-input"
-              onChange={e => {
-                const files = Array.from(e.target.files ?? [])
-                if (files.length > 0) images.add(files)
-                e.target.value = ''
-              }}
-            />
-            <button
-              type="button"
-              className="m-icon-btn"
-              aria-label="添加图片附件"
-              data-testid="mobile-bot-attach-btn"
-              disabled={!online || !props.canWrite}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              📷
-            </button>
-            <textarea
-              ref={composerRef}
-              rows={1}
-              aria-label="Bot 对话输入框"
-              data-testid="mobile-bot-composer-input"
-              placeholder={offline ? '宿主离线，可先编写草稿…' : `向 ${bot?.name ?? botId} 发送指令…`}
-              value={draft}
-              onChange={e => setDraft(e.target.value)}
-              onKeyDown={e => {
-                if (e.nativeEvent.isComposing) return
-                if (e.key === 'Enter' && !e.shiftKey && images.attachments.length === 0 && isClearCommand(draft)) {
-                  e.preventDefault()
-                  handleRequestClear()
-                }
-              }}
-            />
-            {isRunning ? (
-              <Button
-                size="sm"
-                variant="danger"
-                loading={session.aborting}
-                onClick={() => void session.abortTurn()}
-              >
-                停止
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                data-testid="mobile-bot-send-btn"
-                loading={sending}
-                disabled={
-                  !online ||
-                  !props.canWrite ||
-                  (draft.trim() === '' && images.attachments.length === 0)
-                }
-                onClick={() => void handleSend()}
-              >
-                发送
-              </Button>
-            )}
-          </div>
-        </>
-      ) : bot !== undefined ? (
-        <MobileBotDisplayPane
-          bot={bot}
-          allBots={allBots}
-          devices={props.devices}
-          projects={props.projects}
-          connection={connection}
-          online={online}
-          canWrite={props.canWrite}
-          board={session.board}
-          crons={session.crons}
-          flows={flows}
-          flowRuns={flowRuns}
-          busyAction={session.busyAction}
-          {...(props.ideaRefreshNonce !== undefined
-            ? { ideaRefreshNonce: props.ideaRefreshNonce }
-            : {})}
-          onPrefillChat={handlePrefillFromChild}
-          onOpenTask={props.onOpenTask}
-          onOpenQuickIdea={props.onOpenQuickIdea}
-          onRunFlowNow={handleRunFlowNow}
-          onToast={onToast}
-        />
-      ) : (
-        <div className="m-scroll">
-          <div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>
-            未找到该 Bot 定义（{botId}）。
-          </div>
-        </div>
-      )}
-
-      <MobileBotActionSheets
-        menuOpen={menuOpen}
-        clearConfirmOpen={clearConfirmOpen}
-        isRunning={isRunning}
-        clearing={session.clearing}
-        onCloseMenu={() => setMenuOpen(false)}
-        onRequestClear={handleRequestClear}
-        onCloseClearConfirm={() => setClearConfirmOpen(false)}
-        onConfirmClear={() => void handleConfirmClear()}
+      <MobileBotWorkspaceHeader
+        bot={bot} botId={botId} offline={offline} isRunning={isRunning} online={online}
+        canWrite={props.canWrite} pane={pane} pendingConfirmCount={decisions.totalPendingCount}
+        taskPendingApprovalCount={taskStats.pendingApprovalCount} taskActiveCount={taskStats.activeCount}
+        hasCustomPages={customPane.hasCustomPages} customPagesHasBadge={customPane.customPagesHasBadge}
+        {...(session.summary?.resolvedModel !== undefined ? { resolvedModel: session.summary.resolvedModel } : {})}
+        {...(props.showBack !== undefined ? { showBack: props.showBack } : {})}
+        {...(props.onBack !== undefined ? { onBack: props.onBack } : {})}
+        onOpenMenu={() => setMenuOpen(true)} onOpenPane={openPane}
       />
 
-      <MobileBottomSheet
-        open={switcherOpen}
-        title="快速切换 Bot"
-        onClose={() => setSwitcherOpen(false)}
+      <div
+        ref={viewportRef}
+        className="m-swipe-viewport"
+        data-testid="mobile-bot-pane-stage"
+        data-active-pane={pane}
+        data-swipe-dragging={swipe.dragging ? 'true' : undefined}
+        {...swipe.bind}
       >
-        <div data-testid="mobile-bot-switcher-sheet">
-          {switchableBots.map(item => {
-            const itemOffline = offlineBotIds.has(item.id)
-            const summary = botSummaries[item.id]
-            const pending =
-              (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
-            const active = item.id === botId
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`m-card${active ? ' active-outline' : ''}`}
-                data-testid={`mobile-bot-switch-item-${item.id}`}
-                onClick={() => {
-                  setSwitcherOpen(false)
-                  if (!active) props.onSwitchBot(item.id)
-                }}
-              >
-                <div className="m-card-row">
-                  <span>{botIcon(item)}</span>
-                  <StatusDot tone={itemOffline ? 'off' : pending > 0 ? 'warn' : 'ok'} />
-                  <span className="m-card-title">{item.name}</span>
-                  {pending > 0 ? <span className="m-badge">{pending}</span> : null}
-                  {active ? <span className="muted small">当前</span> : null}
+        <div
+          ref={trackRef}
+          className={`m-swipe-track${swipe.dragging ? ' dragging' : ''}`}
+          data-testid="mobile-bot-swipe-track"
+          style={{ transform: swipe.trackTransform }}
+        >
+          <section className="m-swipe-pane" aria-hidden={pane !== 'chat'} data-testid="mobile-bot-pane-chat-slot">
+            <MobileBotChatPane
+              visible={pane === 'chat'} botLabel={bot?.name ?? botId} offline={offline} online={online}
+              canWrite={props.canWrite} isRunning={isRunning} aborting={session.aborting} sending={sending}
+              messageListProps={messageListProps}
+              decisionDockProps={{
+                pendingDecisions: decisions.pendingDecisions, confirmations: decisions.effectiveConfirmations,
+                confirmBatch: decisions.confirmBatch, pendingConfirmCount: decisions.pendingConfirmCount,
+                canWrite: props.canWrite, online, isRunning, queueSupported: session.queueSupported,
+                queuedIds: decisions.queuedIds, confirmBusy: decisions.confirmBusy,
+                confirmingItemId: decisions.confirmingItemId, busyDecisionKey: decisions.busyDecisionKey,
+                onApproveDecision: decisions.handleApproveDecision, onAnswerDecision: decisions.handleAnswerDecision,
+                onCancelDecision: decisions.handleCancelDecision, onConfirmSingle: decisions.handleConfirmSingle,
+                onConfirmRecommendedAll: () => void decisions.handleConfirmRecommendedAll(),
+                onPrefillConfirm: decisions.handlePrefillConfirmation, onReplyConfirm: decisions.handleReplyConfirmation,
+                onOpenTask: props.onOpenTask,
+              }}
+              scrollRef={scroll.listRef} onScroll={scroll.handleScroll} showJumpBottom={scroll.showJumpBottom}
+              unreadCount={scroll.unreadCount} onJumpToBottom={scroll.jumpToBottom} draft={draft}
+              replyTo={reply.replyTo} availableTasks={session.board?.activeTasks ?? []}
+              images={images.images} hasAttachments={images.attachments.length > 0}
+              queue={session.queue} queueSupported={session.queueSupported}
+              fileInputRef={fileInputRef} composerRef={composerRef}
+              onCancelReply={reply.clearReply} onJumpToReplySeq={seq => void reply.jumpToSeq(seq)}
+              onChangeReplyTask={reply.changeReplyTask} onAddImages={files => images.add(files)}
+              onRemoveImage={id => images.remove(id)} onDraftChange={setDraft}
+              onRequestClear={handleRequestClear} onAbortTurn={() => void session.abortTurn()}
+              onSend={handleSend} onQueueEdit={session.queueEdit}
+            />
+          </section>
+
+          <section className="m-swipe-pane" aria-hidden={pane !== 'display'} data-testid="mobile-bot-pane-display-slot">
+            {displayMounted || pane === 'display' ? (
+              <div className="m-bot-pane" data-testid="mobile-bot-pane-display">
+                {bot !== undefined ? (
+                  <MobileBotDisplayPane
+                    bot={bot} allBots={allBots} devices={props.devices} projects={props.projects}
+                    chatsByDevice={botScopedChatsByDevice} connection={connection} connectionOpen={connectionOpen}
+                    online={online} canWrite={props.canWrite}
+                    {...(props.now !== undefined ? { now: props.now } : {})}
+                    board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns} busyAction={session.busyAction}
+                    {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+                    {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+                    {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
+                    {...(props.ideaRefreshNonce !== undefined ? { ideaRefreshNonce: props.ideaRefreshNonce } : {})}
+                    onPrefillChat={handlePrefillFromChild}
+                    onOpenChat={(deviceId, chat) => (props.onOpenChat !== undefined ? props.onOpenChat(deviceId, chat) : props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId))}
+                    onOpenTask={props.onOpenTask} onQuoteTask={handleQuoteTask}
+                    {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
+                    {...(props.onQuickApproveChat !== undefined ? { onQuickApproveChat: props.onQuickApproveChat } : {})}
+                    onOpenQuickIdea={props.onOpenQuickIdea} onRunFlowNow={handleRunFlowNow}
+                    onReloadBoard={() => session.reloadAll()}
+                    {...(props.onRefreshChats !== undefined ? { onRefreshChats: props.onRefreshChats } : {})}
+                    onToast={onToast}
+                  />
+                ) : (
+                  <div className="m-scroll"><div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>未找到该 Bot 定义（{botId}）。</div></div>
+                )}
+              </div>
+            ) : null}
+          </section>
+
+          {customPane.hasCustomPages ? (
+            <section className="m-swipe-pane" aria-hidden={pane !== 'custom'} data-testid="mobile-bot-pane-custom-slot">
+              {customPane.customMounted || pane === 'custom' ? (
+                <div className="m-bot-pane" data-testid="mobile-bot-pane-custom">
+                  {bot !== undefined ? (
+                    <MobileBotCustomPagesPane
+                      bot={bot} allBots={allBots} projects={props.projects} connection={connection} online={online}
+                      board={session.board} crons={session.crons} flows={flows}
+                      uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}
+                      onSelectPage={customPane.selectCustomPage} hidden={pane !== 'custom'}
+                      edgeBackBind={swipe.edgeBackBind} edgeHandleRef={swipe.edgeHandleRef} externalSwipe={swipe.externalSwipe}
+                      onBackToOverview={() => openPane('display')}
+                      onPrefillChat={handlePrefillFromChild} onOpenTask={props.onOpenTask} onRunFlowNow={handleRunFlowNow}
+                    />
+                  ) : null}
                 </div>
-                <div className="m-card-meta">
-                  <span>{item.kind === 'starhive' ? 'Starhive 主助手' : '场景助手'}</span>
-                  <span>·</span>
-                  <span>{itemOffline ? '离线' : '在线'}</span>
-                </div>
-              </button>
-            )
-          })}
+              ) : pane === 'display' && swipe.dragging && swipe.dragDirection === 'left' ? (
+                <MobileBotCustomPageSkeleton page={customPane.resolvedCustomPage} />
+              ) : null}
+            </section>
+          ) : null}
         </div>
-      </MobileBottomSheet>
+      </div>
+
+      <MobileBotActionSheets
+        menuOpen={menuOpen} clearConfirmOpen={clearConfirmOpen} isRunning={isRunning}
+        clearing={session.clearing} models={session.models}
+        {...(session.summary?.modelSelection !== undefined ? { modelSelection: session.summary.modelSelection } : {})}
+        {...(session.summary?.resolvedModel !== undefined ? { resolvedModel: session.summary.resolvedModel } : {})}
+        {...(session.summary?.compression !== undefined ? { compression: session.summary.compression } : {})}
+        busyAction={session.busyAction}
+        onSelectModel={handleSelectModel} onCompress={handleCompress}
+        onOpenQuickIdea={() => props.onOpenQuickIdea(botId)}
+        onCloseMenu={() => setMenuOpen(false)} onRequestClear={handleRequestClear}
+        onCloseClearConfirm={() => setClearConfirmOpen(false)} onConfirmClear={() => void handleConfirmClear()}
+      />
+
+      <MobileFilePreviewLayer
+        connection={connection} connectionOpen={online} deviceId={hostDeviceId}
+        target={filePreview.active ?? null} canGoBack={filePreview.canGoBack}
+        loadImage={loadImage} onOpenFile={filePreview.openFile}
+        onGoBack={filePreview.goBack} onClose={filePreview.close} onToast={onToast}
+      />
+      <MobileChatLightbox lightbox={lightbox} onClose={() => setLightbox(null)} />
     </div>
   )
 }

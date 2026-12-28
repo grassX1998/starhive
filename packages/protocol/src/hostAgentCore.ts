@@ -342,6 +342,7 @@ export type HostAgentToolCallInfo = z.infer<typeof hostAgentToolCallInfoSchema>
 export const HOST_AGENT_STOP_KINDS = [
   'normal',
   'max_steps',
+  'budget_exceeded',
   'loop_broken',
   'max_tokens',
   'empty_fallback',
@@ -359,6 +360,8 @@ export const hostAgentUsageSchema = z
     steps: z.number().int().positive().optional(),
     /** 本轮末步 LLM 请求的上下文输入 Token 数（含缓存读取）。 */
     lastInputTokens: z.number().int().nonnegative().optional(),
+    /** 本轮墙钟总耗时（毫秒）。 */
+    durationMs: z.number().int().nonnegative().optional(),
   })
   .strict()
 
@@ -395,12 +398,14 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       kind: z.literal('assistant'),
       text: z.string().max(64_000),
       reasoning: z.string().max(32_000).optional(),
-      toolCalls: z.array(hostAgentToolCallInfoSchema).max(64).optional(),
+      toolCalls: z.array(hostAgentToolCallInfoSchema).max(128).optional(),
       usage: hostAgentUsageSchema.optional(),
       origin: z.enum(['user', 'event']),
       relatedTasks: z.array(hostAgentTaskRefSchema).max(16).optional(),
       /** 本轮收尾状态（缺省或 normal 表示正常结束；非 normal 供前端温和提示并支持一键继续）。 */
       stopKind: hostAgentStopKindSchema.optional(),
+      /** 可选：非 normal 终止原因细分说明（如耗时/有效 Token 预算超限、换参停滞或连续空结果等）。 */
+      stopDetail: z.string().max(240).optional(),
     })
     .strict(),
   z

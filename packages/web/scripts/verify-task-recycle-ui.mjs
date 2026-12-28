@@ -30,7 +30,6 @@ const DEVICE = {
   caps: ['fs', 'git', 'chat'],
   engines: {
     agy: { status: 'ready', activeVersion: '1.0.0' },
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
   },

@@ -176,7 +176,7 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
     await writeChatMeta(root, {
       chatId: 'task-bot-a',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: proj,
       projectPath: proj,
@@ -452,4 +452,34 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
     expect(requests).toEqual([{ deviceId: 'peer-a', op: 'hostAgent.remote.board' }])
     expect(devices.find(d => d.deviceId === 'peer-a')?.managedProjectsCount).toBe(1)
   })
+
+  it.each(['notifyBoardMutated', 'onTaskArchived', 'onTaskCopyApplied'] as const)(
+    'broadcasts state_board when %s is invoked',
+    async method => {
+      const root = makeRoot(`starhive-board-mut-${method}-`)
+      const events: string[] = []
+      const manager = new HostAgentManager({
+        brokerRoot: root,
+        hostname: 'self-host',
+        getChat: () => ({ dispatch: async () => ({}) } as unknown as ChatManager),
+        listManagedProjects: () => [],
+        listLlmModels: () => [],
+        resolveLlmRoute: () => ({ ok: false, reason: 'none' }),
+        publishEvent: body => {
+          events.push(body.event.type)
+          return true
+        },
+        broadcastDebounceMs: 20,
+        logger: silentLogger,
+      })
+
+      if (method === 'notifyBoardMutated') manager.notifyBoardMutated()
+      else if (method === 'onTaskArchived') manager.onTaskArchived('chat-archived-1')
+      else manager.onTaskCopyApplied('chat-copy-1')
+
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(events).toContain('state_board')
+      manager.stop()
+    },
+  )
 })

@@ -327,7 +327,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     // 2. 重叠领地本机 inplace 锁冲突时，BotManager 附带占用方 Bot 名称
     await writeChatMeta(nasDir, {
       chatId: 'chat-holder',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       title: 'Backup NAS',
       cwd: '/srv/infra',
@@ -367,6 +367,64 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       }),
     ).rejects.toThrow(/NAS 管家/)
 
+    // 2b. autoRecycleWorktree=true 时在 createTask 阶段提前透传 cronScout / cronActionMode
+    const spyCreateTask = vi.fn(async (_input: Record<string, unknown>) => ({
+      chatId: 'chat-cron-scout',
+      projectPath: '/srv/infra',
+      workspaceMode: 'worktree',
+    }))
+    const scoutManager = new BotManager({
+      brokerRoot: nasDir,
+      selfDeviceId: 'nas-box',
+      hostname: 'nas-box',
+      registry: new WorkspaceBotRegistryService(nasWs),
+      getLocalTaskBridge: () => ({ createTask: spyCreateTask }) as unknown as HostTaskBridge,
+      getPeerPool: () => null,
+    })
+    await writeChatMeta(nasDir, {
+      chatId: 'chat-cron-scout',
+      engine: 'agy',
+      mode: 'default',
+      kind: 'task',
+      cwd: '/srv/infra',
+      projectPath: '/srv/infra',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as never)
+
+    await scoutManager.dispatchTask({
+      botId: 'bot:scn_nas',
+      targetDeviceId: 'nas-box',
+      projectPath: '/srv/infra',
+      title: 'Daily scout',
+      prompt: 'scan repo',
+      workspaceMode: 'auto',
+      taskIntent: 'explore',
+      autoRecycleWorktree: true,
+      cronActionMode: 'report_only',
+    })
+    expect(spyCreateTask).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        workspaceMode: 'auto',
+        taskIntent: 'explore',
+        cronScout: true,
+        cronActionMode: 'report_only',
+      }),
+    )
+
+    await scoutManager.dispatchTask({
+      botId: 'bot:scn_nas',
+      targetDeviceId: 'nas-box',
+      projectPath: '/srv/infra',
+      title: 'Manual explore',
+      prompt: 'inspect repo',
+      workspaceMode: 'auto',
+      taskIntent: 'explore',
+    })
+    const manualCall = spyCreateTask.mock.calls.at(-1)?.[0]
+    expect(manualCall?.cronScout).toBeUndefined()
+    expect(manualCall?.cronActionMode).toBeUndefined()
+
     // 3. wsl 宿主只列出托管在 ivo-wsl 上的 Bot（bot:scn_proxy + bot:host:ivo-wsl）
     const wslManager = new BotManager({
       brokerRoot: wslDir,
@@ -405,7 +463,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     const seedBlockedTask = async (chatId: string, title: string, botId?: string) => {
       await writeChatMeta(brokerRoot, {
         chatId,
-        engine: 'claude',
+        engine: 'agy',
         mode: 'default',
         kind: 'task',
         projectPath,

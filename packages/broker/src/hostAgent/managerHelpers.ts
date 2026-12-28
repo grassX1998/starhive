@@ -7,6 +7,7 @@ import type { Logger } from '../log.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { captureHostTranscriptDigest } from '../telemetry/sessionDigest.js'
 import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
@@ -421,6 +422,7 @@ export function forwardRemoteStatusToDeviceHost(
             )
           : false
       if (res.boardChanged || clearedStalePrMerge) {
+        if (clearedStalePrMerge) deps.taskBridge.invalidateStateBoardCache()
         void deps.broadcastDeviceState().catch(() => undefined)
       }
       const ev = res.event
@@ -445,6 +447,7 @@ export function appendDeviceQueueUserEntry(
     ensureMeta: () => HostAgentMetaRecord
     store: HostAgentStore
     confirmations: TaskConfirmationStore
+    taskBridge: HostTaskBridge
     now: () => Date
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     broadcastDeviceState: () => Promise<void>
@@ -466,6 +469,7 @@ export function appendDeviceQueueUserEntry(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
   if (replyTo?.taskRef !== undefined) {
     deps.confirmations.markReplied(replyTo.taskRef.chatId, entry.seq, nowIso)
+    deps.taskBridge.invalidateStateBoardCache()
     if (broadcastReplied) void deps.broadcastDeviceState()
   }
   return entry.seq
@@ -510,7 +514,9 @@ export async function buildDrainedSteerResult(drained: {
         entry.replyTo.taskRef !== undefined
           ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）`
           : ''
-      parts.push(`【引用回复 #${entry.replyTo.replyToSeq}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
+      const lead =
+        entry.replyTo.replyToSeq !== undefined ? `引用回复 #${entry.replyTo.replyToSeq}` : '引用任务'
+      parts.push(`【${lead}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
     }
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {
@@ -584,6 +590,36 @@ export async function recordExternalAutoArchivedTask(
     summary: await deps.buildSummary(hostMeta, board),
   })
   deps.onAutoArchived?.(input.chatId)
+}
+
+export function captureHostTranscriptBestEffort(input: {
+  brokerRoot: string
+  hostDir: string
+  botId?: string
+  deviceId?: string
+  title?: string
+  homeDir?: string
+  now: Date
+  closed?: boolean
+  sync?: boolean
+}): void {
+  const run = (): void => {
+    try {
+      captureHostTranscriptDigest(input.brokerRoot, {
+        hostDir: input.hostDir,
+        ...(input.botId !== undefined ? { botId: input.botId } : {}),
+        ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+        ...(input.closed === true ? { closed: true } : {}),
+        now: input.now,
+      })
+    } catch {
+      // best-effort telemetry capture
+    }
+  }
+  if (input.sync === true) run()
+  else queueMicrotask(run)
 }
 
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'

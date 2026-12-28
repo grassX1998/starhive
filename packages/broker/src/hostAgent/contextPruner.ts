@@ -4,6 +4,15 @@ import type {
 } from '@starhive/protocol'
 
 import {
+  IMAGE_TOKENS_ESTIMATE,
+  clampSingleText,
+  clampTextToTokenBudget,
+  estimateLlmMessageTokens,
+  estimateTokens,
+  estimateToolsTokens,
+  formatColdArchiveAnchor,
+} from './contextBudget.js'
+import {
   RECENT_FULL_COMPRESSED_SPANS,
   coalesceAdjacentCompressedChunks,
   compactColdSpanSummaryLine,
@@ -13,11 +22,17 @@ import {
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
-  safeSliceChars,
   type CompressionSpan,
 } from './store.js'
 import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
+import { ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
 
+export {
+  IMAGE_TOKENS_ESTIMATE, MAX_ACTIVE_COMPRESSED_SPANS, MAX_ACTIVE_COMPRESSED_TOKENS,
+  TARGET_ACTIVE_COMPRESSED_SPANS, TARGET_ACTIVE_COMPRESSED_TOKENS, computeContextBudgets,
+  computeNextActiveSpanStartSeq, estimateCompressedSpanTokens, estimateLlmMessageTokens,
+  estimateTokens, estimateToolsTokens, formatColdArchiveAnchor, type ActiveSpanWindowDecision,
+} from './contextBudget.js'
 export {
   RECENT_FULL_COMPRESSED_SPANS,
   summarizeDetailToolOutput,
@@ -28,20 +43,19 @@ export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSumma
 export const ACTIVE_WINDOW_TURNS = 8
 export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
-export const CJK_TOKENS_PER_CHAR = 1.2
-const ASCII_TOKENS_PER_CHAR = 0.3
+export const MIN_AUTO_COMPRESS_LARGE_TOKENS = 6_000
+export const MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW = 32
+export const KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW = 8
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
 const MAX_HISTORY_EVENT_CHARS = 320
 const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
-const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 160_000
-const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
-const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
-const IMAGE_TOKENS_ESTIMATE = 256
 
 export interface PruneContextInput {
   systemPrefix: string
   transcript: readonly HostAgentTranscriptEntry[]
   compressions: readonly CompressionSpan[]
+  /** 可选：活跃压缩摘要窗口起始 seq，仅加载 startSeq >= activeSpanStartSeq 的摘要，更早区间折叠为头部固定冷归档锚点。 */
+  activeSpanStartSeq?: number
   liveTailMessage: string
   liveTailImages?: readonly LlmImageBlock[]
   /** 可选：本轮暴露给模型的工具 Schema，用于计入预算估算。 */
@@ -52,6 +66,10 @@ export interface PruneContextInput {
   excludeSeq?: number
   /** 可选：排除当前轮及尚未执行的并发排队消息 seq 集合（保留已完成回复）。 */
   excludeSeqs?: ReadonlySet<number>
+  /** 可选：活跃窗口内按字节级原样重放的 Wire Journal 记录（绕过次轮折叠与 [seq:N] 改写）。 */
+  wireTurns?: readonly MaterializedWireTurn[]
+  /** 可选：活跃窗口图片数超出上限（>4）时触发受控软压缩以推进 epoch。 */
+  wireImageLimitExceeded?: boolean
   softBudgetTokens?: number
   hardBudgetTokens?: number
   archiveDigestCount: number
@@ -66,114 +84,6 @@ export interface PruneContextOutput {
   suggestedCompressRange?: { startSeq: number; endSeq: number }
 }
 
-/** 根据模型 contextWindow 动态计算软/硬水位预算；未声明时回退到默认值。 */
-export function computeContextBudgets(contextWindow?: number): {
-  softBudgetTokens: number
-  hardBudgetTokens: number
-} {
-  if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-    return {
-      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
-      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
-    }
-  }
-  const win = Math.floor(contextWindow)
-  const reserveForOutput = Math.min(4_096, Math.max(1_024, Math.floor(win * 0.2)))
-  const rawHard = Math.min(
-    Math.floor(win * 0.65),
-    Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, win - reserveForOutput),
-    MAX_DYNAMIC_HARD_BUDGET_TOKENS,
-  )
-  const hardBudgetTokens = Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, rawHard)
-  const rawSoft = Math.min(Math.floor(win * 0.4), Math.floor(hardBudgetTokens * 0.65))
-  const softBudgetTokens = Math.min(
-    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft),
-    Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256),
-  )
-  return { softBudgetTokens, hardBudgetTokens }
-}
-
-/** 快速中英混合 Token 估算器（校准 CJK 与全角标点系数至 1.2，避免中文场景长期低估）。 */
-export function estimateTokens(text: string): number {
-  if (text.length === 0) return 0
-  let cjkCount = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if ((code >= 0x2e80 && code <= 0x9fff) || (code >= 0xff00 && code <= 0xffef)) {
-      cjkCount += 1
-    }
-  }
-  const asciiCount = text.length - cjkCount
-  return Math.ceil(cjkCount * CJK_TOKENS_PER_CHAR + asciiCount * ASCII_TOKENS_PER_CHAR) + 4
-}
-
-export function estimateLlmMessageTokens(msg: LlmMessage): number {
-  if (msg.role === 'user') {
-    const imgTokens = (msg.images?.length ?? 0) * IMAGE_TOKENS_ESTIMATE
-    return estimateTokens(msg.content) + imgTokens
-  }
-  if (msg.role === 'user_tool_results') {
-    return msg.results.reduce((sum, item) => sum + estimateTokens(item.content) + 12, 0)
-  }
-  const toolTokens = msg.toolCalls.reduce(
-    (sum, item) => sum + estimateTokens(item.rawInputJson) + 16,
-    0,
-  )
-  return estimateTokens(msg.text) + toolTokens
-}
-
-/** 估算工具定义 Schema 占用的上下文 Token。 */
-export function estimateToolsTokens(tools?: readonly LlmToolDefinition[]): number {
-  if (tools === undefined || tools.length === 0) return 0
-  let total = 0
-  for (const tool of tools) {
-    total +=
-      estimateTokens(tool.name) +
-      estimateTokens(tool.description) +
-      estimateTokens(JSON.stringify(tool.inputSchema)) +
-      16
-  }
-  return total
-}
-
-function safeSliceTailChars(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  const start = text.length - maxChars
-  const first = text.charCodeAt(start)
-  if (first >= 0xdc00 && first <= 0xdfff) {
-    return text.slice(start + 1)
-  }
-  return text.slice(start)
-}
-
-function clampSingleText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text
-  const headLen = Math.floor(maxChars * 0.65)
-  const tailLen = Math.max(0, maxChars - headLen - 40)
-  const headPart = safeSliceChars(text, headLen)
-  const tailPart = safeSliceTailChars(text, tailLen)
-  const omitted = Math.max(0, text.length - headPart.length - tailPart.length)
-  return `${headPart}\n…[中间省略 ${omitted} 字符]…\n${tailPart}`
-}
-
-/** 按 Token 预算循环校准截断，确保全中文等高密度文本也严格满足 estimateTokens <= maxTokens。 */
-function clampTextToTokenBudget(text: string, maxTokens: number): string {
-  if (estimateTokens(text) <= maxTokens) return text
-  let charBudget = Math.max(64, Math.floor((maxTokens - 8) / CJK_TOKENS_PER_CHAR))
-  let candidate = clampSingleText(text, charBudget)
-  for (let i = 0; i < 8 && estimateTokens(candidate) > maxTokens && charBudget > 32; i += 1) {
-    const currentTokens = estimateTokens(candidate)
-    const ratio = maxTokens / Math.max(1, currentTokens)
-    charBudget = Math.max(32, Math.floor(charBudget * ratio * 0.9))
-    candidate = clampSingleText(text, charBudget)
-  }
-  while (estimateTokens(candidate) > maxTokens && candidate.length > 32) {
-    candidate = safeSliceChars(candidate, Math.floor(candidate.length * 0.85))
-  }
-  return candidate
-}
-
 type RenderedChunk = RenderedPrunerChunk
 
 function makeChunk(
@@ -181,54 +91,56 @@ function makeChunk(
   endSeq: number,
   messages: LlmMessage[],
   isCompressed: boolean,
-  isColdIndex?: boolean,
+  isColdAnchor = false,
+  entryCount = 1,
+  isColdIndex = false,
 ): RenderedChunk {
   return {
     startSeq,
     endSeq,
     messages,
     isCompressed,
-    ...(isColdIndex === true ? { isColdIndex: true } : {}),
+    ...(isColdAnchor ? { isColdAnchor: true } : {}),
+    ...(isColdIndex ? { isColdIndex: true } : {}),
+    entryCount: Math.max(1, entryCount),
     tokens: messages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0),
   }
 }
 
-/** 合并相邻同角色消息，严格满足 Anthropic/OpenAI 角色交替约束。 */
-function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessage[] {
-  const out: LlmMessage[] = []
-  for (const msg of messages) {
-    const prev = out[out.length - 1]
-    if (prev !== undefined && prev.role === 'user' && msg.role === 'user') {
-      prev.content = `${prev.content}\n\n${msg.content}`
-      const mergedImages = [...(prev.images ?? []), ...(msg.images ?? [])]
-      if (mergedImages.length > 0) prev.images = mergedImages
-      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
-      continue
-    }
-    if (
-      prev !== undefined &&
-      prev.role === 'assistant' &&
-      msg.role === 'assistant' &&
-      prev.toolCalls.length === 0 &&
-      msg.toolCalls.length === 0
-    ) {
-      prev.text = `${prev.text}\n\n${msg.text}`.trim()
-      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
-      continue
-    }
-    out.push(
-      msg.role === 'user'
-        ? { ...msg }
-        : msg.role === 'assistant'
-          ? { ...msg, toolCalls: [...msg.toolCalls] }
-          : { role: 'user_tool_results', results: [...msg.results] },
-    )
-  }
-  return out
+function buildFoldedRunChunk(run: readonly RenderedChunk[]): RenderedChunk {
+  const startSeq = run[0]!.startSeq
+  const endSeq = run[run.length - 1]!.endSeq
+  const digestLines = run
+    .slice(-6)
+    .map(chunk => {
+      const first = chunk.messages[0]
+      const raw =
+        first?.role === 'user' ? first.content : first?.role === 'assistant' ? first.text : ''
+      return raw.replace(/[\r\n]+/g, ' ').slice(0, 90)
+    })
+    .filter(s => s.length > 0)
+  return makeChunk(
+    startSeq,
+    endSeq,
+    [
+      {
+        role: 'user',
+        content: `[早期对话确定性摘要 seq:${startSeq}-${endSeq}，共 ${run.length} 条] ${digestLines.join(' | ')}`,
+      },
+      {
+        role: 'assistant',
+        text: '已记录。',
+        toolCalls: [],
+      },
+    ],
+    true,
+  )
 }
 
 /**
  * 原地折叠连续的超出活跃窗口未压缩块，严格保持时间顺序单调递增（绝不倒挂）。
+ * 同时兜底高频后台 event Turn：当未压缩区超过条目阈值（32 条）时，即使全属同一 userTurn，
+ * 也保留尾部 8 条，将更早批次原地折叠并生成 suggestedCompressRange。
  */
 function foldOverflowRunsInPlace(
   chunks: readonly RenderedChunk[],
@@ -240,11 +152,10 @@ function foldOverflowRunsInPlace(
   let run: RenderedChunk[] = []
   let suggestedRange: { startSeq: number; endSeq: number } | undefined
 
-  const flushRun = (): void => {
+  const flushRun = (enforceTokenFloor: boolean): void => {
     if (run.length === 0) return
-    const runTokens = run.reduce((sum, c) => sum + c.tokens, 0)
-    // 最小批量门禁：不足 6 条或不足 2,000 tokens 时不折叠，杜绝 1-4 seq 微碎片并保持缓存前缀稳定
-    if (run.length < MIN_AUTO_COMPRESS_ENTRIES || runTokens < MIN_AUTO_COMPRESS_TOKENS) {
+    // 最小批量门禁：按覆盖原始条数或高 Token 体积准入，兼顾 wireTurn 单 chunk 与防微碎片
+    if (!qualifiesForAutoCompress(run, enforceTokenFloor)) {
       folded.push(...run)
       run = []
       return
@@ -254,33 +165,7 @@ function foldOverflowRunsInPlace(
     if (suggestedRange === undefined) {
       suggestedRange = { startSeq, endSeq }
     }
-    const digestLines = run
-      .slice(-6)
-      .map(chunk => {
-        const first = chunk.messages[0]
-        const raw =
-          first?.role === 'user' ? first.content : first?.role === 'assistant' ? first.text : ''
-        return raw.replace(/[\r\n]+/g, ' ').slice(0, 90)
-      })
-      .filter(s => s.length > 0)
-    folded.push(
-      makeChunk(
-        startSeq,
-        endSeq,
-        [
-          {
-            role: 'user',
-            content: `[早期对话确定性摘要 seq:${startSeq}-${endSeq}，共 ${run.length} 条] ${digestLines.join(' | ')}`,
-          },
-          {
-            role: 'assistant',
-            text: '已记录。',
-            toolCalls: [],
-          },
-        ],
-        true,
-      ),
-    )
+    folded.push(buildFoldedRunChunk(run))
     run = []
   }
 
@@ -289,19 +174,64 @@ function foldOverflowRunsInPlace(
     if (!chunk.isCompressed && chunkTurn <= activeCutoffUserTurn) {
       run.push(chunk)
     } else {
-      flushRun()
+      flushRun(true)
       folded.push(chunk)
     }
   }
-  flushRun()
+  flushRun(true)
 
-  return { folded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
+  // 高频后台 event Turn 折叠护栏：未压缩区超过 32 条时，保留尾部 8 条，折叠更早批次
+  const uncompressedIndices: number[] = []
+  for (let i = 0; i < folded.length; i += 1) {
+    if (!folded[i]!.isCompressed) uncompressedIndices.push(i)
+  }
+  if (uncompressedIndices.length <= MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW) {
+    return { folded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
+  }
+
+  const keepFromIdx =
+    uncompressedIndices[uncompressedIndices.length - KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW]!
+  const guarded: RenderedChunk[] = []
+  let overflowRun: RenderedChunk[] = []
+  const flushOverflowRun = (): void => {
+    if (overflowRun.length === 0) return
+    if (!qualifiesForAutoCompress(overflowRun, false)) {
+      guarded.push(...overflowRun)
+      overflowRun = []
+      return
+    }
+    const startSeq = overflowRun[0]!.startSeq
+    const endSeq = overflowRun[overflowRun.length - 1]!.endSeq
+    if (suggestedRange === undefined) {
+      suggestedRange = { startSeq, endSeq }
+    }
+    guarded.push(buildFoldedRunChunk(overflowRun))
+    overflowRun = []
+  }
+  for (let i = 0; i < folded.length; i += 1) {
+    const chunk = folded[i]!
+    if (!chunk.isCompressed && i < keepFromIdx) {
+      overflowRun.push(chunk)
+    } else {
+      flushOverflowRun()
+      guarded.push(chunk)
+    }
+  }
+  flushOverflowRun()
+
+  return { folded: guarded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
 }
 
-function qualifiesForAutoCompress(target: readonly RenderedChunk[]): boolean {
-  if (target.length < MIN_AUTO_COMPRESS_ENTRIES) return false
+function qualifiesForAutoCompress(
+  target: readonly RenderedChunk[],
+  enforceTokenFloor = true,
+): boolean {
+  if (target.length === 0) return false
+  const entries = target.reduce((sum, c) => sum + c.entryCount, 0)
   const tokens = target.reduce((sum, c) => sum + c.tokens, 0)
-  return tokens >= MIN_AUTO_COMPRESS_TOKENS
+  if (tokens >= MIN_AUTO_COMPRESS_LARGE_TOKENS) return true
+  if (entries < MIN_AUTO_COMPRESS_ENTRIES) return false
+  return !enforceTokenFloor || tokens >= MIN_AUTO_COMPRESS_TOKENS
 }
 
 function findFallbackSoftRange(
@@ -322,13 +252,21 @@ function findFallbackSoftRange(
     }
   }
   const uncompressed = chunks.filter(c => !c.isCompressed)
-  if (uncompressed.length > 4) {
-    const target = uncompressed.slice(0, uncompressed.length - 4)
+  let tailEntries = 0
+  let cutIdx = uncompressed.length
+  while (cutIdx > 0 && tailEntries < 4) {
+    cutIdx -= 1
+    tailEntries += uncompressed[cutIdx]!.entryCount
+  }
+  if (cutIdx > 0) {
+    const target = uncompressed.slice(0, cutIdx)
     if (qualifiesForAutoCompress(target)) {
-      return {
-        startSeq: target[0]!.startSeq,
-        endSeq: target[target.length - 1]!.endSeq,
-      }
+      return { startSeq: target[0]!.startSeq, endSeq: target[target.length - 1]!.endSeq }
+    }
+  } else if (uncompressed.length >= 2) {
+    const head = uncompressed.slice(0, -1)
+    if (head.reduce((sum, c) => sum + c.tokens, 0) >= MIN_AUTO_COMPRESS_LARGE_TOKENS) {
+      return { startSeq: head[0]!.startSeq, endSeq: head[head.length - 1]!.endSeq }
     }
   }
   return undefined
@@ -345,8 +283,15 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const softBudget = input.softBudgetTokens ?? DEFAULT_SOFT_BUDGET_TOKENS
   const hardBudget = input.hardBudgetTokens ?? DEFAULT_HARD_BUDGET_TOKENS
   const sortedSpans = [...input.compressions].sort((a, b) => a.startSeq - b.startSeq)
+  const activeSpanStartSeq = Math.max(0, Math.floor(input.activeSpanStartSeq ?? 0))
+  const coldSpans =
+    activeSpanStartSeq > 0 ? sortedSpans.filter(s => s.startSeq < activeSpanStartSeq) : []
+  const activeSpans =
+    activeSpanStartSeq > 0 ? sortedSpans.filter(s => s.startSeq >= activeSpanStartSeq) : sortedSpans
+  const coldEndSeq = coldSpans.length > 0 ? coldSpans[coldSpans.length - 1]!.endSeq : 0
 
   const filteredTranscript = input.transcript.filter(item => {
+    if (coldEndSeq > 0 && item.seq <= coldEndSeq) return false
     if (input.maxHistorySeq !== undefined && item.seq > input.maxHistorySeq) return false
     if (input.excludeSeq !== undefined && item.seq === input.excludeSeq) return false
     if (input.excludeSeqs !== undefined && input.excludeSeqs.has(item.seq)) return false
@@ -365,14 +310,30 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   let prunedToolResults = 0
   const chunks: RenderedChunk[] = []
+  if (coldSpans.length > 0) {
+    const coldStartSeq = coldSpans[0]!.startSeq
+    chunks.push(
+      makeChunk(
+        coldStartSeq,
+        coldEndSeq,
+        [
+          { role: 'user', content: formatColdArchiveAnchor(coldStartSeq, coldEndSeq) },
+          { role: 'assistant', text: '已记录。', toolCalls: [] },
+        ],
+        true,
+        true,
+      ),
+    )
+  }
   const emittedSpanIdx = new Set<number>()
   let spanCursor = 0
-  // 仅最近 RECENT_FULL_COMPRESSED_SPANS 段在 Layer 1 完整展开，更早的历史段折叠为紧凑冷索引（跨轮次字节稳定）
-  const coldSpanCutoffIdx = Math.max(0, sortedSpans.length - RECENT_FULL_COMPRESSED_SPANS)
+  // 未启用锯齿式 activeSpanStartSeq 时，仅完整展开最近 RECENT_FULL_COMPRESSED_SPANS 段，更早历史段折叠为紧凑冷索引
+  const coldIndexCutoffIdx =
+    activeSpanStartSeq === 0 ? Math.max(0, activeSpans.length - RECENT_FULL_COMPRESSED_SPANS) : 0
   const pushSpanChunk = (idx: number, span: CompressionSpan): void => {
     if (emittedSpanIdx.has(idx)) return
     emittedSpanIdx.add(idx)
-    if (idx < coldSpanCutoffIdx) {
+    if (idx < coldIndexCutoffIdx) {
       chunks.push(
         makeChunk(
           span.startSeq,
@@ -382,6 +343,8 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
             { role: 'assistant', text: '已记录。', toolCalls: [] },
           ],
           true,
+          false,
+          1,
           true,
         ),
       )
@@ -395,17 +358,50 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   // 支持调用方通过 readTranscriptSinceSeq 跳过已被连续压缩段覆盖的早期原始行
   const firstTranscriptSeq = filteredTranscript[0]?.seq
-  while (spanCursor < sortedSpans.length && (firstTranscriptSeq === undefined || sortedSpans[spanCursor]!.endSeq < firstTranscriptSeq)) {
-    const span = sortedSpans[spanCursor]!
+  while (spanCursor < activeSpans.length && (firstTranscriptSeq === undefined || activeSpans[spanCursor]!.endSeq < firstTranscriptSeq)) {
+    const span = activeSpans[spanCursor]!
     if (input.maxHistorySeq === undefined || span.endSeq <= input.maxHistorySeq) pushSpanChunk(spanCursor, span)
     spanCursor += 1
   }
 
+  const activeWireTurns = [...(input.wireTurns ?? [])]
+    .filter(wt => {
+      if (coldEndSeq > 0 && wt.turnSeq <= coldEndSeq) return false
+      if (input.maxHistorySeq !== undefined && wt.turnSeq > input.maxHistorySeq) return false
+      if (input.excludeSeq !== undefined && wt.turnSeq === input.excludeSeq) return false
+      if (input.excludeSeqs !== undefined && input.excludeSeqs.has(wt.turnSeq)) return false
+      return wt.messages.length > 0
+    })
+    .sort((a, b) => a.turnSeq - b.turnSeq)
+  const emittedWireTurns = new Set<number>()
+  let wireCursor = 0
+
   for (const entry of filteredTranscript) {
-    while (spanCursor < sortedSpans.length && sortedSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
-    const candidateSpan = sortedSpans[spanCursor]
+    while (spanCursor < activeSpans.length && activeSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
+    const candidateSpan = activeSpans[spanCursor]
     if (candidateSpan !== undefined && entry.seq >= candidateSpan.startSeq && entry.seq <= candidateSpan.endSeq) {
       pushSpanChunk(spanCursor, candidateSpan)
+      continue
+    }
+
+    while (wireCursor < activeWireTurns.length && activeWireTurns[wireCursor]!.endSeq < entry.seq) {
+      wireCursor += 1
+    }
+    const candidateWire = activeWireTurns[wireCursor]
+    if (
+      candidateWire !== undefined &&
+      entry.seq >= candidateWire.turnSeq &&
+      entry.seq <= candidateWire.endSeq
+    ) {
+      if (!emittedWireTurns.has(candidateWire.turnSeq)) {
+        emittedWireTurns.add(candidateWire.turnSeq)
+        const covered = filteredTranscript.reduce(
+          (n, it) => n + (it.seq >= candidateWire.turnSeq && it.seq <= candidateWire.endSeq ? 1 : 0),
+          0,
+        )
+        const spanCount = Math.max(1, covered, candidateWire.endSeq - candidateWire.turnSeq + 1)
+        chunks.push(makeChunk(candidateWire.turnSeq, candidateWire.endSeq, candidateWire.messages, false, false, spanCount))
+      }
       continue
     }
 
@@ -414,7 +410,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       const imgPrefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
       const replyPrefix =
         entry.replyTo !== undefined
-          ? `[回复 #${entry.replyTo.replyToSeq}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
+          ? `[${entry.replyTo.replyToSeq !== undefined ? `回复 #${entry.replyTo.replyToSeq}` : '引用任务'}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
           : ''
       const content = `[seq:${entry.seq}] ${imgPrefix}${replyPrefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
       chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))
@@ -478,10 +474,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
 
-  // 以 Token 软水位为主触发自动压缩与窗口折叠；低 Token 时不强行永久压缩也不改写前缀
+  // 以 Token 软水位（或活跃窗口图片超限）为主触发自动压缩与窗口折叠；低水位保持前缀 append-only 稳定
   let activeChunks: RenderedChunk[] = normalizedChunks
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
-  if (rawEstimatedTokens >= softBudget) {
+  if (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) {
     const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
     const { folded, suggestedRange } = foldOverflowRunsInPlace(
       normalizedChunks,
@@ -489,7 +485,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       totalUserTurns,
       activeCutoffUserTurn,
     )
-    activeChunks = folded
+    activeChunks = rawEstimatedTokens >= softBudget ? folded : normalizedChunks
     effectiveSuggestedRange =
       suggestedRange ?? findFallbackSoftRange(activeChunks, userTurnBySeq, totalUserTurns)
   }
@@ -538,7 +534,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       tail.role === 'user_tool_results' ? tail : { ...tail, cacheBreakpoint: true }
     return [...chunk.messages.slice(0, lastIdx), marked]
   })
-  const finalMessages = coalesceAlternatingMessages([...projectedHistory, tailMessage])
+  const finalMessages = ensureAlternatingMessagesImmutable([...projectedHistory, tailMessage])
   while (finalMessages.length > 1 && finalMessages[0]?.role !== 'user') {
     finalMessages.shift()
   }
@@ -548,7 +544,8 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     toolsTokens +
     finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
   const shouldAutoCompress =
-    rawEstimatedTokens >= softBudget && effectiveSuggestedRange !== undefined
+    (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) &&
+    effectiveSuggestedRange !== undefined
 
   return {
     messages: finalMessages,

@@ -118,6 +118,77 @@ describe('BotPageSandbox & BotPageConfirmDialog & useBotUiPages', () => {
     expect(screen.getByTestId('bot-page-fallback-banner')).toHaveTextContent('页面入口文件不存在')
   })
 
+  it('桌面端不传 onSwipeBack 时零注入手势桥接；移动端传入后仅在 !hidden 时转发 starhive:swipe', () => {
+    const onSwipeBack = vi.fn()
+    const { rerender } = render(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+      />,
+    )
+    const desktopIframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+    expect(desktopIframe.getAttribute('srcdoc')).not.toContain('installSwipeBackBridge')
+
+    rerender(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+        onSwipeBack={onSwipeBack}
+        hidden
+      />,
+    )
+    const mobileIframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+    const srcDoc = mobileIframe.getAttribute('srcdoc') ?? ''
+    expect(srcDoc).toContain('installSwipeBackBridge')
+    const token = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)![1]!
+    const fakeWin = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(mobileIframe, 'contentWindow', { configurable: true, value: fakeWin })
+
+    // hidden=true 时阻断 start/move/end
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'start' } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'move', dx: 90 } }))
+    })
+    expect(onSwipeBack).not.toHaveBeenCalled()
+
+    // 切回可见后正常放行
+    rerender(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+        onSwipeBack={onSwipeBack}
+        hidden={false}
+      />,
+    )
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'start' } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'end', dx: 120 } }))
+    })
+    expect(onSwipeBack).toHaveBeenCalledWith({ phase: 'start' })
+    expect(onSwipeBack).toHaveBeenCalledWith({ phase: 'end', dx: 120 })
+  })
+
   it('BotPageConfirmDialog 清晰展示来源自举页与目标动作，支持确认与取消', () => {
     const onConfirm = vi.fn()
     const onCancel = vi.fn()

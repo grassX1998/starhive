@@ -19,8 +19,19 @@ export interface ContextRingCompactionStats {
   memoryBytes?: number
 }
 
+export interface ContextRingTurnStats {
+  /** 本轮末步单次上下文输入（含缓存，统一 Anthropic / OpenAI 口径）。 */
+  lastInputTokens?: number
+  /** 本轮累计执行的 LLM 请求步数。 */
+  steps?: number
+  /** 本轮累计输入 Token（已按含缓存总输入口径统一）。 */
+  cumulativeInputTokens?: number
+}
+
 export interface ContextRingProps {
   usage?: ChatUsageState
+  /** Host Agent / Bot 观测口径：区分末步单次上下文与本轮多步累计输入。 */
+  turnStats?: ContextRingTurnStats
   /** catalog 里当前模型的 contextWindow；usage.context.limitTokens 优先。 */
   contextLimit?: number
   /** 自动压缩（DCP / Host Agent）统计反馈。 */
@@ -50,6 +61,7 @@ function toneFor(percent: number | undefined): 'warn' | 'err' | '' {
 /** 统一上下文环：常规 Chat 与 Host Agent 共享；展示容量占用、DCP/自动压缩反馈与唯一手动压缩入口。 */
 export function ContextRing({
   usage,
+  turnStats,
   contextLimit,
   compaction,
   canCompact,
@@ -196,8 +208,27 @@ export function ContextRing({
               ) : null}
             </>
           ) : null}
-          <dt>{CHAT_UI.contextInput}</dt>
-          <dd>{tokenText(turn?.inputTokens)}</dd>
+          {turnStats !== undefined ? (
+            <>
+              {turnStats.lastInputTokens !== undefined ? (
+                <>
+                  <dt>{CHAT_UI.contextLastInput}</dt>
+                  <dd data-testid="context-ring-last-input">
+                    {formatTokenCount(turnStats.lastInputTokens)}
+                  </dd>
+                </>
+              ) : null}
+              <dt>{CHAT_UI.contextCumulativeInput(turnStats.steps)}</dt>
+              <dd data-testid="context-ring-cumulative-input">
+                {tokenText(turnStats.cumulativeInputTokens ?? turn?.inputTokens)}
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt>{CHAT_UI.contextInput}</dt>
+              <dd>{tokenText(turn?.inputTokens)}</dd>
+            </>
+          )}
           <dt>{CHAT_UI.contextOutput}</dt>
           <dd>{tokenText(turn?.outputTokens)}</dd>
           {turn?.thinkingTokens !== undefined ? (
@@ -221,7 +252,11 @@ export function ContextRing({
             </>
           ) : null}
         </dl>
-        <div className="ctx-foot">{CHAT_UI.contextCostNote}</div>
+        <div className="ctx-foot">
+          {turnStats !== undefined && usage?.costUsd === undefined
+            ? CHAT_UI.contextHostUsageNote
+            : CHAT_UI.contextCostNote}
+        </div>
         {(canCompact === true && onCompact !== undefined) || (canClear === true && onClear !== undefined) ? (
           <div className="ccard-acts" style={{ padding: '4px 6px 2px', display: 'flex', gap: 6 }}>
             {canCompact === true && onCompact !== undefined ? (

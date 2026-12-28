@@ -180,4 +180,31 @@ describe('BotUiWorkspace', () => {
     expect(read.ext).toBe('.md')
     expect(read.content).toBe('# Hello')
   })
+
+  it('returns single-payload content without json for ~900 KB escaped JSON and rejects invalid JSON', async () => {
+    const botId = 'bot:scn_large_json'
+    const items = Array.from({ length: 14_000 }, (_, i) => ({
+      id: i,
+      text: `row-${i} "quoted" \\path\\to\\file\nline2`,
+    }))
+    const raw = JSON.stringify({ count: items.length, items })
+    const rawBytes = Buffer.byteLength(raw, 'utf8')
+    expect(rawBytes).toBeGreaterThan(850 * 1024)
+    expect(rawBytes).toBeLessThan(BOT_UI_MAX_DATA_FILE_BYTES)
+
+    await workspace.writeDataFile(botId, 'large.json', raw)
+    const read = await workspace.readData(botId, 'large.json')
+    expect(read.ext).toBe('.json')
+    expect('json' in read).toBe(false)
+    expect(read.content).toBe(raw)
+    expect(read.sizeBytes).toBe(rawBytes)
+    expect((JSON.parse(read.content) as { count: number }).count).toBe(items.length)
+
+    // 损坏的 .json 文件仍被服务端拦截为 BAD_REQUEST
+    const wsDir = workspace.dirFor(botId)
+    writeFileSync(join(wsDir, 'data', 'broken.json'), '{"bad": ', 'utf8')
+    await expect(workspace.readData(botId, 'broken.json')).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    })
+  })
 })

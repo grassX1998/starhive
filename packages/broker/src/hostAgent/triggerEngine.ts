@@ -316,8 +316,9 @@ export class TaskTriggerEngine {
         const dueMs = Date.parse(item.when.fireAt)
         if (dueMs > nowMs) continue
         const overdueSec = Math.floor((nowMs - dueMs) / 1000)
+        const skipWindowSec = Math.ceil(this.tickIntervalMs / 1000) * 2
         const shouldSkip =
-          item.when.misfirePolicy === 'skip_and_notify' ||
+          (item.when.misfirePolicy === 'skip_and_notify' && overdueSec > skipWindowSec) ||
           (item.when.misfirePolicy === 'fire_if_within_grace' && overdueSec > item.when.graceSeconds)
         if (shouldSkip) {
           this.markExpired(item, nowIso, `停机错过定时触发窗口（超期 ${overdueSec}s）`)

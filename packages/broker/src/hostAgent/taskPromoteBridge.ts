@@ -42,6 +42,7 @@ export interface HostPromoteTaskWorkspaceInput {
   branch?: string
   fetchRemote?: boolean
   deliveryOverride?: TaskDeliveryOverride
+  notifyOn?: TaskNotifyPolicy
   carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
   handoffNotes?: string
   message?: string
@@ -130,6 +131,10 @@ export async function promoteTaskWorkspaceImpl(
     humanConfirmed: input.origin === 'user',
     clientProto: 3,
   })) as TaskPromoteWorkspaceResponse
+
+  if (res.promoted && input.notifyOn !== undefined) {
+    await persistTaskNotifyPolicy(deps.brokerRoot, input.chatId, input.notifyOn)
+  }
 
   deps.invalidateStateBoardCache()
   return { ok: true, ...res }

@@ -102,7 +102,6 @@ export class HostAnchorStore {
       id: target.id,
       nativeSession: event.nativeSession ?? meta.resumeId ?? '',
       generation: this.anchorGeneration,
-      ...(event.claude !== undefined ? { claude: event.claude } : {}),
       ...(event.opencode !== undefined ? { opencode: event.opencode } : {}),
       ...(event.codex !== undefined ? { codex: event.codex } : {}),
     }
