@@ -23,7 +23,8 @@ export {
 }
 import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
-import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
+import { extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, renderCompactLiveBoardBaseline } from './stateDelta.js'
+import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
 import {
   DEVICE_HOST_ID,
@@ -35,7 +36,7 @@ import type { CompressDeviceHostDeps } from './turnCompression.js'
 /** 主流模型 Prompt Cache TTL 多为 5 分钟；空闲 6 分钟后压缩留出 1 分钟安全余量，避免破坏热缓存。 */
 export const DEFAULT_IDLE_COMPRESS_AFTER_MS = 6 * 60_000
 export const DEFAULT_IDLE_COMPRESS_MIN_ENTRIES = 6
-export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 4_000
+export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 12_000
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES = 4
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS = 2
 export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
@@ -49,7 +50,7 @@ export interface HostIdleCompressionOptions {
   idleAfterMs?: number
   /** 未压缩区间最小条目数门槛（默认 6），防止短对话无效触发。 */
   minEntries?: number
-  /** 未压缩区间最小估算 Token 门槛（默认 4000），控制成本与收益比。 */
+  /** 未压缩区间最小估算 Token 门槛（默认 12000），减少长会话期间的受控 rebase 次数。 */
   minTokens?: number
   /** 尾部至少保留的未压缩记录条数（默认 4）。 */
   keepTailEntries?: number
@@ -582,6 +583,7 @@ export class HostIdleCompressor {
       const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
       const windowDecision = computeNextActiveSpanStartSeq(latestSpans, currentActiveSpanStartSeq)
       const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
+      this.deps.store.pruneWireJournalForCompressions(DEVICE_HOST_ID, latestSpans, effectiveActiveSpanStartSeq)
       const actor = buildMemoryActor({
         ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         listManagedProjects: this.deps.listManagedProjects,
@@ -600,16 +602,13 @@ export class HostIdleCompressor {
         systemPrefix: buildLayer0SystemPrefix({
           scope: DEVICE_HOST_SCOPE,
           memoryProjection,
+          staticTopology: extractStaticTopologyFromBoard(board),
           ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
         compressions: latestSpans,
         ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
-        liveTailMessage: renderLayer2LiveStateBoard({
-          board,
-          crons: this.deps.listCrons(),
-          ...(digests.length > 0 ? { archiveDigests: digests } : {}),
-        }),
+        liveTailMessage: renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)),
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
         softBudgetTokens,
         hardBudgetTokens,

@@ -1,0 +1,415 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+
+import type {
+  ChatAttachment,
+  ChatImageMimeType,
+  HostAgentReplyContext,
+  HostAgentStateBoard,
+  HostAgentTranscriptEntry,
+} from '@starhive/protocol'
+
+import type { HierarchicalMemoryStore } from '../memory/index.js'
+import { atomicWriteFileSync } from '../shared/atomicFs.js'
+import type { CompactLiveBoardSnapshot } from './stateDelta.js'
+import { durableAppendJsonLine, safeSliceChars, type CompressionSpan } from './storeHelpers.js'
+import type { LlmImageBlock, LlmMessage, LlmToolCall, LlmToolResultBlock } from './types.js'
+
+/** 活跃窗口内允许原样重放的最大图片数；超限时提示推进锯齿压缩，避免上下文膨胀。 */
+export const MAX_ACTIVE_WIRE_IMAGES = 4
+
+export interface WireImageRef {
+  path: string
+  mimeType: ChatImageMimeType
+}
+
+/** 落盘的 Wire 消息：与 LlmMessage 一一对应，优先以磁盘路径引用图片避免 jsonl 膨胀。 */
+export type StoredWireMessage =
+  | {
+      role: 'user'
+      content: string
+      imageRefs?: WireImageRef[]
+      inlineImages?: LlmImageBlock[]
+      cacheBreakpoint?: boolean
+    }
+  | {
+      role: 'user_tool_results'
+      results: LlmToolResultBlock[]
+    }
+  | {
+      role: 'assistant'
+      text: string
+      toolCalls: LlmToolCall[]
+      cacheBreakpoint?: boolean
+    }
+
+export interface HostWireTurnRecord {
+  /** 本轮触发消息的 seq（user 或 system_event）。 */
+  turnSeq: number
+  /** 本轮落盘的最大 seq（assistantEntry.seq，或异常无回复时为 errEntry.seq / turnSeq）。 */
+  endSeq: number
+  /** 单调 Wire Epoch（清空/压缩推进时可区分世代）。 */
+  epoch: number
+  at: string
+  /** 本轮是否向模型输出了紧凑状态基线（用于判断活跃窗口是否仍保留基线锚点）。 */
+  isBaseline: boolean
+  /** 本轮发往上游 LLM 的精确消息序列（从首条 tail user 起，含全部 tool_use/tool_result/steer/assistant）。 */
+  messages: StoredWireMessage[]
+  /** 本轮发送时的紧凑动态状态快照，供同 Epoch 下一轮计算增量 Delta。 */
+  boardSnapshot: CompactLiveBoardSnapshot
+}
+
+export interface MaterializedWireTurn {
+  turnSeq: number
+  endSeq: number
+  epoch: number
+  isBaseline: boolean
+  messages: LlmMessage[]
+  boardSnapshot: CompactLiveBoardSnapshot
+}
+
+function isStoredWireMessage(value: unknown): value is StoredWireMessage {
+  if (value === null || typeof value !== 'object') return false
+  const role = (value as { role?: unknown }).role
+  if (role === 'user') return typeof (value as { content?: unknown }).content === 'string'
+  if (role === 'assistant') {
+    return (
+      typeof (value as { text?: unknown }).text === 'string' &&
+      Array.isArray((value as { toolCalls?: unknown }).toolCalls)
+    )
+  }
+  if (role === 'user_tool_results') {
+    return Array.isArray((value as { results?: unknown }).results)
+  }
+  return false
+}
+
+function parseWireTurnRecord(value: unknown): HostWireTurnRecord | null {
+  if (value === null || typeof value !== 'object') return null
+  const r = value as Record<string, unknown>
+  if (
+    typeof r.turnSeq !== 'number' ||
+    !Number.isInteger(r.turnSeq) ||
+    r.turnSeq <= 0 ||
+    typeof r.endSeq !== 'number' ||
+    !Number.isInteger(r.endSeq) ||
+    r.endSeq < r.turnSeq ||
+    typeof r.epoch !== 'number' ||
+    !Number.isInteger(r.epoch) ||
+    r.epoch < 0 ||
+    typeof r.at !== 'string' ||
+    typeof r.isBaseline !== 'boolean' ||
+    !Array.isArray(r.messages) ||
+    r.messages.length === 0 ||
+    r.boardSnapshot === null ||
+    typeof r.boardSnapshot !== 'object'
+  ) {
+    return null
+  }
+  const validMessages: StoredWireMessage[] = []
+  for (const m of r.messages) {
+    if (!isStoredWireMessage(m)) return null
+    validMessages.push(m)
+  }
+  return {
+    turnSeq: r.turnSeq,
+    endSeq: r.endSeq,
+    epoch: r.epoch,
+    at: r.at,
+    isBaseline: r.isBaseline,
+    messages: validMessages,
+    boardSnapshot: r.boardSnapshot as CompactLiveBoardSnapshot,
+  }
+}
+
+export function readWireJournalFromFile(filePath: string): HostWireTurnRecord[] {
+  if (!existsSync(filePath)) return []
+  let raw: string
+  try {
+    raw = readFileSync(filePath, 'utf8')
+  } catch {
+    return []
+  }
+  const byTurnSeq = new Map<number, HostWireTurnRecord>()
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    try {
+      const parsed = parseWireTurnRecord(JSON.parse(trimmed))
+      if (parsed !== null) byTurnSeq.set(parsed.turnSeq, parsed)
+    } catch {
+      // 忽略损坏单行
+    }
+  }
+  return [...byTurnSeq.values()].sort((a, b) => a.turnSeq - b.turnSeq)
+}
+
+export function appendWireTurnToFile(filePath: string, record: HostWireTurnRecord): void {
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+  durableAppendJsonLine(filePath, JSON.stringify(record))
+}
+
+export function writeWireJournalToFile(
+  filePath: string,
+  records: readonly HostWireTurnRecord[],
+): void {
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+  const content = records.length > 0 ? `${records.map(r => JSON.stringify(r)).join('\n')}\n` : ''
+  atomicWriteFileSync(filePath, content)
+}
+
+/** 按压缩段与冷归档锚点精准裁剪已折叠轮次的 Wire 记录，保留活跃窗口剩余轮次。 */
+export function pruneWireJournalForCompressionsInFile(
+  filePath: string,
+  spans: readonly CompressionSpan[],
+  activeSpanStartSeq = 0,
+): { removed: number; remaining: number } {
+  const existing = readWireJournalFromFile(filePath)
+  if (existing.length === 0) return { removed: 0, remaining: 0 }
+  const coldEndSeq =
+    activeSpanStartSeq > 0
+      ? spans.filter(s => s.startSeq < activeSpanStartSeq).reduce((m, s) => Math.max(m, s.endSeq), 0)
+      : 0
+  const kept = existing.filter(rec => {
+    if (coldEndSeq > 0 && rec.turnSeq <= coldEndSeq) return false
+    return !spans.some(s => rec.turnSeq >= s.startSeq && rec.turnSeq <= s.endSeq)
+  })
+  const removed = existing.length - kept.length
+  if (removed > 0) writeWireJournalToFile(filePath, kept)
+  return { removed, remaining: kept.length }
+}
+
+/** 从附件列表提取与已加载图片块对应的磁盘引用（供 Wire Journal 轻量化持久化）。 */
+export function extractReadableImageRefs(
+  attachments: readonly ChatAttachment[] | undefined,
+  loadedBlocksCount: number,
+): WireImageRef[] {
+  if (attachments === undefined || attachments.length === 0 || loadedBlocksCount <= 0) return []
+  const refs: WireImageRef[] = []
+  for (const item of attachments) {
+    if (item.kind !== 'image') continue
+    if (!existsSync(item.path)) continue
+    refs.push({ path: item.path, mimeType: item.mimeType ?? 'image/png' })
+  }
+  return refs.length === loadedBlocksCount ? refs : []
+}
+
+/** 将本轮实际发往 LLM 的 LlmMessage[] 转为可落盘的 StoredWireMessage[]。 */
+export function toStoredWireMessages(
+  messages: readonly LlmMessage[],
+  tailImageRefs?: readonly WireImageRef[],
+): StoredWireMessage[] {
+  return messages.map((msg, idx) => {
+    if (msg.role === 'user') {
+      const hasImages = msg.images !== undefined && msg.images.length > 0
+      const useRefs = idx === 0 && hasImages && tailImageRefs !== undefined && tailImageRefs.length === msg.images!.length
+      return {
+        role: 'user',
+        content: msg.content,
+        ...(useRefs ? { imageRefs: [...tailImageRefs] } : {}),
+        ...(!useRefs && hasImages ? { inlineImages: [...msg.images!] } : {}),
+        ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+      }
+    }
+    if (msg.role === 'user_tool_results') {
+      return { role: 'user_tool_results', results: [...msg.results] }
+    }
+    return {
+      role: 'assistant',
+      text: msg.text,
+      toolCalls: [...msg.toolCalls],
+      ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+    }
+  })
+}
+
+/** 从磁盘按引用还原活跃窗口 Wire 记录为字节级一致的 LlmMessage[]。 */
+export async function materializeWireTurns(
+  records: readonly HostWireTurnRecord[],
+): Promise<{ turns: MaterializedWireTurn[]; totalImages: number; imageLimitExceeded: boolean }> {
+  let totalImages = 0
+  const turns: MaterializedWireTurn[] = []
+  for (const rec of records) {
+    const messages: LlmMessage[] = []
+    for (const msg of rec.messages) {
+      if (msg.role === 'user') {
+        let images: LlmImageBlock[] | undefined
+        if (msg.imageRefs !== undefined && msg.imageRefs.length > 0) {
+          const loaded: LlmImageBlock[] = []
+          for (const ref of msg.imageRefs) {
+            try {
+              const base64Data = (await readFile(ref.path)).toString('base64')
+              loaded.push({ mimeType: ref.mimeType, base64Data })
+            } catch {
+              // 文件被外部删除时降级跳过该图片块，不阻断对话
+            }
+          }
+          if (loaded.length > 0) {
+            images = loaded
+            totalImages += loaded.length
+          }
+        } else if (msg.inlineImages !== undefined && msg.inlineImages.length > 0) {
+          images = [...msg.inlineImages]
+          totalImages += images.length
+        }
+        messages.push({
+          role: 'user',
+          content: msg.content,
+          ...(images !== undefined ? { images } : {}),
+          ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+        })
+      } else if (msg.role === 'user_tool_results') {
+        messages.push({ role: 'user_tool_results', results: [...msg.results] })
+      } else {
+        messages.push({
+          role: 'assistant',
+          text: msg.text,
+          toolCalls: [...msg.toolCalls],
+          ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+        })
+      }
+    }
+    turns.push({
+      turnSeq: rec.turnSeq,
+      endSeq: rec.endSeq,
+      epoch: rec.epoch,
+      isBaseline: rec.isBaseline,
+      messages,
+      boardSnapshot: rec.boardSnapshot,
+    })
+  }
+  return {
+    turns,
+    totalImages,
+    imageLimitExceeded: totalImages > MAX_ACTIVE_WIRE_IMAGES,
+  }
+}
+
+/**
+ * 解析同 Epoch 增量对比用的基线快照：
+ * - 若活跃窗口为空，或所有包含紧凑基线的早期轮次已被压缩移出窗口，返回 undefined（触发本轮追加一次紧凑基线）；
+ * - 否则返回活跃窗口最新一条记录的 boardSnapshot，用于计算增量 Delta。
+ */
+export function resolveLatestBaselineSnapshot(
+  activeTurns: readonly HostWireTurnRecord[],
+): CompactLiveBoardSnapshot | undefined {
+  if (activeTurns.length === 0) return undefined
+  if (!activeTurns.some(t => t.isBaseline)) return undefined
+  return activeTurns[activeTurns.length - 1]!.boardSnapshot
+}
+
+/** 计算下一条 Wire 记录的 epoch 编号。 */
+export function resolveNextWireEpoch(
+  activeTurns: readonly HostWireTurnRecord[],
+  isBaseline: boolean,
+): number {
+  const latest = activeTurns[activeTurns.length - 1]
+  if (latest === undefined) return 1
+  return isBaseline && !activeTurns.some(t => t.isBaseline) ? latest.epoch + 1 : latest.epoch
+}
+
+/**
+ * 确保消息序列严格满足 Anthropic/OpenAI 角色交替约束，且**绝不回溯改写任何已发消息**：
+ * - 遇相邻 `user` 消息时，在中间插入固定合成占位 `assistant` 而非拼接改写前一条 `user`；
+ * - 遇 `user_tool_results` 后紧跟 `user` 时，先补一条中断占位 `assistant`；
+ * - 遇相邻纯文本 `assistant` 时，插入合成占位 `user` 而非改写前一条 `assistant`。
+ */
+export function ensureAlternatingMessagesImmutable(messages: readonly LlmMessage[]): LlmMessage[] {
+  const out: LlmMessage[] = []
+  for (const msg of messages) {
+    const prev = out[out.length - 1]
+    if (prev !== undefined) {
+      if (prev.role === 'user' && msg.role === 'user') {
+        out.push({ role: 'assistant', text: '（上一轮未生成回复）', toolCalls: [] })
+      } else if (prev.role === 'user_tool_results' && msg.role === 'user') {
+        out.push({ role: 'assistant', text: '（上一轮中断）', toolCalls: [] })
+      } else if (
+        prev.role === 'assistant' &&
+        msg.role === 'assistant' &&
+        prev.toolCalls.length === 0 &&
+        msg.toolCalls.length === 0
+      ) {
+        out.push({ role: 'user', content: '（继续）' })
+      }
+    }
+    out.push(
+      msg.role === 'user'
+        ? { ...msg }
+        : msg.role === 'assistant'
+          ? { ...msg, toolCalls: [...msg.toolCalls] }
+          : { role: 'user_tool_results', results: [...msg.results] },
+    )
+  }
+  return out
+}
+
+/** 补齐轮末未闭合的尾消息（如中断或报错无回复），确保写入 Wire Journal 的单轮轨迹合法闭合。 */
+export function closeWireTurnMessages(
+  messages: readonly LlmMessage[],
+  fallbackAssistantText: string,
+): LlmMessage[] {
+  const normalized = ensureAlternatingMessagesImmutable(messages)
+  const last = normalized[normalized.length - 1]
+  if (last === undefined) return normalized
+  if (last.role === 'user' || last.role === 'user_tool_results') {
+    normalized.push({ role: 'assistant', text: fallbackAssistantText, toolCalls: [] })
+  }
+  return normalized
+}
+
+function extractTranscriptText(entry: HostAgentTranscriptEntry): string {
+  if (entry.kind === 'user' || entry.kind === 'assistant') return entry.text
+  if (entry.kind === 'system_event') return entry.summary
+  return entry.message
+}
+
+/** 构造【用户引用回复上下文】注入块（纳入 Wire Journal 原样重放，不再次轮缩写）。 */
+export function buildReplyInjectionPrefix(input: {
+  readTranscriptEntryBySeq: (seq: number) => HostAgentTranscriptEntry | null
+  memoryStore: HierarchicalMemoryStore
+  replyTo: HostAgentReplyContext
+  board: HostAgentStateBoard
+}): string {
+  const { readTranscriptEntryBySeq, memoryStore, replyTo, board } = input
+  const lines: string[] = ['【用户引用回复上下文】']
+  if (replyTo.replyToSeq !== undefined) {
+    const original = readTranscriptEntryBySeq(replyTo.replyToSeq)
+    const quotedText =
+      original !== null ? safeSliceChars(extractTranscriptText(original), 1500) : replyTo.quotedExcerpt
+    const timePart = original !== null ? ` · ${original.at}` : ''
+    lines.push(`- 引用历史消息 #${replyTo.replyToSeq}（${replyTo.quotedRole}${timePart}）：`)
+    lines.push(`  > ${quotedText.replace(/\n/g, '\n  > ')}`)
+  } else if (replyTo.quotedExcerpt.trim().length > 0) {
+    lines.push(`- 引用任务摘要：${replyTo.quotedExcerpt}`)
+  }
+
+  if (replyTo.taskRef !== undefined) {
+    const ref = replyTo.taskRef
+    const branchPart = ref.branch !== undefined ? ` | 分支 ${ref.branch}` : ''
+    const devPart =
+      ref.deviceId !== undefined
+        ? ` | 远端设备 [${ref.deviceHostname ?? ref.deviceId}|${ref.deviceId}]`
+        : ''
+    lines.push(
+      `- 明确关联目标 Task：chatId=${ref.chatId}${devPart} | 标题「${ref.title}」| 项目 ${ref.projectPath}${branchPart}`,
+    )
+    const liveTask = board.activeTasks.find(t => t.chatId === ref.chatId)
+    if (liveTask !== undefined) {
+      const prPart =
+        liveTask.prNumber !== undefined ? `PR#${liveTask.prNumber}(${liveTask.prState ?? '?'})` : '无PR'
+      const ciPart = liveTask.ciState !== undefined ? `CI:${liveTask.ciState}` : ''
+      const blockPart =
+        liveTask.blockedKind !== undefined
+          ? `阻塞[${liveTask.blockedKind}]: ${liveTask.blockedSummary ?? ''}`
+          : '无阻塞'
+      lines.push(`- 目标 Task 实时态：${liveTask.turnState} | ${prPart} ${ciPart} | ${blockPart}`.trim())
+    }
+    const projMem = memoryStore.readIndex({ kind: 'project', projectPath: ref.projectPath })
+    if (projMem.length > 0) {
+      lines.push(`- 目标项目记忆索引（按需 memory_read 探索）：\n${safeSliceChars(projMem, 1000)}`)
+    }
+  }
+  lines.push('- 约束：请严格围绕上述引用消息与目标 Task 理解意图并执行操作，切勿混淆其他并行任务。')
+  return lines.join('\n')
+}

@@ -39,11 +39,11 @@ export function buildHostControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
-  const snapshotSections = ['tasks', 'pending_decisions']
+  const snapshotSections = ['tasks', 'pending_decisions', 'crons', 'overview']
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
-      description: '查询控制面实时快照（tasks / pending_decisions）。',
+      description: '查询控制面实时快照（tasks / pending_decisions / crons / overview）。',
       inputSchema: {
         type: 'object',
         required: ['section'],
@@ -60,7 +60,7 @@ export function buildHostControlTools(
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async input => {
+      execute: async (input, ctx) => {
         const section = asString(input.section)
         const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
@@ -84,6 +84,34 @@ export function buildHostControlTools(
         if (section === 'pending_decisions') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
           return { text: JSON.stringify(board.pendingDecisions, null, 2) }
+        }
+        if (section === 'crons') {
+          const res = backend.listCrons(scope, projectPath)
+          return { text: JSON.stringify(res, null, 2) }
+        }
+        if (section === 'overview') {
+          const board = await backend.getStateBoard(scope, projectPath, deviceId)
+          const archiveDigests = store.readArchiveDigests(ctx.hostId).slice(-20)
+          const pendingTriggers = backend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
+          const deviceWorkspace = backend.getDeviceWorkspaceView?.()
+          return {
+            text: JSON.stringify(
+              {
+                generatedAt: board.generatedAt,
+                projectOverviews: board.projectOverviews ?? [],
+                clusterDevices: board.clusterDevices ?? [],
+                activeTasksCount: board.activeTasks.length,
+                pendingDecisionsCount: board.pendingDecisions.length,
+                pendingTaskConfirmations: board.pendingTaskConfirmations ?? [],
+                recentAutoArchived: board.recentAutoArchived ?? [],
+                archiveDigests,
+                ...(pendingTriggers !== undefined ? { pendingTriggers } : {}),
+                ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
+              },
+              null,
+              2,
+            ),
+          }
         }
         return {
           text: `参数无效：section 必须为 ${snapshotSections.join(' | ')}`,
