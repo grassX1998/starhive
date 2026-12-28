@@ -52,8 +52,7 @@ export function SkillSourcesSection(props: { ctx: AgentPanelContext }): ReactNod
     .filter(d => {
       if (d.status !== 'online') return false
       const st = ctx.deviceStatus[d.deviceId]
-      const supported = st?.supportsV8 ?? st?.supportsV6
-      return supported === false
+      return st?.supportsV8 === false
     })
     .map(d => d.hostname)
 

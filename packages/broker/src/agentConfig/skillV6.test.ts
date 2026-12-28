@@ -258,7 +258,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(statuses['dev-root']?.supportsV8).toBe(true)
     expect(statuses['dev-trusted']?.supportsV8).toBe(true)
     expect(statuses['dev-legacy']?.supportsV8).toBe(false)
-    expect(statuses['dev-legacy']?.supportsV6).toBe(false)
     await expect(rootSvc.syncSkillSource('src-legacy')).rejects.toMatchObject({
       code: 'UNSUPPORTED_BY_DEVICE',
     })

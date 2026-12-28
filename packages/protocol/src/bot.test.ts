@@ -63,11 +63,11 @@ describe('bot domain schemas', () => {
       }).success,
     ).toBe(false)
 
-    // Flow preflight target 兼容映射旧枚举值
+    // Flow preflight target 严格校验现行枚举值
     expect(flowPreflightTargetSchema.parse('all_devices')).toBe('all_devices')
     expect(flowPreflightTargetSchema.parse('any_device')).toBe('any_device')
-    expect(flowPreflightTargetSchema.parse('all_scoped_devices')).toBe('all_devices')
-    expect(flowPreflightTargetSchema.parse('any_scoped_device')).toBe('any_device')
+    expect(flowPreflightTargetSchema.safeParse('all_scoped_devices').success).toBe(false)
+    expect(flowPreflightTargetSchema.safeParse('any_scoped_device').success).toBe(false)
     expect(flowPreflightTargetSchema.parse({ deviceId: 'dev-1' })).toEqual({ deviceId: 'dev-1' })
   })
 

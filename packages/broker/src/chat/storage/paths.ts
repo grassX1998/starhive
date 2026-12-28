@@ -4,7 +4,6 @@ import { join, resolve } from 'node:path'
 
 import {
   flowStagingDraftSchema,
-  parseLegacySourceTrust,
   sourceTrustSchema,
   taskBlueprintRefSchema,
   taskFindingMetaSchema,
@@ -351,10 +350,6 @@ export function parseTaskGovernanceMetaFields(
   if (record.sourceTrust !== undefined) {
     const parsed = sourceTrustSchema.safeParse(record.sourceTrust)
     if (parsed.success) out.sourceTrust = parsed.data
-  } else if (record.trustTier !== undefined) {
-    // 3 天兼容窗口：读取旧 meta.json 中的 trustTier（T0 → trusted，T1/T2 → untrusted）
-    const migrated = parseLegacySourceTrust(record.trustTier)
-    if (migrated !== undefined) out.sourceTrust = migrated
   }
   if (Array.isArray(record.taintSources)) {
     const cleaned = record.taintSources

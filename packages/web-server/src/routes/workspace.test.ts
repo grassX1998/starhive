@@ -434,7 +434,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         getAgentConfig: () => ({
           config: storedConfig,
           secrets: {},
-          devices: { 'dev-1': { appliedRev: 1, supportsV6: true, supportsV8: true } },
+          devices: { 'dev-1': { appliedRev: 1, supportsV8: true } },
         }),
         putAgentConfig: async req => {
           storedConfig = { ...req.config, rev: storedConfig.rev + 1 }

@@ -263,25 +263,17 @@ describe('Unified Flow protocol schemas', () => {
     expect(upserted.sourceTrust).toBe('untrusted')
   })
 
-  it.each([
-    { legacy: 'T0', expected: 'trusted' },
-    { legacy: 'T1', expected: 'untrusted' },
-    { legacy: 'T2', expected: 'untrusted' },
-  ])('migrates legacy run record trustTier=$legacy to sourceTrust=$expected within 3-day window', ({
-    legacy,
-    expected,
-  }) => {
-    const run = scenarioFlowRunRecordSchema.parse({
-      runId: `run_${legacy}`,
+  it('rejects expired legacy trustTier field on flow run records after 3-day window', () => {
+    const res = scenarioFlowRunRecordSchema.safeParse({
+      runId: 'run_legacy',
       flowId: 'flow_1',
       botId: 'bot:scn_triage',
       triggerSource: 'github_issue',
       status: 'completed',
       startedAt: '2026-01-01T00:00:00.000Z',
-      trustTier: legacy,
+      trustTier: 'T1',
     })
-    expect(run.sourceTrust).toBe(expected)
-    expect('trustTier' in run).toBe(false)
+    expect(res.success).toBe(false)
   })
 
   it.each([

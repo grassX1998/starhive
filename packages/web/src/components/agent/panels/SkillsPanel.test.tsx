@@ -49,7 +49,7 @@ function makeCtx(
     readOnly: false,
     dirty: false,
     devices: SAMPLE_DEVICES,
-    deviceStatus: { 'dev-a': { supportsV6: true }, 'dev-b': { supportsV6: true } },
+    deviceStatus: { 'dev-a': { supportsV8: true }, 'dev-b': { supportsV8: true } },
     deviceRoles: { 'dev-a': 'root', 'dev-b': 'member' },
     liveEngines: {},
     selection: { skill: selectedId },
@@ -144,7 +144,7 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
       <SkillsPanel
         {...makeCtx(config, '__skill_sources__', {
           patch: globalPatch,
-          deviceStatus: { 'dev-a': { supportsV6: false }, 'dev-b': { supportsV6: true } },
+          deviceStatus: { 'dev-a': { supportsV8: false }, 'dev-b': { supportsV8: true } },
         })}
       />,
     )
