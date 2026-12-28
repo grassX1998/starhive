@@ -8,7 +8,7 @@ import type { ChatMode } from '@starhive/protocol'
 import type { AdapterEvent, EngineRuntime, EngineStartOptions } from '../../contracts.js'
 import { buildPlanEnv } from '../../shared/planEnv.js'
 import { isRecord, stringField } from '../shared/parse.js'
-import { appendTail, terminateChildProcess, waitForExit } from '../shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from '../shared/process.js'
 import {
   OPENCODE_LEGACY_PLACEHOLDER_TITLE,
   buildOpencodeCreateSessionBody,
@@ -108,7 +108,10 @@ export async function spawnOpencodeServer(
     host.appendStderr(text)
   })
   child.once('error', error => host.onChildSpawnError(error))
-  child.once('exit', code => host.onChildExit(code))
+  child.once('exit', code => {
+    void cleanupExitedProcessGroup(child)
+    host.onChildExit(code)
+  })
 }
 
 export async function waitOpencodeReady(host: OpencodeLifecycleHost): Promise<void> {
@@ -270,6 +273,8 @@ export async function terminateOpencodeChild(host: OpencodeLifecycleHost): Promi
       waitForExit: ms => (host.isChildExited() ? Promise.resolve(true) : waitForExit(child, ms, 'exit')),
       sigtermMs: TERMINATE_GRACE_MS,
     })
+  } else if (child !== null) {
+    await cleanupExitedProcessGroup(child)
   }
   host.destroyEventStream()
 }

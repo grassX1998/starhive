@@ -11,7 +11,7 @@ import type {
 import { buildPlanEnv } from '../shared/planEnv.js'
 import { buildAgyMcpCatalog, type ToolState } from './agy/helpers.js'
 import { AgyInteractionStore } from './agy/interactions.js'
-import { parseAgyPlanEntries, toolPresentation } from './agy/protocol.js'
+import { parseAgyPlanEntries } from './agy/protocol.js'
 import {
   DSH_CLOSE_GRACE_MS, DSH_INTERRUPT_TIMEOUT_MS, DSH_QUEUE_PREVIEW_LIMIT,
   DSH_REQUEST_TIMEOUT_MS, DSH_SESSION_INIT_TIMEOUT_MS, DSH_SIGTERM_GRACE_MS,
@@ -21,14 +21,13 @@ import {
   type DshActiveTurn,
 } from './dsh/helpers.js'
 import {
-  editDshQueue, finishDshTurn, handleDshNotification, initializeDshSession, setDshModel,
-  type DshSessionHost,
+  editDshQueue, emitDshResultUsage, failRunningDshTools, finishDshTurn, handleDshNotification,
+  initializeDshSession, setDshModel, type DshSessionHost,
 } from './dsh/sessionOps.js'
 import { DshTitleGenerator } from './dsh/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
-import { truncate } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import {
   applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets, redactToolDetail,
 } from './shared/redactor.js'
@@ -310,6 +309,8 @@ class DshEngineAdapter implements EngineAdapter {
             sigtermMs: DSH_SIGTERM_GRACE_MS,
           })
         }
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -422,19 +423,39 @@ class DshEngineAdapter implements EngineAdapter {
       turn.retryAbort.abort()
       delete turn.retryAbort
     }
-    const nextGen = ++turn.promptGen
+    const prevGen = turn.promptGen
+    const nextGen = prevGen + 1
+    const steerWindow: NonNullable<DshActiveTurn['steerWindow']> = { prevGen }
+    turn.promptGen = nextGen
     turn.promptBlocks = prompt
-    const { result: finished } = await this.rpc.requestDelivered(
-      'session/prompt',
-      { sessionId: this.sessionId, prompt },
-      { running: !this.closed && !this.exitEmitted },
-    )
+    turn.steerWindow = steerWindow
+    let finished: Promise<unknown>
+    try {
+      ;({ result: finished } = await this.rpc.requestDelivered(
+        'session/prompt',
+        { sessionId: this.sessionId, prompt },
+        { running: !this.closed && !this.exitEmitted },
+      ))
+    } catch (error) {
+      if (this.active === turn && turn.promptGen === nextGen) {
+        const deferred = turn.steerWindow === steerWindow ? steerWindow.outcome : undefined
+        turn.promptGen = prevGen
+        if (turn.steerWindow === steerWindow) delete turn.steerWindow
+        if (deferred !== undefined) this.finishTurn(turn, prevGen, deferred.result, deferred.error)
+      }
+      throw error
+    }
+    if (turn.steerWindow === steerWindow) {
+      delete turn.steerWindow
+      if (steerWindow.outcome !== undefined) emitDshResultUsage(this.sessionHost(), steerWindow.outcome.result)
+    }
     this.autoDrainPaused = false
     this.interruptingForSend = false
     this.flushReasoning()
     if (turn.text.length > 0) {
       this.emit({ type: 'assistant_message', text: turn.text })
       turn.text = ''
+      turn.hasEmittedAssistantMessage = true
     }
     if (payload.clientMessageId !== undefined) {
       this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
@@ -529,6 +550,7 @@ class DshEngineAdapter implements EngineAdapter {
   }
 
   private onProcessClose(code: number | null): void {
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
     this.rpc.flushStdout()
     this.emitExit(code)
   }
@@ -550,23 +572,7 @@ class DshEngineAdapter implements EngineAdapter {
     this.interactions.clear()
     this.interruptingForSend = false
     this.flushReasoning()
-    for (const [id, state] of this.tools) {
-      if (state.reported !== 'running') continue
-      state.reported = 'failed'
-      const presentation = toolPresentation(state, undefined, undefined)
-      this.emit({
-        type: 'tool_call',
-        id: truncate(id, 128),
-        name: truncate(state.name, 128),
-        summary: this.redact(truncate(presentation.summary, 200)),
-        status: 'failed',
-        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-        ...(presentation.detail !== undefined
-          ? { detail: redactToolDetail(presentation.detail, text => this.redact(text)) }
-          : {}),
-        durationMs: Math.max(0, Date.now() - state.startedAt),
-      })
-    }
+    failRunningDshTools(this.sessionHost())
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
       const suffix = tail.length > 0 ? `：${tail}` : ''

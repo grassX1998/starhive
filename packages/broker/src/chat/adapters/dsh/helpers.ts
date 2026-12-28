@@ -74,6 +74,11 @@ export interface DshActiveTurn {
   autoRetryCount: number
   /** 自动重试退避等待中的取消控制器；interrupt / steer / close 时立即中止。 */
   retryAbort?: AbortController
+  /** steer 写入窗口内，旧世代若抢先结算则暂存结果，写入失败回退时补发收尾。 */
+  steerWindow?: {
+    prevGen: number
+    outcome?: { result: unknown; error: Error | undefined }
+  }
 }
 
 export interface DshSpawnSpec {

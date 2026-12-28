@@ -52,7 +52,7 @@ import { CodexSubagentUsageTracker } from './codex/subagents.js'
 import { CodexTitleGenerator } from './codex/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets } from './shared/redactor.js'
 
 /**
@@ -157,6 +157,7 @@ class CodexEngineAdapter implements EngineAdapter {
     })
     this.sessionHost = {
       isClosed: () => this.closed,
+      isExitEmitted: () => this.exitEmitted,
       getThreadId: () => this.threadId,
       setThreadId: threadId => { this.threadId = threadId },
       getCwd: () => this.cwd,
@@ -432,6 +433,8 @@ class CodexEngineAdapter implements EngineAdapter {
           graceMs: CLOSE_GRACE_MS,
           sigtermMs: SIGTERM_GRACE_MS,
         })
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -444,7 +447,7 @@ class CodexEngineAdapter implements EngineAdapter {
 
   private async drainNextQueued(): Promise<void> {
     if (this.closed || this.exitEmitted || this.activeTurnId !== undefined) return
-    const next = this.pendingQueue.peek()
+    const next = this.pendingQueue.peekQueued()
     if (next === undefined) return
     this.pendingQueue.markSending(next)
     this.emitQueue()
@@ -491,8 +494,8 @@ class CodexEngineAdapter implements EngineAdapter {
   }
 
   private onProcessClose(code: number | null): void {
-    this.rpc.flushStdout()
-    this.emitExit(code)
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
+    this.rpc.flushStdout(); this.emitExit(code)
   }
 
   private request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {

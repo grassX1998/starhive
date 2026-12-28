@@ -186,15 +186,17 @@ export function runDelayedTurnRetry(options: {
   void (async () => {
     await abortableSleep(options.delayMs, options.signal)
     if (options.isStale()) return
-    if (options.beforeSend !== undefined) {
-      await options.beforeSend()
-      if (options.isStale()) return
-    }
-    options.onBeforeDispatch()
     try {
+      if (options.beforeSend !== undefined) {
+        await options.beforeSend()
+        if (options.isStale()) return
+      }
+      options.onBeforeDispatch()
       await options.dispatch()
     } catch (error) {
-      options.onError(error instanceof Error ? error : new Error(String(error)))
+      if (!options.isStale()) {
+        options.onError(error instanceof Error ? error : new Error(String(error)))
+      }
     }
   })()
 }

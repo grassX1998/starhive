@@ -5,6 +5,7 @@ import {
   TransientTurnRetryBudget,
   formatTransientTurnRetryNotice,
   isRetryableTransientTurnError,
+  runDelayedTurnRetry,
   selectTransientTurnRetryPrompt,
 } from './transientTurnRetry.js'
 
@@ -126,5 +127,52 @@ describe('selectTransientTurnRetryPrompt 与 notice 格式化', () => {
     })
     expect(continueMsg).toContain('10s 后将自动续跑 (2/2)')
     expect(continueMsg).not.toContain('⚠')
+  })
+})
+
+describe('runDelayedTurnRetry 异常收敛与 stale 保护', () => {
+  it('beforeSend 与 onBeforeDispatch 抛错时均由 onError 接管，且 stale 时静默忽略', async () => {
+    const errors: Error[] = []
+    let dispatched = false
+
+    // 1) beforeSend 抛错（非 stale）→ 回调 onError，不触发 dispatch
+    runDelayedTurnRetry({
+      delayMs: 5,
+      signal: new AbortController().signal,
+      isStale: () => false,
+      beforeSend: async () => { throw new Error('beforeSend boom') },
+      onBeforeDispatch: () => { dispatched = true },
+      dispatch: async () => { dispatched = true },
+      onError: err => errors.push(err),
+    })
+
+    // 2) onBeforeDispatch 同步抛错（非 stale）→ 回调 onError
+    runDelayedTurnRetry({
+      delayMs: 5,
+      signal: new AbortController().signal,
+      isStale: () => false,
+      onBeforeDispatch: () => { throw new Error('onBeforeDispatch boom') },
+      dispatch: async () => { dispatched = true },
+      onError: err => errors.push(err),
+    })
+
+    // 3) beforeSend 抛错但期间已 stale → 静默跳过 onError
+    let stale = false
+    runDelayedTurnRetry({
+      delayMs: 5,
+      signal: new AbortController().signal,
+      isStale: () => stale,
+      beforeSend: async () => {
+        stale = true
+        throw new Error('stale boom')
+      },
+      onBeforeDispatch: () => undefined,
+      dispatch: async () => undefined,
+      onError: err => errors.push(err),
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(dispatched).toBe(false)
+    expect(errors.map(e => e.message).sort()).toEqual(['beforeSend boom', 'onBeforeDispatch boom'])
   })
 })

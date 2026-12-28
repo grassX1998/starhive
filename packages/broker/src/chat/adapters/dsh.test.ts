@@ -12,6 +12,7 @@ import {
   stripSocksProxyEnv,
 } from './dsh.js'
 import { parseDshConfigOptions } from './dsh/helpers.js'
+import { failRunningDshTools, finishDshTurn, handleDshNotification, type DshSessionHost } from './dsh/sessionOps.js'
 
 const temps: string[] = []
 
@@ -861,5 +862,159 @@ rl.on('line', line => {
       state: 'interrupted',
       reason: 'user_interrupt',
     })
+  })
+
+  it('steerActiveTurn 写入失败时回滚 promptGen 并重放窗口期旧世代结果，且冲刷正文后置位 hasEmittedAssistantMessage', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-steer-window-'))
+    temps.push(dir)
+    const binPath = join(dir, 'fake-dsh-steer.mjs')
+    await writeFile(
+      binPath,
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+let promptCount = 0
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } })
+  if (msg.method === 'session/new') return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-steer' } })
+  if (msg.method === 'session/prompt') {
+    promptCount += 1
+    if (promptCount === 1) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial-before-steer' } } } })
+      return
+    }
+    if (promptCount === 2) {
+      // steer 成功后触发一次瞬态错误，验证后续自动重试走 continue 模式（而非 resend）
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'stream idle timeout' } })
+    }
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(msg.params.prompt) } } } })
+    return send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+  send({ jsonrpc: '2.0', id: msg.id, result: {} })
+})
+`,
+      'utf8',
+    )
+    await chmod(binPath, 0o755)
+
+    // 1) steer 成功提前冲刷正文后置位 hasEmittedAssistantMessage，后续瞬态重试改发 continue 提示词
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, turnRetryDelaysMs: [10] })
+    const events: AdapterEvent[] = []
+    const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
+    await adapter.start({
+      chatId: 'chat-dsh-steer-1', cwd: dir, mode: 'bypassPermissions', signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath, configDir: dir, configRev: 1, env: {} },
+    })
+    await adapter.send({ text: 'first-turn' })
+    const deadline1 = Date.now() + 5_000
+    while (!events.some(e => e.type === 'text_delta') && Date.now() < deadline1) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    await adapter.send({ text: 'steer-msg', delivery: 'steer', clientMessageId: 'cm-steer-1' })
+    const deadline2 = Date.now() + 5_000
+    while (!events.some(e => e.type === 'turn_finished') && Date.now() < deadline2) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    await adapter.close()
+    await reader
+
+    const messages = events.filter((e): e is Extract<AdapterEvent, { type: 'assistant_message' }> => e.type === 'assistant_message')
+    expect(messages[0]?.text).toBe('partial-before-steer')
+    expect(messages[1]?.text).toContain('切勿重复')
+
+    // 2) steerWindow 窗口期内旧世代抢先完成且 steer 写入失败回滚时，重放旧世代结果完成本轮
+    const replayEvents: AdapterEvent[] = []
+    let activeTurn: import('./dsh/helpers.js').DshActiveTurn | null = {
+      turnId: 'turn-replay',
+      text: 'old-gen-text',
+      promptBlocks: [{ type: 'text', text: 'old' }],
+      hasToolActivity: false,
+      promptGen: 2,
+      autoRetryCount: 0,
+      steerWindow: { prevGen: 1 },
+    }
+    const stubHost = {
+      tools: new Map(),
+      interactions: { cancelPermissions: () => undefined, registerQuestion: () => undefined },
+      pendingQueue: { isEmpty: () => true },
+      titleGenerator: { scheduleFallbackIfNeeded: () => undefined, handleSessionUpdate: () => false },
+      modelState: { currentModel: 'group/ds', models: [], modelValues: new Map(), modelConfigId: 'model', runtimeModels: [], defaultModel: undefined },
+      getSessionId: () => 'sess-1',
+      getFirstUserPrompt: () => 'old',
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      isTainted: () => false,
+      consumeTurnRetryBudget: () => true,
+      getActiveTurn: () => activeTurn,
+      setActiveTurn: (t: typeof activeTurn) => { activeTurn = t },
+      getAutoDrainPaused: () => false,
+      setAutoDrainPaused: () => undefined,
+      getInterruptingForSend: () => false,
+      setInterruptingForSend: () => undefined,
+      flushReasoning: () => undefined,
+      emitEvent: (ev: AdapterEvent) => replayEvents.push(ev),
+      redact: (t: string) => t,
+      redactDetail: (d: unknown) => d,
+    } as unknown as DshSessionHost
+
+    // 旧世代在 steerWindow 期间到达：被暂存而不提前结束轮次
+    finishDshTurn(stubHost, activeTurn!, 1, { stopReason: 'end_turn' }, undefined)
+    expect(activeTurn).not.toBeNull()
+    expect(activeTurn!.steerWindow?.outcome).toEqual({ result: { stopReason: 'end_turn' }, error: undefined })
+
+    // 模拟 steerActiveTurn 失败回滚 promptGen 并重放 outcome
+    const deferred = activeTurn!.steerWindow!.outcome!
+    activeTurn!.promptGen = 1
+    delete activeTurn!.steerWindow
+    finishDshTurn(stubHost, activeTurn!, 1, deferred.result, deferred.error)
+    expect(activeTurn).toBeNull()
+    expect(replayEvents.some(e => e.type === 'turn_finished' && e.state === 'completed')).toBe(true)
+  })
+
+  it('handleDshToolUpdate 终态自动 delete 清理 tools Map，failRunningDshTools 在退出后清空残留', () => {
+    const tools = new Map<string, import('./agy/helpers.js').ToolState>()
+    const emitted: AdapterEvent[] = []
+    const host = {
+      tools,
+      interactions: { registerQuestion: () => undefined },
+      titleGenerator: { handleSessionUpdate: () => false },
+      getSessionId: () => 'sess-tools',
+      getActiveTurn: () => null,
+      flushReasoning: () => undefined,
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      redact: (t: string) => t,
+      redactDetail: (d: unknown) => d,
+    } as unknown as DshSessionHost
+
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-tools',
+      update: { sessionUpdate: 'tool_call', toolCallId: 't-ok', title: 'read', status: 'in_progress' },
+    })
+    expect(tools.has('t-ok')).toBe(true)
+
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-tools',
+      update: { sessionUpdate: 'tool_call_update', toolCallId: 't-ok', status: 'completed' },
+    })
+    expect(tools.has('t-ok')).toBe(false)
+
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-tools',
+      update: { sessionUpdate: 'tool_call', toolCallId: 't-fail', title: 'bash', status: 'failed' },
+    })
+    expect(tools.has('t-fail')).toBe(false)
+
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-tools',
+      update: { sessionUpdate: 'tool_call', toolCallId: 't-linger', title: 'bash', status: 'in_progress' },
+    })
+    expect(tools.has('t-linger')).toBe(true)
+
+    failRunningDshTools(host)
+    expect(tools.size).toBe(0)
+    expect(emitted.some(e => e.type === 'tool_call' && e.id === 't-linger' && e.status === 'failed')).toBe(true)
   })
 })

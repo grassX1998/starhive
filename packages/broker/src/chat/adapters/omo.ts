@@ -5,11 +5,17 @@ import { join } from 'node:path'
 import type { ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatEngine, ChatMode } from '@starhive/protocol'
 import { applyProviderProxyEnv } from '../../shared/providerProxy.js'
 import { AsyncQueue } from '../async-queue.js'
-import type { AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter, EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest } from '../contracts.js'
+import type {
+  AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter,
+  EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest,
+} from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import { buildAgyMcpCatalog } from './agy/helpers.js'
 import { resolveDshSpawnSpec, terminateWindowsProcessTree } from './dsh/helpers.js'
-import { handleOmoRpcEvent, initializeOmoSession, type OmoEventHost } from './omo/events.js'
+import {
+  answerOmoApproval, answerOmoQuestion, failRunningOmoTools, handleOmoRpcEvent,
+  initializeOmoSession, type OmoEventHost,
+} from './omo/events.js'
 import {
   OMO_CLOSE_GRACE_MS, OMO_INTERRUPT_TIMEOUT_MS, OMO_QUEUE_PREVIEW_LIMIT, OMO_REQUEST_TIMEOUT_MS,
   OMO_SESSION_INIT_TIMEOUT_MS, OMO_SIGTERM_GRACE_MS, OMO_STDERR_TAIL_CHARS, OmoRpcClient,
@@ -17,9 +23,8 @@ import {
   fileExistsNonEmpty, isOmoMode, normalizeOmoMode, resolveOmoModelRef, type OmoActiveTurn, type OmoToolState,
 } from './omo/protocol.js'
 import { classifyAdapterError } from './shared/errors.js'
-import { truncate } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets, redactToolDetail } from './shared/redactor.js'
 
 export interface OmoAdapterOptions {
@@ -250,8 +255,17 @@ class OmoEngineAdapter implements EngineAdapter {
     if (this.active !== null) throw new Error('omo adapter already has an active turn')
     const message = buildOmoSendText(payload)
     const images = await buildOmoImages(payload)
+    if (this.closed) throw new Error('omo adapter is closed')
+    if (this.active !== null) throw new Error('omo adapter already has an active turn')
     const turnId = `turn-${++this.turnCounter}`
-    const turn: OmoActiveTurn = { turnId, text: '', abortedByUser: false }
+    const turn: OmoActiveTurn = {
+      turnId,
+      text: '',
+      abortedByUser: false,
+      ...(payload.delivery !== undefined && payload.clientMessageId !== undefined
+        ? { pendingDeliveredClientMessageId: payload.clientMessageId }
+        : {}),
+    }
     this.active = turn
 
     try {
@@ -260,25 +274,49 @@ class OmoEngineAdapter implements EngineAdapter {
         ...(images.length > 0 ? { images } : {}),
       })
     } catch (error) {
-      if (this.active === turn) this.active = null
+      if (this.active === turn) {
+        if (turn.startedEmitted === true) {
+          turn.errorMessage = error instanceof Error ? error.message : String(error)
+          this.finishActiveTurn('failed')
+        } else {
+          this.active = null
+        }
+      }
       throw error
     }
 
-    if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
-      this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    if (!this.closed && !this.exitEmitted && this.active === turn) {
+      this.ensureTurnStarted(turn)
     }
-    this.emit({ type: 'turn_started', turnId })
   }
 
   private async steerActiveTurn(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('omo adapter is closed')
     const message = buildOmoSendText(payload)
     const images = await buildOmoImages(payload)
+    if (this.closed) throw new Error('omo adapter is closed')
+    if (this.active === null) {
+      this.autoDrainPaused = false
+      await this.startTurn(payload)
+      return
+    }
     await this.rpc.request('steer', { message, ...(images.length > 0 ? { images } : {}) })
     this.autoDrainPaused = false
     this.interruptingForSend = false
     if (payload.clientMessageId !== undefined) {
       this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
     }
+  }
+
+  private ensureTurnStarted(turn: OmoActiveTurn | null = this.active): void {
+    if (turn === null || turn.startedEmitted === true || this.exitEmitted) return
+    turn.startedEmitted = true
+    if (turn.pendingDeliveredClientMessageId !== undefined) {
+      const clientMessageId = turn.pendingDeliveredClientMessageId
+      delete turn.pendingDeliveredClientMessageId
+      this.emit({ type: 'user_message_delivered', clientMessageId })
+    }
+    this.emit({ type: 'turn_started', turnId: turn.turnId })
   }
 
   async interrupt(): Promise<void> {
@@ -365,29 +403,19 @@ class OmoEngineAdapter implements EngineAdapter {
   }
 
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
-    const req = this.pendingUiRequests.get(nativeRef)
-    if (req === undefined) return
-    this.pendingUiRequests.delete(nativeRef)
-    const confirmed = decision === 'once' || decision === 'session'
-    this.rpc.writeRaw({
-      type: 'extension_ui_response',
-      id: nativeRef,
-      confirmed,
-      cancelled: !confirmed,
-    })
+    answerOmoApproval(this.uiAnswerHost(), nativeRef, decision)
   }
 
   async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
-    const req = this.pendingUiRequests.get(nativeRef)
-    if (req === undefined) return
-    this.pendingUiRequests.delete(nativeRef)
-    if (response.status === 'cancelled') {
-      this.rpc.writeRaw({ type: 'extension_ui_response', id: nativeRef, cancelled: true })
-      return
+    answerOmoQuestion(this.uiAnswerHost(), nativeRef, response)
+  }
+
+  private uiAnswerHost() {
+    return {
+      pendingUiRequests: this.pendingUiRequests,
+      writeRaw: (payload: Record<string, unknown>) => this.rpc.writeRaw(payload),
+      isActive: () => !this.closed && !this.exitEmitted,
     }
-    const firstAnswer = Object.values(response.answers ?? {})[0]
-    const value = Array.isArray(firstAnswer) ? firstAnswer.join(', ') : ''
-    this.rpc.writeRaw({ type: 'extension_ui_response', id: nativeRef, value })
   }
 
   async catalog(): Promise<AdapterCatalog> {
@@ -430,6 +458,8 @@ class OmoEngineAdapter implements EngineAdapter {
             sigtermMs: OMO_SIGTERM_GRACE_MS,
           })
         }
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -439,6 +469,7 @@ class OmoEngineAdapter implements EngineAdapter {
   private finishActiveTurn(state: 'completed' | 'interrupted' | 'failed'): void {
     const turn = this.active
     if (turn === null) return
+    this.ensureTurnStarted(turn)
     this.clearInterruptTimer()
     this.active = null
     this.flushReasoning()
@@ -539,6 +570,7 @@ class OmoEngineAdapter implements EngineAdapter {
   }
 
   private onProcessClose(code: number | null): void {
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
     this.rpc.flushStdout()
     this.emitExit(code)
   }
@@ -559,21 +591,7 @@ class OmoEngineAdapter implements EngineAdapter {
     this.pendingUiRequests.clear()
     this.interruptingForSend = false
     this.flushReasoning()
-    for (const [id, state] of this.tools) {
-      this.emit({
-        type: 'tool_call',
-        id: truncate(id, 128),
-        name: truncate(state.name, 128),
-        summary: this.redact(state.summary),
-        status: 'failed',
-        ...(state.kind !== undefined ? { kind: state.kind } : {}),
-        ...(state.detail !== undefined
-          ? { detail: redactToolDetail(state.detail, text => this.redact(text)) }
-          : {}),
-        durationMs: Math.max(0, Date.now() - state.startedAt),
-      })
-    }
-    this.tools.clear()
+    failRunningOmoTools(this.eventHost())
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
       const suffix = tail.length > 0 ? `：${tail}` : ''
@@ -596,6 +614,7 @@ class OmoEngineAdapter implements EngineAdapter {
       getSessionId: () => this.sessionId,
       getCurrentModel: () => this.modelState.currentModel,
       getActiveTurn: () => this.active,
+      ensureTurnStarted: () => this.ensureTurnStarted(),
       pushReasoningDelta: text => {
         if (this.activeReasoning === null) {
           this.activeReasoning = {

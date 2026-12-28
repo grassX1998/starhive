@@ -359,6 +359,41 @@ function handleDshToolUpdate(host: DshSessionHost, update: Record<string, unknow
       ...(diff !== undefined ? { diff: host.redact(diff.patch) } : {}),
     })
   }
+  if (status === 'succeeded' || status === 'failed') {
+    host.tools.delete(id)
+  }
+}
+
+export function failRunningDshTools(host: DshSessionHost): void {
+  for (const [id, state] of host.tools) {
+    if (state.reported !== 'running') continue
+    state.reported = 'failed'
+    const presentation = toolPresentation(state, undefined, undefined)
+    host.emitEvent({
+      type: 'tool_call',
+      id: truncate(id, 128),
+      name: truncate(state.name, 128),
+      summary: host.redact(truncate(presentation.summary, 200)),
+      status: 'failed',
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: host.redactDetail(presentation.detail) } : {}),
+      durationMs: Math.max(0, Date.now() - state.startedAt),
+    })
+  }
+  host.tools.clear()
+}
+
+export function emitDshResultUsage(host: DshSessionHost, result: unknown): void {
+  if (host.isExitEmitted() || !isRecord(result) || !isRecord(result.usage)) return
+  const usage = usageFromResult(result.usage)
+  if (usage !== undefined) {
+    const currentModel = host.modelState.currentModel
+    host.emitEvent({
+      type: 'usage',
+      ...usage,
+      ...(currentModel !== undefined ? { model: currentModel } : {}),
+    })
+  }
 }
 
 export function finishDshTurn(
@@ -368,7 +403,15 @@ export function finishDshTurn(
   result: unknown,
   error: Error | undefined,
 ): void {
-  if (host.getActiveTurn() !== turn || promptGen !== turn.promptGen) return
+  if (host.getActiveTurn() !== turn) return
+  if (promptGen !== turn.promptGen) {
+    if (turn.steerWindow?.prevGen === promptGen) {
+      turn.steerWindow.outcome = { result, error }
+      return
+    }
+    emitDshResultUsage(host, result)
+    return
+  }
   if (host.isExitEmitted()) {
     host.setActiveTurn(null)
     host.flushReasoning()

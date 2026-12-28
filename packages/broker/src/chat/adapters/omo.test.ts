@@ -8,8 +8,10 @@ import type { EffectiveAgentConfig } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { omoBrokerPlugin, probeOmoAuth } from '../../agentPlugins/omo.js'
-import type { AdapterEvent, EngineRuntime } from '../contracts.js'
+import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOmoAdapter } from './omo.js'
+import { answerOmoApproval, answerOmoQuestion } from './omo/events.js'
+import { OmoRpcClient } from './omo/protocol.js'
 
 const temps: string[] = []
 
@@ -323,6 +325,126 @@ describe('omo adapter & plugin', () => {
     expect((await probeOmoAuth(home)).loggedIn).toBe(false)
     await writeFile(join(home, '.omo', 'agent', 'auth.json'), '{"token":"x"}', 'utf8')
     expect((await probeOmoAuth(home)).loggedIn).toBe(true)
+  })
+
+  it('OmoRpcClient.onStdout 使用 StringDecoder 正确拼接跨分片多字节 UTF-8 与 flushStdout 尾块', () => {
+    const events: Array<Record<string, unknown>> = []
+    const client = new OmoRpcClient(ev => events.push(ev))
+    const line1 = Buffer.from(JSON.stringify({ type: 'message_update', text: '你好世界🚀' }) + '\n', 'utf8')
+    const line2 = Buffer.from(JSON.stringify({ type: 'agent_end', note: '中文尾行🎉' }), 'utf8')
+
+    // 按每 2 字节切分，刻意从 3/4 字节 UTF-8 字符中间截断
+    for (let i = 0; i < line1.length; i += 2) {
+      client.onStdout(line1.subarray(i, i + 2))
+    }
+    for (let i = 0; i < line2.length; i += 2) {
+      client.onStdout(line2.subarray(i, i + 2))
+    }
+    client.flushStdout()
+
+    expect(events).toEqual([
+      { type: 'message_update', text: '你好世界🚀' },
+      { type: 'agent_end', note: '中文尾行🎉' },
+    ])
+  })
+
+  it('startTurn 在流式事件与 agent_end 先于 prompt 响应到达时保持 turn_started 顺序且不重复发射；steer 在无活跃轮次时回退 startTurn', async () => {
+    const dir = await makeTempDir('starhive-omo-order-')
+    const configDir = join(dir, 'cfg')
+    const planDir = join(dir, 'chat', 'plan')
+    await mkdir(configDir, { recursive: true })
+    await mkdir(planDir, { recursive: true })
+    const scriptPath = join(dir, 'fake-omo-order.mjs')
+    await writeFile(
+      scriptPath,
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+const rl = createInterface({ input: process.stdin })
+rl.on('line', line => {
+  if (!line.trim()) return
+  const req = JSON.parse(line)
+  if (req.type === 'get_state') {
+    return send({ id: req.id, type: 'response', command: 'get_state', success: true, data: { sessionId: 's1', permissionPreset: 'full-access' } })
+  }
+  if (req.type === 'get_available_models') {
+    return send({ id: req.id, type: 'response', command: 'get_available_models', success: true, data: { models: [] } })
+  }
+  if (req.type === 'get_commands') {
+    return send({ id: req.id, type: 'response', command: 'get_commands', success: true, data: { commands: [] } })
+  }
+  if (req.type === 'prompt') {
+    // 刻意先发 text_delta 和 agent_end，延迟 30ms 再回 prompt response
+    send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'early-chunk' } })
+    send({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } })
+    send({ type: 'agent_end' })
+    setTimeout(() => send({ id: req.id, type: 'response', command: 'prompt', success: true }), 30)
+  }
+})
+`,
+      'utf8',
+    )
+    await chmod(scriptPath, 0o755)
+
+    const adapter = createOmoAdapter({ requestTimeoutMs: 5_000 })
+    const collected: AdapterEvent[] = []
+    const reader = (async () => { for await (const ev of adapter.events()) collected.push(ev) })()
+    await adapter.start({
+      chatId: 'bbbbbbbbbbbb', cwd: dir, mode: 'full-access', planDir, signal: new AbortController().signal,
+      runtime: { engine: 'omo', version: '5.1.193', binPath: scriptPath, configDir, configRev: 1, env: {} },
+    })
+
+    await adapter.send({ text: 'fast-stream' })
+    await new Promise(resolve => setTimeout(resolve, 80))
+    await adapter.close()
+    await reader
+
+    const types = collected.filter(e =>
+      e.type === 'turn_started' || e.type === 'text_delta' || e.type === 'assistant_message' || e.type === 'turn_finished',
+    ).map(e => e.type)
+    expect(types).toEqual(['turn_started', 'text_delta', 'assistant_message', 'turn_finished'])
+  })
+
+  it('answer / answerQuestion 在引用缺失或 writeRaw 失败时恢复 pending 并抛出 AdapterConfirmError(not-sent)', () => {
+    const pendingUiRequests = new Map<string, { method: string; options?: string[] }>()
+    let allowWrite = false
+    const written: Array<Record<string, unknown>> = []
+    const host = {
+      pendingUiRequests,
+      isActive: () => true,
+      writeRaw: (payload: Record<string, unknown>) => {
+        if (!allowWrite) return false
+        written.push(payload)
+        return true
+      },
+    }
+
+    // 1) 引用缺失抛出 AdapterConfirmError('not-sent')
+    expect(() => answerOmoApproval(host, 'missing-1', 'once')).toThrowError(AdapterConfirmError)
+    try {
+      answerOmoApproval(host, 'missing-1', 'once')
+    } catch (err) {
+      expect((err as AdapterConfirmError).delivery).toBe('not-sent')
+    }
+    expect(() => answerOmoQuestion(host, 'missing-2', { status: 'answered', answers: {} })).toThrowError(
+      AdapterConfirmError,
+    )
+
+    // 2) writeRaw 返回 false 时恢复 pending，后续重试可成功
+    pendingUiRequests.set('req-a', { method: 'confirm' })
+    pendingUiRequests.set('req-q', { method: 'input' })
+    expect(() => answerOmoApproval(host, 'req-a', 'once')).toThrowError(AdapterConfirmError)
+    expect(pendingUiRequests.has('req-a')).toBe(true)
+    expect(() => answerOmoQuestion(host, 'req-q', { status: 'answered', answers: { q1: ['yes'] } })).toThrowError(
+      AdapterConfirmError,
+    )
+    expect(pendingUiRequests.has('req-q')).toBe(true)
+
+    allowWrite = true
+    answerOmoApproval(host, 'req-a', 'once')
+    answerOmoQuestion(host, 'req-q', { status: 'answered', answers: { q1: ['yes'] } })
+    expect(pendingUiRequests.size).toBe(0)
+    expect(written).toHaveLength(2)
   })
 
   it.runIf(Boolean(process.env.STARHIVE_OMO_SMOKE_BIN))(
