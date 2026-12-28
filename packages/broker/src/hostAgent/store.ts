@@ -10,6 +10,13 @@ import {
 
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import {
+  appendWireTurnToFile,
+  pruneWireJournalForCompressionsInFile,
+  readWireJournalFromFile,
+  writeWireJournalToFile,
+  type HostWireTurnRecord,
+} from './wireJournal.js'
+import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
   DEVICE_HOST_ID,
@@ -111,6 +118,10 @@ export class HostAgentStore {
 
   private cacheDiagnosticsPath(hostId: string): string {
     return join(this.dirFor(hostId), 'cache-diagnostics.json')
+  }
+
+  private wireJournalPath(hostId: string): string {
+    return join(this.dirFor(hostId), 'wire-journal.jsonl')
   }
 
   private ensureDir(hostId: string): void {
@@ -531,5 +542,31 @@ export class HostAgentStore {
     if (next === null) return
     this.ensureDir(hostId)
     atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
+  }
+
+  readWireJournal(hostId: string): HostWireTurnRecord[] {
+    return readWireJournalFromFile(this.wireJournalPath(hostId))
+  }
+
+  appendWireTurn(hostId: string, record: HostWireTurnRecord): void {
+    this.ensureDir(hostId)
+    appendWireTurnToFile(this.wireJournalPath(hostId), record)
+  }
+
+  pruneWireJournalForCompressions(
+    hostId: string,
+    spans: readonly CompressionSpan[],
+    activeSpanStartSeq = 0,
+  ): { removed: number; remaining: number } {
+    return pruneWireJournalForCompressionsInFile(
+      this.wireJournalPath(hostId),
+      spans,
+      activeSpanStartSeq,
+    )
+  }
+
+  clearWireJournal(hostId: string): void {
+    this.ensureDir(hostId)
+    writeWireJournalToFile(this.wireJournalPath(hostId), [])
   }
 }

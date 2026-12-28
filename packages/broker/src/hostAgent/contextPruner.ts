@@ -19,6 +19,7 @@ import {
   type CompressionSpan,
 } from './store.js'
 import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
+import { ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
 
 export {
   IMAGE_TOKENS_ESTIMATE,
@@ -87,6 +88,10 @@ export interface PruneContextInput {
   excludeSeq?: number
   /** 可选：排除当前轮及尚未执行的并发排队消息 seq 集合（保留已完成回复）。 */
   excludeSeqs?: ReadonlySet<number>
+  /** 可选：活跃窗口内按字节级原样重放的 Wire Journal 记录（绕过次轮折叠与 [seq:N] 改写）。 */
+  wireTurns?: readonly MaterializedWireTurn[]
+  /** 可选：活跃窗口图片数超出上限（>4）时触发受控软压缩以推进 epoch。 */
+  wireImageLimitExceeded?: boolean
   softBudgetTokens?: number
   hardBudgetTokens?: number
   archiveDigestCount: number
@@ -166,40 +171,6 @@ function summarizeAssistantToolHistory(
       ? `[seq:${entry.seq}] ${notes.join('\n')}\n${entry.text.trim()}`
       : `[seq:${entry.seq}] ${notes.join('\n')}`
   return { text: clampSingleText(combined, MAX_SINGLE_MESSAGE_CHARS), prunedCount }
-}
-
-/** 合并相邻同角色消息，严格满足 Anthropic/OpenAI 角色交替约束。 */
-function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessage[] {
-  const out: LlmMessage[] = []
-  for (const msg of messages) {
-    const prev = out[out.length - 1]
-    if (prev !== undefined && prev.role === 'user' && msg.role === 'user') {
-      prev.content = `${prev.content}\n\n${msg.content}`
-      const mergedImages = [...(prev.images ?? []), ...(msg.images ?? [])]
-      if (mergedImages.length > 0) prev.images = mergedImages
-      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
-      continue
-    }
-    if (
-      prev !== undefined &&
-      prev.role === 'assistant' &&
-      msg.role === 'assistant' &&
-      prev.toolCalls.length === 0 &&
-      msg.toolCalls.length === 0
-    ) {
-      prev.text = `${prev.text}\n\n${msg.text}`.trim()
-      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
-      continue
-    }
-    out.push(
-      msg.role === 'user'
-        ? { ...msg }
-        : msg.role === 'assistant'
-          ? { ...msg, toolCalls: [...msg.toolCalls] }
-          : { role: 'user_tool_results', results: [...msg.results] },
-    )
-  }
-  return out
 }
 
 function buildFoldedRunChunk(run: readonly RenderedChunk[]): RenderedChunk {
@@ -475,11 +446,41 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     spanCursor += 1
   }
 
+  const activeWireTurns = [...(input.wireTurns ?? [])]
+    .filter(wt => {
+      if (coldEndSeq > 0 && wt.turnSeq <= coldEndSeq) return false
+      if (input.maxHistorySeq !== undefined && wt.turnSeq > input.maxHistorySeq) return false
+      if (input.excludeSeq !== undefined && wt.turnSeq === input.excludeSeq) return false
+      if (input.excludeSeqs !== undefined && input.excludeSeqs.has(wt.turnSeq)) return false
+      return wt.messages.length > 0
+    })
+    .sort((a, b) => a.turnSeq - b.turnSeq)
+  const emittedWireTurns = new Set<number>()
+  let wireCursor = 0
+
   for (const entry of filteredTranscript) {
     while (spanCursor < activeSpans.length && activeSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
     const candidateSpan = activeSpans[spanCursor]
     if (candidateSpan !== undefined && entry.seq >= candidateSpan.startSeq && entry.seq <= candidateSpan.endSeq) {
       pushSpanChunk(spanCursor, candidateSpan)
+      continue
+    }
+
+    while (wireCursor < activeWireTurns.length && activeWireTurns[wireCursor]!.endSeq < entry.seq) {
+      wireCursor += 1
+    }
+    const candidateWire = activeWireTurns[wireCursor]
+    if (
+      candidateWire !== undefined &&
+      entry.seq >= candidateWire.turnSeq &&
+      entry.seq <= candidateWire.endSeq
+    ) {
+      if (!emittedWireTurns.has(candidateWire.turnSeq)) {
+        emittedWireTurns.add(candidateWire.turnSeq)
+        chunks.push(
+          makeChunk(candidateWire.turnSeq, candidateWire.endSeq, candidateWire.messages, false),
+        )
+      }
       continue
     }
 
@@ -544,10 +545,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
 
-  // 以 Token 软水位为主触发自动压缩与窗口折叠；低 Token 时不强行永久压缩也不改写前缀
+  // 以 Token 软水位（或活跃窗口图片超限）为主触发自动压缩与窗口折叠；低水位保持前缀 append-only 稳定
   let activeChunks: RenderedChunk[] = normalizedChunks
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
-  if (rawEstimatedTokens >= softBudget) {
+  if (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) {
     const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
     const { folded, suggestedRange } = foldOverflowRunsInPlace(
       normalizedChunks,
@@ -555,7 +556,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       totalUserTurns,
       activeCutoffUserTurn,
     )
-    activeChunks = folded
+    activeChunks = rawEstimatedTokens >= softBudget ? folded : normalizedChunks
     effectiveSuggestedRange =
       suggestedRange ?? findFallbackSoftRange(activeChunks, userTurnBySeq, totalUserTurns)
   }
@@ -604,7 +605,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       tail.role === 'user_tool_results' ? tail : { ...tail, cacheBreakpoint: true }
     return [...chunk.messages.slice(0, lastIdx), marked]
   })
-  const finalMessages = coalesceAlternatingMessages([...projectedHistory, tailMessage])
+  const finalMessages = ensureAlternatingMessagesImmutable([...projectedHistory, tailMessage])
   while (finalMessages.length > 1 && finalMessages[0]?.role !== 'user') {
     finalMessages.shift()
   }
@@ -614,7 +615,8 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     toolsTokens +
     finalMessages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0)
   const shouldAutoCompress =
-    rawEstimatedTokens >= softBudget && effectiveSuggestedRange !== undefined
+    (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) &&
+    effectiveSuggestedRange !== undefined
 
   return {
     messages: finalMessages,

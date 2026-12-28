@@ -27,8 +27,12 @@ import {
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import {
+  extractCompactLiveBoardSnapshot,
+  extractStaticTopologyFromBoard,
+  renderCompactLiveBoardBaseline,
+} from './stateDelta.js'
+import {
   buildLayer0SystemPrefix,
-  renderLayer2LiveStateBoard,
   type HostAgentBotContext,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
@@ -42,6 +46,7 @@ import {
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { LlmStreamRequest, LlmStreamResponse, LlmToolDefinition } from './types.js'
+import { materializeWireTurns } from './wireJournal.js'
 
 export interface FinalizeTurnCompressionInput {
   hostId: string
@@ -166,26 +171,33 @@ export async function finalizeTurnCompression(
       activeSpanStartSeq: effectiveActiveSpanStartSeq,
     }))
   }
+  if (latestCompressions.length > 0 || windowDecision.advanced) {
+    store.pruneWireJournalForCompressions(hostId, latestCompressions, effectiveActiveSpanStartSeq)
+  }
 
-  // 每轮结束无论是否触发压缩，均基于最新 transcript 重算 estimatedTokens（避免落后一轮）
-  const latestTranscript = store.readTranscriptSinceSeq(
-    hostId,
-    computeContiguousCompressedEndSeq(latestCompressions, contextStartSeq),
-  )
+  // 每轮结束无论是否触发压缩，均基于最新 transcript 与活跃 Wire Journal 重算 estimatedTokens（避免落后一轮）
+  const latestSkipSeq = computeContiguousCompressedEndSeq(latestCompressions, contextStartSeq)
+  const latestTranscript = store.readTranscriptSinceSeq(hostId, latestSkipSeq)
+  const latestWireTurns = (
+    await materializeWireTurns(
+      store.readWireJournal(hostId).filter(t => t.turnSeq > latestSkipSeq && t.turnSeq > contextStartSeq),
+    )
+  ).turns
   const latestSystemPrefix = buildLayer0SystemPrefix({
     scope,
     memoryProjection: latestMemoryProjection,
+    staticTopology: extractStaticTopologyFromBoard(latestBoard),
     ...(botContext !== undefined ? { botContext } : {}),
   })
-  const latestBoardText = renderLayer2LiveStateBoard({
-    board: latestBoard,
-    crons: listCrons(scope),
-    ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
-  })
+  const latestBoardText =
+    latestWireTurns.length === 0
+      ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(latestBoard))
+      : ''
   const recomputed = buildPrunedLlmMessages({
     systemPrefix: latestSystemPrefix,
     transcript: latestTranscript,
     compressions: latestCompressions,
+    ...(latestWireTurns.length > 0 ? { wireTurns: latestWireTurns } : {}),
     ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
     liveTailMessage: latestBoardText,
     tools: exposedToolSchemas,
@@ -308,20 +320,31 @@ export async function compressDeviceHostContextImpl(
     .filter(s => s.startSeq > contextStartSeq)
   const windowDecision = computeNextActiveSpanStartSeq(latestSpans, meta.activeSpanStartSeq ?? 0)
   const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
+  deps.store.pruneWireJournalForCompressions(
+    DEVICE_HOST_ID,
+    latestSpans,
+    effectiveActiveSpanStartSeq,
+  )
+  const remainingWireTurns = (
+    await materializeWireTurns(
+      deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > contextStartSeq),
+    )
+  ).turns
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,
       memoryProjection,
+      staticTopology: extractStaticTopologyFromBoard(board),
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
     compressions: latestSpans,
+    ...(remainingWireTurns.length > 0 ? { wireTurns: remainingWireTurns } : {}),
     ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
-    liveTailMessage: renderLayer2LiveStateBoard({
-      board,
-      crons: deps.listCrons(),
-      ...(digests.length > 0 ? { archiveDigests: digests } : {}),
-    }),
+    liveTailMessage:
+      remainingWireTurns.length === 0
+        ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board))
+        : '',
     ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
     softBudgetTokens,
     hardBudgetTokens,
@@ -368,6 +391,7 @@ export async function clearDeviceHostContextImpl(
   const contextStartSeq = current.lastSeq
 
   deps.store.writeCompressions(DEVICE_HOST_ID, [])
+  deps.store.clearWireJournal(DEVICE_HOST_ID)
   deps.store.resetCacheDiagnosticsZeroStreak(DEVICE_HOST_ID, nowIso)
 
   const routeRes = deps.resolveLlmRoute(current.modelSelection)
