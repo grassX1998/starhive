@@ -53,7 +53,7 @@ describe('设备更新', () => {
     )
   })
 
-  it('更新失败自动恢复显示「更新失败，已自动恢复到 0.1.1」', async () => {
+  it('更新失败自动恢复显示带设备名的恢复文案', async () => {
     const api = createFakeApi({ devices: [UPDATE_DEVICE] })
     const { sockets } = renderApp(api)
     await waitForMain()
@@ -66,8 +66,8 @@ describe('设备更新', () => {
       }),
     )
 
-    expect(await screen.findByText('更新失败，已自动恢复到 0.1.1')).toBeInTheDocument()
-    expect(screen.getByTitle('更新失败，已自动恢复到 0.1.1')).toBeInTheDocument()
+    expect(await screen.findByText('alpha 更新失败，已自动恢复到 0.1.1')).toBeInTheDocument()
+    expect(screen.getByTitle('设备 更新失败，已自动恢复到 0.1.1')).toBeInTheDocument()
   })
 
   it('更新需要处理显示「需要处理」与引导文案', async () => {
@@ -82,7 +82,7 @@ describe('设备更新', () => {
         update: makeUpdate({ status: 'halted' }),
       }),
     )
-    expect(await screen.findByText('需要处理：更新没有完成')).toBeInTheDocument()
+    expect(await screen.findByText('alpha 需要处理：更新没有完成')).toBeInTheDocument()
     expect(await screen.findByText('需要处理')).toBeInTheDocument()
 
     fireEvent.doubleClick(
@@ -108,9 +108,9 @@ describe('设备更新', () => {
         update: makeUpdate({ status: 'failed', from: '0.1.1', to: '0.1.2', detail: failDetail }),
       }),
     )
-    expect(await screen.findByText('更新没有成功，设备仍在 0.1.1')).toBeInTheDocument()
+    expect(await screen.findByText('alpha 更新没有成功，仍在 0.1.1')).toBeInTheDocument()
     expect(
-      screen.getByTitle(`更新没有成功，设备仍在 0.1.1：${failDetail}`),
+      screen.getByTitle(`设备 更新没有成功，仍在 0.1.1：${failDetail}`),
     ).toBeInTheDocument()
 
     fireEvent.doubleClick(
@@ -593,5 +593,57 @@ describe('设备更新', () => {
     )
     const dialog = await screen.findByRole('dialog', { name: 'offline-node 的设备信息' })
     expect(within(dialog).getByText('离线时不显示资源占用。')).toBeInTheDocument()
+  })
+
+  it('同设备同版本多次推送 failed 终态按 (target, from, to, status) 会话去重，离线设备失败静默不弹全局 Toast', async () => {
+    const onlineDev = makeDevice({ deviceId: 'd-on', hostname: 'alpha', status: 'online' })
+    const offlineDev = makeDevice({ deviceId: 'd-off', hostname: 'beta-off', status: 'offline' })
+    const api = createFakeApi({ devices: [onlineDev, offlineDev] })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    const socket = await subscribe(sockets, [onlineDev, offlineDev])
+
+    // 1. 离线设备收到 failed 终态：静默不弹全局 Toast
+    act(() =>
+      socket.event('update.status', {
+        update: makeUpdate({
+          updateId: 'u-off-1',
+          target: 'd-off',
+          from: '0.1.1',
+          to: '0.1.2',
+          status: 'failed',
+        }),
+      }),
+    )
+    expect(screen.queryByText('beta-off 更新没有成功，仍在 0.1.1')).not.toBeInTheDocument()
+
+    // 2. 在线设备首次失败弹出 1 次 Toast，关闭后同版本不同 updateId 再次失败不再重复弹出
+    act(() =>
+      socket.event('update.status', {
+        update: makeUpdate({
+          updateId: 'u-on-1',
+          target: 'd-on',
+          from: '0.1.1',
+          to: '0.1.2',
+          status: 'failed',
+        }),
+      }),
+    )
+    expect(await screen.findByText('alpha 更新没有成功，仍在 0.1.1')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('toast-dismiss-btn'))
+    expect(screen.queryByText('alpha 更新没有成功，仍在 0.1.1')).not.toBeInTheDocument()
+
+    act(() =>
+      socket.event('update.status', {
+        update: makeUpdate({
+          updateId: 'u-on-2',
+          target: 'd-on',
+          from: '0.1.1',
+          to: '0.1.2',
+          status: 'failed',
+        }),
+      }),
+    )
+    expect(screen.queryByText('alpha 更新没有成功，仍在 0.1.1')).not.toBeInTheDocument()
   })
 })
