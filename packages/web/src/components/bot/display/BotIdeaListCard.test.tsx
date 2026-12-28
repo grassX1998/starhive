@@ -205,6 +205,54 @@ describe('BotIdeaListCard + useBotIdeas', () => {
     })
   })
 
+  it('does not regress promoted state when stale promoting RPC response resolves after ideas_changed', async () => {
+    const initialIdea: BotIdeaItem = {
+      id: 'idea_race',
+      title: '竞态防倒退测试',
+      priority: 'p0',
+      status: 'backlog',
+      createdAt: Date.now() - 10_000,
+      updatedAt: Date.now() - 10_000,
+    }
+    const mock = createMockIdeasConn([initialIdea])
+    let resolvePromote!: (value: { idea: BotIdeaItem; accepted: boolean; seq: number }) => void
+    mock.conn.bot.ideas.promoteToTask = vi.fn(
+      () =>
+        new Promise<{ idea: BotIdeaItem; accepted: boolean; seq: number }>(resolve => {
+          resolvePromote = resolve
+        }),
+    )
+
+    render(<Harness conn={mock.conn} botId="bot:starhive" />)
+
+    const promoteBtn = await screen.findByTestId('idea-promote-btn-idea_race')
+    fireEvent.click(promoteBtn)
+
+    // Broker's ideas_changed(promoted) arrives before promoteToTask RPC resolves
+    act(() => {
+      mock.markPromoted('bot:starhive', 'idea_race', 'chat_race_1')
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('idea-item-idea_race')).toBeNull()
+      expect(screen.getByTestId('idea-tab-history').textContent).toContain('(1)')
+    })
+
+    // Stale RPC response with status:'promoting' resolves afterwards -> must NOT regress back to inbox
+    await act(async () => {
+      resolvePromote({
+        idea: { ...initialIdea, status: 'promoting', promotingAt: Date.now() },
+        accepted: true,
+        seq: 1,
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId('idea-item-idea_race')).toBeNull()
+    expect(screen.getByTestId('idea-backlog-count').textContent).toBe('0 待调研')
+    expect(screen.getByTestId('idea-tab-history').textContent).toContain('(1)')
+  })
+
   it('supports multiline composer, Cmd/Ctrl+Enter submit, notes fold, over-limit guard, and expand/collapse', async () => {
     const longTitle = '第一行需求说明\n第二行上下文\n第三行风险点\n第四行验收标准\n第五行补充说明'
     const mock = createMockIdeasConn([
