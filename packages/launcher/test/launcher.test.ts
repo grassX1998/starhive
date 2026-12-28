@@ -394,13 +394,14 @@ describe('launcher transaction lifecycle', () => {
     const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
     setCurrent(root, v1)
 
-    const handle = launch()
+    const handle = launch({ termGraceMs: 3_000 })
     await waitFor(() => logHas(root, 'ready'), 'child ready')
     handle.proc.kill('SIGTERM')
     const exit = await handle.waitExit(5_000)
     expect(exit.code).toBe(0)
     await waitFor(() => countEvents(root, 'v1', 'sigterm') >= 1, 'child got SIGTERM')
     expect(logHas(root, 'shutdown_complete')).toBe(true)
+    expect(logHas(root, 'child_sigkill')).toBe(false)
   })
 
   it('forwards SIGHUP to the running child and keeps running', async () => {
