@@ -436,7 +436,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
         await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
       }
 
-      if (shouldResetFixPhaseToWatching(state, incoming.headSha)) {
+      if (shouldResetFixPhaseToWatching(state, incoming.headSha, incoming)) {
         state = { ...state, phase: 'watching', updatedAt: stamp }
         await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
       }

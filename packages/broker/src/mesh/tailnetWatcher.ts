@@ -69,6 +69,7 @@ export class TailnetWatcher {
   private current: TailnetInfo | null
   private lastFingerprint = ''
   private coldAttempt = 0
+  private pendingRetry = false
   private timer: NodeJS.Timeout | null = null
   private started = false
   private stopped = false
@@ -115,9 +116,18 @@ export class TailnetWatcher {
   }
 
   private nextDelayMs(): number {
-    if (this.current !== null) return this.steadyPollMs
+    if (this.current !== null && !this.pendingRetry) return this.steadyPollMs
     const idx = Math.min(this.coldAttempt, this.coldStartBackoffMs.length - 1)
     return this.coldStartBackoffMs[idx] ?? DEFAULT_COLD_START_BACKOFF_MS[0]
+  }
+
+  private markRetryNeeded(): void {
+    if (this.current === null || this.pendingRetry) {
+      this.coldAttempt += 1
+    }
+    if (this.current !== null) {
+      this.pendingRetry = true
+    }
   }
 
   private scheduleNext(): void {
@@ -136,10 +146,9 @@ export class TailnetWatcher {
     try {
       const fingerprint = this.safeFingerprint()
       const fingerprintChanged = fingerprint !== this.lastFingerprint
-      this.lastFingerprint = fingerprint
 
-      // 稳态前置过滤：已持有 Tailnet IP 且网卡地址指纹未变化，零子进程直接跳过。
-      if (this.current !== null && !fingerprintChanged) {
+      // 稳态前置过滤：已持有 Tailnet IP、无待重试状态且网卡地址指纹未变化，零子进程直接跳过。
+      if (this.current !== null && !this.pendingRetry && !fingerprintChanged) {
         return
       }
 
@@ -152,7 +161,7 @@ export class TailnetWatcher {
       if (this.stopped) return
 
       if (detected === null) {
-        if (this.current === null) this.coldAttempt += 1
+        this.markRetryNeeded()
         return
       }
 
@@ -161,6 +170,8 @@ export class TailnetWatcher {
         this.current.ip === detected.ip &&
         this.current.name === detected.name
       if (unchanged) {
+        this.lastFingerprint = fingerprint
+        this.pendingRetry = false
         this.coldAttempt = 0
         return
       }
@@ -170,14 +181,16 @@ export class TailnetWatcher {
         const applied = await this.onTailnetChanged(detected, prev)
         if (this.stopped) return
         if (applied === false) {
-          if (this.current === null) this.coldAttempt += 1
+          this.markRetryNeeded()
           return
         }
         this.current = detected
+        this.lastFingerprint = fingerprint
+        this.pendingRetry = false
         this.coldAttempt = 0
       } catch (error) {
         this.logger.warn(`tailnet watcher rebind failed: ${(error as Error).message}`)
-        if (this.current === null) this.coldAttempt += 1
+        this.markRetryNeeded()
       }
     } finally {
       this.inFlight = false

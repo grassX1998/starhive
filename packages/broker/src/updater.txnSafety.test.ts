@@ -391,16 +391,86 @@ describe('updater watchdog abort & switching window guard', () => {
     await drainingReached
     await vi.advanceTimersByTimeAsync(80)
     await failedDone
-    // 推进时钟超过 drainMs，确认旧 drain 协程已彻底退出且绝不误杀 exec 或触发 exit(75)
+    // 推进时钟超过 drainMs，确认旧 drain 协程已彻底退出且绝不误杀 exec；
+    // 因已调用不可逆 hostAgent.drainAndFreeze，完成 update.failed 与 clearPreparedTxn 后应受控 exit(1) 交由 launcher 重拉旧版，绝不触发 exit(75)
     await vi.advanceTimersByTimeAsync(280)
 
     expect(concurrentError).toBeInstanceOf(UpdateInProgressError)
     expect(drainSignal?.aborted).toBe(true)
     expect(killAllCalled).toBe(0)
-    expect(exitCodes).toEqual([])
+    expect(exitCodes).toEqual([1])
     expect(failedEvents).toHaveLength(1)
     expect(failedEvents[0]?.phase).toBe('draining')
     expect(failedEvents[0]?.detail).toContain('watchdog timeout')
+    expect(updater.isUpdating()).toBe(false)
+    expect(readTxn(root)).toBeNull()
+  })
+
+  it('exits 1 after update.failed and clearPreparedTxn when switching fails after irreversible drainAndFreeze', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-switch-fail-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+
+    const timeline: string[] = []
+    let exitedResolve!: () => void
+    const exitedDone = new Promise<void>(resolve => {
+      exitedResolve = resolve
+    })
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 5 },
+      send: {
+        progress: () => undefined,
+        failed: body => {
+          timeline.push(`failed:${body.phase}:txn=${readTxn(root) === null ? 'cleared' : 'present'}`)
+        },
+      },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      hostAgent: {
+        activeCount: () => 0,
+        drainAndFreeze: async () => {
+          timeline.push('drainAndFreeze')
+        },
+      },
+      terminal: {
+        closeAll: () => {
+          throw new Error('simulated switching failure before switchCurrent')
+        },
+      },
+      beforeExit: async () => {
+        timeline.push('beforeExit')
+      },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+        return new Response(fixture.tgzBytes)
+      },
+      exit: code => {
+        timeline.push(`exit:${code}`)
+        exitedResolve()
+      },
+    })
+
+    updater.startDirect({
+      updateId: 'upd-switch-fail',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    await exitedDone
+    expect(timeline).toEqual([
+      'drainAndFreeze',
+      'failed:switching:txn=cleared',
+      'beforeExit',
+      'exit:1',
+    ])
     expect(updater.isUpdating()).toBe(false)
     expect(readTxn(root)).toBeNull()
   })

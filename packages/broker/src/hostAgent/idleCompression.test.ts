@@ -339,7 +339,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
       publishEvent: () => true,
       idleCompression: {
-        idleAfterMs: 120,
+        idleAfterMs: 300,
         minEntries: 6,
         minTokens: 500,
         keepTailEntries: 4,
@@ -366,15 +366,15 @@ describe('HostAgentManager idle post-TTL context compression', () => {
 
     try {
       await manager.sendUserMessageAndWait(scope, '活跃交互 1')
-      await new Promise(resolve => setTimeout(resolve, 60))
-      // 未满 120ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
+      await new Promise(resolve => setTimeout(resolve, 80))
+      // 未满 300ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
       await manager.sendUserMessageAndWait(scope, '活跃交互 2')
       expect(summarizeCalls).toBe(0)
 
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await new Promise(resolve => setTimeout(resolve, 80))
       expect(summarizeCalls).toBe(0)
 
-      // 持续空闲超过 120ms 后才触发一次
+      // 持续空闲超过 300ms 后才触发一次
       await waitForCondition(() => summarizeCalls === 1)
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(1)
     } finally {

@@ -164,7 +164,7 @@ export interface Updater {
 }
 
 interface UpdateState {
-  updateId: string; version: string; from: string; to: string; phase: UpdatePhase; finished: boolean
+  updateId: string; version: string; from: string; to: string; phase: UpdatePhase; finished: boolean; hostAgentDrained: boolean
   direct?: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
 }
 
@@ -259,6 +259,14 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
+  async function runBeforeExit(): Promise<void> {
+    if (options.beforeExit === undefined) return
+    await Promise.race([
+      options.beforeExit().catch(error => { logger.warn(`beforeExit cleanup failed: ${describeError(error)}`) }),
+      sleep(3_000),
+    ])
+  }
+
   async function fail(state: UpdateState, phase: UpdatePhase, detail: string): Promise<void> {
     if (state.finished) return
     state.finished = true
@@ -270,6 +278,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
       options.send.failed({ updateId: state.updateId, phase, detail })
     } catch (error) {
       logger.warn(`failed to send update.failed: ${describeError(error)}`)
+    }
+    if (state.hostAgentDrained) {
+      await sleep(timeouts.flushMs)
+      await runBeforeExit()
+      logger.warn(`update ${state.updateId} failed after irreversible hostAgent drain; exiting 1 for launcher restart`)
+      exit(1)
     }
   }
 
@@ -501,6 +515,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
     signal.throwIfAborted()
     state.phase = 'draining'
     progress(state, 'draining')
+    if (options.hostAgent !== undefined) state.hostAgentDrained = true
     const hostDrain = options.hostAgent
       ?.drainAndFreeze({
         timeoutMs: timeouts.drainMs,
@@ -573,12 +588,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       progress(state, 'switching')
       await sleep(timeouts.flushMs)
       await cleanupDownloads(state)
-      if (options.beforeExit !== undefined) {
-        await Promise.race([
-          options.beforeExit().catch(error => { logger.warn(`beforeExit cleanup failed: ${describeError(error)}`) }),
-          sleep(3_000),
-        ])
-      }
+      await runBeforeExit()
 
       state.finished = true
       if (current === state) current = null
@@ -614,7 +624,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
     if (from === null) throw new UpdateInvalidError('cannot determine current release (no current symlink)')
     const to = artifactRef(input.version)
     const state: UpdateState = {
-      updateId: input.updateId, version: input.version, from, to, phase: 'prepared', finished: false,
+      updateId: input.updateId, version: input.version, from, to, phase: 'prepared', finished: false, hostAgentDrained: false,
       ...(direct !== undefined ? { direct } : {}),
       ...(directOpts?.deferIfHostBusy === true ? { deferIfHostBusy: true } : {}),
       ...(directOpts?.onDeferred !== undefined ? { onDeferred: directOpts.onDeferred } : {}),

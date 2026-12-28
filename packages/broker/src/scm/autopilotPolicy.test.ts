@@ -165,6 +165,88 @@ describe('autopilotPolicy', () => {
     expect(shouldResetFixPhaseToWatching(resolvingState, undefined)).toBe(false)
   })
 
+  it.each<{
+    label: string
+    state: TaskDeliveryState
+    incoming: Pick<TaskRemoteStatus, 'ci' | 'pr'>
+    expected: boolean
+  }>([
+    {
+      label: 'fixing_ci 下 headSha 未变但远端 CI 已 passed -> 切回 watching',
+      state: makeBaseState({ phase: 'fixing_ci', lastHandledCiSha: 'sha-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: { number: 42, title: 'PR', url: 'https://github.com/org/repo/pull/42', state: 'open', draft: false },
+      },
+      expected: true,
+    },
+    {
+      label: 'fixing_ci 下 headSha 未变且 CI 仍 failed -> 保持 fixing_ci',
+      state: makeBaseState({ phase: 'fixing_ci', lastHandledCiSha: 'sha-1' }),
+      incoming: {
+        ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+        pr: { number: 42, title: 'PR', url: 'https://github.com/org/repo/pull/42', state: 'open', draft: false },
+      },
+      expected: false,
+    },
+    {
+      label: 'resolving_conflict 下 headSha 未变但冲突已解除且可合并 -> 切回 watching',
+      state: makeBaseState({ phase: 'resolving_conflict', lastHandledConflictKey: 'sha-1:base-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: false,
+          mergeable: true,
+        },
+      },
+      expected: true,
+    },
+    {
+      label: 'resolving_conflict 由 merge_api 触发且 headSha 未变时，不因陈旧 PR 元数据误切回 watching',
+      state: makeBaseState({
+        phase: 'resolving_conflict',
+        lastHandledConflictKey: 'sha-1:base-1:merge_api',
+      }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: false,
+          mergeable: true,
+        },
+      },
+      expected: false,
+    },
+    {
+      label: 'resolving_conflict 下 headSha 未变且仍有冲突或不可合并 -> 保持 resolving_conflict',
+      state: makeBaseState({ phase: 'resolving_conflict', lastHandledConflictKey: 'sha-1:base-1' }),
+      incoming: {
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        pr: {
+          number: 42,
+          title: 'PR',
+          url: 'https://github.com/org/repo/pull/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: true,
+          mergeable: false,
+        },
+      },
+      expected: false,
+    },
+  ])('shouldResetFixPhaseToWatching 远端自愈判定：$label', ({ state, incoming, expected }) => {
+    expect(shouldResetFixPhaseToWatching(state, 'sha-1', incoming)).toBe(expected)
+  })
+
   it.each<{ label: string; error: unknown; expected: boolean }>([
     {
       label: 'SERVICE_UNAVAILABLE HTTP timeout',
