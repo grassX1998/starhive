@@ -49,6 +49,7 @@ class LocalProxyServer(
         private const val PROTOCOL_VERSION = 2
         private const val HTTP_HEADER_TIMEOUT_MS = 5_000
         private const val HTTP_BODY_TIMEOUT_MS = 30_000
+        private const val TSNET_COLD_START_WAIT_MS = 8_000L
         private const val MAX_CONCURRENT_WS = 16
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -511,6 +512,7 @@ class LocalProxyServer(
             )
         }
         val proxyConfig = tsnetController?.activeProxyConfig()
+            ?: tsnetController?.awaitReadyIfStarting(TSNET_COLD_START_WAIT_MS)
         return CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,

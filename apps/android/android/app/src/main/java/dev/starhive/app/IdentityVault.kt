@@ -50,6 +50,7 @@ data class TsnetStoredConfig(
     val controlPort: Int,
     val controlPin: String,
     val caSha256: String,
+    val hostname: String = "",
 )
 
 /**
@@ -68,6 +69,24 @@ class IdentityVault(private val context: Context) {
         private const val GCM_TAG_BITS = 128
         private const val GCM_IV_BYTES = 12
         private const val VAULT_VERSION = 1
+
+        /**
+         * Resolves the local device's human-readable label from a persisted workspace snapshot
+         * (`ns1.members[selfId].data.label`), used as a fallback hostname on legacy devices whose
+         * `tsnet-config.enc` predates persisted `hostname`.
+         */
+        internal fun resolveSelfLabelFromSnapshot(snap: JSONObject, selfId: String): String? {
+            val data = snap.optJSONObject("ns1")
+                ?.optJSONObject("members")
+                ?.optJSONObject(selfId)
+                ?.optJSONObject("data")
+                ?: return null
+            val label = data.optString("label").trim()
+            if (label.isNotEmpty() && label != selfId) return label
+            val host = data.optString("hostname").trim()
+            if (host.isNotEmpty() && host != selfId) return host
+            return null
+        }
 
         /**
          * Resolves the SPKI pin for an upstream node during multi-node failover:
@@ -280,6 +299,11 @@ class IdentityVault(private val context: Context) {
         if (rawRole == "root") "root" else "member"
     }
 
+    fun getSelfLabel(): String? = synchronized(lock) {
+        val snap = readSnapshotJson() ?: return null
+        resolveSelfLabelFromSnapshot(snap, getDeviceId())
+    }
+
     fun isPaired(): Boolean = getWorkspaceId() != null
 
     fun saveSnapshot(snapshotJson: JSONObject, webHints: List<PairingWebHint> = emptyList()) =
@@ -396,6 +420,7 @@ class IdentityVault(private val context: Context) {
             .put("controlPort", config.controlPort)
             .put("controlPin", config.controlPin.trim())
             .put("caSha256", config.caSha256.trim())
+            .put("hostname", config.hostname.trim())
             .toString()
             .toByteArray(Charsets.UTF_8)
         persistEncryptedBlob(tsnetConfigFile, plain)
@@ -415,6 +440,7 @@ class IdentityVault(private val context: Context) {
                 controlPort = port,
                 controlPin = obj.optString("controlPin").trim(),
                 caSha256 = obj.optString("caSha256").trim(),
+                hostname = obj.optString("hostname").trim(),
             )
         }.getOrNull()
     }

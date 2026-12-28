@@ -13,8 +13,11 @@ import type { ApiClient } from '../../api/client'
 import type { GatewayInfoResponse } from '../../api/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ConnectionPhase } from '../../copy'
+import type { BootstrapRetryState } from '../../hooks/useAppConnection'
 import type { ViewportMode } from '../../hooks/useViewportMode'
 import { lazyWithRecovery } from '../../lazy'
+import { detectHostKind } from '../../lib/clientBridge'
+import { MobileConnectRecovery } from '../../mobile/MobileConnectRecovery'
 import type { Toast } from '../../state/appState'
 import { Login } from '../Login'
 import { ClientOnboarding } from '../onboarding/ClientOnboarding'
@@ -32,6 +35,8 @@ export interface AppEntryGateProps {
   loginExpired: boolean
   loginBusy: boolean
   loginError: string
+  bootstrapRetry?: BootstrapRetryState
+  onRetryBootstrap?: () => void
   onLogin: (token: string) => void
   api: ApiClient
   connection: UiConnection | null
@@ -63,7 +68,29 @@ export interface AppEntryGateProps {
  * 返回 `null` 时继续渲染标准桌面端三栏工作台。
  */
 export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
+  const isAndroidHost = detectHostKind() === 'android'
+  const fallbackRetry: BootstrapRetryState = props.bootstrapRetry ?? {
+    attempt: 0,
+    retrying: false,
+    nextRetryAt: null,
+    lastError: props.loginError,
+  }
+
   if (props.auth === 'checking') {
+    if (isAndroidHost && fallbackRetry.attempt > 0) {
+      return (
+        <>
+          <MobileConnectRecovery
+            api={props.api}
+            bootstrapRetry={fallbackRetry}
+            onRetryNow={props.onRetryBootstrap ?? props.onRefreshGatewayInfo}
+            onPaired={props.onRefreshGatewayInfo}
+            onToast={props.onToast}
+          />
+          <ToastList toasts={props.toasts} onDismiss={props.onDismissToast} />
+        </>
+      )
+    }
     return (
       <div className="login">
         <div className="card" role="status">
@@ -74,6 +101,20 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
   }
 
   if (props.auth === 'login') {
+    if (isAndroidHost) {
+      return (
+        <>
+          <MobileConnectRecovery
+            api={props.api}
+            bootstrapRetry={fallbackRetry}
+            onRetryNow={props.onRetryBootstrap ?? props.onRefreshGatewayInfo}
+            onPaired={props.onRefreshGatewayInfo}
+            onToast={props.onToast}
+          />
+          <ToastList toasts={props.toasts} onDismiss={props.onDismissToast} />
+        </>
+      )
+    }
     return (
       <>
         <Login

@@ -349,4 +349,153 @@ class TsnetControllerTest {
         assertTrue(aclHint.contains("tag:starhive-client"))
         assertTrue(aclHint.contains("VPN"))
     }
+
+    @Test
+    fun persistsHostnameAndFallsBackToSnapshotSelfLabelOnLegacyColdStart() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-host").toFile()
+        try {
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val expectedSha = testCaSha256B64Url()
+            val controlPin = "sha256//${"M".repeat(43)}="
+            val bridge = FakeBridge()
+            var stored: TsnetStoredConfig? = null
+
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { stored },
+                saveStoredConfig = { stored = it },
+                wipeStoredConfig = { stored = null },
+                engine = TsnetEngine(bridge),
+                caFetcher = { _, _, _ -> pemBytes },
+                readSelfLabel = { "mi15u" },
+            )
+
+            // 1. Fresh pairing persists sanitized hostname in TsnetStoredConfig
+            controller.startWithBootstrap(
+                tn = PairingTailnetBootstrap(
+                    host = "control.hive.internal",
+                    ip = "203.0.113.10",
+                    port = 8444,
+                    pin = controlPin,
+                    caSha256 = expectedSha,
+                    preAuthKey = "hskey-one-time-host",
+                ),
+                hostname = "mi15u",
+                timeoutMs = 5_000L,
+            )
+            assertEquals("mi15u", stored?.hostname)
+
+            // 2. Cold start with no explicit hostname reuses persisted hostname
+            bridge.running = false
+            assertTrue(controller.ensureStartedFromVaultBlocking())
+            assertEquals("mi15u", JSONObject(bridge.lastStartJson!!).getString("hostname"))
+
+            // 3. Legacy device upgrade (stored hostname empty) falls back to snapshot self label & migrates config
+            bridge.running = false
+            stored = stored!!.copy(hostname = "")
+            assertTrue(controller.ensureStartedFromVaultBlocking())
+            assertEquals("mi15u", JSONObject(bridge.lastStartJson!!).getString("hostname"))
+            assertEquals("mi15u", stored?.hostname)
+
+            // 4. Snapshot label resolver extracts ns1.members[selfId].data.label
+            val snap = JSONObject(
+                """{
+                    "ns1": {
+                        "members": {
+                            "dev_self": { "data": { "label": "mi15u", "hostname": "fallback-host" } },
+                            "dev_only_host": { "data": { "hostname": "pixel-9" } },
+                            "dev_id_eq": { "data": { "label": "dev_id_eq" } }
+                        }
+                    }
+                }""",
+            )
+            assertEquals("mi15u", IdentityVault.resolveSelfLabelFromSnapshot(snap, "dev_self"))
+            assertEquals("pixel-9", IdentityVault.resolveSelfLabelFromSnapshot(snap, "dev_only_host"))
+            assertNull(IdentityVault.resolveSelfLabelFromSnapshot(snap, "dev_id_eq"))
+            assertNull(IdentityVault.resolveSelfLabelFromSnapshot(snap, "dev_missing"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun awaitReadyIfStartingWaitsDuringColdStartAndReturnsImmediatelyWhenIdleOrError() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-ctl-wait").toFile()
+        try {
+            val pemBytes = CryptoAndContractTest.TEST_CA_PEM.toByteArray(Charsets.UTF_8)
+            val expectedSha = testCaSha256B64Url()
+            val controlPin = "sha256//${"N".repeat(43)}="
+            val delayedBridge = object : TsnetNativeBridge {
+                @Volatile var state = "stopped"
+                @Volatile var ready = false
+
+                override fun isAvailable(): Boolean = true
+                override fun start(configJson: String) {
+                    state = "starting"
+                    Thread.sleep(120)
+                    state = "running"
+                    ready = true
+                }
+                override fun stop() {
+                    state = "stopped"
+                    ready = false
+                }
+                override fun rebind() = Unit
+                override fun notifyNetworkChanged() = Unit
+                override fun setInterfacesJson(interfacesJson: String) = Unit
+                override fun statusJson(): String {
+                    if (!ready) {
+                        return """{"running":${state == "starting"},"state":"$state"}"""
+                    }
+                    return """{
+                        "running": true,
+                        "state": "running",
+                        "proxyHost": "127.0.0.1",
+                        "proxyPort": 49160,
+                        "proxyUser": "starhive",
+                        "proxyPassword": "pw",
+                        "tailnetIp": "100.64.0.88",
+                        "backendState": "Running"
+                    }"""
+                }
+            }
+
+            val stored = TsnetStoredConfig(
+                controlHost = "control.hive.internal",
+                controlIp = "203.0.113.10",
+                controlPort = 8444,
+                controlPin = controlPin,
+                caSha256 = expectedSha,
+                hostname = "mi15u",
+            )
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { stored },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(delayedBridge),
+                caFetcher = { _, _, _ -> pemBytes },
+            )
+
+            // Idle (not starting): returns null immediately without blocking
+            val idleStart = System.nanoTime()
+            assertNull(controller.awaitReadyIfStarting(timeoutMs = 2_000L, pollIntervalMs = 20L))
+            val idleElapsedMs = (System.nanoTime() - idleStart) / 1_000_000L
+            assertTrue("expected immediate return when idle, took ${idleElapsedMs}ms", idleElapsedMs < 500L)
+
+            // Cold start in progress: waits until loopback proxy is ready
+            controller.ensureStartedFromVaultAsync()
+            val proxy = controller.awaitReadyIfStarting(timeoutMs = 3_000L, pollIntervalMs = 20L)
+            assertNotNull(proxy)
+            assertEquals("127.0.0.1", proxy?.host)
+            assertEquals(49160, proxy?.port)
+
+            // Error state: returns null immediately
+            delayedBridge.ready = false
+            delayedBridge.state = "error"
+            assertNull(controller.awaitReadyIfStarting(timeoutMs = 2_000L, pollIntervalMs = 20L))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
