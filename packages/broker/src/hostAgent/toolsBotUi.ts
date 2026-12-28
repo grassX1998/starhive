@@ -105,7 +105,7 @@ export function buildBotUiTools(backend: {
   return [
     {
       name: 'bot_ui_list',
-      description: '列出当前 Bot 展示区全部自定义页面清单（ui/pages.json）、当前 rev 与 lastKnownGoodCommit。',
+      description: '列出 Bot 自定义页面清单与 rev。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -119,15 +119,12 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_read',
-      description: '只读获取当前 Bot UI 工作区内 ui/ 或 data/ 下的单个文件内容（上限 256 KiB）。',
+      description: '读取 Bot UI 工作区 ui/ 或 data/ 文件（≤256KiB）。',
       inputSchema: {
         type: 'object',
         required: ['path'],
         properties: {
-          path: {
-            type: 'string',
-            description: '相对路径，例如 ui/pages.json、ui/dashboard/index.html 或 data/metrics.json',
-          },
+          path: { type: 'string', description: '如 ui/pages.json、data/metrics.json' },
         },
         additionalProperties: false,
       },
@@ -145,13 +142,13 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_history',
-      description: '查看当前 Bot UI 工作区的 Git 快照提交历史（默认 10 条，上限 30 条）与 lastKnownGoodCommit。',
+      description: '查看 Bot UI 工作区 Git 快照历史。',
       inputSchema: {
         type: 'object',
         properties: {
           limit: {
             type: 'number',
-            description: `返回条数（默认 ${BOT_UI_TOOL_DEFAULT_HISTORY_LIMIT}，上限 ${BOT_UI_TOOL_MAX_HISTORY_LIMIT}）`,
+            description: `默认 ${BOT_UI_TOOL_DEFAULT_HISTORY_LIMIT}，上限 ${BOT_UI_TOOL_MAX_HISTORY_LIMIT}`,
           },
         },
         additionalProperties: false,
@@ -168,30 +165,25 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_write_page',
-      description:
-        '写入或更新单个 Bot 自定义页面（自动更新 ui/pages.json、提交 Git 快照并实时推送 ui_pages_changed；严禁使用保留 ID "overview"）。',
+      description: '写入/更新 Bot 自定义页面并提交推送（禁止 pageId="overview"）。',
       inputSchema: {
         type: 'object',
         required: ['pageId', 'files'],
         properties: {
-          pageId: { type: 'string', description: '页面 ID（匹配 /^[a-z0-9][a-z0-9-]{0,47}$/，禁止 "overview"）' },
-          title: { type: 'string', description: 'Tab 显示标题（1-32 字符）' },
-          icon: { type: 'string', description: '可选图标（≤8 字符，如 emoji）' },
-          entry: { type: 'string', description: '入口文件相对路径（默认 index.html）' },
-          order: { type: 'number', description: 'Tab 排序权重（整数）' },
-          pinned: { type: 'boolean', description: '是否置顶' },
-          badgeDataKey: { type: 'string', description: '可选 Tab 角标绑定的 data/ 文件名' },
-          dataSubscriptions: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '可选订阅零重载推送的 data/ 文件名列表（最多 16 项）',
-          },
+          pageId: { type: 'string', description: '/^[a-z0-9][a-z0-9-]{0,47}$/，禁 overview' },
+          title: { type: 'string' },
+          icon: { type: 'string' },
+          entry: { type: 'string', description: '默认 index.html' },
+          order: { type: 'number' },
+          pinned: { type: 'boolean' },
+          badgeDataKey: { type: 'string' },
+          dataSubscriptions: { type: 'array', items: { type: 'string' } },
           files: {
             type: 'object',
             additionalProperties: { type: 'string' },
-            description: '页面文件映射（相对 ui/<pageId>/，如 {"index.html": "...", "app.js": "..."}）',
+            description: '相对 ui/<pageId>/ 的文件映射',
           },
-          message: { type: 'string', description: '可选 Git 快照提交说明' },
+          message: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -234,15 +226,13 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_manage_tabs',
-      description:
-        '调整 Bot 自定义页面 Tab 清单（重排、改标题/图标/置顶/badgeDataKey/dataSubscriptions），自动提交 Git 快照并推送 ui_pages_changed。',
+      description: '调整 Bot 自定义页面 Tab 清单并推送（pages/updates 二选一）。',
       inputSchema: {
         type: 'object',
         properties: {
-          pages: { type: 'array', description: '完整页面定义数组（与 updates 二选一）', items: { type: 'object' } },
+          pages: { type: 'array', items: { type: 'object' } },
           updates: {
             type: 'array',
-            description: '按 pageId 局部更新数组（与 pages 二选一，传 null 可清除可选字段）',
             items: {
               type: 'object',
               required: ['id'],
@@ -258,7 +248,7 @@ export function buildBotUiTools(backend: {
               additionalProperties: false,
             },
           },
-          message: { type: 'string', description: '可选 Git 快照提交说明' },
+          message: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -281,11 +271,11 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_delete_page',
-      description: '删除指定 Bot 自定义页面及其目录，自动提交 Git 快照并推送 ui_pages_changed（严禁删除 "overview"）。',
+      description: '删除 Bot 自定义页面（禁删 "overview"）。',
       inputSchema: {
         type: 'object',
         required: ['pageId'],
-        properties: { pageId: { type: 'string', description: '待删除的页面 ID（禁止 "overview"）' } },
+        properties: { pageId: { type: 'string' } },
         additionalProperties: false,
       },
       resultKind: 'mutation',
@@ -304,15 +294,14 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_write_data',
-      description:
-        '写入 Bot 展示区 L2a 数据文件（仅限 data/*.{json,md,csv,txt} 且 ≤ 1 MiB），自动提交 Git 快照并推送 ui_data_changed 实现零重载刷新。',
+      description: '写入 data/*.{json,md,csv,txt}（≤1MiB）并推送刷新。',
       inputSchema: {
         type: 'object',
         required: ['key', 'content'],
         properties: {
-          key: { type: 'string', description: '数据文件名（如 metrics.json 或 data/metrics.json，仅限 .json/.md/.csv/.txt）' },
-          content: { type: 'string', description: 'UTF-8 文件内容（≤ 1 MiB）' },
-          message: { type: 'string', description: '可选 Git 快照提交说明' },
+          key: { type: 'string', description: '如 metrics.json' },
+          content: { type: 'string' },
+          message: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -333,13 +322,12 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_rollback',
-      description:
-        '将 Bot 展示区工作区审计保留式回滚至指定 Git 提交或 lastKnownGoodCommit，并实时推送 ui_pages_changed 恢复页面。',
+      description: '将 Bot UI 工作区回滚至指定 commit 或 lastKnownGoodCommit。',
       inputSchema: {
         type: 'object',
         properties: {
-          commit: { type: 'string', description: '目标 Git commit SHA（7-40 位十六进制）' },
-          toLastKnownGood: { type: 'boolean', description: 'true 时回滚到最近健康快照 lastKnownGoodCommit' },
+          commit: { type: 'string' },
+          toLastKnownGood: { type: 'boolean' },
         },
         additionalProperties: false,
       },
@@ -371,16 +359,15 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'create_bot_ui_task',
-      description:
-        '将当前 Bot 的受控 UI 工作区（<brokerRoot>/bot-workspaces/<safeBotId>）作为 Git 工作区派发 Coding Agent 开发复杂自定义页面。',
+      description: '在 Bot UI 工作区派发 Coding Agent 开发自定义页面。',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
-          title: { type: 'string', description: '任务标题' },
-          prompt: { type: 'string', description: '自包含的页面设计目标、数据契约与验收要求' },
+          title: { type: 'string' },
+          prompt: { type: 'string', description: '页面目标、数据契约与验收' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
-          model: { type: 'string', description: '可选模型覆盖' },
+          model: { type: 'string' },
         },
         additionalProperties: false,
       },

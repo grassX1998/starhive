@@ -23,17 +23,17 @@ export function buildDeliveryControlTools(
     return null
   }
 
-  return [
+  const tools: HostToolDefinition[] = [
     {
       name: 'resume_task_delivery',
-      description: '恢复已暂停（paused）任务的 PR 自动交付托管。',
+      description: '恢复已暂停任务的 PR 自动交付托管。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          reason: { type: 'string', description: '恢复原因（用于审计）' },
+          reason: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -55,17 +55,19 @@ export function buildDeliveryControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
-    {
+  ]
+
+  if (backend.pauseTaskDelivery !== undefined) {
+    tools.push({
       name: 'pause_task_delivery',
-      description:
-        '可逆暂停指定任务的 PR 自动交付托管（支持审计原因；后续可通过 resume_task_delivery 恢复；event Turn 仅在无污点且归属本 Bot 时受 L0 预算放行）。',
+      description: '可逆暂停指定任务的 PR 自动交付托管。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          reason: { type: 'string', description: '暂停原因（用于审计）' },
+          reason: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -88,19 +90,7 @@ export function buildDeliveryControlTools(
         })
         if (!l0Auth.allowed) return { text: l0Auth.reason, isError: true }
         const isL0Auto = l0Auth.autoHandled
-        if (backend.pauseTaskDelivery === undefined) {
-          return {
-            text: JSON.stringify({
-              ok: false,
-              paused: false,
-              chatId,
-              code: 'unavailable',
-              message: '当前后端未启用 PR 交付托管暂停能力',
-            }),
-            isError: true,
-          }
-        }
-        const res = await backend.pauseTaskDelivery({
+        const res = await backend.pauseTaskDelivery!({
           ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
@@ -116,6 +106,8 @@ export function buildDeliveryControlTools(
           ...(isL0Auto && res.ok ? { autoHandled: true } : {}),
         }
       },
-    },
-  ]
+    })
+  }
+
+  return tools
 }

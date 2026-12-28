@@ -43,18 +43,17 @@ export function buildHostControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
-      description:
-        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策；tasks 支持 includeRecentArchived=true 同时返回最近自动回收任务）。',
+      description: '查询控制面实时快照（tasks / pending_decisions）。',
       inputSchema: {
         type: 'object',
         required: ['section'],
         properties: {
           section: { type: 'string', enum: snapshotSections },
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          projectPath: { type: 'string', description: '项目路径过滤' },
+          deviceId: { type: 'string' },
+          projectPath: { type: 'string' },
           includeRecentArchived: {
             type: 'boolean',
-            description: '仅 section="tasks" 生效：true 时同时返回最近 24h 自动回收任务',
+            description: '仅 tasks：含近 24h 自动回收任务',
           },
         },
         additionalProperties: false,
@@ -94,22 +93,15 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description:
-        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文（可在同一步并行分页拉取多段）。',
+      description: '获取任务详情（结论/Plan/变更/CI）；超长正文可用 textOffset/textMaxChars 分页拉取。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          textOffset: {
-            type: 'number',
-            description: '可选：按字符偏移切片读取 lastAssistantText（从 0 开始）',
-          },
-          textMaxChars: {
-            type: 'number',
-            description: '可选：单次切片最大字符数（上限自动限制为 11000）',
-          },
+          textOffset: { type: 'number', description: '正文字符偏移（从 0 起）' },
+          textMaxChars: { type: 'number', description: '单次最大字符数（上限 11000）' },
         },
         additionalProperties: false,
       },
@@ -132,18 +124,20 @@ export function buildHostControlTools(
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
-    ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),
+    ...(options.includeFlowTools === true && backend.executeFlowTool !== undefined
+      ? buildFlowControlTools(backend, options)
+      : []),
     ...buildMemoryExploreTools(backend),
     {
       name: 'compress_history',
-      description: '折叠已完成区间 [startSeq..endSeq] 为摘要（1<=startSeq<=endSeq<当前seq，≥20字）。',
+      description: '折叠区间 [startSeq..endSeq] 为摘要（≥20字，endSeq<当前seq）。',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
           startSeq: { type: 'number' },
           endSeq: { type: 'number' },
-          summary: { type: 'string', description: '关键结论、决策、ID 与未决事项' },
+          summary: { type: 'string', description: '结论、决策、ID与未决事项' },
         },
         additionalProperties: false,
       },
@@ -291,11 +285,11 @@ export function buildHostControlTools(
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description: '列出集群计算节点状态、角色、引擎、资源指标、内网地址及任务统计。',
+      description: '列出集群节点状态、角色、引擎、资源与任务统计。',
       inputSchema: {
         type: 'object',
         properties: {
-          includeOffline: { type: 'boolean', description: '含离线节点（默认 true）' },
+          includeOffline: { type: 'boolean', description: '默认 true' },
         },
         additionalProperties: false,
       },
@@ -312,17 +306,17 @@ export function buildHostControlTools(
   if (backend.reopenTask !== undefined) {
     tools.push({
       name: 'reopen_task',
-      description: '恢复已归档且工作区完整的原地任务（explore / plan / inplace）继续对话，默认将自动回收策略切为 manual。',
+      description: '恢复已归档原地任务（explore/plan/inplace），默认回收策略切 manual。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           recyclePolicy: {
             type: 'string',
             enum: [...TASK_REOPEN_RECYCLE_POLICIES],
-            description: '恢复后的自动回收策略（默认 manual）',
+            description: '默认 manual',
           },
         },
         additionalProperties: false,

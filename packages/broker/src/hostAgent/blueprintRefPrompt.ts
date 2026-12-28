@@ -23,15 +23,11 @@ const SAFE_ENGINE_PLAN_PATH_RE =
 /** `create_task` 工具的 `blueprintRef` 参数 JSON Schema。 */
 export const BLUEPRINT_REF_TOOL_SCHEMA = {
   type: 'object',
-  description:
-    '可选：二次派发补修/后续任务时关联原 Plan 或 Mission 蓝图，Broker 将在首轮 Prompt 头部自动注入 ≤400 字只读防忘提示块',
+  description: '关联原 Plan/Mission 蓝图，自动注入只读防忘提示',
   properties: {
-    planChatId: { type: 'string', description: '原 Plan Task chatId（提取其已登记的 Plan 文档路径）' },
-    missionChatId: {
-      type: 'string',
-      description: '原 Mission chatId（提取其最新未满足验收项/失败摘要）',
-    },
-    note: { type: 'string', description: '可选：补充防忘备注（≤300 字）' },
+    planChatId: { type: 'string' },
+    missionChatId: { type: 'string' },
+    note: { type: 'string', description: '≤300字' },
   },
   additionalProperties: false,
 } as const

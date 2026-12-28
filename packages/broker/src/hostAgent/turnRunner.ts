@@ -330,7 +330,7 @@ export async function executeHostTurn(
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
 
-    const includeFlowTools = deps.botContext !== undefined || toolsBackend.executeFlowTool !== undefined
+    const includeFlowTools = toolsBackend.executeFlowTool !== undefined
     const tools = buildHostControlTools(scope, deps.store, toolsBackend, {
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
       includeFlowTools,

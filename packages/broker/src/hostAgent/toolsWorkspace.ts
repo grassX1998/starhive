@@ -32,12 +32,12 @@ export function buildWorkspaceControlTools(
   if (backend.mergeTaskLocal !== undefined) {
     tools.push({
       name: 'merge_task_local',
-      description: '将纯本地 Git Task 分支本地合并回基准分支（默认 ff-only）。',
+      description: '将纯本地 Git Task 分支合并回基准分支（默认 ff-only）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
           autoArchive: { type: 'boolean' },
@@ -75,15 +75,15 @@ export function buildWorkspaceControlTools(
   if (backend.getTaskDiff !== undefined) {
     tools.push({
       name: 'get_task_diff',
-      description: '获取指定任务（Git 或非 Git inplace/copy）相对基线的统一变更文件与 Diff。',
+      description: '获取任务相对基线的变更文件与 Diff。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          baseRef: { type: 'string', description: '可选：Git 基准引用（非 Git 忽略）' },
-          maxChars: { type: 'number', description: '可选：返回补丁最大字符数' },
+          baseRef: { type: 'string' },
+          maxChars: { type: 'number' },
         },
         additionalProperties: false,
       },
@@ -110,16 +110,16 @@ export function buildWorkspaceControlTools(
   if (backend.applyTaskCopy !== undefined) {
     tools.push({
       name: 'apply_task_copy',
-      description: '将非 Git 副本隔离（copy）Task 的变更三方比对后回写至主项目目录。',
+      description: '将非 Git copy Task 变更三方比对后回写主目录。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          overwriteConflicts: { type: 'boolean', description: '是否覆盖三方冲突（仅 user Turn 允许）' },
-          paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回写指定相对路径列表' },
-          autoArchive: { type: 'boolean', description: '回写成功后是否自动安全归档' },
+          overwriteConflicts: { type: 'boolean' },
+          paths: { type: 'array', items: { type: 'string' } },
+          autoArchive: { type: 'boolean' },
         },
         additionalProperties: false,
       },
@@ -155,14 +155,14 @@ export function buildWorkspaceControlTools(
   if (backend.rollbackTaskChanges !== undefined) {
     tools.push({
       name: 'rollback_task_changes',
-      description: '按基线快照回滚非 Git 原地（inplace）Task 的全部或指定文件改动（含自动回收后 24h 内备份）。',
+      description: '按基线快照回滚非 Git inplace Task 的文件改动（含 24h 备份）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回滚指定相对路径列表' },
+          paths: { type: 'array', items: { type: 'string' } },
         },
         additionalProperties: false,
       },
