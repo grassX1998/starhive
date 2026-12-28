@@ -209,6 +209,8 @@ describe('ToastList 视觉级别与图标区分', () => {
 
     const closeBtns = screen.getAllByTestId('toast-dismiss-btn')
     expect(closeBtns).toHaveLength(3)
+    expect(closeBtns[0]).toHaveClass('ib', 'toast-close')
+    expect(closeBtns[0]).not.toHaveClass('ibtn')
     fireEvent.click(closeBtns[2]!)
     expect(onDismiss).toHaveBeenCalledWith(5)
   })

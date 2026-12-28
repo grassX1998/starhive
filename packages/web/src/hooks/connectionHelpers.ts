@@ -47,7 +47,12 @@ export function isTerminalUpdateStatus(status: UpdateRecord['status']): boolean 
   )
 }
 
-export function updateNotifyKey(update: Pick<UpdateRecord, 'updateId' | 'status'>): string {
+export function updateNotifyKey(
+  update: Pick<UpdateRecord, 'updateId' | 'target' | 'from' | 'to' | 'status'>,
+): string {
+  if (update.status !== 'succeeded') {
+    return `${update.target}\u0000${update.from}\u0000${update.to}\u0000${update.status}`
+  }
   return `${update.updateId}\u0000${update.status}`
 }
 

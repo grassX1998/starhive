@@ -22,6 +22,7 @@ import {
   TRANSIENT_RETRY_COOLDOWN_MS,
 } from './autoUpdateState.js'
 import { BrokerDirectReleaseService } from './directReleaseService.js'
+import { DirectUpdateTracker, MAX_TRACKED_UPDATES } from './updateTracker.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -805,7 +806,12 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
       res.end()
     })
 
-    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    let nowMs = Date.parse('2026-12-04T04:30:00.000Z')
+    const svc = new BrokerDirectReleaseService({
+      root,
+      now: () => new Date(nowMs),
+      logger: silentLogger,
+    })
     cleanups.push(() => svc.stop())
     await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
     await svc.sync()
@@ -839,7 +845,6 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
       activeUpdateId: () => null,
     }
 
-    let nowMs = Date.parse('2026-12-04T04:30:00.000Z')
     const ctrl = new BrokerAutoUpdateController({
       selfDeviceId: 'dev-admin',
       getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.29.0' }),
@@ -870,18 +875,19 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     await ctrl.evaluate('conflict-cooldown-check')
     expect(callOrder.filter(item => item === 'peer:dev-peer-a').length).toBe(callsAfterConflict)
 
-    // 冷却窗口过后触发临时断连：不拉黑版本，但进入断连冷却窗口
+    // 冷却窗口过后触发临时断连：写入瞬态指数退避（首次 2m），不立即拉黑版本
     nowMs += 30_000
     failMode = 'disconnect'
     await ctrl.evaluate('disconnect-check')
     expect(svc.isVersionSkipped('dev-peer-a', '0.31.0')).toBe(false)
+    expect(svc.isRetryCoolingDown('dev-peer-a', '0.31.0')).toBe(true)
     const callsAfterDisconnect = callOrder.filter(item => item === 'peer:dev-peer-a').length
-    nowMs += 3_000
+    nowMs += 30_000
     await ctrl.evaluate('disconnect-cooldown-check')
     expect(callOrder.filter(item => item === 'peer:dev-peer-a').length).toBe(callsAfterDisconnect)
 
-    // 冷却结束后重连可重新派发成功
-    nowMs += 10_000
+    // 2m 退避结束后重连可重新派发成功
+    nowMs += TRANSIENT_RETRY_BACKOFF_MS[0]!
     failMode = 'ok'
     await ctrl.evaluate('reconnect-check')
     expect(svc.listUpdates({ target: 'dev-peer-a', status: 'running' })).toHaveLength(1)
@@ -1442,5 +1448,150 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     nowMs += 11 * 60_000
     await ctrl.evaluate('conflict-2')
     expect(warnLogs.some(m => m.includes('stuck in CONFLICT'))).toBe(true)
+  })
+
+  it('远端派发连续 3 次 BROKER_DISCONNECTED 走指数退避、第 2 次起静默降噪并在第 3 次熔断跳过版本', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-dispatch-circuit-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    let nowMs = Date.parse('2026-12-28T08:00:00.000Z')
+    const svc = new BrokerDirectReleaseService({
+      root,
+      now: () => new Date(nowMs),
+      logger: silentLogger,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify([
+            {
+              tag_name: 'v0.136.0',
+              name: 'v0.136.0',
+              body: 'release',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.136.0',
+              published_at: '2026-12-28T07:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: 'starhive-broker-0.136.0-linux-x64.tgz',
+                  size: 1024,
+                  url: 'https://example.invalid/a1',
+                  browser_download_url: 'https://example.invalid/d1',
+                },
+                {
+                  name: 'starhive-broker-0.136.0-linux-x64.manifest.json',
+                  size: 128,
+                  url: 'https://example.invalid/a2',
+                  browser_download_url: 'https://example.invalid/d2',
+                },
+                {
+                  name: 'starhive-broker-0.136.0-linux-x64.manifest.sig',
+                  size: 64,
+                  url: 'https://example.invalid/a3',
+                  browser_download_url: 'https://example.invalid/d3',
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', enabled: true })
+    await svc.sync()
+    await svc.setAutoUpdate('dev-flaky', true)
+
+    let dispatchCount = 0
+    const notifiedStatuses: string[] = []
+    const ctrl = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-admin',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.136.0' }),
+      directReleases: svc,
+      updater: null,
+      now: () => new Date(nowMs),
+      disconnectCooldownMs: 10_000,
+      getPeerTransport: () => ({
+        listRemoteOnlineSummaries: () => [
+          makeSummary({ deviceId: 'dev-flaky', os: 'linux', arch: 'x64', version: '0.135.0' }),
+        ],
+        dispatchDirectUpdate: async () => {
+          dispatchCount += 1
+          const err = new Error('peer disconnected') as Error & { code: string }
+          err.code = 'BROKER_DISCONNECTED'
+          throw err
+        },
+        notifyUpdateStatus: record => {
+          notifiedStatuses.push(record.status)
+        },
+      }),
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl.close())
+
+    // 第 1 次断连：广播 1 次 failed，写入 2m 指数退避，不熔断
+    await ctrl.evaluate('attempt-1')
+    expect(dispatchCount).toBe(1)
+    expect(notifiedStatuses.filter(s => s === 'failed')).toHaveLength(1)
+    expect(svc.isRetryCoolingDown('dev-flaky', '0.136.0')).toBe(true)
+    expect(svc.isVersionSkipped('dev-flaky', '0.136.0')).toBe(false)
+
+    // 2m 内重试被退避抑制
+    nowMs += 60_000
+    await ctrl.evaluate('within-backoff-1')
+    expect(dispatchCount).toBe(1)
+
+    // 第 2 次断连（+2m）：进入 10m 退避，静默 discardUpdate 不广播 failed Toast
+    nowMs += TRANSIENT_RETRY_BACKOFF_MS[0]!
+    await ctrl.evaluate('attempt-2')
+    expect(dispatchCount).toBe(2)
+    expect(notifiedStatuses.filter(s => s === 'failed')).toHaveLength(1)
+    expect(svc.isRetryCoolingDown('dev-flaky', '0.136.0')).toBe(true)
+    expect(svc.isVersionSkipped('dev-flaky', '0.136.0')).toBe(false)
+
+    // 第 3 次断连（+10m）：触发 1A 熔断写入 skipped，且仍不广播重复 failed Toast
+    nowMs += TRANSIENT_RETRY_BACKOFF_MS[1]! + 1_000
+    await ctrl.evaluate('attempt-3')
+    expect(dispatchCount).toBe(3)
+    expect(notifiedStatuses.filter(s => s === 'failed')).toHaveLength(1)
+    expect(svc.isVersionSkipped('dev-flaky', '0.136.0')).toBe(true)
+
+    const guard = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs) })
+    expect(guard.getSkippedEntry('dev-flaky')?.reason).toBe('dispatch:BROKER_DISCONNECTED:circuit_open')
+
+    // 熔断后即使过了很久也不再自动派发该版本
+    nowMs += 60 * 60_000
+    await ctrl.evaluate('after-circuit-open')
+    expect(dispatchCount).toBe(3)
+  })
+
+  it('DirectUpdateTracker 超过 MAX_TRACKED_UPDATES 上限时淘汰最早的终态记录并保留运行中记录', () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-tracker-cap-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const guard = new AutoUpdateGuardStore({ root })
+    const tracker = new DirectUpdateTracker({ guard })
+
+    const active = tracker.recordUpdate({
+      target: 'dev-active',
+      from: '0.1.0',
+      to: '0.2.0',
+      status: 'running',
+    })
+    const firstFailed = tracker.recordUpdate({
+      target: 'dev-old',
+      from: '0.1.0',
+      to: '0.2.0',
+      status: 'failed',
+    })
+    for (let i = 0; i < MAX_TRACKED_UPDATES + 10; i += 1) {
+      tracker.recordUpdate({
+        target: `dev-${i}`,
+        from: '0.1.0',
+        to: '0.2.0',
+        status: 'failed',
+      })
+    }
+
+    const all = tracker.listUpdates()
+    expect(all).toHaveLength(MAX_TRACKED_UPDATES)
+    expect(all.some(u => u.updateId === active.updateId)).toBe(true)
+    expect(all.some(u => u.updateId === firstFailed.updateId)).toBe(false)
   })
 })

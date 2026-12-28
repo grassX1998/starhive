@@ -349,8 +349,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
       }
       const key = updateNotifyKey(update)
       if (notifiedRef.current.has(key)) return
-      notifiedRef.current.add(key)
       if (update.target === 'gateway') {
+        notifiedRef.current.add(key)
         if (update.status === 'succeeded') {
           showToast(`starhive 已更新到 ${update.to}`, '刷新页面', () => window.location.reload())
         } else {
@@ -360,6 +360,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
       }
       const device = wsRef.current.devices.find(item => item.deviceId === update.target)
       if (device !== undefined && isUpdateStaleForDevice(update, device.version)) return
+      if (update.status !== 'succeeded' && device?.status === 'offline') return
+      notifiedRef.current.add(key)
       showToast(updateHeadline(update, device?.hostname))
     },
     [dispatch, showToast, wsRef],

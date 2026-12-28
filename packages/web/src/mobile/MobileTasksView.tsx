@@ -37,6 +37,10 @@ export interface MobileTasksViewProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
+  /** 嵌入 Bot 工作区「任务」Tab 时设为 true：隐藏顶栏与悬浮 FAB，改为内联 `+ 新建` 入口。 */
+  embedded?: boolean
+  /** 预选新建任务的目标计算节点（如 `bot.hostDeviceId`）。 */
+  defaultDeviceId?: string
   connection?: UiConnection | null
   connectionOpen?: boolean
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
@@ -46,7 +50,7 @@ export interface MobileTasksViewProps {
   now: number
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
   onOpenStageTask?: (chatId: string, projectPath?: string, deviceId?: string) => void
-  onCreateChat: (
+  onCreateChat?: (
     deviceId: string,
     cwd: string,
     engine: ChatEngine,
@@ -127,32 +131,37 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
     }
   }
 
+  const embedded = props.embedded === true
+  const canCreate = canWrite && props.onCreateChat !== undefined
+
   return (
     <div
       style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
       data-testid="mobile-tasks-view"
     >
-      <header className="m-appbar">
-        <div className="m-appbar-title">
-          <strong>任务</strong>
-          <small>
-            共 {entries.length} 项 · {activeCount} 活跃
-            {pendingCount > 0 ? ` · ${pendingCount} 待审批` : ''}
-            {stalledCount > 0 ? ` · ${stalledCount} 疑似卡死` : ''}
-          </small>
-        </div>
-        {props.onOpenSettings !== undefined ? (
-          <button
-            type="button"
-            className="m-icon-btn"
-            aria-label="设置"
-            data-testid="mobile-open-settings-btn"
-            onClick={props.onOpenSettings}
-          >
-            ⚙️
-          </button>
-        ) : null}
-      </header>
+      {!embedded ? (
+        <header className="m-appbar">
+          <div className="m-appbar-title">
+            <strong>任务</strong>
+            <small>
+              共 {entries.length} 项 · {activeCount} 活跃
+              {pendingCount > 0 ? ` · ${pendingCount} 待审批` : ''}
+              {stalledCount > 0 ? ` · ${stalledCount} 疑似卡死` : ''}
+            </small>
+          </div>
+          {props.onOpenSettings !== undefined ? (
+            <button
+              type="button"
+              className="m-icon-btn"
+              aria-label="设置"
+              data-testid="mobile-open-settings-btn"
+              onClick={props.onOpenSettings}
+            >
+              ⚙️
+            </button>
+          ) : null}
+        </header>
+      ) : null}
 
       <div className="m-scroll">
         {missions.length > 0 ? (
@@ -178,37 +187,51 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
           />
         ) : null}
 
-        <div className="m-chips" role="tablist" aria-label="任务状态筛选">
-          <button
-            type="button"
-            className={`m-chip${filter === 'all' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-all"
-            onClick={() => setFilter('all')}
-          >
-            全部 ({entries.length})
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'active' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-active"
-            onClick={() => setFilter('active')}
-          >
-            活跃 ({activeCount})
-            {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'done' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-done"
-            onClick={() => setFilter('done')}
-          >
-            已完成 ({doneCount})
-          </button>
+        <div className={embedded ? 'm-tasks-toolbar' : undefined}>
+          <div className="m-chips" role="tablist" aria-label="任务状态筛选" style={embedded ? { flex: 1, minWidth: 0, paddingBottom: 0 } : undefined}>
+            <button
+              type="button"
+              className={`m-chip${filter === 'all' ? ' active' : ''}`}
+              data-testid="mobile-tasks-filter-all"
+              onClick={() => setFilter('all')}
+            >
+              全部 ({entries.length})
+            </button>
+            <button
+              type="button"
+              className={`m-chip${filter === 'active' ? ' active' : ''}`}
+              data-testid="mobile-tasks-filter-active"
+              onClick={() => setFilter('active')}
+            >
+              活跃 ({activeCount})
+              {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              className={`m-chip${filter === 'done' ? ' active' : ''}`}
+              data-testid="mobile-tasks-filter-done"
+              onClick={() => setFilter('done')}
+            >
+              已完成 ({doneCount})
+            </button>
+          </div>
+          {embedded && canCreate ? (
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="mobile-tasks-new-btn"
+              onClick={() => setNewSheetOpen(true)}
+            >
+              + 新建
+            </Button>
+          ) : null}
         </div>
 
         {filtered.length === 0 ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 40 }}>
-            当前筛选下暂无任务，点击右下角「+」快速发起新对话。
+            {embedded
+              ? '当前筛选下暂无归属任务，点击右上角「+ 新建」快速发起新对话。'
+              : '当前筛选下暂无任务，点击右下角「+」快速发起新对话。'}
           </div>
         ) : (
           filtered.map(({ device, chat }) => {
@@ -350,26 +373,33 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
         )}
       </div>
 
-      <button
-        type="button"
-        className="m-fab"
-        aria-label="新建任务或对话"
-        data-testid="mobile-tasks-fab-new"
-        onClick={() => setNewSheetOpen(true)}
-      >
-        +
-      </button>
+      {!embedded && canCreate ? (
+        <button
+          type="button"
+          className="m-fab"
+          aria-label="新建任务或对话"
+          data-testid="mobile-tasks-fab-new"
+          onClick={() => setNewSheetOpen(true)}
+        >
+          +
+        </button>
+      ) : null}
 
-      <MobileNewChatSheet
-        open={newSheetOpen}
-        devices={props.devices}
-        projects={props.projects}
-        {...(props.enabledEnginesByDevice !== undefined
-          ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-          : {})}
-        onClose={() => setNewSheetOpen(false)}
-        onCreateChat={props.onCreateChat}
-      />
+      {props.onCreateChat !== undefined ? (
+        <MobileNewChatSheet
+          open={newSheetOpen}
+          devices={props.devices}
+          projects={props.projects}
+          {...(props.defaultDeviceId !== undefined
+            ? { defaultDeviceId: props.defaultDeviceId }
+            : {})}
+          {...(props.enabledEnginesByDevice !== undefined
+            ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+            : {})}
+          onClose={() => setNewSheetOpen(false)}
+          onCreateChat={props.onCreateChat}
+        />
+      ) : null}
     </div>
   )
 }
