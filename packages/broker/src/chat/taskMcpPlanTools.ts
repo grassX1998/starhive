@@ -55,71 +55,70 @@ const ACCEPTANCE_CRITERIA_SCHEMA = {
   },
 } as const
 
+const MISSION_STAGE_ITEM_SCHEMA = {
+  type: 'object',
+  required: ['id', 'title'],
+  properties: {
+    id: { type: 'string' },
+    kind: {
+      type: 'string',
+      enum: [...MISSION_STAGE_KINDS],
+      description: 'execute（默认）| verify（终态只读验收）| time_gate（持久化时间门禁）',
+    },
+    title: { type: 'string' },
+    description: { type: 'string', description: '阶段目标说明（≤300字）' },
+    prompt: { type: 'string', description: '非 time_gate 阶段必填' },
+    workspaceTarget: {
+      type: 'string',
+      enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
+      description:
+        'project（默认，必填 projectPath）| device_workspace | bot_ui（后两者严禁传 projectPath）',
+    },
+    projectPath: {
+      type: 'string',
+      description: '目标项目路径（仅 workspaceTarget 为 project/缺省时必填）',
+    },
+    dependsOn: { type: 'array', items: { type: 'string' } },
+    allowParallelRoot: {
+      type: 'boolean',
+      description: '显式允许非首阶段作为无依赖并行根阶段',
+    },
+    advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+    timeGate: TIME_GATE_SCHEMA,
+    deliveryOverride: { type: 'object' },
+    baseRef: { type: 'string' },
+    branch: { type: 'string' },
+    engine: { type: 'string' },
+    model: { type: 'string' },
+    workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
+    deviceId: { type: 'string' },
+  },
+} as const
+
 /** 顶层 Task（explore / plan / execute / ops）开放的 Plan Mission 与工作区晋升 MCP 工具定义。 */
 export const PLAN_MISSION_TOOLS = [
   {
     name: 'propose_mission',
     description:
-      '为当前 Plan Task 提议多阶段 Mission（仅当任务当前意图为 plan 时可调用；存在有效用户授权令牌时原子创建并启动，否则强制 phase=planning 等待用户审阅启动）。',
+      '为当前 Plan Task 提议多阶段 Mission（仅 plan 意图可用；有用户授权令牌时原子启动，否则 phase=planning 待审阅）。',
     inputSchema: {
       type: 'object',
       required: ['goal', 'stages'],
       properties: {
-        goal: { type: 'string', description: '长程编排总体目标' },
-        title: { type: 'string', description: '短标题（默认取 goal 前 80 字）' },
+        goal: { type: 'string', description: '总体目标' },
+        title: { type: 'string', description: '短标题（默认 goal 前 80 字）' },
         projectPath: { type: 'string', description: '主项目路径（默认当前项目）' },
         stages: {
           type: 'array',
           description: 'DAG 阶段数组（1..32 项，支持串行与并行扇出/扇入）',
-          items: {
-            type: 'object',
-            required: ['id', 'title'],
-            properties: {
-              id: { type: 'string' },
-              kind: {
-                type: 'string',
-                enum: [...MISSION_STAGE_KINDS],
-                description:
-                  '阶段类型：execute（默认实施阶段）、verify（终态只读验收阶段）或 time_gate（0-Token 持久化时间门禁）',
-              },
-              title: { type: 'string' },
-              description: { type: 'string', description: '简洁的一句话阶段目标说明（≤300字）' },
-              prompt: { type: 'string', description: '非 time_gate 阶段必填；time_gate 可选占位' },
-              workspaceTarget: {
-                type: 'string',
-                enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
-                description:
-                  '阶段目标工作区：project（默认，必填 projectPath）、device_workspace（本机设备工作区，严禁传 projectPath，默认 inplace+completed）或 bot_ui（归属 Bot 私有 UI 工作区，严禁传 projectPath，默认 inplace+completed）',
-              },
-              projectPath: {
-                type: 'string',
-                description:
-                  '目标项目路径（仅 workspaceTarget 为 project 或缺省时必填；device_workspace / bot_ui 严禁传入）',
-              },
-              dependsOn: { type: 'array', items: { type: 'string' } },
-              allowParallelRoot: {
-                type: 'boolean',
-                description:
-                  '可选：多阶段 Mission 中是否显式允许该非首阶段作为并行根阶段（dependsOn 为空）',
-              },
-              advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
-              timeGate: TIME_GATE_SCHEMA,
-              deliveryOverride: { type: 'object' },
-              baseRef: { type: 'string' },
-              branch: { type: 'string' },
-              engine: { type: 'string' },
-              model: { type: 'string' },
-              workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
-              deviceId: { type: 'string' },
-            },
-          },
+          items: MISSION_STAGE_ITEM_SCHEMA,
         },
         acceptanceCriteria: ACCEPTANCE_CRITERIA_SCHEMA,
         deliveryOverride: { type: 'object', description: 'Mission 级默认 PR 交付策略覆盖' },
         verificationPolicy: {
           type: 'object',
           description:
-            '可选：自动测试验收策略 {mode?: "auto"|"skip", skipReason?: string, depth?: "auto"|"standard"|"e2e", onFail?: "pause"|"auto_fix", maxFixRounds?: number}（mode="skip" 时必须提供非空 skipReason，且跳过验收的 Mission 禁止短宽限期自动归档）',
+            '自动验收策略（mode="skip" 必填 skipReason，且跳过验收禁止短宽限期自动归档）',
           properties: {
             mode: { type: 'string', enum: ['auto', 'skip'] },
             skipReason: { type: 'string' },
@@ -140,7 +139,7 @@ export const PLAN_MISSION_TOOLS = [
   },
   {
     name: 'get_managed_mission',
-    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与关联触发器（仅当任务当前意图为 plan 时可调用）。',
+    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与关联触发器（仅 plan 意图可用）。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -150,56 +149,20 @@ export const PLAN_MISSION_TOOLS = [
   {
     name: 'update_mission_stages',
     description:
-      '动态修订当前 Plan Task 绑定的 Mission 阶段拓扑（仅当任务当前意图为 plan 时可调用；仅允许在 planning / paused 态修改 pending / failed 阶段或增删未执行阶段，严禁篡改已运行/已合并阶段；paused 态禁止删除或降级已有 mandatory AC）。',
+      '动态修订绑定 Mission 阶段拓扑（仅 plan 意图且 planning/paused 态可用；非 pending/failed 阶段必须原样保留；paused 态禁删/降级 mandatory AC）。',
     inputSchema: {
       type: 'object',
       required: ['stages'],
       properties: {
         missionChatId: {
           type: 'string',
-          description: '可选：目标 Mission ID（默认取当前绑定 Mission，不匹配将越权拒绝）',
+          description: '可选目标 Mission ID（默认当前绑定 Mission）',
         },
-        reason: { type: 'string', description: '本次改图原因说明' },
+        reason: { type: 'string', description: '改图原因' },
         stages: {
           type: 'array',
-          description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段必须原样保留）',
-          items: {
-            type: 'object',
-            required: ['id', 'title'],
-            properties: {
-              id: { type: 'string' },
-              kind: { type: 'string', enum: [...MISSION_STAGE_KINDS] },
-              title: { type: 'string' },
-              description: { type: 'string' },
-              prompt: { type: 'string' },
-              workspaceTarget: {
-                type: 'string',
-                enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
-                description:
-                  '阶段目标工作区：project（默认，必填 projectPath）、device_workspace（本机设备工作区，严禁传 projectPath）或 bot_ui（归属 Bot 私有 UI 工作区，严禁传 projectPath）',
-              },
-              projectPath: {
-                type: 'string',
-                description:
-                  '目标项目路径（仅 workspaceTarget 为 project 或缺省时必填；device_workspace / bot_ui 严禁传入）',
-              },
-              dependsOn: { type: 'array', items: { type: 'string' } },
-              allowParallelRoot: {
-                type: 'boolean',
-                description:
-                  '可选：多阶段 Mission 中是否显式允许该非首阶段作为并行根阶段（dependsOn 为空）',
-              },
-              advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
-              timeGate: TIME_GATE_SCHEMA,
-              deliveryOverride: { type: 'object' },
-              baseRef: { type: 'string' },
-              branch: { type: 'string' },
-              engine: { type: 'string' },
-              model: { type: 'string' },
-              workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
-              deviceId: { type: 'string' },
-            },
-          },
+          description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段原样保留）',
+          items: MISSION_STAGE_ITEM_SCHEMA,
         },
         acceptanceCriteria: ACCEPTANCE_CRITERIA_SCHEMA,
       },

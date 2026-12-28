@@ -1279,7 +1279,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
     }
   })
 
-  it('matches event flows by explicit target without BotScope and maps legacy all_scoped_devices preflight target', async () => {
+  it('matches event flows by explicit target without BotScope and supports all_devices preflight target', async () => {
     const remoteChecks: string[] = []
     const fx = createEngineFixture('2026-01-01T00:00:00.000Z', {
       listKnownDeviceIds: () => ['dev-1', 'dev-2'],
@@ -1307,14 +1307,14 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       ],
     })
 
-    // 含旧枚举 all_scoped_devices 的预检 Flow（3 天过渡期自动映射为 all_devices）
+    // 含 all_devices 的预检 Flow
     const legacyTargetFlow = await fx.store.upsertFlow(TEST_BOT.id, {
-      name: '旧枚举兼容流',
+      name: '全设备预检流',
       enabled: true,
       sourceTrust: 'trusted',
       trigger: { kind: 'event', on: 'git_push' },
       preflight: {
-        target: 'all_scoped_devices' as unknown as 'all_devices',
+        target: 'all_devices',
         command: 'exit 1',
         commandTriggerOn: 'non_zero',
       },

@@ -336,8 +336,6 @@ export function buildBotUiTools(backend: {
                 ...(commit !== undefined ? { commit } : {}),
                 ...(toLastKnownGood ? { toLastKnownGood: true } : {}),
               }),
-              null,
-              2,
             ),
           }
         } catch (err) {

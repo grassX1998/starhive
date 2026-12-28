@@ -72,7 +72,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ### 鉴权
 - **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与成员状态（`root` / `member`，全员平权），并实时校验吊销列表（无中心 CA 单点）。
-- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；活跃入域成员（`root` / `member`）均拥有完整集群管理与 NS2 写权限，仅 `root` 持有 `WorkspaceRootKey` 负责轮换既有成员公钥、推进 `ConfigEpoch` 与恢复短语重建，已吊销（`revoked`）或未入域节点一律返回 `403`。
+- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v2` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；活跃入域成员（`root` / `member`）均拥有完整集群管理与 NS2 写权限，仅 `root` 持有 `WorkspaceRootKey` 独占新成员入域审批、成员吊销、既有成员公钥轮换、推进 `ConfigEpoch` 与恢复短语重建，已吊销（`revoked`）或未入域节点一律返回 `403`。
 - **管理员 Web 会话**：
   - 域管理员口令以单向 `scrypt-v1` 校验器存于工作区 NS1 `webAuth`（绝不广播明文口令），也支持本机 CLI `web open` 签发 60s 一次性登录票据。
   - 登录后换取 `HttpOnly` + `SameSite=Strict` 的签名 Cookie（启用 TLS 时附带 `Secure`）。
@@ -220,7 +220,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
 - **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
   - 统一 `AGENTS.md` 作为单一事实源支持所有已注册插件（含 Antigravity `byEngine.agy.append`）的专属追加正文与按插件实时生效预览。
-  - 系统内置 8 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类与 `starhive-cross-task` / `starhive-prompt-slimming` 默认零常驻 Brief，Subtask 禁反问约束于创建 Subtask 时动态注入首轮提示词）。
+  - 系统内置 9 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`、`starhive-bot-ui`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类与 `starhive-cross-task` / `starhive-prompt-slimming` 默认零常驻 Brief，Subtask 禁反问约束于创建 Subtask 时动态注入首轮提示词）。
 - **Agents 主从工作台与独立 Subagents**：
   - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
   - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）、DSH / OmO。
@@ -241,7 +241,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - 访问内网或 Tailnet（`100.64.0.0/10`）地址时，安装命令与脚本内所有 `curl` 调用均强制加 `--noproxy '*'` 直连。
 
 ### 7.3 新设备接入与修复安装
-- 通过 Web「设置 → 工作区与角色」生成一次性入域邀请码 / 配对令牌二维码（`starhive-pair-v1`）、导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或经「添加设备」复制入网命令完成接入。
+- 通过 Web「设置 → 工作区与角色」生成一次性入域邀请码 / 配对令牌二维码（`starhive-pair-v2`）、导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或经「添加设备」复制入网命令完成接入。
 - 安装流程统一先拉取到 staging 目录，经 Ed25519 验签与 SHA-256 校验后再原子切换；重复运行对已入域设备仅做幂等修复（不触碰 `starhive-tmux.service`，不中断运行中会话）。
 - 移除设备走成员吊销与前向密钥轮换（`DELETE /api/devices/:id` / `/api/workspace/members/:deviceId/revoke`）。
 
@@ -279,4 +279,4 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ### 8.4 对话引擎适配器对称拆分
 
-- `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。
+- `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 5 大引擎适配器（`agy` / `codex` / `opencode` / `dsh` / `omo`），支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。

@@ -162,13 +162,9 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     expect(gov.triggerOrigin).toBe('external')
   })
 
-  it.each([
-    { legacy: 'T0', expected: 'trusted' },
-    { legacy: 'T1', expected: 'untrusted' },
-    { legacy: 'T2', expected: 'untrusted' },
-  ])('3-day compat: parses legacy meta.json trustTier=$legacy as sourceTrust=$expected', ({ legacy, expected }) => {
-    const parsed = parseTaskGovernanceMetaFields({ trustTier: legacy })
-    expect(parsed.sourceTrust).toBe(expected)
+  it('ignores expired legacy meta.json trustTier after 3-day window', () => {
+    const parsed = parseTaskGovernanceMetaFields({ trustTier: 'T1' })
+    expect(parsed.sourceTrust).toBeUndefined()
   })
 
   it('Gate 2 & 4: blocks non-human setIntent/promoteWorkspace on tainted task, preserves external triggerOrigin and sets adoptedAt on human promotion', async () => {

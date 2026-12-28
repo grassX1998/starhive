@@ -27,7 +27,11 @@ import {
   extractStaticTopologyFromBoard,
   type CompactLiveBoardSnapshot,
 } from './stateDelta.js'
-import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
+import {
+  EVENT_TURN_RULES_PROMPT,
+  buildLayer0SystemPrefix,
+  type HostAgentBotContext,
+} from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import {
   computeContiguousCompressedEndSeq,
@@ -303,6 +307,7 @@ export async function executeHostTurn(
       ? buildReplyInjectionPrefix({ readTranscriptEntryBySeq: seq => deps.store.readTranscriptEntryBySeq(hostId, seq), memoryStore: deps.memoryStore, replyTo, board })
       : ''
     const effectivePayload = [
+      origin === 'event' ? EVENT_TURN_RULES_PROMPT : '',
       replyInjection,
       resumeFrom !== undefined ? buildRecoveryTailPayload(payloadText.trim(), resumeFrom) : payloadText.trim(),
       ...missingNotes,

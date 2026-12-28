@@ -24,17 +24,17 @@ export type RemoteFlowRpcAction =
 
 export interface BotFlowToolContext {
   botId: string
-  /** 当前 Bot 类型（仅创世总控 `bot:starhive` 且在受信任节点上允许跨 Bot 治理）。 */
+  /** 当前 Bot 类型（仅创世总控 `bot:starhive` 且在活跃入域节点上允许跨 Bot 治理）。 */
   botKind?: BotKind
-  /** 当前节点是否具备 Root / Trusted 管理角色（`untrusted` 节点绝不允许跨 Bot 治理）。 */
+  /** 当前节点是否具备活跃入域成员管理权限（未入域/已吊销节点绝不允许跨 Bot 治理）。 */
   isTrustedNode?: boolean
   store: ScenarioFlowStore
   engine: ScenarioFlowEngine
-  /** 列出集群内所有活跃 Bot（含内置 Host Bot），供 `bot:starhive` 跨 Bot 核查与目标解析。 */
+  /** 列出集群内所有活跃 Bot，供 `bot:starhive` 跨 Bot 核查与目标解析。 */
   listAllBots?: () => readonly BotDefinition[]
   /** 本机 deviceId（用于判断目标 Bot 是否宿主在远端节点）。 */
   selfDeviceId?: string
-  /** 跨节点 Flow RPC 转发器（仅由 Root/Trusted 节点的 `bot:starhive` 经 `bot.rpc` 调用远端宿主）。 */
+  /** 跨节点 Flow RPC 转发器（由活跃入域节点的 `bot:starhive` 经 `bot.rpc` 调用远端宿主）。 */
   dispatchRemoteFlowRpc?: (
     targetBot: BotDefinition,
     action: RemoteFlowRpcAction,
