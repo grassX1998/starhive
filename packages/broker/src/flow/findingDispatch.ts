@@ -80,8 +80,10 @@ export function buildSkippedFlowRunRecord(input: {
   reason: string
   stepResults: FlowStepResult[]
   triggerContext?: FlowRunTriggerContext
+  guardBlocks?: readonly string[]
 }): ScenarioFlowRunRecord {
-  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext } = input
+  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext, guardBlocks } = input
+  const mergedGuardBlocks = [...new Set([...(triggerContext?.guardBlocks ?? []), ...(guardBlocks ?? [])])].slice(0, 50)
   return {
     runId, flowId, botId, triggerSource, status: 'skipped',
     startedAt: new Date(startedMs).toISOString(), finishedAt: new Date(finishedMs).toISOString(),
@@ -89,6 +91,7 @@ export function buildSkippedFlowRunRecord(input: {
     anomalyDetected: false, attentionOutcome: 'silent', summary: reason,
     ...(triggerContext?.sourceTrust !== undefined ? { sourceTrust: triggerContext.sourceTrust } : {}),
     ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0 ? { taintSources: triggerContext.taintSources } : {}),
+    ...(mergedGuardBlocks.length > 0 ? { guardBlocks: mergedGuardBlocks } : {}),
   }
 }
 
