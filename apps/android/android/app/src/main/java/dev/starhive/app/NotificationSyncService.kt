@@ -75,13 +75,6 @@ class NotificationSyncService : Service() {
 
         internal fun buildWsPathWithFeatures(): String = "/ws/ui?features=bot.v1&mode=bg"
 
-        internal enum class ConnectPrecondition {
-            PROCEED,
-            STOP_SERVICE,
-            SKIP_ALREADY_CONNECTED,
-            SUSPEND_OFFLINE,
-        }
-
         internal fun evaluateConnectPrecondition(
             isStopped: Boolean,
             isPaired: Boolean,
@@ -151,6 +144,13 @@ class NotificationSyncService : Service() {
             }
             return posted
         }
+    }
+
+    internal enum class ConnectPrecondition {
+        PROCEED,
+        STOP_SERVICE,
+        SKIP_ALREADY_CONNECTED,
+        SUSPEND_OFFLINE,
     }
 
     internal class SyncStateMachine(
