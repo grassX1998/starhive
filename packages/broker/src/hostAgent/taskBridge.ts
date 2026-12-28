@@ -80,6 +80,7 @@ export class HostTaskBridge {
     this.events = new TaskBridgeEventTranslator({
       brokerRoot: deps.brokerRoot,
       ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
+      isHostAlive: id => { const c = deps.getChat(); return c !== null && c.isHostAlive !== undefined ? c.isHostAlive(id) : true },
       now: this.now,
     })
   }

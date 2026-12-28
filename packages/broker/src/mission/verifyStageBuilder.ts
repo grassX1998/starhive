@@ -323,7 +323,7 @@ export function buildVerifyStagePrompt(input: {
     `> Mission 目标：${ledger.goal}`,
     `> 运行环境：${envNotice}`,
     '> **严格只读禁令**：本阶段为只读验收任务，严禁修改业务代码、严禁执行 `git commit` / `git push` 或创建 PR；如发现任何阻断性缺陷，如实写入结构化 Verdict 判 `fail`。',
-    '> **非交互执行纪律**：优先使用 `pnpm exec` / `npx --no-install`，禁止裸 `npx` 触发交互确认；所有后台子命令必须在结束前彻底清理。',
+    '> **非交互与同步执行纪律**：优先使用 `pnpm exec` / `npx --no-install`，禁止裸 `npx` 触发交互确认；**必须同步执行全部验收命令并等待其完全结束后再输出最终回复**，禁止在验收命令仍在后台运行期间提前结束当前轮次，所有后台子命令必须在结束前彻底清理。',
   ]
 
   if (stageLines.length > 0) {
@@ -439,7 +439,7 @@ export function buildVerifyStagePrompt(input: {
   sections.push(
     '',
     '## 强制结构化输出契约（Fail-Closed 门禁）',
-    '完成所有实测与核验后，**必须在最终回复末尾**输出如下固定围栏块（严格合法 JSON，禁止多余注释或未声明字段）：',
+    '完成所有实测与核验后，**必须将如下固定围栏块置于最终回复的最末尾**（严格合法 JSON，禁止多余注释或未声明字段；请使用**紧凑 JSON**，每条 check/criterion 尽量单行输出且精炼 `evidence`，避免冗长日志或过度缩进导致裁决块过大）：',
     '```starhive-verify-verdict',
     ...verdictTemplateLines,
     '```',

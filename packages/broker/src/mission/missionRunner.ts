@@ -14,7 +14,7 @@ import { areStageArtifactsEqual, extractDeliveryAlertFromDetail, extractStageArt
 import { applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart, applyStageDispatched, applyStageDone, applyStageSkipped, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage } from './ledgerTransitions.js'
 import { dispatchTimeGateStage, executeMissionStageWakeup, hasWaitingMissionStages, isStageWaitingInplaceLock, MissionWakeupTracker, reconcileMissionWaitingStages, scheduleInplaceLockedBackoff, type MissionWakeupRuntimeCtx } from './missionWakeup.js'
 import { downgradeCompletedInplaceStageIfNeeded, evaluateCopyStageHandoff, prepareNonGitMissionStages, resolveStageEffectiveAutoApplyCopy } from './nonGitHandoff.js'
-import { buildStalledMissionPauseReason, extractReconcileSignal, extractSignalsFromRemoteStatus, reconcileStagesForResume } from './reconcile.js'
+import { buildStalledMissionPauseReason, extractReconcileSignal, extractSignalsFromRemoteStatus, hasActiveBackgroundWorkOrDecision, reconcileStagesForResume } from './reconcile.js'
 import { releasePlanTaskMissionLock } from './ownerPlanBinding.js'
 import { buildStageStalledNotification } from './ownerPlanNotify.js'
 import { planMissionStageUpdates } from './stageUpdateGuard.js'
@@ -129,15 +129,27 @@ export class MissionRunner {
     if (this.stopped || body.subscriptionId !== undefined) return
     this.deps.autoRecycler?.onChatEvent?.(body)
     const ev = body.event
-    const isTerminalChatEv = (ev.type === 'turn_state' && (ev.state === 'idle' || ev.state === 'interrupted')) || ev.type === 'error'
-    if (isTerminalChatEv) {
-      for (const waiter of this.wakeups.getWaitersForHolder(body.chatId)) {
-        await this.handleMissionWakeup(waiter.missionChatId, waiter.stageId, '持锁任务已结束')
-      }
+    const isTerminalToolCall = ev.type === 'tool_call' && (ev.status === 'succeeded' || ev.status === 'failed' || ev.status === 'cancelled')
+    const isIdleOrToolDone = (ev.type === 'turn_state' && ev.state === 'idle') || isTerminalToolCall
+    const isHardTerminal = (ev.type === 'turn_state' && ev.state === 'interrupted') || ev.type === 'error'
+    const waiters = this.wakeups.getWaitersForHolder(body.chatId)
+    let cachedDetail: Record<string, unknown> | null | undefined
+    const getDetailOnce = async (): Promise<Record<string, unknown> | null> => {
+      if (cachedDetail === undefined) cachedDetail = await this.safeGetTaskDetail(body.chatId)
+      return cachedDetail
+    }
+    if (waiters.length > 0 && (isHardTerminal || isIdleOrToolDone)) {
+      const canRelease = isHardTerminal || await getDetailOnce().then(d => d === null || (d.turnState === 'idle' && !hasActiveBackgroundWorkOrDecision(d)))
+      if (canRelease) for (const waiter of waiters) await this.handleMissionWakeup(waiter.missionChatId, waiter.stageId, '持锁任务已结束')
     }
     if (!this.taskToStage.has(body.chatId)) return
     if (ev.type === 'turn_state' && ev.state === 'idle') {
       await this.onTaskSignal({ chatId: body.chatId, event: 'completed' })
+    } else if (isTerminalToolCall) {
+      const detail = await getDetailOnce()
+      if (detail !== null && detail.turnState === 'idle' && !hasActiveBackgroundWorkOrDecision(detail)) {
+        await this.onTaskSignal({ chatId: body.chatId, event: 'completed' })
+      }
     } else if (ev.type === 'turn_state' && ev.state === 'interrupted') {
       const reason = typeof ev.reason === 'string' && ev.reason.length > 0 ? `阶段子任务已中断（${ev.reason}）` : '阶段子任务已中断（interrupted）'
       await this.onTaskSignal({ chatId: body.chatId, event: 'error', reason, terminal: true })
@@ -213,7 +225,8 @@ export class MissionRunner {
       const targetStageId = options?.stageId?.trim() || undefined
       const nowIso = this.now().toISOString()
       const { nextStages, blockingReasons, unbindChatIds } = await reconcileStagesForResume({
-        stages: current.stages ?? [], retryFailed, ...(targetStageId !== undefined ? { targetStageId } : {}), nowIso,
+        stages: current.stages ?? [], retryFailed, ...(targetStageId !== undefined ? { targetStageId } : {}),
+        ...(current.acceptanceCriteria !== undefined ? { acceptanceCriteria: current.acceptanceCriteria } : {}), nowIso,
         fetchDetail: (id, devId) => this.safeRefreshAndGetDetail(id, devId),
       })
       const allDone = nextStages.length > 0 && nextStages.every(isMissionStageSatisfied)
@@ -370,6 +383,7 @@ export class MissionRunner {
 
     if (signal.event === 'completed' || signal.event === 'archived') {
       if (signal.event === 'completed' && stage.advanceOn === 'completed') {
+        if (hasActiveBackgroundWorkOrDecision(mergedDetail)) return false
         if (stage.kind === 'verify') {
           const verdict = resolveVerifyStageCompletion({ stageTitle: stage.title, detail: mergedDetail, existingArtifacts: extracted.artifacts, ...(current.acceptanceCriteria !== undefined ? { acceptanceCriteria: current.acceptanceCriteria } : {}) })
           if (verdict.passed) await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', verdict.extracted, nowIso)

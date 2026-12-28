@@ -18,6 +18,7 @@ import {
   type MissionRunnerNotification,
 } from './index.js'
 import { decideStageAfterReconcile, extractReconcileSignal } from './reconcile.js'
+import { buildVerifyStagePrompt } from './verifyStageBuilder.js'
 
 const tempDirs: string[] = []
 
@@ -949,5 +950,116 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(ledger?.stages?.[0]?.status).toBe('failed')
     expect(ledger?.stages?.[0]?.errorReason).toContain('host_restart')
     expect(notifications.some(n => n.kind === 'mission_paused' && n.stageId === 's1')).toBe(true)
+  })
+
+  it('有效空闲门控：后台任务活跃期间 idle 不提前终结或释放锁，tool_call 终态归零后自动推进，且恢复对账透传 RTM 门禁', async () => {
+    const root = makeTempRoot()
+    const missionId = 'miss-effective-idle'
+    const nowIso = '2026-12-28T10:00:00.000Z'
+    const acList = [
+      { id: 'AC-1', summary: '必达验收项', ownerStageId: 's1', verifyKind: 'unit' as const, mandatory: true },
+    ]
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证有效空闲门控与恢复对账 RTM',
+        acceptanceCriteria: acList,
+        stages: [
+          { id: 's1', title: '阶段一', prompt: 'p1', projectPath: '/repo/demo', advanceOn: 'completed' },
+          { id: 's2', title: '阶段二', prompt: 'p2', projectPath: '/repo/demo', advanceOn: 'completed' },
+        ],
+        nowIso,
+      }),
+    )
+
+    let s1Bg = 1
+    let holderBg = 1
+    let createCalls = 0
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        createCalls += 1
+        if (input.stageId === 's2' && createCalls === 2) {
+          throw new Error('INPLACE_LOCKED:holder-bg:后台占用任务')
+        }
+        return { chatId: `task-${input.stageId}-${createCalls}` }
+      },
+      getTaskDetail: async chatId => {
+        if (chatId === 'holder-bg') return { chatId, turnState: 'idle', runningBgTasks: holderBg }
+        return { chatId, turnState: 'idle', runningSubagents: s1Bg, lastAssistantText: 'done' }
+      },
+      now: () => new Date(nowIso),
+    })
+
+    await runner.startMission(missionId)
+    // 1) holder-bg 发 idle 但仍有后台任务 -> 不释放 INPLACE_LOCKED；tool_call 终态归零后才释放并派发 s2
+    await runner.onChatEvent({ chatId: 'holder-bg', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[1]?.waitingHolderChatId).toBe('holder-bg')
+    holderBg = 0
+    await runner.onChatEvent({
+      chatId: 'holder-bg',
+      seq: 2,
+      event: { type: 'tool_call', id: 'bg-1', name: 'run_command', status: 'succeeded', summary: '后台命令完成' },
+    })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[1]?.status).toBe('running')
+
+    // 2) task-s1-1 发 idle 但仍有 runningSubagents=1 -> 暂缓终结；tool_call 终态归零后自动补发 completed
+    await runner.onChatEvent({ chatId: 'task-s1-1', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('running')
+    s1Bg = 0
+    await runner.onChatEvent({
+      chatId: 'task-s1-1',
+      seq: 4,
+      event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('completed')
+
+    // 3) 恢复对账：有后台任务时不误判 completed；verify 对账透传 acceptanceCriteria 严格执行 RTM Fail-Closed
+    const verifyStage = {
+      id: '__verify__',
+      kind: 'verify' as const,
+      title: '终态验收',
+      prompt: 'verify',
+      projectPath: '/repo/demo',
+      dependsOn: ['s1'],
+      advanceOn: 'completed' as const,
+      status: 'running' as const,
+      chatId: 'task-v-1',
+      failureCount: 0,
+      updatedAt: nowIso,
+    }
+    expect(extractReconcileSignal(verifyStage, { chatId: 'task-v-1', turnState: 'idle', runningSubagents: 1 })).toBeNull()
+    const stillActive = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: { chatId: 'task-v-1', turnState: 'idle', runningSubagents: 1 },
+      retryFailed: false,
+      acceptanceCriteria: acList,
+      nowIso,
+    })
+    expect(stillActive.stage.status).toBe('running')
+
+    const missingRtmVerdict = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: {
+        chatId: 'task-v-1',
+        turnState: 'idle',
+        lastAssistantText: '```starhive-verify-verdict\n{"verdict":"pass","tier":"L2","summary":"ok","checks":[{"name":"test","status":"pass","evidence":"ok"}],"findings":[]}\n```',
+      },
+      retryFailed: false,
+      acceptanceCriteria: acList,
+      nowIso,
+    })
+    expect(missingRtmVerdict.stage.status).toBe('failed')
+    expect(missingRtmVerdict.blockingPauseReason).toContain('criteriaResults')
+
+    // 4) verifyStageBuilder 提示词包含同步执行与末尾紧凑 JSON 护栏
+    const prompt = buildVerifyStagePrompt({ ledger: ledger!, stage: verifyStage })
+    expect(prompt).toContain('同步执行全部验收命令')
+    expect(prompt).toContain('紧凑 JSON')
   })
 })

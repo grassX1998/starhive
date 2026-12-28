@@ -6,6 +6,7 @@ import {
 
 import { readMissionLedger } from '../chat/storage/missionStore.js'
 import { mapMissionStage } from './ledgerTransitions.js'
+import { hasActiveBackgroundWorkOrDecision } from './reconcile.js'
 import {
   computeInplaceBackoffMs,
   computeNextTimeGateDueAt,
@@ -440,7 +441,9 @@ export async function reconcileMissionWaitingStages(
     } else if (isStageWaitingInplaceLock(stage) && stage.waitingHolderChatId !== undefined) {
       const holderDetail = await ctx.getTaskDetail(stage.waitingHolderChatId).catch(() => null)
       const holderReleased =
-        holderDetail === null || holderDetail.archived === true || holderDetail.turnState === 'idle'
+        holderDetail === null ||
+        holderDetail.archived === true ||
+        (holderDetail.turnState === 'idle' && !hasActiveBackgroundWorkOrDecision(holderDetail))
       if (holderReleased) {
         ctx.wakeups.clearStage(missionChatId, stage.id)
         await ctx.updateLedger(missionChatId, prev =>
