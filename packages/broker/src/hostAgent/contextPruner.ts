@@ -491,7 +491,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       const imgPrefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
       const replyPrefix =
         entry.replyTo !== undefined
-          ? `[回复 #${entry.replyTo.replyToSeq}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
+          ? `[${entry.replyTo.replyToSeq !== undefined ? `回复 #${entry.replyTo.replyToSeq}` : '引用任务'}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
           : ''
       const content = `[seq:${entry.seq}] ${imgPrefix}${replyPrefix}${clampSingleText(entry.text, MAX_SINGLE_MESSAGE_CHARS)}`.trim()
       chunks.push(makeChunk(entry.seq, entry.seq, [{ role: 'user', content }], false))

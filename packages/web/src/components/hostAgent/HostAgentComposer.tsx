@@ -142,7 +142,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     if (delivery === undefined ? !canSendIdle : !canSendRunning) return
     let clientMessageId: string | undefined
     if (delivery !== undefined) {
-      const key = `${props.draftText.trim()}\0${props.readyImageCount}\0${props.replyTo?.replyToSeq ?? ''}`
+      const key = `${props.draftText.trim()}\0${props.readyImageCount}\0${props.replyTo?.replyToSeq ?? props.replyTo?.taskRef?.chatId ?? ''}`
       const pending = pendingSendRef.current
       clientMessageId =
         pending !== null && pending.key === key ? pending.clientMessageId : newClientMessageId()
@@ -297,7 +297,9 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       {props.replyTo !== undefined && props.replyTo !== null ? (
         <div className={styles.replyBanner} data-testid="host-reply-banner">
           <div className={styles.replyBannerMain}>
-            <span className={styles.replyBannerLead}>↩ 回复 #{props.replyTo.replyToSeq}</span>
+            <span className={styles.replyBannerLead}>
+              {props.replyTo.replyToSeq !== undefined ? `↩ 回复 #${props.replyTo.replyToSeq}` : '↩ 引用任务'}
+            </span>
             <span className={styles.replyBannerExcerpt} title={props.replyTo.quotedExcerpt}>
               {props.replyTo.quotedExcerpt}
             </span>
@@ -334,16 +336,18 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               onClose={() => setReplyTaskAnchor(null)}
             >
               <div className="cmenu-head">关联目标 Task</div>
-              <button
-                type="button"
-                className={`cmenu-item${props.replyTo.taskRef === undefined ? ' on' : ''}`}
-                onClick={() => {
-                  props.onChangeReplyTask?.(undefined)
-                  setReplyTaskAnchor(null)
-                }}
-              >
-                <span>不关联特定任务（仅引用消息）</span>
-              </button>
+              {props.replyTo.replyToSeq !== undefined ? (
+                <button
+                  type="button"
+                  className={`cmenu-item${props.replyTo.taskRef === undefined ? ' on' : ''}`}
+                  onClick={() => {
+                    props.onChangeReplyTask?.(undefined)
+                    setReplyTaskAnchor(null)
+                  }}
+                >
+                  <span>不关联特定任务（仅引用消息）</span>
+                </button>
+              ) : null}
               {(props.availableTasks ?? []).map(t => {
                 const selected = props.replyTo?.taskRef?.chatId === t.chatId
                 return (

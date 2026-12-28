@@ -20,11 +20,27 @@ function excerptOfEntry(entry: HostAgentTranscriptEntry): string {
 
 export interface UseHostAgentReplyOptions {
   viewKey: string
+  entries?: readonly HostAgentTranscriptEntry[]
   listRef: RefObject<HTMLDivElement | null>
   composerRef: RefObject<HTMLTextAreaElement | null>
   loadHistoryAround: (seq: number) => Promise<boolean>
   externalReply?: { replyTo: HostAgentReplyContext; seq: number } | null
   externalJumpSeq?: { seq: number; nonce: number } | null
+}
+
+/** 按 taskRef.chatId 在历史消息中逆序精准匹配最近一条关联该任务的助手汇报 seq（未命中返回 undefined）。 */
+export function resolveLatestTaskReportSeq(
+  entries: readonly HostAgentTranscriptEntry[] | undefined,
+  chatId: string,
+): number | undefined {
+  if (entries === undefined || entries.length === 0) return undefined
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]
+    if (entry?.kind === 'assistant' && entry.relatedTasks?.some(ref => ref.chatId === chatId) === true) {
+      return entry.seq
+    }
+  }
+  return undefined
 }
 
 /**
@@ -33,9 +49,11 @@ export interface UseHostAgentReplyOptions {
  * - 支持跨历史分页加载（`loadHistoryAround`）后平滑滚动至目标 `seq` 并脉冲高亮。
  */
 export function useHostAgentReply(opts: UseHostAgentReplyOptions) {
-  const { viewKey, listRef, composerRef, loadHistoryAround, externalReply, externalJumpSeq } = opts
+  const { viewKey, entries, listRef, composerRef, loadHistoryAround, externalReply, externalJumpSeq } = opts
   const [replyTo, setReplyTo] = useState<HostAgentReplyContext | null>(null)
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null)
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
   const highlightTimerRef = useRef<number | null>(null)
   const lastExtReplySeqRef = useRef(0)
   const lastExtJumpNonceRef = useRef(0)
@@ -57,7 +75,11 @@ export function useHostAgentReply(opts: UseHostAgentReplyOptions) {
 
   const startReply = useCallback(
     (next: HostAgentReplyContext) => {
-      setReplyTo(next)
+      const resolvedSeq =
+        next.replyToSeq === undefined && next.taskRef !== undefined
+          ? resolveLatestTaskReportSeq(entriesRef.current, next.taskRef.chatId)
+          : next.replyToSeq
+      setReplyTo(resolvedSeq !== undefined ? { ...next, replyToSeq: resolvedSeq } : next)
       focusComposer()
     },
     [focusComposer],
@@ -81,6 +103,7 @@ export function useHostAgentReply(opts: UseHostAgentReplyOptions) {
     setReplyTo(prev => {
       if (prev === null) return null
       if (taskRef === undefined) {
+        if (prev.replyToSeq === undefined) return null
         const { taskRef: _old, ...rest } = prev
         return rest
       }

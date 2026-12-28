@@ -13,6 +13,7 @@ import { basename, KIND_LABEL } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { ReadOnlyChatFooter, StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
+import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import {
   HostCanvasMissionPreview,
   isMissionTask,
@@ -168,20 +169,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
 
   const handleQuickReply = (): void => {
-    props.onQuickReplyTask?.({
-      replyToSeq: confirmation?.reportSeq ?? 1,
-      quotedExcerpt: (confirmation?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
-      quotedRole: 'assistant',
-      taskRef: {
-        chatId: task.chatId,
-        title: task.title,
-        projectPath: task.projectPath,
-        ...(task.branch !== undefined ? { branch: task.branch } : {}),
-        ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
-        ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
-      },
-      ...(confirmation !== undefined ? { confirmationId: confirmation.id } : {}),
-    })
+    props.onQuickReplyTask?.(buildTaskReplyContext(task, confirmation))
   }
 
   const showStreamPane = !compact || narrowTab === 'stream'

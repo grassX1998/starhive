@@ -2,6 +2,7 @@ import {
   NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES,
   type HostAgentReplyContext,
   type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
   type HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
@@ -46,17 +47,42 @@ export function classifyConfirmationQuickAction(
   return { kind: 'none' }
 }
 
-/** 构造带完整 taskRef 与 confirmationId 的引用回复上下文。 */
+/** 构造带完整 taskRef 与 confirmationId 的引用回复上下文（绝不兜底伪造 #1）。 */
 export function buildConfirmationReplyContext(
   item: HostAgentTaskConfirmation,
   entrySeq?: number,
 ): HostAgentReplyContext {
+  const seq = entrySeq ?? item.reportSeq
   return {
-    replyToSeq: entrySeq ?? item.reportSeq ?? 1,
+    ...(seq !== undefined ? { replyToSeq: seq } : {}),
     quotedExcerpt: item.summary.slice(0, 240),
     quotedRole: 'assistant',
     taskRef: item.taskRef,
     confirmationId: item.id,
+  }
+}
+
+/** 从活跃任务卡片或预览构造引用回复上下文（无 reportSeq 时省略 replyToSeq，绝不兜底伪造 #1）。 */
+export function buildTaskReplyContext(
+  task: Pick<
+    HostAgentTaskDigest,
+    'chatId' | 'title' | 'projectPath' | 'branch' | 'deviceId' | 'deviceHostname' | 'blockedSummary'
+  >,
+  conf?: HostAgentTaskConfirmation,
+): HostAgentReplyContext {
+  return {
+    ...(conf?.reportSeq !== undefined ? { replyToSeq: conf.reportSeq } : {}),
+    quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
+    quotedRole: 'assistant',
+    taskRef: {
+      chatId: task.chatId,
+      title: task.title,
+      projectPath: task.projectPath,
+      ...(task.branch !== undefined ? { branch: task.branch } : {}),
+      ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
+      ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
+    },
+    ...(conf !== undefined ? { confirmationId: conf.id } : {}),
   }
 }
 

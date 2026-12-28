@@ -21,6 +21,7 @@ export interface FloatingMenuProps {
   role?: 'menu' | 'dialog'
   label: string
   className?: string
+  testId?: string
   onClose: () => void
   children: ReactNode
 }
@@ -45,6 +46,7 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
     role = 'menu',
     label,
     className,
+    testId,
     onClose,
     children,
   } = props
@@ -93,8 +95,10 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
     }
     updatePosition()
     window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
     return () => {
       window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
     }
   }, [anchor, anchorEl, estimatedHeight, estimatedWidth, gap, margin, open, placement, width])
 
@@ -149,6 +153,7 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
         }}
         role={role}
         aria-label={label}
+        {...(testId !== undefined ? { 'data-testid': testId } : {})}
       >
         {children}
       </div>

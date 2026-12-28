@@ -2,13 +2,16 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { hostAgentReplyContextSchema } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { writeChatMeta } from '../chat/log.js'
 import { CronScheduler } from '../cron/scheduler.js'
+import { buildPrunedLlmMessages } from './contextPruner.js'
 import { HostEventBus } from './eventBus.js'
 import { HostAgentManager } from './manager.js'
+import { buildDrainedSteerResult } from './managerHelpers.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -557,6 +560,104 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
       expect(lastAssistant.relatedTasks).toBeUndefined()
     }
 
+    manager.stop()
+  })
+
+  it('supports task-only replyTo without replyToSeq (no #1 or #undefined leakage)', async () => {
+    // 1. Protocol schema: allows taskRef-only or replyToSeq-only, rejects both missing
+    expect(
+      hostAgentReplyContextSchema.safeParse({
+        quotedExcerpt: '调研任务摘要',
+        quotedRole: 'assistant',
+        taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+      }).success,
+    ).toBe(true)
+    expect(
+      hostAgentReplyContextSchema.safeParse({
+        quotedExcerpt: '无关联且无序号',
+        quotedRole: 'assistant',
+      }).success,
+    ).toBe(false)
+
+    // 2. Steer & contextPruner format without #undefined
+    const drained = await buildDrainedSteerResult({
+      segmented: false,
+      entries: [
+        {
+          text: '请继续执行',
+          replyTo: {
+            quotedExcerpt: '调研任务摘要',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+          },
+        },
+      ],
+    })
+    expect(drained.texts[0]).toContain('【引用任务（关联任务 chatId=task-no-seq「调研任务」）】')
+    expect(drained.texts[0]).not.toContain('#undefined')
+
+    const assembled = buildPrunedLlmMessages({
+      systemPrefix: 'sys',
+      transcript: [
+        {
+          seq: 5,
+          kind: 'user',
+          at: '2026-02-01T00:00:00.000Z',
+          text: '按方案落地',
+          replyTo: {
+            quotedExcerpt: '调研任务摘要',
+            quotedRole: 'assistant',
+            taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+          },
+        },
+      ],
+      compressions: [],
+      liveTailMessage: 'tail',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+      softBudgetTokens: 20_000,
+    })
+    const assembledUser = assembled.messages[0]?.role === 'user' ? assembled.messages[0].content : ''
+    expect(assembledUser).toContain('[引用任务 · Task:task-no-seq(调研任务)]')
+    expect(assembledUser).not.toContain('#undefined')
+
+    // 3. turnRunner injects task context directly without reading transcript seq #1
+    const root = makeRoot()
+    const projA = '/workspace/alpha'
+    await writeTaskMeta(root, 'task-no-seq', projA, '调研任务')
+    const capturedPayloads: string[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [projA],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        const lastUser = [...req.messages].reverse().find(m => m.role === 'user')
+        if (lastUser?.role === 'user') capturedPayloads.push(lastUser.content)
+        return { text: '收到，已按任务上下文处理。', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 10 } }
+      },
+    })
+    await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '历史第一条无关消息')
+    const res = await manager.sendUserMessageAndWait(
+      DEVICE_HOST_SCOPE,
+      '基于这个调研任务推进',
+      undefined,
+      undefined,
+      {
+        quotedExcerpt: '调研任务摘要',
+        quotedRole: 'assistant',
+        taskRef: { chatId: 'task-no-seq', title: '调研任务', projectPath: '/workspace/alpha' },
+      },
+    )
+    expect(res.ok).toBe(true)
+    const prompt = capturedPayloads[capturedPayloads.length - 1] ?? ''
+    expect(prompt).toContain('引用任务摘要：调研任务摘要')
+    expect(prompt).toContain('chatId=task-no-seq')
+    expect(prompt).not.toContain('历史第一条无关消息')
+    expect(prompt).not.toContain('引用历史消息 #')
+    expect(prompt).not.toContain('#undefined')
     manager.stop()
   })
 })
