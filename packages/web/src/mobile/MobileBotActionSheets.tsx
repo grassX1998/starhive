@@ -25,116 +25,106 @@ export interface MobileBotWorkspaceHeaderProps {
   pendingConfirmCount: number
   taskPendingApprovalCount: number
   taskActiveCount: number
-  onBack: () => void
-  onOpenSwitcher: () => void
+  resolvedModel?: string
+  showBack?: boolean
+  onBack?: () => void
   onOpenMenu: () => void
   onOpenPane: (pane: BotWorkspacePane) => void
 }
 
-function botIcon(bot: BotDefinition | undefined): string {
-  if (bot?.avatar?.trim()) return bot.avatar.trim()
-  return bot?.kind === 'starhive' ? '✦' : '🤖'
+function buildCompactSubtitle(props: MobileBotWorkspaceHeaderProps): string {
+  if (props.offline) return '宿主离线 · 仅展示本地缓存'
+  const parts: string[] = [props.isRunning ? '运行中' : '在线']
+  if (props.taskPendingApprovalCount > 0) {
+    parts.push(`${props.taskPendingApprovalCount} 待审批`)
+  } else if (props.taskActiveCount > 0) {
+    parts.push(`${props.taskActiveCount} 活跃任务`)
+  }
+  if (props.resolvedModel?.trim()) {
+    const shortModel = props.resolvedModel.split('/').pop() ?? props.resolvedModel
+    parts.push(shortModel)
+  }
+  return parts.join(' · ')
 }
 
-/** 移动端 Bot 工作区顶栏与同维度 2-Tab（对话 / 展示区）分段导航。 */
+/** 移动端 Bot 工作区单行紧凑顶栏（48px，取消二级 Tab 条，右侧胶囊一键切换对话/展示区）。 */
 export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): ReactNode {
+  const isDisplay = props.pane === 'display'
+  const subtitle = buildCompactSubtitle(props)
+  const displayBadge =
+    props.taskPendingApprovalCount > 0
+      ? { count: props.taskPendingApprovalCount, urgent: true }
+      : props.taskActiveCount > 0
+        ? { count: props.taskActiveCount, urgent: false }
+        : null
+
   return (
-    <>
-      <header className="m-appbar">
+    <header className="m-appbar m-appbar-compact" data-testid="mobile-bot-workspace-header">
+      {props.showBack && props.onBack !== undefined ? (
         <button
           type="button"
-          className="m-icon-btn"
+          className="m-icon-btn m-icon-btn-compact"
           aria-label="返回"
           data-testid="mobile-bot-workspace-back"
           onClick={props.onBack}
         >
           ←
         </button>
+      ) : null}
 
-        <button
-          type="button"
-          className="m-bot-switcher"
-          data-testid="mobile-bot-switcher-btn"
-          onClick={props.onOpenSwitcher}
-        >
-          <span>{botIcon(props.bot)}</span>
-          <span className="m-bot-switcher-name">{props.bot?.name ?? props.botId}</span>
-          {!props.offline && !props.isRunning ? (
-            <span
-              className="m-bot-switcher-status"
-              data-testid="mobile-bot-status"
-              aria-label="在线"
-              title="在线"
-            >
-              <StatusDot tone="ok" />
-            </span>
-          ) : null}
-          <span className="muted" style={{ fontSize: 11 }}>
-            ▾
-          </span>
-        </button>
-
-        {props.offline || props.isRunning ? (
+      <div className="m-appbar-meta">
+        <div className="m-appbar-title-row">
           <span
-            className={`m-bot-status ${props.isRunning ? 'running' : 'offline'}`}
+            className={`m-bot-dot${props.offline ? ' offline' : props.isRunning ? ' running' : ''}`}
             data-testid="mobile-bot-status"
-          >
-            <StatusDot
-              tone={props.offline ? 'off' : 'warn'}
-              pulse={props.isRunning}
-            />
-            <span>{props.offline ? '离线' : '运行中'}</span>
-          </span>
-        ) : null}
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="更多操作"
-          data-testid="mobile-bot-menu-btn"
-          disabled={!props.online || !props.canWrite}
-          onClick={props.onOpenMenu}
-        >
-          ⋯
-        </button>
-      </header>
+            aria-label={props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+            title={props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+          />
+          <strong className="m-appbar-bot-name" data-testid="mobile-bot-title">
+            {props.bot?.name ?? props.botId}
+          </strong>
+        </div>
+        <small className="m-appbar-bot-sub" data-testid="mobile-bot-subtitle">
+          {subtitle}
+        </small>
+      </div>
 
-      <div className="m-segmented m-segmented-2" role="tablist" aria-label="Bot 工作区视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.pane === 'chat'}
-          className={props.pane === 'chat' ? 'active' : undefined}
-          data-testid="mobile-bot-seg-chat"
-          onClick={() => props.onOpenPane('chat')}
-        >
-          <span>💬 对话</span>
-          {props.pendingConfirmCount > 0 ? (
-            <span className="m-badge" data-testid="mobile-bot-seg-chat-badge">
+      <button
+        type="button"
+        className={`m-pane-toggle${isDisplay ? ' active' : ''}`}
+        aria-pressed={isDisplay}
+        aria-label={isDisplay ? '返回对话' : '打开展示区'}
+        data-testid="mobile-bot-pane-toggle"
+        onClick={() => props.onOpenPane(isDisplay ? 'chat' : 'display')}
+      >
+        <span>{isDisplay ? '← 对话' : '展示区'}</span>
+        {isDisplay ? (
+          props.pendingConfirmCount > 0 ? (
+            <span className="m-pane-toggle-cnt urgent" data-testid="mobile-bot-pane-toggle-badge">
               {props.pendingConfirmCount}
             </span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.pane === 'display'}
-          className={props.pane === 'display' ? 'active' : undefined}
-          data-testid="mobile-bot-seg-display"
-          onClick={() => props.onOpenPane('display')}
-        >
-          <span>🧩 展示区</span>
-          {props.taskPendingApprovalCount > 0 ? (
-            <span className="m-badge" data-testid="mobile-bot-seg-display-badge">
-              {props.taskPendingApprovalCount}
-            </span>
-          ) : props.taskActiveCount > 0 ? (
-            <span className="m-badge subtle" data-testid="mobile-bot-seg-display-badge">
-              {props.taskActiveCount}
-            </span>
-          ) : null}
-        </button>
-      </div>
-    </>
+          ) : null
+        ) : displayBadge !== null ? (
+          <span
+            className={`m-pane-toggle-cnt${displayBadge.urgent ? ' urgent' : ''}`}
+            data-testid="mobile-bot-pane-toggle-badge"
+          >
+            {displayBadge.count}
+          </span>
+        ) : null}
+      </button>
+
+      <button
+        type="button"
+        className="m-icon-btn m-icon-btn-compact"
+        aria-label="更多操作"
+        data-testid="mobile-bot-menu-btn"
+        disabled={!props.online || !props.canWrite}
+        onClick={props.onOpenMenu}
+      >
+        ⋯
+      </button>
+    </header>
   )
 }
 
@@ -150,6 +140,7 @@ export interface MobileBotActionSheetsProps {
   busyAction?: boolean
   onSelectModel?: (selection: HostAgentModelSelection) => void
   onCompress?: () => void
+  onOpenQuickIdea?: () => void
   onCloseMenu: () => void
   onRequestClear: () => void
   onCloseClearConfirm: () => void
@@ -191,6 +182,7 @@ export function MobileBotActionSheets({
   busyAction = false,
   onSelectModel,
   onCompress,
+  onOpenQuickIdea,
   onCloseMenu,
   onRequestClear,
   onCloseClearConfirm,
@@ -361,6 +353,25 @@ export function MobileBotActionSheets({
           ) : null}
 
           <section className="m-sheet-section">
+            {onOpenQuickIdea !== undefined ? (
+              <button
+                type="button"
+                className="m-card"
+                data-testid="mobile-bot-quick-idea-btn"
+                onClick={() => {
+                  onCloseMenu()
+                  onOpenQuickIdea()
+                }}
+              >
+                <div className="m-card-row">
+                  <span>💡</span>
+                  <span className="m-card-title">随手记 Idea</span>
+                </div>
+                <div className="m-card-meta">
+                  <span>快速记录灵感或需求至当前助手展示区</span>
+                </div>
+              </button>
+            ) : null}
             <button
               type="button"
               className="m-card"

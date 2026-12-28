@@ -268,8 +268,9 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    // 冷启动直出左侧 Bot Rail 与默认 Bot 工作区
+    expect(screen.getByTestId('mobile-bot-rail')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
     expect(screen.getByTestId('mobile-bot-workspace')).toBeInTheDocument()
 
     // 在 Alpha 输入草稿
@@ -277,23 +278,20 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     fireEvent.change(inputA, { target: { value: 'Alpha 专属草稿' } })
     expect(inputA.value).toBe('Alpha 专属草稿')
 
-    // 切换到「展示区」再切回「对话」
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    // 顶栏胶囊切换到「展示区」再切回「对话」
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     expect(screen.getByTestId('mobile-bot-display-pane')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-chat'))
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
 
-    // 弹出快速切换 Bot Sheet 并切到 Beta
-    fireEvent.click(screen.getByTestId('mobile-bot-switcher-btn'))
-    expect(screen.getByTestId('mobile-bot-switcher-sheet')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('mobile-bot-switch-item-bot-beta'))
+    // 左侧 Bot Rail 一键切换到 Beta
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-beta'))
 
     const inputB = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     expect(inputB.value).toBe('')
     fireEvent.change(inputB, { target: { value: 'Beta 专属草稿' } })
 
-    // 切回 Alpha，草稿互不串线
-    fireEvent.click(screen.getByTestId('mobile-bot-switcher-btn'))
-    fireEvent.click(screen.getByTestId('mobile-bot-switch-item-bot-alpha'))
+    // 一键切回 Alpha，草稿互不串线
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       'Alpha 专属草稿',
     )
@@ -338,8 +336,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
     const forwardCard = await screen.findByTestId('md-forward-card')
     const forwardBtn = forwardCard.querySelector('[data-testid="md-forward-jump"]') as HTMLButtonElement
@@ -347,7 +344,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     fireEvent.click(forwardBtn)
 
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-switcher-btn')).toHaveTextContent('Beta 巡检')
+      expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('Beta 巡检')
     })
     const composer = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     expect(composer.value).toBe('已有草稿内容\n\n---\n\n检查线上 502 日志')
@@ -378,9 +375,9 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    // 从助手 Tab FAB 打开随手记 Sheet
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bots-fab-idea'))
+    // 从 Bot 操作菜单打开随手记 Idea Sheet
+    fireEvent.click(screen.getByTestId('mobile-bot-menu-btn'))
+    fireEvent.click(screen.getByTestId('mobile-bot-quick-idea-btn'))
     expect(screen.getByTestId('mobile-quick-idea-sheet')).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId('mobile-idea-priority-p0'))
@@ -396,9 +393,8 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       ),
     )
 
-    // 进入 Bot 展示区 -> 概览中展开 Idea List 折叠区 -> 点击一键转调研 -> 直达调研 Task 页
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    // 切换到 Bot 展示区 -> 概览中展开 Idea List 折叠区 -> 点击一键转调研 -> 直达调研 Task 页
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     expect(screen.queryByTestId('mobile-bot-section-ideas')).toBeNull()
     fireEvent.click(screen.getByTestId('mobile-bot-overview-ideas-toggle'))
     expect(screen.getByTestId('mobile-bot-section-ideas')).toBeInTheDocument()
@@ -447,40 +443,30 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    // 验证底部仅有 2 个 Tab（助手 / 节点），无独立「待办」「任务」与「项目」Tab
-    const navButtons = screen.getByLabelText('主导航').querySelectorAll('button')
-    expect(navButtons).toHaveLength(2)
+    // 验证取消底部导航栏，改由左侧常驻 52px Bot Icon Rail 承载
+    expect(screen.getByTestId('mobile-bot-rail')).toBeInTheDocument()
+    expect(screen.queryByLabelText('主导航')).toBeNull()
     expect(screen.queryByTestId('mobile-tab-inbox')).toBeNull()
     expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
 
-    // 从节点卡片项目胶囊直达项目详情页
-    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    // 从左侧 Rail 节点抽屉中的项目胶囊直达项目详情页
+    fireEvent.click(screen.getByTestId('mobile-rail-nodes-btn'))
     fireEvent.click(screen.getByTestId('mobile-device-project-dev-1-starhive'))
     expect(screen.getByTestId('mobile-project-detail')).toBeInTheDocument()
 
-    // 返回并进入 Bot 工作区验证污点待确认项不展示一键直发按钮
+    // 返回主工作区验证污点待确认项不展示一键直发按钮
     fireEvent.click(screen.getByLabelText('返回'))
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
     expect(screen.getByTestId('mobile-bot-confirm-blocked')).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-bot-confirm-all-btn')).toBeNull()
 
-    // 打开 Bot 切换 Sheet，验证返回键优先关闭 Sheet
-    let backHandler: (() => boolean) | null = null
-    window.__STARHIVE_ANDROID__ = {
-      onBackButton: (cb: () => boolean) => {
-        backHandler = cb
-        return () => undefined
-      },
-    } as never
-    fireEvent.click(screen.getByTestId('mobile-bot-switcher-btn'))
-    expect(screen.getByTestId('mobile-bot-switcher-sheet')).toBeInTheDocument()
+    // 打开 Bot 操作菜单 Sheet，验证 Escape 关闭 Sheet
+    fireEvent.click(screen.getByTestId('mobile-bot-menu-btn'))
+    expect(screen.getByTestId('mobile-bot-menu-sheet')).toBeInTheDocument()
     fireEvent.keyDown(window, { key: 'Escape' })
     await act(async () => {
       await Promise.resolve()
     })
-    expect(screen.queryByTestId('mobile-bot-switcher-sheet')).toBeNull()
-    expect(backHandler).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-menu-sheet')).toBeNull()
   })
 
   it('AC-1: Bot 对话渲染用户带图/纯图缩略图与 Markdown 图片，点击可靠弹出并关闭 Lightbox', async () => {
@@ -559,8 +545,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
         />,
       )
 
-      fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-      fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+      fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
       const imgWithText = await screen.findByAltText('with-text.png')
       const imgOnly = await screen.findByAltText('image-only.png')
@@ -717,8 +702,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
     // 思考过程、控制面工具、Trigger 卡片、引用定位、错误重试均渲染
     expect(await screen.findByText('思考过程')).toBeInTheDocument()
@@ -789,8 +773,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
         onLogout={vi.fn()}
       />,
     )
-    fireEvent.click(screen.getByTestId('mobile-bot-switcher-btn'))
-    fireEvent.click(screen.getByTestId('mobile-bot-switch-item-bot-beta'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-beta'))
     const continueBtn = await screen.findByRole('button', { name: /继续/ })
     fireEvent.click(continueBtn)
     await waitFor(() => expect(stopConn.sendBot).toHaveBeenCalledTimes(1))
@@ -894,30 +877,29 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    // 助手列表页：Beta 卡片应联动展示归属任务待审批提示与角标
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    expect(screen.getByTestId('mobile-bot-card-pending-approvals-bot-beta')).toHaveTextContent('1 待审批')
-    expect(screen.getByTestId('mobile-bot-card-badge-bot-beta')).toHaveTextContent('1')
+    // 左侧 Bot Rail：Beta 图标应联动展示归属任务待审批数字角标（warn 橙色）
+    expect(screen.getByTestId('mobile-rail-badge-bot-beta')).toHaveTextContent('1')
 
-    // 进入 Beta 详情页：顶层收敛为 2-Tab（.m-segmented-2），无独立任务 Tab，展示区承接待审批告警徽标
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-beta'))
-    const tablist = screen.getByRole('tablist', { name: 'Bot 工作区视图' })
-    expect(tablist.classList.contains('m-segmented-2')).toBe(true)
-    expect(tablist.querySelectorAll('[role="tab"]')).toHaveLength(2)
+    // 一键切换至 Beta 工作区：取消原二级 Tab 条，单行顶栏右侧「展示区」胶囊承接待审批告警角标
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-beta'))
+    expect(screen.queryByRole('tablist', { name: 'Bot 工作区视图' })).toBeNull()
     expect(screen.queryByTestId('mobile-bot-seg-tasks')).toBeNull()
-    const displayBadge = screen.getByTestId('mobile-bot-seg-display-badge')
+    const displayBadge = screen.getByTestId('mobile-bot-pane-toggle-badge')
     expect(displayBadge).toHaveTextContent('1')
-    expect(displayBadge.classList.contains('subtle')).toBe(false)
+    expect(displayBadge.classList.contains('urgent')).toBe(true)
     expect(screen.queryByTestId('mobile-bot-pane-display')).toBeNull()
 
-    // 在对话输入草稿，切换到「展示区」再切回「对话」，验证草稿保留且展示区分栏 CSS 保活不卸载
+    // 在对话输入草稿，切换到「展示区」再切回「对话」，验证草稿保留且 200% 轨道保活不卸载
     const composer = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     fireEvent.change(composer, { target: { value: '切 Tab 不丢草稿' } })
 
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     const displayPane = screen.getByTestId('mobile-bot-pane-display')
-    expect(displayPane).toHaveStyle({ display: 'flex' })
-    expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'none' })
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(-50%, 0, 0)',
+    })
+    expect(screen.getByTestId('mobile-bot-pane-chat-slot')).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('mobile-bot-pane-display-slot')).toHaveAttribute('aria-hidden', 'false')
     // 展示区概览首屏直接呈现任务列表且仅有一层 .m-scroll
     expect(screen.getByTestId('mobile-task-card-chat-beta-pending')).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-task-card-chat-alpha-manual')).toBeNull()
@@ -933,10 +915,12 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     fireEvent.click(screen.getByTestId('mobile-bot-overview-status'))
     expect(screen.getByTestId('mobile-bot-managed-projects')).toHaveTextContent('starhive')
 
-    // 切回「对话」，展示区以 display:none 保活，草稿完好无损
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-chat'))
-    expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'flex' })
-    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'none' })
+    // 切回「对话」，展示区保持挂载不卸载，轨道回归 translate3d(0%, 0, 0)，草稿完好无损
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
+      transform: 'translate3d(0%, 0, 0)',
+    })
+    expect(screen.getByTestId('mobile-bot-pane-display')).toBeInTheDocument()
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '切 Tab 不丢草稿',
     )
@@ -1107,19 +1091,17 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot:scn_gluttonous_trade'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot:scn_gluttonous_trade'))
     const statusEl = screen.getByTestId('mobile-bot-status')
     expect(statusEl).toHaveAttribute('aria-label', '在线')
-    expect(statusEl).toHaveTextContent('')
-    expect(screen.getByTestId('mobile-bot-switcher-btn')).toContainElement(statusEl)
+    expect(screen.getByTestId('mobile-bot-workspace-header')).toContainElement(statusEl)
 
     await waitFor(() => {
-      const badge = screen.getByTestId('mobile-bot-seg-display-badge')
+      const badge = screen.getByTestId('mobile-bot-pane-toggle-badge')
       expect(badge).toHaveTextContent('1')
-      expect(badge.classList.contains('subtle')).toBe(true)
+      expect(badge.classList.contains('urgent')).toBe(false)
     })
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     expect(await screen.findByTestId('mobile-task-card-chat-glu-1')).toBeInTheDocument()
   })
 
@@ -1180,8 +1162,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
     // 初始 bot.get 返回的 board.pendingTaskConfirmations 为 []，因此不残留 fallback 旧按钮
     await screen.findByText(/待你拍板：原型已就绪/)
@@ -1296,8 +1277,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
     const input = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '滑切保活草稿' } })
@@ -1311,24 +1291,24 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
 
     // 1. 输入栏区域（data-swipe-ignore="true"）左滑不误切
     swipe(input, 260, 120)
-    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
 
-    // 2. 对话内容区左滑切入展示区
+    // 2. 对话内容区左滑 1:1 切入展示区
     swipe(screen.getByTestId('mobile-bot-chat-scroll'), 280, 140)
-    expect(screen.getByTestId('mobile-bot-seg-display')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
     expect(screen.getByTestId('mobile-bot-display-pane')).toBeInTheDocument()
     expect(haptic).toHaveBeenCalledWith('light')
 
     // 3. 打开 Bot 操作菜单（aria-modal 浮层）后右滑不误切
     fireEvent.click(screen.getByTestId('mobile-bot-menu-btn'))
     expect(screen.getByTestId('mobile-bot-menu-sheet')).toBeInTheDocument()
-    swipe(screen.getByTestId('mobile-bot-workspace'), 120, 260)
-    expect(screen.getByTestId('mobile-bot-seg-display')).toHaveAttribute('aria-selected', 'true')
+    swipe(screen.getByTestId('mobile-bot-pane-stage'), 120, 260)
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
     fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }))
 
     // 4. 展示区右滑切回对话，草稿完好保活
-    swipe(screen.getByTestId('mobile-bot-seg-display'), 120, 260)
-    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+    swipe(screen.getByTestId('mobile-bot-display-pane'), 120, 260)
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '滑切保活草稿',
     )
@@ -1393,11 +1373,11 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-seg-display')).toBeInTheDocument()
+      expect(screen.getByTestId('mobile-bot-pane-toggle')).toBeInTheDocument()
     })
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     const taskCard = await screen.findByTestId('mobile-task-card-task-lp-1')
 
     vi.useFakeTimers()
@@ -1412,8 +1392,8 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       vi.useRealTimers()
     }
 
-    // 应自动切回「对话」Tab，且未误跳转至任务详情页
-    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+    // 应自动切回「对话」区，且未误跳转至任务详情页
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
     expect(screen.queryByTestId('mobile-chat-page')).not.toBeInTheDocument()
     const replyBar = screen.getByTestId('mobile-bot-reply-bar')
     expect(replyBar).toHaveTextContent('移动端长按引用联调')
@@ -1524,9 +1504,8 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('Beta 巡检')
     expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('巡检告警待审批')
 
-    // 2. 返回首页进入「节点 → 项目详情」长按无归属对话 → 兜底跳 Alpha（starhive）挂载引用
-    fireEvent.click(screen.getByRole('button', { name: '返回' }))
-    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    // 2. 通过左侧 Rail「🖥️ 节点抽屉 → 项目详情」长按无归属对话 → 兜底跳 Alpha（starhive）挂载引用
+    fireEvent.click(screen.getByTestId('mobile-rail-nodes-btn'))
     fireEvent.click(screen.getByTestId('mobile-device-project-dev-1-starhive'))
     const projChatCard = await screen.findByTestId('mobile-project-chat-task-manual-proj')
     vi.useFakeTimers()
@@ -1631,8 +1610,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
 
     const msgConfirmBtn = (await screen.findByTestId(
       'host-confirm-send-task-run-1',

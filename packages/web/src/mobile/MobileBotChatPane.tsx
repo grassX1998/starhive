@@ -323,10 +323,9 @@ export interface MobileBotChatPaneProps {
   ) => Promise<boolean>
 }
 
-/** 移动端 Bot 工作区「💬 对话」分栏（复用桌面端 `HostAgentMessageList` 并配合 CSS `display: none` 保活滚动位置与草稿）。 */
+/** 移动端 Bot 工作区对话分栏（复用桌面端 `HostAgentMessageList` 并依托 200% 横向轨道常驻保活滚动位置与草稿）。 */
 export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
   const {
-    visible,
     paneClassName,
     botLabel,
     offline,
@@ -355,7 +354,6 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
   return (
     <div
       className={`m-bot-pane${paneClassName ? ` ${paneClassName}` : ''}`}
-      style={{ display: visible ? 'flex' : 'none' }}
       data-testid="mobile-bot-pane-chat"
     >
       <div

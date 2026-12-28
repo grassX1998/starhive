@@ -34,6 +34,7 @@ import { useActiveTheme, useResolvedScheme } from '../hooks/useScheme'
 import { Button } from '../ui'
 import { createMobileBotImageLoader } from './MobileBotChatPane'
 import { MobileBotOverviewSection } from './MobileBotOverviewSection'
+import type { HorizontalSwipeEdgeBind } from './useHorizontalTabSwipe'
 import { useMobileBotTaskActions } from './useMobileBotTaskActions'
 
 export type MobileBotDisplaySection = 'overview' | `page:${string}`
@@ -78,6 +79,10 @@ export interface MobileBotDisplayPaneProps {
   onRunFlowNow?: (flowId: string) => Promise<unknown>
   onReloadBoard?: () => Promise<void> | void
   onRefreshChats?: (deviceId: string) => void
+  /** 绑定至 `BotPageSandbox` 左侧 18px 透明边缘返回把手的拖拽事件（不破坏 iframe 严格沙箱）。 */
+  edgeBackBind?: HorizontalSwipeEdgeBind
+  /** 轻点边缘把手兜底返回对话页。 */
+  onSwipeBackToChat?: () => void
   onToast: (message: string) => void
 }
 
@@ -306,6 +311,16 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
           className="m-sandbox-wrap"
           data-testid={`mobile-bot-custom-page-${activeCustomPage.id}`}
         >
+          <div
+            className="m-iframe-edge-handle"
+            data-testid="mobile-sandbox-edge-handle"
+            role="presentation"
+            aria-label="向右滑动返回对话"
+            title="向右拖动返回对话"
+            {...(props.edgeBackBind ?? {})}
+          >
+            <div className="m-iframe-edge-pill" aria-hidden="true" />
+          </div>
           {activeCustomPage.kind === 'proxy-embed' ? (
             <div
               className="m-card"
