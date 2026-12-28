@@ -8,6 +8,7 @@ export interface MobileBotComposerDockProps {
   confirmBatch: HostAttentionBatchClassification
   canWrite: boolean
   online: boolean
+  isRunning?: boolean
   confirmBusy: boolean
   onConfirmRecommendedAll: () => void
   onPrefillConfirm: (prompt: string) => void
@@ -19,11 +20,13 @@ export function MobileBotComposerDock({
   confirmBatch,
   canWrite,
   online,
+  isRunning,
   confirmBusy,
   onConfirmRecommendedAll,
   onPrefillConfirm,
 }: MobileBotComposerDockProps): ReactNode {
   if (pendingConfirmCount <= 0) return null
+  const actionDisabled = confirmBusy || isRunning === true
   return (
     <div className="m-interaction-dock" data-testid="mobile-bot-confirm-dock">
       <div className="m-card-row" style={{ marginBottom: 6 }}>
@@ -42,7 +45,7 @@ export function MobileBotComposerDock({
             size="sm"
             data-testid="mobile-bot-confirm-all-btn"
             loading={confirmBusy}
-            disabled={confirmBusy}
+            disabled={actionDisabled}
             onClick={onConfirmRecommendedAll}
           >
             ✓ 全部按推荐确认

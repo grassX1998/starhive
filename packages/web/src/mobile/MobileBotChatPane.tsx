@@ -8,6 +8,7 @@ import type { MutableRefObject, ReactNode, RefObject } from 'react'
 
 import { loadChatImagePreview, type PendingChatImage } from '../components/chat/chatImages'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
+import type { HostAgentConfirmationActionsBundle } from '../components/hostAgent/HostAgentConfirmationActions'
 import {
   HostAgentMessageList,
   type HostAgentMessageListProps,
@@ -52,6 +53,47 @@ export function buildMobileBotTriggerContext(params: {
   }
 }
 
+export function buildMobileBotConfirmationActions(params: {
+  items: readonly import('@starhive/protocol').HostAgentTaskConfirmation[]
+  online: boolean
+  isRunning: boolean
+  sending: boolean
+  setSending: (value: boolean) => void
+  pinToBottom: () => void
+  sendConfirm: (prompt: string, replyTo: HostAgentReplyContext) => Promise<unknown>
+  onHaptic: () => void
+  onToast: (message: string) => void
+  startReply: (replyTo: HostAgentReplyContext) => void
+  setDraft: (value: string) => void
+  openChatPane: () => void
+  focusComposer: () => void
+}): HostAgentConfirmationActionsBundle {
+  return {
+    items: params.items,
+    onSend: async (prompt, replyTo) => {
+      if (!params.online || params.sending || params.isRunning) return false
+      params.setSending(true)
+      params.pinToBottom()
+      try {
+        await params.sendConfirm(prompt, replyTo)
+        params.onHaptic()
+        return true
+      } catch (err) {
+        params.onToast(err instanceof Error ? err.message : '发送失败')
+        return false
+      } finally {
+        params.setSending(false)
+      }
+    },
+    onPrefill: (prompt, replyTo) => {
+      params.startReply(replyTo)
+      params.setDraft(prompt)
+      params.openChatPane()
+      params.focusComposer()
+    },
+  }
+}
+
 export function buildMobileBotMessageListProps(params: {
   title: string
   hostDevice: DeviceSummary | undefined
@@ -65,6 +107,7 @@ export function buildMobileBotMessageListProps(params: {
   onTriggerLoadOlder: () => void
   activeTaskIds: ReadonlySet<string> | undefined
   triggerContext: HostAgentTriggerContext
+  confirmationActions?: HostAgentConfirmationActionsBundle
   highlightedSeq: number | null
   onReplyToEntry: HostAgentMessageListProps['onReplyToEntry']
   onJumpToSeq: (seq: number) => void
@@ -86,6 +129,7 @@ export function buildMobileBotMessageListProps(params: {
     onTriggerLoadOlder,
     activeTaskIds,
     triggerContext,
+    confirmationActions,
     highlightedSeq,
     onReplyToEntry,
     onJumpToSeq,
@@ -127,6 +171,7 @@ export function buildMobileBotMessageListProps(params: {
     ...(activeTaskIds !== undefined ? { activeTaskIds } : {}),
     ...(session.board != null ? { activeTasks: session.board.activeTasks } : {}),
     triggerContext,
+    ...(confirmationActions !== undefined ? { confirmationActions } : {}),
     highlightedSeq,
     ...(onReplyToEntry !== undefined ? { onReplyToEntry } : {}),
     onJumpToSeq,
@@ -258,6 +303,7 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
         confirmBatch={confirmBatch}
         canWrite={canWrite}
         online={online}
+        isRunning={isRunning}
         confirmBusy={confirmBusy}
         onConfirmRecommendedAll={props.onConfirmRecommendedAll}
         onPrefillConfirm={props.onPrefillConfirm}

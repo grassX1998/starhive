@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
 import { MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { engineNameSchema } from './engines.js'
-import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
+import {
+  hostAgentConfirmationRecommendedActionSchema,
+  taskConfirmationCategorySchema,
+} from './hostAgentConfirmations.js'
 import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
@@ -219,6 +222,7 @@ export const hostAgentRemoteTaskConfirmationBodySchema = z
     state: z.enum(['awaiting_confirmation', 'resolved']),
     category: taskConfirmationCategorySchema.optional(),
     summary: z.string().max(400).optional(),
+    recommendedAction: hostAgentConfirmationRecommendedActionSchema.optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
@@ -229,6 +233,7 @@ export const hostAgentRemoteTaskConfirmationResponseSchema = z
     ok: z.boolean(),
     chatId: nonEmptyStringSchema.max(64),
     state: z.string().max(64),
+    tainted: z.boolean().optional(),
   })
   .strict()
 export type HostAgentRemoteTaskConfirmationResponse = z.infer<
