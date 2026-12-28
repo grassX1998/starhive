@@ -47,6 +47,7 @@ class StarhiveBridgePlugin(
     private val tsnetController: TsnetController? = null,
     private val webBundleManager: AndroidWebBundleManager? = null,
     private val dedupeStore: ConfirmationDedupeStore = ConfirmationDedupeStore(activity.applicationContext),
+    private val powerModeController: PowerModeController? = null,
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
@@ -281,6 +282,8 @@ class StarhiveBridgePlugin(
             cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
             getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
             setNotificationSettings: function(patch) { return callAsync('setNotificationSettings', patch || {}); },
+            getPowerMode: function() { return callAsync('getPowerMode'); },
+            setPowerMode: function(mode) { return callAsync('setPowerMode', { mode: String(mode || '') }); },
             openBatteryOptimizationSettings: function() { return callAsync('openBatteryOptimizationSettings'); },
             openNotificationChannelSettings: function(channel) {
               return callAsync('openNotificationChannelSettings', channel ? { channel: String(channel) } : {});
@@ -523,6 +526,31 @@ class StarhiveBridgePlugin(
                     val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
                     resolveJs(callId, true, snap.toString())
                 }
+            }
+            "getPowerMode" -> {
+                val snap = powerModeController?.toStatusJson() ?: JSONObject()
+                    .put("mode", PowerMode.SMART.wireValue)
+                    .put("tier", PowerTier.L2_FOREGROUND.wireValue)
+                    .put("runningTasksCount", 0)
+                    .put("isCharging", false)
+                    .put("lanBypassActive", tsnetController?.isLanBypassActive() == true)
+                resolveJs(callId, true, snap.toString())
+            }
+            "setPowerMode" -> {
+                val parsed = PowerModeController.parseModePatch(argJson) ?: PowerMode.SMART
+                val ctl = powerModeController
+                val snap = if (ctl != null) {
+                    ctl.setMode(parsed)
+                    ctl.toStatusJson()
+                } else {
+                    JSONObject()
+                        .put("mode", parsed.wireValue)
+                        .put("tier", PowerTier.L2_FOREGROUND.wireValue)
+                        .put("runningTasksCount", 0)
+                        .put("isCharging", false)
+                        .put("lanBypassActive", tsnetController?.isLanBypassActive() == true)
+                }
+                resolveJs(callId, true, snap.toString())
             }
             "openBatteryOptimizationSettings" -> {
                 activity.runOnUiThread {

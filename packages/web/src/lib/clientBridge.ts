@@ -64,6 +64,18 @@ export interface NativeNotificationSettingsPatch {
   decisionsEnabled?: boolean
 }
 
+export type AndroidPowerMode = 'smart' | 'extreme' | 'realtime'
+
+export type AndroidPowerTier = 'L2_FOREGROUND' | 'L1_LOW_POWER_LIVE' | 'L0_DEEP_SLEEP'
+
+export interface NativePowerModeState {
+  mode: AndroidPowerMode
+  tier: AndroidPowerTier
+  runningTasksCount: number
+  isCharging: boolean
+  lanBypassActive: boolean
+}
+
 export type ConnectionMode = 'lan' | 'embedded' | 'external' | 'none'
 
 export interface TailnetProbeInfo {
@@ -116,6 +128,8 @@ interface RawDesktopBridge {
   setNotificationSettings?(
     patch: NativeNotificationSettingsPatch,
   ): Promise<NativeNotificationSettings>
+  getPowerMode?(): Promise<NativePowerModeState>
+  setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
   openNotificationChannelSettings?(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
@@ -151,6 +165,8 @@ interface RawAndroidBridge {
   setNotificationSettings?(
     patch: NativeNotificationSettingsPatch,
   ): Promise<NativeNotificationSettings>
+  getPowerMode?(): Promise<NativePowerModeState>
+  setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
   openNotificationChannelSettings?(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
@@ -202,6 +218,8 @@ export interface ClientBridge {
   setNotificationSettings(
     patch: NativeNotificationSettingsPatch,
   ): Promise<NativeNotificationSettings>
+  getPowerMode(): Promise<NativePowerModeState>
+  setPowerMode(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings(): Promise<boolean>
   openNotificationChannelSettings(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
@@ -554,6 +572,32 @@ export function getClientBridge(): ClientBridge {
         return android.setNotificationSettings(patch)
       }
       return writeWebNotificationSettings(patch)
+    },
+
+    async getPowerMode(): Promise<NativePowerModeState> {
+      if (android?.getPowerMode !== undefined) {
+        return android.getPowerMode()
+      }
+      return {
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }
+    },
+
+    async setPowerMode(mode: AndroidPowerMode): Promise<NativePowerModeState> {
+      if (android?.setPowerMode !== undefined) {
+        return android.setPowerMode(mode)
+      }
+      return {
+        mode,
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }
     },
 
     async openBatteryOptimizationSettings(): Promise<boolean> {

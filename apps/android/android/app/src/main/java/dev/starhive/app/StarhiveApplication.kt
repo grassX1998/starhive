@@ -1,12 +1,18 @@
 package dev.starhive.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
@@ -35,7 +41,12 @@ class StarhiveApplication : Application() {
     lateinit var dedupeStore: ConfirmationDedupeStore
         private set
 
+    lateinit var powerModeController: PowerModeController
+        private set
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var powerReceiver: BroadcastReceiver? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val networkChangeFilter = NetworkChangeFilter()
     private val foregroundActivities = AtomicInteger(0)
     private val lastNetworkChangeElapsedMs = AtomicLong(0L)
@@ -49,21 +60,104 @@ class StarhiveApplication : Application() {
         tsnetController.setNetworkInterfacesProvider {
             collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
         }
+        powerModeController = PowerModeController(
+            context = applicationContext,
+            scheduleDelayed = { delayMs, task ->
+                mainHandler.postDelayed(task, delayMs)
+                Runnable { mainHandler.removeCallbacks(task) }
+            },
+            isChargingProvider = { isDeviceCharging() },
+            isBackgroundSyncEnabledProvider = { dedupeStore.getSettings().backgroundSyncEnabled },
+            isLanBypassActiveProvider = { tsnetController.isLanBypassActive() },
+            onEnterL2 = {
+                if (vault.isPaired()) {
+                    ensureNetworkReadyPreferringLan()
+                }
+            },
+            onEnterL1 = {
+                if (vault.isPaired() && dedupeStore.getSettings().backgroundSyncEnabled) {
+                    ensureNetworkReadyPreferringLan()
+                    NotificationSyncService.start(applicationContext)
+                }
+            },
+            onEnterL0 = {
+                tsnetController.hibernate()
+                NotificationSyncService.stop(applicationContext)
+            },
+        )
+        registerPowerReceiver()
         registerNetworkRoamingCallback()
         if (vault.isPaired()) {
-            tsnetController.ensureStartedFromVaultAsync()
+            ensureNetworkReadyPreferringLan()
         }
+    }
+
+    fun ensureNetworkReadyPreferringLan() {
+        if (!vault.isPaired()) return
+        tsnetController.ensureStartedPreferringLanAsync(
+            nodesProvider = { vault.listOnlineWebNodes() },
+            isCellularNetwork = isCellularNetworkActive(),
+        )
+    }
+
+    fun isDeviceCharging(): Boolean {
+        val bm = getSystemService(BatteryManager::class.java)
+        if (bm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return runCatching { bm.isCharging }.getOrDefault(false)
+        }
+        val status = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        }.getOrNull() ?: -1
+        return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    fun isCellularNetworkActive(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     fun isAppInForeground(): Boolean = foregroundActivities.get() > 0
 
     fun onActivityStarted() {
         foregroundActivities.incrementAndGet()
+        if (::powerModeController.isInitialized) {
+            powerModeController.onForeground()
+        }
     }
 
     fun onActivityStopped() {
         val next = foregroundActivities.decrementAndGet()
-        if (next < 0) foregroundActivities.set(0)
+        if (next <= 0) {
+            foregroundActivities.set(0)
+            if (::powerModeController.isInitialized) {
+                powerModeController.onBackground()
+            }
+        }
+    }
+
+    private fun registerPowerReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_POWER_CONNECTED -> powerModeController.onChargingChanged(true)
+                    Intent.ACTION_POWER_DISCONNECTED -> powerModeController.onChargingChanged(false)
+                }
+            }
+        }
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+            }
+            registerReceiver(receiver, filter)
+            powerReceiver = receiver
+        }
     }
 
     fun hasNetworkChangedSince(elapsedMs: Long): Boolean {
@@ -227,6 +321,16 @@ class StarhiveApplication : Application() {
                         collectActiveNetworkInterfacesJson(cm, network = network),
                     )
                 }
+                val isCellularOnly = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                    !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                if (isCellularOnly &&
+                    tsnetController.isLanBypassActive() &&
+                    (fg || powerModeController.getTier() == PowerTier.L1_LOW_POWER_LIVE) &&
+                    vault.isPaired()
+                ) {
+                    tsnetController.ensureStartedFromVaultAsync()
+                }
                 if (decision.wakeOfflineListeners) {
                     notifyNetworkAvailableListeners()
                 }
@@ -239,6 +343,11 @@ class StarhiveApplication : Application() {
     }
 
     override fun onTerminate() {
+        val pr = powerReceiver
+        powerReceiver = null
+        if (pr != null) {
+            runCatching { unregisterReceiver(pr) }
+        }
         val cb = networkCallback
         networkCallback = null
         if (cb != null) {

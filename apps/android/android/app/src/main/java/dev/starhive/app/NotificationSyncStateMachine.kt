@@ -18,10 +18,12 @@ internal open class NotificationSyncStateMachine(
     private val onNotify: (LocalNotificationHelper.AttentionPayload) -> Unit,
     private val onCancel: (String) -> Unit,
     private val subscribeDevicesOnOpen: Boolean = false,
+    private val onRunningTasksCountChanged: (Int) -> Unit = {},
 ) {
     private val reqSeq = AtomicInteger(0)
     private val pendingRequests = ConcurrentHashMap<String, Pair<String, String>>() // reqId -> (kind, targetId)
     private val botLabels = ConcurrentHashMap<String, String>()
+    private val runningTasksByBot = ConcurrentHashMap<String, Int>()
     private val offlineBotIds = ConcurrentHashMap.newKeySet<String>()
     private val onlineDeviceIds = ConcurrentHashMap.newKeySet<String>()
     private val activeItemsByBot = ConcurrentHashMap<String, List<LocalNotificationHelper.AttentionPayload>>()
@@ -166,6 +168,7 @@ internal open class NotificationSyncStateMachine(
         }
         val summaries = body.optJSONObject("summaries") ?: JSONObject()
         val toFetch = ArrayList<String>()
+        runningTasksByBot.clear()
         val keys = summaries.keys()
         while (keys.hasNext()) {
             val botId = keys.next()
@@ -173,6 +176,7 @@ internal open class NotificationSyncStateMachine(
             val title = sum.optString("title").trim()
             if (title.isNotEmpty()) botLabels[botId] = title
             if (botId in offlineBotIds) continue
+            runningTasksByBot[botId] = sum.optInt("runningTasksCount", 0).coerceAtLeast(0)
             val unconfirmed = sum.optInt("unconfirmedTasksCount", 0)
             val decisions = sum.optInt("pendingDecisionsCount", 0)
             if (unconfirmed > 0 || decisions > 0) {
@@ -181,6 +185,7 @@ internal open class NotificationSyncStateMachine(
                 activeItemsByBot[botId] = emptyList()
             }
         }
+        emitRunningTasksTotal()
         if (toFetch.isEmpty()) {
             if (!baselineCompleted) finalizeBaseline() else reconcileAll(isBaseline = false)
             return
@@ -243,18 +248,35 @@ internal open class NotificationSyncStateMachine(
         offlineBotIds.remove(botId)
         when (ev.optString("type")) {
             "summary_updated" -> {
-                val title = ev.optJSONObject("summary")?.optString("title")?.trim()
+                val sum = ev.optJSONObject("summary")
+                val title = sum?.optString("title")?.trim()
                 if (!title.isNullOrEmpty()) botLabels[botId] = title
+                if (sum != null && sum.has("runningTasksCount")) {
+                    runningTasksByBot[botId] = sum.optInt("runningTasksCount", 0).coerceAtLeast(0)
+                    emitRunningTasksTotal()
+                }
             }
             "state_board" -> {
                 val board = ev.optJSONObject("board") ?: return
                 val label = botLabels[botId] ?: botId
                 activeItemsByBot[botId] =
                     NotificationAttentionParser.parseBoardNotifications(botId, label, board)
+                if (board.has("runningTasksCount")) {
+                    runningTasksByBot[botId] = board.optInt("runningTasksCount", 0).coerceAtLeast(0)
+                    emitRunningTasksTotal()
+                }
                 if (!baselineCompleted) return
                 reconcileAll(isBaseline = false)
             }
         }
+    }
+
+    private fun emitRunningTasksTotal() {
+        var total = 0
+        for ((botId, count) in runningTasksByBot.entries) {
+            if (botId !in offlineBotIds) total += count
+        }
+        runCatching { onRunningTasksCountChanged(total) }
     }
 
     private fun finalizeBaseline() {

@@ -563,7 +563,7 @@ class LocalProxyServer(
             )
         }
         val proxyConfig = tsnetController?.activeProxyConfig()
-            ?: tsnetController?.awaitReadyIfStarting(TSNET_COLD_START_WAIT_MS)
+            ?: tsnetController?.ensureStartedOnDemandForTailnet(TSNET_COLD_START_WAIT_MS)
         return CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,
