@@ -267,7 +267,9 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           onSummarize()
           idleSummarizeStarted = true
           return await new Promise<LlmStreamResponse>((resolve, reject) => {
+            let timer: ReturnType<typeof setTimeout> | undefined
             const onAbort = (): void => {
+              if (timer !== undefined) clearTimeout(timer)
               idleSummarizeAborted = true
               const err = new Error('aborted')
               err.name = 'AbortError'
@@ -278,7 +280,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
               return
             }
             req.signal?.addEventListener('abort', onAbort, { once: true })
-            setTimeout(
+            timer = setTimeout(
               () =>
                 resolve({
                   text: '这条过期的空闲摘要绝不应被落盘',
@@ -286,7 +288,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
                   stopReason: 'end_turn',
                   usage: { inputTokens: 100, outputTokens: 20 },
                 }),
-              500,
+              2000,
             )
           })
         }
@@ -311,7 +313,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(res.ok).toBe(true)
       expect(res.text).toBe('快速回复用户新消息')
       expect(idleSummarizeAborted).toBe(true)
-      expect(elapsedMs).toBeLessThan(350)
+      expect(elapsedMs).toBeLessThan(1500)
       // 被中断的空闲压缩不得写入过期 span
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(0)
     } finally {

@@ -1,6 +1,12 @@
 // Agent 配置中心（Phase C W2）
 // 界面文案单一来源；不得出现 cwd / caps / chatId / rev 等字段名。
 import { AGENT_RUNTIME_UI } from './agentRuntime'
+import { formatEngineVersionLabel } from './engineVersion'
+
+const fmtVer = (version: string, prefix: string, suffix = ''): string => {
+  const label = formatEngineVersionLabel(version)
+  return label === '' ? `${prefix}${suffix}` : `${prefix} ${label}${suffix}`
+}
 
 export const AGENT_UI = {
   viewLabel: 'Agent 配置',
@@ -179,18 +185,25 @@ export const AGENT_UI = {
     checkError: '检查最新版本失败',
     applyVersion: '设为目标版本并同步',
     applyingVersion: '正在解析三平台锁表并同步…',
-    applyDone: (engine: string, version: string): string =>
-      `${engine} 目标版本已更新为 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
+    applyDone: (engine: string, version: string): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === ''
+        ? `${engine} 目标版本已更新，在线设备已开始同步`
+        : `${engine} 目标版本已更新为 ${label}，在线设备已开始同步`
+    },
     resetDone: (engine: string, version: string): string =>
-      `${engine} 已恢复内置锁定版本 v${version.replace(/^v/i, '')}，在线设备已开始同步`,
+      fmtVer(version, `${engine} 已恢复内置锁定版本`, '，在线设备已开始同步'),
     applyFailed: '更新目标版本失败',
-    currentLock: (version: string): string => `当前目标版本 v${version.replace(/^v/i, '')}`,
-    builtinLock: (version: string): string => `内置锁 v${version.replace(/^v/i, '')}`,
-    latestNpm: (version: string): string => `官方最新 v${version.replace(/^v/i, '')}`,
+    currentLock: (version: string): string => fmtVer(version, '当前目标版本'),
+    builtinLock: (version: string): string => fmtVer(version, '内置锁'),
+    latestNpm: (version: string): string => fmtVer(version, '官方最新'),
     upToDate: '已是最新',
     updateAvailable: '有新版本',
     resetToBuiltin: '恢复内置锁版本',
-    upgradeToLatest: (version: string): string => `升级到 v${version.replace(/^v/i, '')} 并同步`,
+    upgradeToLatest: (version: string): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? '升级到最新并同步' : `升级到 ${label} 并同步`
+    },
     authTitle: '鉴权通道与默认模型',
     authLead: '为每个引擎选择走共享 Provider（同 Key 统一计费）或设备本机官方订阅登录；Antigravity 固定走官方订阅。',
     modeProvider: '走 Provider',
@@ -226,12 +239,16 @@ export const AGENT_UI = {
     agyUpdateAll: '同步全部在线设备',
     agyUpdatingAll: '正在下发…',
     noOnlineInstalled: (label = 'Agent'): string => `所有在线设备的 ${label} 均已是目标版本`,
-    agyVersionSummary: (version: string, ready: number, online: number): string =>
-      `v${version.replace(/^v/i, '')} · ${ready}/${online} 在线已装`,
-    agyOfflineVersionSummary: (version: string, count: number): string =>
-      `v${version.replace(/^v/i, '')} · ${count} 台已装`,
+    agyVersionSummary: (version: string, ready: number, online: number): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? `${ready}/${online} 在线已装` : `${label} · ${ready}/${online} 在线已装`
+    },
+    agyOfflineVersionSummary: (version: string, count: number): string => {
+      const label = formatEngineVersionLabel(version)
+      return label === '' ? `${count} 台已装` : `${label} · ${count} 台已装`
+    },
     agyMultiVersion: (versions: readonly string[]): string =>
-      `多版本 (${versions.map(v => `v${v.replace(/^v/i, '')}`).join(' / ')})`,
+      `多版本 (${versions.map(v => formatEngineVersionLabel(v)).filter(Boolean).join(' / ')})`,
     agyUpdatingCount: (count: number): string => `正在安装/更新 ${count} 台设备`,
     agyNotDetected: '在线设备尚未安装',
     updateAllDone: (count: number, label = 'Agent'): string =>

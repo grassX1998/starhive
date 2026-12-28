@@ -1705,6 +1705,11 @@ describe('AgentConfigView', () => {
     const modelSelect = await screen.findByLabelText('DeepSeek Harness 默认模型')
     fireEvent.change(modelSelect, { target: { value: 'group/ds' } })
 
+    // dsh 本机自管模式下展示「内置锁 本机自管」「当前目标 本机自管」，严禁出现 vsystem
+    expect(screen.getByText('内置锁 本机自管')).toBeInTheDocument()
+    expect(screen.getByText(/当前目标 本机自管/)).toBeInTheDocument()
+    expect(document.body.textContent ?? '').not.toMatch(/vsystem/i)
+
     // 切到 Subagents 子标签并新建专属 Subagent
     fireEvent.click(screen.getByRole('tab', { name: /Subagents/ }))
     fireEvent.click(await screen.findByRole('button', { name: /新建 DeepSeek Harness Subagent/ }))
