@@ -48,6 +48,57 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
   [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function Sync-CommittedUpdateTxn(
+  [string]$StateDir,
+  [string]$PreviousRef,
+  [string]$TargetRef,
+  [string]$Version
+) {
+  Ensure-Dir $StateDir
+  $txnPath = Join-Path $StateDir "update-txn.json"
+  $nextGen = 0
+  $fromRef = if ([string]::IsNullOrWhiteSpace($PreviousRef)) { $null } else { $PreviousRef.Trim() }
+
+  if (Test-Path -LiteralPath $txnPath) {
+    try {
+      $existing = Get-Content -LiteralPath $txnPath -Raw | ConvertFrom-Json
+      if ($null -ne $existing.gen -and [int]$existing.gen -ge 0) {
+        $nextGen = [int]$existing.gen
+      }
+      if ($null -eq $fromRef -and $existing.to -is [string] -and -not [string]::IsNullOrWhiteSpace($existing.to)) {
+        $fromRef = $existing.to.Trim()
+      }
+    } catch {
+      Write-Warn "Existing state/update-txn.json is unreadable or corrupt; overwriting with committed transaction for $TargetRef."
+    }
+  }
+
+  $nowIso = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+  $txnObj = [ordered]@{
+    txnId     = "install-win-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
+    from      = $fromRef
+    to        = $TargetRef
+    phase     = "committed"
+    gen       = $nextGen
+    startedAt = $nowIso
+    updatedAt = $nowIso
+    meta      = [ordered]@{
+      source  = "install-win.ps1"
+      version = $Version
+    }
+  }
+  $json = ($txnObj | ConvertTo-Json -Depth 4) + "`n"
+  $tmpTxn = Join-Path $StateDir (".update-txn.json.tmp-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+  try {
+    Write-Utf8NoBom $tmpTxn $json
+    Move-Item -LiteralPath $tmpTxn -Destination $txnPath -Force
+  } finally {
+    if (Test-Path -LiteralPath $tmpTxn) {
+      Remove-Item -LiteralPath $tmpTxn -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 function ConvertTo-VbsStringLiteral([string]$Value) {
   if ($Value -match "[\r\n\0]") {
     throw "Refusing to write VBScript wrapper containing control newline/NUL characters."
@@ -489,8 +540,35 @@ try {
     throw "Failed to register release signing public key into state/trust.json (exit $LASTEXITCODE)"
   }
 
+  $ptyTaskName = "StarhivePtyHost"
+  $brokerTaskName = "StarhiveBroker"
+
+  # 切链与覆写 update-txn.json 前先停止运行中的 StarhiveBroker，避免旧 launcher 竞态回写事务或启动旧版本
+  if (-not $NoStart) {
+    $existingBrokerTask = Get-ScheduledTask -TaskName $brokerTaskName -ErrorAction SilentlyContinue
+    if ($null -ne $existingBrokerTask -and $existingBrokerTask.State -eq "Running") {
+      Stop-ScheduledTask -TaskName $brokerTaskName
+      $stopDeadline = (Get-Date).AddSeconds(15)
+      while ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
+        if ((Get-Date) -ge $stopDeadline) {
+          Write-Warn "Timed out after 15s waiting for '$brokerTaskName' to stop before switching current."
+          break
+        }
+        Start-Sleep -Milliseconds 300
+      }
+    }
+  }
+
+  $currentPointerFile = Join-Path $stateDir "current-release.txt"
+  $previousReleaseRef = ""
+  if (Test-Path -LiteralPath $currentPointerFile) {
+    $previousReleaseRef = (Get-Content -LiteralPath $currentPointerFile -Raw -ErrorAction SilentlyContinue).Trim()
+  }
+
+  $targetReleaseRef = "releases/$verDirName"
   Switch-NtfsJunction (Join-Path $Root "current") $targetReleaseDir
-  Write-Utf8NoBom (Join-Path $stateDir "current-release.txt") "releases/$verDirName`n"
+  Write-Utf8NoBom $currentPointerFile "$targetReleaseRef`n"
+  Sync-CommittedUpdateTxn -StateDir $stateDir -PreviousRef $previousReleaseRef -TargetRef $targetReleaseRef -Version $verDirName
 
   # 6. 幂等注册两个当前用户登录自启计划任务（无需管理员权限，继承用户环境变量与 Agent 登录态）
   # OpenSSH 登录 Microsoft 账号场景下 $env:USERDOMAIN 可能为 WORKGROUP 导致 0x80070534，优先使用 WindowsIdentity 解析。
@@ -507,7 +585,6 @@ try {
     $wscriptExe = "wscript.exe"
   }
 
-  $ptyTaskName = "StarhivePtyHost"
   $ptyEntry = Join-Path (Join-Path $Root "current") "main.mjs"
   $ptyVbs = Join-Path $stateDir "starhive-pty-host.vbs"
   $ptyLog = Join-Path $stateDir "pty-host.log"
@@ -515,7 +592,6 @@ try {
   $ptyAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$ptyVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $ptyTaskName -Action $ptyAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-  $brokerTaskName = "StarhiveBroker"
   $brokerActionArgs = "`"$launcherEntry`" --root `"$Root`" -- run --zero-hub"
   $brokerVbs = Join-Path $stateDir "starhive-broker.vbs"
   $brokerLog = Join-Path $stateDir "broker-task.log"
@@ -523,21 +599,10 @@ try {
   $brokerAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$brokerVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $brokerTaskName -Action $brokerAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-  Write-Info "Registered hidden per-user Scheduled Tasks '$ptyTaskName' & '$brokerTaskName' (current -> releases/$verDirName)"
+  Write-Info "Registered hidden per-user Scheduled Tasks '$ptyTaskName' & '$brokerTaskName' (current -> $targetReleaseRef)"
   if (-not $NoStart) {
     if ((Get-ScheduledTask -TaskName $ptyTaskName).State -ne "Running") {
       Start-ScheduledTask -TaskName $ptyTaskName
-    }
-    if ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
-      Stop-ScheduledTask -TaskName $brokerTaskName
-      $stopDeadline = (Get-Date).AddSeconds(15)
-      while ((Get-ScheduledTask -TaskName $brokerTaskName).State -eq "Running") {
-        if ((Get-Date) -ge $stopDeadline) {
-          Write-Warn "Timed out after 15s waiting for '$brokerTaskName' to stop before restarting."
-          break
-        }
-        Start-Sleep -Milliseconds 300
-      }
     }
     Start-ScheduledTask -TaskName $brokerTaskName
     Write-Info "Started Starhive Windows Hub node (existing pty-host sessions preserved)."

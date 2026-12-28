@@ -74,6 +74,7 @@ export class Launcher {
   private restartTimer: NodeJS.Timeout | undefined
   private stableTimer: NodeJS.Timeout | undefined
   private shuttingDown = false
+  private rollbackPromise: Promise<void> | null = null
   private crashCount = 0
 
   constructor(options: LauncherOptions) {
@@ -147,10 +148,7 @@ export class Launcher {
 
     if (txn?.phase === 'halted') {
       this.warn(`refusing to start: transaction ${txn.txnId} is halted (${txn.reason ?? 'no reason'})`)
-      this.log('halt_resume', {
-        txnId: txn.txnId,
-        supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
-      })
+      this.log('halt_resume', { txnId: txn.txnId, supervisor: process.env.STARHIVE_SUPERVISOR ?? null })
       // launchd 用 KeepAlive={SuccessfulExit:false}：halted 必须以 0 退出才不会被反复拉起。
       // systemd 用 RestartPreventExitStatus=78 阻止无意义的重启循环。
       process.exit(this.haltExitCode())
@@ -487,17 +485,28 @@ export class Launcher {
   }
 
   private async onConfirmTimeout(): Promise<void> {
-    if (this.mode !== 'confirming') return
+    if (this.shuttingDown || this.mode !== 'confirming') return
     const state = this.child
     if (state === null || state.ready) return
     this.log('confirm_timeout', { gen: state.gen, confirmMs: this.options.confirmMs })
     this.clearConfirmTimer()
     this.mode = 'rolling_back'
     await this.stopChild(state)
+    if (this.shuttingDown) return
     await this.rollback('confirm_timeout', null)
   }
 
-  private async rollback(reason: string, exitCode: number | null): Promise<void> {
+  private rollback(reason: string, exitCode: number | null): Promise<void> {
+    if (this.rollbackPromise !== null) return this.rollbackPromise
+    const promise = this.runRollback(reason, exitCode).finally(() => {
+      if (this.rollbackPromise === promise) this.rollbackPromise = null
+    })
+    this.rollbackPromise = promise
+    return promise
+  }
+
+  private async runRollback(reason: string, exitCode: number | null): Promise<void> {
+    if (this.shuttingDown) return
     this.clearConfirmTimer()
     this.mode = 'rolling_back'
     const confirmSnapshot = this.confirmTxn
@@ -529,6 +538,10 @@ export class Launcher {
     setCurrentLink(this.root, from)
     const rolled = writeTxn(this.root, { ...rolling, phase: 'rolled_back' })
     this.log('rolled_back', { txnId: rolled.txnId })
+    if (this.shuttingDown) {
+      this.log('rollback_spawn_skipped_shutdown', { txnId: rolled.txnId })
+      return
+    }
     this.mode = 'post_rollback'
     this.spawnCurrent('post_rollback', { txn: rolled })
   }
@@ -561,19 +574,10 @@ export class Launcher {
     } catch (error) {
       this.log('halt_write_failed', { reason, error: String(error) })
     }
-    this.log('halt', {
-      reason,
-      txnId: halted.txnId,
-      from: halted.from,
-      to: halted.to,
-      supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
-    })
+    this.log('halt', { reason, txnId: halted.txnId, from: halted.from, to: halted.to, supervisor: process.env.STARHIVE_SUPERVISOR ?? null })
     this.warn(`HALTED: ${reason}`)
     const state = this.child
-    if (state !== null && !state.exited) {
-      state.suppressed = true
-      killGroup(state.pid, 'SIGKILL')
-    }
+    if (state !== null && !state.exited) { state.suppressed = true; killGroup(state.pid, 'SIGKILL') }
     process.exit(this.haltExitCode())
   }
 
@@ -599,9 +603,10 @@ export class Launcher {
     this.clearRestartTimer()
     this.clearStableTimer()
     const state = this.child
-    if (state !== null && !state.exited) {
-      await this.stopChild(state)
-    }
+    if (state !== null && !state.exited) await this.stopChild(state)
+    if (this.rollbackPromise !== null) await this.rollbackPromise.catch(() => undefined)
+    const lingering = this.child
+    if (lingering !== null && !lingering.exited) await this.stopChild(lingering)
     this.log('shutdown_complete', { signal })
     process.exit(0)
   }

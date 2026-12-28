@@ -157,7 +157,6 @@ export const memberRecordSchema = z
     label: nonEmptyStringSchema,
     approvedAt: timestampSchema,
     approvedBy: nonEmptyStringSchema,
-    pushEndpoint: devicePushEndpointSchema.optional(),
     hlc: hlcSchema,
   })
   .strict()

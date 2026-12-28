@@ -30,11 +30,6 @@ export function readDevicePushEndpoint(
     const parsed = devicePushEndpointSchema.safeParse(raw)
     if (parsed.success) return parsed.data
   }
-  const member = store.getSnapshot().ns1.members[deviceId]
-  if (member?.data.pushEndpoint !== undefined) {
-    const parsed = devicePushEndpointSchema.safeParse(member.data.pushEndpoint)
-    if (parsed.success) return parsed.data
-  }
   return undefined
 }
 

@@ -132,6 +132,8 @@ jobs:
           pnpm check:privacy
           pnpm check:cycles
           pnpm check:workflows
+          pnpm check:skills-budget
+          pnpm eval:skills
           pnpm lint
           pnpm exec vitest run
 
