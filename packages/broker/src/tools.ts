@@ -22,7 +22,7 @@ export interface DetectToolsOptions {
   readWindowsRegistryPath?: WindowsRegistryPathReader
 }
 
-const TOOL_NAMES = ['codex', 'claude', 'opencode', 'agy'] as const
+const TOOL_NAMES = ['codex', 'opencode', 'agy'] as const
 
 type ToolName = (typeof TOOL_NAMES)[number]
 
@@ -109,7 +109,7 @@ function commandExists(
 }
 
 /**
- * 检测设备上可用的 agent 工具：`codex` / `claude` / `opencode` / `agy` 是否在登录 shell（Windows 为 PATH/where.exe）中可用。
+ * 检测设备上可用的 agent 工具：`codex` / `opencode` / `agy` 是否在登录 shell（Windows 为 PATH/where.exe）中可用。
  * 超时、shell 不存在等一律视为不可用，不抛错（hello 不能被工具检测拖垮）。
  */
 export async function detectTools(options: DetectToolsOptions = {}): Promise<DeviceTools> {
@@ -122,8 +122,8 @@ export async function detectTools(options: DetectToolsOptions = {}): Promise<Dev
     registryPromise ??= readRegistry(env, timeoutMs).catch(() => [])
     return registryPromise
   }
-  const [codex = false, claude = false, opencode = false, agy = false] = await Promise.all(
+  const [codex = false, opencode = false, agy = false] = await Promise.all(
     TOOL_NAMES.map(name => commandExists(name, env, timeoutMs, platform, getRegistryDirs)),
   )
-  return { codex, claude, opencode, agy }
+  return { codex, opencode, agy }
 }

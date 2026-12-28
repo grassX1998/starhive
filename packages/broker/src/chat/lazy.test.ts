@@ -79,7 +79,7 @@ class LazyStubLauncher implements AgentHostLauncher {
 }
 
 class RichLazyAdapter implements EngineAdapter {
-  readonly engine = 'claude' as const
+  readonly engine = 'dsh' as const
   private readonly queue = new AsyncQueue<AdapterEvent>()
   private turn = 0
 
@@ -254,7 +254,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     managers.push(manager)
 
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
     })) as { chatId: string }
@@ -347,7 +347,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     const root = await tempRoot()
     const meta: ChatMeta = {
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
       mode: 'default',
       createdAt: AT,
@@ -473,7 +473,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
       home,
       tmuxSocket: tmux,
       logger: silentLogger,
-      toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+      toolsDetector: async () => ({ codex: false, opencode: false }),
       tailnetDetector: async () => null,
       chatSupported: true,
       chat: { runtimeProvider, launcher },
@@ -485,7 +485,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     expect(gw.featureRequests[0]).toContain('chat.lazy.v1')
 
     const created = (await conn.request('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: home,
     })) as { chatId: string }
     await conn.request('chat.send', { chatId: created.chatId, text: 'hello' })

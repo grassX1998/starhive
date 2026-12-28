@@ -166,6 +166,6 @@ export const DOCK_UI = {
   title: '对话',
   widthHandle: '调整对话面板宽度',
   collapse: '收起对话',
-  upcoming: 'Phase C 接通后，写代码时可以和 Claude、Codex、OpenCode 并排对话。',
+  upcoming: '写代码时可以和 Antigravity、Codex、OpenCode 并排对话。',
   outdatedHint: '更新这台设备后，就能在这里直接和 AI 对话。',
 } as const

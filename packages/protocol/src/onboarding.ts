@@ -99,34 +99,30 @@ export const sshCredentialSubmitInputSchema = z
   )
 export type SshCredentialSubmitInput = z.infer<typeof sshCredentialSubmitInputSchema>
 
-export const sshCredentialTicketResponseSchema = z
-  .object({
-    ticketId: nonEmptyStringSchema.max(128),
-    expiresAt: z.number().int().nonnegative(),
-  })
-  .strict()
+export const sshCredentialTicketResponseSchema = z.object({
+  ticketId: nonEmptyStringSchema.max(128),
+  expiresAt: z.number().int().nonnegative(),
+})
 export type SshCredentialTicketResponse = z.infer<typeof sshCredentialTicketResponseSchema>
 
-export const remoteNodeProbeResultSchema = z
-  .object({
-    host: nonEmptyStringSchema.max(255),
-    port: z.number().int().min(1).max(65535),
-    username: nonEmptyStringSchema.max(64),
-    reachable: z.boolean(),
-    needsCredential: z.boolean().optional(),
-    hostname: z.string().max(255).optional(),
-    os: z.string().max(64).optional(),
-    arch: z.string().max(64).optional(),
-    hasTailscale: z.boolean().optional(),
-    tailscaleIp: z.string().max(64).optional(),
-    diskFreeGb: z.number().nonnegative().optional(),
-    dockerDetected: z.boolean().optional(),
-    systemdDetected: z.boolean().optional(),
-    discoveredDirs: z.array(z.string().max(512)).max(64).default([]),
-    suggestedDeviceId: z.string().max(128).optional(),
-    error: z.string().max(1000).optional(),
-  })
-  .strict()
+export const remoteNodeProbeResultSchema = z.object({
+  host: nonEmptyStringSchema.max(255),
+  port: z.number().int().min(1).max(65535),
+  username: nonEmptyStringSchema.max(64),
+  reachable: z.boolean(),
+  needsCredential: z.boolean().optional(),
+  hostname: z.string().max(255).optional(),
+  os: z.string().max(64).optional(),
+  arch: z.string().max(64).optional(),
+  hasTailscale: z.boolean().optional(),
+  tailscaleIp: z.string().max(64).optional(),
+  diskFreeGb: z.number().nonnegative().optional(),
+  dockerDetected: z.boolean().optional(),
+  systemdDetected: z.boolean().optional(),
+  discoveredDirs: z.array(z.string().max(512)).max(64).default([]),
+  suggestedDeviceId: z.string().max(128).optional(),
+  error: z.string().max(1000).optional(),
+})
 export type RemoteNodeProbeResult = z.infer<typeof remoteNodeProbeResultSchema>
 
 export const onboardRemoteNodeRequestSchema = z
@@ -144,31 +140,27 @@ export const onboardRemoteNodeRequestSchema = z
   .strict()
 export type OnboardRemoteNodeRequest = z.infer<typeof onboardRemoteNodeRequestSchema>
 
-export const onboardRemoteNodeResultSchema = z
-  .object({
-    ok: z.boolean(),
-    deviceId: nonEmptyStringSchema.max(128),
-    label: nonEmptyStringSchema.max(80),
-    role: z.literal('member'),
-    workspaceId: nonEmptyStringSchema.max(128),
-    bundleCleaned: z.boolean(),
-    serviceStarted: z.boolean(),
-    needsCredential: z.boolean().optional(),
-    summary: z.string().max(2000),
-    error: z.string().max(1000).optional(),
-  })
-  .strict()
+export const onboardRemoteNodeResultSchema = z.object({
+  ok: z.boolean(),
+  deviceId: nonEmptyStringSchema.max(128),
+  label: nonEmptyStringSchema.max(80),
+  role: z.literal('member'),
+  workspaceId: nonEmptyStringSchema.max(128),
+  bundleCleaned: z.boolean(),
+  serviceStarted: z.boolean(),
+  needsCredential: z.boolean().optional(),
+  summary: z.string().max(2000),
+  error: z.string().max(1000).optional(),
+})
 export type OnboardRemoteNodeResult = z.infer<typeof onboardRemoteNodeResultSchema>
 
-export const discoveredNodeProjectSchema = z
-  .object({
-    path: filePathSchema,
-    name: nonEmptyStringSchema.max(120),
-    kind: z.enum(['git', 'docker_compose', 'systemd', 'dir']),
-    remoteUrl: z.string().max(512).optional(),
-    services: z.array(z.string().max(120)).max(32).optional(),
-  })
-  .strict()
+export const discoveredNodeProjectSchema = z.object({
+  path: filePathSchema,
+  name: nonEmptyStringSchema.max(120),
+  kind: z.enum(['git', 'docker_compose', 'systemd', 'dir']),
+  remoteUrl: z.string().max(512).optional(),
+  services: z.array(z.string().max(120)).max(32).optional(),
+})
 export type DiscoveredNodeProject = z.infer<typeof discoveredNodeProjectSchema>
 
 export const discoverNodeProjectsRequestSchema = z
@@ -181,23 +173,19 @@ export const discoverNodeProjectsRequestSchema = z
   .strict()
 export type DiscoverNodeProjectsRequest = z.infer<typeof discoverNodeProjectsRequestSchema>
 
-export const discoverNodeProjectsResultSchema = z
-  .object({
-    deviceId: nonEmptyStringSchema.max(128),
-    projects: z.array(discoveredNodeProjectSchema).max(100),
-    recommendedBots: z
-      .array(
-        z
-          .object({
-            bot: botUpsertInputSchema,
-            initialFlows: z.array(scenarioFlowUpsertInputSchema).max(8).default([]),
-            rationale: z.string().max(500),
-          })
-          .strict(),
-      )
-      .max(16),
-  })
-  .strict()
+export const discoverNodeProjectsResultSchema = z.object({
+  deviceId: nonEmptyStringSchema.max(128),
+  projects: z.array(discoveredNodeProjectSchema).max(100),
+  recommendedBots: z
+    .array(
+      z.object({
+        bot: botUpsertInputSchema,
+        initialFlows: z.array(scenarioFlowUpsertInputSchema).max(8).default([]),
+        rationale: z.string().max(500),
+      }),
+    )
+    .max(16),
+})
 export type DiscoverNodeProjectsResult = z.infer<typeof discoverNodeProjectsResultSchema>
 
 export const incubateScenarioBotsRequestSchema = z
@@ -217,10 +205,8 @@ export const incubateScenarioBotsRequestSchema = z
   .strict()
 export type IncubateScenarioBotsRequest = z.infer<typeof incubateScenarioBotsRequestSchema>
 
-export const incubateScenarioBotsResultSchema = z
-  .object({
-    createdBots: z.array(botDefinitionSchema),
-    createdFlows: z.array(scenarioFlowSchema),
-  })
-  .strict()
+export const incubateScenarioBotsResultSchema = z.object({
+  createdBots: z.array(botDefinitionSchema),
+  createdFlows: z.array(scenarioFlowSchema),
+})
 export type IncubateScenarioBotsResult = z.infer<typeof incubateScenarioBotsResultSchema>

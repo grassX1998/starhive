@@ -1,5 +1,5 @@
 import type { ChatApprovalDecision } from '@starhive/protocol'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -44,8 +44,53 @@ export function isEditableOrTerminalTarget(target: EventTarget | null): boolean 
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
+function hasLayoutEngine(): boolean {
+  const root = document.documentElement
+  if (root === null) return false
+  const rect = root.getBoundingClientRect()
+  return rect.width > 0 || rect.height > 0
+}
+
+/** 分层判断元素在当前页面中是否真实可见（兼容 jsdom 无布局引擎环境与真实浏览器布局引擎）。 */
+export function isElementVisible(element: HTMLElement | null): boolean {
+  if (element === null || !element.isConnected) return false
+  if (
+    typeof element.checkVisibility === 'function' &&
+    !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+  ) {
+    return false
+  }
+  for (let cur: HTMLElement | null = element; cur !== null; cur = cur.parentElement) {
+    if (cur.hidden || cur.getAttribute('aria-hidden') === 'true') return false
+    const style = window.getComputedStyle(cur)
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse' ||
+      style.opacity === '0'
+    ) {
+      return false
+    }
+  }
+  if (hasLayoutEngine()) {
+    if (element.getClientRects().length === 0) return false
+    const rect = element.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) return false
+  }
+  return true
+}
+
+export function hasVisibleModalDialog(): boolean {
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
+  for (const dialog of dialogs) {
+    if (isElementVisible(dialog)) return true
+  }
+  return false
+}
+
 /** 权限审批条：锚定在消息流底部、输入区上方；支持风险分级与 Y/A/N 快捷键快速决策。 */
 export function ApprovalBar(props: ApprovalBarProps): ReactNode {
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const current = props.approvals[0]
   const request = current?.request
   const risk: ApprovalRiskLevel | null = request !== undefined ? classifyApprovalRisk(request) : null
@@ -55,8 +100,10 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
   useEffect(() => {
     if (!canHotkey || request === undefined) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (isEditableOrTerminalTarget(event.target)) return
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (isEditableOrTerminalTarget(event.target) || isEditableOrTerminalTarget(document.activeElement)) return
+      if (!isElementVisible(containerRef.current)) return
+      if (hasVisibleModalDialog()) return
       let decision: ChatApprovalDecision | null = null
       if (risk !== 'high' && event.code === 'KeyY' && request.choices.includes('once')) {
         decision = 'once'
@@ -93,6 +140,7 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
 
   return (
     <div
+      ref={containerRef}
       className={`capprove risk-${risk}`}
       data-risk={risk}
       role="region"

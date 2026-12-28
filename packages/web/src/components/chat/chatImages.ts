@@ -15,12 +15,12 @@ import type { UiConnection } from '../../conn/UiConnection'
  *
  * 图片不内联进 chat.send：先经 fs.mkdir + fs.write* 上传到设备
  * `~/.cache/starhive/chat-images/<chatId>/`，再以 `{kind:'image', path, mimeType}` 引用。
- * agent-host 按路径读取并交给引擎（Claude 内联 base64、Codex localImage、OpenCode file://）。
+ * agent-host 按路径读取并交给引擎（Codex localImage、OpenCode file://、Agy ACP base64）。
  */
 
 export const CHAT_IMAGE_DIR = '.cache/starhive/chat-images'
 
-/** 超过此边长的图片在上传前缩放（Claude 会把长边 >1568 的图再缩小，留余量）。 */
+/** 超过此边长的图片在上传前缩放（控制大图体积与多模态编码开销）。 */
 const MAX_IMAGE_EDGE = 2000
 
 const EXTENSIONS: Record<ChatImageMimeType, string> = {

@@ -29,8 +29,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import styles from '../hostAgent/HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
-import type { BotOnboardingBridge } from './BotRightCanvasOverview'
-import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
+import { BotDefaultOverviewPage, type BotOnboardingBridge } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
@@ -80,6 +79,7 @@ export interface BotWorkspaceRightPaneProps {
   onRequestMemoryInspect?: () => void
   headerActions?: ReactNode
   subtasks: BotScopedSubtasks
+  deemphasizeAlerts?: boolean
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   compression?: HostAgentCompressionStats | undefined
   crons: readonly CronJob[]
@@ -206,6 +206,20 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         status: d.status,
         os: d.os,
         arch: d.arch,
+        version: d.version,
+        lastSeenAt: d.lastSeenAt,
+        ...(d.tailnet !== undefined
+          ? {
+              tailnet: {
+                ip: d.tailnet.ip,
+                dnsName: d.tailnet.name,
+                online: d.status === 'online',
+              },
+            }
+          : {}),
+        ...(d.engines !== undefined ? { engines: d.engines } : {}),
+        ...(d.linkMode !== undefined ? { linkMode: d.linkMode } : {}),
+        ...(d.metrics !== undefined ? { metrics: d.metrics } : {}),
       })),
       scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
       memorySummary: props.memorySummary ?? '',
@@ -303,6 +317,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             hostName={hostName}
             hostOffline={hostOffline}
             subtasks={subtasks}
+            {...(props.deemphasizeAlerts !== undefined ? { deemphasizeAlerts: props.deemphasizeAlerts } : {})}
             {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
             unifiedFlows={unifiedFlows}
             flowRuns={props.flowRuns ?? []}

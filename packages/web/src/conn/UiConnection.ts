@@ -46,6 +46,8 @@ export class UiConnection extends UiRpcFacade {
   private readonly deviceOnline = new Map<string, boolean>()
   private socket: SocketLike | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
+  private foregroundProbeTimer: ReturnType<typeof setTimeout> | undefined
+  private foregroundProbeInFlight = false
   private attempt = 0
   private requestSeq = 0
   private hasOpened = false
@@ -101,14 +103,65 @@ export class UiConnection extends UiRpcFacade {
 
   connect(): void {
     if (this.disposed) return
+    this.clearReconnectTimer()
     this.setState('connecting')
     this.openSocket()
   }
 
+  /**
+   * 前台恢复唤醒：
+   * - `idle`：直接建连；
+   * - `reconnecting`：取消退避定时器并重置退避计数，立刻重连；
+   * - `open`：防重入发起轻量 `devices.subscribe` 探活，超时或失败立刻踢断僵尸 socket 并 0ms 重连。
+   */
+  handleForegroundResume(probeTimeoutMs = 3_000): void {
+    if (this.disposed) return
+    if (this.currentState === 'idle') {
+      this.connect()
+      return
+    }
+    if (this.currentState === 'reconnecting') {
+      this.clearReconnectTimer()
+      this.attempt = 0
+      this.setState('connecting')
+      this.openSocket()
+      return
+    }
+    if (this.currentState !== 'open') return
+    if (!this.isOpen) {
+      this.forceReconnectNow()
+      return
+    }
+    if (this.foregroundProbeInFlight) return
+    this.foregroundProbeInFlight = true
+    const probeGen = this.connGen
+    const timeoutMs = Math.max(1, probeTimeoutMs)
+    this.foregroundProbeTimer = setTimeout(() => {
+      this.foregroundProbeTimer = undefined
+      this.foregroundProbeInFlight = false
+      if (this.disposed || this.connGen !== probeGen) return
+      this.forceReconnectNow()
+    }, timeoutMs)
+    void this.request('devices.subscribe', {}).then(
+      body => {
+        if (this.disposed || this.connGen !== probeGen) return
+        this.clearForegroundProbe()
+        const { devices } = body as UiResBody<'devices.subscribe'>
+        this.rememberDevices(devices)
+        this.emit({ type: 'devices', devices })
+      },
+      () => {
+        if (this.disposed || this.connGen !== probeGen) return
+        this.clearForegroundProbe()
+        this.forceReconnectNow()
+      },
+    )
+  }
+
   dispose(): void {
     this.disposed = true
-    if (this.timer !== undefined) clearTimeout(this.timer)
-    this.timer = undefined
+    this.clearForegroundProbe()
+    this.clearReconnectTimer()
     this.chatClient.dispose()
     this.rejectPending()
     const socket = this.socket
@@ -261,6 +314,7 @@ export class UiConnection extends UiRpcFacade {
 
   private handleClose(): void {
     const failedReconnectAttempt = !this.openedCurrentSocket && (this.hasOpened || this.attempt >= 1)
+    this.clearForegroundProbe()
     this.openedCurrentSocket = false
     this.socket = undefined
     this.connGen += 1
@@ -273,6 +327,45 @@ export class UiConnection extends UiRpcFacade {
     this.setState('reconnecting')
     this.scheduleReconnect()
     if (failedReconnectAttempt) this.onReconnectFailed?.()
+  }
+
+  private forceReconnectNow(): void {
+    if (this.disposed) return
+    this.clearForegroundProbe()
+    this.clearReconnectTimer()
+    const oldSocket = this.socket
+    this.socket = undefined
+    this.openedCurrentSocket = false
+    this.connGen += 1
+    this.binaryQueue = Promise.resolve()
+    this.rejectPending()
+    this.terminalMgr.resetOnClose()
+    this.fsGit.resetOnClose()
+    this.chatClient.resetOnClose()
+    try {
+      oldSocket?.close()
+    } catch {
+      // 已关闭的 socket 忽略。
+    }
+    this.attempt = 0
+    this.setState('reconnecting')
+    this.setState('connecting')
+    this.openSocket()
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer)
+      this.timer = undefined
+    }
+  }
+
+  private clearForegroundProbe(): void {
+    if (this.foregroundProbeTimer !== undefined) {
+      clearTimeout(this.foregroundProbeTimer)
+      this.foregroundProbeTimer = undefined
+    }
+    this.foregroundProbeInFlight = false
   }
 
   private scheduleReconnect(): void {

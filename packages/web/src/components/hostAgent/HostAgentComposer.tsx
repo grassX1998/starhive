@@ -32,6 +32,7 @@ import { ContextRing } from '../chat/ContextRing'
 import { formatTokenCount } from '../chat/formatTokens'
 import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
 import { isClearCommand } from './ClearContextConfirmModal'
+import { computeHostTurnStats, resolveHostModelProtocol } from './hostAgentUsage'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentComposerProps {
@@ -142,7 +143,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     if (delivery === undefined ? !canSendIdle : !canSendRunning) return
     let clientMessageId: string | undefined
     if (delivery !== undefined) {
-      const key = `${props.draftText.trim()}\0${props.readyImageCount}\0${props.replyTo?.replyToSeq ?? ''}`
+      const key = `${props.draftText.trim()}\0${props.readyImageCount}\0${props.replyTo?.replyToSeq ?? props.replyTo?.taskRef?.chatId ?? ''}`
       const pending = pendingSendRef.current
       clientMessageId =
         pending !== null && pending.key === key ? pending.clientMessageId : newClientMessageId()
@@ -171,6 +172,22 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const activeModelLabel = modelLabelOf(props.models, props.modelSelection, props.resolvedModel)
   const isAutoRoute = !props.modelSelection?.providerId || !props.modelSelection?.model
 
+  const resolvedProtocol = useMemo(
+    () =>
+      resolveHostModelProtocol(
+        props.models,
+        props.modelSelection,
+        props.resolvedProviderId,
+        props.resolvedModel,
+      ),
+    [props.models, props.modelSelection, props.resolvedProviderId, props.resolvedModel],
+  )
+
+  const turnStats = useMemo(
+    () => computeHostTurnStats(props.lastUsage, resolvedProtocol),
+    [props.lastUsage, resolvedProtocol],
+  )
+
   const contextUsage = useMemo<ChatUsageState | undefined>(() => {
     if (props.compression === undefined) return undefined
     const limitTokens =
@@ -183,16 +200,19 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       ...(props.lastUsage !== undefined
         ? {
             turn: {
-              inputTokens: props.lastUsage.inputTokens,
+              inputTokens: turnStats?.cumulativeInputTokens ?? props.lastUsage.inputTokens,
               outputTokens: props.lastUsage.outputTokens,
               ...(props.lastUsage.cacheReadTokens !== undefined
                 ? { cacheReadTokens: props.lastUsage.cacheReadTokens }
+                : {}),
+              ...(props.lastUsage.cacheWriteTokens !== undefined
+                ? { cacheWriteTokens: props.lastUsage.cacheWriteTokens }
                 : {}),
             },
           }
         : {}),
     }
-  }, [props.compression, props.lastUsage])
+  }, [props.compression, props.lastUsage, turnStats])
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (offline) return
@@ -297,7 +317,9 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       {props.replyTo !== undefined && props.replyTo !== null ? (
         <div className={styles.replyBanner} data-testid="host-reply-banner">
           <div className={styles.replyBannerMain}>
-            <span className={styles.replyBannerLead}>↩ 回复 #{props.replyTo.replyToSeq}</span>
+            <span className={styles.replyBannerLead}>
+              {props.replyTo.replyToSeq !== undefined ? `↩ 回复 #${props.replyTo.replyToSeq}` : '↩ 引用任务'}
+            </span>
             <span className={styles.replyBannerExcerpt} title={props.replyTo.quotedExcerpt}>
               {props.replyTo.quotedExcerpt}
             </span>
@@ -334,16 +356,18 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               onClose={() => setReplyTaskAnchor(null)}
             >
               <div className="cmenu-head">关联目标 Task</div>
-              <button
-                type="button"
-                className={`cmenu-item${props.replyTo.taskRef === undefined ? ' on' : ''}`}
-                onClick={() => {
-                  props.onChangeReplyTask?.(undefined)
-                  setReplyTaskAnchor(null)
-                }}
-              >
-                <span>不关联特定任务（仅引用消息）</span>
-              </button>
+              {props.replyTo.replyToSeq !== undefined ? (
+                <button
+                  type="button"
+                  className={`cmenu-item${props.replyTo.taskRef === undefined ? ' on' : ''}`}
+                  onClick={() => {
+                    props.onChangeReplyTask?.(undefined)
+                    setReplyTaskAnchor(null)
+                  }}
+                >
+                  <span>不关联特定任务（仅引用消息）</span>
+                </button>
+              ) : null}
               {(props.availableTasks ?? []).map(t => {
                 const selected = props.replyTo?.taskRef?.chatId === t.chatId
                 return (
@@ -515,6 +539,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           {props.compression !== undefined && contextUsage !== undefined ? (
             <ContextRing
               usage={contextUsage}
+              {...(turnStats !== undefined ? { turnStats } : {})}
               compaction={{
                 compressedSpans: props.compression.compressedSpans,
                 prunedToolResults: props.compression.prunedToolResults,

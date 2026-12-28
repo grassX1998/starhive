@@ -20,6 +20,7 @@ import {
   renderSudodSystemdUnit,
   runSudoSetup,
   saveSudoPolicy,
+  saveSudoPolicyToFile,
   startSudodServer,
   SudoBridgeServer,
   SudoService,
@@ -223,6 +224,91 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(okSibling.allowed).toBe(true)
   })
 
+  it('rejects sensitive ancestor directories and remote --shell without allowedCommands while allowing safe commands', () => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'custom-broker')
+    const stateDir = join(brokerRoot, 'state')
+    const workDir = join(brokerRoot, 'work')
+    mkdirSync(stateDir, { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+
+    const policy = { enabled: true, allowRemote: true }
+    const blockedRemote: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1] }> = [
+      { name: 'tar <brokerRoot>', req: { argv: ['tar', '-cf', '-', brokerRoot] } },
+      { name: 'find <brokerRoot> via dot cwd', req: { argv: ['find', '.', '-name', 'root.key'], cwd: brokerRoot } },
+      { name: 'tar parent traversal to <brokerRoot>', req: { argv: ['tar', '-cf', '-', '..'], cwd: workDir } },
+      { name: 'tar home ancestor ~', req: { argv: ['tar', '-cf', '-', '~'] } },
+      { name: 'tar home/.local ancestor', req: { argv: ['tar', '-cf', '-', join(fakeHome, '.local')] } },
+      { name: 'find /etc ancestor of /etc/starhive-sudod', req: { argv: ['find', '/etc', '-name', 'auth.token'] } },
+      { name: 'cat /etc/starhive-sudod direct', req: { argv: ['cat', '/etc/starhive-sudod/auth.token'] } },
+      { name: 'remote --shell without allowedCommands', req: { shell: 'cat $HOME/.local/share/starhive-broker2/state/workspace/root.key' } },
+      { name: 'remote --shell benign script still blocked', req: { shell: 'id' } },
+    ]
+    for (const c of blockedRemote) {
+      const res = evaluateSudoPolicy(policy, c.req, true, brokerRoot, fakeHome)
+      expect(res.allowed, c.name).toBe(false)
+    }
+
+    // 根路径 '/' 与非敏感具体路径（如 /etc/hosts、state-other）以及本机合法 --shell 应保持放行
+    const allowedCases: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1]; isRemote: boolean }> = [
+      { name: 'remote df / root path not false-positive', req: { argv: ['df', '-h', '/'] }, isRemote: true },
+      { name: 'remote cat /etc/hosts', req: { argv: ['cat', '/etc/hosts'] }, isRemote: true },
+      { name: 'remote systemctl status nginx', req: { argv: ['systemctl', 'status', 'nginx'] }, isRemote: true },
+      { name: 'remote sibling state-other', req: { argv: ['cat', 'state-other/readme.md'], cwd: brokerRoot }, isRemote: true },
+      { name: 'local --shell without allowedCommands', req: { shell: 'echo ok' }, isRemote: false },
+    ]
+    for (const c of allowedCases) {
+      const res = evaluateSudoPolicy(policy, c.req, c.isRemote, brokerRoot, fakeHome)
+      expect(res.allowed, c.name).toBe(true)
+    }
+  })
+
+  it.each([
+    ['bare sh', ['sh', '-c', 'cat /etc/hosts']],
+    ['bare bash', ['bash', '-c', 'id']],
+    ['abs /bin/zsh', ['/bin/zsh', '-c', 'id']],
+    ['bare dash', ['dash', '-c', 'id']],
+    ['bare ksh', ['ksh', '-c', 'id']],
+    ['bare fish', ['fish', '-c', 'id']],
+    ['bare python', ['python', '-c', 'print(1)']],
+    ['abs python3', ['/usr/bin/python3', '-c', 'print(1)']],
+    ['versioned python3.12', ['/usr/local/bin/python3.12', '-c', 'print(1)']],
+    ['bare node', ['node', '-e', 'console.log(1)']],
+    ['bare perl', ['perl', '-e', 'print 1']],
+    ['bare ruby', ['ruby', '-e', 'puts 1']],
+    ['bare php', ['php', '-r', 'echo 1;']],
+    ['bare pwsh', ['pwsh', '-Command', 'Get-Date']],
+    ['windows powershell.exe', ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-c', 'dir']],
+    ['windows cmd.exe', ['cmd.exe', '/c', 'dir']],
+    ['env indirect bash', ['env', 'bash', '-c', 'id']],
+    ['env with flags & vars', ['/usr/bin/env', '-i', 'FOO=bar', '-u', 'HOME', '--', '/usr/bin/python3', '-c', 'print(1)']],
+    ['env -S split string', ['env', '-S', 'python3 -c "print(1)"']],
+  ])('rejects remote sudo.exec interpreter bypass without allowedCommands: %s', (_label, argv) => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'broker')
+    const policy = { enabled: true, allowRemote: true }
+    const remoteRes = evaluateSudoPolicy(policy, { argv }, true, brokerRoot, fakeHome)
+    expect(remoteRes.allowed).toBe(false)
+    expect(remoteRes.reason).toContain('解释器')
+
+    // 本机调用不触发远程解释器拦截
+    const localRes = evaluateSudoPolicy(policy, { argv }, false, brokerRoot, fakeHome)
+    expect(localRes.allowed).toBe(true)
+  })
+
+  it('allows explicitly whitelisted interpreter in remote sudo.exec when allowedCommands is configured', () => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'broker')
+    const res = evaluateSudoPolicy(
+      { enabled: true, allowRemote: true, allowedCommands: ['python3'] },
+      { argv: ['python3', '-c', 'print(1)'] },
+      true,
+      brokerRoot,
+      fakeHome,
+    )
+    expect(res.allowed).toBe(true)
+  })
+
   it('hardens sudod socket permissions, enforces fail-closed peer UID & SO_PEERCRED, and drops >1MiB lines', async () => {
     const root = makeTempRoot()
     const sockDir = join(root, 'sudod-run')
@@ -233,6 +319,9 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     const srv = await startSudodServer({
       socketPath: sockPath,
       allowedUid: 1000,
+      policyPath: join(root, 'etc-sudod', 'sudo-policy.json'),
+      auditPath: join(root, 'log-sudod', 'sudo-audit.jsonl'),
+      brokerRoot: root,
       resolvePeerUid: () => reportedPeerUid,
       logger: testLogger,
     })
@@ -242,16 +331,17 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(statSync(sockPath).mode & 0o777).toBe(0o600)
 
     // 未授权对端 UID=2000 被立即断开
-    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(false)
 
     // peerUid=null 时必须 fail-closed 拒绝连接
     reportedPeerUid = null
-    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(false)
     expect(warnLogs.some(m => m.includes('fail-closed'))).toBe(true)
 
-    // 匹配 allowedUid=1000 放行
+    // 匹配 allowedUid=1000 但未携带认证凭据被拒绝，携带凭据则放行
     reportedPeerUid = 1000
-    expect(await pingSudod(sockPath)).toBe(true)
+    expect(await pingSudod(sockPath)).toBe(false)
+    expect(await pingSudod(sockPath, srv.authToken)).toBe(true)
 
     // 超 1 MiB 单行请求必须立即断连并记审计日志
     await new Promise<void>((resolveDone, rejectDone) => {
@@ -277,15 +367,25 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     if ((process.platform === 'linux' || process.platform === 'darwin') && typeof process.getuid === 'function') {
       const myUid = process.getuid()
       const realSockOk = join(root, 'sudod-real-ok.sock')
-      const realSrvOk = await startSudodServer({ socketPath: realSockOk, allowedUid: myUid })
+      const realSrvOk = await startSudodServer({
+        socketPath: realSockOk,
+        allowedUid: myUid,
+        policyPath: join(root, 'etc-ok', 'sudo-policy.json'),
+        auditPath: join(root, 'log-ok', 'sudo-audit.jsonl'),
+      })
       servers.push(realSrvOk)
-      expect(await pingSudod(realSockOk)).toBe(true)
+      expect(await pingSudod(realSockOk, realSrvOk.authToken)).toBe(true)
 
       if (myUid !== 0) {
         const realSockDeny = join(root, 'sudod-real-deny.sock')
-        const realSrvDeny = await startSudodServer({ socketPath: realSockDeny, allowedUid: myUid + 1 })
+        const realSrvDeny = await startSudodServer({
+          socketPath: realSockDeny,
+          allowedUid: myUid + 1,
+          policyPath: join(root, 'etc-deny', 'sudo-policy.json'),
+          auditPath: join(root, 'log-deny', 'sudo-audit.jsonl'),
+        })
         servers.push(realSrvDeny)
-        expect(await pingSudod(realSockDeny)).toBe(false)
+        expect(await pingSudod(realSockDeny, realSrvDeny.authToken)).toBe(false)
       }
     }
   })
@@ -293,13 +393,21 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
   it('executes via real UDS sudod, redacts secrets, and writes audit log', async () => {
     const root = makeTempRoot()
     const sockPath = join(root, 'sudod.sock')
-    const srv = await startSudodServer({ socketPath: sockPath })
+    const policyPath = join(root, 'etc-sudod', 'sudo-policy.json')
+    const auditPath = join(root, 'log-sudod', 'sudo-audit.jsonl')
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    const srv = await startSudodServer({
+      socketPath: sockPath,
+      policyPath,
+      auditPath,
+      brokerRoot: root,
+    })
     servers.push(srv)
 
-    saveSudoPolicy(root, { enabled: true, allowRemote: true })
     const service = new SudoService({
       root,
       socketPath: sockPath,
+      authToken: srv.authToken,
       detectNoNewPrivs: () => true,
       probeSudoNonInteractive: () => false,
     })
@@ -313,7 +421,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
 
     const result = await service.exec(
       {
-        argv: ['printf', '%s', 'ok token=supersecret123 https://u:p@example.com'],
+        argv: ['echo', 'ok token=supersecret123 https://u:p@example.com'],
         reason: 'unit-test',
       },
       { deviceId: 'dev-trusted', role: 'trusted', isRemote: true },
@@ -324,7 +432,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(result.stdout).toContain('https://***@example.com')
     expect(result.stdout).not.toContain('supersecret123')
 
-    const audit = service.listAudit(5)
+    const audit = await service.listAudit(5)
     expect(audit.entries).toHaveLength(1)
     expect(audit.entries[0]?.decision).toBe('allowed')
     expect(audit.entries[0]?.source).toBe('remote')
@@ -377,11 +485,18 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
   it('enforces role and subtask isolation across cluster dispatcher and starhive-sudo bridge CLI', async () => {
     const root = makeTempRoot()
     const sockPath = join(root, 'sudod.sock')
-    const srv = await startSudodServer({ socketPath: sockPath })
+    const policyPath = join(root, 'etc-sudod', 'sudo-policy.json')
+    const auditPath = join(root, 'log-sudod', 'sudo-audit.jsonl')
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    const srv = await startSudodServer({
+      socketPath: sockPath,
+      policyPath,
+      auditPath,
+      brokerRoot: root,
+    })
     servers.push(srv)
-    saveSudoPolicy(root, { enabled: true, allowRemote: true })
 
-    const localService = new SudoService({ root, socketPath: sockPath })
+    const localService = new SudoService({ root, socketPath: sockPath, authToken: srv.authToken })
     const remoteCalls: Array<{ deviceId: string; op: string; body: unknown }> = []
 
     let selfTrusted = true
@@ -495,7 +610,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     const baseMeta: ChatMeta = {
       chatId: 'chat-normal',
       title: 'test',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/project',
       mode: 'agent',
       createdAt: '2026-01-01T00:00:00.000Z',
@@ -552,6 +667,38 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
     expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
     expect(readonlyPatch?.extraPathDirs).toBeUndefined()
+
+    const untrustedPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-untrusted',
+      kind: 'task',
+      sourceTrust: 'untrusted',
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: false,
+      },
+    })
+    expect(untrustedPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(untrustedPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(untrustedPatch?.extraPathDirs).toBeUndefined()
+
+    const taintedPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-tainted',
+      kind: 'task',
+      taintSources: ['webhook:github'],
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: false,
+      },
+    })
+    expect(taintedPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(taintedPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(taintedPatch?.extraPathDirs).toBeUndefined()
     expect(issueForChat).toHaveBeenCalledTimes(1)
   })
 

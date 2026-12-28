@@ -393,15 +393,13 @@ export class BotUiWorkspace {
       throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 超过 1 MiB 大小限制`)
     }
     const content = await readFile(targetPath, 'utf8')
-    let json: unknown
     if (ext === '.json') {
-      try { json = JSON.parse(content) } catch { throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 不是合法 JSON`) }
+      try { JSON.parse(content) } catch { throw new BrokerRequestError('BAD_REQUEST', `数据文件 data/${key} 不是合法 JSON`) }
     }
     return {
       key,
       ext: ext as BotUiAllowedDataExt,
       content,
-      ...(json !== undefined ? { json } : {}),
       sizeBytes: Buffer.byteLength(content, 'utf8'),
       updatedAt: st.mtime.toISOString(),
     }

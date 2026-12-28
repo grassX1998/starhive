@@ -7,11 +7,13 @@ import { resolveAgyBrainDir } from '../../shared/planEnv.js'
 import { stringField } from '../shared/parse.js'
 import {
   isCompletedSubagentState,
-  isKilledSubagentState,
+  isFailedSubagentState,
+  isTerminatedSubagentState,
   readAgySubagentDescriptorsSync,
   readChildTranscriptTailAsync,
   readChildTranscriptTailSync,
   readSingleSubagentDescriptorSync,
+  scanChildTranscriptStepsAsync,
 } from './subagentDisk.js'
 import {
   buildSubagentToolCallEvent,
@@ -326,8 +328,22 @@ export class AgySubagentTracker {
           continue
         }
         const desc = descriptors.get(record.childRef)
-        if (desc !== undefined && isKilledSubagentState(desc.state)) {
-          this.finishRecord(record, 'failed', '子代理已终止', cb)
+        if (desc !== undefined && isFailedSubagentState(desc.state)) {
+          await this.refreshChildStepCount(record)
+          this.finishRecord(record, 'failed', '子代理执行失败', cb)
+          continue
+        }
+        if (desc !== undefined && isTerminatedSubagentState(desc.state)) {
+          await this.refreshChildStepCount(record)
+          const tailRes = await readChildTranscriptTailAsync(record.childRef)
+          const last = tailRes.kind === 'read' ? tailRes.tail?.last : undefined
+          const lastType = typeof last?.type === 'string' ? last.type.toUpperCase() : ''
+          const lastStatus = typeof last?.status === 'string' ? last.status.toUpperCase() : ''
+          if (lastType === 'PLANNER_RESPONSE' && (lastStatus === 'ERROR' || lastStatus === 'FAILED')) {
+            this.finishRecord(record, 'failed', stringField(last?.content) ?? '子代理执行失败', cb)
+          } else {
+            this.finishRecord(record, 'cancelled', last !== undefined ? stringField(last.content) : undefined, cb)
+          }
           continue
         }
         await this.checkChildTranscript(record, cb, nowMs)
@@ -453,6 +469,24 @@ export class AgySubagentTracker {
     }
   }
 
+  private async refreshChildStepCount(record: AgySubagentRecord): Promise<boolean> {
+    const childId = record.childRef
+    if (childId === undefined) return false
+    const scanRes = await scanChildTranscriptStepsAsync(childId, {
+      ...(record.stepScanOffset !== undefined ? { offset: record.stepScanOffset } : {}),
+      ...(record.stepScanMtimeMs !== undefined ? { knownMtimeMs: record.stepScanMtimeMs } : {}),
+      ...(record.stepScanSize !== undefined ? { knownSize: record.stepScanSize } : {}),
+    })
+    if (scanRes.kind !== 'read') return false
+    const prevSteps = record.stepCount ?? 0
+    const nextSteps = scanRes.reset ? scanRes.deltaSteps : prevSteps + scanRes.deltaSteps
+    record.stepScanOffset = scanRes.nextOffset
+    record.stepScanMtimeMs = scanRes.mtimeMs
+    record.stepScanSize = scanRes.size
+    if (nextSteps > 0 || scanRes.reset) record.stepCount = nextSteps
+    return nextSteps !== prevSteps
+  }
+
   private async checkChildTranscript(
     record: AgySubagentRecord,
     cb: AgySubagentEmitCallbacks,
@@ -460,35 +494,56 @@ export class AgySubagentTracker {
   ): Promise<void> {
     const childId = record.childRef
     if (childId === undefined) return
-    if (this.hasFreshActiveChildTools(childId, nowMs)) return
+    const stepsChanged = await this.refreshChildStepCount(record)
+    if (stepsChanged) record.lastProgressAt = nowMs
+    if (this.hasFreshActiveChildTools(childId, nowMs)) {
+      if (stepsChanged) this.emitRecord(record, cb)
+      return
+    }
 
     const readRes = await readChildTranscriptTailAsync(childId, {
       ...(record.lastTranscriptMtimeMs !== undefined ? { knownMtimeMs: record.lastTranscriptMtimeMs } : {}),
       ...(record.lastTranscriptSize !== undefined ? { knownSize: record.lastTranscriptSize } : {}),
     })
-    if (readRes.kind !== 'read') return
+    if (readRes.kind !== 'read') {
+      if (stepsChanged) this.emitRecord(record, cb)
+      return
+    }
     record.lastTranscriptMtimeMs = readRes.mtimeMs
     record.lastTranscriptSize = readRes.size
     record.lastProgressAt = nowMs
 
     const tail = readRes.tail
-    if (tail === undefined) return
+    if (tail === undefined) {
+      if (stepsChanged) this.emitRecord(record, cb)
+      return
+    }
     if (
       record.completedAtFileSize !== undefined &&
       tail.fileSize <= record.completedAtFileSize &&
       (record.completedAtLineRaw === undefined || tail.lastLineRaw === record.completedAtLineRaw)
     ) {
+      if (stepsChanged) this.emitRecord(record, cb)
       return
     }
 
     const { last } = tail
     const type = typeof last.type === 'string' ? last.type.toUpperCase() : ''
     const status = typeof last.status === 'string' ? last.status.toUpperCase() : ''
-    if (type !== 'PLANNER_RESPONSE') return
-    if (status === 'ERROR' || status === 'FAILED' || status === 'CANCELLED') {
+    if (type !== 'PLANNER_RESPONSE') {
+      if (stepsChanged) this.emitRecord(record, cb)
+      return
+    }
+    if (status === 'ERROR' || status === 'FAILED') {
       record.completedAtFileSize = tail.fileSize
       record.completedAtLineRaw = tail.lastLineRaw
       this.finishRecord(record, 'failed', stringField(last.content) ?? '子代理执行失败', cb)
+      return
+    }
+    if (status === 'CANCELLED') {
+      record.completedAtFileSize = tail.fileSize
+      record.completedAtLineRaw = tail.lastLineRaw
+      this.finishRecord(record, 'cancelled', stringField(last.content), cb)
       return
     }
     const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : []
@@ -496,7 +551,9 @@ export class AgySubagentTracker {
       record.completedAtFileSize = tail.fileSize
       record.completedAtLineRaw = tail.lastLineRaw
       this.finishRecord(record, 'succeeded', stringField(last.content), cb)
+      return
     }
+    if (stepsChanged) this.emitRecord(record, cb)
   }
 
   private reactivateRecord(record: AgySubagentRecord, cb: AgySubagentEmitCallbacks): void {
@@ -519,7 +576,7 @@ export class AgySubagentTracker {
 
   private finishRecord(
     record: AgySubagentRecord,
-    status: 'succeeded' | 'failed',
+    status: 'succeeded' | 'failed' | 'cancelled',
     output: string | undefined,
     cb: AgySubagentEmitCallbacks,
   ): void {

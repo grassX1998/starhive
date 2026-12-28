@@ -21,8 +21,8 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   ├─ Workspace（NS1 成员与权限 / NS2 共享配置与加密 Secrets / NS4 节点自声明）
   ├─ 心跳 + metrics（5s）
   ├─ exec（spawn `bash -lc`，进程组，流式输出）
-  ├─ sessions（私有 tmux socket `-L starhive2`：shell / codex / claude / opencode / agy）
-  ├─ chat（统一多引擎对话主机与 4 大引擎适配器）
+  ├─ sessions（私有 tmux socket `-L starhive2`：shell / codex / opencode / agy）
+  ├─ chat（统一多引擎对话主机与 5 大引擎适配器）
   └─ terminal（node-pty 跑 `tmux attach`，二进制帧）
 ```
 
@@ -72,7 +72,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ### 鉴权
 - **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与成员状态（`root` / `member`，全员平权），并实时校验吊销列表（无中心 CA 单点）。
-- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；活跃入域成员（`root` / `member`）均拥有完整集群管理与 NS2 写权限，仅 `root` 持有 `WorkspaceRootKey` 负责轮换既有成员公钥、推进 `ConfigEpoch` 与恢复短语重建，已吊销（`revoked`）或未入域节点一律返回 `403`。
+- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v2` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；活跃入域成员（`root` / `member`）均拥有完整集群管理与 NS2 写权限，仅 `root` 持有 `WorkspaceRootKey` 独占新成员入域审批、成员吊销、既有成员公钥轮换、推进 `ConfigEpoch` 与恢复短语重建，已吊销（`revoked`）或未入域节点一律返回 `403`。
 - **管理员 Web 会话**：
   - 域管理员口令以单向 `scrypt-v1` 校验器存于工作区 NS1 `webAuth`（绝不广播明文口令），也支持本机 CLI `web open` 签发 60s 一次性登录票据。
   - 登录后换取 `HttpOnly` + `SameSite=Strict` 的签名 Cookie（启用 TLS 时附带 `Secure`）。
@@ -155,7 +155,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   1. Zero-Hub 初始化与对等入域 → online，metrics 在刷新。
   2. `exec echo hi`：stdout 为 `hi`，exit 为 0；超时可杀。
   3. 新建 shell 会话 → attach → 写入 `echo $((40+2))`，输出中出现 `42`；resize 到 100 列后 `tput cols` 输出 100。
-  4. 新建 codex/claude 会话：只断言 tmux session 和进程已存在。
+  4. 新建 codex/opencode/agy 会话：只断言 tmux session 和进程已存在。
   5. 停 broker：15s 内 offline；重启后自动重连，会话对账一致。
   6. 断线竞态：`sleep 30` 进行中断开 broker，请求以 BROKER_DISCONNECTED 结束，进程组已被杀。
   7. 浏览器断开：tmux session 仍在，重新 attach 能看到旧输出。
@@ -196,7 +196,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 - **布局与停靠区**：列头（引擎 + 标题历史面板 + 未读圆点 +「改动」抽屉按钮 + 新建 + 收起）→ 状态横幅（重连 / 旧版 host 需重开 / OpenCode 暂存回退 / 子会话只读提示）→ 消息流 → 停靠区 `.cdock`（常驻待办条 + 问题卡 / 提案审阅卡 / 计划审阅卡 / 权限审批条）→ 输入区（排队面板、图片缩略图、引用芯片、输入框、快捷提示、底栏模式与模型选择器、上下文环与主动压缩）。
 - **两引擎能力对齐（同一套组件，按 `catalog.features` 门控）**：
-  - Claude（对齐 VS Code 扩展 2.1.330）：`/` 命令与 Skills、`@file#Lx-y` 提及、模型思考开关与力度（Effort）、运行中切模式即时生效、排队与立即发送（中断当前轮）、AskUserQuestion 问题卡、Edit/Write 提案审阅与编辑后接受、ExitPlanMode 计划审阅（批准切换 `acceptEdits`/`default` 或编辑计划后批准）、用户消息分叉（`--fork-session --resume-session-at`）与文件检查点回退（`rewind_files` 先 dry-run 再执行，注明 Bash 改动不回退，部分失败列出文件可在编辑器查看）、会话内 MCP 启停与重连。
+  - Codex / OpenCode / Antigravity / DSH / OmO：统一支持 `/` 命令与 Skills、`@file#Lx-y` 提及、模型与思考力度（Effort）、排队与立即发送、原生问题卡、计划/Diff 审阅、用户消息分叉（Fork）、会话内 MCP 启停与重连。
   - OpenCode（对齐 v2.2.1 官方 Web）：`/` 命令、`@` 提及、`!` 显式 shell（按字节 cursor 流式输出）、模型 variant、运行中切 primary agent（下一轮生效）、inbox 排队 / 插话（steer）与排队项行内替换（先 DELETE 再补发防双送达）、原生 form 问题卡（按 `ownerRef` 路由）、用户消息分叉（共享 `<chatDir(familyRoot)>/opencode/` 家族存储并回填原输入）、暂存回退（`revert/stage`、横幅恢复 `clear`、下次发送带 `revertVersion` 定稿，非 git 目录提示仅回退对话）、子代理卡片只读下钻查看子会话历史、会话导出（Markdown / JSON）与轮次/整会话改动对比、SSE 断线重连权威快照对账。
 - **历史面板与可选模型目录**：对话切换菜单支持搜索、进行中/已归档分组、未读圆点、行内重命名与归档（须先结束对话）；可选模型目录只在全局维护（`agentConfig.v2`），设备范围只覆盖默认模型。
 
@@ -215,15 +215,15 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 协议细节见 `packages/protocol/README.md` §`agentConfig.v4`。
 
 - **三层统一插件注册表**：
-  - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`claude` / `codex` / `opencode` / `agy`）的统一托管生命周期（均已收口为 `managed`：前三者走 npm 包通道，`agy` 走官方 manifest 通道）、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
+  - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`agy` / `codex` / `opencode` / `dsh` / `omo`）的统一托管生命周期、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
   - `@starhive/broker`（`agentPlugins/`）：`BrokerAgentPlugin` 封装各自配置目录渲染（`renderConfigFiles`）、运行时统一指令合成（`composeRuntimeInstructions`）、订阅登录探测与对话适配器工厂，解耦原有硬编码 `render.ts` 与 `manager.ts`。
   - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
 - **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
   - 统一 `AGENTS.md` 作为单一事实源支持所有已注册插件（含 Antigravity `byEngine.agy.append`）的专属追加正文与按插件实时生效预览。
-  - 系统内置 8 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类与 `starhive-cross-task` / `starhive-prompt-slimming` 默认零常驻 Brief，Subtask 禁反问约束于创建 Subtask 时动态注入首轮提示词）。
+  - 系统内置 9 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`、`starhive-bot-ui`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类与 `starhive-cross-task` / `starhive-prompt-slimming` 默认零常驻 Brief，Subtask 禁反问约束于创建 Subtask 时动态注入首轮提示词）。
 - **Agents 主从工作台与独立 Subagents**：
   - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
-  - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（`agents/<name>.md`，支持工具白名单）、Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）。
+  - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）、DSH / OmO。
 - **Agent 版本自动热更新并下发**：
   - `ZeroHubEngineAutoUpdater` 按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm / manifest 最新稳定版，严格执行 SemVer 向上升级并自动跳过已知失败版本防循环；写入 `config.engineVersions` 锁定表后通过 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
 
@@ -241,7 +241,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - 访问内网或 Tailnet（`100.64.0.0/10`）地址时，安装命令与脚本内所有 `curl` 调用均强制加 `--noproxy '*'` 直连。
 
 ### 7.3 新设备接入与修复安装
-- 通过 Web「设置 → 工作区与角色」生成一次性入域邀请码 / 配对令牌二维码（`starhive-pair-v1`）、导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或经「添加设备」复制入网命令完成接入。
+- 通过 Web「设置 → 工作区与角色」生成一次性入域邀请码 / 配对令牌二维码（`starhive-pair-v2`）、导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或经「添加设备」复制入网命令完成接入。
 - 安装流程统一先拉取到 staging 目录，经 Ed25519 验签与 SHA-256 校验后再原子切换；重复运行对已入域设备仅做幂等修复（不触碰 `starhive-tmux.service`，不中断运行中会话）。
 - 移除设备走成员吊销与前向密钥轮换（`DELETE /api/devices/:id` / `/api/workspace/members/:deviceId/revoke`）。
 
@@ -254,7 +254,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - **macOS**：由系统级 LaunchDaemon 托管（`/Library/LaunchDaemons/com.starhive.{tmux,broker}.plist`，日志位于 `~/Library/Logs/starhive/`，修复安装只重载 broker 不动 tmux）。
 
 ### 7.6 工具可用性
-- broker 在设备信息中上报 `tools`（按登录 shell 的 PATH 检测 `codex` / `claude` / `opencode` / `agy`）；Web 新会话里不可用的类型置灰提示。
+- broker 在设备信息中上报 `tools`（按登录 shell 的 PATH 检测 `codex` / `opencode` / `agy`）；Web 新会话里不可用的类型置灰提示。
 
 ---
 
@@ -279,4 +279,4 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ### 8.4 对话引擎适配器对称拆分
 
-- `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。
+- `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 5 大引擎适配器（`agy` / `codex` / `opencode` / `dsh` / `omo`），支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。

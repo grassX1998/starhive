@@ -16,7 +16,6 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
     model: null,
     instructions: { text: '' },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
       agy: { enabled: false },
@@ -218,7 +217,6 @@ describe('hostLlmRoute', () => {
     ])
     const cfg = baseConfig({
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
       },
       hostAgent: {
         defaultModel: { providerId: 'magpie', model: 'group/fast' },
@@ -290,7 +288,6 @@ describe('hostLlmRoute', () => {
         },
       ],
       engineAuth: {
-        claude: { mode: 'subscription' },
         codex: { mode: 'provider', providerId: 'codex-only', defaultModel: 'gpt-5-codex' },
         opencode: { mode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
       },
@@ -324,7 +321,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://magpie.example.com',
           keySecret: { secretId: 'k-magpie' },
           models: {
-            claude: [
+            opencode: [
               { id: 'group/main', protocols: ['anthropic-messages'] },
               { id: 'group/fast-dream', protocols: ['anthropic-messages'] },
             ],

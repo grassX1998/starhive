@@ -148,6 +148,7 @@ export function useHostAgentScrollWindow({
     setShowJumpBottom(!nearBottom && node.scrollHeight > node.clientHeight + 80)
     if (
       !nearBottom &&
+      olderSentinelRef.current !== null &&
       node.scrollHeight > node.clientHeight + 40 &&
       node.scrollTop <= LOAD_OLDER_TOP_THRESHOLD_PX &&
       hasMore &&

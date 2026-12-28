@@ -1,8 +1,14 @@
 import {
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
+  missionAcceptanceCriterionSchema,
   missionLedgerSchema,
+  resolveMissionStageAdvanceOn,
+  resolveMissionStagePrompt,
+  resolveMissionStageWorkspaceMode,
+  validateMissionAcceptanceCriteria,
   validateMissionStagesDag,
+  type MissionAcceptanceCriterionInput,
   type MissionBudgetInput,
   type MissionLedger,
   type MissionStageInput,
@@ -18,6 +24,7 @@ export interface CreateInitialMissionOptions {
   scopeProjects?: readonly string[]
   budget?: MissionBudgetInput
   stages?: readonly MissionStageInput[]
+  acceptanceCriteria?: readonly MissionAcceptanceCriterionInput[]
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
   verificationPolicy?: MissionVerificationPolicy
@@ -34,22 +41,29 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     options.stages !== undefined && options.stages.length > 0
       ? options.stages.map(s => {
           const desc = s.description?.trim()
+          if (s.projectPath === undefined || s.projectPath.trim().length === 0) {
+            throw new Error(`阶段 ${s.id} 缺少已解析的 projectPath`)
+          }
+          const workspaceMode = resolveMissionStageWorkspaceMode(s)
           return {
             id: s.id,
             ...(s.kind !== undefined ? { kind: s.kind } : {}),
             title: s.title,
             ...(desc !== undefined && desc.length > 0 ? { description: desc } : {}),
-            prompt: s.prompt,
+            prompt: resolveMissionStagePrompt(s),
+            ...(s.workspaceTarget !== undefined ? { workspaceTarget: s.workspaceTarget } : {}),
             projectPath: s.projectPath,
             dependsOn: s.dependsOn ?? [],
+            ...(s.allowParallelRoot !== undefined ? { allowParallelRoot: s.allowParallelRoot } : {}),
             status: 'pending' as const,
-            advanceOn: s.advanceOn ?? ('pr_merged' as const),
+            advanceOn: resolveMissionStageAdvanceOn(s),
+            ...(s.timeGate !== undefined ? { timeGate: s.timeGate } : {}),
             ...(s.deliveryOverride !== undefined ? { deliveryOverride: s.deliveryOverride } : {}),
             ...(s.baseRef !== undefined ? { baseRef: s.baseRef } : {}),
             ...(s.branch !== undefined ? { branch: s.branch } : {}),
             ...(s.engine !== undefined ? { engine: s.engine } : {}),
             ...(s.model !== undefined ? { model: s.model } : {}),
-            ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+            ...(workspaceMode !== undefined ? { workspaceMode } : {}),
             ...(s.autoApplyCopy !== undefined ? { autoApplyCopy: s.autoApplyCopy } : {}),
             ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
             failureCount: 0,
@@ -58,8 +72,21 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
         })
       : undefined
   if (stages !== undefined) {
-    const dag = validateMissionStagesDag(stages)
+    const dag = validateMissionStagesDag(
+      stages,
+      options.deliveryOverride !== undefined
+        ? { missionDeliveryOverride: options.deliveryOverride }
+        : undefined,
+    )
     if (!dag.ok) throw new Error(dag.error)
+  }
+  const acceptanceCriteria =
+    options.acceptanceCriteria !== undefined && options.acceptanceCriteria.length > 0
+      ? options.acceptanceCriteria.map(ac => missionAcceptanceCriterionSchema.parse(ac))
+      : undefined
+  if (acceptanceCriteria !== undefined) {
+    const rtm = validateMissionAcceptanceCriteria(acceptanceCriteria, stages ?? [])
+    if (!rtm.ok) throw new Error(rtm.error)
   }
   return missionLedgerSchema.parse({
     schemaVersion: 1,
@@ -67,6 +94,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     phase: 'planning',
     milestones: [],
     ...(stages !== undefined ? { stages } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
     ...(options.autoApplyCopy !== undefined ? { autoApplyCopy: options.autoApplyCopy } : {}),
     ...(options.verificationPolicy !== undefined

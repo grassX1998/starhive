@@ -48,6 +48,7 @@ export interface RemoteTaskTrackerDeps {
   onControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated?: () => void
   onRemoteArchived?: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
+  getDefaultEngine?: () => EngineName
   overlayRpcTimeoutMs?: number
   overlayFailureCooldownMs?: number
   now?: () => Date
@@ -243,7 +244,7 @@ export class RemoteTaskTracker {
     const existed = this.tracked.delete(key)
     if (existed) {
       this.saveToDisk()
-      this.syncKeepAlive()
+      this.syncKeepAlive(); this.deps.onBoardInvalidated?.()
     }
     return existed
   }
@@ -265,7 +266,7 @@ export class RemoteTaskTracker {
       return
     }
     if (ev.type === 'turn_state' && ev.state !== 'idle' && ev.state !== 'interrupted') {
-      entry.lastTurnState = ev.state
+      if (entry.lastTurnState !== ev.state) { entry.lastTurnState = ev.state; this.deps.onBoardInvalidated?.() }
       return
     }
 
@@ -337,7 +338,7 @@ export class RemoteTaskTracker {
     if (entry.lastRemoteSignature === signature) return
     entry.lastRemoteSignature = signature
     entry.updatedAt = this.now().toISOString()
-    this.saveToDisk()
+    this.saveToDisk(); this.deps.onBoardInvalidated?.()
 
     const hostLabel = this.deps.cluster.resolveHostname(deviceId)
     const scope = { kind: 'device' as const }
@@ -520,7 +521,7 @@ export class RemoteTaskTracker {
       activeTasks.push({
         chatId: item.chatId,
         title: item.title,
-        engine: item.engine ?? DEFAULT_ENGINE,
+        engine: item.engine ?? this.deps.getDefaultEngine?.() ?? DEFAULT_ENGINE,
         projectPath: item.projectPath,
         turnState: 'offline',
         deviceId,

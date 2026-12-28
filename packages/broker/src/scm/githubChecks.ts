@@ -15,6 +15,7 @@ import { extractScmApiError, mapScmHttpError, safeUrl } from './providerShared.j
 export interface GitHubRequestOptions {
   responseMode?: 'full' | 'tail'
   maxResponseBytes?: number
+  timeoutMs?: number
 }
 
 export type GitHubRequestFn = (

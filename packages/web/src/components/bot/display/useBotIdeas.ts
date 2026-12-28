@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BotRpcClient } from '../../../conn/botClient'
 import type { ConnectionEvent } from '../../../conn/types'
+import { useVisibilityRefresh } from '../../../hooks/useVisibilityRefresh'
 
 export interface BotIdeasConnection {
   bot: Pick<BotRpcClient, 'ideas'>
@@ -175,12 +176,20 @@ export function useBotIdeas(
     if (!hasIdeasClient || !botId || !ready) return
     void refresh()
     return connection.subscribe(event => {
+      if (event.type === 'state' && event.state === 'open') {
+        void refresh()
+        return
+      }
       if (event.type !== 'bot-event' || event.botId !== botId) return
       if (event.event.type === 'ideas_changed') {
         applyIdeasSnapshot(event.event.ideas, true)
       }
     })
   }, [applyIdeasSnapshot, botId, connection, hasIdeasClient, ready, refresh])
+
+  useVisibilityRefresh(hasIdeasClient && Boolean(botId) && ready, () => {
+    void refresh()
+  })
 
   const clearError = useCallback(() => {
     setError(null)
@@ -234,7 +243,13 @@ export function useBotIdeas(
         const res = await connection.bot.ideas.promoteToTask(botId, ideaId)
         setError(null)
         setIdeas(prev => {
-          const next = prev.map(item => (item.id === res.idea.id ? res.idea : item))
+          const next = prev.map(item => {
+            if (item.id !== res.idea.id) return item
+            if (item.status === 'promoted' && res.idea.status !== 'promoted') {
+              return item
+            }
+            return res.idea
+          })
           prevByIdRef.current = new Map(next.map(i => [i.id, i]))
           return next
         })
@@ -243,7 +258,11 @@ export function useBotIdeas(
         } else if (res.alreadyPromoting) {
           onToastRef.current?.('该 Idea 正在派发中，请等待 Bot 创建 Task')
         } else if (res.accepted) {
-          onToastRef.current?.('已直发给 Bot，正在创建只读调研 Task…')
+          onToastRef.current?.(
+            res.outcome === 'queued'
+              ? 'Bot 正在运行中，已将转调研指令加入排队，当前轮结束后自动创建 Task'
+              : '已直发给 Bot，正在创建只读调研 Task…',
+          )
         }
         return res
       } catch (err) {

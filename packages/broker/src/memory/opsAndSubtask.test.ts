@@ -118,7 +118,7 @@ describe('Task / Subtask project INDEX.md read-only injection', () => {
 
     const subtaskMeta: ChatMeta = {
       chatId: 'chat-sub-1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/wt-sub-1',
       projectPath,
       mode: 'default',
@@ -180,7 +180,7 @@ describe('Task / Subtask project INDEX.md read-only injection', () => {
     // 普通非 Task 会话不注入
     const plainMeta: ChatMeta = {
       chatId: 'chat-plain',
-      engine: 'claude',
+      engine: 'agy',
       cwd: projectPath,
       mode: 'default',
       kind: 'session',

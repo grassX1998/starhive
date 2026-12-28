@@ -77,6 +77,7 @@ describe('runHostAgentLoop', () => {
       cacheReadTokens: 550,
       steps: 2,
       lastInputTokens: 850,
+      durationMs: expect.any(Number),
     })
   })
 
@@ -423,5 +424,140 @@ describe('runHostAgentLoop steer drain', () => {
     expect(textResult.steps).toBe(1)
     expect(textResult.stopKind).toBe('normal')
     expect(drain).not.toHaveBeenCalled()
+  })
+})
+
+describe('runHostAgentLoop 同一步纯只读工具并发与写操作串行回退', () => {
+  it('纯只读工具并发执行受上限 4 约束且结果严格按原 tool_use 顺序保序返回', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const completionOrder: string[] = []
+    let step = 0
+
+    const readTool: HostToolDefinition = {
+      name: 'get_task_detail',
+      description: 'read detail',
+      inputSchema: { type: 'object' },
+      allowInEventTurn: true,
+      resultKind: 'detail',
+      execute: async input => {
+        const id = String(input.id)
+        const delayMs = Number(input.delayMs)
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise(resolve => setTimeout(resolve, delayMs))
+        inFlight -= 1
+        completionOrder.push(id)
+        return { text: `detail-${id}` }
+      },
+    }
+
+    const calls = [
+      { callId: 'c0', name: 'get_task_detail', input: { id: '0', delayMs: 40 }, rawInputJson: '{"id":"0"}' },
+      { callId: 'c1', name: 'get_task_detail', input: { id: '1', delayMs: 10 }, rawInputJson: '{"id":"1"}' },
+      { callId: 'c2', name: 'get_task_detail', input: { id: '2', delayMs: 30 }, rawInputJson: '{"id":"2"}' },
+      { callId: 'c3', name: 'get_task_detail', input: { id: '3', delayMs: 5 }, rawInputJson: '{"id":"3"}' },
+      { callId: 'c4', name: 'get_task_detail', input: { id: '4', delayMs: 15 }, rawInputJson: '{"id":"4"}' },
+      { callId: 'c5', name: 'get_task_detail', input: { id: '5', delayMs: 5 }, rawInputJson: '{"id":"5"}' },
+    ]
+
+    const result = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'user',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '并行读取 6 个任务' }],
+      tools: [readTool],
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        step += 1
+        if (step === 1) {
+          return { text: '', toolCalls: calls, stopReason: 'tool_use', usage: { inputTokens: 100, outputTokens: 20 } }
+        }
+        return { text: '全部读取完成', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 200, outputTokens: 20 } }
+      },
+    })
+
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(4)
+    // 较快任务先完成，但落盘与返回给模型的 tool_result 严格保持原始顺序
+    expect(completionOrder[0]).not.toBe('0')
+    expect(result.toolCalls.map(c => c.callId)).toEqual(['c0', 'c1', 'c2', 'c3', 'c4', 'c5'])
+    expect(result.toolCalls.map(c => c.outputText)).toEqual([
+      'detail-0', 'detail-1', 'detail-2', 'detail-3', 'detail-4', 'detail-5',
+    ])
+    const toolResultMsg = result.newMessages.find(m => m.role === 'user_tool_results')
+    expect(toolResultMsg?.role === 'user_tool_results' && toolResultMsg.results.map(r => r.callId)).toEqual([
+      'c0', 'c1', 'c2', 'c3', 'c4', 'c5',
+    ])
+  })
+
+  it('同一步含任何写/变更操作时回退严格串行执行', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const order: string[] = []
+    let step = 0
+
+    const readTool: HostToolDefinition = {
+      name: 'list_tasks',
+      description: 'read',
+      inputSchema: { type: 'object' },
+      allowInEventTurn: true,
+      resultKind: 'snapshot',
+      execute: async () => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise(resolve => setTimeout(resolve, 20))
+        order.push('read')
+        inFlight -= 1
+        return { text: '["t1"]' }
+      },
+    }
+    const writeTool: HostToolDefinition = {
+      name: 'archive_task',
+      description: 'write',
+      inputSchema: { type: 'object' },
+      allowInEventTurn: true,
+      resultKind: 'safe_mutation',
+      execute: async () => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise(resolve => setTimeout(resolve, 5))
+        order.push('write')
+        inFlight -= 1
+        return { text: 'archived' }
+      },
+    }
+
+    const result = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'user',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '查并归档' }],
+      tools: [readTool, writeTool],
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        step += 1
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { callId: 'c1', name: 'list_tasks', input: {}, rawInputJson: '{}' },
+              { callId: 'c2', name: 'archive_task', input: { chatId: 't1' }, rawInputJson: '{"chatId":"t1"}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 100, outputTokens: 20 },
+          }
+        }
+        return { text: '已串行完成', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 10 } }
+      },
+    })
+
+    expect(maxInFlight).toBe(1)
+    expect(order).toEqual(['read', 'write'])
+    expect(result.toolCalls.map(c => c.callId)).toEqual(['c1', 'c2'])
   })
 })

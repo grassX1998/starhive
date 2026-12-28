@@ -29,7 +29,7 @@ const CHAT_ID = 'abcdef012345'
 function baseMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/tmp',
     mode: 'bypassPermissions',
     createdAt: '2026-11-21T00:00:00.000Z',

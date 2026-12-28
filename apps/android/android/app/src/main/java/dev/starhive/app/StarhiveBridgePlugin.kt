@@ -4,24 +4,18 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import androidx.core.content.FileProvider
 import androidx.core.view.WindowInsetsControllerCompat
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
-import java.security.MessageDigest
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -37,36 +31,29 @@ import java.util.concurrent.atomic.AtomicReference
  *   whitelists GitHub HTTPS download hosts, streams APK directly to disk while computing SHA-256
  *   (zero heap OOM), and checks `canRequestPackageInstalls()` before launching FileProvider installer.
  */
+sealed class QrScanOutcome {
+    data class Success(val text: String) : QrScanOutcome()
+    data object Cancelled : QrScanOutcome()
+    data class Error(val message: String) : QrScanOutcome()
+}
+
 class StarhiveBridgePlugin(
     private val activity: Activity,
     private val webView: WebView,
     private val vault: IdentityVault,
     private val proxyServer: LocalProxyServer,
-    private val launchQrScanner: (onResult: (String?) -> Unit) -> Unit,
+    private val launchQrScanner: (onResult: (QrScanOutcome) -> Unit) -> Unit,
     private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
+    private val tsnetController: TsnetController? = null,
+    private val webBundleManager: AndroidWebBundleManager? = null,
+    private val dedupeStore: ConfirmationDedupeStore = ConfirmationDedupeStore(activity.applicationContext),
+    private val powerModeController: PowerModeController? = null,
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
-        private const val GITHUB_RELEASES_API =
-            "https://api.github.com/repos/grassX1998/starhive/releases/latest"
         private const val TAILSCALE_PACKAGE = "com.tailscale.ipn"
         private const val PLAY_STORE_TAILSCALE =
             "https://play.google.com/store/apps/details?id=com.tailscale.ipn"
-        private val SEMVER_STRICT = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)$")
-        private val ALLOWED_GITHUB_HOSTS = setOf(
-            "api.github.com",
-            "github.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "github-releases.githubusercontent.com",
-        )
-        private const val MAX_APK_BYTES = 250L * 1024 * 1024
-
-        internal data class PendingUpdate(
-            val version: String,
-            val apkUrl: String,
-            val shaUrl: String,
-        )
 
         internal data class ParsedBridgeMessage(
             val type: String,
@@ -91,6 +78,31 @@ class StarhiveBridgePlugin(
             return sourceOrigin == "http://127.0.0.1:$expectedPort"
         }
 
+        internal fun <T> launchTailscaleIntent(
+            launchIntent: T?,
+            startActivity: (T) -> Unit,
+            playStoreIntentFactory: () -> T,
+        ): Result<Unit> {
+            if (launchIntent != null) {
+                return runCatching { startActivity(launchIntent) }.fold(
+                    onSuccess = { Result.success(Unit) },
+                    onFailure = { err ->
+                        Result.failure(
+                            IllegalStateException("无法打开 Tailscale 应用，请手动切换或检查应用权限", err),
+                        )
+                    },
+                )
+            }
+            return runCatching { startActivity(playStoreIntentFactory()) }.fold(
+                onSuccess = { Result.success(Unit) },
+                onFailure = { err ->
+                    Result.failure(
+                        IllegalStateException("未安装 Tailscale 且无法打开应用商店，请手动安装 Tailscale", err),
+                    )
+                },
+            )
+        }
+
         internal fun parseWebMessage(rawMessage: String?): ParsedBridgeMessage? {
             if (rawMessage.isNullOrBlank()) return null
             return runCatching {
@@ -111,22 +123,36 @@ class StarhiveBridgePlugin(
     }
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
-    private val publicHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        // Verify every redirect hop stays on HTTPS + whitelisted GitHub release domains
-        .addNetworkInterceptor { chain ->
-            val req = chain.request()
-            val url = req.url
-            if (url.scheme != "https" || url.host.lowercase() !in ALLOWED_GITHUB_HOSTS) {
-                throw SecurityException("blocked redirect to untrusted host: ${url.host}")
-            }
-            chain.proceed(req)
-        }
-        .build()
-
-    private val pendingUpdate = AtomicReference<PendingUpdate?>(null)
+    private val apkUpdater = AndroidApkUpdater(
+        prefsStore = SharedPrefsApkUpdatePrefsStore(activity.applicationContext),
+        isUnmeteredNetwork = { AndroidApkUpdater.isUnmeteredNetwork(activity.applicationContext) },
+        updatesDirProvider = { File(activity.cacheDir, "updates") },
+        webBundleManager = webBundleManager,
+        onStateChanged = { stateJson -> dispatchUpdateStateToJs(stateJson.toString()) },
+    )
     private val legacyBridgeToken = AtomicReference<String>(CryptoUtils.randomTokenHex(24))
+    private val pendingInstallAfterPermissionGrant = AtomicBoolean(false)
+
+    private val installResultListener: (ApkPackageInstaller.Companion.InstallResultEvent) -> Unit = { event ->
+        when (event.kind) {
+            ApkPackageInstaller.Companion.InstallResultKind.PENDING_USER_ACTION -> {
+                apkUpdater.markInstalling(event.version)
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.SUCCESS -> {
+                apkUpdater.markInstallSucceeded()
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.ABORTED -> {
+                apkUpdater.markInstallAborted(File(activity.cacheDir, "updates"))
+            }
+            ApkPackageInstaller.Companion.InstallResultKind.FAILURE -> {
+                apkUpdater.markInstallError(event.message)
+            }
+        }
+    }
+
+    init {
+        ApkPackageInstaller.addResultListener(installResultListener)
+    }
 
     @Volatile
     private var currentWebViewUrl: String? = null
@@ -134,7 +160,6 @@ class StarhiveBridgePlugin(
     @Volatile
     private var webMessageListenerEnabled: Boolean = false
 
-    private val installInProgress = AtomicBoolean(false)
     private val notificationPermissionRequested = AtomicBoolean(false)
 
     fun setWebMessageListenerEnabled(enabled: Boolean) {
@@ -161,6 +186,7 @@ class StarhiveBridgePlugin(
           const resumeListeners = new Set();
           const revokedListeners = new Set();
           const notificationClickListeners = new Set();
+          const updateStateListeners = new Set();
           let pendingNotificationTarget = null;
           let seq = 0;
 
@@ -202,6 +228,13 @@ class StarhiveBridgePlugin(
             notificationClickListeners.forEach(function(fn) { try { fn(parsed); } catch (_) {} });
           };
 
+          window.__starhiveAndroidDispatchUpdateState = function(stateJson) {
+            let parsed = null;
+            try { parsed = stateJson ? JSON.parse(stateJson) : null; } catch (_) {}
+            if (!parsed) return;
+            updateStateListeners.forEach(function(fn) { try { fn(parsed); } catch (_) {} });
+          };
+
           function callAsync(method, arg) {
             return new Promise(function(resolve, reject) {
               const id = ++seq;
@@ -232,9 +265,30 @@ class StarhiveBridgePlugin(
             openExternal: function(url) { return callAsync('openExternal', { url: String(url || '') }); },
             syncStatusBarTheme: function(theme) { return callAsync('syncStatusBarTheme', { theme: theme }); },
             haptic: function(kind) { return callAsync('haptic', { kind: kind }); },
+            getUpdateState: function() { return callAsync('getUpdateState'); },
             checkForUpdates: function() { return callAsync('checkForUpdates'); },
             installUpdate: function() { return callAsync('installUpdate'); },
+            setAutoUpdatePolicy: function(policy) {
+              return callAsync('setAutoUpdatePolicy', { policy: String(policy || '') });
+            },
+            dismissUpdateVersion: function(version) {
+              return callAsync('dismissUpdateVersion', { version: String(version || '') });
+            },
+            onUpdateState: function(listener) {
+              updateStateListeners.add(listener);
+              return function() { updateStateListeners.delete(listener); };
+            },
             notifyAttention: function(payload) { return callAsync('notifyAttention', payload || {}); },
+            cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
+            getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
+            setNotificationSettings: function(patch) { return callAsync('setNotificationSettings', patch || {}); },
+            sendTestNotification: function() { return callAsync('sendTestNotification'); },
+            getPowerMode: function() { return callAsync('getPowerMode'); },
+            setPowerMode: function(mode) { return callAsync('setPowerMode', { mode: String(mode || '') }); },
+            openBatteryOptimizationSettings: function() { return callAsync('openBatteryOptimizationSettings'); },
+            openNotificationChannelSettings: function(channel) {
+              return callAsync('openNotificationChannelSettings', channel ? { channel: String(channel) } : {});
+            },
             onNotificationClick: function(listener) {
               notificationClickListeners.add(listener);
               if (pendingNotificationTarget !== null) {
@@ -312,7 +366,9 @@ class StarhiveBridgePlugin(
         when (method) {
             "getBackendInfo" -> {
                 val res = JSONObject().apply {
-                    put("version", BuildConfig.VERSION_NAME)
+                    put("version", webBundleManager?.effectiveVersion() ?: BuildConfig.VERSION_NAME)
+                    put("shellVersion", BuildConfig.VERSION_NAME)
+                    put("bundleSource", webBundleManager?.bundleSource() ?: "builtin")
                     put("wsBaseUrl", "ws://127.0.0.1:${proxyServer.port}")
                     put("mode", if (vault.isPaired()) "paired" else "unpaired")
                     proxyServer.activeNodeLabel()?.let { put("activeNodeLabel", it) }
@@ -321,46 +377,69 @@ class StarhiveBridgePlugin(
             }
             "scanQrCode" -> {
                 activity.runOnUiThread {
-                    launchQrScanner { scannedText ->
-                        if (scannedText.isNullOrBlank()) {
-                            resolveJs(callId, true, "null")
-                        } else {
-                            resolveJs(callId, true, JSONObject().put("text", scannedText).toString())
+                    launchQrScanner { outcome ->
+                        when (outcome) {
+                            is QrScanOutcome.Success -> {
+                                if (outcome.text.isBlank()) {
+                                    resolveJs(callId, true, "null")
+                                } else {
+                                    resolveJs(callId, true, JSONObject().put("text", outcome.text).toString())
+                                }
+                            }
+                            is QrScanOutcome.Cancelled -> {
+                                resolveJs(callId, true, "null")
+                            }
+                            is QrScanOutcome.Error -> {
+                                resolveJs(
+                                    callId,
+                                    false,
+                                    JSONObject().put("error", outcome.message).toString(),
+                                )
+                            }
                         }
                     }
                 }
             }
             "probeTailnet" -> ioExecutor.execute {
-                resolveJs(callId, true, runTailnetProbe().toString())
+                val payload = try {
+                    runTailnetProbe()
+                } catch (_: Throwable) {
+                    JSONObject()
+                        .put("checked", true)
+                        .put("reachable", false)
+                        .put("mode", "none")
+                        .put("embeddedAvailable", false)
+                        .put("hint", "网络诊断异常，请稍后重试")
+                }
+                resolveJs(callId, true, payload.toString())
             }
             "openTailscaleApp" -> {
                 activity.runOnUiThread {
-                    val launchIntent = activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
-                    val ok = if (launchIntent != null) {
-                        activity.startActivity(launchIntent)
-                        true
+                    val launchIntent = runCatching {
+                        activity.packageManager.getLaunchIntentForPackage(TAILSCALE_PACKAGE)
+                    }.getOrNull()
+                    val result = launchTailscaleIntent(
+                        launchIntent = launchIntent,
+                        startActivity = { intent -> activity.startActivity(intent) },
+                        playStoreIntentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)) },
+                    )
+                    if (result.isSuccess) {
+                        resolveJs(callId, true, "true")
                     } else {
-                        runCatching {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PLAY_STORE_TAILSCALE)))
-                            true
-                        }.getOrDefault(false)
+                        val errMsg = result.exceptionOrNull()?.message ?: "无法打开 Tailscale 应用，请手动前往系统应用列表打开"
+                        resolveJs(callId, false, JSONObject().put("error", errMsg).toString())
                     }
-                    resolveJs(callId, true, ok.toString())
                 }
             }
             "openExternal" -> {
                 val rawUrl = runCatching { JSONObject(argJson).optString("url") }.getOrDefault("")
-                val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
-                val scheme = parsed?.scheme?.lowercase()
-                if (parsed == null || (scheme != "https" && scheme != "http")) {
+                val safeUrl = ExternalUrlLauncher.normalizeExternalUrl(rawUrl, proxyServer.port)
+                if (safeUrl == null) {
                     resolveJs(callId, true, "false")
                     return
                 }
                 activity.runOnUiThread {
-                    val ok = runCatching {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, parsed))
-                        true
-                    }.getOrDefault(false)
+                    val ok = ExternalUrlLauncher.openExternal(activity, safeUrl, proxyServer.port)
                     resolveJs(callId, true, ok.toString())
                 }
             }
@@ -388,12 +467,17 @@ class StarhiveBridgePlugin(
             }
             "notifyAttention" -> {
                 val payload = LocalNotificationHelper.parsePayload(argJson)
-                if (payload == null) {
+                if (payload == null || !dedupeStore.isChannelEnabledByUser(payload.channelId)) {
+                    resolveJs(callId, true, JSONObject().put("notified", false).toString())
+                    return
+                }
+                if (dedupeStore.hasSeen(payload.id)) {
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                     return
                 }
                 if (LocalNotificationHelper.canPostNotifications(activity)) {
                     val posted = LocalNotificationHelper.postAttentionNotification(activity, payload)
+                    if (posted) dedupeStore.markPosted(payload.id)
                     resolveJs(callId, true, JSONObject().put("notified", posted).toString())
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     notificationPermissionRequested.compareAndSet(false, true)
@@ -405,6 +489,7 @@ class StarhiveBridgePlugin(
                             } else {
                                 false
                             }
+                            if (posted) dedupeStore.markPosted(payload.id)
                             resolveJs(callId, true, JSONObject().put("notified", posted).toString())
                         }
                     }
@@ -412,15 +497,136 @@ class StarhiveBridgePlugin(
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                 }
             }
+            "cancelAttentionNotification" -> {
+                val id = LocalNotificationHelper.parseCancelId(argJson)
+                if (id == null) {
+                    resolveJs(callId, true, JSONObject().put("cancelled", false).toString())
+                    return
+                }
+                dedupeStore.markCancelled(id)
+                val cancelled = LocalNotificationHelper.cancelAttentionNotification(activity, id)
+                resolveJs(callId, true, JSONObject().put("cancelled", cancelled).toString())
+            }
+            "getNotificationSettings" -> {
+                val snap = NotificationSettingsController.snapshotJson(activity, dedupeStore)
+                resolveJs(callId, true, snap.toString())
+            }
+            "setNotificationSettings" -> {
+                val patch = NotificationSettingsController.parseSettingsPatch(argJson)
+                val needPermissionPrompt = patch.backgroundSyncEnabled == true &&
+                    !LocalNotificationHelper.canPostNotifications(activity) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                if (needPermissionPrompt) {
+                    activity.runOnUiThread {
+                        requestNotificationPermission { _ ->
+                            val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
+                            resolveJs(callId, true, snap.toString())
+                        }
+                    }
+                } else {
+                    val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
+                    resolveJs(callId, true, snap.toString())
+                }
+            }
+            "sendTestNotification" -> {
+                val respondTest = {
+                    val (sent, reason) = LocalNotificationHelper.sendTestNotification(activity)
+                    val res = JSONObject().put("sent", sent)
+                    if (reason != null) res.put("reason", reason)
+                    resolveJs(callId, true, res.toString())
+                }
+                if (!LocalNotificationHelper.canPostNotifications(activity) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ) {
+                    activity.runOnUiThread {
+                        requestNotificationPermission { _ -> respondTest() }
+                    }
+                } else {
+                    respondTest()
+                }
+            }
+            "getPowerMode" -> {
+                val snap = powerModeController?.toStatusJson() ?: JSONObject()
+                    .put("mode", PowerMode.SMART.wireValue)
+                    .put("tier", PowerTier.L2_FOREGROUND.wireValue)
+                    .put("runningTasksCount", 0)
+                    .put("isCharging", false)
+                    .put("lanBypassActive", tsnetController?.isLanBypassActive() == true)
+                resolveJs(callId, true, snap.toString())
+            }
+            "setPowerMode" -> {
+                val parsed = PowerModeController.parseModePatch(argJson) ?: PowerMode.SMART
+                val ctl = powerModeController
+                val snap = if (ctl != null) {
+                    ctl.setMode(parsed)
+                    if (ctl.getTier() == PowerTier.L2_FOREGROUND &&
+                        ctl.shouldPrewarmForegroundServiceInL2() &&
+                        vault.isPaired() &&
+                        !NotificationSyncService.isRunning()
+                    ) {
+                        NotificationSyncService.start(activity.applicationContext)
+                    }
+                    ctl.toStatusJson()
+                } else {
+                    JSONObject()
+                        .put("mode", parsed.wireValue)
+                        .put("tier", PowerTier.L2_FOREGROUND.wireValue)
+                        .put("runningTasksCount", 0)
+                        .put("isCharging", false)
+                        .put("lanBypassActive", tsnetController?.isLanBypassActive() == true)
+                }
+                resolveJs(callId, true, snap.toString())
+            }
+            "openBatteryOptimizationSettings" -> {
+                activity.runOnUiThread {
+                    val ok = NotificationSettingsController.openBatteryOptimizationSettings(activity)
+                    resolveJs(callId, true, ok.toString())
+                }
+            }
+            "openNotificationChannelSettings" -> {
+                activity.runOnUiThread {
+                    val ok = NotificationSettingsController.openNotificationChannelSettings(activity, argJson)
+                    resolveJs(callId, true, ok.toString())
+                }
+            }
+            "getUpdateState" -> {
+                resolveJs(callId, true, apkUpdater.getUpdateState().toString())
+            }
+            "setAutoUpdatePolicy" -> {
+                val rawPolicy = runCatching { JSONObject(argJson).optString("policy", "") }.getOrDefault("")
+                val next = apkUpdater.setAutoUpdatePolicy(rawPolicy)
+                resolveJs(callId, true, next.toString())
+                ioExecutor.execute {
+                    runCatching {
+                        apkUpdater.triggerAutoDownloadIfEligible(File(activity.cacheDir, "updates"))
+                    }
+                }
+            }
+            "dismissUpdateVersion" -> {
+                val version = runCatching { JSONObject(argJson).optString("version", "") }.getOrDefault("")
+                val next = apkUpdater.dismissUpdateVersion(version)
+                resolveJs(callId, true, next.toString())
+            }
             "checkForUpdates" -> ioExecutor.execute {
                 resolveJs(callId, true, checkGithubApkUpdate().toString())
             }
             "installUpdate" -> ioExecutor.execute {
                 try {
-                    downloadVerifyAndPromptInstallApk()
+                    if (apkUpdater.isHotUpdateActive()) {
+                        val applied = apkUpdater.applyPendingHotUpdate {
+                            activity.runOnUiThread {
+                                webView.reload()
+                            }
+                        }
+                        if (!applied) {
+                            throw IllegalStateException("热更新资源包尚未就绪，请重新检查更新")
+                        }
+                    } else {
+                        downloadVerifyAndPromptInstallApk()
+                    }
                     resolveJs(callId, true, "null")
                 } catch (e: Exception) {
-                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "APK update failed").toString())
+                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "update failed").toString())
                 }
             }
             else -> resolveJs(callId, false, JSONObject().put("error", "unknown method: $method").toString())
@@ -468,7 +674,41 @@ class StarhiveBridgePlugin(
         }
     }
 
+    fun dispatchUpdateStateToJs(stateJson: String) {
+        val escaped = JSONObject.quote(stateJson)
+        activity.runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__starhiveAndroidDispatchUpdateState && window.__starhiveAndroidDispatchUpdateState($escaped);",
+                null,
+            )
+        }
+    }
+
+    fun triggerSilentUpdateCheckIfDue() {
+        ioExecutor.execute {
+            runCatching {
+                apkUpdater.checkForUpdates(
+                    force = false,
+                    autoDownload = true,
+                    updatesDir = File(activity.cacheDir, "updates"),
+                )
+            }
+        }
+    }
+
+    fun resumePendingInstallIfAuthorized() {
+        if (!pendingInstallAfterPermissionGrant.compareAndSet(true, false)) return
+        if (ApkPackageInstaller.hasInstallPermission(activity)) {
+            ioExecutor.execute {
+                runCatching { downloadVerifyAndPromptInstallApk() }
+            }
+        } else {
+            apkUpdater.markInstallAborted(File(activity.cacheDir, "updates"))
+        }
+    }
+
     fun shutdown() {
+        ApkPackageInstaller.removeResultListener(installResultListener)
         ioExecutor.shutdownNow()
     }
 
@@ -482,34 +722,140 @@ class StarhiveBridgePlugin(
         }
     }
 
-    /** Detects local Tailnet CGNAT interface (100.64.0.0/10 via bitmask) and probes active node latency. */
+    /**
+     * Reports active connection diagnostics prioritizing:
+     * 1. Direct LAN endpoint reachability (`mode = "lan"`);
+     * 2. Embedded userspace `tsnet` status (`mode = "embedded"`, zero external Tailscale App required);
+     * 3. External system Tailnet interface (`100.64.0.0/10`, `mode = "external"`) fallback.
+     */
     private fun runTailnetProbe(): JSONObject {
-        val tailnetIp = findLocalTailnetIp()
         val node = proxyServer.activeNodeEndpoint()
-        var reachable = tailnetIp != null
-        var latencyMs: Long? = null
+        val tsnetStatus = tsnetController?.status()
+        val embeddedAvailable = tsnetController?.isNativeAvailable() == true
+        val embeddedProxy = tsnetController?.activeProxyConfig()
+        val systemTailnetIp = findLocalTailnetIp()
+        val pairingProgress = proxyServer.pairingProgressMessage()
 
-        if (node != null) {
+        var mode = "none"
+        var reachable = false
+        var latencyMs: Long? = null
+        var tailnetIp: String? = null
+        var hint: String? = null
+
+        val effectiveLan = node != null && NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)
+
+        // 1. Check direct LAN endpoint first if active node is LAN
+        if (node != null && effectiveLan) {
             val started = System.nanoTime()
-            reachable = runCatching {
+            val lanOk = runCatching {
                 Socket().use { s ->
-                    s.connect(InetSocketAddress(node.host, node.webPort), 2_500)
+                    s.connect(InetSocketAddress(node.host, node.webPort), 2_000)
                 }
                 latencyMs = (System.nanoTime() - started) / 1_000_000L
                 true
             }.getOrDefault(false)
+            if (lanOk) {
+                mode = "lan"
+                reachable = true
+                tailnetIp = tsnetStatus?.tailnetIp?.takeIf { it.isNotBlank() } ?: systemTailnetIp
+                hint = "当前通过局域网直连，低延迟免中继"
+            }
+        }
+
+        // 2. Embedded userspace tsnet status
+        if (!reachable && tsnetStatus != null && tsnetStatus.running) {
+            mode = "embedded"
+            tailnetIp = tsnetStatus.tailnetIp.takeIf { it.isNotBlank() }
+            if (node != null && !effectiveLan && embeddedProxy != null) {
+                val started = System.nanoTime()
+                reachable = probeNodeViaPinnedClient(node, embeddedProxy)
+                if (reachable) {
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L
+                }
+            } else {
+                reachable = tsnetStatus.state == "running" ||
+                    tsnetStatus.backendState == "Running" ||
+                    !tailnetIp.isNullOrBlank()
+            }
+            hint = if (reachable) {
+                "已通过内嵌安全网络接入集群，无需安装外部 Tailscale"
+            } else if (tsnetStatus.lastError.isNotBlank()) {
+                "内嵌安全网络连接异常：${tsnetStatus.lastError}"
+            } else {
+                "内嵌安全网络正在连接集群…"
+            }
+        }
+
+        // 3. Fallback to external system Tailnet interface (100.64.0.0/10)
+        if (mode == "none" && systemTailnetIp != null) {
+            mode = "external"
+            tailnetIp = systemTailnetIp
+            if (node != null) {
+                val started = System.nanoTime()
+                reachable = runCatching {
+                    Socket().use { s ->
+                        s.connect(InetSocketAddress(node.host, node.webPort), 2_500)
+                    }
+                    latencyMs = (System.nanoTime() - started) / 1_000_000L
+                    true
+                }.getOrDefault(false)
+            } else {
+                reachable = true
+            }
+            hint = if (reachable) {
+                "已通过外部 Tailscale 网络接入"
+            } else {
+                "外部 Tailscale 已开启但目标节点暂不可达"
+            }
+        }
+
+        // 4. Unpaired with embedded tsnet ready: never block user with external Tailscale prompt
+        if (mode == "none" && embeddedAvailable) {
+            mode = "embedded"
+            reachable = true
+            hint = if (vault.isPaired()) {
+                "内嵌安全网络待命中，可自动重连集群"
+            } else {
+                "已内置安全网络引擎，扫码即可一键直连或自动入网"
+            }
+        }
+
+        if (mode == "none") {
+            hint = "未检测到私有网络，可在同一局域网扫码直连或开启 Tailscale"
         }
 
         return JSONObject().apply {
             put("checked", true)
             put("reachable", reachable)
+            put("mode", mode)
+            put("embeddedAvailable", embeddedAvailable)
             tailnetIp?.let { put("tailnetIp", it) }
             node?.label?.let { put("activeNodeLabel", it) }
             latencyMs?.let { put("latencyMs", it) }
-            if (!reachable) {
-                put("hint", "请打开 Tailscale 应用并加入同一个 Starhive Tailnet 后重试")
-            }
+            hint?.let { put("hint", it) }
+            pairingProgress?.let { put("pairingProgress", it) }
         }
+    }
+
+    private fun probeNodeViaPinnedClient(node: UpstreamNodeEndpoint, proxyConfig: TsnetProxyConfig): Boolean {
+        return runCatching {
+            val client = CryptoUtils.getGoTlsProxiedOkHttpClient(
+                expectedSpkiPin = node.spkiPin,
+                wsMode = false,
+                tlsProxyInfo = tsnetController?.ensureTlsProxy(),
+                useTsnetRoute = true,
+                fallbackProxyConfig = proxyConfig,
+                connectTimeoutSec = 4L,
+            )
+            val hostFormatted = if (node.host.contains(':') && !node.host.startsWith('[')) "[${node.host}]" else node.host
+            val req = Request.Builder()
+                .url("https://$hostFormatted:${node.webPort}/api/health")
+                .get()
+                .build()
+            client.newCall(req).execute().use { res ->
+                res.code in 200..499
+            }
+        }.getOrDefault(false)
     }
 
     private fun findLocalTailnetIp(): String? {
@@ -535,151 +881,31 @@ class StarhiveBridgePlugin(
         }.getOrNull()
     }
 
-    private fun isAllowedGithubAssetUrl(rawUrl: String): Boolean {
-        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase() ?: return false
-        return uri.scheme?.lowercase() == "https" && host in ALLOWED_GITHUB_HOSTS
-    }
-
-    private fun isNewerSemver(candidate: String, current: String): Boolean {
-        val cMatch = SEMVER_STRICT.matchEntire(candidate.trim().removePrefix("v")) ?: return false
-        val curClean = current.trim().removePrefix("v").substringBefore('-').substringBefore('+')
-        val curMatch = SEMVER_STRICT.matchEntire(curClean) ?: return false
-        for (i in 1..3) {
-            val cv = cMatch.groupValues[i].toInt()
-            val curV = curMatch.groupValues[i].toInt()
-            if (cv != curV) return cv > curV
-        }
-        return false
-    }
-
     private fun checkGithubApkUpdate(): JSONObject {
-        return try {
-            val req = Request.Builder()
-                .url(GITHUB_RELEASES_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "starhive-android/${BuildConfig.VERSION_NAME}")
-                .build()
-            publicHttpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) {
-                    return JSONObject().put("status", "error").put("error", "GitHub API HTTP ${res.code}")
-                }
-                val release = JSONObject(res.body?.string().orEmpty())
-                val tag = release.optString("tag_name").trim().removePrefix("v")
-                val assets = release.optJSONArray("assets")
-                var apkUrl: String? = null
-                var shaUrl: String? = null
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val a = assets.getJSONObject(i)
-                        val name = a.optString("name")
-                        val dl = a.optString("browser_download_url")
-                        if (name.endsWith("-android-arm64.apk") && isAllowedGithubAssetUrl(dl)) apkUrl = dl
-                        if (name.endsWith("-android-arm64.apk.sha256") && isAllowedGithubAssetUrl(dl)) shaUrl = dl
-                    }
-                }
-                if (SEMVER_STRICT.matches(tag) &&
-                    isNewerSemver(tag, BuildConfig.VERSION_NAME) &&
-                    apkUrl != null &&
-                    shaUrl != null
-                ) {
-                    pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
-                    JSONObject().put("status", "available").put("version", tag)
-                } else {
-                    pendingUpdate.set(null)
-                    JSONObject().put("status", "idle").put("version", BuildConfig.VERSION_NAME)
-                }
-            }
-        } catch (e: Exception) {
-            JSONObject().put("status", "error").put("error", e.message ?: "update check failed")
-        }
+        return apkUpdater.checkForUpdates(
+            force = true,
+            autoDownload = true,
+            updatesDir = File(activity.cacheDir, "updates"),
+        )
     }
 
     private fun downloadVerifyAndPromptInstallApk() {
-        if (!installInProgress.compareAndSet(false, true)) {
-            throw IllegalStateException("APK update already in progress")
-        }
-        try {
-            val pending = pendingUpdate.get() ?: throw IllegalStateException("no pending APK update")
-            val apkUrl = pending.apkUrl
-            val shaUrl = pending.shaUrl
-            val ver = pending.version.takeIf { SEMVER_STRICT.matches(it) }
-                ?: throw IllegalStateException("invalid release version format")
-            require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
-                "untrusted APK download URL"
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !activity.packageManager.canRequestPackageInstalls()
-            ) {
-                activity.runOnUiThread {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${activity.packageName}"),
-                    )
-                    activity.startActivity(intent)
-                }
-                throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权后再次点击安装")
-            }
-
-            val expectedSha = publicHttpClient.newCall(Request.Builder().url(shaUrl).build()).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("failed to fetch APK sha256")
-                res.body?.string().orEmpty().trim().split(Regex("\\s+")).firstOrNull()?.lowercase()
-                    ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-                    ?: throw IllegalStateException("invalid APK sha256 file format")
-            }
-
-            val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
-            val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
-            val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
-
-            // Stream APK directly to disk while hashing (prevents OOM on large APKs)
-            publicHttpClient.newCall(Request.Builder().url(apkUrl).build()).execute().use { res ->
-                if (!res.isSuccessful) throw IllegalStateException("failed to download APK (HTTP ${res.code})")
-                val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(32 * 1024)
-                var total = 0L
-                try {
-                    FileOutputStream(tmpApk).use { fos ->
-                        while (true) {
-                            val n = bodyStream.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
-                            digest.update(buf, 0, n)
-                            fos.write(buf, 0, n)
-                        }
-                        fos.fd.sync()
+        val updatesDir = File(activity.cacheDir, "updates")
+        apkUpdater.downloadVerifyAndInstall(
+            updatesDir = updatesDir,
+            ensureInstallPermission = {
+                if (!ApkPackageInstaller.hasInstallPermission(activity)) {
+                    pendingInstallAfterPermissionGrant.set(true)
+                    activity.runOnUiThread {
+                        ApkPackageInstaller.openUnknownSourcesSettings(activity)
                     }
-                } catch (e: Exception) {
-                    tmpApk.delete()
-                    throw e
+                    throw IllegalStateException("请先在系统设置中授予 Starhive 安装未知应用权限，授权返回后将自动继续安装")
                 }
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
-                    tmpApk.delete()
-                    throw SecurityException("APK SHA-256 verification failed")
-                }
-                if (finalApk.exists()) finalApk.delete()
-                if (!tmpApk.renameTo(finalApk)) {
-                    tmpApk.delete()
-                    throw IllegalStateException("failed to finalize downloaded APK")
-                }
-            }
-
-            val apkUri = FileProvider.getUriForFile(
-                activity,
-                "${activity.packageName}.fileprovider",
-                finalApk,
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.runOnUiThread { activity.startActivity(intent) }
-        } finally {
-            installInProgress.set(false)
-        }
+            },
+            launchInstaller = { finalApk ->
+                val ver = apkUpdater.currentPendingUpdate()?.version ?: BuildConfig.VERSION_NAME
+                ApkPackageInstaller.installApk(activity, finalApk, ver)
+            },
+        )
     }
 }

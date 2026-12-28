@@ -277,7 +277,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
             args: [join(root, 'current', 'main.mjs'), 'task-mcp'],
           },
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
             opencode: { enabled: true },
           },

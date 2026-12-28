@@ -223,6 +223,7 @@ export async function prepareAdapterStartOptions(params: {
   }
   const planDir = chatPaths(root, meta.chatId).planDir
   await mkdir(planDir, { recursive: true, mode: 0o700 })
+  const tainted = meta.sourceTrust === 'untrusted' || (meta.taintSources?.length ?? 0) > 0
   return {
     chatId: meta.chatId,
     cwd: meta.cwd,
@@ -234,6 +235,7 @@ export async function prepareAdapterStartOptions(params: {
     ...(meta.forkFrom !== undefined ? { forkFrom: meta.forkFrom } : {}),
     ...(state.model?.model !== undefined ? { model: state.model.model } : {}),
     ...(meta.title !== undefined && meta.title.trim().length > 0 ? { initialTitle: meta.title } : {}),
+    ...(tainted ? { tainted: true } : {}),
     signal,
     host,
   }

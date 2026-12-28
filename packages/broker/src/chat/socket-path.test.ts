@@ -66,7 +66,7 @@ describe('chat Named Pipe random endpoint & token auth helpers', () => {
 
     const queue = new AsyncQueue<AdapterEvent>()
     const adapter: EngineAdapter = {
-      engine: 'claude',
+      engine: 'dsh',
       start: async () => undefined,
       events: () => queue.iterator(),
       send: async () => {
@@ -117,7 +117,7 @@ describe('chat Named Pipe random endpoint & token auth helpers', () => {
     }
 
     const runtime: EngineRuntime = {
-      engine: 'claude',
+      engine: 'dsh',
       version: '1.0.0',
       binPath: '/bin/true',
       configDir: tmpBase,
@@ -141,7 +141,7 @@ describe('chat Named Pipe random endpoint & token auth helpers', () => {
 
     await manager.start()
     try {
-      const created = (await manager.dispatch('chat.create', { engine: 'claude', cwd })) as {
+      const created = (await manager.dispatch('chat.create', { engine: 'dsh', cwd })) as {
         chatId: string
       }
       await manager.dispatch('chat.send', { chatId: created.chatId, text: 'run' })

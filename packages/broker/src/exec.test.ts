@@ -177,27 +177,31 @@ describe('ExecManager', () => {
     expect(sanitized.CUSTOM_FLAG).toBe('1')
   })
 
-  it('rejects exec.start and flow.remoteCheck when cwd targets broker state dir or symlink to it', async () => {
+  it('rejects exec.start, flow.remoteCheck and session.create when cwd targets sensitive dirs or symlink to state', async () => {
     const base = await mkdtemp(join(tmpdir(), 'starhive-exec-guard-'))
     roots.push(base)
     const homeDir = join(base, 'home')
     const stateDir = join(base, 'broker', 'state')
     const stateSub = join(stateDir, 'workspace')
+    const netDir = join(homeDir, '.local', 'share', 'starhive-net')
     await mkdir(homeDir, { recursive: true })
     await mkdir(stateSub, { recursive: true })
+    await mkdir(netDir, { recursive: true })
     const symToState = join(homeDir, 'link-to-state')
     await symlink(stateDir, symToState)
 
     const startMock = vi.fn()
+    const tmuxCreateMock = vi.fn()
     const ctx = {
       home: homeDir,
       deniedRoots: [stateDir],
       negotiated: BROKER_FEATURES,
       exec: { has: () => false, start: startMock },
+      tmux: { create: tmuxCreateMock },
       resolveCwd: (cwd: string) => resolve(cwd),
     } as unknown as Parameters<typeof dispatchBrokerRequest>[1]
 
-    for (const badCwd of [stateDir, stateSub, symToState]) {
+    for (const badCwd of [stateDir, stateSub, netDir, symToState]) {
       const execFrame: BrokerRequestFrame = {
         t: 'req',
         id: 'exec-guard-1',
@@ -218,10 +222,21 @@ describe('ExecManager', () => {
         code: 'UNAUTHORIZED',
       })
 
+      const sessionFrame: BrokerRequestFrame = {
+        t: 'req',
+        id: 'session-guard-1',
+        op: 'session.create',
+        body: { kind: 'shell', cwd: badCwd },
+      }
+      await expect(dispatchBrokerRequest(sessionFrame, ctx)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+
       await expect(
         runSanitizedShellCheck({ command: 'pwd', cwd: badCwd, home: homeDir, deniedRoots: [stateDir] }),
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     }
     expect(startMock).not.toHaveBeenCalled()
+    expect(tmuxCreateMock).not.toHaveBeenCalled()
   })
 })

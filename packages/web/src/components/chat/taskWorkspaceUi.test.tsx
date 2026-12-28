@@ -157,7 +157,7 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
   it('TaskContextBar adapts cleanly for git-local and non-Git inplace/copy tasks', async () => {
     const localChat: ChatSummary = {
       chatId: 'tlocal000001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/wt/feat-a',
       mode: 'bypassPermissions',
       turnState: 'idle',
@@ -200,7 +200,7 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
 
     const nonGitChat: ChatSummary = {
       chatId: 'tnongit00001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/plain-dir',
       mode: 'bypassPermissions',
       turnState: 'idle',
@@ -309,7 +309,7 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
     const conn = { promoteTaskWorkspace, projectInspect } as unknown as UiConnection
     const nonGitPlan: ChatSummary = {
       chatId: 't-plan-ng',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp/plain',
       mode: 'plan',
       turnState: 'idle',
@@ -428,7 +428,7 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
       targetProjectName: 'p', hostname: 'h', online: true, relation: 'subtask' as const, goal: 'g', title: 'sub',
       createdAt: '', updatedAt: '', status: 'finished' as const, merged: false, archived: false, pendingApprovals: 0,
       liveSummary: {
-        chatId: 'sub1', engine: 'claude' as const, cwd: '/tmp/p', mode: 'default', turnState: 'idle' as const,
+        chatId: 'sub1', engine: 'agy' as const, cwd: '/tmp/p', mode: 'default', turnState: 'idle' as const,
         pendingApprovals: 0, createdAt: '', updatedAt: '', lastSeq: 1,
         workspace: { mode: 'inplace' as const, rootPath: '/tmp/p', vcsKind: 'non-git' as const },
       },

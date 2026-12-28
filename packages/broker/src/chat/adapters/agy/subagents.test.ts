@@ -10,6 +10,7 @@ import { mapCodexItem } from '../codex/items.js'
 import { CodexSubagentUsageTracker } from '../codex/subagents.js'
 import { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 import { extractAgySubagentRef } from './helpers.js'
+import { parseAgyPlanEntries, toolPresentation } from './protocol.js'
 import { enrichAgySubagentEvents, parseAgyChildToolCallId } from './subagents.js'
 import { AgyToolTracker, type AgyToolUpdateCallbacks } from './tools.js'
 
@@ -297,7 +298,7 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
       events.filter(e => e.type === 'tool_call' && e.id === 'call_spawn_b').at(-1),
     ).toMatchObject({ status: 'running' })
 
-    // 4. 子代理 B 被 kill：巡检后标记为 failed
+    // 4. 子代理 B 被 kill（无异常错误）：巡检后标记为中性 cancelled
     await writeSubagentMeta(brainRoot, CHILD_B, {
       typeName: 'self',
       role: 'Chat Refactorer',
@@ -307,7 +308,7 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
     await tracker.pollSubagentsOnce()
     expect(
       events.filter(e => e.type === 'tool_call' && e.id === 'call_spawn_b').at(-1),
-    ).toMatchObject({ status: 'failed', childRef: CHILD_B })
+    ).toMatchObject({ status: 'cancelled', childRef: CHILD_B })
 
     // 5. 父会话再次 send_message 唤醒 A：A 切回 running，且旧 step_index=2 不会误触发立即完成
     tracker.handleUpdate(
@@ -858,5 +859,161 @@ describe('agy 子代理跟踪、工具隔离与子会话历史解析', () => {
       (e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.childRef === CHILD_A,
     )
     expect(afterDone).toHaveLength(countAfterWake)
+  })
+
+  it('Swarm Worker 正常产出后被 kill 标为 cancelled 并带权威 stepCount；尾部有 ERROR 时仍标 failed', async () => {
+    const brainRoot = await setupBrainRoot()
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'worker',
+      role: 'Swarm Worker A',
+      state: 'SUBAGENT_STATE_RUNNING',
+      spawnStepIndex: 1,
+    })
+    await writeChildTranscript(brainRoot, CHILD_A, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'read_file' }, { name: 'run_command' }],
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        tool_calls: [{ name: 'post_board' }],
+        content: '已完成调研并发布结论',
+      },
+    ])
+
+    const tracker = new AgyToolTracker(60_000)
+    trackers.push(tracker)
+    const events: AdapterEvent[] = []
+    const cb = createCallbacks(events)
+
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_swarm_a',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'worker', Role: 'Swarm Worker A' },
+        rawOutput: { conversationId: CHILD_A },
+      },
+      cb,
+    )
+    // 首轮轮询应增量统计到 3 步并推送更新
+    await tracker.pollSubagentsOnce()
+    const mid = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_a')
+      .at(-1)
+    expect(mid?.status).toBe('running')
+    expect(mid?.detail && 'stepCount' in mid.detail ? mid.detail.stepCount : undefined).toBe(3)
+
+    // Coordinator 正常 kill 回收
+    await writeSubagentMeta(brainRoot, CHILD_A, {
+      typeName: 'worker',
+      role: 'Swarm Worker A',
+      state: 'SUBAGENT_STATE_KILLED',
+      spawnStepIndex: 1,
+    })
+    await tracker.pollSubagentsOnce()
+    const killedClean = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_a')
+      .at(-1)
+    expect(killedClean?.status).toBe('cancelled')
+    expect(killedClean?.detail && 'stepCount' in killedClean.detail ? killedClean.detail.stepCount : undefined).toBe(3)
+
+    // 另一子代理 killed 但 transcript 尾部存在 ERROR → 仍定性为 failed
+    await writeSubagentMeta(brainRoot, CHILD_B, {
+      typeName: 'worker',
+      role: 'Swarm Worker B',
+      state: 'SUBAGENT_STATE_KILLED',
+      spawnStepIndex: 2,
+    })
+    await writeChildTranscript(brainRoot, CHILD_B, [
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        status: 'ERROR',
+        tool_calls: [{ name: 'run_command' }],
+        content: '上游超时错误',
+      },
+    ])
+    tracker.handleUpdate(
+      {
+        toolCallId: 'call_swarm_b',
+        name: 'invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'worker', Role: 'Swarm Worker B' },
+        rawOutput: { conversationId: CHILD_B },
+      },
+      cb,
+    )
+    await tracker.pollSubagentsOnce()
+    const killedErr = events
+      .filter((e): e is Extract<AdapterEvent, { type: 'tool_call' }> => e.type === 'tool_call' && e.id === 'call_swarm_b')
+      .at(-1)
+    expect(killedErr?.status).toBe('failed')
+    expect(killedErr?.output).toContain('上游超时错误')
+    expect(killedErr?.detail && 'stepCount' in killedErr.detail ? killedErr.detail.stepCount : undefined).toBe(1)
+
+    // 历史回放 enrichAgySubagentEvents 同步补齐权威 stepCount（含已有 childRef）
+    const replayed = enrichAgySubagentEvents(PARENT_ID, [
+      {
+        seq: 1,
+        event: {
+          type: 'tool_call' as const,
+          id: 'replay-a',
+          name: 'invoke_subagent',
+          status: 'cancelled' as const,
+          summary: '委派子任务 Swarm Worker A',
+          kind: 'task',
+          childRef: CHILD_A,
+          detail: { description: 'Swarm Worker A', subagentType: 'worker' },
+        },
+      },
+    ])
+    const ev0 = replayed[0]?.event
+    expect(ev0?.type === 'tool_call' && ev0.detail && 'stepCount' in ev0.detail ? ev0.detail.stepCount : undefined).toBe(3)
+  })
+
+  it('update_steps 映射为 kind: steps 并带进度摘要，parseAgyPlanEntries 不再将 skipped/failed 降级为 pending', () => {
+    const pres = toolPresentation(
+      {
+        name: 'update_steps',
+        kind: 'other',
+        title: '',
+        rawInput: {
+          steps: [
+            { title: '调研代码', status: 'done' },
+            { title: '实现修复', status: 'in_progress' },
+            { title: '跳过步骤', status: 'skipped' },
+            { title: '失败步骤', status: 'failed' },
+          ],
+        },
+        path: undefined,
+        startedAt: 0,
+        reported: undefined,
+      },
+      undefined,
+      undefined,
+    )
+    expect(pres).toEqual({ kind: 'steps', summary: '执行步骤 · 1/4 · 实现修复' })
+
+    const parsed = parseAgyPlanEntries([
+      { title: '调研代码', status: 'done' },
+      { title: '实现修复', status: 'in_progress' },
+      { title: '跳过步骤', status: 'skipped' },
+      { title: '失败步骤', status: 'failed' },
+      { title: '等待步骤', status: 'pending' },
+    ])
+    expect(parsed.map(item => item.status)).toEqual([
+      'completed',
+      'in_progress',
+      'cancelled',
+      'cancelled',
+      'pending',
+    ])
   })
 })

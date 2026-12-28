@@ -326,7 +326,6 @@ describe('系统引擎探测（A1）', () => {
   it('统一支持全部四个系统引擎探测与各自原生自更新命令（claude / codex / opencode / agy）', async () => {
     const updateCalls: Array<{ file: string; args: readonly string[] }> = []
     const versions: Record<string, string> = {
-      claude: '2.1.300',
       codex: '0.162.0',
       opencode: '2.2.0',
       agy: '1.5.16',
@@ -334,7 +333,7 @@ describe('系统引擎探测（A1）', () => {
     const exec: SystemExec = async (file, args) => {
       if (args[0] === '-lc') {
         const script = args[1] ?? ''
-        for (const name of ['claude', 'codex', 'opencode', 'agy']) {
+        for (const name of ['codex', 'opencode', 'agy']) {
           if (script.includes(`command -v ${name}`)) {
             return { code: 0, stdout: `${BEGIN}/usr/local/bin/${name}${END}` }
           }
@@ -349,7 +348,6 @@ describe('系统引擎探测（A1）', () => {
       }
       updateCalls.push({ file, args })
       const name = file.split('/').pop() ?? ''
-      if (name === 'claude') versions.claude = '2.1.330'
       if (name === 'codex') versions.codex = '0.162.1'
       if (name === 'opencode') versions.opencode = '2.2.1'
       if (name === 'agy') versions.agy = '1.5.17'
@@ -358,18 +356,15 @@ describe('系统引擎探测（A1）', () => {
 
     const probe = createSystemEngineProbe({ env: {}, exec })
     await Promise.all([
-      probe.probe('claude'),
       probe.probe('codex'),
       probe.probe('opencode'),
       probe.probe('agy'),
     ])
-    expect(probe.current('claude').status.activeVersion).toBe('2.1.300')
     expect(probe.current('codex').status.activeVersion).toBe('0.162.0')
     expect(probe.current('opencode').status.activeVersion).toBe('2.2.0')
     expect(probe.current('agy').status.activeVersion).toBe('1.5.16')
 
     await Promise.all([
-      probe.update('claude'),
       probe.update('codex'),
       probe.update('opencode'),
       probe.update('agy'),
@@ -378,13 +373,11 @@ describe('系统引擎探测（A1）', () => {
 
     expect(updateCalls).toEqual(
       expect.arrayContaining([
-        { file: '/usr/local/bin/claude', args: ['update'] },
         { file: '/usr/local/bin/codex', args: ['update'] },
         { file: '/usr/local/bin/opencode', args: ['upgrade'] },
         { file: '/usr/local/bin/agy', args: ['update'] },
       ]),
     )
-    expect(probe.current('claude').status.activeVersion).toBe('2.1.330')
     expect(probe.current('codex').status.activeVersion).toBe('0.162.1')
     expect(probe.current('opencode').status.activeVersion).toBe('2.2.1')
     expect(probe.current('agy').status.activeVersion).toBe('1.5.17')

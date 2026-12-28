@@ -337,7 +337,7 @@ export function startLauncher(root: string, overrides: LauncherOverrides = {}): 
     '--confirm-ms',
     String(overrides.confirmMs ?? 300),
     '--term-grace-ms',
-    String(overrides.termGraceMs ?? 100),
+    String(overrides.termGraceMs ?? 1_000),
     '--backoff-ms',
     String(overrides.backoffMs ?? 50),
     '--backoff-max-ms',

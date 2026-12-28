@@ -1,6 +1,8 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { sanitizeMemoryText } from '../memory/sanitize.js'
+import { extractUrlSecrets, redactSecrets, redactUrlCredentials } from '../shared/redact.js'
 import { extractKeyToolArgs } from './historyRecall.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import { safeSliceChars, type CompressionSpan } from './store.js'
@@ -19,7 +21,34 @@ const SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的历史上下文�
 请将给定的对话历史区间提炼为高密度中文技术摘要，严格遵守：
 1. 必须保留：已完成的任务/PR/CI 结论、用户的明确拍板与决策、关键标识（chatId、PR 编号、分支名）、以及尚未解决的阻塞或待办事项。
 2. 忽略寒暄、重复状态快照与已过期的中间报错细节。
-3. 直接输出结构化要点（纯文本/简洁列表），不要寒暄或添加多余前缀，控制在 600 字以内。`
+3. 直接输出结构化要点（纯文本/简洁列表），不要寒暄或添加多余前缀，控制在 600 字以内。
+4. 安全红线：严禁在摘要中保留任何密码、口令、Token、私钥、Cookie、API Key、代理认证信息或其他凭据明文；如必须提及相关配置变更，仅保留脱敏占位（如 [REDACTED]）或描述结果。`
+
+function collectProxyEnvSecrets(
+  proxyEnv?: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (proxyEnv === undefined) return []
+  const secrets: string[] = []
+  for (const [key, value] of Object.entries(proxyEnv)) {
+    if (value === undefined || !value.includes('://') || !value.includes('@')) continue
+    if (/^no_proxy$/i.test(key)) continue
+    secrets.push(...extractUrlSecrets(value))
+  }
+  return secrets
+}
+
+/** 对压缩摘要及降级原因执行纵深脱敏：先替换已知凭据字面量，再清洗 URL 内嵌凭据与正则凭据模式。 */
+export function sanitizeCompressionSummary(
+  text: string,
+  extraSecrets?: readonly (string | undefined)[],
+): string {
+  if (text.length === 0) return text
+  let out =
+    extraSecrets !== undefined && extraSecrets.length > 0 ? redactSecrets(text, extraSecrets) : text
+  out = redactUrlCredentials(out)
+  out = sanitizeMemoryText(out)
+  return out
+}
 
 export interface SeqRange {
   startSeq: number
@@ -111,25 +140,35 @@ export function mergeCompressionSpan(
 ): CompressionSpan[] {
   const startSeq = Math.min(incoming.startSeq, incoming.endSeq)
   const endSeq = Math.max(incoming.startSeq, incoming.endSeq)
+  const sanitizedFallbackReason =
+    incoming.fallbackReason !== undefined
+      ? sanitizeCompressionSummary(incoming.fallbackReason).trim().slice(0, MAX_FALLBACK_REASON_CHARS)
+      : undefined
   const normalized: CompressionSpan = {
     startSeq,
     endSeq,
-    summary: incoming.summary.trim().slice(0, MAX_COMPRESSION_SUMMARY_CHARS),
+    summary: sanitizeCompressionSummary(incoming.summary).trim().slice(0, MAX_COMPRESSION_SUMMARY_CHARS),
     createdAt: incoming.createdAt,
     ...(incoming.source !== undefined ? { source: incoming.source } : {}),
-    ...(incoming.fallbackReason !== undefined ? { fallbackReason: incoming.fallbackReason } : {}),
+    ...(sanitizedFallbackReason !== undefined ? { fallbackReason: sanitizedFallbackReason } : {}),
   }
 
   const allSorted = [
-    ...existing.map(span => ({
-      startSeq: Math.min(span.startSeq, span.endSeq),
-      endSeq: Math.max(span.startSeq, span.endSeq),
-      summary: span.summary.trim(),
-      createdAt: span.createdAt,
-      ...(span.source !== undefined ? { source: span.source } : {}),
-      ...(span.fallbackReason !== undefined ? { fallbackReason: span.fallbackReason } : {}),
-      isIncoming: false,
-    })),
+    ...existing.map(span => {
+      const spanFallbackReason =
+        span.fallbackReason !== undefined
+          ? sanitizeCompressionSummary(span.fallbackReason).trim().slice(0, MAX_FALLBACK_REASON_CHARS)
+          : undefined
+      return {
+        startSeq: Math.min(span.startSeq, span.endSeq),
+        endSeq: Math.max(span.startSeq, span.endSeq),
+        summary: sanitizeCompressionSummary(span.summary).trim(),
+        createdAt: span.createdAt,
+        ...(span.source !== undefined ? { source: span.source } : {}),
+        ...(spanFallbackReason !== undefined ? { fallbackReason: spanFallbackReason } : {}),
+        isIncoming: false,
+      }
+    }),
     { ...normalized, isIncoming: true },
   ].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
 
@@ -224,6 +263,7 @@ export function buildDeterministicSpanSummary(
   entries: readonly HostAgentTranscriptEntry[],
   startSeq: number,
   endSeq: number,
+  extraSecrets?: readonly (string | undefined)[],
 ): string {
   const slice = entries.filter(item => item.seq >= startSeq && item.seq <= endSeq)
   if (slice.length === 0) return `seq ${startSeq}-${endSeq} 已归档`
@@ -265,7 +305,7 @@ export function buildDeterministicSpanSummary(
     sections.push(`关键事件：${pickHeadTail(eventLines, 4).join('；')}`)
   }
 
-  const joined = sections.join('\n')
+  const joined = sanitizeCompressionSummary(sections.join('\n'), extraSecrets)
   return joined.length > 0
     ? joined.slice(0, MAX_DETERMINISTIC_SUMMARY_CHARS)
     : `seq ${startSeq}-${endSeq} 已归档`
@@ -275,6 +315,7 @@ function formatEntriesForLlmSummary(
   entries: readonly HostAgentTranscriptEntry[],
   startSeq: number,
   endSeq: number,
+  extraSecrets?: readonly (string | undefined)[],
 ): string {
   const slice = entries.filter(item => item.seq >= startSeq && item.seq <= endSeq)
   const lines: string[] = []
@@ -291,7 +332,7 @@ function formatEntriesForLlmSummary(
       lines.push(`[seq:${item.seq}] 异常: ${compactOneLine(item.message, 200)}`)
     }
   }
-  const full = lines.join('\n')
+  const full = sanitizeCompressionSummary(lines.join('\n'), extraSecrets)
   if (full.length <= MAX_LLM_SUMMARY_INPUT_CHARS) return full
   const head = full.slice(0, Math.floor(MAX_LLM_SUMMARY_INPUT_CHARS * 0.45))
   const tail = full.slice(full.length - Math.floor(MAX_LLM_SUMMARY_INPUT_CHARS * 0.5))
@@ -320,8 +361,12 @@ export interface SummarizeSpanResult {
 function classifySummarizeError(
   error: unknown,
   timeoutAborted: boolean,
+  extraSecrets?: readonly (string | undefined)[],
 ): { diagCode: string; reason: string } {
-  const rawMsg = error instanceof Error ? error.message : String(error)
+  const rawMsg = sanitizeCompressionSummary(
+    error instanceof Error ? error.message : String(error),
+    extraSecrets,
+  )
   const flatMsg = compactOneLine(rawMsg, MAX_FALLBACK_REASON_CHARS)
   if (timeoutAborted || (error instanceof Error && error.name === 'TimeoutError')) {
     return { diagCode: 'timeout', reason: flatMsg.length > 0 ? `timeout: ${flatMsg}`.slice(0, MAX_FALLBACK_REASON_CHARS) : 'timeout' }
@@ -346,10 +391,16 @@ function classifySummarizeError(
 export async function summarizeSpanWithLlm(
   options: SummarizeSpanOptions,
 ): Promise<SummarizeSpanResult> {
+  const proxySecrets = collectProxyEnvSecrets(options.proxyEnv)
   const fallback = (fallbackReason: string, _diagCode?: string): SummarizeSpanResult => ({
-    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+    summary: buildDeterministicSpanSummary(
+      options.entries,
+      options.startSeq,
+      options.endSeq,
+      proxySecrets,
+    ),
     source: 'deterministic',
-    fallbackReason,
+    fallbackReason: sanitizeCompressionSummary(fallbackReason, proxySecrets),
   })
 
   if (options.signal?.aborted) {
@@ -359,7 +410,12 @@ export async function summarizeSpanWithLlm(
     return fallback('no_route')
   }
 
-  const transcriptText = formatEntriesForLlmSummary(options.entries, options.startSeq, options.endSeq)
+  const transcriptText = formatEntriesForLlmSummary(
+    options.entries,
+    options.startSeq,
+    options.endSeq,
+    proxySecrets,
+  )
   if (transcriptText.trim().length === 0) {
     return fallback('empty_input')
   }
@@ -394,7 +450,9 @@ export async function summarizeSpanWithLlm(
       signal: combinedSignal,
       timeoutMs,
     })
-    const cleaned = res.text.trim().slice(0, MAX_LLM_SUMMARY_OUTPUT_CHARS)
+    const cleaned = sanitizeCompressionSummary(res.text, proxySecrets)
+      .trim()
+      .slice(0, MAX_LLM_SUMMARY_OUTPUT_CHARS)
     if (cleaned.length >= MIN_COMPRESSION_SUMMARY_CHARS) {
       return { summary: cleaned, source: 'llm' }
     }
@@ -406,7 +464,11 @@ export async function summarizeSpanWithLlm(
     if (options.signal?.aborted) {
       return fallback('aborted')
     }
-    const { diagCode, reason } = classifySummarizeError(error, timeoutSignal.aborted)
+    const { diagCode, reason } = classifySummarizeError(
+      error,
+      timeoutSignal.aborted,
+      proxySecrets,
+    )
     return fallback(reason, diagCode)
   }
 }

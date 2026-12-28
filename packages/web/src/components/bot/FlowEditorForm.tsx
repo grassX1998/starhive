@@ -322,7 +322,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       data-testid="flow-create-form"
       style={{ border: '1px solid var(--line, rgba(255,255,255,0.14))', borderRadius: 8, padding: 10, display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}
     >
-      <strong style={{ fontSize: 12 }}>{initialFlow ? `编辑 Flow · ${initialFlow.name}` : '新建 Unified Flow'}</strong>
+      <strong style={{ fontSize: 12 }}>{initialFlow ? `编辑自动化规则 · ${initialFlow.name}` : '新建自动化规则'}</strong>
       {!initialFlow ? (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }} data-testid="flow-presets">
           <Button disabled={disabled} data-testid="flow-preset-daily-scout" onClick={() => applyPreset('daily_scout')}>每日巡检</Button>
@@ -333,7 +333,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       ) : null}
 
       <label style={LABEL_STYLE}>
-        <span>Flow 名称</span>
+        <span>规则名称</span>
         <input type="text" style={INPUT_STYLE} placeholder="如：每日代码巡检 / GitHub Issue 分诊 / 主分支 CI/CD 监控" value={name} onChange={e => setName(e.target.value)} data-testid="flow-name-input" />
       </label>
 

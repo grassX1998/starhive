@@ -109,9 +109,6 @@ export function ComposerBar({
           >
             <span>
               {modelTitle}
-              {engine === 'claude' && modelSupportsThinking && activeThinking === true
-                ? ` · ${CHAT_UI.modelCapThinking}`
-                : ''}
             </span>
             <Icon name="chev" className="chev" />
           </button>

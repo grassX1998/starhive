@@ -397,7 +397,7 @@ export class HostAdapterEventHandler {
     this.ctx.notifyMetaChanged?.()
   }
 
-  /** 引擎原生计划文件写入提示（Claude Plan 模式等）：持久化到 meta.planFiles 并触发扫描。 */
+  /** 引擎原生计划文件写入提示：持久化到 meta.planFiles 并触发扫描。 */
   private async handlePlanFileHint(filePath: string): Promise<void> {
     const meta = this.ctx.getMeta()
     const trimmed = filePath.trim()

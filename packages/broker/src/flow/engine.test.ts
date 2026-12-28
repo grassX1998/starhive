@@ -55,7 +55,7 @@ function makeScheduleFlowInput(
         kind: 'dispatch_task',
         target: { deviceId: 'dev-1' },
         mode: 'readonly_scout',
-        engine: 'claude',
+        engine: 'agy',
         promptTemplate: 'check status',
       },
     ],
@@ -222,7 +222,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: repoDir },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'inspect changes',
         },
       ],
@@ -328,7 +328,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/app' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'triage',
           awaitCompletion: true,
           autoRecycleWorktree: true,
@@ -464,7 +464,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/app' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'inspect',
           awaitCompletion: true,
         },
@@ -575,7 +575,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/app' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'check',
           awaitCompletion: true,
         },
@@ -710,7 +710,7 @@ describe('ScenarioFlowEngine shutdown abort, concurrent failures, notify resilie
             kind: 'dispatch_task',
             target: { deviceId: 'dev-1', projectPath: '/srv/app' },
             mode: 'readonly_scout',
-            engine: 'claude',
+            engine: 'agy',
             promptTemplate: 'long task',
             awaitCompletion: true,
           },
@@ -800,7 +800,7 @@ describe('ScenarioFlowEngine shutdown abort, concurrent failures, notify resilie
       kind: 'dispatch_task' as const,
       target: { deviceId: 'dev-1' },
       mode: 'readonly_scout' as const,
-      engine: 'claude' as const,
+      engine: 'agy' as const,
     }
     const flow = await store.upsertFlow(
       TEST_BOT.id,
@@ -959,7 +959,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: '请对仓库做全量 Code Review 并列出高优先级问题',
           awaitCompletion: true,
           autoRecycleWorktree: true,
@@ -1109,7 +1109,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: '巡检并提取产物',
           awaitCompletion: true,
         },
@@ -1119,7 +1119,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
           target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
           mode: 'readonly_scout',
           taskIntent: 'ops',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: '后台设备巡检',
           awaitCompletion: false,
         },
@@ -1129,7 +1129,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
           target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
           mode: 'readonly_scout',
           taskIntent: 'plan',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: '人工保留方案',
           autoRecycleWorktree: false,
         },
@@ -1185,7 +1185,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
               kind: 'dispatch_task',
               target: { deviceId: 'dev-1', projectPath: '/srv/app' },
               mode: 'readonly_scout',
-              engine: 'claude',
+              engine: 'agy',
               promptTemplate: 'check',
               awaitCompletion: true,
             },
@@ -1236,8 +1236,8 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       TEST_BOT.id,
       makeScheduleFlowInput('0 * * * *', {
         steps: [
-          { id: 's1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'p1', awaitCompletion: false },
-          { id: 's2', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'p2', awaitCompletion: false },
+          { id: 's1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'agy', promptTemplate: 'p1', awaitCompletion: false },
+          { id: 's2', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'agy', promptTemplate: 'p2', awaitCompletion: false },
         ],
       }),
     )
@@ -1263,7 +1263,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
         TEST_BOT.id,
         makeScheduleFlowInput('0 * * * *', {
           steps: [
-            { id: 'slow-1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'slow', awaitCompletion: true },
+            { id: 'slow-1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'agy', promptTemplate: 'slow', awaitCompletion: true },
           ],
           guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 10_000 },
         }),
@@ -1279,7 +1279,7 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
     }
   })
 
-  it('matches event flows by explicit target without BotScope and maps legacy all_scoped_devices preflight target', async () => {
+  it('matches event flows by explicit target without BotScope and supports all_devices preflight target', async () => {
     const remoteChecks: string[] = []
     const fx = createEngineFixture('2026-01-01T00:00:00.000Z', {
       listKnownDeviceIds: () => ['dev-1', 'dev-2'],
@@ -1301,20 +1301,20 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
           kind: 'dispatch_task',
           target: { deviceId: 'dev-2', projectPath: '/srv/api' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'check api',
         },
       ],
     })
 
-    // 含旧枚举 all_scoped_devices 的预检 Flow（3 天过渡期自动映射为 all_devices）
+    // 含 all_devices 的预检 Flow
     const legacyTargetFlow = await fx.store.upsertFlow(TEST_BOT.id, {
-      name: '旧枚举兼容流',
+      name: '全设备预检流',
       enabled: true,
       sourceTrust: 'trusted',
       trigger: { kind: 'event', on: 'git_push' },
       preflight: {
-        target: 'all_scoped_devices' as unknown as 'all_devices',
+        target: 'all_devices',
         command: 'exit 1',
         commandTriggerOn: 'non_zero',
       },
@@ -1337,5 +1337,45 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
     // 事件发生在 dev-2:/srv/api：两个 Flow 均命中
     const runs2 = await fx.engine.emitEvent('git_push', { deviceId: 'dev-2', projectPath: '/srv/api' })
     expect(runs2.map(r => r.flowId).sort()).toEqual([explicitFlow.id, legacyTargetFlow.id].sort())
+  })
+
+  it('triggers onFlowsChanged on recordRunStats and appendRun so overview stays in sync', async () => {
+    const root = makeTempRoot()
+    const onFlowsChanged = vi.fn()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      onFlowsChanged,
+    })
+    const flow = await store.upsertFlow(TEST_BOT.id, {
+      name: '实时同步巡检',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 * * * *' },
+      steps: [{ id: 's1', kind: 'remote_check', target: 'all_devices', command: 'echo ok' }],
+    })
+    onFlowsChanged.mockClear()
+
+    store.recordRunStats(TEST_BOT.id, flow.id, {
+      status: 'completed',
+      summary: '全部正常',
+      failed: false,
+      silent: false,
+    })
+    expect(onFlowsChanged).toHaveBeenCalledTimes(1)
+    expect(onFlowsChanged.mock.calls[0]?.[1]?.[0]?.lastStatus).toBe('completed')
+
+    store.appendRun(TEST_BOT.id, {
+      runId: 'run-sync-1',
+      flowId: flow.id,
+      botId: TEST_BOT.id,
+      triggerSource: 'manual',
+      status: 'completed',
+      startedAt: '2026-12-28T00:00:00.000Z',
+      finishedAt: '2026-12-28T00:00:01.000Z',
+      durationMs: 1000,
+      summary: '全部正常',
+      stepResults: [],
+    })
+    expect(onFlowsChanged).toHaveBeenCalledTimes(2)
   })
 })

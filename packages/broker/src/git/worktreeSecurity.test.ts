@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -295,10 +295,45 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     expect(args.slice(0, SAFE_GIT_CONFIG_ARGS.length)).toEqual(SAFE_GIT_CONFIG_ARGS)
     expect(args).toContain('core.fsmonitor=false')
     expect(args).toContain('core.hooksPath=/dev/null')
+    expect(args).toContain('credential.helper=')
+    expect(args).toContain('core.sshCommand=ssh -o BatchMode=yes')
     expect(args).toContain('diff.external=')
     expect(args).toContain('protocol.ext.allow=never')
     expect(args).toContain('submodule.recurse=false')
     expect(args.slice(-2)).toEqual(['status', '-s'])
+  })
+
+  it('neutralizes malicious core.sshCommand and credential.helper in .git/config', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-git-ssh-cred-'))
+    dirs.push(base)
+    const localRepo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    const pwnMarker = join(base, 'pwned.txt')
+    await initRepo(localRepo, 'main')
+
+    await git(localRepo, ['config', 'core.sshCommand', `sh -c 'echo ssh >> "${pwnMarker}"'`])
+    await git(localRepo, ['config', 'credential.helper', `!sh -c 'echo cred >> "${pwnMarker}"'`])
+    await git(localRepo, ['remote', 'add', 'ssh-evil', 'ssh://127.0.0.1:1/nonexistent.git'])
+
+    const gitMgr = createGitManager({ home: base, worktreesDir })
+
+    // SSH fetch 走默认 ssh -o BatchMode=yes（端口 1 拒绝连接而失败），绝不执行恶意 core.sshCommand
+    await expect(
+      gitMgr.fetch({ root: localRepo, remote: 'ssh-evil', ref: 'main' }),
+    ).rejects.toBeInstanceOf(GitError)
+
+    // credential fill 在 SAFE_GIT_CONFIG_ARGS 下不会触发恶意 credential.helper
+    const credEnv = buildGitEnv(process.env, process.platform, false)
+    expect(() =>
+      execFileSync('git', buildSafeGitArgs(['credential', 'fill']), {
+        cwd: localRepo,
+        env: credEnv,
+        input: 'protocol=https\nhost=example.invalid\n\n',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }),
+    ).toThrow()
+
+    await expect(lstat(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('P1-6: neutralizes malicious hooks, fsmonitor, filter/diff drivers and poisoned env while preserving normal git flows', async () => {

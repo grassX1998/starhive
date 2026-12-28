@@ -195,8 +195,44 @@ describe('chat.v3 提案审阅卡', () => {
     expect(onDecide).toHaveBeenCalledWith({ decision: 'reject', proposalId: 'p-1', message: '先补测试' })
   })
 
+  it('loadFull 在卸载时中断进行中的请求并忽略过期响应', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveBlob: ((text: string) => void) | undefined
+    const loadBlob = vi.fn(
+      (_ref, _onProgress, signal?: AbortSignal) =>
+        new Promise<string>(resolve => {
+          capturedSignal = signal
+          resolveBlob = resolve
+        }),
+    )
+    const { unmount } = render(
+      <ProposalCard
+        request={{
+          ...editEvent,
+          proposal: {
+            ...editEvent.proposal!,
+            patchRef: { blobId: 'b-patch', bytes: 16, sha256: 'a'.repeat(64), mime: 'text/plain' },
+          },
+        }}
+        engineLabel="Claude"
+        features={features('proposalReview')}
+        disabled={false}
+        loadBlob={loadBlob}
+        onDecide={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: CHAT_UI.proposalOpenDiff })[0]!)
+    expect(loadBlob).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+    unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+    resolveBlob?.('+stale')
+    await Promise.resolve()
+  })
+
   it('未声明 planReview 能力时 plan 请求仍不给出允许/拒绝按钮', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'plan' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,
@@ -407,7 +443,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     render(
       <ChatComposer
         {...composerProps({
-          engine: 'claude',
+          engine: 'agy',
           busy: true,
           features: features('queue', 'interrupt'),
           onSendV3,
@@ -650,7 +686,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
       attachments: [{ kind: 'image', path: '/tmp/shot.png', mimeType: 'image/png' }],
     }
     const state: ChatState = {
-      ...createChatState({ deviceId: 'dev-1', chatId: 'chat-1', engine: 'claude', mode: 'default' }),
+      ...createChatState({ deviceId: 'dev-1', chatId: 'chat-1', engine: 'agy', mode: 'default' }),
       lastSeq: 1,
       nextItemId: 2,
       items: [imageOnlyUser],
@@ -686,7 +722,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
   it('sameAgentRuntimeSnapshot 在流式文本增量时保持等价，避免触发 ProjectWorkspace 重渲染风暴', () => {
     const summary: ChatSummary = {
       chatId: 'c1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo',
       mode: 'default',
       turnState: 'running',
@@ -696,7 +732,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
     const baseState: ChatState = {
-      ...createChatState({ deviceId: 'd1', chatId: 'c1', engine: 'claude', mode: 'default' }),
+      ...createChatState({ deviceId: 'd1', chatId: 'c1', engine: 'agy', mode: 'default' }),
       turnState: 'running',
       lastSeq: 1,
       nextItemId: 2,
@@ -705,7 +741,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     const base = {
       deviceId: 'd1',
       chatId: 'c1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       summary,
       catalog: null,
       v3Ready: true,

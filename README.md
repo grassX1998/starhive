@@ -2,12 +2,12 @@
 
 **把你手头的 Linux / macOS / Windows 机器连成一个统一的 AI 编程远程工作台——无论在电脑桌面、浏览器还是手机上，都能随时操控多台机器上的 AI Coding Agent、持久化终端与代码仓库。**
 
-平时写代码时，服务器、台式机、笔记本常常分散在各地：AI Agent（Antigravity / Claude Code / Codex / OpenCode）各自跑在不同终端里，合盖断网就丢进度，同时开几个需求又容易互相踩代码。Starhive 用一套自托管的分布式工作台把它们串起来：在一个界面里切换设备、同时推进多个隔离的 AI 开发任务、浏览/编辑代码、操作永不断线的终端，并一路走完提 PR/MR 与盯 CI 的研发闭环。
+平时写代码时，服务器、台式机、笔记本常常分散在各地：AI Agent（Antigravity / Codex / OpenCode / DeepSeek Harness / OmO）各自跑在不同终端里，合盖断网就丢进度，同时开几个需求又容易互相踩代码。Starhive 用一套自托管的分布式工作台把它们串起来：在一个界面里切换设备、同时推进多个隔离的 AI 开发任务、浏览/编辑代码、操作永不断线的终端，并一路走完提 PR/MR 与盯 CI 的研发闭环。
 
 [核心能力](#核心能力) · [快速上手](#快速上手) · [日常怎么用](#日常怎么用) · [多端与多机接入](#多端与多机接入) · [本地开发与构建](#本地开发与构建) · [架构与安全](#架构与安全)
 
 - **支持形态**：Linux / macOS / Windows 原生计算节点 · Web 工作台 · macOS / Windows 桌面客户端 · Android 移动客户端
-- **集成 AI 引擎**：Antigravity (`agy`) · Claude Code · Codex · OpenCode
+- **集成 AI 引擎**：Antigravity (`agy`) · Codex · OpenCode · DeepSeek Harness (`dsh`) · OmO (`omo`)
 - **技术栈**：Node.js `>= 22.22.0` · TypeScript · React 18 + Vite · Monaco Editor · xterm.js · Electron · Kotlin (Android) · `pnpm` Monorepo
 - **许可证**：MIT
 
@@ -20,7 +20,7 @@
 - **断网、关页、重启都不丢现场**：Linux / macOS 节点由独立 `tmux`（`-L starhive2`）托管会话，Windows 节点由独立保活宿主 `starhive-pty-host` + ConPTY 托管（免 WSL、免管理员）；关闭浏览器、切换网络或热更新服务都不会中断正在运行的终端与任务。
 
 ### 2. 主流 AI Coding Agent 一站式操控与配置同步
-- **统一图形化对话**：原生集成 **Antigravity (`agy`)**、**Claude Code**、**Codex**、**OpenCode**，按设备独立启停与统一登录。支持 `/` 斜杠命令与 Skills、`@file` 文件行号引用、切换模型与思考力度、运行中直接插话纠偏（Steer）或排队、计划/Diff 审阅、消息分叉（Fork）、文件检查点一键回退、子代理进度追踪与 Token/费用统计。
+- **统一图形化对话**：原生集成 **Antigravity (`agy`)**、**Codex**、**OpenCode**、**DeepSeek Harness (`dsh`)** 与 **OmO (`omo`)**，按设备独立启停与统一登录。支持 `/` 斜杠命令与 Skills、`@file` 文件行号引用、切换模型与思考力度、运行中直接插话纠偏（Steer）或排队、计划/Diff 审阅、消息分叉（Fork）、子代理进度追踪与 Token/费用统计。
 - **配置一次写，全设备自动同步**：在配置中心统一维护 `AGENTS.md`、内置与自定义 Skills、MCP 服务、Subagents 与端到端加密密钥，自动下发到域内所有机器，无需逐台手动折腾。
 
 ### 3. 并行多任务开发（Git Worktree 隔离）+ PR / CI 闭环
@@ -86,7 +86,7 @@ pnpm dev
    - 临时探索、查日志或简单修改：直接开共享项目主目录的 **Session**。
    - 独立需求或修 Bug：新建 **Task**，系统自动拉起独占的 Git Worktree 与新分支，并行开多个任务互不干扰。
 3. **协同开发：AI 对话 + 代码编辑 + 终端验证**
-   - 选择 AI 引擎（Antigravity / Claude Code / Codex / OpenCode）与模型，输入需求，支持 `@file` 引用代码行、`/` 调用内置或自定义 Skills。
+   - 选择 AI 引擎（Antigravity / Codex / OpenCode / DSH / OmO）与模型，输入需求，支持 `@file` 引用代码行、`/` 调用内置或自定义 Skills。
    - Agent 执行过程中可随时**插话纠偏**，在右侧编辑器查看 Diff 与改代码，在底部持久化终端跑命令验证；改坏了可直接回退到检查点。
 4. **交付 PR/MR、盯 CI 与归档**
    - 在工作台内配置 GitHub / GitLab Token（仅存于目标节点本地 `0600` 文件）后，即可一键建 PR/MR 并自动追踪 CI 检查。

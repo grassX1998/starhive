@@ -175,7 +175,7 @@ export class WorkspaceAgentConfigService {
       }
       result[member.deviceId] = {
         ...(isSelf && localRev !== null && localRev > 0 ? { appliedRev: localRev } : {}),
-        ...(supportsV8 !== undefined ? { supportsV6: supportsV8, supportsV8 } : {}),
+        ...(supportsV8 !== undefined ? { supportsV8 } : {}),
       }
     }
     return result

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,11 +11,12 @@ import { HostOwnerGuard } from '../../hostAgent/ownerGuard.js'
 import { RemoteTaskTracker } from '../../hostAgent/remoteTracker.js'
 import { renderLayer2LiveStateBoard } from '../../hostAgent/stateProjection.js'
 import { silentLogger } from '../../log.js'
-import type { ChatMeta } from '../log.js'
+import { appendChatEvent, chatPaths, writeChatMeta, type ChatMeta } from '../log.js'
 import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
 import {
   createStallWatchdog,
+  hydrateChatActivityFromState,
   isReadonlyStallProbeAllowed,
   observeChatActivityEvent,
   type StallWatchdogInspectResult,
@@ -31,7 +32,7 @@ function makeMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   const now = '2026-12-18T00:00:00.000Z'
   return {
     chatId: 'chat00000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/demo',
     projectPath: '/repo/demo',
     mode: 'bypassPermissions',
@@ -279,7 +280,7 @@ describe('StallWatchdog & Activity Tracking', () => {
     const runningDigest: HostAgentTaskDigest = {
       chatId: 'chat00000006',
       title: 'Long Build',
-      engine: 'claude',
+      engine: 'agy',
       projectPath: '/repo/demo',
       turnState: 'running',
       prNumber: 42,
@@ -372,5 +373,88 @@ describe('StallWatchdog & Activity Tracking', () => {
     expect(restartRes).toEqual({ restarted: true })
     expect(restartHostEngine).toHaveBeenCalledWith(rt)
     expect(notifyChatsChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it('hydrates activity from events.jsonl mtimeMs (clamped <= nowMs) and catches cold-start disk running chats on first scan', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stall-hydrate-'))
+    tempDirs.push(root)
+    const chatId = 'chat00000008'
+    const startedIso = '2026-12-18T00:00:00.000Z'
+    const lastFlushedMs = Date.parse('2026-12-18T00:10:00.000Z')
+    const nowMs = Date.parse('2026-12-18T00:35:00.000Z') // 25m after last events.jsonl write
+
+    await writeChatMeta(root, makeMeta({ chatId, updatedAt: startedIso, createdAt: startedIso }))
+    await appendChatEvent(root, chatId, 1, { type: 'turn_state', state: 'running', turnId: 't-1' })
+    await appendChatEvent(root, chatId, 2, {
+      type: 'tool_call',
+      id: 'tc-bg',
+      name: 'run_command',
+      status: 'running',
+      summary: 'npx playwright --version',
+    })
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(lastFlushedMs), new Date(lastFlushedMs))
+
+    // 1. Direct hydrate preserves real events.jsonl mtimeMs instead of resetting to nowMs
+    const rtDirect = createChatRuntime(chatId)
+    const hydrated = await hydrateChatActivityFromState(
+      root,
+      rtDirect,
+      makeMeta({ chatId, updatedAt: startedIso }),
+      {
+        turnState: 'running',
+        lastSeq: 2,
+        runningTools: new Map([
+          ['tc-bg', { type: 'tool_call', id: 'tc-bg', name: 'run_command', status: 'running', summary: 'npx playwright --version' }],
+        ]),
+      },
+      nowMs,
+    )
+    expect(hydrated).toBe(true)
+    expect(rtDirect.runningSinceMs).toBe(Date.parse(startedIso))
+    expect(rtDirect.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(rtDirect.activeToolSummary).toContain('npx playwright --version')
+
+    // Future mtimeMs is clamped to nowMs
+    const futureMs = nowMs + 60_000
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(futureMs), new Date(futureMs))
+    const rtClamped = createChatRuntime(chatId)
+    await hydrateChatActivityFromState(
+      root,
+      rtClamped,
+      makeMeta({ chatId, updatedAt: startedIso }),
+      { turnState: 'running', lastSeq: 2, runningTools: new Map() },
+      nowMs,
+    )
+    expect(rtClamped.lastActivityAtMs).toBe(nowMs)
+
+    // Restore 25m-old mtimeMs and verify Watchdog cold-start first scan catches disk running chat even when knownTurnStates is empty
+    utimesSync(chatPaths(root, chatId).eventsPath, new Date(lastFlushedMs), new Date(lastFlushedMs))
+    const runtimes = new Map<string, ChatRuntime>()
+    const knownTurnStates = new Map<string, string>()
+    const rtConnected = createChatRuntime(chatId)
+    rtConnected.connected = true
+    runtimes.set(chatId, rtConnected)
+    const stalled: TaskStalledNotice[] = []
+
+    const watchdog = createStallWatchdog({
+      root,
+      logger: silentLogger,
+      now: () => new Date(nowMs),
+      runtimes,
+      knownTurnStates,
+      isStopping: () => false,
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      onStallStateChanged: vi.fn(),
+      onTaskStalled: n => stalled.push(n),
+    })
+
+    await watchdog.scanOnce()
+    expect(knownTurnStates.get(chatId)).toBe('running')
+    expect(rtConnected.stallLevel).toBe('critical')
+    expect(rtConnected.lastActivityAtMs).toBe(lastFlushedMs)
+    expect(stalled).toHaveLength(1)
+    expect(stalled[0]?.chatId).toBe(chatId)
+    expect(stalled[0]?.silentMs).toBe(25 * 60_000)
+    expect(stalled[0]?.activeToolSummary).toContain('npx playwright --version')
   })
 })

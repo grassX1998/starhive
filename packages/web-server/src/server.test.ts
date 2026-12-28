@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { AdminAuthVerifier } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket } from 'ws'
 
 import { LocalWebAuth } from './auth/localAuth.js'
 import { requireSameOrigin, safeParseRequestUrl, sameOrigin } from './http/helpers.js'
@@ -240,5 +241,66 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
     }
     expect(ticket429).toBe(true)
     expect(Number(ticketRetryAfter)).toBeGreaterThanOrEqual(1)
+  })
+
+  it('passes mode=bg from /ws/ui query parameter to MeshUiHub.attach', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'starhive-ws-mode-'))
+    temps.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html>ok</html>')
+
+    const verifier = makeVerifier('admin-pass-123')
+    const auth = new LocalWebAuth({ getVerifier: () => verifier })
+    const router = makeRouter()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const attachSpy = vi.spyOn(uiHub, 'attach')
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.25.0',
+      startedAt: '2026-12-09T00:00:00.000Z',
+      auth,
+      router,
+      uiHub,
+      logger: silentLogger,
+    })
+    closers.push(async () => {
+      uiHub.close()
+      await server.close()
+    })
+
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const origin = `http://127.0.0.1:${port}`
+    const loginRes = await fetch(`${origin}/api/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ token: 'admin-pass-123' }),
+    })
+    expect(loginRes.status).toBe(200)
+    const cookie = loginRes.headers.get('set-cookie')?.split(';')[0] ?? ''
+
+    const connectWs = (path: string) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, {
+          headers: { Origin: origin, Cookie: cookie },
+        })
+        ws.once('open', () => resolve(ws))
+        ws.once('error', reject)
+      })
+
+    const wsBg = await connectWs('/ws/ui?features=bot.v1&mode=bg')
+    const wsFg = await connectWs('/ws/ui?features=bot.v1')
+    expect(attachSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      ['bot.v1'],
+      expect.objectContaining({ mode: 'bg' }),
+    )
+    expect(attachSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      ['bot.v1'],
+      expect.objectContaining({ mode: 'fg' }),
+    )
+    wsBg.close()
+    wsFg.close()
   })
 })

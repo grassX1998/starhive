@@ -262,7 +262,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath: '/srv/app' },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate:
             '诊断 {{trigger.ownerRepo}} Workflow={{trigger.workflowName}} run=#{{trigger.runNumber}} branch={{trigger.branch}} class={{trigger.failureClass}} jobs={{trigger.failedJobs}}',
           awaitCompletion: true,
@@ -499,7 +499,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
             kind: 'dispatch_task',
             target: { deviceId: 'dev-1', projectPath: '/srv/app' },
             mode: 'worktree_task',
-            engine: 'claude',
+            engine: 'agy',
             promptTemplate: '分析失败原因 {{trigger.ownerRepo}}',
             awaitCompletion: true,
           },

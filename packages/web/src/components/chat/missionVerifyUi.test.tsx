@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MISSION_VERIFY_STAGE_ID,
+  type MissionAcceptanceCriterion,
   type MissionGetResponse,
   type MissionStage,
   type MissionVerifyResult,
@@ -219,5 +220,205 @@ describe('Mission verification UI (stage node, drawer verdict & completion banne
     expect(screen.getByTestId('mission-completion-verify-badge').textContent).toBe('豁免验收')
     expect(banner.textContent).toContain('纯文档拼写修订')
     expect(banner.textContent).toContain('#410 已合并')
+  })
+
+  it('renders RTM PASS matrix with optional waiver, completion RTM badge and ownerStageId navigation', () => {
+    const acceptanceCriteria: MissionAcceptanceCriterion[] = [
+      {
+        id: 'AC-1',
+        summary: '协议与静态认领校验完整生效',
+        ownerStageId: 's1',
+        verifyKind: 'unit',
+        mandatory: true,
+      },
+      {
+        id: 'AC-2',
+        summary: '终态 0-Token RTM 门禁与可达性审计生效',
+        ownerStageId: 's2',
+        verifyKind: 'cutover',
+        mandatory: true,
+      },
+      {
+        id: 'AC-3',
+        summary: 'Web UI 展示 RTM 矩阵并通过浏览器 E2E',
+        ownerStageId: 's3',
+        verifyKind: 'ui_e2e',
+        mandatory: true,
+      },
+      {
+        id: 'AC-4',
+        summary: '可选增强：导出 Markdown 摘要',
+        ownerStageId: 's3',
+        verifyKind: 'runtime_e2e',
+        mandatory: false,
+      },
+    ]
+
+    const stages = [
+      makeStage('s1', 'Stage 1 · 协议层', []),
+      makeStage('s2', 'Stage 2 · 验收门禁', ['s1']),
+      makeStage('s3', 'Stage 3 · Web UI', ['s1']),
+      makeStage(MISSION_VERIFY_STAGE_ID, '自动测试与方案验收', ['s2', 's3'], {
+        kind: 'verify',
+        status: 'completed',
+        advanceOn: 'completed',
+        artifacts: {
+          verifyResult: {
+            verdict: 'pass',
+            tier: 'L3',
+            summary: '全量单测、可达性审计与浏览器 E2E 全部通过',
+            checks: [{ name: 'pnpm verify', command: 'pnpm verify', status: 'pass', evidence: 'ok' }],
+            findings: [],
+            criteriaResults: [
+              { id: 'AC-1', status: 'met', evidence: 'missionRtm.test.ts 12/12 passed' },
+              { id: 'AC-2', status: 'met', evidence: 'rg non-test refs verified' },
+              { id: 'AC-3', status: 'met', evidence: 'Playwright E2E 2/2 passed' },
+              {
+                id: 'AC-4',
+                status: 'waived',
+                waiveReason: '可选增强项延后至 Phase 2 实现',
+              },
+            ],
+          },
+        },
+      }),
+    ]
+
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={true}
+        deviceOnline={true}
+        deviceId="dev-1"
+        chatId="mission-rtm-pass"
+        initialData={makeBoardData(stages, { acceptanceCriteria })}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-completion-verify-badge').textContent).toBe('L3 PASS')
+    expect(screen.getByTestId('mission-completion-rtm-badge').textContent).toBe('RTM 3/4 · 1 豁免')
+
+    // 切换至终态验收阶段查看 RTM 矩阵
+    fireEvent.click(screen.getByTestId(`mission-stage-${MISSION_VERIFY_STAGE_ID}`))
+    const rtmBlock = screen.getByTestId('mission-drawer-verify-rtm')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-summary').textContent).toBe(
+      '通过 3 · 未满足 0 · 豁免 1',
+    )
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-1').textContent).toBe('MET')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-4').textContent).toBe('WAIVED')
+    expect(rtmBlock.textContent).toContain('missionRtm.test.ts 12/12 passed')
+    expect(rtmBlock.textContent).toContain('豁免理由：可选增强项延后至 Phase 2 实现')
+    expect(screen.queryByTestId('mission-drawer-verify-rtm-mandatory-warn-AC-4')).toBeNull()
+
+    // 点击 ownerStageId 跳转至 s1 实施阶段并展示本阶段认领的 AC
+    fireEvent.click(screen.getByTestId('mission-drawer-verify-rtm-owner-AC-1'))
+    expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-stage-id')).toBe('s1')
+    const stageAcs = screen.getByTestId('mission-drawer-stage-acs')
+    expect(stageAcs.textContent).toContain('AC-1')
+    expect(stageAcs.textContent).toContain('协议与静态认领校验完整生效')
+    expect(stageAcs.textContent).not.toContain('AC-2')
+  })
+
+  it('renders full-met RTM badge (RTM 2/2) when all criteria are met without waivers', () => {
+    const acceptanceCriteria: MissionAcceptanceCriterion[] = [
+      { id: 'AC-1', summary: '核心逻辑单测通过', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      { id: 'AC-2', summary: 'UI 交互验证通过', ownerStageId: 's1', verifyKind: 'ui_e2e', mandatory: true },
+    ]
+    const stages = [
+      makeStage('s1', 'Stage 1', []),
+      makeStage(MISSION_VERIFY_STAGE_ID, '自动验收', ['s1'], {
+        kind: 'verify',
+        status: 'completed',
+        advanceOn: 'completed',
+        artifacts: {
+          verifyResult: {
+            verdict: 'pass',
+            tier: 'L2',
+            summary: '全部通过',
+            checks: [{ name: 'pnpm verify', status: 'pass' }],
+            findings: [],
+            criteriaResults: [
+              { id: 'AC-1', status: 'met' },
+              { id: 'AC-2', status: 'met' },
+            ],
+          },
+        },
+      }),
+    ]
+
+    render(
+      <MissionCompletionBanner stages={stages} acceptanceCriteria={acceptanceCriteria} />,
+    )
+    expect(screen.getByTestId('mission-completion-rtm-badge').textContent).toBe('RTM 2/2')
+  })
+
+  it('renders RTM FAIL with unmet, missing and mandatory-waived violation warning', () => {
+    const acceptanceCriteria: MissionAcceptanceCriterion[] = [
+      { id: 'AC-1', summary: '协议校验通过', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+      { id: 'AC-2', summary: '非测试主入口可达性接通', ownerStageId: 's2', verifyKind: 'cutover', mandatory: true },
+      { id: 'AC-3', summary: 'Playwright 浏览器实测通过', ownerStageId: 's2', verifyKind: 'ui_e2e', mandatory: true },
+      { id: 'AC-4', summary: '遗漏覆盖项检测', ownerStageId: 's1', verifyKind: 'unit', mandatory: true },
+    ]
+    const stages = [
+      makeStage('s1', 'Stage 1', []),
+      makeStage('s2', 'Stage 2', ['s1']),
+      makeStage(MISSION_VERIFY_STAGE_ID, '自动测试与方案验收', ['s2'], {
+        kind: 'verify',
+        status: 'failed',
+        advanceOn: 'completed',
+        errorReason: 'RTM 门禁未通过：AC-2 未满足、AC-3 必达项禁止自动豁免、AC-4 缺失',
+        artifacts: {
+          verifyResult: {
+            verdict: 'fail',
+            tier: 'L3',
+            summary: 'RTM 门禁拦截：存在未满足与必达项违规豁免',
+            checks: [{ name: 'pnpm verify', status: 'pass' }],
+            findings: [
+              {
+                severity: 'P0',
+                title: 'AC-2 未接通生产主入口',
+                detail: '新增模块仅被单测引用',
+              },
+            ],
+            criteriaResults: [
+              { id: 'AC-1', status: 'met', evidence: 'unit tests passed' },
+              { id: 'AC-2', status: 'unmet', evidence: 'rg 非测试引用为 0' },
+              {
+                id: 'AC-3',
+                status: 'waived',
+                waiveReason: '环境未安装浏览器，尝试跳过',
+              },
+            ],
+          },
+        },
+      }),
+    ]
+
+    render(
+      <MissionBoard
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-rtm-fail"
+        initialData={makeBoardData(stages, {
+          phase: 'paused',
+          pausedReason: '终态验收未通过',
+          acceptanceCriteria,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('mission-drawer-verify-verdict').textContent).toBe('FAIL')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-summary').textContent).toBe(
+      '通过 1 · 未满足 1 · 豁免 1 · 缺失 1',
+    )
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-1').textContent).toBe('MET')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-2').textContent).toBe('UNMET')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-3').textContent).toBe('WAIVED')
+    expect(screen.getByTestId('mission-drawer-verify-rtm-status-AC-4').textContent).toBe('MISSING')
+    expect(
+      screen.getByTestId('mission-drawer-verify-rtm-mandatory-warn-AC-3').textContent,
+    ).toContain('必达项禁自动豁免')
   })
 })

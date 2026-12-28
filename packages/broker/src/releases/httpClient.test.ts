@@ -536,4 +536,49 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
     expect(res2.body.toString('utf8')).toBe('via-direct-origin')
     expect(res2.route.source).toBe('direct')
   })
+
+  it('aborts in-flight request immediately on AbortSignal without retrying or falling back', async () => {
+    let primaryHits = 0
+    const stalledPrimary = http.createServer((_req, res) => {
+      primaryHits += 1
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      res.write('partial-')
+    })
+    await new Promise<void>(resolve => stalledPrimary.listen(0, '127.0.0.1', resolve))
+    servers.push(stalledPrimary)
+    const primaryPort = (stalledPrimary.address() as AddressInfo).port
+
+    let fallbackHits = 0
+    const fallbackProxy = http.createServer((_req, res) => {
+      fallbackHits += 1
+      res.writeHead(200)
+      res.end('should-not-hit')
+    })
+    await new Promise<void>(resolve => fallbackProxy.listen(0, '127.0.0.1', resolve))
+    servers.push(fallbackProxy)
+    const fallbackPort = (fallbackProxy.address() as AddressInfo).port
+
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new Error('watchdog abort test')), 60)
+
+    const startedAt = Date.now()
+    await expect(
+      fetchBrokerReleaseHttp({
+        url: 'http://127.0.0.1:1/asset.tgz',
+        proxyUrl: `http://127.0.0.1:${primaryPort}`,
+        fallbackProxyUrls: [`http://127.0.0.1:${fallbackPort}`],
+        timeoutMs: 5_000,
+        idleTimeoutMs: 5_000,
+        maxRetries: 2,
+        retryDelayMs: 20,
+        proxyEnv: {},
+        useSystemProxy: false,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/watchdog abort test/)
+
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(primaryHits).toBe(1)
+    expect(fallbackHits).toBe(0)
+  })
 })

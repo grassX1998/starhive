@@ -489,6 +489,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
             ) : null}
 
             <SkillScopeSection
+              key={item.id}
               ctx={ctx}
               skill={item}
               linkedRepoSource={linkedRepoSource}

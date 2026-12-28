@@ -12,6 +12,7 @@ import {
   type HostAgentStateBoard,
   type SourceTrust,
   type TaskApplyCopyResponse,
+  type TaskBlueprintRef,
   type TaskConfirmationCategory,
   type TaskCreateWorkspaceMode,
   type TaskDeliveryOverride,
@@ -41,7 +42,10 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
-import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
+import type {
+  HostPauseTaskDeliveryResult,
+  HostResumeTaskDeliveryResult,
+} from './taskBridgeHelpers.js'
 import type { HostPromoteTaskWorkspaceResult } from './taskPromoteBridge.js'
 import type {
   UpsertTaskTriggerContext,
@@ -151,12 +155,18 @@ export interface HostEventAutonomyBridge {
     readonly?: boolean
     isTainted?: boolean
   }>
+  inspectMissionForEventBrake?(chatId: string): Promise<{
+    exists: boolean
+    isOwnedBySelfBot: boolean
+    phase?: string
+  }>
   getHourlyUsedCount(): number
   recordAutoAction(): void
 }
 
 export interface HostToolsBackend {
   listManagedProjects(): string[]
+  getDefaultEngine?: () => EngineName
   eventAutonomy?: HostEventAutonomyBridge
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
@@ -195,6 +205,7 @@ export interface HostToolsBackend {
     recyclePolicy?: TaskRecyclePolicy
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
+    blueprintRef?: TaskBlueprintRef
     autoEventChainDepth?: number
   }): Promise<{
     deviceId?: string
@@ -257,6 +268,7 @@ export interface HostToolsBackend {
     branch?: string
     fetchRemote?: boolean
     deliveryOverride?: TaskDeliveryOverride
+    notifyOn?: TaskNotifyPolicy
     carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
     handoffNotes?: string
     message?: string
@@ -298,6 +310,12 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     reason?: string
   }): Promise<HostResumeTaskDeliveryResult>
+  pauseTaskDelivery?(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    reason?: string
+  }): Promise<HostPauseTaskDeliveryResult>
   setTaskConfirmationState(input: {
     deviceId?: string
     chatId: string

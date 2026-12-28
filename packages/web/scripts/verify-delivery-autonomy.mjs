@@ -24,7 +24,6 @@ const DEVICE = {
   caps: ['fs', 'git', 'chat'],
   engines: {
     agy: { status: 'ready', activeVersion: '1.0.0' },
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
   },
@@ -210,7 +209,7 @@ async function main() {
       {
         chatId: 'taskauto0002',
         title: '自动修 CI 托管任务',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: PROJECT.path,
         branch: 'task/fix-ci',
         turnState: 'idle',

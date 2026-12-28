@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,12 +9,16 @@ import { validateWorkflowContent, validateWorkflows } from './check-workflows.mj
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('check-workflows', () => {
-  it('passes for all workflow files in the repository', () => {
+  it('passes for all workflow files in the repository and keeps release verify gates aligned with ci', () => {
     const result = validateWorkflows(REPO_ROOT)
     expect(result.scanned).toBeGreaterThanOrEqual(2)
     expect(result.files).toContain('.github/workflows/ci.yml')
     expect(result.files).toContain('.github/workflows/release.yml')
     expect(result.errors).toEqual([])
+
+    const releaseYml = readFileSync(join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8')
+    expect(releaseYml).toContain('pnpm check:skills-budget')
+    expect(releaseYml).toContain('pnpm eval:skills')
   })
 
   it('rejects unindented heredoc inside a YAML block scalar', () => {

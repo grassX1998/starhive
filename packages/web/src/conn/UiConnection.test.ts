@@ -751,3 +751,97 @@ describe('终端帧保序、首帧缓冲与 resize 去重', () => {
     connection.dispose()
   })
 })
+
+describe('UiConnection handleForegroundResume', () => {
+  it('idle 态建连，reconnecting 态清退避并立刻重连', () => {
+    const created: TestSocket[] = []
+    const states: string[] = []
+    const connection = new UiConnection({
+      url: 'ws://test/ws/ui',
+      createSocket: url => {
+        const s = new TestSocket(url)
+        created.push(s)
+        return s
+      },
+      reconnectBaseMs: 60_000,
+      reconnectMaxMs: 60_000,
+    })
+    connection.subscribe(ev => {
+      if (ev.type === 'state') states.push(ev.state)
+    })
+
+    // idle -> 立刻建连
+    connection.handleForegroundResume()
+    expect(created).toHaveLength(1)
+    expect(connection.state).toBe('connecting')
+
+    // 断连进入 60s 退避
+    created[0]!.serverClose()
+    expect(connection.state).toBe('reconnecting')
+
+    // 前台恢复：取消 60s 退避立刻创建新 socket
+    connection.handleForegroundResume()
+    expect(created).toHaveLength(2)
+    expect(connection.state).toBe('connecting')
+    expect(states.slice(-2)).toEqual(['reconnecting', 'connecting'])
+
+    connection.dispose()
+  })
+
+  it('open 态防重入探活：健康连接保持不断开并刷新设备列表', async () => {
+    const { connection, socket } = await connect()
+    const deviceEvents: unknown[] = []
+    connection.subscribe(ev => {
+      if (ev.type === 'devices') deviceEvents.push(ev.devices)
+    })
+
+    const beforeCount = TestSocket.instances.length
+    const beforeSubCount = socket.requests('devices.subscribe').length
+
+    // 连续调用两次：仅发出 1 次探活请求（防重入）
+    connection.handleForegroundResume(500)
+    connection.handleForegroundResume(500)
+    expect(socket.requests('devices.subscribe')).toHaveLength(beforeSubCount + 1)
+
+    socket.respond('devices.subscribe', { devices: [DEVICE] })
+    await tick()
+
+    expect(TestSocket.instances).toHaveLength(beforeCount)
+    expect(connection.state).toBe('open')
+    expect(deviceEvents).toHaveLength(1)
+    connection.dispose()
+  })
+
+  it('open 态半开僵尸连接探活超时时立刻踢断 socket 并 0ms 重连', async () => {
+    const created: TestSocket[] = []
+    const connection = new UiConnection({
+      url: 'ws://test/ws/ui',
+      createSocket: url => {
+        const s = new TestSocket(url)
+        created.push(s)
+        return s
+      },
+      reconnectBaseMs: 60_000,
+      reconnectMaxMs: 60_000,
+    })
+    connection.connect()
+    created[0]!.open()
+    await tick()
+    created[0]!.respond('devices.subscribe', { devices: [DEVICE] })
+    await tick()
+
+    // 探活不回应，20ms 后超时应立刻踢断旧 socket 并 0ms 创建新 socket
+    connection.handleForegroundResume(20)
+    await new Promise(resolve => setTimeout(resolve, 45))
+
+    expect(created[0]!.readyState).toBe(3)
+    expect(created).toHaveLength(2)
+    expect(connection.state).toBe('connecting')
+
+    // 新 socket 打开后自动走 resume 恢复
+    created[1]!.open()
+    await tick()
+    expect(created[1]!.pending('resume')).toBeDefined()
+    connection.dispose()
+  })
+})

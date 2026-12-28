@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 
-import type { DeviceSummary } from '@starhive/protocol'
+import { MAX_WS_PAYLOAD_BYTES, type DeviceSummary } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { WebSocket } from 'ws'
 
@@ -11,6 +11,7 @@ class FakeWebSocket extends EventEmitter {
   readyState = 1
   bufferedAmount = 0
   sent: unknown[] = []
+  pingCount = 0
   closed = false
 
   send(data: string | Buffer | Uint8Array): void {
@@ -21,7 +22,9 @@ class FakeWebSocket extends EventEmitter {
     }
   }
 
-  ping(): void {}
+  ping(): void {
+    this.pingCount += 1
+  }
 
   close(): void {
     this.closed = true
@@ -50,7 +53,7 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     version: '0.24.0',
     lastSeenAt: null,
     caps: ['fs', 'git', 'chat'],
-    tools: { codex: true, claude: true, opencode: true, agy: true },
+    tools: { codex: true, opencode: true, agy: true },
   }
   return {
     selfDeviceId: 'dev-1',
@@ -150,7 +153,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('rejects retired hostAgent chat RPCs while allowing hostAgent.memory.* device diagnostics', async () => {
+  it('rejects retired hostAgent.* RPCs with PROTOCOL_UNSUPPORTED while allowing hostAgent.memory.* device diagnostics', async () => {
     const router = makeRouter({
       request: vi.fn(async (_deviceId: string, op: string) => {
         if (op === 'hostAgent.memory.inspect') {
@@ -163,16 +166,14 @@ describe('MeshUiHub protocol feature gates & events', () => {
     const ws = new FakeWebSocket()
     hub.attach(ws as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
 
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'retired-1',
-        op: 'hostAgent.send',
-        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' },
-      }),
-      false,
-    )
+    const retiredReqs = [
+      { id: 'retired-send', op: 'hostAgent.send', body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' } },
+      { id: 'retired-trg-list', op: 'hostAgent.triggers.list', body: { deviceId: 'dev-1' } },
+      { id: 'retired-trg-cancel', op: 'hostAgent.triggers.cancel', body: { deviceId: 'dev-1', triggerId: 'trg-1' } },
+    ]
+    for (const req of retiredReqs) {
+      ws.emit('message', JSON.stringify({ t: 'req', ...req }), false)
+    }
     ws.emit(
       'message',
       JSON.stringify({
@@ -185,14 +186,18 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const retired = ws.sent.find(m => (m as { id?: string }).id === 'retired-1') as {
-      ok: boolean
-      error?: { code: string }
+    for (const req of retiredReqs) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === req.id) as {
+        ok: boolean
+        error?: { code: string; message: string }
+      }
+      expect(res?.ok).toBe(false)
+      expect(res?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
+      expect(res?.error?.message).toContain('bot.rpc')
     }
     const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
     }
-    expect(retired?.error?.code).toBe('BAD_REQUEST')
     expect(mem?.ok).toBe(true)
     expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()
@@ -216,7 +221,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
             replayTo: 1,
             summary: {
               chatId: body.chatId,
-              engine: 'claude',
+              engine: 'agy',
               cwd: '/repo',
               mode: 'bypassPermissions',
               turnState: 'idle',
@@ -357,6 +362,173 @@ describe('MeshUiHub protocol feature gates & events', () => {
 
     ws.emit('message', Buffer.from([0, 0, 0, 1, 0x61]), true)
     expect(sendTerminalMock).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('blocks oversized UI WS response (> MAX_WS_PAYLOAD_BYTES) with BAD_REQUEST without closing socket', async () => {
+    const warnings: string[] = []
+    const router = makeRouter({
+      isOnline: () => true,
+      request: vi.fn(async () => ({
+        entries: [{ name: 'x'.repeat(MAX_WS_PAYLOAD_BYTES + 64 * 1024), type: 'file', size: 1, mtimeMs: 1 }],
+      }) as never),
+    })
+    const hub = new MeshUiHub({
+      router,
+      logger: { info() {}, warn: msg => warnings.push(msg), error() {} },
+      pingIntervalMs: 0,
+    })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'req-oversize',
+        op: 'fs.list',
+        body: { deviceId: 'dev-1', path: '/tmp' },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+    expect(ws.closed).toBe(false)
+    expect(warnings.some(m => m.includes('blocked oversized ui ws response'))).toBe(true)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'req-oversize',
+        ok: false,
+        error: expect.objectContaining({ code: 'BAD_REQUEST' }),
+      }),
+    )
+    hub.close()
+  })
+
+  it('rejects chat.subscribe with PROTOCOL_UNSUPPORTED when chat.v2 is not negotiated', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const router = makeRouter({ request: requestMock })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, [])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'r-sub',
+        op: 'chat.subscribe',
+        body: { deviceId: 'dev-1', chatId: 'chat12345678', fromSeq: 0 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'r-sub',
+        ok: false,
+        error: expect.objectContaining({ code: 'PROTOCOL_UNSUPPORTED' }),
+      }),
+    )
+    hub.close()
+  })
+
+  it('uses 25s heartbeat for foreground clients and 180s heartbeat for mode=bg clients', () => {
+    vi.useFakeTimers()
+    try {
+      const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger })
+      const wsFg = new FakeWebSocket()
+      const wsBg = new FakeWebSocket()
+      hub.attach(wsFg as unknown as WebSocket, ['bot.v1'])
+      hub.attach(wsBg as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
+
+      // At 25s: foreground gets pinged; background is untouched
+      vi.advanceTimersByTime(25_000)
+      expect(wsFg.pingCount).toBe(1)
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsFg.closed).toBe(false)
+      expect(wsBg.closed).toBe(false)
+
+      // Foreground replies with pong; background stays untouched through 55s
+      wsFg.emit('pong')
+      vi.advanceTimersByTime(30_000)
+      expect(wsFg.pingCount).toBe(2) // pinged at 50s
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsBg.closed).toBe(false)
+
+      // At 60s: background receives its first ping (5s later)
+      vi.advanceTimersByTime(5_000)
+      expect(wsBg.pingCount).toBe(1)
+      expect(wsBg.closed).toBe(false)
+
+      // At 75s: foreground terminated without pong
+      vi.advanceTimersByTime(15_000)
+      expect(wsFg.closed).toBe(true)
+
+      // Background replies with pong -> survives next 60s cycle and gets ping #2 at 120s
+      wsBg.emit('pong')
+      vi.advanceTimersByTime(45_000)
+      expect(wsBg.pingCount).toBe(2)
+      expect(wsBg.closed).toBe(false)
+
+      // Without pong -> background connection terminated at 180s
+      vi.advanceTimersByTime(60_000)
+      expect(wsBg.closed).toBe(true)
+
+      hub.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replies UNSUPPORTED_BY_DEVICE to unknown req op without closing ws and ignores unknown evt op', async () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['bot.v1'])
+
+    // 1. Unknown req op -> UNSUPPORTED_BY_DEVICE, ws stays open
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'future-1', op: 'future.feature.ping', body: { foo: 1 } }),
+      false,
+    )
+    // 2. Unknown evt op -> ignored without closing ws
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'evt', op: 'future.client.signal', body: { bar: 2 } }),
+      false,
+    )
+    // 3. Subsequent known req on the same ws still succeeds
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'known-1', op: 'devices.subscribe', body: {} }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(ws.closed).toBe(false)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'future-1',
+        ok: false,
+        error: expect.objectContaining({ code: 'UNSUPPORTED_BY_DEVICE' }),
+      }),
+    )
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'known-1',
+        ok: true,
+      }),
+    )
+
+    // 4. Truly malformed JSON still closes with 1002
+    ws.emit('message', '{not-json', false)
+    expect(ws.closed).toBe(true)
     hub.close()
   })
 })

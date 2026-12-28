@@ -258,6 +258,7 @@ export function ChatInteractionDock({
       {focusedSlot?.kind === 'plan' && plan !== undefined ? (
         <div className="cdock">
           <PlanCard
+            key={plan.request.requestId}
             request={plan.request}
             disabled={offline || !synced}
             submitting={submittingPlan === plan.request.requestId}
@@ -270,6 +271,7 @@ export function ChatInteractionDock({
       {focusedSlot?.kind === 'proposal' && proposal !== undefined ? (
         <div className="cdock">
           <ProposalCard
+            key={proposal.request.requestId}
             request={proposal.request}
             engineLabel={KIND_LABEL[engine]}
             features={features}

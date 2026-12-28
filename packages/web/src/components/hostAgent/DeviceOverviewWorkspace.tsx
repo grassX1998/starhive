@@ -15,12 +15,12 @@ import {
   basename,
   deviceStatusText,
   folderEntryUnavailableText,
-  formatGigabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { keyForProject } from '../../state/workspaceState'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import { DeviceIcon } from '../DeviceIcon'
+import { DeviceMetricsStrip } from '../DeviceMetricsStrip'
 import { RelativeTime } from '../RelativeTime'
 import { formatDeviceOsLabel, formatDeviceVersion } from '../sidebar/devicesList'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
@@ -306,16 +306,17 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                     {osLabel} ({device.arch})
                   </span>
                   {versionText !== '' ? <span>· 版本 {versionText}</span> : null}
-                  {metrics !== undefined ? (
-                    <span>
-                      · CPU {metrics.cpuLoad.load1.toFixed(2)} · 内存{' '}
-                      {formatGigabytes(metrics.mem.usedBytes)}/{formatGigabytes(metrics.mem.totalBytes)}
-                    </span>
-                  ) : null}
                   <span>· 托管项目 {deviceProjects.length}</span>
                   <span>· 活跃任务 {activeTasks.length}</span>
                 </div>
               </div>
+
+              <DeviceMetricsStrip
+                metrics={metrics}
+                offline={!online}
+                variant="overview"
+                testId={`device-overview-metrics-${device.deviceId}`}
+              />
             </section>
 
             {!online ? (
@@ -350,7 +351,7 @@ export function DeviceOverviewWorkspace(props: DeviceOverviewWorkspaceProps): Re
                     <div className={hostStyles.emptyCard}>
                       {normFocused !== null
                         ? `项目「${basename(normFocused)}」当前暂无活跃任务。`
-                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过 Scenario Bot 下发。'}
+                        : '当前设备暂无活跃任务，可在右侧托管项目中新建任务或通过场景助手下发。'}
                     </div>
                   ) : (
                     <div className={styles.deviceOverviewCronList}>
