@@ -1002,3 +1002,71 @@
     padding: 0 12px;
   }
 }
+
+/* 移动端共享输入栏运行中动态按钮组与排队条 390px 窄屏适配 */
+.m-composer-running-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.m-composer-running-actions button,
+.m-composer > button:not(.m-icon-btn) {
+  min-height: 38px;
+  height: 38px;
+  padding: 0 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.m-composer-stop-icon {
+  min-width: 36px !important;
+  min-height: 38px !important;
+  height: 38px !important;
+  padding: 0 8px !important;
+}
+
+.m-queue-wrap {
+  flex-shrink: 0;
+  padding: 6px 10px 0;
+  border-top: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--panel, var(--card, #151820));
+}
+
+.m-queue-wrap .cqueue {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.m-queue-wrap .cqi {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.m-queue-wrap .cqi .t {
+  flex: 1 1 120px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.m-queue-wrap .cqi .cqi-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+  background: var(--bg, #0f1115);
+  color: inherit;
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.m-queue-wrap .cqi .btn {
+  min-height: 36px;
+  padding: 0 10px;
+}

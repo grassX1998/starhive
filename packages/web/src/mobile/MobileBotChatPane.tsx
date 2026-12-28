@@ -1,8 +1,8 @@
-import {
-  CHAT_IMAGE_MIME_TYPES,
-  type DeviceSummary,
-  type HostAgentReplyContext,
-  type HostAgentStopKind,
+import type {
+  DeviceSummary,
+  HostAgentQueueItem,
+  HostAgentReplyContext,
+  HostAgentStopKind,
 } from '@starhive/protocol'
 import type { MutableRefObject, ReactNode, RefObject } from 'react'
 
@@ -17,11 +17,9 @@ import { buildTriggerTaskTitleMap } from '../components/hostAgent/taskTriggerFor
 import type { HostAgentSessionState } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
-import { Button } from '../ui'
 import { MobileBotComposerDock } from './MobileBotComposerDock'
+import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
 import type { HostAttentionBatchClassification } from './mobileShellHelpers'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export function buildMobileBotTriggerContext(params: {
   session: HostAgentSessionState
@@ -161,6 +159,8 @@ export interface MobileBotChatPaneProps {
   replyTo: HostAgentReplyContext | null
   images: readonly PendingChatImage[]
   hasAttachments: boolean
+  queue: readonly HostAgentQueueItem[]
+  queueSupported: boolean
   pendingConfirmCount: number
   confirmBatch: HostAttentionBatchClassification
   fileInputRef: MutableRefObject<HTMLInputElement | null>
@@ -173,7 +173,16 @@ export interface MobileBotChatPaneProps {
   onDraftChange: (value: string) => void
   onRequestClear: () => void
   onAbortTurn: () => void
-  onSend: () => void
+  onSend: (
+    delivery?: MobileComposerDelivery,
+    clientMessageId?: string,
+  ) => Promise<boolean>
+  onQueueEdit: (
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ) => Promise<boolean>
 }
 
 /** 移动端 Bot 工作区「💬 对话」分栏（复用桌面端 `HostAgentMessageList` 并配合 CSS `display: none` 保活滚动位置与草稿）。 */
@@ -198,6 +207,8 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
     replyTo,
     images,
     hasAttachments,
+    queue,
+    queueSupported,
     pendingConfirmCount,
     confirmBatch,
     fileInputRef,
@@ -243,71 +254,42 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
         canWrite={canWrite}
         online={online}
         confirmBusy={confirmBusy}
-        replyTo={replyTo}
-        images={images}
         onConfirmRecommendedAll={props.onConfirmRecommendedAll}
         onPrefillConfirm={props.onPrefillConfirm}
-        onCancelReply={props.onCancelReply}
-        onRemoveImage={props.onRemoveImage}
       />
 
-      <div className="m-composer">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={IMAGE_ACCEPT}
-          multiple
-          style={{ display: 'none' }}
-          data-testid="mobile-bot-image-input"
-          onChange={e => {
-            const files = Array.from(e.target.files ?? [])
-            if (files.length > 0) props.onAddImages(files)
-            e.target.value = ''
-          }}
-        />
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="添加图片附件"
-          data-testid="mobile-bot-attach-btn"
-          disabled={!online || !canWrite}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          📷
-        </button>
-        <textarea
-          ref={composerRef}
-          rows={1}
-          aria-label="Bot 对话输入框"
-          data-testid="mobile-bot-composer-input"
-          placeholder={offline ? '宿主离线，可先编写草稿…' : `向 ${botLabel} 发送指令…`}
-          value={draft}
-          onChange={e => props.onDraftChange(e.target.value)}
-          onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter' && !e.shiftKey && !hasAttachments && isClearCommand(draft)) {
-              e.preventDefault()
-              props.onRequestClear()
-            }
-          }}
-        />
-        {isRunning ? (
-          <Button size="sm" variant="danger" loading={aborting} onClick={props.onAbortTurn}>
-            停止
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="primary"
-            data-testid="mobile-bot-send-btn"
-            loading={sending}
-            disabled={!online || !canWrite || (draft.trim() === '' && !hasAttachments)}
-            onClick={props.onSend}
-          >
-            发送
-          </Button>
-        )}
-      </div>
+      <MobileChatComposer
+        testIdPrefix="mobile-bot"
+        draft={draft}
+        onDraftChange={props.onDraftChange}
+        placeholder={offline ? '宿主离线，可先编写草稿…' : `向 ${botLabel} 发送指令…`}
+        textareaAriaLabel="Bot 对话输入框"
+        textareaRef={composerRef}
+        fileInputRef={fileInputRef}
+        online={online}
+        canWrite={canWrite}
+        isRunning={isRunning}
+        sending={sending}
+        aborting={aborting}
+        canSteer={queueSupported}
+        canQueue={queueSupported}
+        queue={queue}
+        onQueueEdit={props.onQueueEdit}
+        replyTo={replyTo}
+        onCancelReply={props.onCancelReply}
+        images={images}
+        onAddImages={props.onAddImages}
+        onRemoveImage={props.onRemoveImage}
+        onSend={props.onSend}
+        onAbort={props.onAbortTurn}
+        onInterceptEnter={() => {
+          if (!hasAttachments && isClearCommand(draft)) {
+            props.onRequestClear()
+            return true
+          }
+          return false
+        }}
+      />
     </div>
   )
 }
