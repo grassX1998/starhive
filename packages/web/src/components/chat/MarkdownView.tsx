@@ -119,15 +119,17 @@ const MarkdownImageRuntimeContext = createContext<MarkdownImageRuntimeContextVal
   imageCacheScope: undefined,
 })
 
-/** 加载远程设备上的 Markdown 内嵌本地图片；点击可在编辑器以原图打开。 */
+/** 加载远程设备上的 Markdown 内嵌本地图片；点击优先在编辑器打开，无 onOpenFile 时回退触发 onPreviewImage。 */
 function RemoteMarkdownImage({
   path,
   alt,
   onOpenFileRef,
+  onPreviewImageRef,
 }: {
   path: string
   alt: string
   onOpenFileRef: MutableRefObject<((path: string, line?: number) => void) | undefined>
+  onPreviewImageRef: MutableRefObject<((url: string, path: string) => void) | undefined>
 }): ReactNode {
   const { loadImage, imageCacheScope } = useContext(MarkdownImageRuntimeContext)
   const cacheKey = markdownImageCacheKey(imageCacheScope, path)
@@ -198,21 +200,26 @@ function RemoteMarkdownImage({
       </span>
     )
   }
-  const hasOpen = onOpenFileRef.current !== undefined
+  const canClick =
+    onOpenFileRef.current !== undefined || onPreviewImageRef.current !== undefined
   return (
     <img
       src={effectiveUrl}
       alt={alt}
       title={path}
-      className={hasOpen ? 'md-img clickable' : 'md-img'}
+      className={canClick ? 'md-img clickable' : 'md-img'}
       onClick={
-        hasOpen
+        canClick
           ? event => {
               // 若图片包裹在已拦截的本地文件链接内，交由外层链接统一打开，避免双触发。
               if (event.currentTarget.closest('a.md-file-link') !== null) return
               event.preventDefault()
               event.stopPropagation()
-              onOpenFileRef.current?.(path)
+              if (onOpenFileRef.current !== undefined) {
+                onOpenFileRef.current(path)
+              } else {
+                onPreviewImageRef.current?.(effectiveUrl, path)
+              }
             }
           : undefined
       }
@@ -243,6 +250,7 @@ export const MarkdownView = memo(function MarkdownView({
   text,
   baseDir,
   onOpenFile,
+  onPreviewImage,
   loadImage,
   imageCacheScope,
   disableCarousel = false,
@@ -250,6 +258,7 @@ export const MarkdownView = memo(function MarkdownView({
   text: string
   baseDir?: string
   onOpenFile?: (path: string, line?: number) => void
+  onPreviewImage?: (url: string, path: string) => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   /** 图片缓存隔离作用域（通常传 deviceId），防止多设备同路径图片串图。 */
   imageCacheScope?: string
@@ -260,9 +269,12 @@ export const MarkdownView = memo(function MarkdownView({
   const prepared = useMemo(() => prepareMarkdownBold(text), [text])
   const onOpenFileRef = useRef(onOpenFile)
   onOpenFileRef.current = onOpenFile
+  const onPreviewImageRef = useRef(onPreviewImage)
+  onPreviewImageRef.current = onPreviewImage
   const loadImageRef = useRef(loadImage)
   loadImageRef.current = loadImage
   const hasOpenFile = onOpenFile !== undefined
+  const hasPreviewImage = onPreviewImage !== undefined
   const hasLoadImage = loadImage !== undefined
   const imageRuntimeValue = useMemo<MarkdownImageRuntimeContextValue>(
     () => ({ loadImage, imageCacheScope }),
@@ -276,6 +288,9 @@ export const MarkdownView = memo(function MarkdownView({
   const stableOpenFile = useCallback((path: string, line?: number) => {
     if (line === undefined) onOpenFileRef.current?.(path)
     else onOpenFileRef.current?.(path, line)
+  }, [])
+  const stablePreviewImage = useCallback((url: string, path: string) => {
+    onPreviewImageRef.current?.(url, path)
   }, [])
   const stableLoadImage = useCallback((path: string, mimeType: string) => {
     const loader = loadImageRef.current
@@ -354,6 +369,22 @@ export const MarkdownView = memo(function MarkdownView({
               path={localPath}
               alt={alt ?? ''}
               onOpenFileRef={onOpenFileRef}
+              onPreviewImageRef={onPreviewImageRef}
+            />
+          )
+        }
+        if (hasPreviewImage && src !== undefined && src.length > 0) {
+          return (
+            <img
+              src={src}
+              alt={alt ?? ''}
+              className="md-img clickable"
+              onClick={event => {
+                if (event.currentTarget.closest('a.md-file-link') !== null) return
+                event.preventDefault()
+                event.stopPropagation()
+                onPreviewImageRef.current?.(src, alt || src)
+              }}
             />
           )
         }
@@ -412,6 +443,7 @@ export const MarkdownView = memo(function MarkdownView({
                   text={slide}
                   {...(baseDir === undefined ? {} : { baseDir })}
                   {...(hasOpenFile ? { onOpenFile: stableOpenFile } : {})}
+                  {...(hasPreviewImage ? { onPreviewImage: stablePreviewImage } : {})}
                   {...(hasLoadImage ? { loadImage: stableLoadImage } : {})}
                   {...(imageCacheScope === undefined ? {} : { imageCacheScope })}
                   disableCarousel
@@ -423,7 +455,17 @@ export const MarkdownView = memo(function MarkdownView({
         return <CodeBlock code={code} language={language} />
       },
     }),
-    [baseDir, hasOpenFile, hasLoadImage, disableCarousel, imageCacheScope, stableOpenFile, stableLoadImage],
+    [
+      baseDir,
+      hasOpenFile,
+      hasPreviewImage,
+      hasLoadImage,
+      disableCarousel,
+      imageCacheScope,
+      stableOpenFile,
+      stablePreviewImage,
+      stableLoadImage,
+    ],
   )
 
   return (

@@ -139,6 +139,7 @@ function MobileUserImage({
 export interface MobileChatMessageItemProps {
   item: ChatItem
   deviceId?: string
+  baseDir?: string
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onPreviewImage?: (url: string, path: string) => void
 }
@@ -149,6 +150,7 @@ export interface MobileChatMessageItemProps {
 export function MobileChatMessageItem({
   item,
   deviceId,
+  baseDir,
   loadImage,
   onPreviewImage,
 }: MobileChatMessageItemProps): ReactNode {
@@ -192,8 +194,10 @@ export function MobileChatMessageItem({
       >
         <MarkdownView
           text={item.text}
+          {...(baseDir !== undefined ? { baseDir } : {})}
           {...(deviceId !== undefined ? { imageCacheScope: deviceId } : {})}
           {...(loadImage !== undefined ? { loadImage } : {})}
+          {...(onPreviewImage !== undefined ? { onPreviewImage } : {})}
         />
       </div>
     )

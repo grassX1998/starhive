@@ -2,8 +2,10 @@ import {
   CHAT_IMAGE_MIME_TYPES,
   type ChatQueueItem,
   type HostAgentReplyContext,
+  type HostAgentTaskDigest,
+  type HostAgentTaskRef,
 } from '@starhive/protocol'
-import { useCallback, useRef, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
 
 import type { PendingChatImage } from '../components/chat/chatImages'
 import { ComposerQueueBar } from '../components/chat/ComposerQueueBar'
@@ -11,6 +13,8 @@ import { newClientMessageId } from '../components/chat/composerUtils'
 import { useAutoResizeTextarea } from '../components/chat/useAutoResizeTextarea'
 import { basename, CHAT_UI } from '../copy'
 import { Button } from '../ui'
+import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileChatLightbox } from './MobileChatMessageItem'
 
 const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
@@ -42,6 +46,9 @@ export interface MobileChatComposerProps {
   ) => Promise<boolean>
   replyTo?: HostAgentReplyContext | null
   onCancelReply?: () => void
+  onJumpToReplySeq?: (seq: number) => void
+  availableTasks?: readonly HostAgentTaskDigest[]
+  onChangeReplyTask?: (taskRef: HostAgentTaskRef | undefined) => void
   images: readonly PendingChatImage[]
   onAddImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
@@ -74,6 +81,9 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     onQueueEdit,
     replyTo,
     onCancelReply,
+    onJumpToReplySeq,
+    availableTasks,
+    onChangeReplyTask,
     images,
     onAddImages,
     onRemoveImage,
@@ -82,6 +92,8 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     onInterceptEnter,
   } = props
 
+  const [previewLightbox, setPreviewLightbox] = useState<{ url: string; path: string } | null>(null)
+  const [replyTaskSheetOpen, setReplyTaskSheetOpen] = useState(false)
   const innerTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const innerFileInputRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = props.fileInputRef ?? innerFileInputRef
@@ -136,11 +148,15 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
         </div>
       ) : null}
 
-      {replyTo !== undefined && replyTo !== null ? (
-        <div className="m-reply-bar" data-testid={`${testIdPrefix}-reply-bar`}>
-          <div className="m-reply-bar-body">
+      {replyTo !== undefined && replyTo !== null ? (() => {
+        const canJump = replyTo.replyToSeq !== undefined && onJumpToReplySeq !== undefined
+        const canSwitchTask =
+          onChangeReplyTask !== undefined &&
+          ((availableTasks?.length ?? 0) > 0 || replyTo.taskRef !== undefined)
+        const replyInner = (
+          <>
             <div className="m-reply-bar-head">
-              <span>↩ 回复 #{replyTo.replyToSeq}</span>
+              <span>{replyTo.replyToSeq !== undefined ? `↩ 回复 #${replyTo.replyToSeq}` : '↩ 引用任务'}</span>
               {replyTo.taskRef !== undefined ? (
                 <span className="m-reply-task-pill">
                   {basename(replyTo.taskRef.projectPath)} · {replyTo.taskRef.title}
@@ -148,32 +164,99 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
               ) : null}
             </div>
             <div className="m-reply-bar-excerpt">{replyTo.quotedExcerpt}</div>
+          </>
+        )
+        return (
+          <div className="m-reply-bar" data-testid={`${testIdPrefix}-reply-bar`}>
+            {canJump ? (
+              <button
+                type="button"
+                className="m-reply-bar-body m-reply-bar-jump"
+                data-testid={`${testIdPrefix}-reply-jump`}
+                title={`点击跳回并高亮消息 #${replyTo.replyToSeq}`}
+                onClick={() => onJumpToReplySeq(replyTo.replyToSeq!)}
+              >
+                {replyInner}
+              </button>
+            ) : (
+              <div className="m-reply-bar-body">{replyInner}</div>
+            )}
+            <div className="m-reply-bar-actions">
+              {canSwitchTask ? (
+                <button
+                  type="button"
+                  className="m-reply-task-btn"
+                  data-testid={`${testIdPrefix}-reply-task-btn`}
+                  aria-label="切换关联任务"
+                  onClick={() => setReplyTaskSheetOpen(true)}
+                >
+                  {replyTo.taskRef !== undefined ? '换任务' : '+ 任务'}
+                </button>
+              ) : null}
+              {onCancelReply !== undefined ? (
+                <button
+                  type="button"
+                  className="m-icon-btn"
+                  aria-label="取消引用回复"
+                  data-testid={`${testIdPrefix}-reply-cancel`}
+                  onClick={onCancelReply}
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
           </div>
-          {onCancelReply !== undefined ? (
-            <button
-              type="button"
-              className="m-icon-btn"
-              aria-label="取消引用回复"
-              data-testid={`${testIdPrefix}-reply-cancel`}
-              onClick={onCancelReply}
-            >
-              ×
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        )
+      })() : null}
 
       {images.length > 0 ? (
         <div className="m-attach-strip" data-testid={`${testIdPrefix}-attach-strip`}>
-          {images.map(img => (
-            <div key={img.id} className="m-attach-chip">
-              <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
-              <span className="m-attach-name">{img.name}</span>
-              <button type="button" aria-label="移除附件" onClick={() => onRemoveImage(img.id)}>
-                ×
-              </button>
-            </div>
-          ))}
+          {images.map(img =>
+            img.previewUrl !== undefined ? (
+              <div
+                key={img.id}
+                className={`m-attach-thumb-card${img.status === 'error' ? ' error' : ''}`}
+                data-testid={`${testIdPrefix}-attach-thumb`}
+                data-image-status={img.status}
+              >
+                <button
+                  type="button"
+                  className="m-attach-thumb-btn"
+                  aria-label={`预览附件 ${img.name}`}
+                  title={`预览附件：${img.name}`}
+                  data-testid={`${testIdPrefix}-attach-preview-${img.id}`}
+                  onClick={() => setPreviewLightbox({ url: img.previewUrl!, path: img.name })}
+                >
+                  <img src={img.previewUrl} alt={img.name} className="m-attach-thumb-img" />
+                  {img.status === 'uploading' ? (
+                    <span className="m-attach-thumb-status" aria-label="上传中">
+                      ⏳
+                    </span>
+                  ) : img.status === 'error' ? (
+                    <span className="m-attach-thumb-status err" aria-label="上传失败">
+                      ⚠️
+                    </span>
+                  ) : null}
+                </button>
+                <button
+                  type="button"
+                  className="m-attach-thumb-remove"
+                  aria-label="移除附件"
+                  onClick={() => onRemoveImage(img.id)}
+                >
+                  ×
+                </button>
+              </div>
+            ) : (
+              <div key={img.id} className="m-attach-chip">
+                <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
+                <span className="m-attach-name">{img.name}</span>
+                <button type="button" aria-label="移除附件" onClick={() => onRemoveImage(img.id)}>
+                  ×
+                </button>
+              </div>
+            ),
+          )}
         </div>
       ) : null}
 
@@ -276,6 +359,67 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           </Button>
         )}
       </div>
+
+      {replyTo !== undefined && replyTo !== null && onChangeReplyTask !== undefined ? (
+        <MobileBottomSheet
+          open={replyTaskSheetOpen}
+          title="关联目标任务"
+          onClose={() => setReplyTaskSheetOpen(false)}
+        >
+          <div data-testid={`${testIdPrefix}-reply-task-sheet`}>
+            {replyTo.replyToSeq !== undefined ? (
+              <button
+                type="button"
+                className={`m-card${replyTo.taskRef === undefined ? ' active-outline' : ''}`}
+                data-testid={`${testIdPrefix}-reply-task-unbind`}
+                onClick={() => {
+                  onChangeReplyTask(undefined)
+                  setReplyTaskSheetOpen(false)
+                }}
+              >
+                <div className="m-card-row">
+                  <span className="m-card-title">不关联特定任务（仅引用消息）</span>
+                  {replyTo.taskRef === undefined ? <span className="muted small">当前</span> : null}
+                </div>
+              </button>
+            ) : null}
+            {(availableTasks ?? []).map(t => {
+              const selected = replyTo.taskRef?.chatId === t.chatId
+              return (
+                <button
+                  key={t.chatId}
+                  type="button"
+                  className={`m-card${selected ? ' active-outline' : ''}`}
+                  data-testid={`${testIdPrefix}-reply-task-opt-${t.chatId}`}
+                  onClick={() => {
+                    onChangeReplyTask({
+                      chatId: t.chatId,
+                      title: t.title,
+                      projectPath: t.projectPath,
+                      ...(t.branch !== undefined ? { branch: t.branch } : {}),
+                      ...(t.deviceId !== undefined ? { deviceId: t.deviceId } : {}),
+                      ...(t.deviceHostname !== undefined ? { deviceHostname: t.deviceHostname } : {}),
+                    })
+                    setReplyTaskSheetOpen(false)
+                  }}
+                >
+                  <div className="m-card-row">
+                    <span className="m-card-title">
+                      {t.isRemote === true || t.deviceHostname !== undefined
+                        ? `[${t.deviceHostname ?? t.deviceId}] `
+                        : ''}
+                      {basename(t.projectPath)} · {t.title}
+                    </span>
+                    {selected ? <span className="muted small">当前</span> : null}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </MobileBottomSheet>
+      ) : null}
+
+      <MobileChatLightbox lightbox={previewLightbox} onClose={() => setPreviewLightbox(null)} />
     </>
   )
 }

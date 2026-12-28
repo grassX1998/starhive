@@ -4,6 +4,7 @@ import {
   type ChatSummary,
   type DeviceSummary,
   type HostAgentDelivery,
+  type HostAgentModelSelection,
   type HostAgentScope,
   type HostAgentStopKind,
   type HostAgentSummary,
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
+import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
 import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
 import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
@@ -287,33 +289,41 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
   )
 
-  const handleStopTask = useCallback(
-    async (chatId: string, targetDeviceId?: string): Promise<void> => {
-      if (connection === null) return
-      try {
-        await connection.interruptChat(targetDeviceId ?? hostDeviceId, chatId)
-        onToast('已发送停止指令')
-      } catch (err) {
-        onToast(err instanceof Error ? err.message : '停止任务失败')
-      }
-    },
-    [connection, hostDeviceId, onToast],
-  )
+  const handleStopTask = useCallback(async (chatId: string, targetDeviceId?: string): Promise<void> => {
+    if (connection === null) return
+    try {
+      await connection.interruptChat(targetDeviceId ?? hostDeviceId, chatId)
+      onToast('已发送停止指令')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '停止任务失败')
+    }
+  }, [connection, hostDeviceId, onToast])
 
-  const handleContinueTurn = useCallback(
-    async (stopKind: HostAgentStopKind): Promise<void> => {
-      if (!ready || adaptedConn === null || sending) return
-      scroll.pinToBottom()
-      await session.runAction(async () => {
-        await adaptedConn.hostAgent.send(
-          hostDeviceId,
-          BOT_DEVICE_SCOPE,
-          continuePromptForStopKind(stopKind),
-        )
-      })
-    },
-    [adaptedConn, hostDeviceId, ready, scroll, sending, session],
-  )
+  const handleSelectModel = useCallback((modelSelection: HostAgentModelSelection): void => {
+    if (adaptedConn === null) return
+    void session.runAction(async isStillCurrent => {
+      const res = await adaptedConn.hostAgent.configure(hostDeviceId, { scope: BOT_DEVICE_SCOPE, modelSelection })
+      if (isStillCurrent()) session.setSummary(res.summary)
+    }, '已更新模型')
+  }, [adaptedConn, hostDeviceId, session])
+
+  const handleCompress = useCallback((): void => {
+    if (adaptedConn === null) return
+    void session.runAction(async isStillCurrent => {
+      const res = await adaptedConn.hostAgent.compress(hostDeviceId, BOT_DEVICE_SCOPE)
+      if (!isStillCurrent()) return
+      session.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
+      onToast(`已压缩上下文，当前约 ${formatTokenCount(res.compression.estimatedTokens)} tokens`)
+    })
+  }, [adaptedConn, hostDeviceId, onToast, session])
+
+  const handleContinueTurn = useCallback(async (stopKind: HostAgentStopKind): Promise<void> => {
+    if (!ready || adaptedConn === null || sending) return
+    scroll.pinToBottom()
+    await session.runAction(async () => {
+      await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, continuePromptForStopKind(stopKind))
+    })
+  }, [adaptedConn, hostDeviceId, ready, scroll, sending, session])
 
   const handleRequestClear = useCallback((): void => {
     setMenuOpen(false)
@@ -403,21 +413,18 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     focusComposer()
   }, [focusComposer])
 
-  const handleRunFlowNow = useCallback(
-    async (flowId: string): Promise<void> => {
-      if (!online || connection?.bot?.runFlowNow === undefined) return
-      await session.runAction(async () => {
-        const res = await connection.bot.runFlowNow(botId, flowId)
-        await reloadFlows()
-        onToast(
-          res.accepted === false || res.run.status === 'skipped'
-            ? (res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发')
-            : '已在后台启动 Flow',
-        )
-      })
-    },
-    [botId, connection, onToast, online, reloadFlows, session],
-  )
+  const handleRunFlowNow = useCallback(async (flowId: string): Promise<void> => {
+    if (!online || connection?.bot?.runFlowNow === undefined) return
+    await session.runAction(async () => {
+      const res = await connection.bot.runFlowNow(botId, flowId)
+      await reloadFlows()
+      onToast(
+        res.accepted === false || res.run.status === 'skipped'
+          ? (res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发')
+          : '已在后台启动 Flow',
+      )
+    })
+  }, [botId, connection, onToast, online, reloadFlows, session])
 
   const switchableBots = useMemo(
     () => allBots.filter(b => b.archived !== true),
@@ -506,6 +513,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         onJumpToBottom={scroll.jumpToBottom}
         draft={draft}
         replyTo={reply.replyTo}
+        availableTasks={session.board?.activeTasks ?? []}
         images={images.images}
         hasAttachments={images.attachments.length > 0}
         queue={session.queue}
@@ -513,6 +521,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         fileInputRef={fileInputRef}
         composerRef={composerRef}
         onCancelReply={reply.clearReply}
+        onJumpToReplySeq={seq => void reply.jumpToSeq(seq)}
+        onChangeReplyTask={reply.changeReplyTask}
         onAddImages={files => images.add(files)}
         onRemoveImage={id => images.remove(id)}
         onDraftChange={setDraft}
@@ -523,85 +533,40 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       />
 
       {mountedPanes.tasks || pane === 'tasks' ? (
-        <div
-          style={{
-            display: pane === 'tasks' ? 'flex' : 'none',
-            flexDirection: 'column',
-            flex: 1,
-            minHeight: 0,
-          }}
-          data-testid="mobile-bot-pane-tasks"
-        >
+        <div style={{ display: pane === 'tasks' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-bot-pane-tasks">
           <MobileTasksView
             embedded
             {...(bot?.hostDeviceId ? { defaultDeviceId: bot.hostDeviceId } : {})}
-            devices={props.devices}
-            projects={props.projects}
-            chatsByDevice={botScopedChatsByDevice}
-            connection={connection}
-            connectionOpen={connectionOpen}
-            {...(props.initialMissionDataByChatId !== undefined
-              ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-              : {})}
-            {...(props.chatApprovalPreviews !== undefined
-              ? { chatApprovalPreviews: props.chatApprovalPreviews }
-              : {})}
-            {...(props.enabledEnginesByDevice !== undefined
-              ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-              : {})}
-            canWrite={props.canWrite}
-            now={props.now ?? Date.now()}
+            devices={props.devices} projects={props.projects} chatsByDevice={botScopedChatsByDevice}
+            connection={connection} connectionOpen={connectionOpen}
+            {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+            {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+            {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
+            canWrite={props.canWrite} now={props.now ?? Date.now()}
             onOpenChat={(deviceId, chat) => {
-              if (props.onOpenChat !== undefined) {
-                props.onOpenChat(deviceId, chat)
-              } else {
-                props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
-              }
+              if (props.onOpenChat !== undefined) props.onOpenChat(deviceId, chat)
+              else props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
             }}
             onOpenStageTask={props.onOpenTask}
             {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
-            {...(props.onQuickApproveChat !== undefined
-              ? { onQuickApproveChat: props.onQuickApproveChat }
-              : {})}
+            {...(props.onQuickApproveChat !== undefined ? { onQuickApproveChat: props.onQuickApproveChat } : {})}
           />
         </div>
       ) : null}
 
       {mountedPanes.display || pane === 'display' ? (
-        <div
-          style={{
-            display: pane === 'display' ? 'flex' : 'none',
-            flexDirection: 'column',
-            flex: 1,
-            minHeight: 0,
-          }}
-          data-testid="mobile-bot-pane-display"
-        >
+        <div style={{ display: pane === 'display' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-bot-pane-display">
           {bot !== undefined ? (
             <MobileBotDisplayPane
-              bot={bot}
-              allBots={allBots}
-              devices={props.devices}
-              projects={props.projects}
-              connection={connection}
-              online={online}
-              canWrite={props.canWrite}
-              board={session.board}
-              crons={session.crons}
-              flows={flows}
-              flowRuns={flowRuns}
+              bot={bot} allBots={allBots} devices={props.devices} projects={props.projects}
+              connection={connection} online={online} canWrite={props.canWrite}
+              board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns}
               busyAction={session.busyAction}
-              activeTasksCount={taskStats.activeCount}
-              pendingApprovalsCount={taskStats.pendingApprovalCount}
-              {...(props.ideaRefreshNonce !== undefined
-                ? { ideaRefreshNonce: props.ideaRefreshNonce }
-                : {})}
-              onPrefillChat={handlePrefillFromChild}
-              onOpenTask={props.onOpenTask}
-              onOpenTasksTab={() => openPane('tasks')}
-              onOpenQuickIdea={props.onOpenQuickIdea}
-              onRunFlowNow={handleRunFlowNow}
-              onToast={onToast}
+              activeTasksCount={taskStats.activeCount} pendingApprovalsCount={taskStats.pendingApprovalCount}
+              {...(props.ideaRefreshNonce !== undefined ? { ideaRefreshNonce: props.ideaRefreshNonce } : {})}
+              onPrefillChat={handlePrefillFromChild} onOpenTask={props.onOpenTask}
+              onOpenTasksTab={() => openPane('tasks')} onOpenQuickIdea={props.onOpenQuickIdea}
+              onRunFlowNow={handleRunFlowNow} onToast={onToast}
             />
           ) : (
             <div className="m-scroll">
@@ -614,14 +579,15 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       ) : null}
 
       <MobileBotActionSheets
-        menuOpen={menuOpen}
-        clearConfirmOpen={clearConfirmOpen}
-        isRunning={isRunning}
-        clearing={session.clearing}
-        onCloseMenu={() => setMenuOpen(false)}
-        onRequestClear={handleRequestClear}
-        onCloseClearConfirm={() => setClearConfirmOpen(false)}
-        onConfirmClear={() => void handleConfirmClear()}
+        menuOpen={menuOpen} clearConfirmOpen={clearConfirmOpen} isRunning={isRunning}
+        clearing={session.clearing} models={session.models}
+        {...(session.summary?.modelSelection !== undefined ? { modelSelection: session.summary.modelSelection } : {})}
+        {...(session.summary?.resolvedModel !== undefined ? { resolvedModel: session.summary.resolvedModel } : {})}
+        {...(session.summary?.compression !== undefined ? { compression: session.summary.compression } : {})}
+        busyAction={session.busyAction}
+        onSelectModel={handleSelectModel} onCompress={handleCompress}
+        onCloseMenu={() => setMenuOpen(false)} onRequestClear={handleRequestClear}
+        onCloseClearConfirm={() => setClearConfirmOpen(false)} onConfirmClear={() => void handleConfirmClear()}
       />
 
       <MobileBotSwitcherSheet

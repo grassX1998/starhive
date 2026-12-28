@@ -13,6 +13,7 @@ import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI } from '../copy'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
 import { MobileChatComposer } from './MobileChatComposer'
+import { MobileChatMessageItem } from './MobileChatMessageItem'
 import { MobileChatPage } from './MobileChatPage'
 
 afterEach(() => {
@@ -415,5 +416,151 @@ describe('MobileChatPage Task 运行中插话/排队与队列管理条', () => {
     await waitFor(() =>
       expect(chatQueueEdit).toHaveBeenCalledWith('dev-1', 'task-q-1', 'q-1', 2, 'cancel', undefined),
     )
+  })
+})
+
+describe('MobileChatComposer 待发附件缩略图灯箱与引用增强（AC-5 / AC-6）', () => {
+  it('待发附件含 previewUrl 时渲染缩略图、状态指示与移除按钮，点击弹出全屏灯箱', () => {
+    const onRemoveImage = vi.fn()
+    render(
+      <MobileChatComposer
+        testIdPrefix="mobile-bot"
+        draft=""
+        onDraftChange={vi.fn()}
+        placeholder="输入…"
+        textareaAriaLabel="输入"
+        online
+        isRunning={false}
+        canSteer={false}
+        canQueue={false}
+        images={[
+          {
+            id: 'img-ok',
+            name: 'chart.png',
+            status: 'ready',
+            previewUrl: 'blob:http://localhost/chart',
+            attachment: { kind: 'image', path: '/tmp/chart.png', mimeType: 'image/png' },
+          },
+          {
+            id: 'img-up',
+            name: 'uploading.png',
+            status: 'uploading',
+            previewUrl: 'blob:http://localhost/uploading',
+          },
+          {
+            id: 'img-err',
+            name: 'broken.png',
+            status: 'error',
+            previewUrl: 'blob:http://localhost/broken',
+            error: '上传失败',
+          },
+        ]}
+        onAddImages={vi.fn()}
+        onRemoveImage={onRemoveImage}
+        onSend={vi.fn(async () => true)}
+        onAbort={vi.fn()}
+      />,
+    )
+
+    expect(screen.getAllByTestId('mobile-bot-attach-thumb')).toHaveLength(3)
+    expect(screen.getByLabelText('上传中')).toBeInTheDocument()
+    expect(screen.getByLabelText('上传失败')).toBeInTheDocument()
+
+    // 点击缩略图弹出共享 MobileChatLightbox
+    fireEvent.click(screen.getByTestId('mobile-bot-attach-preview-img-ok'))
+    const lightbox = screen.getByTestId('mobile-chat-lightbox')
+    expect(lightbox).toHaveTextContent('chart.png')
+    fireEvent.click(screen.getByTestId('mobile-chat-lightbox-close'))
+    expect(screen.queryByTestId('mobile-chat-lightbox')).toBeNull()
+
+    // 移除附件
+    fireEvent.click(screen.getAllByRole('button', { name: '移除附件' })[0]!)
+    expect(onRemoveImage).toHaveBeenCalledWith('img-ok')
+  })
+
+  it('m-reply-bar 支持点击跳回原 seq，以及切换与解绑关联任务', () => {
+    const onJumpToReplySeq = vi.fn()
+    const onChangeReplyTask = vi.fn()
+    render(
+      <MobileChatComposer
+        testIdPrefix="mobile-bot"
+        draft=""
+        onDraftChange={vi.fn()}
+        placeholder="输入…"
+        textareaAriaLabel="输入"
+        online
+        isRunning={false}
+        canSteer={false}
+        canQueue={false}
+        replyTo={{
+          replyToSeq: 42,
+          quotedExcerpt: '任务已完成自检',
+          quotedRole: 'assistant',
+          taskRef: { chatId: 't-1', title: '任务一', projectPath: '/repo/a' },
+        }}
+        availableTasks={[
+          {
+            chatId: 't-1',
+            title: '任务一',
+            projectPath: '/repo/a',
+            engine: 'agy',
+            turnState: 'idle',
+            updatedAt: '2026-12-28T00:00:00Z',
+          },
+          {
+            chatId: 't-2',
+            title: '任务二',
+            projectPath: '/repo/b',
+            engine: 'agy',
+            turnState: 'running',
+            updatedAt: '2026-12-28T00:00:00Z',
+          },
+        ]}
+        onJumpToReplySeq={onJumpToReplySeq}
+        onChangeReplyTask={onChangeReplyTask}
+        onCancelReply={vi.fn()}
+        images={[]}
+        onAddImages={vi.fn()}
+        onRemoveImage={vi.fn()}
+        onSend={vi.fn(async () => true)}
+        onAbort={vi.fn()}
+      />,
+    )
+
+    // 点击主体触发跳回原 seq
+    fireEvent.click(screen.getByTestId('mobile-bot-reply-jump'))
+    expect(onJumpToReplySeq).toHaveBeenCalledWith(42)
+
+    // 打开任务切换抽屉并切换到任务二
+    fireEvent.click(screen.getByTestId('mobile-bot-reply-task-btn'))
+    expect(screen.getByTestId('mobile-bot-reply-task-sheet')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mobile-bot-reply-task-opt-t-2'))
+    expect(onChangeReplyTask).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 't-2', title: '任务二', projectPath: '/repo/b' }),
+    )
+
+    // 再次打开抽屉解绑关联任务
+    fireEvent.click(screen.getByTestId('mobile-bot-reply-task-btn'))
+    fireEvent.click(screen.getByTestId('mobile-bot-reply-task-unbind'))
+    expect(onChangeReplyTask).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('MobileChatMessageItem 透传 baseDir 与 onPreviewImage，点击相对路径 Markdown 图片弹出预览', async () => {
+    const loadImage = vi.fn(async () => 'blob:http://localhost/shot')
+    const onPreviewImage = vi.fn()
+    render(
+      <MobileChatMessageItem
+        item={{ id: 'm-1', kind: 'assistant', text: '截图如下：\n\n![架构图](docs/arch.png)', draft: false }}
+        deviceId="dev-1"
+        baseDir="/repo/demo"
+        loadImage={loadImage}
+        onPreviewImage={onPreviewImage}
+      />,
+    )
+
+    const img = await screen.findByRole('img', { name: '架构图' })
+    expect(loadImage).toHaveBeenCalledWith('/repo/demo/docs/arch.png', 'image/png')
+    fireEvent.click(img)
+    expect(onPreviewImage).toHaveBeenCalledWith('blob:http://localhost/shot', '/repo/demo/docs/arch.png')
   })
 })
