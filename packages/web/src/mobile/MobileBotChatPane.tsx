@@ -8,7 +8,7 @@ import type {
   HostAgentTaskRef,
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
-import { useEffect, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { memo, useEffect, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 
 import { loadChatImagePreview, type PendingChatImage } from '../components/chat/chatImages'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
@@ -323,8 +323,10 @@ export interface MobileBotChatPaneProps {
   ) => Promise<boolean>
 }
 
-/** 移动端 Bot 工作区对话分栏（复用桌面端 `HostAgentMessageList` 并依托 200% 横向轨道常驻保活滚动位置与草稿）。 */
-export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
+/** 移动端 Bot 工作区对话分栏（复用桌面端 `HostAgentMessageList` 并依托横向轨道常驻保活滚动位置与草稿）。 */
+export const MobileBotChatPane = memo(function MobileBotChatPane(
+  props: MobileBotChatPaneProps,
+): ReactNode {
   const {
     paneClassName,
     botLabel,
@@ -418,4 +420,4 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
       />
     </div>
   )
-}
+})

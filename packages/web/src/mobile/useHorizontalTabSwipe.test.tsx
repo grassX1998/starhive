@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useHorizontalTabSwipe } from './useHorizontalTabSwipe'
@@ -268,5 +268,184 @@ describe('useHorizontalTabSwipe', () => {
     fireEvent.mouseMove(window, { clientX: 200, clientY: 200 })
     fireEvent.mouseUp(window, { clientX: 200, clientY: 200 })
     expect(onSwitch).not.toHaveBeenCalled()
+  })
+})
+
+function TrackSwipeHarness({
+  initialTab = 'chat',
+  onRender,
+}: {
+  initialTab?: TabId
+  onRender?: () => void
+}): ReactNode {
+  onRender?.()
+  const [tab, setTab] = useState<TabId>(initialTab)
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const swipe = useHorizontalTabSwipe({
+    tabs: TABS,
+    activeTab: tab,
+    onChangeTab: setTab,
+    trackMode: true,
+    viewportRef,
+    trackRef,
+    edgeGuardPx: 0,
+    rightEdgeGuardPx: 24,
+  })
+
+  return (
+    <div
+      ref={el => {
+        viewportRef.current = el
+        if (el) Object.defineProperty(el, 'clientWidth', { configurable: true, value: 338 })
+      }}
+      data-testid="track-viewport"
+      {...swipe.bind}
+    >
+      <div
+        ref={trackRef}
+        data-testid="track-el"
+        style={{ transform: swipe.trackTransform }}
+      />
+      <div
+        ref={swipe.edgeHandleRef}
+        data-testid="track-edge-handle"
+        {...swipe.edgeBackBind}
+      />
+      <div data-testid="track-active-tab">{tab}</div>
+      <div data-testid="track-drag-dir">{swipe.dragDirection ?? 'none'}</div>
+    </div>
+  )
+}
+
+describe('useHorizontalTabSwipe trackMode 跟手与性能契约', () => {
+  it('锁轴重锚 lockX 消除起手突跳，且拖拽期间 20 次 touchmove 零 React 重渲染并直写 DOM transform', () => {
+    const rafStub = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(cb => {
+        cb(performance.now())
+        return 1
+      })
+    const onRender = vi.fn()
+    render(<TrackSwipeHarness initialTab="chat" onRender={onRender} />)
+    const viewport = screen.getByTestId('track-viewport')
+    const track = screen.getByTestId('track-el')
+
+    fireEvent.touchStart(viewport, { touches: [touchPoint(260, 200)] })
+    // 跨过 6px 死区锁轴瞬间，lockX = 252，首帧视觉偏移为 0px（无突跳）
+    fireEvent.touchMove(viewport, { touches: [touchPoint(252, 200)] })
+    expect(track.style.transform).toMatch(/^translate3d\(0px, 0(?:px)?, 0(?:px)?\)$/)
+    expect(screen.getByTestId('track-drag-dir')).toHaveTextContent('left')
+
+    const rendersAfterLock = onRender.mock.calls.length
+    for (let i = 1; i <= 20; i++) {
+      vi.advanceTimersByTime(8)
+      fireEvent.touchMove(viewport, { touches: [touchPoint(252 - i * 4, 200)] })
+    }
+    // 20 帧拖拽期间零额外 React 重渲染，DOM transform 1:1 实时跟手
+    expect(onRender.mock.calls.length).toBe(rendersAfterLock)
+    expect(track.style.transform).toMatch(/^translate3d\(-80px, 0(?:px)?, 0(?:px)?\)$/)
+
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(172, 200)] })
+    rafStub.mockRestore()
+  })
+
+  it.each([
+    { name: '40° 斜滑（dx=-12, dy=10）成功锁水平轴并可切换', lockX: 248, lockY: 210, endX: 110, expected: 'display' as TabId },
+    { name: '陡纵滑（dx=-6, dy=18）仍判垂直轴退出不切换', lockX: 254, lockY: 218, endX: 110, expected: 'chat' as TabId },
+  ])('斜滑容错：$name', ({ lockX, lockY, endX, expected }) => {
+    render(<TrackSwipeHarness initialTab="chat" />)
+    const viewport = screen.getByTestId('track-viewport')
+    fireEvent.touchStart(viewport, { touches: [touchPoint(260, 200)] })
+    vi.advanceTimersByTime(16)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(lockX, lockY)] })
+    vi.advanceTimersByTime(40)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(endX, lockY)] })
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(endX, lockY)] })
+    expect(screen.getByTestId('track-active-tab')).toHaveTextContent(expected)
+  })
+
+  it('末段 80ms 瞬时速度窗口：按住停顿 300ms 后短快拂可切换，拖过阈值后反向拉回则取消切换', () => {
+    // 1. 按住停顿 300ms 后 50ms 内轻拂 36px（vEnd = 0.72 px/ms >= 0.32）→ 成功切换
+    render(<TrackSwipeHarness initialTab="chat" />)
+    const viewport = screen.getByTestId('track-viewport')
+    fireEvent.touchStart(viewport, { touches: [touchPoint(260, 200)] })
+    vi.advanceTimersByTime(16)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(252, 200)] }) // lockX=252
+    vi.advanceTimersByTime(300) // 按住停顿
+    fireEvent.touchMove(viewport, { touches: [touchPoint(252, 200)] })
+    vi.advanceTimersByTime(50)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(216, 200)] }) // visualDx=-36, vEnd=-0.72
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(216, 200)] })
+    expect(screen.getByTestId('track-active-tab')).toHaveTextContent('display')
+
+    // 2. 在 display 页右滑 125px（已超 30%≈101px），但松手前 40ms 反向左拉 24px（vEnd=-0.6）→ 取消切换回弹
+    fireEvent.touchStart(viewport, { touches: [touchPoint(80, 200)] })
+    vi.advanceTimersByTime(16)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(88, 200)] }) // lockX=88
+    vi.advanceTimersByTime(120)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(213, 200)] }) // visualDx=+125
+    vi.advanceTimersByTime(40)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(189, 200)] }) // 反向左拉 24px
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(189, 200)] })
+    expect(screen.getByTestId('track-active-tab')).toHaveTextContent('display')
+  })
+
+  it('原生非 passive touchmove 锁水平轴后调用 preventDefault，首槽右滑施加非线性橡皮筋阻尼，把手右滑即刻跟手', () => {
+    const rafStub = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(cb => {
+        cb(performance.now())
+        return 1
+      })
+    render(<TrackSwipeHarness initialTab="chat" />)
+    const viewport = screen.getByTestId('track-viewport')
+    const track = screen.getByTestId('track-el')
+
+    fireEvent.touchStart(viewport, { touches: [touchPoint(120, 200)] })
+    // 死区内不阻止默认行为
+    const undecidedEv = new Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(undecidedEv, 'touches', { value: [touchPoint(122, 200)] })
+    act(() => {
+      viewport.dispatchEvent(undecidedEv)
+    })
+    expect(undecidedEv.defaultPrevented).toBe(false)
+
+    // 锁水平轴后调用 preventDefault，并验证首槽右滑橡皮筋非线性阻尼（< 0.28 * 338 ≈ 94.6px）
+    const lockEv = new Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(lockEv, 'touches', { value: [touchPoint(128, 200)] })
+    act(() => {
+      viewport.dispatchEvent(lockEv)
+    })
+    expect(lockEv.defaultPrevented).toBe(true)
+
+    fireEvent.touchMove(viewport, { touches: [touchPoint(328, 200)] }) // visualDx=+200
+    const match = /translate3d\(([\d.-]+)px/.exec(track.style.transform)
+    expect(match).not.toBeNull()
+    const rubberPx = Number(match![1])
+    expect(rubberPx).toBeGreaterThan(20)
+    expect(rubberPx).toBeLessThan(95)
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(328, 200)] })
+
+    // 切到 display 后测试槽 2 左侧把手原生非 passive 跟手右滑切回 chat
+    fireEvent.touchStart(viewport, { touches: [touchPoint(260, 200)] })
+    fireEvent.touchMove(viewport, { touches: [touchPoint(252, 200)] })
+    vi.advanceTimersByTime(60)
+    fireEvent.touchMove(viewport, { touches: [touchPoint(120, 200)] })
+    fireEvent.touchEnd(viewport, { changedTouches: [touchPoint(120, 200)] })
+    expect(screen.getByTestId('track-active-tab')).toHaveTextContent('display')
+
+    const handle = screen.getByTestId('track-edge-handle')
+    fireEvent.touchStart(handle, { touches: [touchPoint(60, 200)] })
+    const handleMoveEv = new Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(handleMoveEv, 'touches', { value: [touchPoint(190, 200)] })
+    act(() => {
+      handle.dispatchEvent(handleMoveEv)
+    })
+    expect(handleMoveEv.defaultPrevented).toBe(true)
+    fireEvent.touchEnd(handle, { changedTouches: [touchPoint(190, 200)] })
+    expect(screen.getByTestId('track-active-tab')).toHaveTextContent('chat')
+
+    rafStub.mockRestore()
   })
 })
