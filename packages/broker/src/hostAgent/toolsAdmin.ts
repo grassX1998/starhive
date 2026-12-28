@@ -35,13 +35,12 @@ export function buildAdminControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'list_projects',
-      description: '列出本机、指定设备或全集群（deviceId="*"）已托管项目。',
+      description: 'List projects (deviceId="*" for cluster).',
       inputSchema: {
         type: 'object',
         properties: {
-          deviceId: { type: 'string', description: '省略本机，"*" 全集群' },
+          deviceId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -67,20 +66,19 @@ export function buildAdminControlTools(
     },
     {
       name: 'register_project',
-      description: '将白名单内目录注册为托管项目（可选建目录/脚手架/初始化 Git）。',
+      description: 'Register allowlisted dir as project.',
       inputSchema: {
         type: 'object',
         required: ['projectPath'],
         properties: {
           deviceId: { type: 'string' },
-          projectPath: { type: 'string', description: '白名单内绝对路径或 ~/...' },
+          projectPath: { type: 'string' },
           name: { type: 'string' },
           createDir: { type: 'boolean' },
           initGit: { type: 'boolean' },
-          scaffold: { type: 'boolean', description: '生成 README/.gitignore' },
+          scaffold: { type: 'boolean' },
           description: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -129,8 +127,8 @@ export function buildAdminControlTools(
   tools.push(
     {
       name: 'list_skill_sources',
-      description: '查看 Workspace Skills Git 订阅源列表。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'List Skills Git sources.',
+      inputSchema: { type: 'object', properties: {} },
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async () => {
@@ -143,26 +141,25 @@ export function buildAdminControlTools(
     },
     {
       name: 'manage_skill_source',
-      description: '管理 Skills Git 订阅源（upsert/sync/delete）。',
+      description: 'Manage Skills source (sync/delete need sourceId).',
       inputSchema: {
         type: 'object',
         required: ['action'],
         properties: {
           action: { type: 'string', enum: ['upsert', 'sync', 'delete'] },
-          sourceId: { type: 'string', description: 'sync/delete 必填' },
+          sourceId: { type: 'string' },
           id: { type: 'string' },
           name: { type: 'string' },
           repoUrl: { type: 'string' },
           branch: { type: 'string' },
-          subdir: { type: 'string', description: '默认 skills' },
+          subdir: { type: 'string' },
           authType: { type: 'string', enum: ['ssh', 'token'] },
           tokenSecretId: { type: 'string' },
           enabled: { type: 'boolean' },
-          defaultEngines: { type: 'object', description: '引擎名->布尔映射' },
-          autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080，null/0 关闭' },
+          defaultEngines: { type: 'object', description: 'engine->bool' },
+          autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080, 0/null off' },
           syncNow: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

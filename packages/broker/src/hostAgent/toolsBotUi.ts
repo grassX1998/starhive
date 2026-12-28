@@ -105,8 +105,8 @@ export function buildBotUiTools(backend: {
   return [
     {
       name: 'bot_ui_list',
-      description: '列出 Bot 自定义页面清单与 rev。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'List Bot UI pages.',
+      inputSchema: { type: 'object', properties: {} },
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async () => {
@@ -119,14 +119,13 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_read',
-      description: '读取 Bot UI 工作区 ui/ 或 data/ 文件（≤256KiB）。',
+      description: 'Read Bot UI ui/ or data/ file (<=256KiB).',
       inputSchema: {
         type: 'object',
         required: ['path'],
         properties: {
-          path: { type: 'string', description: '如 ui/pages.json、data/metrics.json' },
+          path: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -142,16 +141,12 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_history',
-      description: '查看 Bot UI 工作区 Git 快照历史。',
+      description: 'Bot UI Git history.',
       inputSchema: {
         type: 'object',
         properties: {
-          limit: {
-            type: 'number',
-            description: `默认 ${BOT_UI_TOOL_DEFAULT_HISTORY_LIMIT}，上限 ${BOT_UI_TOOL_MAX_HISTORY_LIMIT}`,
-          },
+          limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -165,15 +160,15 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_write_page',
-      description: '写入/更新 Bot 自定义页面并提交推送（禁止 pageId="overview"）。',
+      description: 'Write Bot UI page & push (not overview; files rel ui/<pageId>/).',
       inputSchema: {
         type: 'object',
         required: ['pageId', 'files'],
         properties: {
-          pageId: { type: 'string', description: '/^[a-z0-9][a-z0-9-]{0,47}$/，禁 overview' },
+          pageId: { type: 'string' },
           title: { type: 'string' },
           icon: { type: 'string' },
-          entry: { type: 'string', description: '默认 index.html' },
+          entry: { type: 'string' },
           order: { type: 'number' },
           pinned: { type: 'boolean' },
           badgeDataKey: { type: 'string' },
@@ -181,11 +176,9 @@ export function buildBotUiTools(backend: {
           files: {
             type: 'object',
             additionalProperties: { type: 'string' },
-            description: '相对 ui/<pageId>/ 的文件映射',
           },
           message: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -226,7 +219,7 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_manage_tabs',
-      description: '调整 Bot 自定义页面 Tab 清单并推送（pages/updates 二选一）。',
+      description: 'Update Bot UI tabs (pages or updates).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -245,12 +238,10 @@ export function buildBotUiTools(backend: {
                 badgeDataKey: { type: ['string', 'null'] },
                 dataSubscriptions: { type: ['array', 'null'], items: { type: 'string' } },
               },
-              additionalProperties: false,
             },
           },
           message: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -271,12 +262,11 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_delete_page',
-      description: '删除 Bot 自定义页面（禁删 "overview"）。',
+      description: 'Delete Bot UI page (not overview).',
       inputSchema: {
         type: 'object',
         required: ['pageId'],
         properties: { pageId: { type: 'string' } },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -294,16 +284,15 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_write_data',
-      description: '写入 data/*.{json,md,csv,txt}（≤1MiB）并推送刷新。',
+      description: 'Write data/*.{json,md,csv,txt} (<=1MiB).',
       inputSchema: {
         type: 'object',
         required: ['key', 'content'],
         properties: {
-          key: { type: 'string', description: '如 metrics.json' },
+          key: { type: 'string' },
           content: { type: 'string' },
           message: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -322,14 +311,13 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'bot_ui_rollback',
-      description: '将 Bot UI 工作区回滚至指定 commit 或 lastKnownGoodCommit。',
+      description: 'Rollback Bot UI to commit/lastKnownGood.',
       inputSchema: {
         type: 'object',
         properties: {
           commit: { type: 'string' },
           toLastKnownGood: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -359,17 +347,16 @@ export function buildBotUiTools(backend: {
     },
     {
       name: 'create_bot_ui_task',
-      description: '在 Bot UI 工作区派发 Coding Agent 开发自定义页面。',
+      description: 'Dispatch coding task in Bot UI.',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
           title: { type: 'string' },
-          prompt: { type: 'string', description: '页面目标、数据契约与验收' },
+          prompt: { type: 'string' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

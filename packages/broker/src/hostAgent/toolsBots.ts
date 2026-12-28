@@ -26,13 +26,12 @@ export function buildBotCollaborationTools(
   if (backend.listBots !== undefined) {
     tools.push({
       name: 'list_bots',
-      description: '列出集群可用 Bot、职责、Scope 与在线态。',
+      description: 'List cluster bots & status.',
       inputSchema: {
         type: 'object',
         properties: {
           kind: { type: 'string', enum: ['starhive', 'scenario'] },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -52,7 +51,7 @@ export function buildBotCollaborationTools(
   if (options.isRemoteDelegatedTurn !== true && backend.delegateToBot !== undefined) {
     tools.push({
       name: 'delegate_to_bot',
-      description: '转发需求给指定 Bot 执行（默认 async 回调，可选 sync）。',
+      description: 'Delegate to bot (default async, or sync).',
       inputSchema: {
         type: 'object',
         required: ['botId', 'instruction'],
@@ -60,9 +59,8 @@ export function buildBotCollaborationTools(
           botId: { type: 'string' },
           instruction: { type: 'string' },
           context: { type: 'string' },
-          mode: { type: 'string', enum: ['async', 'sync'], description: '默认 async' },
+          mode: { type: 'string', enum: ['async', 'sync'] },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

@@ -104,7 +104,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
     {
       name: 'upsert_task_trigger',
       description:
-        '创建/更新 Task 触发器（timer/task_event/task_barrier；user Turn 直挂确定性动作，复杂多阶段改走 Mission；event Turn 仅 wake_bot）。',
+        'Upsert trigger (user: action; event: wake_bot; multi-stage: Mission).',
       inputSchema: {
         type: 'object',
         required: ['name', 'when', 'then'],
@@ -138,11 +138,10 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
               },
             },
           },
-          expiresInHours: { type: 'number', description: '默认 168' },
+          expiresInHours: { type: 'number' },
           onExpire: { type: 'string', enum: ['silent', 'wake_bot'] },
           idempotencyKey: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -181,16 +180,15 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'list_task_triggers',
-      description: '列出 Task 联动/延迟触发器。',
+      description: 'List triggers (includeRecentRuns: last 5).',
       inputSchema: {
         type: 'object',
         properties: {
           status: { type: 'string', enum: [...TASK_TRIGGER_STATUSES, 'all'] },
           chatId: { type: 'string' },
-          limit: { type: 'number', description: '默认 30' },
-          includeRecentRuns: { type: 'boolean', description: '默认 false，true 附带最近 5 条执行记录' },
+          limit: { type: 'number' },
+          includeRecentRuns: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -222,7 +220,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'cancel_task_trigger',
-      description: '按 triggerId 或 chatId 取消挂起触发器。',
+      description: 'Cancel triggers by triggerId/chatId.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -230,7 +228,6 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           chatId: { type: 'string' },
           reason: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: false,

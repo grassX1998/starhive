@@ -25,7 +25,6 @@ import type { HostToolDefinition } from './types.js'
 
 const DELIVERY_OVERRIDE_SCHEMA = {
   type: 'object',
-  description: 'PR 交付策略覆写',
   properties: {
     mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
     autoMerge: { type: 'boolean' },
@@ -33,7 +32,6 @@ const DELIVERY_OVERRIDE_SCHEMA = {
     autoFixConflict: { type: 'boolean' },
     draft: { type: 'boolean' },
   },
-  additionalProperties: false,
 } as const
 
 function parseDeliveryOverride(
@@ -99,7 +97,7 @@ export function buildScopedControlTools(
   return [
     {
       name: 'create_task',
-      description: '在托管项目创建并派发 Task。',
+      description: 'Dispatch task in managed project.',
       inputSchema: {
         type: 'object',
         required: ['projectPath', 'title', 'prompt'],
@@ -107,32 +105,26 @@ export function buildScopedControlTools(
           deviceId: { type: 'string' },
           projectPath: { type: 'string' },
           title: { type: 'string' },
-          prompt: { type: 'string', description: '目标、约束与验证标准' },
+          prompt: { type: 'string' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
-          workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'], description: '默认 auto' },
+          workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
           allowSharedInplace: { type: 'boolean' },
-          autoMergeLocal: { type: 'boolean', description: '纯本地 Git 自动合并' },
-          autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
+          autoMergeLocal: { type: 'boolean' },
+          autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
           deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
-          taskIntent: {
-            type: 'string',
-            enum: [...TASK_INTENTS],
-            description: 'execute(默认)|plan(只读方案)|explore(只读调研)|ops(运维)',
-          },
+          taskIntent: { type: 'string', enum: [...TASK_INTENTS] },
           recyclePolicy: { type: 'string', enum: [...TASK_RECYCLE_POLICIES] },
           notifyOn: {
             type: 'string',
             enum: ['terminal', 'every_turn', 'silent'],
-            description: '默认 terminal',
           },
           idempotencyKey: { type: 'string' },
-          ideaId: { type: 'string', description: '关联 Idea ID' },
+          ideaId: { type: 'string' },
           blueprintRef: BLUEPRINT_REF_TOOL_SCHEMA,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: 'l0_guarded',
@@ -211,20 +203,19 @@ export function buildScopedControlTools(
     },
     {
       name: 'create_device_task',
-      description: '在隐藏系统工作区派发设备运维 Task（ops 原地共享）。',
+      description: 'Dispatch ops task in device workspace.',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
           deviceId: { type: 'string' },
           title: { type: 'string' },
-          prompt: { type: 'string', description: '目标、约束与验证标准' },
+          prompt: { type: 'string' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -252,7 +243,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'send_to_task',
-      description: '向指定任务发送补充或纠偏指令。',
+      description: 'Send follow-up/steer to task.',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'text'],
@@ -264,15 +255,14 @@ export function buildScopedControlTools(
           taskIntent: {
             type: 'string',
             enum: [...TASK_INTENTS],
-            description: '热切阶段（Git inplace 转 execute 须用 promote_task_workspace）',
+            description: 'inplace->execute: use promote_task_workspace',
           },
           notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
           authorizeMissionStart: {
             type: 'boolean',
-            description: '仅 user Turn 顶层 Plan Task：授权免审批启动 Mission',
+            description: 'user Plan: auto-start Mission',
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: 'l0_guarded',
@@ -320,7 +310,7 @@ export function buildScopedControlTools(
       ? ([
           {
             name: 'promote_task_workspace',
-            description: '将只读 explore/plan 任务原地晋升至隔离 Worktree/副本并切入 execute。',
+            description: 'Promote explore/plan task to worktree/copy (execute).',
             inputSchema: {
               type: 'object',
               required: ['chatId'],
@@ -330,14 +320,13 @@ export function buildScopedControlTools(
                 targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'] },
                 baseRef: { type: 'string' },
                 branch: { type: 'string' },
-                fetchRemote: { type: 'boolean', description: '默认 true' },
+                fetchRemote: { type: 'boolean' },
                 deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
                 notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
-                carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'], description: '脏目录策略：patch迁移/drop丢弃' },
-                handoffNotes: { type: 'string', description: '置顶交接约束' },
-                message: { type: 'string', description: '晋升后立即下发的指令' },
+                carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'] },
+                handoffNotes: { type: 'string' },
+                message: { type: 'string', description: 'post-promote prompt' },
               },
-              additionalProperties: false,
             },
             resultKind: 'mutation',
             allowInEventTurn: false,
@@ -382,7 +371,7 @@ export function buildScopedControlTools(
       : []),
     {
       name: 'stop_task',
-      description: '中断运行中的任务。',
+      description: 'Abort task.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -390,7 +379,6 @@ export function buildScopedControlTools(
           deviceId: { type: 'string' },
           chatId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -406,7 +394,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'archive_task',
-      description: '归档并回收已完成 Task（默认校验合并门禁）。',
+      description: 'Archive task (merge gate; force user-only).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -415,7 +403,6 @@ export function buildScopedControlTools(
           chatId: { type: 'string' },
           force: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -446,7 +433,7 @@ export function buildScopedControlTools(
     ...buildWorkspaceControlTools(scope, backend, options),
     {
       name: 'answer_task_decision',
-      description: '代提交阻塞任务的回答或审批（once/session/reject）。',
+      description: 'Submit answer/approval for blocked task.',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'kind', 'requestId'],
@@ -456,10 +443,9 @@ export function buildScopedControlTools(
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: { type: 'object', description: '问题 key -> 答案' },
+          answers: { type: 'object', description: 'key->answer' },
           note: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -517,7 +503,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'set_task_confirmation_state',
-      description: '登记或消解任务待确认状态。',
+      description: 'Set task confirmation state.',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'state'],
@@ -539,16 +525,14 @@ export function buildScopedControlTools(
           summary: { type: 'string' },
           recommendedAction: {
             type: 'object',
-            description: '快捷确认按钮（ci_or_error/decision_needed 或污点任务自动剥离）',
+            description: 'quick-confirm (stripped on error/taint)',
             required: ['label', 'prompt'],
             properties: {
-              label: { type: 'string', description: '1..24字' },
-              prompt: { type: 'string', description: '1..400字' },
+              label: { type: 'string' },
+              prompt: { type: 'string' },
             },
-            additionalProperties: false,
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
