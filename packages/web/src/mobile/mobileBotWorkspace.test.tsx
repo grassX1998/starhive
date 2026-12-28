@@ -128,16 +128,38 @@ function createMockConnection(options?: {
   const interruptChat = vi.fn(async () => undefined)
   const readFileBytes = vi.fn(async () => new Uint8Array([137, 80, 78, 71]))
   const upsertIdea = vi.fn(async (botId: string, payload: Record<string, unknown>) => {
+    const now = Date.now()
+    if (typeof payload.id === 'string') {
+      const list = ideasStore[botId] ?? []
+      ideasStore[botId] = list.map(item =>
+        item.id === payload.id
+          ? {
+              ...item,
+              ...(typeof payload.title === 'string' ? { title: payload.title } : {}),
+              ...(typeof payload.notes === 'string' ? { notes: payload.notes } : {}),
+              ...(payload.priority !== undefined
+                ? { priority: payload.priority as 'p0' | 'p1' | 'p2' }
+                : {}),
+              ...(payload.status !== undefined
+                ? { status: payload.status as BotIdeaItem['status'] }
+                : {}),
+              updatedAt: now,
+            }
+          : item,
+      )
+      const updated = ideasStore[botId]!.find(i => i.id === payload.id)!
+      return { idea: updated, ideas: ideasStore[botId]! }
+    }
     const idea: BotIdeaItem = {
-      id: `idea-${Date.now()}`,
+      id: `idea-${now}`,
       title: String(payload.title ?? ''),
       ...(typeof payload.notes === 'string' ? { notes: payload.notes } : {}),
       priority: (payload.priority as 'p0' | 'p1' | 'p2') ?? 'p1',
       status: 'backlog',
       ...(typeof payload.projectPath === 'string' ? { projectPath: payload.projectPath } : {}),
       ...(typeof payload.deviceId === 'string' ? { deviceId: payload.deviceId } : {}),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     }
     ideasStore[botId] = [idea, ...(ideasStore[botId] ?? [])]
     return { idea, ideas: ideasStore[botId]! }
@@ -1679,5 +1701,136 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       clientMessageId: expect.any(String),
     })
     await waitFor(() => expect(continueBtn.textContent).toBe('已排队'))
+  })
+
+  it('移动端 Idea List 分层过滤：转调研推送后移入默认折叠历史区、支持历史跳转与 promoting 退回待调研', async () => {
+    const now = Date.now()
+    const backlogIdea: BotIdeaItem = {
+      id: 'idea-backlog-1',
+      title: '移动端分层过滤测试条目',
+      priority: 'p0',
+      status: 'backlog',
+      projectPath: '/Users/dev/starhive',
+      deviceId: 'dev-1',
+      createdAt: now,
+      updatedAt: now,
+    }
+    const promotingIdea: BotIdeaItem = {
+      id: 'idea-promoting-1',
+      title: '排队派发中的条目',
+      priority: 'p1',
+      status: 'promoting',
+      promotingAt: now - 5_000,
+      createdAt: now - 10_000,
+      updatedAt: now - 5_000,
+    }
+    const archivedIdea: BotIdeaItem = {
+      id: 'idea-archived-1',
+      title: '历史归档条目',
+      priority: 'p2',
+      status: 'archived',
+      createdAt: now - 20_000,
+      updatedAt: now - 20_000,
+    }
+
+    const { conn, emitEvent, upsertIdea, promoteToTask } = createMockConnection({
+      ideasByBot: { 'bot-alpha': [backlogIdea, promotingIdea, archivedIdea] },
+    })
+    promoteToTask.mockImplementationOnce(async (_botId: string, ideaId: string) => ({
+      accepted: true,
+      idea: { ...backlogIdea, id: ideaId, status: 'promoting' as const, promotingAt: Date.now() },
+    }))
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={now}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+
+    // 折叠态计数只统计待调研（backlog + promoting = 2）
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bot-overview-ideas-count')).toHaveTextContent('待调研 2')
+    })
+
+    // 展开 Idea List：顶部仅显示 inbox，历史条目在默认折叠的「已转 / 归档 (1)」中
+    fireEvent.click(screen.getByTestId('mobile-bot-overview-ideas-toggle'))
+    expect(screen.getByTestId('mobile-idea-card-idea-backlog-1')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-idea-card-idea-promoting-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-idea-card-idea-archived-1')).toBeNull()
+    expect(screen.getByTestId('mobile-bot-ideas-history-toggle')).toHaveTextContent(
+      '已转 / 归档 (1)',
+    )
+    expect(screen.queryByTestId('mobile-bot-ideas-history-list')).toBeNull()
+
+    // promoting 条目支持点击「退回待调研」恢复为 backlog
+    fireEvent.click(screen.getByTestId('mobile-idea-revert-idea-promoting-1'))
+    await waitFor(() => {
+      expect(upsertIdea).toHaveBeenCalledWith('bot-alpha', {
+        id: 'idea-promoting-1',
+        status: 'backlog',
+      })
+      expect(screen.getByTestId('mobile-idea-promote-idea-promoting-1')).toBeInTheDocument()
+    })
+
+    // 点击「一键转调研」后收到 ideas_changed(promoted) 推送 -> 立即从顶部待调研移入默认折叠的历史区
+    fireEvent.click(screen.getByTestId('mobile-idea-promote-idea-backlog-1'))
+    await waitFor(() => expect(promoteToTask).toHaveBeenCalledWith('bot-alpha', 'idea-backlog-1'))
+
+    const promotedIdea: BotIdeaItem = {
+      ...backlogIdea,
+      status: 'promoted',
+      linkedTaskChatId: 'task-research-promoted-1',
+      linkedTaskDeviceId: 'dev-1',
+      promotedAt: Date.now(),
+    }
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        hostDeviceId: 'dev-1',
+        event: {
+          type: 'ideas_changed',
+          ideas: [promotedIdea, { ...promotingIdea, status: 'backlog' }, archivedIdea],
+          updatedAt: Date.now(),
+        },
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bot-overview-ideas-count')).toHaveTextContent('待调研 1')
+      expect(screen.queryByTestId('mobile-idea-card-idea-backlog-1')).toBeNull()
+      expect(screen.getByTestId('mobile-bot-ideas-history-toggle')).toHaveTextContent(
+        '已转 / 归档 (2)',
+      )
+    })
+
+    // 展开「已转 / 归档」后可看到已转条目并点击「查看调研 Task →」跳转
+    fireEvent.click(screen.getByTestId('mobile-bot-ideas-history-toggle'))
+    expect(screen.getByTestId('mobile-bot-ideas-history-list')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-idea-card-idea-backlog-1')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-idea-card-idea-archived-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('mobile-idea-open-task-idea-backlog-1'))
+    expect(await screen.findByTestId('mobile-chat-page')).toBeInTheDocument()
   })
 })

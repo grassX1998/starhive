@@ -103,11 +103,13 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
   const { bot, devices, projects, online, canWrite, ideasState, flows, flowRuns } = props
   const [projectsExpanded, setProjectsExpanded] = useState(false)
   const [ideasExpanded, setIdeasExpanded] = useState(false)
+  const [ideaHistoryExpanded, setIdeaHistoryExpanded] = useState(false)
   const [flowsExpanded, setFlowsExpanded] = useState(false)
 
   useEffect(() => {
     setProjectsExpanded(false)
     setIdeasExpanded(false)
+    setIdeaHistoryExpanded(false)
     setFlowsExpanded(false)
   }, [bot.id])
 
@@ -116,15 +118,108 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
     [bot.hostDeviceId, devices],
   )
 
-  const backlogIdeaCount = useMemo(
-    () => ideasState.ideas.filter(i => i.status === 'backlog' || i.status === 'promoting').length,
+  const inboxIdeas = useMemo(
+    () => ideasState.ideas.filter(i => i.status === 'backlog' || i.status === 'promoting'),
     [ideasState.ideas],
   )
+
+  const historyIdeas = useMemo(
+    () => ideasState.ideas.filter(i => i.status === 'promoted' || i.status === 'archived'),
+    [ideasState.ideas],
+  )
+
+  const backlogIdeaCount = inboxIdeas.length
 
   const enabledFlowsCount = useMemo(
     () => flows.filter(f => f.enabled).length,
     [flows],
   )
+
+  const renderIdeaCard = (idea: BotIdeaItem, isHistory: boolean): ReactNode => {
+    const promoting = ideasState.promotingIds.has(idea.id) || idea.status === 'promoting'
+    const canPromote = idea.status === 'backlog' && canWrite && online && !promoting
+    const cardClass = isHistory
+      ? 'm-card m-card-archived'
+      : `m-card${idea.priority === 'p0' ? ' urgent' : ''}`
+    const hasActions =
+      idea.status === 'backlog' ||
+      idea.status === 'promoting' ||
+      idea.linkedTaskChatId !== undefined
+    return (
+      <div
+        key={idea.id}
+        className={cardClass}
+        style={{ cursor: 'default' }}
+        data-testid={`mobile-idea-card-${idea.id}`}
+        data-idea-status={idea.status}
+      >
+        <div className="m-card-row">
+          <span className={`m-priority-tag ${idea.priority}`}>
+            {PRIORITY_LABELS[idea.priority]}
+          </span>
+          <span className="m-card-title">{idea.title}</span>
+          <span className="muted small">{ideaStatusLabel(idea.status)}</span>
+        </div>
+        {idea.notes ? (
+          <div className="small muted" style={{ whiteSpace: 'pre-wrap' }}>
+            {idea.notes}
+          </div>
+        ) : null}
+        {idea.projectPath ? (
+          <div className="m-card-meta">
+            <span>📁 {basename(idea.projectPath)}</span>
+          </div>
+        ) : null}
+        {(idea.images?.length ?? 0) > 0 ? (
+          <BotIdeaImageStrip
+            images={idea.images!}
+            {...(props.loadIdeaImage !== undefined ? { loadImage: props.loadIdeaImage } : {})}
+            onOpenLightbox={(items, index) => props.onOpenIdeaLightbox?.(items, index)}
+          />
+        ) : null}
+        {hasActions ? (
+          <div className="m-inline-actions">
+            {idea.status === 'backlog' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid={`mobile-idea-promote-${idea.id}`}
+                loading={promoting}
+                disabled={!canPromote}
+                onClick={() => void props.onPromoteIdea(idea)}
+              >
+                🚀 一键转调研
+              </Button>
+            ) : idea.status === 'promoting' ? (
+              <Button
+                size="sm"
+                data-testid={`mobile-idea-revert-${idea.id}`}
+                disabled={!canWrite || !online}
+                onClick={() => void ideasState.upsertIdea({ id: idea.id, status: 'backlog' })}
+              >
+                退回待调研
+              </Button>
+            ) : null}
+            {idea.linkedTaskChatId !== undefined ? (
+              <Button
+                size="sm"
+                data-testid={`mobile-idea-open-task-${idea.id}`}
+                onClick={() =>
+                  props.onOpenTask(
+                    idea.linkedTaskChatId!,
+                    idea.projectPath,
+                    idea.linkedTaskDeviceId ?? idea.deviceId ?? bot.hostDeviceId,
+                  )
+                }
+              >
+                查看调研 Task →
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <div className="m-overview-stack" data-testid="mobile-bot-section-overview">
@@ -268,78 +363,40 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
               </div>
             ) : null}
 
-            {ideasState.ideas.length === 0 ? (
-              <div className="muted small m-overview-empty">
-                {ideasState.loading ? '正在加载 Idea…' : '暂无随手记 Idea，点击右侧「+ 随手记」快速记录。'}
+            {inboxIdeas.length === 0 ? (
+              <div className="muted small m-overview-empty" data-testid="mobile-bot-ideas-empty">
+                {ideasState.loading && ideasState.ideas.length === 0
+                  ? '正在加载 Idea…'
+                  : '暂无待调研 Idea，点击右侧「+ 随手记」快速记录。'}
               </div>
             ) : (
-              ideasState.ideas.map(idea => {
-                const promoting = ideasState.promotingIds.has(idea.id) || idea.status === 'promoting'
-                const canPromote = idea.status === 'backlog' && canWrite && online && !promoting
-                return (
-                  <div
-                    key={idea.id}
-                    className={`m-card${idea.priority === 'p0' ? ' urgent' : ''}`}
-                    style={{ cursor: 'default' }}
-                    data-testid={`mobile-idea-card-${idea.id}`}
-                  >
-                    <div className="m-card-row">
-                      <span className={`m-priority-tag ${idea.priority}`}>
-                        {PRIORITY_LABELS[idea.priority]}
-                      </span>
-                      <span className="m-card-title">{idea.title}</span>
-                      <span className="muted small">{ideaStatusLabel(idea.status)}</span>
-                    </div>
-                    {idea.notes ? (
-                      <div className="small muted" style={{ whiteSpace: 'pre-wrap' }}>
-                        {idea.notes}
-                      </div>
-                    ) : null}
-                    {idea.projectPath ? (
-                      <div className="m-card-meta">
-                        <span>📁 {basename(idea.projectPath)}</span>
-                      </div>
-                    ) : null}
-                    {(idea.images?.length ?? 0) > 0 ? (
-                      <BotIdeaImageStrip
-                        images={idea.images!}
-                        {...(props.loadIdeaImage !== undefined ? { loadImage: props.loadIdeaImage } : {})}
-                        onOpenLightbox={(items, index) => props.onOpenIdeaLightbox?.(items, index)}
-                      />
-                    ) : null}
-                    <div className="m-inline-actions">
-                      {idea.status === 'backlog' ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          data-testid={`mobile-idea-promote-${idea.id}`}
-                          loading={promoting}
-                          disabled={!canPromote}
-                          onClick={() => void props.onPromoteIdea(idea)}
-                        >
-                          🚀 一键转调研
-                        </Button>
-                      ) : null}
-                      {idea.linkedTaskChatId !== undefined ? (
-                        <Button
-                          size="sm"
-                          data-testid={`mobile-idea-open-task-${idea.id}`}
-                          onClick={() =>
-                            props.onOpenTask(
-                              idea.linkedTaskChatId!,
-                              idea.projectPath,
-                              idea.linkedTaskDeviceId ?? idea.deviceId ?? bot.hostDeviceId,
-                            )
-                          }
-                        >
-                          查看调研 Task →
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                )
-              })
+              inboxIdeas.map(idea => renderIdeaCard(idea, false))
             )}
+
+            {historyIdeas.length > 0 ? (
+              <div className="m-overview-subcollapse" data-testid="mobile-bot-ideas-history">
+                <button
+                  type="button"
+                  className="m-overview-subcollapse-toggle"
+                  aria-expanded={ideaHistoryExpanded}
+                  data-testid="mobile-bot-ideas-history-toggle"
+                  onClick={() => setIdeaHistoryExpanded(prev => !prev)}
+                >
+                  <span>已转 / 归档 ({historyIdeas.length})</span>
+                  <span className="m-overview-chevron" aria-hidden="true">
+                    {ideaHistoryExpanded ? '▾' : '▸'}
+                  </span>
+                </button>
+                {ideaHistoryExpanded ? (
+                  <div
+                    className="m-overview-subcollapse-list"
+                    data-testid="mobile-bot-ideas-history-list"
+                  >
+                    {historyIdeas.map(idea => renderIdeaCard(idea, true))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </section>

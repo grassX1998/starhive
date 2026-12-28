@@ -283,6 +283,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       return
     }
     const features = parseFeatureHeader(url.searchParams.get(FEATURE_QUERY))
+    const mode = url.searchParams.get('mode') === 'bg' ? 'bg' : 'fg'
     wssUi.handleUpgrade(req, socket, head, ws =>
       deps.uiHub.attach(ws, features, {
         principal: authResult.principal,
@@ -294,6 +295,7 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
           return effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), latestPrincipal)
         },
         requireWorkspaceWrite: deps.getWorkspaceInfo !== undefined || deps.zeroHubControl !== undefined,
+        mode,
       }),
     )
   }

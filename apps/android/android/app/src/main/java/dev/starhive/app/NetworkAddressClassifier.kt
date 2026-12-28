@@ -1,5 +1,12 @@
 package dev.starhive.app
 
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * Pure Kotlin network address classification & route selection helper (zero Android dependencies).
  *
@@ -7,6 +14,7 @@ package dev.starhive.app
  * never treated as direct LAN endpoints even when advertised in legacy Broker `lanIps` / hints.
  */
 object NetworkAddressClassifier {
+    const val LAN_PROBE_TIMEOUT_MS = 1_400L
     private val IPV6_LINK_LOCAL_PREFIX = Regex("^fe[89ab][0-9a-f]:")
 
     fun normalizeHost(raw: String): String =
@@ -80,5 +88,66 @@ object NetworkAddressClassifier {
     ): Boolean {
         if (isEffectiveLanHost(node.host, node.isLan)) return false
         return hasEmbeddedTsnetProxy
+    }
+
+    internal fun defaultTcpProbe(host: String, port: Int, timeoutMs: Int): Boolean {
+        return runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs.coerceAtLeast(100))
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Concurrently probes cached effective-LAN nodes within [timeoutMs] (<1.5s default) and
+     * returns the first reachable node so callers can bypass starting embedded Go `tsnet`.
+     */
+    fun probeReachableLanNode(
+        nodes: List<UpstreamNodeEndpoint>,
+        timeoutMs: Long = LAN_PROBE_TIMEOUT_MS,
+        prober: (host: String, port: Int, timeoutMs: Int) -> Boolean = ::defaultTcpProbe,
+    ): UpstreamNodeEndpoint? {
+        val lanNodes = nodes.filter { isEffectiveLanHost(it.host, it.isLan) }
+        if (lanNodes.isEmpty()) return null
+        val boundedTimeoutMs = timeoutMs.coerceIn(100L, 5_000L)
+        if (lanNodes.size == 1) {
+            val single = lanNodes[0]
+            return if (runCatching { prober(single.host, single.webPort, boundedTimeoutMs.toInt()) }.getOrDefault(false)) {
+                single
+            } else {
+                null
+            }
+        }
+        val winner = AtomicReference<UpstreamNodeEndpoint?>(null)
+        val firstDone = CountDownLatch(1)
+        val allDone = CountDownLatch(lanNodes.size)
+        val pool = Executors.newFixedThreadPool(lanNodes.size.coerceAtMost(4)) { r ->
+            Thread(r, "starhive-lan-probe").apply { isDaemon = true }
+        }
+        try {
+            for (node in lanNodes) {
+                pool.execute {
+                    try {
+                        if (winner.get() != null) return@execute
+                        val ok = runCatching {
+                            prober(node.host, node.webPort, boundedTimeoutMs.toInt())
+                        }.getOrDefault(false)
+                        if (ok && winner.compareAndSet(null, node)) {
+                            firstDone.countDown()
+                        }
+                    } finally {
+                        allDone.countDown()
+                        if (allDone.count == 0L) {
+                            firstDone.countDown()
+                        }
+                    }
+                }
+            }
+            firstDone.await(boundedTimeoutMs + 100L, TimeUnit.MILLISECONDS)
+            return winner.get()
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

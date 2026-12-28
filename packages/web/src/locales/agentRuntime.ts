@@ -1,3 +1,5 @@
+import { formatEngineVersionLabel, isSystemEngineVersion } from './engineVersion'
+
 /** Agent 配置中心：引擎运行态、导入向导、密钥与横幅文案。 */
 export const AGENT_RUNTIME_UI = {
   engines: {
@@ -60,34 +62,48 @@ export const AGENT_RUNTIME_UI = {
     sections: '安装状态',
     /** 托管引擎安装与版本展示文案。 */
     systemTitle: 'Antigravity（Broker 托管）',
-    systemHint: (label = 'Antigravity', version?: string): string =>
-      version === undefined
+    systemHint: (label = 'Antigravity', version?: string): string => {
+      const ver = formatEngineVersionLabel(version)
+      return ver === ''
         ? `${label} 由 Broker 统一托管安装到隔离目录，支持按目标版本批量下发与自动热更新。`
-        : `${label} 由 Broker 统一托管安装到隔离目录（当前目标 v${version.replace(/^v/i, '')}），支持一键下发与自动热更新。`,
+        : `${label} 由 Broker 统一托管安装到隔离目录（当前目标 ${ver}），支持一键下发与自动热更新。`
+    },
     systemOn: '启用',
     systemOff: '停用',
     systemDevice: (host: string): string => `Antigravity 在 ${host} 上`,
     systemDeviceHint: '可以只在这台设备上启用或停用',
     systemInherit: (enabled: boolean): string => `跟随全局（${enabled ? '启用' : '停用'}）`,
     systemColumn: 'Broker 托管',
-    statusSystem: (version: string | undefined): string =>
-      version === undefined ? '已安装' : `已安装 · v${version.replace(/^v/i, '')}`,
+    statusSystem: (version: string | undefined): string => {
+      const ver = formatEngineVersionLabel(version)
+      return ver === '' ? '已安装' : `已安装 · ${ver}`
+    },
     statusSystemMissing: '未安装',
-    statusSystemMissingHint: (version?: string): string =>
-      version === undefined
+    statusSystemMissingHint: (version?: string): string => {
+      const ver = isSystemEngineVersion(version) ? '' : formatEngineVersionLabel(version)
+      return ver === ''
         ? '尚未下发安装，可点击右侧「安装」由 Broker 一键部署'
-        : `尚未下发安装，可点击「安装」由 Broker 部署 v${version.replace(/^v/i, '')}`,
+        : `尚未下发安装，可点击「安装」由 Broker 部署 ${ver}`
+    },
     statusSystemFailed: '安装失败',
     statusSystemUpdating: '安装中',
-    targetVersionTag: (version: string): string => `目标 v${version.replace(/^v/i, '')}`,
-    syncToVersion: (version: string): string => `同步 v${version.replace(/^v/i, '')}`,
+    targetVersionTag: (version: string): string => {
+      const ver = formatEngineVersionLabel(version)
+      return ver === '' ? '目标' : `目标 ${ver}`
+    },
+    syncToVersion: (version: string): string => {
+      const ver = formatEngineVersionLabel(version)
+      return ver === '' ? '同步' : `同步 ${ver}`
+    },
     installFailedToast: (host: string, label: string): string => `向 ${host} 下发安装 ${label} 失败`,
     updateSystem: '同步',
     updatingSystem: '下发中…',
-    updateSystemToast: (host: string, label = 'Agent', version?: string): string =>
-      version === undefined
+    updateSystemToast: (host: string, label = 'Agent', version?: string): string => {
+      const ver = isSystemEngineVersion(version) ? '' : formatEngineVersionLabel(version)
+      return ver === ''
         ? `已向 ${host} 下发安装 ${label}`
-        : `已向 ${host} 下发 ${label} v${version.replace(/^v/i, '')}`,
+        : `已向 ${host} 下发 ${label} ${ver}`
+    },
     opencodePluginsTitle: 'OpenCode 插件与轻量模型',
     opencodePluginsLead: '统一管理 OpenCode 的 small_model、oh-my-opencode-slim 编排插件与 opencode-dcp 上下文压缩插件。',
     opencodeSmallModel: '轻量模型（small_model）',

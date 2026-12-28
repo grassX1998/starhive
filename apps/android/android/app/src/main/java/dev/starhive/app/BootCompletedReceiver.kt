@@ -22,10 +22,12 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (!app.vault.isPaired() || !app.dedupeStore.getSettings().backgroundSyncEnabled) {
             return
         }
-        runCatching { app.tsnetController.ensureStartedFromVaultAsync() }
-        // Schedule WorkManager watchdog first so even if OEM restricts FGS at boot,
-        // periodic short-polling recovery stays active.
+        runCatching { app.ensureNetworkReadyPreferringLan() }
+        // Schedule WorkManager watchdog first so even if OEM restricts FGS at boot or device is in
+        // L0 deep-sleep policy, periodic short-polling recovery stays active.
         runCatching { NotificationWatchdogWorker.syncWithSettings(appContext) }
-        runCatching { NotificationSyncService.start(appContext) }
+        if (app.powerModeController.shouldKeepForegroundServiceInBackground()) {
+            runCatching { NotificationSyncService.start(appContext) }
+        }
     }
 }

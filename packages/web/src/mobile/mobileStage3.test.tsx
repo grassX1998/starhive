@@ -521,6 +521,18 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       }
       return { ...state }
     })
+    let powerState = {
+      mode: 'smart' as 'smart' | 'extreme' | 'realtime',
+      tier: 'L2_FOREGROUND' as 'L2_FOREGROUND' | 'L1_LOW_POWER_LIVE' | 'L0_DEEP_SLEEP',
+      runningTasksCount: 0,
+      isCharging: false,
+      lanBypassActive: true,
+    }
+    const getPowerMode = vi.fn(async () => ({ ...powerState }))
+    const setPowerMode = vi.fn(async (mode: 'smart' | 'extreme' | 'realtime') => {
+      powerState = { ...powerState, mode }
+      return { ...powerState }
+    })
     const openBatteryOptimizationSettings = vi.fn(async () => true)
     const openNotificationChannelSettings = vi.fn(async () => true)
 
@@ -534,6 +546,8 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       installUpdate: async () => undefined,
       getNotificationSettings,
       setNotificationSettings,
+      getPowerMode,
+      setPowerMode,
       openBatteryOptimizationSettings,
       openNotificationChannelSettings,
       onAppResume: fn => {
@@ -588,6 +602,21 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     fireEvent.click(screen.getByTestId('toggle-decisions-notif'))
     await waitFor(() => {
       expect(setNotificationSettings).toHaveBeenCalledWith({ decisionsEnabled: false })
+    })
+
+    // 后台省电模式三档切换与 LAN 直连标识
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-power-tier-badge').textContent).toContain('LAN 直连省电')
+    })
+    fireEvent.click(screen.getByTestId('power-mode-extreme'))
+    await waitFor(() => {
+      expect(setPowerMode).toHaveBeenCalledWith('extreme')
+      expect(screen.getByTestId('mobile-power-mode-hint').textContent).toContain('切后台 20 秒')
+    })
+    fireEvent.click(screen.getByTestId('power-mode-realtime'))
+    await waitFor(() => {
+      expect(setPowerMode).toHaveBeenCalledWith('realtime')
+      expect(screen.getByTestId('mobile-power-mode-hint').textContent).toContain('始终维持低功耗长连')
     })
 
     // 系统通知渠道 & 电池优化跳转

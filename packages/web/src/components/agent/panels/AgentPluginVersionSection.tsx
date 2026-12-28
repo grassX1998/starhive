@@ -8,7 +8,7 @@ import {
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { AGENT_UI } from '../../../copy'
+import { AGENT_UI, formatEngineVersionLabel } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
@@ -80,11 +80,7 @@ export function AgentPluginVersionSection(props: AgentPluginVersionSectionProps)
         <div className="gi">
           <div className="l">
             Broker 托管目标版本（
-            <span className="mono">
-              {props.targetVersion === 'system'
-                ? '本机自管'
-                : `v${props.targetVersion.replace(/^v/i, '')}`}
-            </span>
+            <span className="mono">{formatEngineVersionLabel(props.targetVersion)}</span>
             ）
             <small>
               {`${AGENT_UI.enginesV2.builtinLock(builtinLockedVersion)}${

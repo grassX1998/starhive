@@ -1654,6 +1654,33 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   padding: 10px 4px 14px;
 }
 
+.m-overview-subcollapse {
+  margin: 4px 0 8px;
+  border-top: 1px dashed var(--line, rgba(128, 128, 128, 0.24));
+  padding-top: 4px;
+}
+
+.m-overview-subcollapse-toggle {
+  width: 100%;
+  min-height: 34px;
+  border: none;
+  background: transparent;
+  color: var(--muted, #94a3b8);
+  padding: 4px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-overview-subcollapse-list {
+  padding-top: 6px;
+}
+
 .m-sheet-section {
   display: flex;
   flex-direction: column;

@@ -690,7 +690,7 @@ class CryptoAndContractTest {
         val pin = "sha256//${"C".repeat(43)}="
         val wsClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = true)
         val httpClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = false)
-        assertEquals(20_000, wsClient.pingIntervalMillis)
+        assertEquals(45_000, wsClient.pingIntervalMillis)
         assertEquals(0, httpClient.pingIntervalMillis)
 
         val tlsProxyInfo = GoTlsProxyInfo(host = "127.0.0.1", port = 49188, token = "tok-1")
@@ -700,13 +700,21 @@ class CryptoAndContractTest {
             tlsProxyInfo = tlsProxyInfo,
             useTsnetRoute = true,
         )
+        val goBgWsClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = true,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_SEC,
+        )
         val goHttpClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = pin,
             wsMode = false,
             tlsProxyInfo = tlsProxyInfo,
             useTsnetRoute = true,
         )
-        assertEquals(20_000, goWsClient.pingIntervalMillis)
+        assertEquals(45_000, goWsClient.pingIntervalMillis)
+        assertEquals(180_000, goBgWsClient.pingIntervalMillis)
         assertEquals(0, goHttpClient.pingIntervalMillis)
 
         // Hard resume policy: >= 15s background or network change while paused

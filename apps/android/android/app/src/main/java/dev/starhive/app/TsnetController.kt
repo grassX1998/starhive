@@ -40,6 +40,8 @@ class TsnetController(
     private val caFetcher: ((url: String, hostHeader: String, spkiPin: String) -> ByteArray)? = null,
     @Volatile private var networkInterfacesProvider: (() -> String?)? = null,
     private val readSelfLabel: () -> String? = { null },
+    private val lanProber: (host: String, port: Int, timeoutMs: Int) -> Boolean =
+        NetworkAddressClassifier::defaultTcpProbe,
 ) {
     constructor(
         vault: IdentityVault,
@@ -166,6 +168,15 @@ class TsnetController(
     private val lastRebindAtMs = AtomicLong(0L)
     private val cachedTlsProxy = AtomicReference<GoTlsProxyInfo?>(null)
     private val vaultStartInFlight = AtomicBoolean(false)
+    private val lanBypassActive = AtomicBoolean(false)
+
+    enum class LanBypassOutcome {
+        LAN_BYPASS,
+        TSNET_STARTED,
+        UNAVAILABLE,
+    }
+
+    fun isLanBypassActive(): Boolean = lanBypassActive.get()
 
     fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
 
@@ -183,6 +194,13 @@ class TsnetController(
     fun caCertFile(): File = File(stateDir, CA_FILE_NAME)
 
     fun status(): TsnetStatus = runCatching { engine.status() }.getOrElse { TsnetStatus.stopped() }
+
+    fun isRunning(): Boolean = isNativeAvailable() && status().running
+
+    /** Evicts idle HTTP/TLS connections from the shared OkHttp pool on memory trim / backgrounding. */
+    fun closeIdleConnections() {
+        runCatching { CryptoUtils.evictIdleConnections() }
+    }
 
     fun activeProxyConfig(): TsnetProxyConfig? {
         if (!engine.isNativeAvailable()) return null
@@ -494,9 +512,98 @@ class TsnetController(
         }
     }
 
+    /**
+     * Cold-start / wake entry point implementing LAN-direct bypass:
+     * - When not on cellular, concurrently probes cached LAN nodes (<1.5s);
+     * - If a LAN node is reachable, only ensures the lightweight `tls_proxy` and SKIPS starting
+     *   embedded Go `tsnet` (saving ~80MB RAM and all DERP/Headscale traffic);
+     * - Otherwise brings up `tsnet` on demand from persisted vault metadata.
+     */
+    fun ensureStartedPreferringLanAsync(
+        nodesProvider: () -> List<UpstreamNodeEndpoint>,
+        isCellularNetwork: Boolean = false,
+        hostname: String? = null,
+        lanProbeTimeoutMs: Long = NetworkAddressClassifier.LAN_PROBE_TIMEOUT_MS,
+    ) {
+        if (!isNativeAvailable()) return
+        runCatching {
+            bgExecutor.execute {
+                runCatching {
+                    ensureStartedPreferringLanBlocking(
+                        nodes = runCatching { nodesProvider() }.getOrDefault(emptyList()),
+                        isCellularNetwork = isCellularNetwork,
+                        hostname = hostname,
+                        lanProbeTimeoutMs = lanProbeTimeoutMs,
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun ensureStartedPreferringLanBlocking(
+        nodes: List<UpstreamNodeEndpoint>,
+        isCellularNetwork: Boolean = false,
+        hostname: String? = null,
+        lanProbeTimeoutMs: Long = NetworkAddressClassifier.LAN_PROBE_TIMEOUT_MS,
+    ): LanBypassOutcome {
+        if (!isNativeAvailable()) return LanBypassOutcome.UNAVAILABLE
+        if (!isCellularNetwork) {
+            val reachableLan = NetworkAddressClassifier.probeReachableLanNode(
+                nodes = nodes,
+                timeoutMs = lanProbeTimeoutMs,
+                prober = lanProber,
+            )
+            if (reachableLan != null) {
+                lanBypassActive.set(true)
+                ensureTlsProxy()
+                return LanBypassOutcome.LAN_BYPASS
+            }
+        }
+        lanBypassActive.set(false)
+        vaultStartInFlight.set(true)
+        return try {
+            if (ensureStartedFromVaultBlocking(hostname)) {
+                LanBypassOutcome.TSNET_STARTED
+            } else {
+                LanBypassOutcome.UNAVAILABLE
+            }
+        } finally {
+            vaultStartInFlight.set(false)
+        }
+    }
+
+    /**
+     * Brings up `tsnet` on demand when a Tailnet endpoint is actually needed (e.g., LAN became
+     * unreachable or device roamed onto cellular while previously in LAN-bypass mode).
+     */
+    fun ensureStartedOnDemandForTailnet(timeoutMs: Long = 8_000L): TsnetProxyConfig? {
+        if (!isNativeAvailable()) return null
+        activeProxyConfig()?.let { return it }
+        lanBypassActive.set(false)
+        if (!vaultStartInFlight.get()) {
+            ensureStartedFromVaultAsync()
+        }
+        return awaitReadyIfStarting(timeoutMs)
+    }
+
+    /**
+     * L0 deep-sleep hibernation: stops `tsnet.Server` + `tls_proxy` to release Go goroutines and
+     * memory while preserving persisted disk state (`stateDir` + vault metadata) for fast resume.
+     */
+    fun hibernate() = synchronized(lock) {
+        lanBypassActive.set(false)
+        cachedTlsProxy.set(null)
+        runCatching { engine.stop() }
+        runCatching { engine.stopTlsProxy() }
+        runCatching { CryptoUtils.clearClientCache() }
+    }
+
     /** Stops the embedded `tsnet` engine and wipes all tsnet state, CA cache, and encrypted metadata. */
     fun stopAndWipeState() = synchronized(lock) {
+        lanBypassActive.set(false)
+        cachedTlsProxy.set(null)
         runCatching { engine.stop() }
+        runCatching { engine.stopTlsProxy() }
         CryptoUtils.clearClientCache()
         runCatching { wipeStoredConfig() }
         if (stateDir.exists()) {

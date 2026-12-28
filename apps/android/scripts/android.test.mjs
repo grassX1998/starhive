@@ -420,6 +420,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'cancelAttentionNotification',
       'getNotificationSettings',
       'setNotificationSettings',
+      'getPowerMode',
+      'setPowerMode',
       'openBatteryOptimizationSettings',
       'openNotificationChannelSettings',
       'onNotificationClick',
@@ -462,6 +464,29 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const watchdogKt = readFileSync(join(kotlinDir, 'NotificationWatchdogWorker.kt'), 'utf8')
     expect(watchdogKt).toContain('UNIQUE_WORK_NAME = "starhive_notification_watchdog"')
     expect(watchdogKt).toContain('PeriodicWorkRequestBuilder')
+    expect(watchdogKt).toContain('L0_BURST_TSNET_TIMEOUT_MS = 10_000L')
+    expect(watchdogKt).toContain('runL0BurstPoll(')
+
+    const powerKt = readFileSync(join(kotlinDir, 'PowerModeController.kt'), 'utf8')
+    expect(powerKt.split('\n').length).toBeLessThanOrEqual(650)
+    expect(powerKt).toContain('L2_FOREGROUND')
+    expect(powerKt).toContain('L1_LOW_POWER_LIVE')
+    expect(powerKt).toContain('L0_DEEP_SLEEP')
+    expect(powerKt).toContain('BACKGROUND_GRACE_MS = 20_000L')
+    expect(powerKt).toContain('L1_IDLE_DOWNGRADE_MS = 5 * 60 * 1_000L')
+
+    const tsnetCtlKt = readFileSync(join(kotlinDir, 'TsnetController.kt'), 'utf8')
+    expect(tsnetCtlKt).toContain('fun hibernate()')
+    expect(tsnetCtlKt).toContain('ensureStartedPreferringLanAsync(')
+    expect(tsnetCtlKt).toContain('ensureStartedOnDemandForTailnet(')
+
+    const measureScript = join(androidDir, 'scripts/measure-battery.sh')
+    expect(existsSync(measureScript)).toBe(true)
+    const measureContent = readFileSync(measureScript, 'utf8')
+    expect(measureContent).toContain('dumpsys batterystats')
+    expect(measureContent).toContain('dumpsys meminfo')
+    expect(measureContent).toContain('dumpsys cpuinfo')
+    expect(measureContent).toContain('dumpsys activity processes')
 
     const bootKt = readFileSync(join(kotlinDir, 'BootCompletedReceiver.kt'), 'utf8')
     expect(bootKt).toContain('ACTION_BOOT_COMPLETED')
@@ -819,12 +844,17 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(proxyKt).toContain('resolveClientForNode(')
     expect(proxyKt).toContain('tsnetController?.stopAndWipeState()')
     expect(proxyKt).toContain('fun cancelActiveWebSockets()')
+    expect(proxyKt).toContain('createElasticBoundedPool(')
+    expect(proxyKt).toContain('allowCoreThreadTimeOut(true)')
 
     const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
-    expect(cryptoKt).toContain('pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_FG_SEC = 45L')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_BG_SEC = 180L')
+    expect(cryptoKt).toContain('pingInterval(effectivePingSec, TimeUnit.SECONDS)')
 
     const appKt = readFileSync(join(kotlinDir, 'StarhiveApplication.kt'), 'utf8')
     expect(appKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(appKt).toContain('NetworkChangeFilter()')
     expect(appKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
     expect(appKt).toContain('TsnetController(vault, applicationContext)')
 
@@ -832,7 +862,16 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('StarhiveApplication.from(this)')
     expect(mainKt).toContain('tsnetController.rebind(onComplete = finishResume)')
     expect(mainKt).toContain('proxyServer.cancelActiveWebSockets()')
-    expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+    expect(mainKt).toContain('app.ensureNetworkReadyPreferringLan()')
+    expect(mainKt).toContain('WebViewBackgroundFreezeController(')
+    expect(mainKt).toContain('__starhiveAndroidOnBackground')
+    expect(mainKt).toContain('override fun onTrimMemory(')
+    expect(mainKt).toContain('tsnetController.closeIdleConnections()')
+
+    const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
+    expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1&mode=bg')
+    expect(syncSvcBgKt).toContain('WS_PING_INTERVAL_BG_SEC')
+    expect(syncSvcBgKt).toContain('SUSPEND_OFFLINE')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
     expect(bridgeKt).toContain('mode = "embedded"')

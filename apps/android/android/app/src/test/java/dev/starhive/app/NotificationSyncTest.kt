@@ -299,7 +299,7 @@ class NotificationSyncTest {
         assertEquals(4_000L, NotificationSyncService.computeBackoffMs(2))
         assertEquals(8_000L, NotificationSyncService.computeBackoffMs(3))
         assertEquals(60_000L, NotificationSyncService.computeBackoffMs(10))
-        assertEquals("/ws/ui?features=bot.v1", NotificationSyncService.buildWsPathWithFeatures())
+        assertEquals("/ws/ui?features=bot.v1&mode=bg", NotificationSyncService.buildWsPathWithFeatures())
 
         // Notification ID never collides with FGS persistent notification ID
         assertNotEquals(

@@ -4,6 +4,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
@@ -71,7 +73,29 @@ class NotificationSyncService : Service() {
             }
         }
 
-        internal fun buildWsPathWithFeatures(): String = "/ws/ui?features=bot.v1"
+        internal fun buildWsPathWithFeatures(): String = "/ws/ui?features=bot.v1&mode=bg"
+
+        internal fun evaluateConnectPrecondition(
+            isStopped: Boolean,
+            isPaired: Boolean,
+            backgroundSyncEnabled: Boolean,
+            hasActiveSocket: Boolean,
+            hasValidatedNetwork: Boolean,
+        ): ConnectPrecondition {
+            if (isStopped) return ConnectPrecondition.SKIP_ALREADY_CONNECTED
+            if (!isPaired || !backgroundSyncEnabled) return ConnectPrecondition.STOP_SERVICE
+            if (hasActiveSocket) return ConnectPrecondition.SKIP_ALREADY_CONNECTED
+            if (!hasValidatedNetwork) return ConnectPrecondition.SUSPEND_OFFLINE
+            return ConnectPrecondition.PROCEED
+        }
+
+        internal fun hasValidatedNetwork(context: Context): Boolean {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+            val active = cm.activeNetwork ?: return false
+            val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
 
         internal fun computeBackoffMs(attempt: Int): Long {
             val shift = (attempt - 1).coerceIn(0, 6)
@@ -122,18 +146,27 @@ class NotificationSyncService : Service() {
         }
     }
 
+    internal enum class ConnectPrecondition {
+        PROCEED,
+        STOP_SERVICE,
+        SKIP_ALREADY_CONNECTED,
+        SUSPEND_OFFLINE,
+    }
+
     internal class SyncStateMachine(
         dedupeStore: ConfirmationDedupeStore,
         sendFrame: (String) -> Boolean,
         onNotify: (LocalNotificationHelper.AttentionPayload) -> Unit,
         onCancel: (String) -> Unit,
         subscribeDevicesOnOpen: Boolean = false,
+        onRunningTasksCountChanged: (Int) -> Unit = {},
     ) : NotificationSyncStateMachine(
         dedupeStore = dedupeStore,
         sendFrame = sendFrame,
         onNotify = onNotify,
         onCancel = onCancel,
         subscribeDevicesOnOpen = subscribeDevicesOnOpen,
+        onRunningTasksCountChanged = onRunningTasksCountChanged,
     )
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
@@ -167,6 +200,9 @@ class NotificationSyncService : Service() {
                 LocalNotificationHelper.cancelAttentionNotification(applicationContext, cancelId)
             },
             subscribeDevicesOnOpen = true,
+            onRunningTasksCountChanged = { count ->
+                app.powerModeController.onRunningTasksCountChanged(count)
+            },
         )
         app.addNetworkAvailableListener(networkListener)
     }
@@ -198,7 +234,7 @@ class NotificationSyncService : Service() {
         stopped.set(false)
 
         if (activeWs.get() == null) {
-            app.tsnetController.ensureStartedFromVaultAsync()
+            app.ensureNetworkReadyPreferringLan()
             scheduleConnect(delayMs = 0L)
         }
         return START_STICKY
@@ -269,13 +305,32 @@ class NotificationSyncService : Service() {
         }
     }
 
+    private fun suspendUntilNetworkAvailable() {
+        scheduledReconnect.getAndSet(null)?.cancel(false)
+        updateForegroundStatus("无可用网络，等待网络恢复…")
+    }
+
     private fun connectLoopOnce() {
-        if (stopped.get()) return
-        if (!app.vault.isPaired() || !app.dedupeStore.getSettings().backgroundSyncEnabled) {
-            stopSelf()
-            return
+        when (
+            evaluateConnectPrecondition(
+                isStopped = stopped.get(),
+                isPaired = app.vault.isPaired(),
+                backgroundSyncEnabled = app.dedupeStore.getSettings().backgroundSyncEnabled,
+                hasActiveSocket = activeWs.get() != null,
+                hasValidatedNetwork = hasValidatedNetwork(applicationContext),
+            )
+        ) {
+            ConnectPrecondition.STOP_SERVICE -> {
+                stopSelf()
+                return
+            }
+            ConnectPrecondition.SKIP_ALREADY_CONNECTED -> return
+            ConnectPrecondition.SUSPEND_OFFLINE -> {
+                suspendUntilNetworkAvailable()
+                return
+            }
+            ConnectPrecondition.PROCEED -> Unit
         }
-        if (activeWs.get() != null) return
 
         val candidates = LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), activeNode)
         if (candidates.isEmpty()) {
@@ -354,6 +409,10 @@ class NotificationSyncService : Service() {
 
     private fun scheduleBackoffReconnect(statusText: String) {
         if (stopped.get()) return
+        if (!hasValidatedNetwork(applicationContext)) {
+            suspendUntilNetworkAvailable()
+            return
+        }
         val attempt = reconnectAttempt.incrementAndGet()
         val delayMs = computeBackoffMs(attempt)
         updateForegroundStatus(statusText)
@@ -367,11 +426,13 @@ class NotificationSyncService : Service() {
         runCatching { app.tsnetController.stopAndWipeState() }
         runCatching { app.vault.wipeAllIdentityAndWorkspace() }
         runCatching { app.dedupeStore.clearAll() }
+        runCatching { app.powerModeController.clearAll() }
         stopSelf()
     }
 
     private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): OkHttpClient {
         val tlsProxyInfo = app.tsnetController.ensureTlsProxy()
+        val pingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_SEC
         if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
             return CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = node.spkiPin,
@@ -380,10 +441,11 @@ class NotificationSyncService : Service() {
                 useTsnetRoute = false,
                 fallbackProxyConfig = null,
                 connectTimeoutSec = 5L,
+                wsPingIntervalSec = pingIntervalSec,
             )
         }
         val proxyConfig = app.tsnetController.activeProxyConfig()
-            ?: app.tsnetController.awaitReadyIfStarting(TSNET_WAIT_MS)
+            ?: app.tsnetController.ensureStartedOnDemandForTailnet(TSNET_WAIT_MS)
         return CryptoUtils.getGoTlsProxiedOkHttpClient(
             expectedSpkiPin = node.spkiPin,
             wsMode = wsMode,
@@ -391,6 +453,7 @@ class NotificationSyncService : Service() {
             useTsnetRoute = NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(node, proxyConfig != null),
             fallbackProxyConfig = proxyConfig,
             connectTimeoutSec = 8L,
+            wsPingIntervalSec = pingIntervalSec,
         )
     }
 

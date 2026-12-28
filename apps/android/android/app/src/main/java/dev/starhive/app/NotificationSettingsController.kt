@@ -88,6 +88,11 @@ object NotificationSettingsController {
             decisionsEnabled = patch.decisionsEnabled,
         )
         val serviceStarted = if (patch.backgroundSyncEnabled != null) {
+            runCatching {
+                StarhiveApplication.from(context.applicationContext)
+                    .powerModeController
+                    .onBackgroundSyncSettingChanged(patch.backgroundSyncEnabled)
+            }
             NotificationSyncService.syncWithSettings(context.applicationContext)
         } else {
             NotificationSyncService.isRunning()
