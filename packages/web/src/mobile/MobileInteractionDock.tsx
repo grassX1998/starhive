@@ -1,5 +1,7 @@
+import type { ChatApprovalDecision, ChatQuestion } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
+import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
 import type { ChatApprovalState, ChatQuestionState } from '../state/chat/types'
 import { Button } from '../ui'
 
@@ -7,30 +9,58 @@ export interface MobileInteractionDockProps {
   approvals: readonly ChatApprovalState[]
   questions?: readonly ChatQuestionState[]
   busy: boolean
-  onApprove: (requestId: string, decision: 'once' | 'session' | 'reject') => void
+  onApprove: (requestId: string, decision: ChatApprovalDecision) => void
   onAnswer: (
     requestId: string,
     answer: { answers: Record<string, string[]> } | { cancel: true },
   ) => void
 }
 
+interface ReqQuestionDraft {
+  step: number
+  selected: Record<string, string[]>
+  otherText: Record<string, string>
+}
+
+const EMPTY_DRAFT: ReqQuestionDraft = { step: 0, selected: {}, otherText: {} }
+
+function collectQuestionValues(item: ChatQuestion, draft: ReqQuestionDraft): string[] {
+  const picked = draft.selected[item.key] ?? []
+  const allowOther = item.allowOther || item.options.length === 0
+  const custom = allowOther ? (draft.otherText[item.key] ?? '').trim() : ''
+  if (!item.multiSelect) {
+    if (custom.length > 0) return [custom]
+    return picked.slice(0, 1)
+  }
+  const merged = [...picked]
+  if (custom.length > 0 && !merged.includes(custom)) merged.push(custom)
+  return merged
+}
+
+function isQuestionAnswered(item: ChatQuestion, draft: ReqQuestionDraft): boolean {
+  return collectQuestionValues(item, draft).length > 0
+}
+
 /**
  * 移动端 Chat 吸底待办交互停靠区：
- * - 固定停靠在底部输入框正上方，所有按钮满足 ≥ 44dp 触控热区；
- * - 完整支持多问题提问（逐题点选预设选项或自由文本输入后一并提交）。
+ * - 审批卡接入 `classifyApprovalRisk` 展示风险分级与参数摘要，所有按钮保持 ≥44dp 触控热区；
+ * - 提问卡严格以 `question.key` 为键、`option.value` 为值提交 `chat.answer`，完整支持多选、选答跳过、受控 `allowOther`、选项描述与单题防误触确认。
  */
 export function MobileInteractionDock(props: MobileInteractionDockProps): ReactNode {
-  const [selectedByReq, setSelectedByReq] = useState<Record<string, Record<string, string>>>({})
+  const [draftsByReq, setDraftsByReq] = useState<Record<string, ReqQuestionDraft>>({})
 
   const pendingApprovals = props.approvals.filter(item => item.status === 'pending')
   const pendingQuestions = (props.questions ?? []).filter(item => item.status === 'pending')
 
   if (pendingApprovals.length === 0 && pendingQuestions.length === 0) return null
 
-  const setAnswerVal = (reqId: string, questionText: string, value: string): void => {
-    setSelectedByReq(prev => ({
+  const updateDraft = (
+    reqId: string,
+    updater: (cur: ReqQuestionDraft) => ReqQuestionDraft,
+  ): void => {
+    setDraftsByReq(prev => ({
       ...prev,
-      [reqId]: { ...(prev[reqId] ?? {}), [questionText]: value },
+      [reqId]: updater(prev[reqId] ?? EMPTY_DRAFT),
     }))
   }
 
@@ -41,107 +71,267 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
       role="region"
       aria-label="待处理审批与提问"
     >
-      {pendingApprovals.map(item => (
-        <div key={item.request.requestId} style={{ marginBottom: 10 }}>
-          <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-            待审批 · {item.request.tool || '工具执行'}
-          </div>
-          {item.request.summary ? (
-            <div className="muted small" style={{ marginBottom: 8, wordBreak: 'break-word' }}>
-              {item.request.summary}
+      {pendingApprovals.map(item => {
+        const req = item.request
+        const risk = classifyApprovalRisk({
+          kind: req.kind,
+          command: req.command,
+          target: req.target,
+          summary: req.summary,
+        })
+        const choices = req.choices ?? (['once', 'session', 'reject'] as const)
+        return (
+          <div
+            key={req.requestId}
+            data-testid={`mobile-approval-card-${req.requestId}`}
+            style={{ marginBottom: 10 }}
+          >
+            <div className="m-card-row" style={{ marginBottom: 4 }}>
+              <span style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0 }}>
+                待审批 · {req.tool || '工具执行'}
+              </span>
+              <span
+                className={`m-risk-badge ${risk}`}
+                data-testid={`mobile-approval-risk-${req.requestId}`}
+              >
+                {RISK_LABEL[risk]}
+              </span>
             </div>
-          ) : null}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button
-              variant="primary"
-              style={{ minHeight: 44, flex: 1 }}
-              disabled={props.busy}
-              onClick={() => props.onApprove(item.request.requestId, 'once')}
-            >
-              允许本次
-            </Button>
-            <Button
-              style={{ minHeight: 44, flex: 1 }}
-              disabled={props.busy}
-              onClick={() => props.onApprove(item.request.requestId, 'session')}
-            >
-              本会话允许
-            </Button>
-            <Button
-              style={{ minHeight: 44 }}
-              disabled={props.busy}
-              onClick={() => props.onApprove(item.request.requestId, 'reject')}
-            >
-              拒绝
-            </Button>
+            {req.summary ? (
+              <div className="muted small" style={{ marginBottom: 6, wordBreak: 'break-word' }}>
+                {req.summary}
+              </div>
+            ) : null}
+            {req.command ? (
+              <pre
+                className="m-decision-code"
+                data-testid={`mobile-approval-command-${req.requestId}`}
+                style={{ marginBottom: 8 }}
+              >
+                {req.command}
+              </pre>
+            ) : req.target ? (
+              <div
+                className="m-decision-code"
+                data-testid={`mobile-approval-target-${req.requestId}`}
+                style={{ marginBottom: 8 }}
+              >
+                {req.target}
+              </div>
+            ) : null}
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {choices.includes('once') ? (
+                <Button
+                  variant={risk === 'high' ? 'danger' : 'primary'}
+                  style={{ minHeight: 44, flex: 1 }}
+                  disabled={props.busy}
+                  onClick={() => props.onApprove(req.requestId, 'once')}
+                >
+                  允许本次
+                </Button>
+              ) : null}
+              {choices.includes('session') ? (
+                <Button
+                  style={{ minHeight: 44, flex: 1 }}
+                  disabled={props.busy}
+                  onClick={() => props.onApprove(req.requestId, 'session')}
+                >
+                  本会话允许
+                </Button>
+              ) : null}
+              {choices.includes('reject') ? (
+                <Button
+                  style={{ minHeight: 44 }}
+                  disabled={props.busy}
+                  onClick={() => props.onApprove(req.requestId, 'reject')}
+                >
+                  拒绝
+                </Button>
+              ) : null}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
 
       {pendingQuestions.map(q => {
         const reqId = q.request.requestId
-        const currentMap = selectedByReq[reqId] ?? {}
-        const canSubmit = q.request.questions.every(
-          item => (currentMap[item.question] ?? '').trim().length > 0,
-        )
+        const questions = q.request.questions
+        if (questions.length === 0) return null
+        const draft = draftsByReq[reqId] ?? EMPTY_DRAFT
+        const safeStep = Math.min(draft.step, questions.length - 1)
+        const current = questions[safeStep]!
+        const chosen = draft.selected[current.key] ?? []
+        const customText = draft.otherText[current.key] ?? ''
+        const showOther = current.allowOther || current.options.length === 0
+        const requiredLeft = questions.filter(
+          item => item.required && !isQuestionAnswered(item, draft),
+        ).length
+        const answeredCount = questions.filter(item => isQuestionAnswered(item, draft)).length
+        const canSubmit = requiredLeft === 0 && !props.busy
+
+        const toggleOption = (value: string): void => {
+          updateDraft(reqId, cur => {
+            const list = cur.selected[current.key] ?? []
+            if (current.multiSelect) {
+              const next = list.includes(value)
+                ? list.filter(v => v !== value)
+                : [...list, value]
+              return { ...cur, selected: { ...cur.selected, [current.key]: next } }
+            }
+            return {
+              ...cur,
+              selected: { ...cur.selected, [current.key]: [value] },
+              otherText: { ...cur.otherText, [current.key]: '' },
+            }
+          })
+        }
+
+        const handleSubmit = (): void => {
+          if (!canSubmit) return
+          const answers: Record<string, string[]> = {}
+          for (const item of questions) {
+            const vals = collectQuestionValues(item, draft)
+            if (vals.length > 0) answers[item.key] = vals
+          }
+          props.onAnswer(reqId, { answers })
+        }
+
         return (
-          <div key={reqId} style={{ marginBottom: 10 }}>
-            {q.request.questions.map((item, idx) => {
-              const chosen = currentMap[item.question] ?? ''
-              return (
-                <div key={idx} style={{ marginBottom: 8 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>
-                    {q.request.questions.length > 1 ? `(${idx + 1}/${q.request.questions.length}) ` : 'Agent 提问：'}
-                    {item.question}
-                  </div>
-                  {item.options.length > 0 ? (
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-                      {item.options.map(opt => (
-                        <Button
-                          key={opt.label}
-                          variant={chosen === opt.label ? 'primary' : 'default'}
-                          style={{ minHeight: 44 }}
-                          disabled={props.busy}
-                          onClick={() => {
-                            if (q.request.questions.length === 1) {
-                              props.onAnswer(reqId, { answers: { [item.question]: [opt.label] } })
-                            } else {
-                              setAnswerVal(reqId, item.question, opt.label)
-                            }
-                          }}
-                        >
-                          {opt.label}
-                        </Button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <input
-                    aria-label={item.question}
-                    type="text"
-                    value={chosen}
-                    onChange={e => setAnswerVal(reqId, item.question, e.target.value)}
-                    placeholder="或输入自定义回答…"
-                    style={{ width: '100%', minHeight: 38, padding: '0 10px', borderRadius: 8 }}
-                  />
+          <div
+            key={reqId}
+            data-testid={`mobile-question-card-${reqId}`}
+            style={{ marginBottom: 10 }}
+          >
+            {questions.length > 1 ? (
+              <div className="m-chips" style={{ paddingBottom: 6 }}>
+                {questions.map((item, idx) => {
+                  const done = isQuestionAnswered(item, draft)
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={`m-chip${idx === safeStep ? ' active' : ''}`}
+                      data-testid={`mobile-question-step-${item.key}`}
+                      style={{ minHeight: 32, fontSize: 12 }}
+                      disabled={props.busy}
+                      onClick={() => updateDraft(reqId, cur => ({ ...cur, step: idx }))}
+                    >
+                      {done ? '✓' : idx + 1} · {item.header ?? `问题 ${idx + 1}`}
+                    </button>
+                  )
+                })}
+                <span className="muted small" style={{ alignSelf: 'center', flexShrink: 0 }}>
+                  已答 {answeredCount}/{questions.length}
+                </span>
+              </div>
+            ) : null}
+
+            <div style={{ marginBottom: 8 }}>
+              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
+                {questions.length > 1 ? `(${safeStep + 1}/${questions.length}) ` : 'Agent 提问：'}
+                {current.question}
+              </div>
+              <div className="muted small" style={{ marginBottom: 6 }}>
+                {current.multiSelect ? '可多选' : '单选'} · {current.required ? '必答' : '选答（可跳过）'}
+              </div>
+
+              {current.options.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 6 }}>
+                  {current.options.map(opt => {
+                    const isSelected = chosen.includes(opt.value)
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`m-question-opt${isSelected ? ' selected' : ''}`}
+                        data-testid={`mobile-question-opt-${current.key}-${opt.value}`}
+                        aria-pressed={isSelected}
+                        disabled={props.busy}
+                        onClick={() => toggleOption(opt.value)}
+                      >
+                        <span style={{ flexShrink: 0, fontWeight: 700, marginTop: 1 }}>
+                          {current.multiSelect
+                            ? isSelected
+                              ? '☑'
+                              : '☐'
+                            : isSelected
+                              ? '●'
+                              : '○'}
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 500 }}>{opt.label}</div>
+                          {opt.description ? (
+                            <div className="m-question-opt-desc">{opt.description}</div>
+                          ) : null}
+                        </span>
+                      </button>
+                    )
+                  })}
                 </div>
-              )
-            })}
-            <div style={{ display: 'flex', gap: 8 }}>
+              ) : null}
+
+              {showOther ? (
+                <input
+                  aria-label={current.question}
+                  data-testid={`mobile-question-other-${current.key}`}
+                  type="text"
+                  value={customText}
+                  disabled={props.busy}
+                  onChange={e => {
+                    const val = e.target.value
+                    updateDraft(reqId, cur => ({
+                      ...cur,
+                      otherText: { ...cur.otherText, [current.key]: val },
+                      ...(!current.multiSelect && val.trim().length > 0
+                        ? { selected: { ...cur.selected, [current.key]: [] } }
+                        : {}),
+                    }))
+                  }}
+                  placeholder={
+                    current.options.length > 0 ? '或输入自定义回答…' : '请输入回答…'
+                  }
+                  style={{ width: '100%', minHeight: 40, padding: '0 10px', borderRadius: 8 }}
+                />
+              ) : null}
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {questions.length > 1 && safeStep > 0 ? (
+                <Button
+                  style={{ minHeight: 44 }}
+                  disabled={props.busy}
+                  onClick={() =>
+                    updateDraft(reqId, cur => ({ ...cur, step: Math.max(0, safeStep - 1) }))
+                  }
+                >
+                  上一题
+                </Button>
+              ) : null}
+              {questions.length > 1 && safeStep < questions.length - 1 ? (
+                <Button
+                  style={{ minHeight: 44 }}
+                  disabled={props.busy}
+                  onClick={() =>
+                    updateDraft(reqId, cur => ({
+                      ...cur,
+                      step: Math.min(questions.length - 1, safeStep + 1),
+                    }))
+                  }
+                >
+                  下一题
+                </Button>
+              ) : null}
               <Button
                 variant="primary"
+                data-testid={`mobile-question-submit-${reqId}`}
                 style={{ minHeight: 44, flex: 1 }}
-                disabled={props.busy || !canSubmit}
-                onClick={() => {
-                  const answers: Record<string, string[]> = {}
-                  for (const item of q.request.questions) {
-                    answers[item.question] = [(currentMap[item.question] ?? '').trim()]
-                  }
-                  props.onAnswer(reqId, { answers })
-                }}
+                disabled={!canSubmit}
+                onClick={handleSubmit}
               >
-                提交回答
+                {questions.length > 1 ? `提交 ${questions.length} 项回答` : '提交回答'}
               </Button>
               <Button
+                data-testid={`mobile-question-cancel-${reqId}`}
                 style={{ minHeight: 44 }}
                 disabled={props.busy}
                 onClick={() => props.onAnswer(reqId, { cancel: true })}

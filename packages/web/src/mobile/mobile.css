@@ -468,6 +468,14 @@
   grid-template-columns: repeat(2, 1fr);
 }
 
+.m-appbar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .m-bot-switcher {
   display: inline-flex;
   align-items: center;
@@ -476,6 +484,7 @@
   min-width: 0;
   margin-right: auto;
   min-height: 36px;
+  max-width: min(210px, 48vw);
   padding: 4px 10px;
   border-radius: 10px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
@@ -1108,4 +1117,164 @@
 .m-queue-wrap .cqi .btn {
   min-height: 36px;
   padding: 0 10px;
+}
+
+/* 390px 窄屏适配气泡底部 HostAgentConfirmationActions 与关联任务回复 */
+.m-scroll .cmessages [data-testid^='host-confirm-actions-'],
+.m-scroll .cmessages .confirmActionsBar {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.m-scroll .cmessages [data-testid^='host-confirm-action-item-'],
+.m-scroll .cmessages [class*='confirmActionRow'],
+.m-scroll .cmessages .confirmActionRow {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.m-scroll .cmessages [class*='confirmActionBtns'],
+.m-scroll .cmessages .confirmActionBtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.m-scroll .cmessages [class*='confirmActionBtns'] button,
+.m-scroll .cmessages .confirmActionBtns button {
+  min-height: 36px;
+  padding: 4px 10px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.3;
+}
+
+/* 移动端审批风险徽标与 Bot 决策工作台紧凑条 */
+.m-risk-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.m-risk-badge.high {
+  background: rgba(239, 68, 68, 0.2);
+  color: var(--err, #ef4444);
+}
+
+.m-risk-badge.medium {
+  background: rgba(245, 158, 11, 0.2);
+  color: var(--warn, #f59e0b);
+}
+
+.m-risk-badge.low {
+  background: rgba(34, 197, 94, 0.18);
+  color: var(--ok, #22c55e);
+}
+
+.m-decision-compact {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 2px solid var(--warn, #f59e0b);
+  background: var(--panel, var(--card, #151820));
+}
+
+.m-decision-compact-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-decision-compact-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.m-decision-compact-preview {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-decision-card {
+  border-radius: 12px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  background: var(--bg, #0f1115);
+  padding: 12px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.m-decision-card.blocked {
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.m-decision-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.m-question-opt {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+  background: var(--bg, #0f1115);
+  color: inherit;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.m-question-opt.selected {
+  border-color: var(--accent, #3b82f6);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.m-question-opt-desc {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+  margin-top: 2px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }

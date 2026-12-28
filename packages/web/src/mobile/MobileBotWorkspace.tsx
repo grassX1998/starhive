@@ -19,7 +19,6 @@ import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapt
 import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
-import { buildConfirmationReplyContext } from '../components/hostAgent/HostAgentConfirmationActions'
 import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
 import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
 import { useHostAgentScrollWindow } from '../components/hostAgent/useHostAgentScrollWindow'
@@ -36,16 +35,19 @@ import {
   type BotWorkspacePane,
 } from './MobileBotActionSheets'
 import {
-  buildMobileBotConfirmationActions,
   buildMobileBotMessageListProps,
   buildMobileBotTriggerContext,
   createMobileBotImageLoader,
   MobileBotChatPane,
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
-import { classifyHostAttentionBatchAction } from './MobileInboxView'
-import { filterMobileChatsForBot, mergeBotBoardTasksIntoMobileChats, summarizeMobileBotTasks } from './mobileShellHelpers'
+import {
+  filterMobileChatsForBot,
+  mergeBotBoardTasksIntoMobileChats,
+  summarizeMobileBotTasks,
+} from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
+import { useMobileBotDecisions } from './useMobileBotDecisions'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -109,7 +111,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [sending, setSending] = useState(false)
-  const [confirmBusy, setConfirmBusy] = useState(false)
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
 
@@ -237,23 +238,37 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     return { botScopedChatsByDevice: scoped, taskStats: summarizeMobileBotTasks(scoped) }
   }, [allBots, bot, props.chatsByDevice, session.board?.activeTasks])
 
-  const effectiveConfirmations = useMemo(() => {
-    if (session.board != null) return session.board.pendingTaskConfirmations ?? []
-    return props.fallbackConfirmations ?? []
-  }, [props.fallbackConfirmations, session.board])
-
-  const confirmBatch = useMemo(
-    () => classifyHostAttentionBatchAction(effectiveConfirmations),
-    [effectiveConfirmations],
-  )
-  const pendingConfirmCount =
-    confirmBatch.explicit.length + confirmBatch.prefill.length + confirmBatch.blockedCount
-
   const isRunning = online && session.summary?.turnState === 'running'
   const ready = online && props.canWrite
   const actionDisabled = !ready || session.loading || session.busyAction || session.unsupported
   const hasContextToClear =
     session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+
+  const focusComposer = useCallback(() => {
+    window.setTimeout(() => composerRef.current?.focus(), 10)
+  }, [])
+  const openChatPane = useCallback(() => setPane('chat'), [])
+
+  const decisions = useMobileBotDecisions({
+    connection,
+    adaptedConn,
+    hostDeviceId,
+    scope: BOT_DEVICE_SCOPE,
+    online,
+    canWrite: props.canWrite,
+    isRunning,
+    sending,
+    setSending,
+    session,
+    fallbackConfirmations: props.fallbackConfirmations,
+    bridge,
+    pinToBottom: scroll.pinToBottom,
+    startReply: reply.startReply,
+    setDraft,
+    openChatPane,
+    focusComposer,
+    onToast,
+  })
 
   const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
     () => (session.board != null ? new Set(session.board.activeTasks.map(t => t.chatId)) : undefined),
@@ -382,34 +397,11 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     }
   }
 
-  const handleConfirmRecommendedAll = async (): Promise<void> => {
-    if (!online || adaptedConn === null || confirmBusy || isRunning || confirmBatch.explicit.length === 0) return
-    setConfirmBusy(true)
-    try {
-      for (const { item, action } of confirmBatch.explicit) {
-        await adaptedConn.hostAgent.send(
-          hostDeviceId,
-          BOT_DEVICE_SCOPE,
-          action.prompt,
-          undefined,
-          buildConfirmationReplyContext(item),
-        )
-      }
-      bridge.haptic('success')
-      onToast(`已按推荐确认 ${confirmBatch.explicit.length} 项`)
-      await session.reloadAll()
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : '推荐确认发送失败')
-    } finally {
-      setConfirmBusy(false)
-    }
-  }
-
   const handlePrefillFromChild = useCallback((text: string) => {
     setDraft(prev => mergeForwardDraft(prev, text).nextDraft)
     setPane('chat')
-    window.setTimeout(() => composerRef.current?.focus(), 10)
-  }, [])
+    focusComposer()
+  }, [focusComposer])
 
   const handleRunFlowNow = useCallback(
     async (flowId: string): Promise<void> => {
@@ -432,17 +424,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     [allBots],
   )
 
-  const confirmationActions = useMemo(
-    () => buildMobileBotConfirmationActions({
-      items: effectiveConfirmations, online: online && adaptedConn !== null, isRunning, sending, setSending,
-      pinToBottom: scroll.pinToBottom, onHaptic: () => bridge.haptic('light'), onToast,
-      sendConfirm: (prompt, replyTo) => adaptedConn!.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, prompt, undefined, replyTo),
-      startReply: reply.startReply, setDraft, openChatPane: () => setPane('chat'),
-      focusComposer: () => { window.setTimeout(() => composerRef.current?.focus(), 10) },
-    }),
-    [adaptedConn, bridge, effectiveConfirmations, hostDeviceId, isRunning, onToast, online, reply.startReply, scroll.pinToBottom, sending],
-  )
-
   const messageListProps = buildMobileBotMessageListProps({
     title: bot?.name ?? botId,
     hostDevice,
@@ -456,7 +437,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onTriggerLoadOlder: scroll.triggerLoadOlder,
     activeTaskIds,
     triggerContext,
-    confirmationActions,
+    confirmationActions: decisions.confirmationActions,
     highlightedSeq: reply.highlightedSeq,
     onReplyToEntry: reply.replyToEntry,
     onJumpToSeq: seq => void reply.jumpToSeq(seq),
@@ -479,7 +460,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         online={online}
         canWrite={props.canWrite}
         pane={pane}
-        pendingConfirmCount={pendingConfirmCount}
+        pendingConfirmCount={decisions.totalPendingCount}
         taskPendingApprovalCount={taskStats.pendingApprovalCount}
         taskActiveCount={taskStats.activeCount}
         onBack={props.onBack}
@@ -497,8 +478,27 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         isRunning={isRunning}
         aborting={session.aborting}
         sending={sending}
-        confirmBusy={confirmBusy}
         messageListProps={messageListProps}
+        decisionDockProps={{
+          pendingDecisions: decisions.pendingDecisions,
+          confirmations: decisions.effectiveConfirmations,
+          confirmBatch: decisions.confirmBatch,
+          pendingConfirmCount: decisions.pendingConfirmCount,
+          canWrite: props.canWrite,
+          online,
+          isRunning,
+          confirmBusy: decisions.confirmBusy,
+          confirmingItemId: decisions.confirmingItemId,
+          busyDecisionKey: decisions.busyDecisionKey,
+          onApproveDecision: decisions.handleApproveDecision,
+          onAnswerDecision: decisions.handleAnswerDecision,
+          onCancelDecision: decisions.handleCancelDecision,
+          onConfirmSingle: decisions.handleConfirmSingle,
+          onConfirmRecommendedAll: () => void decisions.handleConfirmRecommendedAll(),
+          onPrefillConfirm: decisions.handlePrefillConfirmation,
+          onReplyConfirm: decisions.handleReplyConfirmation,
+          onOpenTask: props.onOpenTask,
+        }}
         scrollRef={scroll.listRef}
         onScroll={scroll.handleScroll}
         showJumpBottom={scroll.showJumpBottom}
@@ -510,12 +510,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         hasAttachments={images.attachments.length > 0}
         queue={session.queue}
         queueSupported={session.queueSupported}
-        pendingConfirmCount={pendingConfirmCount}
-        confirmBatch={confirmBatch}
         fileInputRef={fileInputRef}
         composerRef={composerRef}
-        onConfirmRecommendedAll={() => void handleConfirmRecommendedAll()}
-        onPrefillConfirm={handlePrefillFromChild}
         onCancelReply={reply.clearReply}
         onAddImages={files => images.add(files)}
         onRemoveImage={id => images.remove(id)}
