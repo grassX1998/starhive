@@ -1,4 +1,10 @@
-import type { BotDefinition, ChatSummary, HostAgentTaskDigest } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  ChatSummary,
+  HostAgentTaskDigest,
+  ScenarioFlow,
+  ScenarioFlowRunRecord,
+} from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -211,4 +217,54 @@ export function useMobileBotTaskActions(
     archiveMergedTasks,
     reopenArchivedTask,
   }
+}
+
+/** 移动端 Bot Flows 列表加载与手动触发 Hook（供 `MobileBotWorkspace` 复用）。 */
+export function useMobileBotFlows(params: {
+  botId: string
+  connection: UiConnection | null
+  online: boolean
+  runAction: (fn: (isStillCurrent: () => boolean) => Promise<void>) => Promise<unknown>
+  onToast: (message: string) => void
+}): {
+  flows: readonly ScenarioFlow[]
+  flowRuns: readonly ScenarioFlowRunRecord[]
+  runFlowNow: (flowId: string) => Promise<void>
+} {
+  const { botId, connection, online, runAction, onToast } = params
+  const [flows, setFlows] = useState<ScenarioFlow[]>([])
+  const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+
+  const reloadFlows = useCallback(async () => {
+    if (!online || connection?.bot?.listFlows === undefined) return
+    try {
+      const res = await connection.bot.listFlows(botId)
+      setFlows(res.flows)
+      setFlowRuns(res.recentRuns)
+    } catch {
+      // 静默降级至 session.crons
+    }
+  }, [botId, connection, online])
+
+  useEffect(() => {
+    void reloadFlows()
+  }, [reloadFlows])
+
+  const runFlowNow = useCallback(
+    async (flowId: string): Promise<void> => {
+      if (!online || connection?.bot?.runFlowNow === undefined) return
+      await runAction(async () => {
+        const res = await connection.bot.runFlowNow(botId, flowId)
+        await reloadFlows()
+        onToast(
+          res.accepted === false || res.run.status === 'skipped'
+            ? (res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发')
+            : '已在后台启动 Flow',
+        )
+      })
+    },
+    [botId, connection, onToast, online, reloadFlows, runAction],
+  )
+
+  return { flows, flowRuns, runFlowNow }
 }

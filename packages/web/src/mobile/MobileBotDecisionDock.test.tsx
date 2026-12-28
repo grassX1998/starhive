@@ -371,20 +371,21 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
       />,
     )
 
-    // 顶栏状态使用 .m-bot-status 紧凑胶囊包裹且显示「运行中」并带 pulse 动效
+    // 单行紧凑顶栏状态点与副标题展示「运行中」
     await waitFor(() => {
       const statusEl = screen.getByTestId('mobile-bot-status')
-      expect(statusEl).toHaveClass('m-bot-status', 'running')
-      expect(statusEl).toHaveTextContent('运行中')
-      expect(statusEl.querySelector('[class*="pulse"]')).not.toBeNull()
+      expect(statusEl).toHaveClass('m-bot-dot', 'running')
+      expect(screen.getByTestId('mobile-bot-subtitle')).toHaveTextContent('运行中')
     })
 
     // session.board 已就绪且 pendingTaskConfirmations=[] 时不回退 fallbackConfirmations；
-    // 顶栏对话角标应准确显示 pendingDecisions(1) + pendingConfirm(0) = 1
+    // 吸底决策 Dock 准确展示待拍板决策 (1)，切至展示区后顶栏「← 对话」胶囊角标为 1
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-seg-chat-badge')).toHaveTextContent('1')
+      expect(screen.getByTestId('mobile-bot-decision-dock')).toHaveTextContent('待拍板决策 (1)')
     })
-    expect(screen.getByTestId('mobile-bot-decision-dock')).toHaveTextContent('待拍板决策 (1)')
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-pane-toggle-badge')).toHaveTextContent('1')
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
 
     // 在抽屉内直接提交审批
     fireEvent.click(screen.getByTestId('mobile-bot-decision-expand-btn'))
@@ -398,7 +399,7 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
     // 审批清空后底部无幽灵条且角标消失
     await waitFor(() => {
       expect(screen.queryByTestId('mobile-bot-decision-dock')).toBeNull()
-      expect(screen.queryByTestId('mobile-bot-seg-chat-badge')).toBeNull()
+      expect(screen.queryByTestId('mobile-bot-pane-toggle-badge')).toBeNull()
     })
     expect(botListener).toBeDefined()
   })
