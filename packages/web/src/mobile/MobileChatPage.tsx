@@ -1,22 +1,23 @@
-import { CHAT_IMAGE_MIME_TYPES, isSubtaskSummary, type ChatSummary } from '@starhive/protocol'
+import { isSubtaskSummary, type ChatSendV3Input, type ChatSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { loadChatImagePreview, useChatImages } from '../components/chat/chatImages'
+import { newClientMessageId } from '../components/chat/composerUtils'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import { CopyTaskIdButton } from '../components/CopyTaskIdButton'
 import type { UiConnection } from '../conn/UiConnection'
+import { CHAT_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
 import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
 import { MobileChatLightbox, MobileChatMessageItem } from './MobileChatMessageItem'
 import { MobileDiffSheet } from './MobileDiffSheet'
 import { MobileInteractionDock } from './MobileInteractionDock'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface MobileChatPageProps {
   connection: UiConnection | null
@@ -68,7 +69,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     [props.connection, props.deviceId],
   )
 
-  const { state } = useChatSubscription({
+  const { state, catalog, catalogStatus } = useChatSubscription({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: props.summary.chatId,
@@ -78,6 +79,11 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     summary: props.summary,
     onNotice: props.onToast,
   })
+
+  const v3Ready = catalogStatus === 'ready'
+  const features = useMemo(() => new Set<string>(catalog?.features ?? []), [catalog?.features])
+  const canSteer = v3Ready && features.has('steer')
+  const canQueue = v3Ready && features.has('queue')
 
   const images = useChatImages({
     connection: props.connection,
@@ -155,24 +161,77 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }, [state.items])
 
-  const handleSend = async (): Promise<void> => {
+  const handleSend = async (
+    delivery?: MobileComposerDelivery,
+    clientMessageId?: string,
+  ): Promise<boolean> => {
     const text = draft.trim()
-    if ((!text && images.attachments.length === 0) || props.connection === null || busy) return
+    if ((!text && images.attachments.length === 0) || props.connection === null || busy) {
+      return false
+    }
     if (images.uploading) {
       props.onToast('图片正在上传，请稍候…')
-      return
+      return false
     }
     setBusy(true)
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
-      await props.connection.sendChat(props.deviceId, props.summary.chatId, text, attachments)
+      if (v3Ready && typeof props.connection.sendChatV3 === 'function') {
+        const input: ChatSendV3Input =
+          attachments !== undefined
+            ? { kind: 'prompt', text, attachments }
+            : { kind: 'prompt', text }
+        await props.connection.sendChatV3(props.deviceId, props.summary.chatId, {
+          clientMessageId: clientMessageId ?? newClientMessageId(),
+          input,
+          ...(delivery !== undefined ? { delivery } : {}),
+          ...(state.revert?.staged === true ? { revertVersion: state.revert.version } : {}),
+        })
+        if (delivery === 'queue') props.onToast(CHAT_UI.sendQueued)
+        else if (delivery === 'steer') props.onToast(CHAT_UI.sendSteerQueued)
+      } else {
+        await props.connection.sendChat(props.deviceId, props.summary.chatId, text, attachments)
+      }
       setDraft('')
       images.clear()
       bridge.haptic('light')
+      return true
     } catch (error) {
       props.onToast(error instanceof Error ? error.message : String(error))
+      return false
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleQueueEdit = async (
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ): Promise<boolean> => {
+    if (props.connection === null || typeof props.connection.chatQueueEdit !== 'function') {
+      return false
+    }
+    try {
+      await props.connection.chatQueueEdit(
+        props.deviceId,
+        props.summary.chatId,
+        clientMessageId,
+        version,
+        op,
+        text,
+      )
+      return true
+    } catch {
+      props.onToast(
+        op === 'cancel'
+          ? CHAT_UI.queueCancelFailed
+          : op === 'steer'
+            ? CHAT_UI.queueSteerFailed
+            : CHAT_UI.queueEditFailed,
+      )
+      return false
     }
   }
 
@@ -428,79 +487,27 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             onAnswer={(id, ans) => void handleAnswer(id, ans)}
           />
 
-          {images.images.length > 0 ? (
-            <div className="m-attach-strip" data-testid="mobile-chat-attach-strip">
-              {images.images.map(img => (
-                <div key={img.id} className="m-attach-chip">
-                  <span>
-                    {img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}
-                  </span>
-                  <span className="m-attach-name">{img.name}</span>
-                  <button
-                    type="button"
-                    aria-label="移除附件"
-                    onClick={() => images.remove(img.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="m-composer">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={IMAGE_ACCEPT}
-              multiple
-              style={{ display: 'none' }}
-              data-testid="mobile-chat-image-input"
-              onChange={e => {
-                const files = Array.from(e.target.files ?? [])
-                if (files.length > 0) images.add(files)
-                e.target.value = ''
-              }}
-            />
-            <button
-              type="button"
-              className="m-icon-btn"
-              aria-label="添加图片附件"
-              data-testid="mobile-chat-attach-btn"
-              disabled={!online}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              📷
-            </button>
-            <textarea
-              aria-label="输入消息"
-              rows={1}
-              value={draft}
-              disabled={!online}
-              onChange={e => setDraft(e.target.value)}
-              placeholder={props.deviceOnline ? '给 Agent 发送指令…' : '目标设备已离线'}
-            />
-            {isRunning ? (
-              <Button
-                size="sm"
-                disabled={!online}
-                style={{ minHeight: 40, background: 'var(--err, #ef4444)', color: '#fff' }}
-                onClick={() => void handleStop()}
-              >
-                停止
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                style={{ minHeight: 40 }}
-                disabled={(!draft.trim() && images.attachments.length === 0) || busy || !online}
-                onClick={() => void handleSend()}
-              >
-                发送
-              </Button>
-            )}
-          </div>
+          <MobileChatComposer
+            testIdPrefix="mobile-chat"
+            draft={draft}
+            onDraftChange={setDraft}
+            placeholder={props.deviceOnline ? '给 Agent 发送指令…' : '目标设备已离线'}
+            textareaAriaLabel="输入消息"
+            fileInputRef={fileInputRef}
+            online={online}
+            disableInputWhenOffline
+            isRunning={isRunning}
+            sending={busy}
+            canSteer={canSteer}
+            canQueue={canQueue}
+            queue={canQueue || canSteer ? (state.queue ?? []) : []}
+            onQueueEdit={handleQueueEdit}
+            images={images.images}
+            onAddImages={files => images.add(files)}
+            onRemoveImage={id => images.remove(id)}
+            onSend={handleSend}
+            onAbort={() => void handleStop()}
+          />
         </>
       )}
 

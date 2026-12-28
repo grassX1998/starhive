@@ -3,6 +3,7 @@ import {
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
+  type HostAgentDelivery,
   type HostAgentScope,
   type HostAgentStopKind,
   type HostAgentSummary,
@@ -25,6 +26,7 @@ import { useHostAgentScrollWindow } from '../components/hostAgent/useHostAgentSc
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UiConnection } from '../conn/UiConnection'
+import { CHAT_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { botDraftKey, mergeForwardDraft, readChatDraft, writeChatDraft } from '../state/persistence'
 import {
@@ -329,36 +331,55 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onToast('已清空会话上下文')
   }
 
-  const handleSend = async (): Promise<void> => {
+  const handleSend = async (
+    delivery?: HostAgentDelivery,
+    clientMessageId?: string,
+  ): Promise<boolean> => {
     const text = draft.trim()
     if (images.attachments.length === 0 && isClearCommand(text)) {
       handleRequestClear()
-      return
+      return false
     }
     if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) {
-      return
+      return false
     }
     if (images.uploading) {
       onToast('图片正在上传，请稍候…')
-      return
+      return false
     }
     setSending(true)
     scroll.pinToBottom()
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
       const replyContext = reply.replyTo ?? undefined
-      if (replyContext !== undefined) {
-        await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments, replyContext)
-      } else {
-        await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments)
+      const opts =
+        delivery !== undefined
+          ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) }
+          : undefined
+      const res = await adaptedConn.hostAgent.send(
+        hostDeviceId,
+        BOT_DEVICE_SCOPE,
+        text,
+        attachments,
+        replyContext,
+        opts,
+      )
+      if (delivery !== undefined) {
+        if (res.outcome === 'queued') {
+          onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+        } else if (res.outcome === 'steered') {
+          onToast(CHAT_UI.sendSteerQueued)
+        }
       }
       setDraft('')
       writeChatDraft(draftKey, '')
       images.clear()
       reply.clearReply()
       bridge.haptic('light')
+      return true
     } catch (err) {
       onToast(err instanceof Error ? err.message : '发送失败')
+      return false
     } finally {
       setSending(false)
     }
@@ -478,6 +499,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         replyTo={reply.replyTo}
         images={images.images}
         hasAttachments={images.attachments.length > 0}
+        queue={session.queue}
+        queueSupported={session.queueSupported}
         pendingConfirmCount={pendingConfirmCount}
         confirmBatch={confirmBatch}
         fileInputRef={fileInputRef}
@@ -490,7 +513,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         onDraftChange={setDraft}
         onRequestClear={handleRequestClear}
         onAbortTurn={() => void session.abortTurn()}
-        onSend={() => void handleSend()}
+        onSend={handleSend}
+        onQueueEdit={session.queueEdit}
       />
 
       {mountedPanes.tasks || pane === 'tasks' ? (
