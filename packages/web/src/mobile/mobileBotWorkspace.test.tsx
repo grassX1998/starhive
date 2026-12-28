@@ -95,6 +95,12 @@ function createMockConnection(options?: {
   ideasByBot?: Record<string, BotIdeaItem[]>
   activeTasksByBot?: Record<string, HostAgentTaskDigest[]>
   triggersByBot?: Record<string, TaskTriggerRecord[]>
+  subscribeBoardByBot?: Record<string, {
+    activeTasks: HostAgentTaskDigest[]
+    pendingDecisions: []
+    pendingTaskConfirmations: HostAgentTaskConfirmation[]
+    activeTriggersCount: number
+  }>
 }) {
   const ideasStore: Record<string, BotIdeaItem[]> = {
     'bot-alpha': [...(options?.ideasByBot?.['bot-alpha'] ?? [])],
@@ -133,9 +139,13 @@ function createMockConnection(options?: {
     return { accepted: true, idea: promoted }
   })
 
+  const eventHandlers = new Set<(event: unknown) => void>()
   const conn = {
     state: 'open',
-    subscribe: vi.fn(() => () => undefined),
+    subscribe: vi.fn((fn: (event: unknown) => void) => {
+      eventHandlers.add(fn)
+      return () => { eventHandlers.delete(fn) }
+    }),
     subscribeChat: vi.fn(async () => undefined),
     unsubscribeChat: vi.fn(async () => undefined),
     interruptChat,
@@ -157,6 +167,7 @@ function createMockConnection(options?: {
       subscribe: vi.fn(async (botId: string) => ({
         hostId: botId,
         summary: makeSummary(botId),
+        ...(options?.subscribeBoardByBot?.[botId] !== undefined ? { board: options.subscribeBoardByBot[botId] } : {}),
         entries: options?.entriesByBot?.[botId] ?? [],
         hasMore: false,
         queue: [],
@@ -189,7 +200,10 @@ function createMockConnection(options?: {
     },
   } as unknown as UiConnection
 
-  return { conn, sendBot, retryBot, interruptChat, readFileBytes, upsertIdea, promoteToTask }
+  const emitEvent = (event: unknown) => {
+    for (const fn of eventHandlers) fn(event)
+  }
+  return { conn, emitEvent, sendBot, retryBot, interruptChat, readFileBytes, upsertIdea, promoteToTask }
 }
 
 afterEach(() => {
@@ -887,5 +901,150 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '切 Tab 不丢草稿',
     )
+  })
+
+  it('移动端消息底部实时渲染推荐快捷确认按钮、支持编辑预填与一键直发，且实时清空后不残留 fallback 按钮', async () => {
+    const staleFallback: HostAgentTaskConfirmation = {
+      id: 'conf:task-rec-1',
+      taskRef: { chatId: 'task-rec-1', deviceId: 'dev-1', projectPath: '/Users/dev/starhive', title: '原型设计' },
+      category: 'plan_approval',
+      summary: '待你拍板：原型已就绪',
+      reportSeq: 5,
+      recommendedAction: { label: '原型通过', prompt: '原型通过，挂接自动转正' },
+      state: 'pending',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    }
+    const { conn, emitEvent, sendBot } = createMockConnection({
+      entriesByBot: {
+        'bot-alpha': [
+          {
+            seq: 5,
+            kind: 'assistant',
+            origin: 'event',
+            at: '2026-12-18T00:01:00Z',
+            text: '待你拍板：原型已就绪，请确认。',
+          },
+        ],
+      },
+      subscribeBoardByBot: {
+        'bot-alpha': {
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingTaskConfirmations: [],
+          activeTriggersCount: 0,
+        },
+      },
+    })
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+        offlineBotIds={new Set()}
+        initialConfirmationsByAttentionId={{ 'bot:bot-alpha': [staleFallback] }}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+
+    // 初始 bot.get 返回的 board.pendingTaskConfirmations 为 []，因此不残留 fallback 旧按钮
+    await screen.findByText(/待你拍板：原型已就绪/)
+    await waitFor(() => {
+      expect(screen.queryByTestId('host-confirm-send-task-rec-1')).toBeNull()
+    })
+
+    // 收到实时 state_board 推送后，零刷新立即出现消息底部推荐确认按钮与编辑按钮
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        event: {
+          type: 'state_board',
+          board: {
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingTaskConfirmations: [staleFallback],
+            activeTriggersCount: 0,
+          },
+        },
+      })
+    })
+    const sendBtn = await screen.findByTestId('host-confirm-send-task-rec-1')
+    expect(sendBtn).toHaveTextContent('✓ 原型通过')
+    expect(screen.getByTestId('mobile-bot-confirm-all-btn')).not.toBeDisabled()
+
+    // 点击「编辑」将推荐 prompt 与引用上下文预填到输入框
+    fireEvent.click(screen.getByTestId('host-confirm-edit-task-rec-1'))
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
+      '原型通过，挂接自动转正',
+    )
+    expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('回复 #5')
+
+    // 点击一键推荐确认直发带 replyTo 的消息
+    fireEvent.click(sendBtn)
+    await waitFor(() =>
+      expect(sendBot).toHaveBeenCalledWith(
+        'bot-alpha',
+        '原型通过，挂接自动转正',
+        undefined,
+        expect.objectContaining({
+          replyToSeq: 5,
+          confirmationId: 'conf:task-rec-1',
+        }),
+        undefined,
+      ),
+    )
+
+    // 运行中（summary.turnState === 'running'）禁用底部批量确认按钮防连点
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        event: {
+          type: 'summary_updated',
+          summary: { ...makeSummary('bot-alpha'), turnState: 'running' },
+        },
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bot-confirm-all-btn')).toBeDisabled()
+    })
+
+    // 实时收到 state_board 清空后立即收起，不回退到 fallbackConfirmations
+    act(() => {
+      emitEvent({
+        type: 'bot-event',
+        botId: 'bot-alpha',
+        event: {
+          type: 'state_board',
+          board: {
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingTaskConfirmations: [],
+            activeTriggersCount: 0,
+          },
+        },
+      })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('host-confirm-send-task-rec-1')).toBeNull()
+      expect(screen.queryByTestId('mobile-bot-confirm-all-btn')).toBeNull()
+    })
   })
 })

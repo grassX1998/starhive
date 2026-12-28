@@ -1,6 +1,6 @@
 import {
-  areProjectPathsEqual, hasHostAgentRemoteV1, isBotUiWorkspacePath,
-  TASK_CONFIRMATION_CATEGORIES,
+  areProjectPathsEqual, hasHostAgentRemoteV1, hostAgentConfirmationRecommendedActionSchema,
+  isBotUiWorkspacePath, NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES, TASK_CONFIRMATION_CATEGORIES,
   type EngineName, type HostAgentRemoteBoardResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse, type HostAgentRemoteTaskOkResponse,
@@ -9,6 +9,7 @@ import {
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
@@ -445,6 +446,7 @@ export class HostRemoteRpcHandler {
     const nowIso = this.now().toISOString()
     if (state === 'resolved') {
       this.deps.confirmations.resolve(chatId, nowIso)
+      this.deps.taskBridge.invalidateStateBoardCache()
       this.deps.onBoardMutated?.(projectPath)
       return { ok: true, chatId, state: 'resolved' }
     }
@@ -461,9 +463,26 @@ export class HostRemoteRpcHandler {
       typeof body.summary === 'string' && body.summary.trim().length > 0
         ? body.summary.trim()
         : `任务「${ref.title}」等待你确认`
-    this.deps.confirmations.upsertPending({ taskRef: ref, category, summary }, nowIso)
+    const parsedRec =
+      body.recommendedAction !== undefined
+        ? hostAgentConfirmationRecommendedActionSchema.safeParse(body.recommendedAction)
+        : null
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    const tainted = isTaintedTaskSource(meta)
+    const stripRecommended = tainted || NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES.has(category)
+    this.deps.confirmations.upsertPending(
+      {
+        taskRef: ref,
+        category,
+        summary,
+        ...(tainted ? { tainted: true } : {}),
+        ...(!stripRecommended && parsedRec?.success ? { recommendedAction: parsedRec.data } : {}),
+      },
+      nowIso,
+    )
+    this.deps.taskBridge.invalidateStateBoardCache()
     this.deps.onBoardMutated?.(projectPath)
-    return { ok: true, chatId, state: 'pending' }
+    return { ok: true, chatId, state: 'pending', ...(tainted ? { tainted: true } : {}) }
   }
 
   private async handleTaskResumeDelivery(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {

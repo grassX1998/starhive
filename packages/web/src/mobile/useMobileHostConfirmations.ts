@@ -49,7 +49,22 @@ export function useMobileHostConfirmations(params: {
   )
 
   useEffect(() => {
-    if (connection === null || connectionPhase !== 'open' || hostAttentionItems.length === 0) return
+    if (unifiedAttention === undefined) return
+    if (hostAttentionItems.length === 0) {
+      setConfirmationsByAttentionId(prev => (Object.keys(prev).length === 0 ? prev : {}))
+      return
+    }
+    const activeIds = new Set(hostAttentionItems.map(a => a.id))
+    setConfirmationsByAttentionId(prev => {
+      let changed = false
+      const pruned: Record<string, readonly HostAgentTaskConfirmation[]> = {}
+      for (const [id, list] of Object.entries(prev)) {
+        if (activeIds.has(id)) pruned[id] = list
+        else changed = true
+      }
+      return changed ? pruned : prev
+    })
+    if (connection === null || connectionPhase !== 'open') return
     let cancelled = false
     void Promise.all(
       hostAttentionItems.map(async attention => {
@@ -76,16 +91,21 @@ export function useMobileHostConfirmations(params: {
       if (cancelled) return
       const next: Record<string, readonly HostAgentTaskConfirmation[]> = {}
       for (const pair of results) {
-        if (pair !== null) next[pair[0]] = pair[1]
+        if (pair !== null && activeIds.has(pair[0])) next[pair[0]] = pair[1]
       }
-      if (Object.keys(next).length > 0) {
-        setConfirmationsByAttentionId(prev => ({ ...prev, ...next }))
-      }
+      setConfirmationsByAttentionId(prev => {
+        const merged: Record<string, readonly HostAgentTaskConfirmation[]> = {}
+        for (const [id, list] of Object.entries(prev)) {
+          if (activeIds.has(id)) merged[id] = list
+        }
+        Object.assign(merged, next)
+        return merged
+      })
     })
     return () => {
       cancelled = true
     }
-  }, [connection, connectionPhase, hostAttentionItems, hostAttentionKey])
+  }, [connection, connectionPhase, hostAttentionItems, hostAttentionKey, unifiedAttention])
 
   const handleConfirmHostRecommended = useCallback(
     async (

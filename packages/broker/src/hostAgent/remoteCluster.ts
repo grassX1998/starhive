@@ -1,7 +1,8 @@
 import {
   normalizeCrossPlatformPath,
   type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
-  type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
+  type DeviceSummary, type EngineName, type HostAgentConfirmationRecommendedAction,
+  type HostAgentDeviceOverview,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteProjectRegisterResponse, type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
@@ -570,7 +571,13 @@ export class HostRemoteCluster {
 
   async setRemoteConfirmationState(
     deviceId: string,
-    input: { chatId: string; state: 'awaiting_confirmation' | 'resolved'; category?: TaskConfirmationCategory; summary?: string },
+    input: {
+      chatId: string
+      state: 'awaiting_confirmation' | 'resolved'
+      category?: TaskConfirmationCategory
+      summary?: string
+      recommendedAction?: HostAgentConfirmationRecommendedAction
+    },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
   }

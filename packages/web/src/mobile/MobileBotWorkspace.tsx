@@ -36,6 +36,7 @@ import {
   type BotWorkspacePane,
 } from './MobileBotActionSheets'
 import {
+  buildMobileBotConfirmationActions,
   buildMobileBotMessageListProps,
   buildMobileBotTriggerContext,
   createMobileBotImageLoader,
@@ -241,10 +242,9 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   )
 
   const effectiveConfirmations = useMemo(() => {
-    const fromBoard = session.board?.pendingTaskConfirmations
-    if (fromBoard !== undefined && fromBoard.length > 0) return fromBoard
+    if (session.board != null) return session.board.pendingTaskConfirmations ?? []
     return props.fallbackConfirmations ?? []
-  }, [props.fallbackConfirmations, session.board?.pendingTaskConfirmations])
+  }, [props.fallbackConfirmations, session.board])
 
   const confirmBatch = useMemo(
     () => classifyHostAttentionBatchAction(effectiveConfirmations),
@@ -386,7 +386,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   }
 
   const handleConfirmRecommendedAll = async (): Promise<void> => {
-    if (!online || adaptedConn === null || confirmBusy || confirmBatch.explicit.length === 0) return
+    if (!online || adaptedConn === null || confirmBusy || isRunning || confirmBatch.explicit.length === 0) return
     setConfirmBusy(true)
     try {
       for (const { item, action } of confirmBatch.explicit) {
@@ -435,6 +435,17 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     [allBots],
   )
 
+  const confirmationActions = useMemo(
+    () => buildMobileBotConfirmationActions({
+      items: effectiveConfirmations, online: online && adaptedConn !== null, isRunning, sending, setSending,
+      pinToBottom: scroll.pinToBottom, onHaptic: () => bridge.haptic('light'), onToast,
+      sendConfirm: (prompt, replyTo) => adaptedConn!.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, prompt, undefined, replyTo),
+      startReply: reply.startReply, setDraft, openChatPane: () => setPane('chat'),
+      focusComposer: () => { window.setTimeout(() => composerRef.current?.focus(), 10) },
+    }),
+    [adaptedConn, bridge, effectiveConfirmations, hostDeviceId, isRunning, onToast, online, reply.startReply, scroll.pinToBottom, sending],
+  )
+
   const messageListProps = buildMobileBotMessageListProps({
     title: bot?.name ?? botId,
     hostDevice,
@@ -448,6 +459,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onTriggerLoadOlder: scroll.triggerLoadOlder,
     activeTaskIds,
     triggerContext,
+    confirmationActions,
     highlightedSeq: reply.highlightedSeq,
     onReplyToEntry: reply.replyToEntry,
     onJumpToSeq: seq => void reply.jumpToSeq(seq),

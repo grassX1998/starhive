@@ -511,23 +511,18 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
 
-    // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
+    // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）并立即刷新状态板，避免被长会话压缩阻塞
     if (!aborted) {
       await reconcileTurnConfirmations({
-        confirmations: deps.confirmations,
-        taskBridge: deps.taskBridge,
-        origin,
+        confirmations: deps.confirmations, taskBridge: deps.taskBridge, origin,
         ...(replyTo !== undefined ? { replyTo } : {}),
         ...(triggerEvents !== undefined ? { triggerEvents } : {}),
-        touchedConfirmations,
-        archivedChats,
-        wokenChats,
-        reportSeq: assistantEntry.seq,
-        nowIso,
+        touchedConfirmations, archivedChats, wokenChats, reportSeq: assistantEntry.seq, nowIso,
       })
     }
-
+    deps.taskBridge.invalidateStateBoardCache()
     const latestBoard = await fetchBoard()
+    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     const finalStats = await finalizeTurnCompression({
       hostId,
       scope,
@@ -563,7 +558,6 @@ export async function executeHostTurn(
     deps.setTurnState(hostId, 'idle')
     deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'turn_end', usage: loopRes.usage, ...(aborted ? { aborted: true } : {}) })
-    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
     return {
       ok: !aborted,
@@ -628,11 +622,11 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: message.slice(0, 4000) })
     deps.emit(hostId, scope, { type: 'turn_end', aborted: abortController.signal.aborted })
+    deps.taskBridge.invalidateStateBoardCache()
+    const errorBoard = await fetchBoard().catch(() => latestBoardSnapshot)
+    if (errorBoard !== undefined) deps.emit(hostId, scope, { type: 'state_board', board: errorBoard })
     const latestMeta = deps.store.readMeta(hostId) ?? meta
-    deps.emit(hostId, scope, {
-      type: 'summary_updated',
-      summary: await deps.buildSummary(latestMeta),
-    })
+    deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(latestMeta, errorBoard) })
     return {
       ok: false,
       text: message,
