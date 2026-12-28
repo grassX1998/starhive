@@ -550,7 +550,8 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       expect(screen.queryByRole('dialog', { name: '新建任务 / 对话' })).toBeNull()
     })
 
-    // Switch through new 4-Tab bar (助手 / 任务 / 节点) & full-screen 设置 route -> Android back pops route then returns to Inbox
+    // Switch through 3-Tab bar (待办 / 助手 / 节点) & full-screen 设置 route -> Android back pops route then returns to Inbox
+    expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
     fireEvent.click(screen.getByTestId('mobile-tab-bots'))
     expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
     fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
@@ -559,8 +560,6 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     await waitFor(() => {
       expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
     })
-    fireEvent.click(screen.getByTestId('mobile-tab-tasks'))
-    expect(screen.getByTestId('mobile-tasks-view')).toBeTruthy()
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
     expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
     expect(registeredBack!()).toBe(true)

@@ -1,7 +1,8 @@
+import type { BotDefinition, HostAgentSummary } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { clearContextConfirmCopy } from '../components/hostAgent/ClearContextConfirmModal'
-import { Button } from '../ui'
+import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 export interface MobileBotActionSheetsProps {
@@ -81,5 +82,70 @@ export function MobileBotActionSheets({
         </div>
       </MobileBottomSheet>
     </>
+  )
+}
+
+export interface MobileBotSwitcherSheetProps {
+  open: boolean
+  activeBotId: string
+  bots: readonly BotDefinition[]
+  botSummaries: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds: ReadonlySet<string>
+  onClose: () => void
+  onSelectBot: (botId: string) => void
+}
+
+function switcherBotIcon(bot: BotDefinition): string {
+  if (bot.avatar?.trim()) return bot.avatar.trim()
+  return bot.kind === 'starhive' ? '✦' : '🤖'
+}
+
+/** 移动端 Bot 顶栏快速切换抽屉（从 `MobileBotWorkspace` 抽离以控制单文件体量）。 */
+export function MobileBotSwitcherSheet({
+  open,
+  activeBotId,
+  bots,
+  botSummaries,
+  offlineBotIds,
+  onClose,
+  onSelectBot,
+}: MobileBotSwitcherSheetProps): ReactNode {
+  return (
+    <MobileBottomSheet open={open} title="快速切换 Bot" onClose={onClose}>
+      <div data-testid="mobile-bot-switcher-sheet">
+        {bots.map(item => {
+          const itemOffline = offlineBotIds.has(item.id)
+          const summary = botSummaries[item.id]
+          const pending =
+            (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
+          const active = item.id === activeBotId
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`m-card${active ? ' active-outline' : ''}`}
+              data-testid={`mobile-bot-switch-item-${item.id}`}
+              onClick={() => {
+                onClose()
+                if (!active) onSelectBot(item.id)
+              }}
+            >
+              <div className="m-card-row">
+                <span>{switcherBotIcon(item)}</span>
+                <StatusDot tone={itemOffline ? 'off' : pending > 0 ? 'warn' : 'ok'} />
+                <span className="m-card-title">{item.name}</span>
+                {pending > 0 ? <span className="m-badge">{pending}</span> : null}
+                {active ? <span className="muted small">当前</span> : null}
+              </div>
+              <div className="m-card-meta">
+                <span>{item.kind === 'starhive' ? 'Starhive 主助手' : '场景助手'}</span>
+                <span>·</span>
+                <span>{itemOffline ? '离线' : '在线'}</span>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+    </MobileBottomSheet>
   )
 }

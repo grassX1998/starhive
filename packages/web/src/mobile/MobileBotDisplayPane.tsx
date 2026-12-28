@@ -43,8 +43,13 @@ export interface MobileBotDisplayPaneProps {
   busyAction: boolean
   /** 外部提交 Idea 后递增此计数器以即时刷新列表。 */
   ideaRefreshNonce?: number
+  /** 当前 Bot 归属的活跃任务数（用于概览区摘要展示）。 */
+  activeTasksCount?: number
+  /** 当前 Bot 归属的待审批任务数（用于概览区摘要展示）。 */
+  pendingApprovalsCount?: number
   onPrefillChat: (text: string) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onOpenTasksTab?: () => void
   onOpenQuickIdea: (botId: string) => void
   onRunFlowNow?: (flowId: string) => Promise<unknown>
   onToast: (message: string) => void
@@ -316,30 +321,29 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
               </div>
             ) : null}
 
-            <div className="m-card" style={{ cursor: 'default' }}>
+            <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-bot-overview-tasks-summary">
               <div className="m-card-row">
-                <span className="m-card-title">活跃子任务 ({subtasks.tasks.length})</span>
-              </div>
-              {subtasks.tasks.length === 0 ? (
-                <div className="muted small">当前无进行中的派发子任务。</div>
-              ) : (
-                subtasks.tasks.map(task => (
-                  <button
-                    key={task.chatId}
-                    type="button"
-                    className="m-subrow-btn"
-                    onClick={() =>
-                      props.onOpenTask(task.chatId, task.projectPath, task.deviceId ?? bot.hostDeviceId)
-                    }
+                <span className="m-card-title">
+                  活跃任务 ({Math.max(subtasks.tasks.length, props.activeTasksCount ?? 0)})
+                </span>
+                {(props.pendingApprovalsCount ?? 0) > 0 ? (
+                  <span className="m-badge">待审批 {props.pendingApprovalsCount}</span>
+                ) : null}
+                {props.onOpenTasksTab !== undefined ? (
+                  <Button
+                    size="sm"
+                    data-testid="mobile-bot-overview-open-tasks"
+                    onClick={props.onOpenTasksTab}
                   >
-                    <StatusDot tone={task.turnState === 'running' ? 'ok' : 'off'} />
-                    <span className="m-card-title" style={{ fontSize: 13 }}>
-                      {task.title?.trim() || task.chatId}
-                    </span>
-                    <span className="muted small">→</span>
-                  </button>
-                ))
-              )}
+                    查看任务 →
+                  </Button>
+                ) : null}
+              </div>
+              <div className="muted small">
+                {Math.max(subtasks.tasks.length, props.activeTasksCount ?? 0) === 0
+                  ? '当前无进行中的归属任务，可前往「任务」分栏查看历史或新建任务。'
+                  : '任务详情、Mission 时间轴与原地审批已整合至顶部「任务」分栏。'}
+              </div>
             </div>
           </div>
         ) : section === 'ideas' ? (

@@ -35,12 +35,11 @@ import {
   countMobilePendingApprovals,
   resolveMobileTaskRoute,
 } from './mobileShellHelpers'
-import { MobileTasksView } from './MobileTasksView'
 import { MobileTerminalPage } from './MobileTerminalPage'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
 import './mobile.css'
 
-export type MobileTab = 'inbox' | 'bots' | 'tasks' | 'nodes'
+export type MobileTab = 'inbox' | 'bots' | 'nodes'
 
 type MobileRoute =
   | { kind: 'tabs' }
@@ -79,7 +78,7 @@ export interface MobileShellProps {
 
 /**
  * Android / 移动端独立根壳层（按需懒加载，零 `monaco-editor` 引入）：
- * - 底部 4-Tab（待办 / 助手 / 任务 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由；
+ * - 底部 3-Tab（待办 / 助手 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由（任务已整合进助手详情页 3-Tab）；
  * - 严格按优先级消费 Android 返回键：
  *   `关闭 Bottom Sheet / 弹窗 → 收起软键盘 → 全屏二级详情页退栈 → 切回待办首页 → 2 秒内双击退出`；
  * - 顶部 2px 细条重连指示器，前后台切回仅在 `idle` 态安全唤醒重连。
@@ -374,9 +373,20 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   offlineBotIds={offlineBotIds}
                   devices={props.devices}
                   projects={props.projects}
+                  chatsByDevice={props.chatsByDevice}
+                  {...(props.initialMissionDataByChatId !== undefined
+                    ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+                    : {})}
+                  {...(props.chatApprovalPreviews !== undefined
+                    ? { chatApprovalPreviews: props.chatApprovalPreviews }
+                    : {})}
+                  {...(props.enabledEnginesByDevice !== undefined
+                    ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+                    : {})}
                   connection={props.connection}
                   connectionOpen={props.connectionPhase === 'open'}
                   canWrite={props.canWrite}
+                  now={props.now}
                   fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
                   {...(currentRoute.prefillPrompt !== undefined
                     ? { initialPrefillPrompt: currentRoute.prefillPrompt }
@@ -386,7 +396,10 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   ideaRefreshNonce={ideaRefreshNonce}
                   onBack={popRoute}
                   onSwitchBot={switchOrPushBot}
+                  onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
                   onOpenTask={handleOpenTaskById}
+                  onCreateChat={handleCreateChat}
+                  onQuickApproveChat={handleQuickApproveChat}
                   onOpenQuickIdea={handleOpenQuickIdea}
                   onToast={props.onToast}
                 />
@@ -508,34 +521,11 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 botSummaries={botSummaries}
                 offlineBotIds={offlineBotIds}
                 devices={props.devices}
+                chatsByDevice={props.chatsByDevice}
                 connection={props.connection}
                 connectionOpen={props.connectionPhase === 'open'}
                 onOpenBot={handleOpenBot}
                 onOpenQuickIdea={handleOpenQuickIdea}
-                onOpenSettings={handleOpenSettings}
-              />
-            ) : tab === 'tasks' ? (
-              <MobileTasksView
-                devices={props.devices}
-                projects={props.projects}
-                chatsByDevice={props.chatsByDevice}
-                connection={props.connection}
-                connectionOpen={props.connectionPhase === 'open'}
-                {...(props.initialMissionDataByChatId !== undefined
-                  ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                  : {})}
-                {...(props.chatApprovalPreviews !== undefined
-                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                  : {})}
-                {...(props.enabledEnginesByDevice !== undefined
-                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                  : {})}
-                canWrite={props.canWrite}
-                now={props.now}
-                onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
-                onOpenStageTask={handleOpenTaskById}
-                onCreateChat={handleCreateChat}
-                onQuickApproveChat={handleQuickApproveChat}
                 onOpenSettings={handleOpenSettings}
               />
             ) : (
@@ -576,14 +566,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                     {botAttentionTotal}
                   </span>
                 ) : null}
-              </button>
-              <button
-                type="button"
-                className={`m-tab${tab === 'tasks' ? ' active' : ''}`}
-                data-testid="mobile-tab-tasks"
-                onClick={() => setTab('tasks')}
-              >
-                <span>任务</span>
               </button>
               <button
                 type="button"
