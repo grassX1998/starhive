@@ -3513,3 +3513,67 @@ html[data-scheme='light'] .m-member-pill {
   border-color: rgba(15, 23, 42, 0.16);
   color: var(--muted, #475569);
 }
+
+/* 移动端设备资源占用紧凑网格（兼容 390×844 / 338px 窄屏与深浅主题） */
+.dev-metrics--mobile {
+  margin-top: 6px;
+  gap: 5px;
+}
+
+.dev-metrics--mobile .dev-metrics-grid {
+  gap: 6px;
+}
+
+.dev-metrics--mobile .dev-metric-cell {
+  padding: 5px 6px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.dev-metrics--mobile .dev-metric-head {
+  font-size: 11px;
+}
+
+.dev-metrics--mobile .dev-metric-bar {
+  height: 3px;
+  margin-top: 3px;
+}
+
+.dev-metrics--mobile .dev-metric-sub {
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+.dev-metrics-extra-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--muted, #94a3b8);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.dev-metrics--mobile .dev-metrics-extra-list {
+  grid-template-columns: 1fr;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.08);
+  border-color: var(--line, rgba(255, 255, 255, 0.1));
+}
+
+html[data-scheme='light'] .dev-metrics--mobile .dev-metric-cell {
+  background: rgba(15, 23, 42, 0.045);
+}
+
+html[data-scheme='light'] .dev-metrics-extra-bar,
+html[data-scheme='light'] .dev-metrics--mobile .dev-metrics-extra-list {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.12);
+}

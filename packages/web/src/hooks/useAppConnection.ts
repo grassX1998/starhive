@@ -552,6 +552,13 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const connectionEventHandler = useRef(handleConnectionEvent)
   connectionEventHandler.current = handleConnectionEvent
 
+  const refreshDevices = useCallback((): void => {
+    void api.getDevices().then(result => {
+      dispatch({ type: 'devices', devices: result.devices })
+      wsDispatch({ type: 'devices', devices: result.devices })
+    }).catch(() => {})
+  }, [api, dispatch, wsDispatch])
+
   const refreshGatewayInfo = useCallback((): void => {
     void Promise.all([
       api.getGatewayInfo().catch(() => undefined),
@@ -632,6 +639,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
     login,
     logout,
     refreshGatewayInfo,
+    refreshDevices,
     loadProjects,
     refreshSessions,
     applyUpdateSideEffects,

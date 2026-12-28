@@ -10,6 +10,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AGENT_UI, type ConnectionPhase } from '../copy'
+import { useDevicesMetricsSync } from '../hooks/useDevicesMetricsSync'
 import { isMac } from '../hooks/useHotkeys'
 import { Icon } from '../icons'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
@@ -102,6 +103,7 @@ export interface SidebarProps {
   onDeviceInfo: (deviceId: string) => void
   onDeviceMenu: (event: ReactMouseEvent, deviceId: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
+  onRefreshDevices?: () => void
   onClearNew: (deviceId: string) => void
   onAddDevice: () => void
   onAgentConfig: () => void
@@ -158,6 +160,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
     if (props.onSidebarTabChange !== undefined) props.onSidebarTabChange(next)
     else setLocalSidebarTab(next)
   }
+
+  useDevicesMetricsSync({
+    active: sidebarTab === 'hosts',
+    connectionPhase: props.connection,
+    ...(props.onRefreshDevices !== undefined ? { onRefreshDevices: props.onRefreshDevices } : {}),
+  })
 
   // 合并 groups 与 devices，确保即使部分测试仅传 devices 而未传对应 groups 也不会丢失设备
   const effectiveGroups = useMemo<DeviceGroups[]>(() => {

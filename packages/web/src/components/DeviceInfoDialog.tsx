@@ -22,6 +22,7 @@ import { Icon } from '../icons'
 import { DeviceIcon } from './DeviceIcon'
 import { Modal } from './Modal'
 import { ReleaseChangelogBody } from './settings/ReleaseChangelogBody'
+import { metricSeverity } from '../lib/deviceMetrics'
 import { humanError } from '../lib/errors'
 
 export interface DeviceInfoDialogProps {
@@ -61,11 +62,12 @@ function Meter({
   value: string
   ratio?: number
 }): ReactNode {
+  const severity = metricSeverity(ratio)
   return (
-    <div className="meter">
+    <div className={`meter is-${severity}`} data-severity={severity}>
       <div>
         <span>{label}</span>
-        <span>{value}</span>
+        <span className="meter-val">{value}</span>
       </div>
       {ratio === undefined ? null : (
         <div className="bar">

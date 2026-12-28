@@ -4,7 +4,7 @@ import { cpus, freemem, homedir, loadavg, totalmem, uptime, type CpuInfo } from 
 
 import type { DiskMetric, Metrics } from '@starhive/protocol'
 
-export const DEFAULT_METRICS_INTERVAL_MS = 15_000
+export const DEFAULT_METRICS_INTERVAL_MS = 10_000
 export const DEFAULT_DISK_CACHE_TTL_MS = 60_000
 const DISK_PROBE_TIMEOUT_MS = 2_000
 const MAX_DISKS = 8

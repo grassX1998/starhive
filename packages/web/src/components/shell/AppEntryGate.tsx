@@ -57,6 +57,7 @@ export interface AppEntryGateProps {
   toasts: Toast[]
   onDismissToast: (id: number) => void
   onRefreshGatewayInfo: () => void
+  onRefreshDevices?: () => void
   onCreateShell: (deviceId: string, cwd: string) => void
   onRefreshChats: (deviceId: string) => void
   onToast: (message: string) => void
@@ -164,6 +165,7 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             now={props.clock}
             onCreateShell={props.onCreateShell}
             onRefreshChats={props.onRefreshChats}
+            {...(props.onRefreshDevices !== undefined ? { onRefreshDevices: props.onRefreshDevices } : {})}
             onToast={props.onToast}
             onLogout={props.onLogout}
           />
