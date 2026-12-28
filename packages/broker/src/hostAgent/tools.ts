@@ -247,7 +247,7 @@ export function buildHostControlTools(
           chatId: { type: 'string' },
           includeFullOutput: { type: 'boolean' },
           textOffset: { type: 'number', description: '>0 slice only' },
-          textMaxChars: { type: 'number', description: 'max 11000' },
+          textMaxChars: { type: 'number', description: 'max 8000' },
         },
       },
       resultKind: 'detail',

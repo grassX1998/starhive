@@ -62,15 +62,15 @@ describe('textSlice helpers', () => {
     expect(slice.meta.nextOffset).toBe(100)
   })
 
-  it('supports exact pagination slicing, clamps textMaxChars to 11,000, reconstructs full text, and handles offset >= totalChars', () => {
+  it('supports exact pagination slicing, clamps textMaxChars to 8,000, reconstructs full text, and handles offset >= totalChars', () => {
     const full = Array.from({ length: 200 }, (_, i) => `[段${i}]🚀${'a'.repeat(110)}`).join('\n')
     expect(full.length).toBeGreaterThan(20_000)
 
-    // Clamp > 11,000
-    expect(MAX_TASK_DETAIL_TEXT_SLICE_CHARS).toBe(11_000)
+    // Clamp > 8,000
+    expect(MAX_TASK_DETAIL_TEXT_SLICE_CHARS).toBe(8_000)
     const clamped = formatTaskDetailAssistantText(full, { textOffset: 0, textMaxChars: 50_000 })
     expect(clamped.text.length).toBeLessThanOrEqual(MAX_TASK_DETAIL_TEXT_SLICE_CHARS)
-    expect(clamped.text.length).toBeGreaterThan(9_000)
+    expect(clamped.text.length).toBeGreaterThan(7_000)
     expect(clamped.meta.truncated).toBe(true)
     expect(clamped.meta.mode).toBe('slice')
 
@@ -139,18 +139,18 @@ describe('textSlice helpers', () => {
     expect(res.text.endsWith('_SUBTASK_TAIL')).toBe(true)
   })
 
-  it('uses 10,000-char default stride in slice mode and emits remainingChars + nextParallelOffsets (max 4)', () => {
+  it('uses 8,000-char default stride in slice mode and emits remainingChars + nextParallelOffsets (max 4)', () => {
     const huge = 'Z'.repeat(45_000)
     const first = formatTaskDetailAssistantText(huge, { textOffset: 0 })
     expect(first.meta.mode).toBe('slice')
     expect(first.meta.returnedChars).toBe(DEFAULT_TASK_DETAIL_SLICE_MAX_CHARS)
-    expect(first.meta.nextOffset).toBe(10_000)
-    expect(first.meta.remainingChars).toBe(35_000)
-    expect(first.meta.nextParallelOffsets).toEqual([10_000, 20_000, 30_000, 40_000])
+    expect(first.meta.nextOffset).toBe(8_000)
+    expect(first.meta.remainingChars).toBe(37_000)
+    expect(first.meta.nextParallelOffsets).toEqual([8_000, 16_000, 24_000, 32_000])
 
-    const nearEnd = formatTaskDetailAssistantText(huge, { textOffset: 25_000 })
-    expect(nearEnd.meta.remainingChars).toBe(10_000)
-    expect(nearEnd.meta.nextParallelOffsets).toEqual([35_000])
+    const nearEnd = formatTaskDetailAssistantText(huge, { textOffset: 30_000 })
+    expect(nearEnd.meta.remainingChars).toBe(7_000)
+    expect(nearEnd.meta.nextParallelOffsets).toEqual([38_000])
 
     const finalPage = formatTaskDetailAssistantText(huge, { textOffset: 40_000 })
     expect(finalPage.meta.truncated).toBe(false)

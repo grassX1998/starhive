@@ -20,7 +20,7 @@ import {
   type DeviceWorkspaceStateView,
   type StaticTopologyInput,
 } from './stateDelta.js'
-import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+import { LAYER2_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 
 export type { DeviceWorkspaceStateView }
 
@@ -186,8 +186,10 @@ export function renderLayer2LiveStateBoard(input: {
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
   archiveDigests?: readonly ArchiveDigestRecord[]
+  /** 可选：最近一次历史压缩时间；传入时仅增量注入 at > lastCompressedAt 的归档条目，避免重复消耗 uncached tail tokens。 */
+  lastCompressedAt?: string
 }): string {
-  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
+  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests, lastCompressedAt } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -450,10 +452,14 @@ export function renderLayer2LiveStateBoard(input: {
   }
 
   if (archiveDigests !== undefined && archiveDigests.length > 0) {
-    const recentDigests = archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
-    lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
-    for (const item of recentDigests) {
-      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 140)}`)
+    const cutoff = lastCompressedAt !== undefined && lastCompressedAt.length > 0 ? lastCompressedAt : undefined
+    const filtered = cutoff !== undefined ? archiveDigests.filter(item => item.at > cutoff) : archiveDigests
+    const recentDigests = filtered.slice(-LAYER2_ARCHIVE_DIGEST_COUNT)
+    if (recentDigests.length > 0) {
+      lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
+      for (const item of recentDigests) {
+        lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 140)}`)
+      }
     }
   }
 
