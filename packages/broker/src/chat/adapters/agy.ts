@@ -54,7 +54,7 @@ import { AgyToolTracker } from './agy/tools.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import {
   applyExtraPathDirs,
   collectSecretValues,
@@ -312,6 +312,8 @@ class AgyEngineAdapter implements EngineAdapter {
           graceMs: CLOSE_GRACE_MS,
           sigtermMs: SIGTERM_GRACE_MS,
         })
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -510,7 +512,11 @@ class AgyEngineAdapter implements EngineAdapter {
     if (!this.exitEmitted) this.redactionGuard.emit({ type: 'error', kind: 'engine', message })
   }
 
-  private onProcessClose(code: number | null): void { this.rpc.flushStdout(); this.emitExit(code) }
+  private onProcessClose(code: number | null): void {
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
+    this.rpc.flushStdout()
+    this.emitExit(code)
+  }
 
   private async request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     try {

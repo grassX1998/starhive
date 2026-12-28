@@ -1,6 +1,11 @@
-import type { ChatCatalogCommand, ChatMode, ChatToolDetail } from '@starhive/protocol'
+import type { ChatApprovalDecision, ChatCatalogCommand, ChatMode, ChatToolDetail } from '@starhive/protocol'
 
-import type { AdapterEvent, EngineStartOptions } from '../../contracts.js'
+import {
+  AdapterConfirmError,
+  type AdapterEvent,
+  type AdapterQuestionAnswer,
+  type EngineStartOptions,
+} from '../../contracts.js'
 import { isRecord, truncate } from '../shared/parse.js'
 import {
   classifyOmoTool,
@@ -105,6 +110,7 @@ export interface OmoEventHost {
   getSessionId(): string | undefined
   getCurrentModel(): string | undefined
   getActiveTurn(): OmoActiveTurn | null
+  ensureTurnStarted(): void
   pushReasoningDelta(text: string): void
   flushReasoning(): void
   finishActiveTurn(state: 'completed' | 'interrupted' | 'failed'): void
@@ -147,6 +153,7 @@ function handleMessageUpdate(host: OmoEventHost, event: Record<string, unknown>)
   if (inner === null) return
   const innerType = typeof inner.type === 'string' ? inner.type : ''
   if (innerType === 'text_delta' && typeof inner.delta === 'string' && inner.delta.length > 0) {
+    host.ensureTurnStarted()
     host.flushReasoning()
     const active = host.getActiveTurn()
     if (active !== null) active.text += inner.delta
@@ -154,6 +161,7 @@ function handleMessageUpdate(host: OmoEventHost, event: Record<string, unknown>)
     return
   }
   if (innerType === 'thinking_delta' && typeof inner.delta === 'string' && inner.delta.length > 0) {
+    host.ensureTurnStarted()
     host.pushReasoningDelta(inner.delta)
     return
   }
@@ -166,6 +174,7 @@ function handleToolStart(host: OmoEventHost, event: Record<string, unknown>): vo
   const id = typeof event.toolCallId === 'string' ? event.toolCallId : ''
   const name = typeof event.toolName === 'string' ? event.toolName : 'tool'
   if (id.length === 0) return
+  host.ensureTurnStarted()
   host.flushReasoning()
   const classified = classifyOmoTool(name, event.args)
   host.tools.set(id, { id, name, startedAt: Date.now(), ...classified })
@@ -229,6 +238,69 @@ function handleAgentEnd(host: OmoEventHost): void {
     state = 'failed'
   }
   host.finishActiveTurn(state)
+}
+
+export function answerOmoApproval(
+  host: Pick<OmoEventHost, 'pendingUiRequests' | 'writeRaw'> & { isActive(): boolean },
+  nativeRef: string,
+  decision: ChatApprovalDecision,
+): void {
+  const req = host.pendingUiRequests.get(nativeRef)
+  if (req === undefined) {
+    throw new AdapterConfirmError('not-sent', `omo adapter has no pending approval ${nativeRef}`)
+  }
+  host.pendingUiRequests.delete(nativeRef)
+  const confirmed = decision === 'once' || decision === 'session'
+  if (!host.writeRaw({
+    type: 'extension_ui_response',
+    id: nativeRef,
+    confirmed,
+    cancelled: !confirmed,
+  })) {
+    if (host.isActive()) host.pendingUiRequests.set(nativeRef, req)
+    throw new AdapterConfirmError('not-sent', 'failed to answer omo approval')
+  }
+}
+
+export function answerOmoQuestion(
+  host: Pick<OmoEventHost, 'pendingUiRequests' | 'writeRaw'> & { isActive(): boolean },
+  nativeRef: string,
+  response: AdapterQuestionAnswer,
+): void {
+  const req = host.pendingUiRequests.get(nativeRef)
+  if (req === undefined) {
+    throw new AdapterConfirmError('not-sent', `omo adapter has no pending question ${nativeRef}`)
+  }
+  host.pendingUiRequests.delete(nativeRef)
+  const firstAnswer = Object.values(response.answers ?? {})[0]
+  const payload =
+    response.status === 'cancelled'
+      ? { type: 'extension_ui_response', id: nativeRef, cancelled: true }
+      : {
+          type: 'extension_ui_response',
+          id: nativeRef,
+          value: Array.isArray(firstAnswer) ? firstAnswer.join(', ') : '',
+        }
+  if (!host.writeRaw(payload)) {
+    if (host.isActive()) host.pendingUiRequests.set(nativeRef, req)
+    throw new AdapterConfirmError('not-sent', 'failed to answer omo question')
+  }
+}
+
+export function failRunningOmoTools(host: Pick<OmoEventHost, 'tools' | 'emit' | 'redact' | 'redactDetail'>): void {
+  for (const [id, state] of host.tools) {
+    host.emit({
+      type: 'tool_call',
+      id: truncate(id, 128),
+      name: truncate(state.name, 128),
+      summary: host.redact(state.summary),
+      status: 'failed',
+      ...(state.kind !== undefined ? { kind: state.kind } : {}),
+      ...(state.detail !== undefined ? { detail: host.redactDetail(state.detail) } : {}),
+      durationMs: Math.max(0, Date.now() - state.startedAt),
+    })
+  }
+  host.tools.clear()
 }
 
 function handleExtensionUiRequest(host: OmoEventHost, event: Record<string, unknown>): void {

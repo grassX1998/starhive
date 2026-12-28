@@ -484,25 +484,29 @@ class OpencodeEngineAdapter implements EngineAdapter {
     try {
       await this.interrupt()
     } catch (error) {
-      await idle.catch(() => undefined)
+      idle.cancel()
       throw error
     }
-    await idle
+    await idle.promise
   }
 
-  private waitForIdle(timeoutMs = 30_000): Promise<void> {
-    if (this.activeTurn === null) return Promise.resolve()
-    return new Promise((resolve, reject) => {
+  private waitForIdle(timeoutMs = 30_000): { promise: Promise<void>; cancel: () => void } {
+    if (this.activeTurn === null) return { promise: Promise.resolve(), cancel: () => undefined }
+    let cancel = (): void => undefined
+    const promise = new Promise<void>((resolve, reject) => {
+      const done = (): void => { clearTimeout(timer); resolve() }
       const timer = setTimeout(() => {
         this.idleWaiters = this.idleWaiters.filter(item => item !== done)
         reject(new Error('等待 OpenCode 空闲超时'))
       }, timeoutMs)
-      const done = (): void => {
+      cancel = (): void => {
         clearTimeout(timer)
+        this.idleWaiters = this.idleWaiters.filter(item => item !== done)
         resolve()
       }
       this.idleWaiters.push(done)
     })
+    return { promise, cancel }
   }
 
   private resolveIdleWaiters(): void {

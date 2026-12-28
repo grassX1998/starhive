@@ -134,6 +134,11 @@ function json(res, code, obj) {
 }
 
 function runScenario(text) {
+  if (text === 'hold-fail-interrupt') {
+    interruptHandler = 'fail'
+    send('session.text.delta', { delta: 'holding' })
+    return
+  }
   if (text === 'hello') {
     send('session.text.delta', { delta: 'Hello' })
     send('session.text.delta', { delta: ' world' })
@@ -1032,6 +1037,12 @@ const server = http.createServer(async function (req, res) {
     }
     if (req.method === 'POST' && rest === 'interrupt') {
       log({ kind: 'interrupt' })
+      if (interruptHandler === 'fail') {
+        interruptHandler = null
+        res.writeHead(500)
+        res.end('interrupt failed')
+        return
+      }
       res.writeHead(204)
       res.end()
       if (interruptHandler) {
@@ -3063,5 +3074,19 @@ describe('createOpenCodeAdapter', () => {
     expect(slice.find(e => e.type === 'title')).toEqual({ type: 'title', title: 'title [REDACTED]' })
     const approval = slice.find(e => e.type === 'approval')
     expect(approval?.type === 'approval' && approval.command).toBe('echo [REDACTED]')
+  })
+
+  it('interruptForSend 在 interrupt() 失败时立即 cancel waitForIdle 定时器并抛错，不阻塞 30s', async () => {
+    const harness = await setup()
+    await waitFor(harness.items, 'engine_session')
+    const start = harness.items.length
+    await harness.adapter.send({ text: 'hold-fail-interrupt', attachments: [] })
+    await waitFor(harness.items, 'text_delta', event => event.text === 'holding', 8_000, start)
+
+    const startedAt = Date.now()
+    await expect(
+      harness.adapter.send({ text: 'urgent', delivery: 'interrupt', attachments: [] }),
+    ).rejects.toThrow(/HTTP 500/)
+    expect(Date.now() - startedAt).toBeLessThan(3_000)
   })
 })

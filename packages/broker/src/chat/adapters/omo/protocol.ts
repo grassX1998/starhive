@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Writable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 
 import type {
   ChatCatalogCommand,
@@ -65,6 +66,8 @@ export interface OmoActiveTurn {
   stopReason?: string
   errorMessage?: string
   abortedByUser: boolean
+  startedEmitted?: boolean
+  pendingDeliveredClientMessageId?: string
 }
 
 export interface OmoToolState {
@@ -373,6 +376,7 @@ interface PendingRpc {
 /** Senpi / pi-mono 原生 NDJSON-RPC 传输层（`{ id, type }` 请求 ↔ `{ id, type: "response", success, data?, error? }`）。 */
 export class OmoRpcClient {
   private stdin: Writable | null = null
+  private readonly stdoutDecoder = new StringDecoder('utf8')
   private buffer = ''
   private closed = false
   private nextId = 0
@@ -430,19 +434,25 @@ export class OmoRpcClient {
   }
 
   onStdout(chunk: Buffer): void {
-    this.buffer += chunk.toString('utf8')
+    this.buffer += this.stdoutDecoder.write(chunk)
+    this.drainStdoutLines()
+  }
+
+  flushStdout(): void {
+    this.buffer += this.stdoutDecoder.end()
+    this.drainStdoutLines()
+    const rest = this.buffer.trim()
+    this.buffer = ''
+    if (rest.length > 0) this.handleLine(rest)
+  }
+
+  private drainStdoutLines(): void {
     let idx: number
     while ((idx = this.buffer.indexOf('\n')) !== -1) {
       const line = this.buffer.slice(0, idx).trim()
       this.buffer = this.buffer.slice(idx + 1)
       if (line.length > 0) this.handleLine(line)
     }
-  }
-
-  flushStdout(): void {
-    const rest = this.buffer.trim()
-    this.buffer = ''
-    if (rest.length > 0) this.handleLine(rest)
   }
 
   rejectAll(error: Error): void {
