@@ -26,6 +26,8 @@ object LocalNotificationHelper {
     const val CHANNEL_CONFIRMATIONS_NAME = "待确认事项"
     const val CHANNEL_DECISIONS_ID = "starhive_decisions"
     const val CHANNEL_DECISIONS_NAME = "待审批与异常"
+    const val CHANNEL_URGENT_ID = "starhive_urgent_v2"
+    const val CHANNEL_URGENT_NAME = "高优待办提醒"
     const val CHANNEL_BG_SYNC_ID = "starhive_bg_sync"
     const val CHANNEL_BG_SYNC_NAME = "后台连接状态"
     const val FOREGROUND_SERVICE_NOTIFICATION_ID = 10_001
@@ -44,9 +46,18 @@ object LocalNotificationHelper {
     internal fun resolveChannelId(rawChannel: String?): String = when (rawChannel?.trim()) {
         "confirmations" -> CHANNEL_CONFIRMATIONS_ID
         "decisions" -> CHANNEL_DECISIONS_ID
+        "urgent" -> CHANNEL_URGENT_ID
         "bg_sync" -> CHANNEL_BG_SYNC_ID
         else -> CHANNEL_DECISIONS_ID
     }
+
+    /**
+     * Maps logical user-facing attention channels onto the `IMPORTANCE_HIGH` urgent channel
+     * (`starhive_urgent_v2`) so Heads-up banners and vibration work reliably even on devices
+     * where legacy `IMPORTANCE_DEFAULT` channels were previously locked by Android OS.
+     */
+    internal fun effectivePostChannelId(logicalChannelId: String): String =
+        if (logicalChannelId == CHANNEL_BG_SYNC_ID) CHANNEL_BG_SYNC_ID else CHANNEL_URGENT_ID
 
     internal fun parsePayload(argJson: String?): AttentionPayload? {
         if (argJson.isNullOrBlank()) return null
@@ -177,6 +188,15 @@ object LocalNotificationHelper {
         ).apply {
             description = "Starhive 待审批、Mission 决策与任务异常本地提醒"
         }
+        val urgentChannel = NotificationChannel(
+            CHANNEL_URGENT_ID,
+            CHANNEL_URGENT_NAME,
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Starhive 高优待确认、待审批、Mission 阻塞与新设备入域申请横幅提醒"
+            enableVibration(true)
+            setShowBadge(true)
+        }
         val bgSyncChannel = NotificationChannel(
             CHANNEL_BG_SYNC_ID,
             CHANNEL_BG_SYNC_NAME,
@@ -190,6 +210,7 @@ object LocalNotificationHelper {
         }
         manager.createNotificationChannel(confirmationsChannel)
         manager.createNotificationChannel(decisionsChannel)
+        manager.createNotificationChannel(urgentChannel)
         manager.createNotificationChannel(bgSyncChannel)
     }
 
@@ -219,15 +240,23 @@ object LocalNotificationHelper {
                 tapIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val notification = NotificationCompat.Builder(context, payload.channelId)
+            val postChannelId = effectivePostChannelId(payload.channelId)
+            val isUrgent = postChannelId == CHANNEL_URGENT_ID
+            val builder = NotificationCompat.Builder(context, postChannelId)
                 .setSmallIcon(R.drawable.ic_stat_starhive)
                 .setContentTitle(payload.title)
                 .setContentText(payload.body)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(payload.body))
+                .setPriority(
+                    if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
+                )
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
-                .build()
-            NotificationManagerCompat.from(context).notify(notifId, notification)
+            if (isUrgent) {
+                builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+            }
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
             true
         }.getOrDefault(false)
     }

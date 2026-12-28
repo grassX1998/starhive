@@ -26,9 +26,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Opt-in `remoteMessaging` Foreground Service maintaining a single lightweight native OkHttp
- * `/ws/ui?features=bot.v1` connection (no WebView) to deliver new high-priority Bot confirmations
- * and pending decisions while the app is backgrounded, and auto-cancel resolved notifications.
+ * `remoteMessaging` Foreground Service maintaining a single lightweight native OkHttp
+ * `/ws/ui?features=bot.v1` connection (no WebView) driven by [NotificationSyncStateMachine]
+ * (`bot.listSummaries`, `state_board`, `device.status`, `chats.changed`, and `/api/workspace/status`)
+ * to deliver high-priority notifications while backgrounded and auto-cancel resolved items.
  */
 class NotificationSyncService : Service() {
     companion object {
@@ -57,10 +58,12 @@ class NotificationSyncService : Service() {
             }
         }
 
-        /** Reconciles the running state of [NotificationSyncService] with current settings & pairing. */
+        /** Reconciles both [NotificationSyncService] and [NotificationWatchdogWorker] with settings & pairing. */
         fun syncWithSettings(context: Context): Boolean {
             val app = runCatching { StarhiveApplication.from(context) }.getOrNull() ?: return false
-            return if (app.dedupeStore.getSettings().backgroundSyncEnabled && app.vault.isPaired()) {
+            val enabled = app.dedupeStore.getSettings().backgroundSyncEnabled && app.vault.isPaired()
+            NotificationWatchdogWorker.syncWithSettings(context)
+            return if (enabled) {
                 start(context)
             } else {
                 stop(context)
@@ -75,295 +78,63 @@ class NotificationSyncService : Service() {
             return (BACKOFF_BASE_MS shl shift).coerceAtMost(BACKOFF_MAX_MS)
         }
 
-        /**
-         * Mirrors `@starhive/protocol`'s `isHighPriorityTaskConfirmation` (4A policy):
-         * - `plan_approval` carrying an explicit `severity` is high-priority only for `high` / `critical`;
-         * - All other categories or un-scored `plan_approval` remain high-priority.
-         */
-        internal fun isHighPriorityConfirmation(category: String, severity: String?): Boolean {
-            val cleanCat = category.trim()
-            val cleanSev = severity?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleanCat == "plan_approval" && cleanSev != null) {
-                return cleanSev == "high" || cleanSev == "critical"
-            }
-            return true
-        }
+        internal fun isHighPriorityConfirmation(category: String, severity: String?): Boolean =
+            NotificationAttentionParser.isHighPriorityConfirmation(category, severity)
 
         internal fun buildConfirmationNotificationId(
             botId: String,
             chatId: String,
             reportSeq: Int?,
             createdAt: String,
-        ): String = "confirm:$botId:$chatId:${reportSeq?.takeIf { it > 0 }?.toString() ?: createdAt}"
+        ): String = NotificationAttentionParser.buildConfirmationNotificationId(botId, chatId, reportSeq, createdAt)
 
         internal fun buildDecisionNotificationId(botId: String, chatId: String, requestId: String): String =
-            "decision:$botId:$chatId:$requestId"
+            NotificationAttentionParser.buildDecisionNotificationId(botId, chatId, requestId)
 
         internal fun parseBoardNotifications(
             botId: String,
             botLabel: String,
             boardObj: JSONObject,
-        ): List<LocalNotificationHelper.AttentionPayload> {
-            val out = ArrayList<LocalNotificationHelper.AttentionPayload>()
-            val seen = HashSet<String>()
+        ): List<LocalNotificationHelper.AttentionPayload> =
+            NotificationAttentionParser.parseBoardNotifications(botId, botLabel, boardObj)
 
-            val confirmations = boardObj.optJSONArray("pendingTaskConfirmations")
-            if (confirmations != null) {
-                for (i in 0 until confirmations.length()) {
-                    val item = confirmations.optJSONObject(i) ?: continue
-                    if (item.optString("state") != "pending") continue
-                    val category = item.optString("category")
-                    val severity = if (item.has("severity") && !item.isNull("severity")) {
-                        item.optString("severity")
-                    } else {
-                        null
-                    }
-                    if (!isHighPriorityConfirmation(category, severity)) continue
-                    val taskRef = item.optJSONObject("taskRef") ?: continue
-                    val chatId = taskRef.optString("chatId").trim()
-                    if (chatId.isEmpty()) continue
-                    val taskTitle = taskRef.optString("title").trim()
-                    val summary = item.optString("summary").trim()
-                    val reportSeq = item.optInt("reportSeq", 0).takeIf { it > 0 }
-                    val createdAt = item.optString("createdAt").trim()
-                    val confirmationId = item.optString("id").trim()
-                    val id = buildConfirmationNotificationId(botId, chatId, reportSeq, createdAt)
-                    if (!seen.add(id)) continue
-
-                    val body = formatNotificationBody(taskTitle, summary, "有新的任务汇报待确认")
-                    val target = JSONObject().apply {
-                        put("kind", "bot")
-                        put("botId", botId)
-                        if (reportSeq != null) put("reportSeq", reportSeq)
-                        if (confirmationId.isNotEmpty()) put("confirmationId", confirmationId)
-                        put("chatId", chatId)
-                    }
-                    out.add(
-                        LocalNotificationHelper.AttentionPayload(
-                            id = id,
-                            title = "待确认 · $botLabel",
-                            body = body,
-                            channelId = LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID,
-                            targetJson = target.toString(),
-                        ),
-                    )
-                }
+        /**
+         * Arbitrates background notification delivery without premature `seenKeys` mutation:
+         * - Drops silently when app is in foreground or channel disabled WITHOUT writing `seenKeys`
+         *   so foreground WebView `notifyAttention` is never blocked by a dedupe race deadlock.
+         * - Records `seenKeys` + `activePostedIds` via [ConfirmationDedupeStore.markPosted] ONLY
+         *   after [postNotification] succeeds.
+         */
+        internal fun deliverBackgroundNotification(
+            payload: LocalNotificationHelper.AttentionPayload,
+            isAppInForeground: Boolean,
+            dedupeStore: ConfirmationDedupeStore,
+            postNotification: (LocalNotificationHelper.AttentionPayload) -> Boolean,
+        ): Boolean {
+            if (isAppInForeground) return false
+            if (!dedupeStore.isChannelEnabledByUser(payload.channelId)) return false
+            if (dedupeStore.hasSeen(payload.id)) return false
+            val posted = postNotification(payload)
+            if (posted) {
+                dedupeStore.markPosted(payload.id)
             }
-
-            val decisions = boardObj.optJSONArray("pendingDecisions")
-            if (decisions != null) {
-                for (i in 0 until decisions.length()) {
-                    val item = decisions.optJSONObject(i) ?: continue
-                    val chatId = item.optString("chatId").trim()
-                    val requestId = item.optString("requestId").trim()
-                    if (chatId.isEmpty() || requestId.isEmpty()) continue
-                    val id = buildDecisionNotificationId(botId, chatId, requestId)
-                    if (!seen.add(id)) continue
-
-                    val kind = item.optString("kind").trim()
-                    val taskTitle = item.optString("taskTitle").trim()
-                    val summary = item.optString("summary").trim()
-                    val titlePrefix = if (kind == "question") "待确认问题" else "待审批"
-                    val body = formatNotificationBody(taskTitle, summary, "有新的决策请求待处理")
-                    val target = JSONObject().apply {
-                        put("kind", "bot")
-                        put("botId", botId)
-                        put("chatId", chatId)
-                    }
-                    out.add(
-                        LocalNotificationHelper.AttentionPayload(
-                            id = id,
-                            title = "$titlePrefix · $botLabel",
-                            body = body,
-                            channelId = LocalNotificationHelper.CHANNEL_DECISIONS_ID,
-                            targetJson = target.toString(),
-                        ),
-                    )
-                }
-            }
-            return out
-        }
-
-        private fun formatNotificationBody(taskTitle: String, summary: String, fallback: String): String {
-            val combined = when {
-                summary.isNotEmpty() && taskTitle.isNotEmpty() && !summary.startsWith(taskTitle) -> "$taskTitle：$summary"
-                summary.isNotEmpty() -> summary
-                taskTitle.isNotEmpty() -> taskTitle
-                else -> fallback
-            }
-            return if (combined.length <= 160) combined else "${combined.substring(0, 159)}…"
+            return posted
         }
     }
 
-    /**
-     * Pure protocol state machine handling `/ws/ui` `bot.listSummaries`, `bot.rpc(get)`,
-     * and `bot.event(state_board)` frames with baseline seeding and cross-device auto-cancel.
-     */
     internal class SyncStateMachine(
-        private val dedupeStore: ConfirmationDedupeStore,
-        private val sendFrame: (String) -> Boolean,
-        private val onNotify: (LocalNotificationHelper.AttentionPayload) -> Unit,
-        private val onCancel: (String) -> Unit,
-    ) {
-        private val reqSeq = AtomicInteger(0)
-        private val pendingRequests = ConcurrentHashMap<String, Pair<String, String>>() // reqId -> (kind, botId)
-        private val botLabels = ConcurrentHashMap<String, String>()
-        private val offlineBotIds = ConcurrentHashMap.newKeySet<String>()
-        private val activeItemsByBot = ConcurrentHashMap<String, List<LocalNotificationHelper.AttentionPayload>>()
-        private val pendingBaselineGets = ConcurrentHashMap.newKeySet<String>()
-
-        @Volatile
-        var baselineCompleted: Boolean = false
-            private set
-
-        fun onSocketOpened() {
-            pendingRequests.clear()
-            pendingBaselineGets.clear()
-            activeItemsByBot.clear()
-            baselineCompleted = false
-            val reqId = "bg-sum-${reqSeq.incrementAndGet()}"
-            pendingRequests[reqId] = "summaries" to ""
-            val frame = JSONObject()
-                .put("t", "req")
-                .put("id", reqId)
-                .put("op", "bot.listSummaries")
-                .put("body", JSONObject())
-            sendFrame(frame.toString())
-        }
-
-        fun onTextFrame(rawText: String) {
-            val frame = runCatching { JSONObject(rawText) }.getOrNull() ?: return
-            when (frame.optString("t")) {
-                "res" -> handleResponse(frame)
-                "evt" -> handleEvent(frame)
-            }
-        }
-
-        private fun handleResponse(frame: JSONObject) {
-            val reqId = frame.optString("id")
-            val meta = pendingRequests.remove(reqId) ?: return
-            val ok = frame.optBoolean("ok", false)
-            val body = frame.optJSONObject("body")
-            when (meta.first) {
-                "summaries" -> {
-                    if (!ok || body == null) {
-                        baselineCompleted = true
-                        return
-                    }
-                    handleSummariesResponse(body)
-                }
-                "get" -> {
-                    val botId = meta.second
-                    if (ok && body != null) {
-                        val summaryTitle = body.optJSONObject("summary")?.optString("title")?.trim()
-                        if (!summaryTitle.isNullOrEmpty()) botLabels[botId] = summaryTitle
-                        val board = body.optJSONObject("board")
-                        if (board != null) {
-                            val label = botLabels[botId] ?: botId
-                            activeItemsByBot[botId] = parseBoardNotifications(botId, label, board)
-                        }
-                    }
-                    pendingBaselineGets.remove(botId)
-                    if (pendingBaselineGets.isEmpty() && !baselineCompleted) {
-                        finalizeBaseline()
-                    }
-                }
-            }
-        }
-
-        private fun handleSummariesResponse(body: JSONObject) {
-            offlineBotIds.clear()
-            val offlineArr = body.optJSONArray("offlineBotIds")
-            if (offlineArr != null) {
-                for (i in 0 until offlineArr.length()) {
-                    val id = offlineArr.optString(i, "").trim()
-                    if (id.isNotEmpty()) offlineBotIds.add(id)
-                }
-            }
-            val summaries = body.optJSONObject("summaries") ?: JSONObject()
-            val toFetch = ArrayList<String>()
-            val keys = summaries.keys()
-            while (keys.hasNext()) {
-                val botId = keys.next()
-                val sum = summaries.optJSONObject(botId) ?: continue
-                val title = sum.optString("title").trim()
-                if (title.isNotEmpty()) botLabels[botId] = title
-                if (botId in offlineBotIds) continue
-                val unconfirmed = sum.optInt("unconfirmedTasksCount", 0)
-                val decisions = sum.optInt("pendingDecisionsCount", 0)
-                if (unconfirmed > 0 || decisions > 0) {
-                    toFetch.add(botId)
-                } else {
-                    activeItemsByBot[botId] = emptyList()
-                }
-            }
-            if (toFetch.isEmpty()) {
-                finalizeBaseline()
-                return
-            }
-            pendingBaselineGets.clear()
-            pendingBaselineGets.addAll(toFetch)
-            for (botId in toFetch) {
-                val reqId = "bg-get-${reqSeq.incrementAndGet()}"
-                pendingRequests[reqId] = "get" to botId
-                val req = JSONObject()
-                    .put("t", "req")
-                    .put("id", reqId)
-                    .put("op", "bot.rpc")
-                    .put("body", JSONObject().put("botId", botId).put("action", "get"))
-                if (!sendFrame(req.toString())) {
-                    pendingRequests.remove(reqId)
-                    pendingBaselineGets.remove(botId)
-                }
-            }
-            if (pendingBaselineGets.isEmpty() && !baselineCompleted) {
-                finalizeBaseline()
-            }
-        }
-
-        private fun handleEvent(frame: JSONObject) {
-            if (frame.optString("op") != "bot.event") return
-            val body = frame.optJSONObject("body") ?: return
-            val botId = body.optString("botId").trim()
-            if (botId.isEmpty() || botId in offlineBotIds) return
-            val ev = body.optJSONObject("event") ?: return
-            when (ev.optString("type")) {
-                "summary_updated" -> {
-                    val title = ev.optJSONObject("summary")?.optString("title")?.trim()
-                    if (!title.isNullOrEmpty()) botLabels[botId] = title
-                }
-                "state_board" -> {
-                    val board = ev.optJSONObject("board") ?: return
-                    val label = botLabels[botId] ?: botId
-                    activeItemsByBot[botId] = parseBoardNotifications(botId, label, board)
-                    if (!baselineCompleted) return
-                    reconcileAll(isBaseline = false)
-                }
-            }
-        }
-
-        private fun finalizeBaseline() {
-            baselineCompleted = true
-            reconcileAll(isBaseline = true)
-        }
-
-        private fun reconcileAll(isBaseline: Boolean) {
-            val allActive = ArrayList<LocalNotificationHelper.AttentionPayload>()
-            for ((botId, list) in activeItemsByBot.entries) {
-                if (botId in offlineBotIds) continue
-                allActive.addAll(list)
-            }
-            val res = dedupeStore.reconcileActiveSet(allActive, isBaseline = isBaseline) { it.id }
-            for (cancelId in res.toCancel) {
-                onCancel(cancelId)
-            }
-            if (!isBaseline) {
-                for (payload in res.toNotify) {
-                    onNotify(payload)
-                }
-            }
-        }
-    }
+        dedupeStore: ConfirmationDedupeStore,
+        sendFrame: (String) -> Boolean,
+        onNotify: (LocalNotificationHelper.AttentionPayload) -> Unit,
+        onCancel: (String) -> Unit,
+        subscribeDevicesOnOpen: Boolean = false,
+    ) : NotificationSyncStateMachine(
+        dedupeStore = dedupeStore,
+        sendFrame = sendFrame,
+        onNotify = onNotify,
+        onCancel = onCancel,
+        subscribeDevicesOnOpen = subscribeDevicesOnOpen,
+    )
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "starhive-bg-sync").apply { isDaemon = true }
@@ -395,6 +166,7 @@ class NotificationSyncService : Service() {
             onCancel = { cancelId ->
                 LocalNotificationHelper.cancelAttentionNotification(applicationContext, cancelId)
             },
+            subscribeDevicesOnOpen = true,
         )
         app.addNetworkAvailableListener(networkListener)
     }
@@ -443,11 +215,12 @@ class NotificationSyncService : Service() {
     }
 
     private fun handleBackgroundNotify(payload: LocalNotificationHelper.AttentionPayload) {
-        if (app.isAppInForeground()) return
-        if (!app.dedupeStore.isChannelEnabledByUser(payload.channelId)) return
-        if (LocalNotificationHelper.postAttentionNotification(applicationContext, payload)) {
-            app.dedupeStore.markPosted(payload.id)
-        }
+        deliverBackgroundNotification(
+            payload = payload,
+            isAppInForeground = app.isAppInForeground(),
+            dedupeStore = app.dedupeStore,
+            postNotification = { p -> LocalNotificationHelper.postAttentionNotification(applicationContext, p) },
+        )
     }
 
     private fun updateForegroundStatus(statusText: String) {
@@ -466,6 +239,34 @@ class NotificationSyncService : Service() {
             scheduler.schedule({ connectLoopOnce() }, delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         }.getOrNull()
         scheduledReconnect.set(future)
+    }
+
+    private fun fetchWorkspaceStatusAsync(node: UpstreamNodeEndpoint) {
+        if (stopped.get()) return
+        runCatching {
+            scheduler.execute {
+                if (stopped.get()) return@execute
+                runCatching {
+                    val cookie = ensureUpstreamCookie(node)
+                    val client = resolveClientForNode(node, wsMode = false)
+                    val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/workspace/status")
+                        .header("Origin", baseUrl)
+                        .header("Cookie", "starhive_session=$cookie")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { res ->
+                        if (res.isSuccessful) {
+                            val body = res.body?.string().orEmpty()
+                            if (body.isNotBlank()) {
+                                stateMachine.onWorkspaceStatus(JSONObject(body))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun connectLoopOnce() {
@@ -507,6 +308,7 @@ class NotificationSyncService : Service() {
                             reconnectAttempt.set(0)
                             updateForegroundStatus("已连接 ${node.label} · 实时监听中")
                             stateMachine.onSocketOpened()
+                            fetchWorkspaceStatusAsync(node)
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -561,6 +363,7 @@ class NotificationSyncService : Service() {
     private fun handleDeviceRevoked() {
         upstreamCookies.clear()
         activeNode = null
+        NotificationWatchdogWorker.cancel(applicationContext)
         runCatching { app.tsnetController.stopAndWipeState() }
         runCatching { app.vault.wipeAllIdentityAndWorkspace() }
         runCatching { app.dedupeStore.clearAll() }

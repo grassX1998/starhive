@@ -125,6 +125,13 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        if (granted && ::dedupeStore.isInitialized && ::vault.isInitialized) {
+            NotificationSettingsController.onNotificationPermissionGranted(
+                context = applicationContext,
+                dedupeStore = dedupeStore,
+                isPaired = vault.isPaired(),
+            )
+        }
         val cb = pendingNotificationPermissionCallback
         pendingNotificationPermissionCallback = null
         cb?.invoke(granted)
@@ -300,9 +307,23 @@ class MainActivity : AppCompatActivity() {
         webBundleManager.prepareActiveBundleOnBoot()
         if (vault.isPaired()) {
             tsnetController.ensureStartedFromVaultAsync()
+            if (LocalNotificationHelper.canPostNotifications(this)) {
+                NotificationSettingsController.onNotificationPermissionGranted(
+                    context = applicationContext,
+                    dedupeStore = dedupeStore,
+                    isPaired = true,
+                )
+            }
             NotificationSyncService.syncWithSettings(applicationContext)
         }
         pairingClient = PairingClient(vault, tsnetController) {
+            if (LocalNotificationHelper.canPostNotifications(this)) {
+                NotificationSettingsController.onNotificationPermissionGranted(
+                    context = applicationContext,
+                    dedupeStore = dedupeStore,
+                    isPaired = true,
+                )
+            }
             NotificationSyncService.syncWithSettings(applicationContext)
             runOnUiThread {
                 if (::webView.isInitialized) webView.reload()
@@ -315,6 +336,7 @@ class MainActivity : AppCompatActivity() {
             tsnetController = tsnetController,
             webBundleManager = webBundleManager,
             onRevokedCallback = { reason ->
+                NotificationWatchdogWorker.cancel(applicationContext)
                 NotificationSyncService.stop(applicationContext)
                 dedupeStore.clearAll()
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
