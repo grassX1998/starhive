@@ -36,6 +36,12 @@ export const DESKTOP_SHELL_API_VERSION = 1
  * 低于此版本的旧壳检查更新时会自动触发 requires-shell-update 并平滑回退整包壳升级。
  */
 export const DEFAULT_MIN_SHELL_VERSION = '0.40.1'
+/**
+ * 热更新包要求的最低 Android 原生壳版本：
+ * - v0.170.0 具备 Ed25519 验签、Web OTA 槽位加载与双轨降级能力。
+ * 低于此版本的旧 Android 壳检查更新时会自动平滑降级走 APK 整包升级。
+ */
+export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.170.0'
 export const DESKTOP_BUNDLE_MANIFEST_FILE = 'latest-desktop-bundle.json'
 export const DESKTOP_BUNDLE_SIG_FILE = 'latest-desktop-bundle.json.sig'
 
@@ -81,6 +87,7 @@ export function parseDesktopBundleArgs(argv) {
     keyExplicit: false,
     shellApiVersion: DESKTOP_SHELL_API_VERSION,
     minShellVersion: DEFAULT_MIN_SHELL_VERSION,
+    minAndroidShellVersion: DEFAULT_MIN_ANDROID_SHELL_VERSION,
     skipWebBuild: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
@@ -119,6 +126,12 @@ export function parseDesktopBundleArgs(argv) {
         throw new Error(`invalid --min-shell-version value: ${val}`)
       }
       opts.minShellVersion = cleaned
+    } else if (flag === '--min-android-shell-version') {
+      const cleaned = val.trim().replace(/^v/i, '')
+      if (!SEMVER_PATTERN.test(cleaned)) {
+        throw new Error(`invalid --min-android-shell-version value: ${val}`)
+      }
+      opts.minAndroidShellVersion = cleaned
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
@@ -150,11 +163,18 @@ export async function buildDesktopBundleFromDirs({
   privateKeyPem,
   shellApiVersion = DESKTOP_SHELL_API_VERSION,
   minShellVersion = DEFAULT_MIN_SHELL_VERSION,
+  minAndroidShellVersion = DEFAULT_MIN_ANDROID_SHELL_VERSION,
   builtAt = new Date().toISOString(),
   packTarGzImpl,
 }) {
   if (!SEMVER_PATTERN.test(version)) {
     throw new Error(`invalid bundle version: ${version}`)
+  }
+  if (!SEMVER_PATTERN.test(minShellVersion)) {
+    throw new Error(`invalid minShellVersion: ${minShellVersion}`)
+  }
+  if (!SEMVER_PATTERN.test(minAndroidShellVersion)) {
+    throw new Error(`invalid minAndroidShellVersion: ${minAndroidShellVersion}`)
   }
   if (!existsSync(join(webDir, 'index.html'))) {
     throw new Error(`missing web/index.html under ${webDir}`)
@@ -196,6 +216,7 @@ export async function buildDesktopBundleFromDirs({
       version,
       shellApiVersion,
       minShellVersion,
+      minAndroidShellVersion,
       artifactFile,
       sha256,
       sizeBytes,
@@ -264,6 +285,7 @@ export async function runDesktopBundleBuild(options) {
     privateKeyPem,
     shellApiVersion: options.shellApiVersion,
     minShellVersion: options.minShellVersion,
+    minAndroidShellVersion: options.minAndroidShellVersion,
   })
 }
 
@@ -277,7 +299,7 @@ if (isCli) {
       const parsed = parseDesktopBundleArgs(process.argv.slice(2))
       if (parsed === undefined) {
         process.stdout.write(
-          `Usage: node scripts/build-desktop-bundle.mjs [--version <semver>] [--out dist/desktop-bundle] [--key <private.pem>] [--shell-api-version 1] [--min-shell-version ${DEFAULT_MIN_SHELL_VERSION}] [--skip-web-build]\n`,
+          `Usage: node scripts/build-desktop-bundle.mjs [--version <semver>] [--out dist/desktop-bundle] [--key <private.pem>] [--shell-api-version 1] [--min-shell-version ${DEFAULT_MIN_SHELL_VERSION}] [--min-android-shell-version ${DEFAULT_MIN_ANDROID_SHELL_VERSION}] [--skip-web-build]\n`,
         )
         return
       }

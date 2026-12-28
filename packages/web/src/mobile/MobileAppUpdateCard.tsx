@@ -23,6 +23,8 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
     hostKind,
     supportsNativeUpdates,
     appVersion,
+    shellVersion,
+    bundleSource,
     updateState,
     checkForUpdates,
     installUpdate,
@@ -34,6 +36,7 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
   if (!supportsNativeUpdates) return null
 
   const activePolicy: AutoUpdatePolicy = updateState.policy ?? 'wifi_only'
+  const isHot = updateState.mode === 'hot'
   const progress = Math.max(0, Math.min(100, updateState.progress ?? 0))
   const busy =
     submitting ||
@@ -52,20 +55,33 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
           ? 'warn'
           : 'idle'
 
-  let subtitle = '已开启后台静默检查，发现新版本将按策略预下载'
+  let subtitle = '已开启后台静默检查，界面热更新将在下次启动自动生效'
   if (updateState.status === 'checking') {
     subtitle = '正在检查 GitHub Releases 最新版本…'
   } else if (updateState.status === 'available') {
-    subtitle =
-      activePolicy === 'wifi_only'
-        ? `发现新版本 v${updateState.version ?? ''}，将在 Wi-Fi 下自动预下载，也可手动安装`
-        : `发现新版本 v${updateState.version ?? ''}，点击下方按钮下载并安装`
+    if (isHot) {
+      subtitle =
+        activePolicy === 'wifi_only'
+          ? `发现新界面 v${updateState.version ?? ''}，将在 Wi-Fi 下静默热更，也可立即更新`
+          : `发现新界面 v${updateState.version ?? ''}，点击下方按钮立即热更新`
+    } else {
+      subtitle =
+        activePolicy === 'wifi_only'
+          ? `发现新版本 v${updateState.version ?? ''}，将在 Wi-Fi 下自动预下载，也可手动安装`
+          : `发现新版本 v${updateState.version ?? ''}，点击下方按钮下载并安装`
+    }
   } else if (updateState.status === 'downloading') {
-    subtitle = `正在后台下载并校验 v${updateState.version ?? ''}（${progress}%）…`
+    subtitle = isHot
+      ? `正在静默下载并校验新界面 v${updateState.version ?? ''}（${progress}%）…`
+      : `正在后台下载并校验 v${updateState.version ?? ''}（${progress}%）…`
   } else if (updateState.status === 'downloaded') {
-    subtitle = `v${updateState.version ?? ''} 已完成 SHA-256 校验，点击即可一键安装`
+    subtitle = isHot
+      ? `新界面 v${updateState.version ?? ''} 已校验就绪，下次启动将自动生效，也可立即刷新`
+      : `v${updateState.version ?? ''} 已完成 SHA-256 校验，点击即可一键安装`
   } else if (updateState.status === 'installing') {
-    subtitle = `正在调用系统安装器更新至 v${updateState.version ?? ''}…`
+    subtitle = isHot
+      ? `正在刷新应用新界面 v${updateState.version ?? ''}…`
+      : `正在调用系统安装器更新至 v${updateState.version ?? ''}…`
   } else if (updateState.status === 'error') {
     subtitle = updateState.error ?? '更新检查或安装异常，请稍后重试'
   }
@@ -76,11 +92,17 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
       : updateState.status === 'downloading'
         ? `下载中 ${progress}%`
         : updateState.status === 'installing' || submitting
-          ? '正在安装…'
+          ? isHot
+            ? '正在刷新…'
+            : '正在安装…'
           : updateState.status === 'downloaded'
-            ? `立即安装 v${updateState.version ?? ''}`
+            ? isHot
+              ? `立即刷新 v${updateState.version ?? ''}`
+              : `立即安装 v${updateState.version ?? ''}`
             : updateState.status === 'available'
-              ? `下载并安装 v${updateState.version ?? ''}`
+              ? isHot
+                ? `更新界面 v${updateState.version ?? ''}`
+                : `下载并安装 v${updateState.version ?? ''}`
               : updateState.status === 'error'
                 ? '重试检查'
                 : '检查更新'
@@ -129,6 +151,15 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
             </span>
           ) : null}
         </div>
+
+        {shellVersion !== undefined ? (
+          <div className="m-card-meta" data-testid="mobile-update-shell-version">
+            <span>
+              界面 v{appVersion ?? shellVersion}
+              {bundleSource === 'bundle' ? '（热更）' : '（内置）'} · 原生壳 v{shellVersion}
+            </span>
+          </div>
+        ) : null}
 
         <div className="m-card-meta" data-testid="mobile-update-status-text">
           <span>{subtitle}</span>

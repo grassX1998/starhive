@@ -7,6 +7,8 @@ import { MobileUpdateBanner } from './MobileUpdateBanner'
 
 function installMockAndroidBridge(options?: {
   version?: string
+  shellVersion?: string
+  bundleSource?: 'builtin' | 'bundle'
   initialState?: DesktopUpdateState
 }) {
   let listener: ((state: DesktopUpdateState) => void) | null = null
@@ -31,6 +33,8 @@ function installMockAndroidBridge(options?: {
     platform: 'android',
     getBackendInfo: async () => ({
       version: options?.version ?? '0.170.0',
+      ...(options?.shellVersion !== undefined ? { shellVersion: options.shellVersion } : {}),
+      ...(options?.bundleSource !== undefined ? { bundleSource: options.bundleSource } : {}),
       wsBaseUrl: 'ws://127.0.0.1:18080',
       mode: 'paired',
     }),
@@ -164,5 +168,45 @@ describe('MobileUpdateBanner & MobileAppUpdateCard', () => {
     // Downgrade / same-version guard
     mock.emit({ status: 'downloaded', version: '0.170.0', progress: 100, policy: 'always' })
     expect(screen.getByTestId('mobile-update-action-btn').textContent).toBe('检查更新')
+  })
+
+  it('supports mode=hot gentle refresh banner & settings card with web/shell version info', async () => {
+    const onInstall = vi.fn().mockResolvedValue(undefined)
+    const onDismiss = vi.fn().mockResolvedValue(undefined)
+    const onToast = vi.fn()
+
+    render(
+      <MobileUpdateBanner
+        updateState={{ status: 'downloaded', mode: 'hot', version: '0.172.0', progress: 100 }}
+        onInstall={onInstall}
+        onDismiss={onDismiss}
+        onToast={onToast}
+      />,
+    )
+    expect(screen.getByTestId('mobile-update-banner').getAttribute('data-update-mode')).toBe('hot')
+    expect(screen.getByTestId('mobile-update-banner-text').textContent).toBe('新界面 v0.172.0 已就绪')
+    expect(screen.getByTestId('mobile-update-banner-install').textContent).toBe('立即刷新')
+    fireEvent.click(screen.getByTestId('mobile-update-banner-install'))
+    expect(onInstall).toHaveBeenCalledTimes(1)
+
+    cleanup()
+
+    const mock = installMockAndroidBridge({
+      version: '0.171.0',
+      shellVersion: '0.170.0',
+      bundleSource: 'bundle',
+      initialState: { status: 'downloaded', mode: 'hot', version: '0.172.0', progress: 100, policy: 'wifi_only' },
+    })
+    render(<MobileAppUpdateCard onToast={onToast} />)
+    expect(await screen.findByTestId('mobile-update-shell-version')).toBeTruthy()
+    expect(screen.getByTestId('mobile-update-shell-version').textContent).toContain('界面 v0.171.0（热更）')
+    expect(screen.getByTestId('mobile-update-shell-version').textContent).toContain('原生壳 v0.170.0')
+    expect(screen.getByTestId('mobile-update-status-text').textContent).toContain('下次启动将自动生效')
+    expect(screen.getByTestId('mobile-update-action-btn').textContent).toBe('立即刷新 v0.172.0')
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-update-action-btn'))
+    })
+    expect(mock.installUpdate).toHaveBeenCalledTimes(1)
   })
 })

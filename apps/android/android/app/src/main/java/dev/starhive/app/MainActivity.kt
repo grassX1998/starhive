@@ -104,6 +104,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var vault: IdentityVault
     private lateinit var tsnetController: TsnetController
     private lateinit var dedupeStore: ConfirmationDedupeStore
+    private lateinit var webBundleManager: AndroidWebBundleManager
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
@@ -293,6 +294,10 @@ class MainActivity : AppCompatActivity() {
         vault = app.vault
         tsnetController = app.tsnetController
         dedupeStore = app.dedupeStore
+        webBundleManager = AndroidWebBundleManager(
+            bundlesRootDir = File(filesDir, "web-bundles"),
+        )
+        webBundleManager.prepareActiveBundleOnBoot()
         if (vault.isPaired()) {
             tsnetController.ensureStartedFromVaultAsync()
             NotificationSyncService.syncWithSettings(applicationContext)
@@ -308,6 +313,7 @@ class MainActivity : AppCompatActivity() {
             vault = vault,
             pairingClient = pairingClient,
             tsnetController = tsnetController,
+            webBundleManager = webBundleManager,
             onRevokedCallback = { reason ->
                 NotificationSyncService.stop(applicationContext)
                 dedupeStore.clearAll()
@@ -338,6 +344,7 @@ class MainActivity : AppCompatActivity() {
             vault = vault,
             proxyServer = proxyServer,
             tsnetController = tsnetController,
+            webBundleManager = webBundleManager,
             dedupeStore = dedupeStore,
             launchQrScanner = { callback ->
                 startQrScanFlow(callback)
@@ -448,6 +455,7 @@ class MainActivity : AppCompatActivity() {
                     view?.evaluateJavascript(script, null)
                 }
                 if (isAllowedLoopback) {
+                    webBundleManager.markActiveBundleHealthy()
                     // Fallback sync for older WebViews without DOCUMENT_START_SCRIPT so status bar
                     // contrast always matches the active web scheme on onboarding & main views.
                     view?.evaluateJavascript("document.documentElement.dataset.scheme || ''") { raw ->

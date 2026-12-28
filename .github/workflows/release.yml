@@ -572,6 +572,27 @@ jobs:
           pnpm --filter @starhive/protocol build
           pnpm --filter @starhive/web build
 
+      - name: Derive release signing public key (fail-closed, never passed as private key to Gradle)
+        env:
+          STARHIVE_RELEASE_SIGNING_KEY: ${{ secrets.STARHIVE_RELEASE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$STARHIVE_RELEASE_SIGNING_KEY" ]; then
+            echo "Missing repository secret STARHIVE_RELEASE_SIGNING_KEY" >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { createPrivateKey, createPublicKey } = require("node:crypto");
+            const raw = String(process.env.STARHIVE_RELEASE_SIGNING_KEY || "").trim();
+            const pem = raw.includes("-----BEGIN") ? `${raw}\n` : `${Buffer.from(raw, "base64").toString("utf8").trim()}\n`;
+            const priv = createPrivateKey(pem);
+            if (priv.asymmetricKeyType !== "ed25519") throw new Error("expected Ed25519 signing key");
+            const pubPem = createPublicKey(priv).export({ type: "spki", format: "pem" }).toString();
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "release-signing.pub.pem"), pubPem, { mode: 0o644 });
+          '
+
       - name: Build Android APK
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -584,7 +605,7 @@ jobs:
           umask 077
           KEYSTORE_TMP="$RUNNER_TEMP/starhive-release.jks"
           trap 'rm -f "$KEYSTORE_TMP"' EXIT
-          ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android --skip-web-build)
+          ARGS=(scripts/build-android.mjs --version "$RELEASE_VERSION" --out dist/android --signing-pub-key "$RUNNER_TEMP/release-signing.pub.pem" --skip-web-build)
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] || [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || [ -n "$ANDROID_KEY_ALIAS" ] || [ -n "$ANDROID_KEY_PASSWORD" ]; then
             if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
               echo "Incomplete Android signing secrets: all 4 ANDROID_KEY* secrets must be configured together" >&2

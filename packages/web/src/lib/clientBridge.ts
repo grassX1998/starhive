@@ -7,6 +7,12 @@ export type ClientHostKind = 'desktop' | 'android' | 'browser'
 
 export type AutoUpdatePolicy = 'wifi_only' | 'always' | 'manual'
 
+export interface ClientVersionInfo {
+  version?: string
+  shellVersion?: string
+  bundleSource?: 'builtin' | 'bundle'
+}
+
 export interface DesktopUpdateState {
   status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
   version?: string
@@ -119,6 +125,8 @@ interface RawAndroidBridge {
   platform: 'android'
   getBackendInfo(): Promise<{
     version: string
+    shellVersion?: string
+    bundleSource?: 'builtin' | 'bundle'
     wsBaseUrl: string | null
     mode: 'unpaired' | 'paired'
     activeNodeLabel?: string
@@ -174,6 +182,7 @@ export interface ClientBridge {
   probeLocalBroker(): Promise<{ available: boolean; brokerRoot?: string; deviceId?: string }>
   attachLocalBroker(brokerRoot?: string): Promise<{ ok: boolean; error?: string }>
   getAppVersion(): Promise<string | undefined>
+  getVersionInfo(): Promise<ClientVersionInfo>
   getUpdateState(): Promise<DesktopUpdateState>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
@@ -383,23 +392,36 @@ export function getClientBridge(): ClientBridge {
     },
 
     async getAppVersion(): Promise<string | undefined> {
+      const info = await this.getVersionInfo()
+      return info.version
+    },
+
+    async getVersionInfo(): Promise<ClientVersionInfo> {
       if (desktop !== undefined) {
         try {
           const info = await desktop.getBackendInfo()
-          return info.version || undefined
+          return {
+            ...(info.version ? { version: info.version } : {}),
+            ...(info.shellVersion ? { shellVersion: info.shellVersion } : {}),
+            ...(info.bundleSource ? { bundleSource: info.bundleSource } : {}),
+          }
         } catch {
-          return undefined
+          return {}
         }
       }
       if (android !== undefined) {
         try {
           const info = await android.getBackendInfo()
-          return info.version || undefined
+          return {
+            ...(info.version ? { version: info.version } : {}),
+            ...(info.shellVersion ? { shellVersion: info.shellVersion } : {}),
+            ...(info.bundleSource ? { bundleSource: info.bundleSource } : {}),
+          }
         } catch {
-          return undefined
+          return {}
         }
       }
-      return undefined
+      return {}
     },
 
     async getUpdateState(): Promise<DesktopUpdateState> {

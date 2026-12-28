@@ -12,6 +12,12 @@ if (androidAbis.isEmpty()) {
 }
 def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
 def hasReleaseSigning = keystorePath != "" && file(keystorePath).exists()
+def releaseSigningPubKeyPemRaw = (project.findProperty("STARHIVE_RELEASE_SIGNING_PUBKEY_PEM") ?: System.getenv("STARHIVE_RELEASE_SIGNING_PUBKEY_PEM") ?: "").toString()
+def releaseSigningPubKeyPemEscaped = releaseSigningPubKeyPemRaw
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\r", "")
+    .replace("\n", "\\n")
 
 android {
     namespace 'dev.starhive.app'
@@ -23,6 +29,7 @@ android {
         targetSdk 35
         versionCode appVersionCode
         versionName appVersionName.toString()
+        buildConfigField "String", "RELEASE_SIGNING_PUBKEY_PEM", "\"${releaseSigningPubKeyPemEscaped}\""
 
         ndk {
             abiFilters.addAll(androidAbis)
