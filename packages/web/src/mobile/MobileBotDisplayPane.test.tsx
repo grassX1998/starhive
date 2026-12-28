@@ -11,6 +11,7 @@ import {
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { resetChatImagePreviews } from '../components/chat/chatImages'
 import type { UiConnection } from '../conn/UiConnection'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 
@@ -60,7 +61,10 @@ const CUSTOM_BUNDLE: BotUiPageBundle = {
   ],
 }
 
-function createMockConnection(options?: { withCustomPage?: boolean; ideas?: BotIdeaItem[] }) {
+function createMockConnection(options?: {
+  withCustomPage?: boolean
+  ideas?: readonly BotIdeaItem[]
+}) {
   const withCustomPage = options?.withCustomPage ?? true
   const listPages = vi.fn(async () => ({
     schemaVersion: 1 as const,
@@ -73,6 +77,7 @@ function createMockConnection(options?: { withCustomPage?: boolean; ideas?: BotI
   const conn = {
     state: 'open',
     subscribe: vi.fn(() => () => undefined),
+    readFileBytes: vi.fn(async () => new Uint8Array([137, 80, 78, 71])),
     bot: {
       ideas: {
         list: vi.fn(async () => ({ ideas: options?.ideas ?? [], updatedAt: Date.now() })),
@@ -95,6 +100,7 @@ function createMockConnection(options?: { withCustomPage?: boolean; ideas?: BotI
 
 afterEach(() => {
   cleanup()
+  resetChatImagePreviews()
 })
 
 describe('MobileBotDisplayPane 概览合并任务与自定义页子 Tab 收敛', () => {
@@ -249,5 +255,55 @@ describe('MobileBotDisplayPane 概览合并任务与自定义页子 Tab 收敛',
     expect(screen.getByTestId('mobile-flow-card-flow-daily')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('mobile-flow-run-flow-daily'))
     expect(onRunFlowNow).toHaveBeenCalledWith('flow-daily')
+  })
+
+  it('Idea 列表渲染附图缩略图条并支持点击弹出多图灯箱与切图（AC-5）', async () => {
+    const ideas: BotIdeaItem[] = [
+      {
+        id: 'idea-img-1',
+        title: '带两张附图的想法',
+        priority: 'p1',
+        status: 'backlog',
+        images: [
+          { path: '/tmp/idea-1.png', mimeType: 'image/png', name: '图一.png' },
+          { path: '/tmp/idea-2.png', mimeType: 'image/png', name: '图二.png' },
+        ],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]
+    const { conn } = createMockConnection({ withCustomPage: true, ideas })
+    render(
+      <MobileBotDisplayPane
+        bot={BOT}
+        allBots={[BOT]}
+        devices={[DEV]}
+        projects={[]}
+        connection={conn}
+        online
+        canWrite
+        board={null}
+        crons={[]}
+        busyAction={false}
+        onPrefillChat={vi.fn()}
+        onOpenTask={vi.fn()}
+        onOpenQuickIdea={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-bot-overview-ideas-toggle'))
+    const thumbs = await screen.findAllByTestId('idea-image-thumb')
+    expect(thumbs).toHaveLength(2)
+
+    fireEvent.click(thumbs[0]!)
+    const lightbox = await screen.findByTestId('idea-image-lightbox')
+    expect(lightbox).toHaveTextContent('1/2 · 图一.png')
+
+    fireEvent.click(screen.getByTestId('idea-lightbox-next'))
+    expect(screen.getByTestId('idea-image-lightbox')).toHaveTextContent('2/2 · 图二.png')
+
+    fireEvent.click(screen.getByTestId('idea-lightbox-close'))
+    expect(screen.queryByTestId('idea-image-lightbox')).toBeNull()
   })
 })

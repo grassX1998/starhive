@@ -35,10 +35,10 @@ export {
 
 export const DEVICE_HOST_ID = 'device:self'
 export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
-export const DEFAULT_SOFT_BUDGET_TOKENS = 18_000
-export const DEFAULT_HARD_BUDGET_TOKENS = 32_000
+export const DEFAULT_SOFT_BUDGET_TOKENS = 28_000
+export const DEFAULT_HARD_BUDGET_TOKENS = 48_000
 export const MAX_ARCHIVE_DIGEST_LINES = 200
-export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
+export const LAYER0_ARCHIVE_DIGEST_COUNT = 10
 export const HOST_ZERO_CACHE_ALERT_MIN_TURNS = 3
 export const HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS = 20_000
 export const HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS = 2
@@ -76,6 +76,8 @@ export interface HostAgentMetaRecord {
   lastSeq: number
   /** 会话上下文软截断起始水位（clear 后置为当时的 lastSeq，仅加载 seq > contextStartSeq）。 */
   contextStartSeq?: number
+  /** 活跃压缩摘要窗口起始 seq（批次归档推进，仅加载 startSeq >= activeSpanStartSeq 的摘要；clear 时重置）。 */
+  activeSpanStartSeq?: number
   compression: HostAgentCompressionStats
   createdAt: string
   updatedAt: string
@@ -187,6 +189,12 @@ export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | 
     value.contextStartSeq >= 0
       ? value.contextStartSeq
       : undefined
+  const activeSpanStartSeq =
+    typeof value.activeSpanStartSeq === 'number' &&
+    Number.isInteger(value.activeSpanStartSeq) &&
+    value.activeSpanStartSeq >= 0
+      ? value.activeSpanStartSeq
+      : undefined
   return {
     hostId: value.hostId,
     scope: scope.data,
@@ -194,6 +202,7 @@ export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | 
     modelSelection: modelSelection.data,
     lastSeq: value.lastSeq,
     ...(contextStartSeq !== undefined ? { contextStartSeq } : {}),
+    ...(activeSpanStartSeq !== undefined ? { activeSpanStartSeq } : {}),
     compression: compression.data,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,

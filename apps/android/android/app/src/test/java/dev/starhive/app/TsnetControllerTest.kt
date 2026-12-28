@@ -498,4 +498,46 @@ class TsnetControllerTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun rebindInvokesOnCompleteAfterNativeRebindAndWhenDebounced() {
+        val tmpDir = Files.createTempDirectory("starhive-tsnet-rebind").toFile()
+        try {
+            val events = java.util.Collections.synchronizedList(ArrayList<String>())
+            val doneLatch = java.util.concurrent.CountDownLatch(1)
+            val bridge = object : TsnetNativeBridge {
+                override fun isAvailable(): Boolean = true
+                override fun start(configJson: String) = Unit
+                override fun stop() = Unit
+                override fun rebind() {
+                    events.add("native-rebind")
+                }
+                override fun notifyNetworkChanged() = Unit
+                override fun setInterfacesJson(interfacesJson: String) = Unit
+                override fun statusJson(): String = """{"running":true,"state":"running","backendState":"Running"}"""
+            }
+            val controller = TsnetController(
+                stateDir = tmpDir,
+                readStoredConfig = { null },
+                saveStoredConfig = {},
+                wipeStoredConfig = {},
+                engine = TsnetEngine(bridge),
+            )
+
+            controller.rebind {
+                events.add("on-complete")
+                doneLatch.countDown()
+            }
+            assertTrue(doneLatch.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(listOf("native-rebind", "on-complete"), events)
+
+            // Immediate second rebind is debounced, yet onComplete still fires synchronously
+            var debouncedComplete = false
+            controller.rebind { debouncedComplete = true }
+            assertTrue(debouncedComplete)
+            controller.shutdown()
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

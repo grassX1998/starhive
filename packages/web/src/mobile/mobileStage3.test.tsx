@@ -355,6 +355,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       listener: null,
     }
     const notifySpy = vi.fn(async () => ({ notified: true }))
+    const cancelSpy = vi.fn(async () => ({ cancelled: true }))
     window.__STARHIVE_ANDROID__ = {
       platform: 'android',
       getBackendInfo: vi.fn(async () => ({
@@ -368,6 +369,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       checkForUpdates: vi.fn(async () => ({ status: 'idle' as const })),
       installUpdate: vi.fn(async () => undefined),
       notifyAttention: notifySpy,
+      cancelAttentionNotification: cancelSpy,
       onNotificationClick: listener => {
         holder.listener = listener
         return () => {
@@ -378,14 +380,85 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
 
     const bridge = getClientBridge()
     bridge.notifyAttention({
-      id: 'att-bot-1',
+      id: 'confirm:bot-alpha:chat-1:42',
       title: '待确认',
       body: '产品研究助手有待确认事项',
-      target: { kind: 'bot', botId: 'bot-alpha' },
+      channel: 'confirmations',
+      target: { kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42', chatId: 'chat-1' },
     })
+    bridge.cancelAttentionNotification('confirm:bot-alpha:chat-1:42')
     expect(notifySpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).toHaveBeenCalledWith('confirm:bot-alpha:chat-1:42')
 
     const conn = makeMockConnection()
+    const scrollIntoViewSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoViewSpy
+    const botSummary = {
+      hostId: 'bot-alpha',
+      scope: { kind: 'device' as const },
+      turnState: 'idle' as const,
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      unconfirmedTasksCount: 1,
+      enabledCronsCount: 0,
+      lastSeq: 42,
+      updatedAt: '2026-12-28T01:00:00Z',
+    }
+    const botBoard = {
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [
+        {
+          id: 'conf-42',
+          taskRef: { chatId: 'chat-1', title: '发布验收', projectPath: '/repo' },
+          category: 'pr_merge' as const,
+          state: 'pending' as const,
+          reportSeq: 42,
+          summary: '请确认是否合并 PR #42',
+          createdAt: '2026-12-28T01:00:00Z',
+          updatedAt: '2026-12-28T01:00:00Z',
+        },
+      ],
+      activeTriggersCount: 0,
+    }
+    const botEntries = [
+      {
+        seq: 42,
+        at: '2026-12-28T01:00:00Z',
+        kind: 'assistant' as const,
+        text: 'PR #42 已就绪，请确认是否合并',
+      },
+    ]
+    ;(conn as unknown as Record<string, unknown>).bot = {
+      get: vi.fn(async () => ({
+        bot: BOT_ALPHA,
+        summary: botSummary,
+        board: botBoard,
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: botEntries,
+        hasMore: false,
+      })),
+      subscribe: vi.fn(async () => ({
+        hostId: 'bot-alpha',
+        summary: botSummary,
+        board: botBoard,
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: botEntries,
+        hasMore: false,
+      })),
+      unsubscribe: vi.fn(async () => ({ ok: true })),
+      history: vi.fn(async () => ({ entries: botEntries, hasMore: false })),
+      listCrons: vi.fn(async () => ({ crons: [] })),
+      listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
+      listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+    }
+
     render(
       <MobileShell
         api={{} as ApiClient}
@@ -407,7 +480,20 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     )
 
     expect(holder.listener).not.toBeNull()
-    holder.listener?.({ kind: 'bot', botId: 'bot-alpha' })
+    // 1. 冷启动点击通知直达 MobileBotWorkspace 对话 Tab 并滚动高亮 reportSeq=42
+    holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
     expect(await screen.findByTestId('mobile-bot-workspace')).toBeTruthy()
+    await waitFor(() => {
+      expect(scrollIntoViewSpy).toHaveBeenCalled()
+    })
+
+    // 2. 热恢复：切到「展示区」Tab 后再次点击通知，自动切回「对话」Tab 并再次定位高亮
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    expect(screen.getByTestId('mobile-bot-pane-display')).toBeTruthy()
+    scrollIntoViewSpy.mockClear()
+    holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
+    await waitFor(() => {
+      expect(scrollIntoViewSpy).toHaveBeenCalled()
+    })
   })
 })

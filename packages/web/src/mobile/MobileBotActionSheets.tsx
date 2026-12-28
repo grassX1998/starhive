@@ -1,6 +1,13 @@
-import type { BotDefinition, HostAgentSummary } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import type {
+  BotDefinition,
+  HostAgentCompressionStats,
+  HostAgentModelOption,
+  HostAgentModelSelection,
+  HostAgentSummary,
+} from '@starhive/protocol'
+import { useMemo, type ReactNode } from 'react'
 
+import { formatTokenCount } from '../components/chat/formatTokens'
 import { clearContextConfirmCopy } from '../components/hostAgent/ClearContextConfirmModal'
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
@@ -120,43 +127,240 @@ export interface MobileBotActionSheetsProps {
   clearConfirmOpen: boolean
   isRunning: boolean
   clearing: boolean
+  models?: readonly HostAgentModelOption[]
+  modelSelection?: HostAgentModelSelection
+  resolvedModel?: string
+  compression?: HostAgentCompressionStats
+  busyAction?: boolean
+  onSelectModel?: (selection: HostAgentModelSelection) => void
+  onCompress?: () => void
   onCloseMenu: () => void
   onRequestClear: () => void
   onCloseClearConfirm: () => void
   onConfirmClear: () => void
 }
 
-/** 移动端 Bot 顶栏操作菜单与清空上下文二次确认抽屉。 */
+function modelLabelOf(
+  models: readonly HostAgentModelOption[],
+  selection: HostAgentModelSelection | undefined,
+  resolvedModel: string | undefined,
+): string {
+  if (selection?.providerId && selection.model) {
+    const matched = models.find(
+      m => m.providerId === selection.providerId && m.model === selection.model,
+    )
+    if (matched) return `${matched.providerName} · ${matched.label ?? matched.model}`
+    return `${selection.providerId} · ${selection.model}`
+  }
+  const resolved = resolvedModel ? models.find(m => m.model === resolvedModel) : undefined
+  if (resolved) return `自动 · ${resolved.label ?? resolved.model}`
+  return resolvedModel ? `自动 · ${resolvedModel}` : '自动路由'
+}
+
+function formatBytesCompact(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  return `${(bytes / 1024).toFixed(1)} KB`
+}
+
+/** 移动端 Bot 顶栏操作菜单（模型路由切换、上下文用量与压缩、清空上下文）与清空上下文二次确认抽屉。 */
 export function MobileBotActionSheets({
   menuOpen,
   clearConfirmOpen,
   isRunning,
   clearing,
+  models = [],
+  modelSelection,
+  resolvedModel,
+  compression,
+  busyAction = false,
+  onSelectModel,
+  onCompress,
   onCloseMenu,
   onRequestClear,
   onCloseClearConfirm,
   onConfirmClear,
 }: MobileBotActionSheetsProps): ReactNode {
   const clearCopy = clearContextConfirmCopy(isRunning)
+  const isAutoRoute = !(modelSelection?.providerId && modelSelection.model)
+  const activeModelLabel = modelLabelOf(models, modelSelection, resolvedModel)
+  const groupedModels = useMemo(() => {
+    const map = new Map<string, { providerName: string; items: HostAgentModelOption[] }>()
+    for (const m of models) {
+      const group = map.get(m.providerId) ?? { providerName: m.providerName, items: [] }
+      group.items.push(m)
+      map.set(m.providerId, group)
+    }
+    return Array.from(map.entries())
+  }, [models])
+
+  const usedTokens = compression?.estimatedTokens ?? 0
+  const budgetTokens = compression?.hardBudgetTokens ?? 0
+  const usageRatio = budgetTokens > 0 ? Math.min(1, usedTokens / budgetTokens) : 0
+  const usagePercent = Math.round(usageRatio * 100)
+
   return (
     <>
       <MobileBottomSheet open={menuOpen} title="Bot 操作" onClose={onCloseMenu}>
         <div data-testid="mobile-bot-menu-sheet">
-          <button
-            type="button"
-            className="m-card"
-            data-testid="mobile-bot-clear-context-btn"
-            disabled={clearing}
-            onClick={onRequestClear}
-          >
-            <div className="m-card-row">
-              <span>🧹</span>
-              <span className="m-card-title">清空上下文</span>
-            </div>
-            <div className="m-card-meta">
-              <span>重置当前对话上下文，保留长期记忆与活跃任务</span>
-            </div>
-          </button>
+          {onSelectModel !== undefined ? (
+            <section className="m-sheet-section" data-testid="mobile-bot-model-section">
+              <div className="m-sheet-section-head">
+                <span className="m-sheet-section-title">模型路由</span>
+                <span className="muted small" data-testid="mobile-bot-current-model">
+                  {activeModelLabel}
+                </span>
+              </div>
+              <button
+                type="button"
+                className={`m-card${isAutoRoute ? ' active-outline' : ''}`}
+                aria-pressed={isAutoRoute}
+                data-testid="mobile-bot-model-opt-auto"
+                disabled={busyAction}
+                onClick={() => {
+                  onSelectModel({})
+                  onCloseMenu()
+                }}
+              >
+                <div className="m-card-row">
+                  <span className="m-card-title">自动路由</span>
+                  {isAutoRoute ? <span className="muted small">当前</span> : null}
+                </div>
+                <div className="m-card-meta">
+                  <span>默认：{resolvedModel ?? '自动选择'}</span>
+                </div>
+              </button>
+              {groupedModels.map(([providerId, group]) => (
+                <div key={providerId} className="m-model-group">
+                  <div className="m-model-group-label">{group.providerName}</div>
+                  {group.items.map(item => {
+                    const checked =
+                      !isAutoRoute &&
+                      modelSelection?.providerId === item.providerId &&
+                      modelSelection?.model === item.model
+                    return (
+                      <button
+                        key={`${item.providerId}::${item.model}`}
+                        type="button"
+                        className={`m-card${checked ? ' active-outline' : ''}`}
+                        aria-pressed={checked}
+                        data-testid={`mobile-bot-model-opt-${item.providerId}::${item.model}`}
+                        disabled={busyAction}
+                        onClick={() => {
+                          onSelectModel({ providerId: item.providerId, model: item.model })
+                          onCloseMenu()
+                        }}
+                      >
+                        <div className="m-card-row">
+                          <span className="m-card-title">{item.label ?? item.model}</span>
+                          {checked ? <span className="muted small">当前</span> : null}
+                        </div>
+                        <div className="m-card-meta">
+                          {item.contextWindow !== undefined ? (
+                            <span>{formatTokenCount(item.contextWindow)} 上下文</span>
+                          ) : null}
+                          <span>
+                            {item.protocol === 'anthropic-messages' ? 'Anthropic' : 'OpenAI'}
+                          </span>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </section>
+          ) : null}
+
+          {compression !== undefined || onCompress !== undefined ? (
+            <section className="m-sheet-section" data-testid="mobile-bot-context-section">
+              <div className="m-sheet-section-head">
+                <span className="m-sheet-section-title">上下文用量</span>
+                {compression !== undefined ? (
+                  <span className="muted small" data-testid="mobile-bot-context-usage">
+                    {formatTokenCount(usedTokens)}
+                    {budgetTokens > 0 ? ` / ${formatTokenCount(budgetTokens)} (${usagePercent}%)` : ' tokens'}
+                  </span>
+                ) : null}
+              </div>
+              {compression !== undefined ? (
+                <div className="m-card" style={{ cursor: 'default' }}>
+                  {budgetTokens > 0 ? (
+                    <div className="m-context-bar" aria-hidden="true">
+                      <div
+                        className={`m-context-bar-fill${usagePercent >= 85 ? ' warn' : ''}`}
+                        style={{ width: `${Math.max(usagePercent, usedTokens > 0 ? 3 : 0)}%` }}
+                      />
+                    </div>
+                  ) : null}
+                  <div className="m-card-meta" data-testid="mobile-bot-context-summary">
+                    <span>已压缩 {compression.compressedSpans} 段</span>
+                    <span>·</span>
+                    <span>裁剪工具 {compression.prunedToolResults} 次</span>
+                    {compression.archiveDigestCount > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span>归档摘要 {compression.archiveDigestCount} 条</span>
+                      </>
+                    ) : null}
+                    {compression.memoryBytes > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span>记忆 {formatBytesCompact(compression.memoryBytes)}</span>
+                      </>
+                    ) : null}
+                  </div>
+                  {onCompress !== undefined ? (
+                    <div className="m-inline-actions">
+                      <Button
+                        size="sm"
+                        data-testid="mobile-bot-compress-btn"
+                        disabled={busyAction || isRunning}
+                        onClick={() => {
+                          onCompress()
+                          onCloseMenu()
+                        }}
+                      >
+                        🗜️ 手动压缩上下文
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : onCompress !== undefined ? (
+                <button
+                  type="button"
+                  className="m-card"
+                  data-testid="mobile-bot-compress-btn"
+                  disabled={busyAction || isRunning}
+                  onClick={() => {
+                    onCompress()
+                    onCloseMenu()
+                  }}
+                >
+                  <div className="m-card-row">
+                    <span>🗜️</span>
+                    <span className="m-card-title">手动压缩上下文</span>
+                  </div>
+                </button>
+              ) : null}
+            </section>
+          ) : null}
+
+          <section className="m-sheet-section">
+            <button
+              type="button"
+              className="m-card"
+              data-testid="mobile-bot-clear-context-btn"
+              disabled={clearing}
+              onClick={onRequestClear}
+            >
+              <div className="m-card-row">
+                <span>🧹</span>
+                <span className="m-card-title">清空上下文</span>
+              </div>
+              <div className="m-card-meta">
+                <span>重置当前对话上下文，保留长期记忆与活跃任务</span>
+              </div>
+            </button>
+          </section>
         </div>
       </MobileBottomSheet>
 

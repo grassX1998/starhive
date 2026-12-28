@@ -60,6 +60,7 @@
     --z-popover: 40;
     --z-modal: 50;
     --z-toast: 60;
+    --z-lightbox: 120;
 
     /* 编辑器 / Git / Diff / 对话画布 token */
     --ed-bg: var(--term);

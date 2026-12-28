@@ -16,6 +16,10 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { filterBotDispatchedSubtasks } from '../components/bot/BotWorkspaceRightPane'
+import {
+  BotIdeaImageLightbox,
+  type IdeaLightboxItem,
+} from '../components/bot/display/BotIdeaImageLightbox'
 import { useBotIdeas } from '../components/bot/display/useBotIdeas'
 import {
   BotPageErrorBoundary,
@@ -27,6 +31,7 @@ import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAtte
 import type { UiConnection } from '../conn/UiConnection'
 import { useActiveTheme, useResolvedScheme } from '../hooks/useScheme'
 import { Button } from '../ui'
+import { createMobileBotImageLoader } from './MobileBotChatPane'
 import { MobileBotOverviewSection } from './MobileBotOverviewSection'
 
 export type MobileBotDisplaySection = 'overview' | `page:${string}`
@@ -80,11 +85,21 @@ export interface MobileBotDisplayPaneProps {
 export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNode {
   const { bot, allBots, devices, projects, connection, online, canWrite } = props
   const [section, setSection] = useState<MobileBotDisplaySection>('overview')
+  const [ideaLightbox, setIdeaLightbox] = useState<{
+    items: readonly IdeaLightboxItem[]
+    index: number
+  } | null>(null)
   const activeTheme = useActiveTheme()
   const resolvedScheme = useResolvedScheme()
 
+  const loadIdeaImage = useMemo(
+    () => (connection !== null ? createMobileBotImageLoader(connection, bot.hostDeviceId) : undefined),
+    [bot.hostDeviceId, connection],
+  )
+
   useEffect(() => {
     setSection('overview')
+    setIdeaLightbox(null)
   }, [bot.id])
 
   const subtasks = useMemo(
@@ -96,7 +111,7 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
 
   const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
     if (props.flows !== undefined && props.flows.length > 0) return props.flows
-    return props.crons.map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
+    return (props.crons ?? []).map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
   }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
 
   const ideasState = useBotIdeas(connection, bot.id, online, props.onToast)
@@ -339,6 +354,8 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
             ideasState={ideasState}
             flows={unifiedFlows}
             flowRuns={props.flowRuns ?? []}
+            {...(loadIdeaImage !== undefined ? { loadIdeaImage } : {})}
+            onOpenIdeaLightbox={(items, index) => setIdeaLightbox({ items, index })}
             {...(props.initialMissionDataByChatId !== undefined
               ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
               : {})}
@@ -360,6 +377,18 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
           />
         </div>
       )}
+
+      {ideaLightbox !== null ? (
+        <BotIdeaImageLightbox
+          items={ideaLightbox.items}
+          index={ideaLightbox.index}
+          {...(loadIdeaImage !== undefined ? { loadImage: loadIdeaImage } : {})}
+          onChangeIndex={nextIndex =>
+            setIdeaLightbox(prev => (prev ? { ...prev, index: nextIndex } : null))
+          }
+          onClose={() => setIdeaLightbox(null)}
+        />
+      ) : null}
     </div>
   )
 }

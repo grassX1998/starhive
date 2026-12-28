@@ -15,6 +15,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
+  computeNextActiveSpanStartSeq,
   type PruneContextOutput,
 } from './contextPruner.js'
 import type { HostLlmFetch } from './llmClient.js'
@@ -105,9 +106,10 @@ export async function finalizeTurnCompression(
     call => call.name === 'compress_history' && !call.isError,
   )
   let lastCompressedAt = manualCompressed ? now().toISOString() : priorLastCompressedAt
-  let didCompress = manualCompressed
 
-  const contextStartSeq = store.readMeta(hostId)?.contextStartSeq ?? 0
+  const metaBefore = store.readMeta(hostId)
+  const contextStartSeq = metaBefore?.contextStartSeq ?? 0
+  const currentActiveSpanStartSeq = metaBefore?.activeSpanStartSeq ?? 0
   if (
     !manualCompressed &&
     !aborted &&
@@ -144,7 +146,6 @@ export async function finalizeTurnCompression(
       }
       store.writeCompressions(hostId, merged)
       lastCompressedAt = compressedAt
-      didCompress = true
     }
   }
 
@@ -155,45 +156,46 @@ export async function finalizeTurnCompression(
   const latestMemoryProjection = buildActorLayer0MemoryProjection(memoryStore, actor)
   const latestCompressions = store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
   const latestDigests = store.readArchiveDigests(hostId)
-  const memoryChanged = latestMemoryProjection !== priorMemory
 
-  if (didCompress || memoryChanged) {
-    const latestTranscript = store.readTranscriptSinceSeq(
-      hostId,
-      computeContiguousCompressedEndSeq(latestCompressions, contextStartSeq),
-    )
-    const latestSystemPrefix = buildLayer0SystemPrefix({
-      scope,
-      memoryProjection: latestMemoryProjection,
-      ...(botContext !== undefined ? { botContext } : {}),
-    })
-    const latestBoardText = renderLayer2LiveStateBoard({
-      board: latestBoard,
-      crons: listCrons(scope),
-      ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
-    })
-    const recomputed = buildPrunedLlmMessages({
-      systemPrefix: latestSystemPrefix,
-      transcript: latestTranscript,
-      compressions: latestCompressions,
-      liveTailMessage: latestBoardText,
-      tools: exposedToolSchemas,
-      softBudgetTokens,
-      hardBudgetTokens,
-      archiveDigestCount: latestDigests.length,
-      memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
-      ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
-    })
-    return recomputed.stats
+  // 锯齿式批次归档：活跃摘要超限时原子推进 activeSpanStartSeq 回落至低水位
+  const windowDecision = computeNextActiveSpanStartSeq(latestCompressions, currentActiveSpanStartSeq)
+  const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
+  if (windowDecision.advanced) {
+    store.updateMeta(scope, now().toISOString(), cur => ({
+      ...cur,
+      activeSpanStartSeq: effectiveActiveSpanStartSeq,
+    }))
   }
 
-  return {
-    ...pruned.stats,
-    memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
-    compressedSpans: latestCompressions.length,
+  // 每轮结束无论是否触发压缩，均基于最新 transcript 重算 estimatedTokens（避免落后一轮）
+  const latestTranscript = store.readTranscriptSinceSeq(
+    hostId,
+    computeContiguousCompressedEndSeq(latestCompressions, contextStartSeq),
+  )
+  const latestSystemPrefix = buildLayer0SystemPrefix({
+    scope,
+    memoryProjection: latestMemoryProjection,
+    ...(botContext !== undefined ? { botContext } : {}),
+  })
+  const latestBoardText = renderLayer2LiveStateBoard({
+    board: latestBoard,
+    crons: listCrons(scope),
+    ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
+  })
+  const recomputed = buildPrunedLlmMessages({
+    systemPrefix: latestSystemPrefix,
+    transcript: latestTranscript,
+    compressions: latestCompressions,
+    ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
+    liveTailMessage: latestBoardText,
+    tools: exposedToolSchemas,
+    softBudgetTokens,
+    hardBudgetTokens,
     archiveDigestCount: latestDigests.length,
+    memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
     ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
-  }
+  })
+  return recomputed.stats
 }
 
 export interface CompressDeviceHostDeps {
@@ -301,6 +303,11 @@ export async function compressDeviceHostContextImpl(
     hardBudgetTokens,
     deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
   )
+  const latestSpans = deps.store
+    .readCompressions(DEVICE_HOST_ID)
+    .filter(s => s.startSeq > contextStartSeq)
+  const windowDecision = computeNextActiveSpanStartSeq(latestSpans, meta.activeSpanStartSeq ?? 0)
+  const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,
@@ -308,7 +315,8 @@ export async function compressDeviceHostContextImpl(
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
-    compressions: deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq),
+    compressions: latestSpans,
+    ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
     liveTailMessage: renderLayer2LiveStateBoard({
       board,
       crons: deps.listCrons(),
@@ -323,6 +331,7 @@ export async function compressDeviceHostContextImpl(
   })
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, deps.now().toISOString(), cur => ({
     ...cur,
+    ...(windowDecision.advanced ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
     compression: pruned.stats,
   }))
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
@@ -382,6 +391,7 @@ export async function clearDeviceHostContextImpl(
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, cur => ({
     ...cur,
     contextStartSeq,
+    activeSpanStartSeq: 0,
     compression: resetCompression,
   }))
   const board = await (deps.buildStateBoard

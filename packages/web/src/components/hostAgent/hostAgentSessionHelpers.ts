@@ -57,9 +57,101 @@ export function mergeEntriesBySeq(
   return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
 }
 
+export const HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS = [800, 2_000, 4_000] as const
+
+const TRANSIENT_ERROR_CODES = new Set([
+  'INTERNAL',
+  'UNAVAILABLE',
+  'TIMEOUT',
+  'OFFLINE',
+  'DEVICE_OFFLINE',
+])
+
+const TRANSIENT_ERROR_PATTERNS = [
+  'connection closed',
+  'connection is not open',
+  'failed to send frame',
+  'timed out',
+  'timeout',
+  'network',
+  'offline',
+  'unreachable',
+  'econnreset',
+  'bad gateway',
+  'service unavailable',
+]
+
 export function isHostAgentUnsupportedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err)
   return msg.includes('PROTOCOL_UNSUPPORTED') || msg.includes('hostAgent.v1')
+}
+
+export function isHostAgentTransientError(err: unknown): boolean {
+  if (isHostAgentUnsupportedError(err)) return false
+  if (typeof err === 'object' && err !== null && 'code' in err) {
+    const code = String((err as { code?: unknown }).code ?? '').toUpperCase()
+    if (TRANSIENT_ERROR_CODES.has(code)) return true
+  }
+  const lower = (err instanceof Error ? err.message : String(err)).toLowerCase()
+  return TRANSIENT_ERROR_PATTERNS.some(pattern => lower.includes(pattern))
+}
+
+export function resolveRetryFailedTurnMessage(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err)
+  const errCode =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? (err as { code?: unknown }).code
+      : undefined
+  return errCode === 'UNSUPPORTED_BY_DEVICE' || msg.includes('UNSUPPORTED_BY_DEVICE')
+    ? '设备 broker 版本过旧，不支持重试'
+    : msg
+}
+
+export function appendLiveToolStart(
+  prev: readonly ActiveToolStatus[],
+  payload: { callId: string; name: string; inputJson?: string; autoHandled?: boolean },
+): ActiveToolStatus[] {
+  return [
+    ...prev,
+    {
+      callId: payload.callId,
+      name: payload.name,
+      ...(payload.inputJson !== undefined ? { inputJson: payload.inputJson } : {}),
+      done: false,
+      startedAt: Date.now(),
+      ...(payload.autoHandled === true ? { autoHandled: true } : {}),
+    },
+  ]
+}
+
+export function mergeEntriesAfterEpoch(
+  prev: readonly HostAgentTranscriptEntry[],
+  incoming: readonly HostAgentTranscriptEntry[],
+  serverStartSeq: number,
+  epochAdvanced: boolean,
+): HostAgentTranscriptEntry[] {
+  const validIncoming = incoming.filter(item => item.seq > serverStartSeq)
+  if (epochAdvanced) return validIncoming
+  const validPrev = prev.filter(item => item.seq > serverStartSeq)
+  return mergeEntriesBySeq(validPrev, validIncoming)
+}
+
+export function markLiveToolEnded(
+  prev: readonly ActiveToolStatus[],
+  payload: { callId: string; outputText?: string; isError?: boolean; autoHandled?: boolean },
+): ActiveToolStatus[] {
+  return prev.map(t =>
+    t.callId === payload.callId
+      ? {
+          ...t,
+          done: true,
+          ...(payload.outputText !== undefined ? { outputText: payload.outputText } : {}),
+          ...(t.startedAt !== undefined ? { durationMs: Math.max(0, Date.now() - t.startedAt) } : {}),
+          ...(payload.isError ? { isError: true } : {}),
+          ...(payload.autoHandled === true ? { autoHandled: true } : {}),
+        }
+      : t,
+  )
 }
 
 export function applyBoardToSummary(

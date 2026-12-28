@@ -3,6 +3,7 @@ import type {
   BotIdeaItem,
   BotIdeaPriority,
   ChatEngine,
+  ChatImageMimeType,
   ChatSummary,
   DeviceSummary,
   MissionGetResponse,
@@ -12,6 +13,10 @@ import type {
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
+import {
+  BotIdeaImageStrip,
+  type IdeaLightboxItem,
+} from '../components/bot/display/BotIdeaImageLightbox'
 import type { UseBotIdeasResult } from '../components/bot/display/useBotIdeas'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UiConnection } from '../conn/UiConnection'
@@ -46,6 +51,8 @@ export interface MobileBotOverviewSectionProps {
   ideasState: UseBotIdeasResult
   flows: readonly ScenarioFlow[]
   flowRuns: readonly ScenarioFlowRunRecord[]
+  loadIdeaImage?: (path: string, mimeType: ChatImageMimeType) => Promise<string>
+  onOpenIdeaLightbox?: (items: readonly IdeaLightboxItem[], index: number) => void
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
@@ -240,12 +247,18 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
                         {idea.notes}
                       </div>
                     ) : null}
-                    <div className="m-card-meta">
-                      {idea.projectPath ? <span>📁 {basename(idea.projectPath)}</span> : null}
-                      {(idea.images?.length ?? 0) > 0 ? (
-                        <span>🖼️ {idea.images!.length} 张附图</span>
-                      ) : null}
-                    </div>
+                    {idea.projectPath ? (
+                      <div className="m-card-meta">
+                        <span>📁 {basename(idea.projectPath)}</span>
+                      </div>
+                    ) : null}
+                    {(idea.images?.length ?? 0) > 0 ? (
+                      <BotIdeaImageStrip
+                        images={idea.images!}
+                        {...(props.loadIdeaImage !== undefined ? { loadImage: props.loadIdeaImage } : {})}
+                        onOpenLightbox={(items, index) => props.onOpenIdeaLightbox?.(items, index)}
+                      />
+                    ) : null}
                     <div className="m-inline-actions">
                       {idea.status === 'backlog' ? (
                         <Button
