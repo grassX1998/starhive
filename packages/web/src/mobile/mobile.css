@@ -2517,6 +2517,7 @@ html[data-scheme='light'] .m-plan-approval-preview {
 }
 
 .m-bot-rail {
+  position: relative;
   width: 52px;
   flex-shrink: 0;
   background: var(--rail-bg, color-mix(in srgb, var(--bg, #0e1117) 75%, #000));
@@ -2541,16 +2542,103 @@ html[data-scheme='light'] .m-bot-rail {
   width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior-y: contain;
   scrollbar-width: none;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
   padding: 2px 0;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-rail-bots.dragging {
+  transition: none;
 }
 
 .m-rail-bots::-webkit-scrollbar {
   display: none;
+}
+
+.m-rail-swipe-spacer {
+  flex: 1 0 0;
+  width: 100%;
+  min-height: 0;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-rail-swipe-grip {
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--line-strong, rgba(255, 255, 255, 0.14));
+  opacity: 0.45;
+  transition: opacity 0.16s ease, background 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+
+.m-bot-rail[data-swipe-dragging='true'] .m-rail-swipe-grip {
+  opacity: 0.9;
+  background: var(--run, #3b82f6);
+  transform: scaleY(1.25);
+}
+
+html[data-scheme='light'] .m-rail-swipe-grip {
+  background: rgba(15, 23, 42, 0.16);
+}
+
+.m-rail-swipe-pill {
+  position: absolute;
+  left: calc(100% + 8px);
+  top: 42%;
+  transform: translateY(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card, #1b2130) 94%, #000);
+  border: 1px solid color-mix(in srgb, var(--run, #3b82f6) 45%, var(--line, rgba(255, 255, 255, 0.12)));
+  color: var(--text, #eef2f8);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  pointer-events: none;
+}
+
+html[data-scheme='light'] .m-rail-swipe-pill {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(37, 99, 235, 0.32);
+  color: var(--text, #0f172a);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+}
+
+.m-rail-swipe-pill-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.m-rail-swipe-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-rail-bots,
+  .m-rail-swipe-grip {
+    transition: none;
+  }
 }
 
 .m-rail-item {
