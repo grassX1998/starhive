@@ -46,6 +46,7 @@ data class TsnetProxyConfig(
 object CryptoUtils {
     const val DOMAIN_SEP_JOIN_REQUEST = "starhive.ws.v1.ns3.joinRequest\n"
     const val DOMAIN_SEP_WEB_LOGIN = "starhive.ws.v1.webLogin\n"
+    internal const val WS_PING_INTERVAL_SEC = 20L
 
     /** Matches `spkiPinSchema` in `packages/protocol/src/workspaceRest.ts` (`sha256//<base64>`). */
     val SPKI_PIN_REGEX = Regex("^sha256//[A-Za-z0-9+/]{43}=?$")
@@ -369,6 +370,10 @@ object CryptoUtils {
                 .readTimeout(if (wsMode) 0L else 20L, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
 
+            if (wsMode) {
+                builder.pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)
+            }
+
             if (proxyConfig != null) {
                 val credential = Credentials.basic(proxyConfig.username, proxyConfig.password)
                 builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress(proxyConfig.host, proxyConfig.port)))
@@ -416,7 +421,7 @@ object CryptoUtils {
         val route = if (useTsnetRoute) GoTlsProxyInterceptor.ROUTE_TSNET else GoTlsProxyInterceptor.ROUTE_DIRECT
         val cacheKey = "gotls|${if (wsMode) "ws" else "http"}|$safeTimeout|$route|$expectedSpkiPin|${tlsProxyInfo.cacheKey()}"
         return pinnedClientCache.computeIfAbsent(cacheKey) {
-            sharedBaseClient.newBuilder()
+            val builder = sharedBaseClient.newBuilder()
                 .proxy(Proxy.NO_PROXY)
                 .addInterceptor(
                     GoTlsProxyInterceptor(
@@ -429,7 +434,10 @@ object CryptoUtils {
                 .connectTimeout(safeTimeout, TimeUnit.SECONDS)
                 .readTimeout(if (wsMode) 0L else (safeTimeout + 15L), TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
-                .build()
+            if (wsMode) {
+                builder.pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)
+            }
+            builder.build()
         }
     }
 

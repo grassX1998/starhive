@@ -647,6 +647,57 @@ class CryptoAndContractTest {
         assertFalse(CryptoUtils.verifyCaCertSha256("not-a-cert".toByteArray(), derShaB64Url))
     }
 
+    @Test
+    fun wsModeOkHttpClientsConfigurePingIntervalAndHardResumePolicyWorks() {
+        CryptoUtils.clearClientCache()
+        val pin = "sha256//${"C".repeat(43)}="
+        val wsClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = true)
+        val httpClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = false)
+        assertEquals(20_000, wsClient.pingIntervalMillis)
+        assertEquals(0, httpClient.pingIntervalMillis)
+
+        val tlsProxyInfo = GoTlsProxyInfo(host = "127.0.0.1", port = 49188, token = "tok-1")
+        val goWsClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = true,
+        )
+        val goHttpClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = false,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = true,
+        )
+        assertEquals(20_000, goWsClient.pingIntervalMillis)
+        assertEquals(0, goHttpClient.pingIntervalMillis)
+
+        // Hard resume policy: >= 15s background or network change while paused
+        assertFalse(MainActivity.shouldHardResetOnResume(null, 20_000L, false))
+        assertFalse(MainActivity.shouldHardResetOnResume(10_000L, 24_999L, false))
+        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 25_000L, false))
+        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 10_500L, true))
+        assertTrue(MainActivity.shouldHardResetOnResume(null, 10_500L, true))
+
+        // LocalProxyServer.cancelWebSockets cancels all tracked WebSockets and clears the set
+        val cancelledIds = ArrayList<Int>()
+        fun fakeWs(id: Int): okhttp3.WebSocket = object : okhttp3.WebSocket {
+            override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("https://127.0.0.1").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = false
+            override fun send(bytes: okio.ByteString): Boolean = false
+            override fun close(code: Int, reason: String?): Boolean = false
+            override fun cancel() { cancelledIds.add(id) }
+        }
+        val active = LinkedHashSet<okhttp3.WebSocket>().apply {
+            add(fakeWs(1))
+            add(fakeWs(2))
+        }
+        assertEquals(2, LocalProxyServer.cancelWebSockets(active))
+        assertTrue(active.isEmpty())
+        assertEquals(listOf(1, 2), cancelledIds)
+    }
+
     companion object {
         internal val TEST_CA_PEM = """
             -----BEGIN CERTIFICATE-----

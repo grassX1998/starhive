@@ -101,7 +101,7 @@ export function useBots(
         void refreshSummaries(connection)
         return
       }
-      if (event.type === 'device') {
+      if (event.type === 'device' || event.type === 'devices') {
         scheduleRefreshSummaries(connection, 120)
         return
       }

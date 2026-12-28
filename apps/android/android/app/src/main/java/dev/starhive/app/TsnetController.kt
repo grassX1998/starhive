@@ -444,19 +444,32 @@ class TsnetController(
         runCatching { engine.setInterfacesJson(snapshot) }
     }
 
-    /** Triggers immediate Tailscale socket rebind when returning to foreground. */
-    fun rebind() {
-        if (!isNativeAvailable()) return
-        if (!tryConsumeRebindWindow()) return
-        runCatching {
+    /**
+     * Triggers immediate Tailscale socket rebind when returning to foreground.
+     * Always invokes [onComplete] after rebind finishes (or immediately if skipped/unavailable).
+     */
+    fun rebind(onComplete: (() -> Unit)? = null) {
+        if (!isNativeAvailable() || !tryConsumeRebindWindow()) {
+            runCatching { onComplete?.invoke() }
+            return
+        }
+        val submitted = runCatching {
             bgExecutor.execute {
-                runCatching {
-                    syncNetworkInterfacesNow()
-                    if (engine.status().running) {
-                        engine.rebind()
+                try {
+                    runCatching {
+                        syncNetworkInterfacesNow()
+                        if (engine.status().running) {
+                            engine.rebind()
+                        }
                     }
+                } finally {
+                    runCatching { onComplete?.invoke() }
                 }
             }
+            true
+        }.getOrDefault(false)
+        if (!submitted) {
+            runCatching { onComplete?.invoke() }
         }
     }
 

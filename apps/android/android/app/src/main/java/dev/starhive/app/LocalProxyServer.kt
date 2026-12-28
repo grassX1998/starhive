@@ -105,6 +105,17 @@ class LocalProxyServer(
             )
         }
 
+        internal fun cancelWebSockets(active: MutableSet<WebSocket>): Int {
+            val wsSnapshot = active.toList()
+            active.clear()
+            var cancelled = 0
+            for (ws in wsSnapshot) {
+                runCatching { ws.cancel() }
+                cancelled += 1
+            }
+            return cancelled
+        }
+
         /**
          * Orders candidate upstream nodes for multi-node failover:
          * 1. Currently healthy active endpoint first (avoids unnecessary switching);
@@ -203,6 +214,13 @@ class LocalProxyServer(
         return ss.localPort
     }
 
+    /**
+     * Cancels all active upstream WebSocket tunnels without stopping the loopback server.
+     * Used after long background resume or network transition so stale TCP half-open sockets
+     * unblock immediately and WebView can re-establish `/ws/ui` on the fresh route.
+     */
+    fun cancelActiveWebSockets(): Int = cancelWebSockets(activeUpstreamWs)
+
     fun stop() {
         running.set(false)
         upstreamCookies.clear()
@@ -210,11 +228,7 @@ class LocalProxyServer(
         serverSocket = null
         // Proactively cancel active upstream WebSockets and close all client sockets so
         // blocked InputStream.read() calls unblock immediately instead of leaking threads.
-        val wsSnapshot = activeUpstreamWs.toList()
-        activeUpstreamWs.clear()
-        for (ws in wsSnapshot) {
-            runCatching { ws.cancel() }
-        }
+        cancelActiveWebSockets()
         val sockSnapshot = activeSockets.toList()
         activeSockets.clear()
         for (sock in sockSnapshot) {
