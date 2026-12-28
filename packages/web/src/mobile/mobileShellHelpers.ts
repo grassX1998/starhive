@@ -115,6 +115,98 @@ export interface MobileBotTaskStats {
   pendingApprovalCount: number
 }
 
+export interface MobileBotListEntry {
+  bot: BotDefinition
+  offline: boolean
+  summary: HostAgentSummary | undefined
+  taskStats: MobileBotTaskStats
+  botPendingCount: number
+  urgentCount: number
+  lastInteractionMs: number
+}
+
+function parseBotTimeMs(...values: Array<string | number | undefined>): number {
+  for (const raw of values) {
+    if (typeof raw === 'number') {
+      if (Number.isFinite(raw) && raw > 0) return raw
+      continue
+    }
+    if (!raw) continue
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+function isStarhiveBot(bot: Pick<BotDefinition, 'id' | 'kind'>): boolean {
+  return bot.id === STARHIVE_BOT_ID || bot.kind === 'starhive'
+}
+
+/**
+ * 移动端「助手」列表智能排序：
+ * 1. 存在待处理（`pendingDecisionsCount` + `unconfirmedTasksCount` + 归属任务 `pendingApprovalCount`）的 Bot 自动置顶，
+ *    且宿主离线但跨节点任务待审批的 Bot 同样触发置顶（不因离线清零 `taskStats.pendingApprovalCount`）；
+ * 2. 无待处理时对齐桌面端 `selectSidebarBotQueue`：`bot:starhive` 置顶 → 其余 Scenario Bot 按在线优先 → 最近交互时间倒序 → 名称字典序。
+ */
+export function sortMobileBots(params: {
+  bots: readonly BotDefinition[]
+  botSummaries: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds: ReadonlySet<string>
+  chatsByDevice?: Record<string, readonly ChatSummary[]>
+}): MobileBotListEntry[] {
+  const { bots, botSummaries, offlineBotIds, chatsByDevice } = params
+  const entries: MobileBotListEntry[] = []
+
+  for (const bot of bots) {
+    if (bot.archived === true) continue
+    const offline = offlineBotIds.has(bot.id)
+    const summary = botSummaries[bot.id]
+    const botPendingCount = offline
+      ? 0
+      : (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
+    const taskStats =
+      chatsByDevice !== undefined
+        ? summarizeMobileBotTasks(filterMobileChatsForBot(chatsByDevice, bot, bots))
+        : { total: 0, activeCount: 0, runningCount: 0, pendingApprovalCount: 0 }
+    const urgentCount = botPendingCount + taskStats.pendingApprovalCount
+    const lastInteractionMs = parseBotTimeMs(summary?.updatedAt, bot.updatedAt)
+    entries.push({
+      bot,
+      offline,
+      summary,
+      taskStats,
+      botPendingCount,
+      urgentCount,
+      lastInteractionMs,
+    })
+  }
+
+  return entries.sort((a, b) => {
+    const aHasUrgent = a.urgentCount > 0
+    const bHasUrgent = b.urgentCount > 0
+    if (aHasUrgent !== bHasUrgent) return aHasUrgent ? -1 : 1
+    if (aHasUrgent && bHasUrgent) {
+      if (b.urgentCount !== a.urgentCount) return b.urgentCount - a.urgentCount
+      if (b.lastInteractionMs !== a.lastInteractionMs) {
+        return b.lastInteractionMs - a.lastInteractionMs
+      }
+      const aStar = isStarhiveBot(a.bot)
+      const bStar = isStarhiveBot(b.bot)
+      if (aStar !== bStar) return aStar ? -1 : 1
+      return a.bot.name.localeCompare(b.bot.name)
+    }
+
+    const aStar = isStarhiveBot(a.bot)
+    const bStar = isStarhiveBot(b.bot)
+    if (aStar !== bStar) return aStar ? -1 : 1
+    if (a.offline !== b.offline) return a.offline ? 1 : -1
+    if (b.lastInteractionMs !== a.lastInteractionMs) {
+      return b.lastInteractionMs - a.lastInteractionMs
+    }
+    return a.bot.name.localeCompare(b.bot.name)
+  })
+}
+
 /**
  * 移动端 Bot 任务归属判定：
  * - 复用 `@starhive/protocol` 的 `isTaskOwnedByBot` 与活跃 Scenario Bot 集合；

@@ -25,21 +25,21 @@ import { MobileBotsView } from './MobileBotsView'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileDevicesView } from './MobileDevicesView'
-import { MobileInboxView } from './MobileInboxView'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
 import { MobileSettingsView } from './MobileSettingsView'
 import {
   blurFocusedInput,
   countMobileBotAttention,
-  countMobilePendingApprovals,
   resolveMobileTaskRoute,
 } from './mobileShellHelpers'
 import { MobileTerminalPage } from './MobileTerminalPage'
+import { buildMobileUrgentInbox } from './mobileUrgentInbox'
+import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
 import './mobile.css'
 
-export type MobileTab = 'inbox' | 'bots' | 'nodes'
+export type MobileTab = 'bots' | 'nodes'
 
 type MobileRoute =
   | { kind: 'tabs' }
@@ -85,16 +85,17 @@ export interface MobileShellProps {
 
 /**
  * Android / 移动端独立根壳层（按需懒加载，零 `monaco-editor` 引入）：
- * - 底部 3-Tab（待办 / 助手 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由（任务已整合进助手详情页 3-Tab）；
+ * - 底部 2-Tab（助手 / 节点）+ 两页顶栏常驻 `🔔 (N)` 全局急件抽屉与 `⚙️ 设置` 推入全屏路由；
  * - 严格按优先级消费 Android 返回键：
- *   `关闭 Bottom Sheet / 弹窗 → 收起软键盘 → 全屏二级详情页退栈 → 切回待办首页 → 2 秒内双击退出`；
+ *   `关闭 Bottom Sheet / 急件抽屉 → 收起软键盘 → 全屏二级详情页退栈 → 切回助手首页 → 2 秒内双击退出`；
  * - 顶部 2px 细条重连指示器，前后台切回通过 `handleForegroundResume()` 探活或立刻重连。
  */
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
-  const [tab, setTab] = useState<MobileTab>('inbox')
+  const [tab, setTab] = useState<MobileTab>('bots')
   const [stack, setStack] = useState<MobileRoute[]>([])
+  const [urgentInboxOpen, setUrgentInboxOpen] = useState(false)
   const [quickIdeaOpen, setQuickIdeaOpen] = useState(false)
   const [quickIdeaBotId, setQuickIdeaBotId] = useState<string | undefined>(undefined)
   const [ideaRefreshNonce, setIdeaRefreshNonce] = useState(0)
@@ -105,7 +106,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     dispatch: () => boolean
   } | null>(null)
 
-  const stateRef = useRef({ stackLen: 0, tab: 'inbox' as MobileTab, onToast })
+  const stateRef = useRef({ stackLen: 0, tab: 'bots' as MobileTab, onToast })
   stateRef.current = { stackLen: stack.length, tab, onToast }
 
   const currentRoute: MobileRoute = stack[stack.length - 1] ?? { kind: 'tabs' }
@@ -127,8 +128,8 @@ export function MobileShell(props: MobileShellProps): ReactNode {
         popRoute()
         return true
       }
-      if (stateRef.current.tab !== 'inbox') {
-        setTab('inbox')
+      if (stateRef.current.tab !== 'bots') {
+        setTab('bots')
         return true
       }
       const nowMs = Date.now()
@@ -193,9 +194,16 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const defaultCwdFor = (deviceId: string): string => devMap.get(deviceId)?.home ?? '~'
 
-  const pendingApprovalsTotal = useMemo(
-    () => countMobilePendingApprovals(props.chatsByDevice, props.unifiedAttention),
-    [props.chatsByDevice, props.unifiedAttention],
+  const urgentSummary = useMemo(
+    () =>
+      buildMobileUrgentInbox({
+        devices: props.devices,
+        chatsByDevice: props.chatsByDevice,
+        ...(props.unifiedAttention !== undefined
+          ? { unifiedAttention: props.unifiedAttention }
+          : {}),
+      }),
+    [props.chatsByDevice, props.devices, props.unifiedAttention],
   )
 
   const botAttentionTotal = useMemo(
@@ -521,38 +529,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
           })()
         ) : (
           <>
-            {tab === 'inbox' ? (
-              <MobileInboxView
-                devices={props.devices}
-                projects={props.projects}
-                chatsByDevice={props.chatsByDevice}
-                {...(props.unifiedAttention !== undefined
-                  ? { attentionItems: props.unifiedAttention }
-                  : {})}
-                {...(props.chatApprovalPreviews !== undefined
-                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                  : {})}
-                {...(props.enabledEnginesByDevice !== undefined
-                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                  : {})}
-                confirmationsByAttentionId={confirmationsByAttentionId}
-                canWrite={props.canWrite}
-                now={props.now}
-                connectionPhase={props.connectionPhase}
-                onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
-                onOpenBot={handleOpenBot}
-                onOpenHost={handleOpenHost}
-                onConfirmHostRecommended={handleConfirmHostRecommended}
-                onCreateChat={handleCreateChat}
-                onApproveJoinRequest={handleApproveJoinRequest}
-                onRejectJoinRequest={handleRejectJoinRequest}
-                onQuickApproveChat={handleQuickApproveChat}
-                {...(bots.some(b => b.archived !== true)
-                  ? { onOpenQuickIdea: () => handleOpenQuickIdea(undefined) }
-                  : {})}
-                onOpenSettings={handleOpenSettings}
-              />
-            ) : tab === 'bots' ? (
+            {tab === 'bots' ? (
               <MobileBotsView
                 bots={bots}
                 botSummaries={botSummaries}
@@ -561,6 +538,10 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 chatsByDevice={props.chatsByDevice}
                 connection={props.connection}
                 connectionOpen={props.connectionPhase === 'open'}
+                connectionPhase={props.connectionPhase}
+                urgentBadgeCount={urgentSummary.badgeCount}
+                hasSoftUrgent={urgentSummary.softCount > 0}
+                onOpenUrgentInbox={() => setUrgentInboxOpen(true)}
                 onOpenBot={handleOpenBot}
                 onOpenQuickIdea={handleOpenQuickIdea}
                 onOpenSettings={handleOpenSettings}
@@ -570,6 +551,9 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 devices={props.devices}
                 projects={props.projects}
                 sessionsByDevice={props.sessionsByDevice}
+                urgentBadgeCount={urgentSummary.badgeCount}
+                hasSoftUrgent={urgentSummary.softCount > 0}
+                onOpenUrgentInbox={() => setUrgentInboxOpen(true)}
                 onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
                 onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}
                 onOpenProject={project => pushRoute({ kind: 'project', project })}
@@ -580,26 +564,18 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             <nav className="m-tabbar" aria-label="主导航">
               <button
                 type="button"
-                className={`m-tab${tab === 'inbox' ? ' active' : ''}`}
-                data-testid="mobile-tab-inbox"
-                onClick={() => setTab('inbox')}
-              >
-                <span>待办</span>
-                {pendingApprovalsTotal > 0 ? (
-                  <span className="m-badge" style={{ position: 'absolute', top: 4, right: '22%' }}>
-                    {pendingApprovalsTotal}
-                  </span>
-                ) : null}
-              </button>
-              <button
-                type="button"
                 className={`m-tab${tab === 'bots' ? ' active' : ''}`}
                 data-testid="mobile-tab-bots"
                 onClick={() => setTab('bots')}
               >
-                <span>助手</span>
+                <span className="m-tab-pill">
+                  <span className="m-tab-icon" aria-hidden="true">
+                    ✦
+                  </span>
+                  <span>助手</span>
+                </span>
                 {botAttentionTotal > 0 ? (
-                  <span className="m-badge" style={{ position: 'absolute', top: 4, right: '22%' }}>
+                  <span className="m-badge" style={{ position: 'absolute', top: 4, right: '26%' }}>
                     {botAttentionTotal}
                   </span>
                 ) : null}
@@ -610,11 +586,38 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 data-testid="mobile-tab-nodes"
                 onClick={() => setTab('nodes')}
               >
-                <span>节点</span>
+                <span className="m-tab-pill">
+                  <span className="m-tab-icon" aria-hidden="true">
+                    🖥️
+                  </span>
+                  <span>节点</span>
+                </span>
               </button>
             </nav>
           </>
         )}
+          <MobileUrgentInboxSheet
+            open={urgentInboxOpen}
+            devices={props.devices}
+            chatsByDevice={props.chatsByDevice}
+            {...(props.unifiedAttention !== undefined
+              ? { attentionItems: props.unifiedAttention }
+              : {})}
+            {...(props.chatApprovalPreviews !== undefined
+              ? { chatApprovalPreviews: props.chatApprovalPreviews }
+              : {})}
+            confirmationsByAttentionId={confirmationsByAttentionId}
+            canWrite={props.canWrite}
+            now={props.now}
+            onClose={() => setUrgentInboxOpen(false)}
+            onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+            onOpenBot={handleOpenBot}
+            onOpenHost={handleOpenHost}
+            onConfirmHostRecommended={handleConfirmHostRecommended}
+            onApproveJoinRequest={handleApproveJoinRequest}
+            onRejectJoinRequest={handleRejectJoinRequest}
+            onQuickApproveChat={handleQuickApproveChat}
+          />
           <MobileQuickIdeaSheet
             open={quickIdeaOpen}
             {...(quickIdeaBotId !== undefined ? { defaultBotId: quickIdeaBotId } : {})}

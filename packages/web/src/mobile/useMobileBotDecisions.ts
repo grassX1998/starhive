@@ -16,7 +16,7 @@ import type { HostAgentSessionState } from '../components/hostAgent/useHostAgent
 import type { UiConnection } from '../conn/UiConnection'
 import type { ClientBridge } from '../lib/clientBridge'
 import { buildMobileBotConfirmationActions } from './MobileBotChatPane'
-import { classifyHostAttentionBatchAction } from './MobileInboxView'
+import { classifyHostAttentionBatchAction } from './mobileShellHelpers'
 
 export interface UseMobileBotDecisionsParams {
   connection: UiConnection | null

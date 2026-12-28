@@ -198,7 +198,7 @@
 .m-tabbar {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   border-top: 1px solid var(--line, rgba(255, 255, 255, 0.08));
   background: var(--panel, var(--card, #151820));
   padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));
@@ -214,14 +214,44 @@
   align-items: center;
   justify-content: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: 12px;
   position: relative;
   cursor: pointer;
+}
+
+.m-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 18px;
+  border-radius: 999px;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.m-tab-icon {
+  font-size: 14px;
+  line-height: 1;
 }
 
 .m-tab.active {
   color: var(--accent, #3b82f6);
   font-weight: 600;
+}
+
+.m-tab.active::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 28%;
+  right: 28%;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--accent, #3b82f6);
+}
+
+.m-tab.active .m-tab-pill {
+  background: rgba(59, 130, 246, 0.14);
 }
 
 .m-fab {
@@ -268,6 +298,11 @@
     var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)) + var(--ime-inset-bottom, 0px)
   );
   overflow: hidden;
+}
+
+.m-sheet.m-sheet-full {
+  height: calc(88vh - var(--ime-inset-bottom, 0px));
+  max-height: calc(88vh - var(--ime-inset-bottom, 0px));
 }
 
 .m-sheet-handle {
@@ -1559,4 +1594,37 @@
 
 .m-context-bar-fill.warn {
   background: var(--warn, #d97706);
+}
+
+.m-bell-btn {
+  position: relative;
+  font-size: 16px;
+}
+
+.m-bell-badge {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--warn, #f59e0b);
+  color: #111;
+}
+
+.m-bell-dot {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #60a5fa);
 }

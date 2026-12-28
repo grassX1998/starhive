@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../conn/UiConnection'
 import { MobileBotDecisionDock } from './MobileBotDecisionDock'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
-import { classifyHostAttentionBatchAction } from './MobileInboxView'
+import { classifyHostAttentionBatchAction } from './mobileShellHelpers'
 
 afterEach(() => {
   cleanup()

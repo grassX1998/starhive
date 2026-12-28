@@ -431,9 +431,10 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    // 验证底部仅有 3 个 Tab（待办 / 助手 / 节点），无独立「任务」与「项目」Tab
+    // 验证底部仅有 2 个 Tab（助手 / 节点），无独立「待办」「任务」与「项目」Tab
     const navButtons = screen.getByLabelText('主导航').querySelectorAll('button')
-    expect(navButtons).toHaveLength(3)
+    expect(navButtons).toHaveLength(2)
+    expect(screen.queryByTestId('mobile-tab-inbox')).toBeNull()
     expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
 
     // 从节点卡片项目胶囊直达项目详情页

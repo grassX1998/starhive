@@ -3,7 +3,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
 import { StatusDot } from '../ui'
-import { filterMobileChatsForBot, summarizeMobileBotTasks } from './mobileShellHelpers'
+import { sortMobileBots } from './mobileShellHelpers'
+import { MobileUrgentInboxButton } from './MobileUrgentInboxSheet'
 
 export interface MobileBotsViewProps {
   bots: readonly BotDefinition[]
@@ -13,6 +14,10 @@ export interface MobileBotsViewProps {
   chatsByDevice?: Record<string, readonly ChatSummary[]>
   connection?: UiConnection | null
   connectionOpen?: boolean
+  connectionPhase?: string
+  urgentBadgeCount?: number
+  hasSoftUrgent?: boolean
+  onOpenUrgentInbox?: () => void
   onOpenBot: (botId: string) => void
   onOpenQuickIdea?: (defaultBotId?: string) => void
   onOpenSettings?: () => void
@@ -37,8 +42,14 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
   const { connection, connectionOpen = true } = props
   const [metaByBotId, setMetaByBotId] = useState<Record<string, BotMetaDigest>>({})
   const devMap = new Map(props.devices.map(d => [d.deviceId, d]))
-  const visibleBots = props.bots.filter(b => b.archived !== true)
-  const onlineCount = visibleBots.filter(b => !props.offlineBotIds.has(b.id)).length
+  const sortedEntries = sortMobileBots({
+    bots: props.bots,
+    botSummaries: props.botSummaries,
+    offlineBotIds: props.offlineBotIds,
+    ...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {}),
+  })
+  const visibleBots = sortedEntries.map(entry => entry.bot)
+  const onlineCount = sortedEntries.filter(entry => !entry.offline).length
   const visibleBotIdsKey = visibleBots.map(b => b.id).join(',')
 
   useEffect(() => {
@@ -94,6 +105,16 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
             在线 {onlineCount} / 总计 {visibleBots.length}
           </small>
         </div>
+        {props.connectionPhase !== undefined ? (
+          <StatusDot tone={props.connectionPhase === 'open' ? 'ok' : 'warn'} />
+        ) : null}
+        {props.onOpenUrgentInbox !== undefined ? (
+          <MobileUrgentInboxButton
+            badgeCount={props.urgentBadgeCount ?? 0}
+            hasSoftNotice={props.hasSoftUrgent ?? false}
+            onClick={props.onOpenUrgentInbox}
+          />
+        ) : null}
         {props.onOpenSettings !== undefined ? (
           <button
             type="button"
@@ -108,34 +129,27 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
       </header>
 
       <div className="m-scroll">
-        {visibleBots.length === 0 ? (
+        {sortedEntries.length === 0 ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 40 }}>
             当前工作区暂无可用场景助手。
           </div>
         ) : (
-          visibleBots.map(bot => {
-            const offline = props.offlineBotIds.has(bot.id)
-            const summary = props.botSummaries[bot.id]
-            const pendingCount =
-              (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
-            const botTaskStats =
-              props.chatsByDevice !== undefined
-                ? summarizeMobileBotTasks(filterMobileChatsForBot(props.chatsByDevice, bot, props.bots))
-                : { total: 0, activeCount: 0, runningCount: 0, pendingApprovalCount: 0 }
-            const urgentCount = pendingCount + botTaskStats.pendingApprovalCount
+          sortedEntries.map(({ bot, offline, summary, taskStats: botTaskStats, urgentCount }) => {
             const activeTasks = Math.max(summary?.activeTasksCount ?? 0, botTaskStats.activeCount)
             const isRunning = summary?.turnState === 'running' || botTaskStats.runningCount > 0
             const meta = metaByBotId[bot.id]
             const hostName = devMap.get(bot.hostDeviceId)?.hostname ?? bot.hostDeviceId
             const preview =
-              summary?.previewText?.trim() ||
-              (offline
-                ? '宿主节点当前离线'
-                : botTaskStats.pendingApprovalCount > 0
-                  ? `${botTaskStats.pendingApprovalCount} 项归属任务待审批`
-                  : isRunning
-                    ? '正在执行中…'
-                    : '空闲待命')
+              offline && botTaskStats.pendingApprovalCount > 0
+                ? `${botTaskStats.pendingApprovalCount} 项跨节点任务待审批（宿主离线）`
+                : summary?.previewText?.trim() ||
+                  (offline
+                    ? '宿主节点当前离线'
+                    : botTaskStats.pendingApprovalCount > 0
+                      ? `${botTaskStats.pendingApprovalCount} 项归属任务待审批`
+                      : isRunning
+                        ? '正在执行中…'
+                        : '空闲待命')
 
             return (
               <button
