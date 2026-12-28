@@ -38,7 +38,7 @@ export function buildFlowControlTools(
         result !== null &&
         typeof result === 'object' &&
         (result as { ok?: unknown }).ok === false
-      return { text: JSON.stringify(result, null, 2), ...(isErr ? { isError: true } : {}) }
+      return { text: JSON.stringify(result), ...(isErr ? { isError: true } : {}) }
     } catch (error) {
       return {
         text: error instanceof Error ? error.message : String(error),

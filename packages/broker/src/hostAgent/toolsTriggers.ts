@@ -176,7 +176,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             ...(ctx.triggerDepth !== undefined ? { triggerDepth: ctx.triggerDepth } : {}),
           },
         )
-        return { text: JSON.stringify({ ok: true, ...res }, null, 2) }
+        return { text: JSON.stringify({ ok: true, ...res }) }
       },
     },
     {
@@ -188,6 +188,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           status: { type: 'string', enum: [...TASK_TRIGGER_STATUSES, 'all'] },
           chatId: { type: 'string' },
           limit: { type: 'number', description: '默认 30' },
+          includeRecentRuns: { type: 'boolean', description: '默认 false，true 附带最近 5 条执行记录' },
         },
         additionalProperties: false,
       },
@@ -202,12 +203,21 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             : undefined
         const chatId = asString(input.chatId)
         const limit = asNumber(input.limit) ?? 30
+        const includeRecentRuns = input.includeRecentRuns === true
         const data = bridge.listTriggers({
           ...(status !== undefined ? { status } : {}),
           ...(chatId !== undefined ? { chatId } : {}),
           limit,
         })
-        return { text: JSON.stringify(data, null, 2) }
+        if (!includeRecentRuns) {
+          return { text: JSON.stringify({ triggers: data.triggers }) }
+        }
+        return {
+          text: JSON.stringify({
+            triggers: data.triggers,
+            recentRuns: (data.recentRuns ?? []).slice(0, 5),
+          }),
+        }
       },
     },
     {
@@ -236,7 +246,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           ...(chatId !== undefined ? { chatId } : {}),
           ...(reason !== undefined ? { reason } : {}),
         })
-        return { text: JSON.stringify({ ok: true, cancelledIds }, null, 2) }
+        return { text: JSON.stringify({ ok: true, cancelledIds }) }
       },
     },
   ]

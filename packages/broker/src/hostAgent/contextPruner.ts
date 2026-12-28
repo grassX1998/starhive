@@ -22,49 +22,28 @@ import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
 import { ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
 
 export {
-  IMAGE_TOKENS_ESTIMATE,
-  MAX_ACTIVE_COMPRESSED_SPANS,
-  MAX_ACTIVE_COMPRESSED_TOKENS,
-  TARGET_ACTIVE_COMPRESSED_SPANS,
-  TARGET_ACTIVE_COMPRESSED_TOKENS,
-  computeContextBudgets,
-  computeNextActiveSpanStartSeq,
-  estimateCompressedSpanTokens,
-  estimateLlmMessageTokens,
-  estimateTokens,
-  estimateToolsTokens,
-  formatColdArchiveAnchor,
-  type ActiveSpanWindowDecision,
+  IMAGE_TOKENS_ESTIMATE, MAX_ACTIVE_COMPRESSED_SPANS, MAX_ACTIVE_COMPRESSED_TOKENS,
+  TARGET_ACTIVE_COMPRESSED_SPANS, TARGET_ACTIVE_COMPRESSED_TOKENS, computeContextBudgets,
+  computeNextActiveSpanStartSeq, estimateCompressedSpanTokens, estimateLlmMessageTokens,
+  estimateTokens, estimateToolsTokens, formatColdArchiveAnchor, type ActiveSpanWindowDecision,
 } from './contextBudget.js'
 export { searchTranscriptHistory } from './historyRecall.js'
 export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSummarizer.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
-  'get_state_snapshot',
-  'list_devices',
-  'list_projects',
-  'list_tasks',
-  'list_pending_decisions',
-  'list_crons',
-  'list_missions',
-  'list_flows',
-  'list_bots',
+  'get_state_snapshot', 'list_devices', 'list_projects', 'list_tasks',
+  'list_pending_decisions', 'list_crons', 'list_missions', 'list_flows', 'list_bots',
 ])
 
 const DETAIL_TOOL_NAMES = new Set([
-  'get_task_detail',
-  'get_flow',
-  'list_flow_runs',
-  'memory_list',
-  'memory_read',
-  'get_mission',
-  'search_history',
-  'read_history',
+  'get_task_detail', 'get_flow', 'list_flow_runs', 'memory_list',
+  'memory_read', 'get_mission', 'search_history', 'read_history',
 ])
 
 export const ACTIVE_WINDOW_TURNS = 8
 export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
+export const MIN_AUTO_COMPRESS_LARGE_TOKENS = 6_000
 export const MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW = 32
 export const KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW = 8
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
@@ -112,6 +91,7 @@ interface RenderedChunk {
   messages: LlmMessage[]
   isCompressed: boolean
   isColdAnchor?: boolean
+  entryCount: number
   tokens: number
 }
 
@@ -121,6 +101,7 @@ function makeChunk(
   messages: LlmMessage[],
   isCompressed: boolean,
   isColdAnchor = false,
+  entryCount = 1,
 ): RenderedChunk {
   return {
     startSeq,
@@ -128,6 +109,7 @@ function makeChunk(
     messages,
     isCompressed,
     ...(isColdAnchor ? { isColdAnchor: true } : {}),
+    entryCount: Math.max(1, entryCount),
     tokens: messages.reduce((sum, m) => sum + estimateLlmMessageTokens(m), 0),
   }
 }
@@ -220,12 +202,8 @@ function foldOverflowRunsInPlace(
 
   const flushRun = (enforceTokenFloor: boolean): void => {
     if (run.length === 0) return
-    const runTokens = run.reduce((sum, c) => sum + c.tokens, 0)
-    // 最小批量门禁：不足 6 条或（常规路径下）不足 2,000 tokens 时不折叠，杜绝微碎片
-    if (
-      run.length < MIN_AUTO_COMPRESS_ENTRIES ||
-      (enforceTokenFloor && runTokens < MIN_AUTO_COMPRESS_TOKENS)
-    ) {
+    // 最小批量门禁：按覆盖原始条数或高 Token 体积准入，兼顾 wireTurn 单 chunk 与防微碎片
+    if (!qualifiesForAutoCompress(run, enforceTokenFloor)) {
       folded.push(...run)
       run = []
       return
@@ -265,7 +243,7 @@ function foldOverflowRunsInPlace(
   let overflowRun: RenderedChunk[] = []
   const flushOverflowRun = (): void => {
     if (overflowRun.length === 0) return
-    if (overflowRun.length < MIN_AUTO_COMPRESS_ENTRIES) {
+    if (!qualifiesForAutoCompress(overflowRun, false)) {
       guarded.push(...overflowRun)
       overflowRun = []
       return
@@ -292,10 +270,16 @@ function foldOverflowRunsInPlace(
   return { folded: guarded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
 }
 
-function qualifiesForAutoCompress(target: readonly RenderedChunk[]): boolean {
-  if (target.length < MIN_AUTO_COMPRESS_ENTRIES) return false
+function qualifiesForAutoCompress(
+  target: readonly RenderedChunk[],
+  enforceTokenFloor = true,
+): boolean {
+  if (target.length === 0) return false
+  const entries = target.reduce((sum, c) => sum + c.entryCount, 0)
   const tokens = target.reduce((sum, c) => sum + c.tokens, 0)
-  return tokens >= MIN_AUTO_COMPRESS_TOKENS
+  if (tokens >= MIN_AUTO_COMPRESS_LARGE_TOKENS) return true
+  if (entries < MIN_AUTO_COMPRESS_ENTRIES) return false
+  return !enforceTokenFloor || tokens >= MIN_AUTO_COMPRESS_TOKENS
 }
 
 function findFallbackSoftRange(
@@ -316,13 +300,21 @@ function findFallbackSoftRange(
     }
   }
   const uncompressed = chunks.filter(c => !c.isCompressed)
-  if (uncompressed.length > 4) {
-    const target = uncompressed.slice(0, uncompressed.length - 4)
+  let tailEntries = 0
+  let cutIdx = uncompressed.length
+  while (cutIdx > 0 && tailEntries < 4) {
+    cutIdx -= 1
+    tailEntries += uncompressed[cutIdx]!.entryCount
+  }
+  if (cutIdx > 0) {
+    const target = uncompressed.slice(0, cutIdx)
     if (qualifiesForAutoCompress(target)) {
-      return {
-        startSeq: target[0]!.startSeq,
-        endSeq: target[target.length - 1]!.endSeq,
-      }
+      return { startSeq: target[0]!.startSeq, endSeq: target[target.length - 1]!.endSeq }
+    }
+  } else if (uncompressed.length >= 2) {
+    const head = uncompressed.slice(0, -1)
+    if (head.reduce((sum, c) => sum + c.tokens, 0) >= MIN_AUTO_COMPRESS_LARGE_TOKENS) {
+      return { startSeq: head[0]!.startSeq, endSeq: head[head.length - 1]!.endSeq }
     }
   }
   return undefined
@@ -477,9 +469,12 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     ) {
       if (!emittedWireTurns.has(candidateWire.turnSeq)) {
         emittedWireTurns.add(candidateWire.turnSeq)
-        chunks.push(
-          makeChunk(candidateWire.turnSeq, candidateWire.endSeq, candidateWire.messages, false),
+        const covered = filteredTranscript.reduce(
+          (n, it) => n + (it.seq >= candidateWire.turnSeq && it.seq <= candidateWire.endSeq ? 1 : 0),
+          0,
         )
+        const spanCount = Math.max(1, covered, candidateWire.endSeq - candidateWire.turnSeq + 1)
+        chunks.push(makeChunk(candidateWire.turnSeq, candidateWire.endSeq, candidateWire.messages, false, false, spanCount))
       }
       continue
     }

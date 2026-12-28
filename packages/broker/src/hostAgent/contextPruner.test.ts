@@ -25,6 +25,7 @@ import {
   mergeCompressionSpan,
   searchTranscriptHistory,
 } from './contextPruner.js'
+import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
 import {
   attachLiveBoardToPayload,
   buildLayer0SystemPrefix,
@@ -32,6 +33,7 @@ import {
 } from './stateProjection.js'
 import { HostAgentStore, hostIdForScope } from './store.js'
 import { useTempRoots } from './testFixtures.js'
+import type { MaterializedWireTurn } from './wireJournal.js'
 
 const makeRoot = useTempRoots('starhive-host-agent-r2-')
 
@@ -661,18 +663,22 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(estimateTokens(mixed)).toBeGreaterThan(estimateTokens('中文架构排查'))
     expect(estimateTokens(mixed + '，补充说明。')).toBeGreaterThan(estimateTokens(mixed))
 
-    // 2. 控制面稳态水位封顶（<=48k / <=80k，未知窗口 28k / 48k）与 IMAGE_TOKENS_ESTIMATE=1200
+    // 2. 控制面稳态水位封顶（<=28k / <=48k，未知窗口 28k / 48k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
+    expect(MAX_ACTIVE_COMPRESSED_TOKENS).toBe(5_000)
+    expect(MAX_ACTIVE_COMPRESSED_SPANS).toBe(10)
+    expect(TARGET_ACTIVE_COMPRESSED_TOKENS).toBe(2_500)
+    expect(TARGET_ACTIVE_COMPRESSED_SPANS).toBe(5)
     expect(computeContextBudgets(undefined)).toEqual({
       softBudgetTokens: 28_000,
       hardBudgetTokens: 48_000,
     })
     expect(computeContextBudgets(200_000)).toEqual({
-      softBudgetTokens: 48_000,
-      hardBudgetTokens: 80_000,
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
     })
     expect(computeContextBudgets(1_000_000)).toEqual({
-      softBudgetTokens: 48_000,
-      hardBudgetTokens: 80_000,
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
     })
     expect(IMAGE_TOKENS_ESTIMATE).toBe(1_200)
     expect(
@@ -748,5 +754,93 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       const body = line.split('] ').slice(1).join('] ')
       expect(body.length).toBeLessThanOrEqual(140)
     }
+  })
+
+  it('triggers shouldAutoCompress for large wireTurn chunks exceeding softBudget without mutating low-water prefix', () => {
+    const transcript: HostAgentTranscriptEntry[] = []
+    const wireTurns: MaterializedWireTurn[] = []
+
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-28T01:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+
+    // 6 个大体积 wireTurn（每个仅 1 个 RenderedChunk，但覆盖 2 seq 且携带大体积 tool_result，总计 > 28K）
+    for (let t = 1; t <= 6; t += 1) {
+      const uSeq = (t - 1) * 2 + 1
+      const aSeq = uSeq + 1
+      transcript.push(
+        { seq: uSeq, at: '2026-12-28T01:00:00.000Z', kind: 'user', text: `排查批次 ${t}` },
+        { seq: aSeq, at: '2026-12-28T01:00:05.000Z', kind: 'assistant', text: `已完成批次 ${t}`, origin: 'user' },
+      )
+      wireTurns.push({
+        turnSeq: uSeq,
+        endSeq: aSeq,
+        epoch: 1,
+        isBaseline: t === 1,
+        boardSnapshot: emptyBoard,
+        messages: [
+          { role: 'user', content: `排查批次 ${t}` },
+          {
+            role: 'assistant',
+            text: '',
+            toolCalls: [{ callId: `c-${t}`, name: 'get_task_detail', input: { chatId: `t-${t}` }, rawInputJson: `{"chatId":"t-${t}"}` }],
+          },
+          {
+            role: 'user_tool_results',
+            results: [{ callId: `c-${t}`, name: 'get_task_detail', content: `批次${t}详情：${'架构排查日志与构建输出明细'.repeat(300)}` }],
+          },
+          { role: 'assistant', text: `已完成批次 ${t}`, toolCalls: [] },
+        ],
+      })
+    }
+
+    // 1. 超过 softBudget(28K) 时，虽然仅 4 个旧 wireTurn chunks（<6 chunks），但覆盖 8 seq 且 >20K tokens，必须触发自动压缩
+    const overSoft = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript,
+      compressions: [],
+      wireTurns,
+      liveTailMessage: '继续',
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(overSoft.shouldAutoCompress).toBe(true)
+    expect(overSoft.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 8 })
+
+    // 2. 低水位时（前 2 个 wireTurn < softBudget），不触发折叠且活跃窗口前缀字节级保持不变
+    const lowA = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: transcript.slice(0, 2),
+      compressions: [],
+      wireTurns: wireTurns.slice(0, 1),
+      liveTailMessage: '下一轮',
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const lowB = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: transcript.slice(0, 4),
+      compressions: [],
+      wireTurns: wireTurns.slice(0, 2),
+      liveTailMessage: '再下一轮',
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(lowA.shouldAutoCompress).toBe(false)
+    expect(lowB.shouldAutoCompress).toBe(false)
+    // lowB 的前 N 条消息与 lowA 的历史前缀完全字节级一致（Append-Only）
+    expect(JSON.stringify(lowB.messages.slice(0, lowA.messages.length - 1))).toBe(
+      JSON.stringify(lowA.messages.slice(0, lowA.messages.length - 1)),
+    )
   })
 })

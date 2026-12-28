@@ -111,7 +111,7 @@ export function buildBotUiTools(backend: {
       allowInEventTurn: true,
       execute: async () => {
         try {
-          return { text: JSON.stringify(await bridge.listPages(), null, 2) }
+          return { text: JSON.stringify(await bridge.listPages()) }
         } catch (err) {
           return formatError(err)
         }
@@ -134,7 +134,7 @@ export function buildBotUiTools(backend: {
         const relPath = asString(input.path)
         if (relPath === undefined) return { text: '缺少必填参数 path', isError: true }
         try {
-          return { text: JSON.stringify(await bridge.readFile(relPath), null, 2) }
+          return { text: JSON.stringify(await bridge.readFile(relPath)) }
         } catch (err) {
           return formatError(err)
         }
@@ -157,7 +157,7 @@ export function buildBotUiTools(backend: {
       allowInEventTurn: true,
       execute: async input => {
         try {
-          return { text: JSON.stringify(await bridge.history(asNumber(input.limit)), null, 2) }
+          return { text: JSON.stringify(await bridge.history(asNumber(input.limit))) }
         } catch (err) {
           return formatError(err)
         }
@@ -218,7 +218,7 @@ export function buildBotUiTools(backend: {
             ...(dataSubscriptions !== undefined ? { dataSubscriptions } : {}),
             ...(asString(input.message) !== undefined ? { message: asString(input.message)! } : {}),
           })
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: JSON.stringify(res) }
         } catch (err) {
           return formatError(err)
         }
@@ -263,7 +263,7 @@ export function buildBotUiTools(backend: {
             ...(Array.isArray(input.updates) ? { updates: input.updates as BotUiTabUpdateInput[] } : {}),
             ...(asString(input.message) !== undefined ? { message: asString(input.message)! } : {}),
           })
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: JSON.stringify(res) }
         } catch (err) {
           return formatError(err)
         }
@@ -286,7 +286,7 @@ export function buildBotUiTools(backend: {
         const pageId = asString(input.pageId)
         if (pageId === undefined) return { text: '缺少必填参数 pageId', isError: true }
         try {
-          return { text: JSON.stringify(await bridge.deletePage(pageId), null, 2) }
+          return { text: JSON.stringify(await bridge.deletePage(pageId)) }
         } catch (err) {
           return formatError(err)
         }
@@ -314,7 +314,7 @@ export function buildBotUiTools(backend: {
         if (key === undefined) return { text: '缺少必填参数 key', isError: true }
         if (typeof input.content !== 'string') return { text: '缺少必填参数 content（需为字符串）', isError: true }
         try {
-          return { text: JSON.stringify(await bridge.writeData(key, input.content, asString(input.message)), null, 2) }
+          return { text: JSON.stringify(await bridge.writeData(key, input.content, asString(input.message))) }
         } catch (err) {
           return formatError(err)
         }
@@ -388,7 +388,7 @@ export function buildBotUiTools(backend: {
             ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine)! } : {}),
             ...(asString(input.model) !== undefined ? { model: asString(input.model)! } : {}),
           })
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: JSON.stringify(res) }
         } catch (err) {
           return formatError(err)
         }

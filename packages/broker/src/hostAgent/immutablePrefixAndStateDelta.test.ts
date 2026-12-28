@@ -377,28 +377,28 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
     }
   })
 
-  it('raises DEFAULT_IDLE_COMPRESS_MIN_TOKENS to 12,000 to reduce controlled rebases during long sessions', () => {
-    expect(DEFAULT_IDLE_COMPRESS_MIN_TOKENS).toBe(12_000)
-    // ~6,000 tokens of history (would have triggered at old 4,000 threshold, now stays below 12,000)
+  it('sets DEFAULT_IDLE_COMPRESS_MIN_TOKENS to 6,000 for steady-state control', () => {
+    expect(DEFAULT_IDLE_COMPRESS_MIN_TOKENS).toBe(6_000)
+    // ~3,600 tokens of history stays below 6,000 threshold
     const entries: HostAgentTranscriptEntry[] = Array.from({ length: 14 }, (_, idx) =>
       idx % 2 === 0
         ? {
             seq: idx + 1,
             at: '2026-12-28T10:00:00.000Z',
             kind: 'user' as const,
-            text: '中文历史对话内容记录。'.repeat(30),
+            text: '中文历史对话内容记录。'.repeat(20),
           }
         : {
             seq: idx + 1,
             at: '2026-12-28T10:00:00.000Z',
             kind: 'assistant' as const,
             origin: 'user' as const,
-            text: '中文历史对话内容记录。'.repeat(30),
+            text: '中文历史对话内容记录。'.repeat(20),
           },
     )
     const sel = selectIdleCompressionRanges(entries, [])
-    expect(sel.estimatedTokens).toBeGreaterThan(4_000)
-    expect(sel.estimatedTokens).toBeLessThan(12_000)
+    expect(sel.estimatedTokens).toBeGreaterThan(2_000)
+    expect(sel.estimatedTokens).toBeLessThan(6_000)
     expect(sel.eligible).toBe(false)
   })
 })

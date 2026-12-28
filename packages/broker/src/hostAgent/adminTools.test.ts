@@ -218,11 +218,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     )
 
     // 校验重复注册返回 alreadyRegistered=true 且未重复创建初始 commit
-    expect(turnRes.text).toContain('"alreadyRegistered": true')
-    expect(turnRes.text).toContain('"gitInitialized": false')
-    expect(turnRes.text).toContain('"createdInitialCommit": false')
-    expect(turnRes.text).toContain('"name": "Demo 应用"')
-    expect(turnRes.text).toContain('"isGitRepo": true')
+    expect(turnRes.text).toContain('"alreadyRegistered":true')
+    expect(turnRes.text).toContain('"gitInitialized":false')
+    expect(turnRes.text).toContain('"createdInitialCommit":false')
+    expect(turnRes.text).toContain('"name":"Demo 应用"')
+    expect(turnRes.text).toContain('"isGitRepo":true')
 
     // 验证两仓库均已有初始 commit，且真实 git worktree add 可立即成功
     const commitCount = (await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd: realProjectDir }))

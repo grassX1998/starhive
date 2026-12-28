@@ -12,6 +12,7 @@ import type {
 
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
+import { IMAGE_TOKENS_ESTIMATE, estimateTokens } from './contextBudget.js'
 import type { CompactLiveBoardSnapshot } from './stateDelta.js'
 import { durableAppendJsonLine, safeSliceChars, type CompressionSpan } from './storeHelpers.js'
 import type { LlmImageBlock, LlmMessage, LlmToolCall, LlmToolResultBlock } from './types.js'
@@ -67,6 +68,27 @@ export interface MaterializedWireTurn {
   isBaseline: boolean
   messages: LlmMessage[]
   boardSnapshot: CompactLiveBoardSnapshot
+}
+
+/** 同步估算单条落盘 Wire Turn 记录的真实上下文 Token 占用（与 estimateLlmMessageTokens 口径一致，零文件 I/O）。 */
+export function estimateStoredWireTurnTokens(record: HostWireTurnRecord): number {
+  let total = 0
+  for (const msg of record.messages) {
+    if (msg.role === 'user') {
+      const imgCount = (msg.imageRefs?.length ?? 0) + (msg.inlineImages?.length ?? 0)
+      total += estimateTokens(msg.content) + imgCount * IMAGE_TOKENS_ESTIMATE
+    } else if (msg.role === 'user_tool_results') {
+      for (const item of msg.results) {
+        total += estimateTokens(item.content) + 12
+      }
+    } else {
+      total += estimateTokens(msg.text)
+      for (const call of msg.toolCalls) {
+        total += estimateTokens(call.rawInputJson) + 16
+      }
+    }
+  }
+  return total
 }
 
 function isStoredWireMessage(value: unknown): value is StoredWireMessage {

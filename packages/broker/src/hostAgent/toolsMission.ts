@@ -36,7 +36,7 @@ export function buildMissionControlTools(
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
         const data = await bridge.getMission(chatId)
         if (data === null) return { text: `未找到 Mission：${chatId}`, isError: true }
-        return { text: JSON.stringify(data, null, 2) }
+        return { text: JSON.stringify(data) }
       },
     },
     {
@@ -71,7 +71,7 @@ export function buildMissionControlTools(
           ...(ownerPlanChatId !== undefined ? { ownerPlanChatId } : {}),
           limit,
         })
-        return { text: JSON.stringify(data, null, 2) }
+        return { text: JSON.stringify(data) }
       },
     },
     {
@@ -134,7 +134,7 @@ export function buildMissionControlTools(
           backend.eventAutonomy?.recordAutoAction()
         }
         return {
-          text: JSON.stringify({ ok: true, ...res }, null, 2),
+          text: JSON.stringify({ ok: true, ...res }),
           ...(isL0Auto ? { autoHandled: true } : {}),
         }
       },

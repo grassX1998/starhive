@@ -44,7 +44,7 @@ export function buildBotCollaborationTools(
         const res = await backend.listBots!({
           ...(rawKind !== undefined ? { kind: rawKind as BotKind } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     })
   }
@@ -87,7 +87,7 @@ export function buildBotCollaborationTools(
           ctx.signal,
         )
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(res.ok ? {} : { isError: true }),
         }
       },

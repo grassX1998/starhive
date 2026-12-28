@@ -52,17 +52,17 @@ export function buildAdminControlTools(
             return { text: '当前环境未启用跨设备托管项目查询能力', isError: true }
           }
           const projects = await backend.listClusterProjects(deviceId)
-          return { text: JSON.stringify({ projects }, null, 2) }
+          return { text: JSON.stringify({ projects }) }
         }
         if (backend.listProjects === undefined) {
           if (backend.listClusterProjects !== undefined) {
             const projects = await backend.listClusterProjects()
-            return { text: JSON.stringify({ projects }, null, 2) }
+            return { text: JSON.stringify({ projects }) }
           }
           return { text: '当前环境未启用托管项目查询能力', isError: true }
         }
         const projects = await backend.listProjects()
-        return { text: JSON.stringify({ projects }, null, 2) }
+        return { text: JSON.stringify({ projects }) }
       },
     },
     {
@@ -119,7 +119,7 @@ export function buildAdminControlTools(
           ...(input.scaffold !== undefined ? { scaffold: input.scaffold } : {}),
           ...(description !== undefined ? { description } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
   ]
@@ -138,7 +138,7 @@ export function buildAdminControlTools(
           return { text: '当前节点未启用 Skills 订阅源查询能力', isError: true }
         }
         const res = await backend.listSkillSources()
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
     {
@@ -177,7 +177,7 @@ export function buildAdminControlTools(
             return { text: '缺少必填参数 sourceId', isError: true }
           }
           const res = await backend.syncSkillSource(sourceId)
-          return { text: JSON.stringify(res, null, 2), ...(res.ok ? {} : { isError: true }) }
+          return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
         }
         if (action === 'delete') {
           if (backend.deleteSkillSource === undefined) {
@@ -188,7 +188,7 @@ export function buildAdminControlTools(
             return { text: '缺少必填参数 sourceId', isError: true }
           }
           const res = await backend.deleteSkillSource(sourceId)
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: JSON.stringify(res) }
         }
         if (action !== 'upsert') {
           return { text: '参数无效：action 仅支持 upsert、sync 或 delete', isError: true }
@@ -241,7 +241,7 @@ export function buildAdminControlTools(
           ...(typeof input.syncNow === 'boolean' ? { syncNow: input.syncNow } : {}),
         }
         const res = await backend.upsertSkillSource(payload)
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
   )
