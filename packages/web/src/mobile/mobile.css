@@ -633,11 +633,26 @@
   font-size: 14px;
 }
 
+.m-display-chips {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  background: var(--bg, #0f1115);
+}
+
+.m-display-scroll {
+  padding-bottom: calc(12px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
 .m-sandbox-wrap {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  min-height: 420px;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
 }
 
 .m-subrow-btn {
