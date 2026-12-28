@@ -25,7 +25,7 @@ import type { HostToolDefinition } from './types.js'
 
 const DELIVERY_OVERRIDE_SCHEMA = {
   type: 'object',
-  description: '单任务 PR 交付策略覆写（优先级高于项目/节点/全局默认）',
+  description: 'PR 交付策略覆写',
   properties: {
     mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
     autoMerge: { type: 'boolean' },
@@ -99,42 +99,37 @@ export function buildScopedControlTools(
   return [
     {
       name: 'create_task',
-      description: '在托管项目中创建并派发 Task（Git 自动 Worktree，非 Git 自动适配）。',
+      description: '在托管项目创建并派发 Task。',
       inputSchema: {
         type: 'object',
         required: ['projectPath', 'title', 'prompt'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          projectPath: { type: 'string', description: '托管项目绝对路径' },
+          deviceId: { type: 'string' },
+          projectPath: { type: 'string' },
           title: { type: 'string' },
-          prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
+          prompt: { type: 'string', description: '目标、约束与验证标准' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
           workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'], description: '默认 auto' },
-          allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
-          autoMergeLocal: { type: 'boolean', description: '仅纯本地 Git：允许完成后自动本地合并' },
+          allowSharedInplace: { type: 'boolean' },
+          autoMergeLocal: { type: 'boolean', description: '纯本地 Git 自动合并' },
           autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
           deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
           taskIntent: {
             type: 'string',
             enum: [...TASK_INTENTS],
-            description:
-              '任务意图阶段：execute（默认，按四层策略交付）| plan（方案设计，Git 默认原地只读且 deliveryMode=none）| explore（只读调研，默认原地只读且禁 push/PR）| ops（设备运维，无 PR/本地合并流程）',
+            description: 'execute(默认)|plan(只读方案)|explore(只读调研)|ops(运维)',
           },
-          recyclePolicy: {
-            type: 'string',
-            enum: [...TASK_RECYCLE_POLICIES],
-            description: '可选：任务自回收策略（缺省按 taskIntent 自动推导）',
-          },
+          recyclePolicy: { type: 'string', enum: [...TASK_RECYCLE_POLICIES] },
           notifyOn: {
             type: 'string',
             enum: ['terminal', 'every_turn', 'silent'],
-            description: '任务汇报唤醒策略：terminal（默认，CI/AutoMerge 静默，PR 合并自动归档后唤醒汇报）| every_turn（每轮完成均唤醒）| silent（全程静默）',
+            description: '默认 terminal',
           },
           idempotencyKey: { type: 'string' },
-          ideaId: { type: 'string', description: '可选：关联的 Idea List 条目 ID，创建成功后由 Broker 确定性自动回填' },
+          ideaId: { type: 'string', description: '关联 Idea ID' },
           blueprintRef: BLUEPRINT_REF_TOOL_SCHEMA,
         },
         additionalProperties: false,
@@ -216,14 +211,14 @@ export function buildScopedControlTools(
     },
     {
       name: 'create_device_task',
-      description: '在隐藏系统工作区派发设备级运维/诊断 Task（默认 taskIntent=ops、原地共享执行，不建 Worktree 与分支）。',
+      description: '在隐藏系统工作区派发设备运维 Task（ops 原地共享）。',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           title: { type: 'string' },
-          prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
+          prompt: { type: 'string', description: '目标、约束与验证标准' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: engineParamDescription },
           model: { type: 'string' },
           branch: { type: 'string' },
@@ -262,25 +257,19 @@ export function buildScopedControlTools(
         type: 'object',
         required: ['chatId', 'text'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           text: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer', 'interrupt'] },
           taskIntent: {
             type: 'string',
             enum: [...TASK_INTENTS],
-            description:
-              '可选：免重启热切换任务意图阶段（如 explore → plan；注意 Git inplace 任务转为 execute 须调用 promote_task_workspace 晋升至隔离 Worktree，禁止直接用 send_to_task 切 execute）',
+            description: '热切阶段（Git inplace 转 execute 须用 promote_task_workspace）',
           },
-          notifyOn: {
-            type: 'string',
-            enum: ['terminal', 'every_turn', 'silent'],
-            description: '可选：更新该任务的汇报唤醒策略（terminal / every_turn / silent）',
-          },
+          notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
           authorizeMissionStart: {
             type: 'boolean',
-            description:
-              '可选：仅限 user Turn 且目标为顶层 Plan Task；签发 10 分钟一次性授权令牌，允许其调用 propose_mission 时免二次审批直接启动 Mission',
+            description: '仅 user Turn 顶层 Plan Task：授权免审批启动 Mission',
           },
         },
         additionalProperties: false,
@@ -331,23 +320,22 @@ export function buildScopedControlTools(
       ? ([
           {
             name: 'promote_task_workspace',
-            description:
-              '将 inplace 只读 explore/plan 任务原地晋升至隔离 Worktree（Git）或隔离副本（非 Git）并切入 execute 交付闭环；单 PR 落地优先复用原任务卡片，严禁无故归档重开。',
+            description: '将只读 explore/plan 任务原地晋升至隔离 Worktree/副本并切入 execute。',
             inputSchema: {
               type: 'object',
               required: ['chatId'],
               properties: {
-                deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-                chatId: { type: 'string', description: '待晋升的 explore / plan 任务 ID' },
-                targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'], description: '目标工作区模式（缺省按项目 VCS 与副本阈值自动推导）' },
-                baseRef: { type: 'string', description: '基准分支/Ref（留空取项目默认分支）' },
-                branch: { type: 'string', description: '新分支名（留空自动生成 task/<id>）' },
-                fetchRemote: { type: 'boolean', description: 'Git 远端仓是否先 fetch 最新提交（默认 true）' },
+                deviceId: { type: 'string' },
+                chatId: { type: 'string' },
+                targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'] },
+                baseRef: { type: 'string' },
+                branch: { type: 'string' },
+                fetchRemote: { type: 'boolean', description: '默认 true' },
                 deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
-                notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'], description: '可选：晋升后覆写任务汇报唤醒策略' },
-                carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'], description: '遇脏主目录阻断后的处理策略：patch 迁移改动 / drop(none) 基于干净 HEAD 新建' },
-                handoffNotes: { type: 'string', description: '已拍板方案与关键约束（将置顶写入新工作区交接包）' },
-                message: { type: 'string', description: '晋升后立即下发给新工作区 Agent 的补充指令' },
+                notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
+                carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'], description: '脏目录策略：patch迁移/drop丢弃' },
+                handoffNotes: { type: 'string', description: '置顶交接约束' },
+                message: { type: 'string', description: '晋升后立即下发的指令' },
               },
               additionalProperties: false,
             },
@@ -399,7 +387,7 @@ export function buildScopedControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
         },
         additionalProperties: false,
@@ -423,7 +411,7 @@ export function buildScopedControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           force: { type: 'boolean' },
         },
@@ -458,17 +446,17 @@ export function buildScopedControlTools(
     ...buildWorkspaceControlTools(scope, backend, options),
     {
       name: 'answer_task_decision',
-      description: '代提交用户对阻塞任务的回答或审批（once/session/reject）。',
+      description: '代提交阻塞任务的回答或审批（once/session/reject）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'kind', 'requestId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: { type: 'object', description: '按问题 key 映射答案（字符串或字符串数组）' },
+          answers: { type: 'object', description: '问题 key -> 答案' },
           note: { type: 'string' },
         },
         additionalProperties: false,
@@ -529,12 +517,12 @@ export function buildScopedControlTools(
     },
     {
       name: 'set_task_confirmation_state',
-      description: '登记（awaiting_confirmation）或消解（resolved）任务待确认状态。',
+      description: '登记或消解任务待确认状态。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'state'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           state: { type: 'string', enum: ['awaiting_confirmation', 'resolved'] },
           category: {
@@ -548,14 +536,14 @@ export function buildScopedControlTools(
               'recycle_confirm',
             ],
           },
-          summary: { type: 'string', description: '一句话待确认摘要' },
+          summary: { type: 'string' },
           recommendedAction: {
             type: 'object',
-            description: '可选：明确推荐结论时附带的快捷确认按钮文案与发送指令（ci_or_error/decision_needed 或污点任务将被自动剥离）',
+            description: '快捷确认按钮（ci_or_error/decision_needed 或污点任务自动剥离）',
             required: ['label', 'prompt'],
             properties: {
-              label: { type: 'string', description: '按钮文案（1..24 字，如“全部按推荐确认”）' },
-              prompt: { type: 'string', description: '点击后发送给 Bot 的确认指令（1..400 字）' },
+              label: { type: 'string', description: '1..24字' },
+              prompt: { type: 'string', description: '1..400字' },
             },
             additionalProperties: false,
           },

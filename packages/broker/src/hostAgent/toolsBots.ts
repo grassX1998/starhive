@@ -52,14 +52,14 @@ export function buildBotCollaborationTools(
   if (options.isRemoteDelegatedTurn !== true && backend.delegateToBot !== undefined) {
     tools.push({
       name: 'delegate_to_bot',
-      description: '将需求携上下文转发给指定 Bot 执行（默认 async 异步回调，可选 sync 等待）。',
+      description: '转发需求给指定 Bot 执行（默认 async 回调，可选 sync）。',
       inputSchema: {
         type: 'object',
         required: ['botId', 'instruction'],
         properties: {
-          botId: { type: 'string', description: '目标 Bot ID（见 list_bots）' },
-          instruction: { type: 'string', description: '自包含需求说明' },
-          context: { type: 'string', description: '补充上下文' },
+          botId: { type: 'string' },
+          instruction: { type: 'string' },
+          context: { type: 'string' },
           mode: { type: 'string', enum: ['async', 'sync'], description: '默认 async' },
         },
         additionalProperties: false,

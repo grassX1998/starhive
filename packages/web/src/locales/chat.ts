@@ -186,6 +186,10 @@ export const CHAT_UI = {
     `${used} / ${limit} tokens · 接近上限时会自动压缩`,
   contextLimitUnknown: '上限：未知（模型目录里没有填写上下文上限）',
   contextInput: '输入',
+  contextLastInput: '末步上下文',
+  contextCumulativeInput: (steps?: number): string =>
+    steps !== undefined && steps > 1 ? `本轮累计输入（${steps} 步）` : '本轮累计输入',
+  contextHostUsageNote: '末步上下文与累计输入均按含缓存总输入口径统计（统一 Anthropic / OpenAI）。',
   contextOutput: '输出',
   contextThinking: '思考',
   contextCacheRead: '缓存读取',

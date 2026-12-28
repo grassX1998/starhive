@@ -32,6 +32,7 @@ import { ContextRing } from '../chat/ContextRing'
 import { formatTokenCount } from '../chat/formatTokens'
 import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
 import { isClearCommand } from './ClearContextConfirmModal'
+import { computeHostTurnStats, resolveHostModelProtocol } from './hostAgentUsage'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentComposerProps {
@@ -171,6 +172,22 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const activeModelLabel = modelLabelOf(props.models, props.modelSelection, props.resolvedModel)
   const isAutoRoute = !props.modelSelection?.providerId || !props.modelSelection?.model
 
+  const resolvedProtocol = useMemo(
+    () =>
+      resolveHostModelProtocol(
+        props.models,
+        props.modelSelection,
+        props.resolvedProviderId,
+        props.resolvedModel,
+      ),
+    [props.models, props.modelSelection, props.resolvedProviderId, props.resolvedModel],
+  )
+
+  const turnStats = useMemo(
+    () => computeHostTurnStats(props.lastUsage, resolvedProtocol),
+    [props.lastUsage, resolvedProtocol],
+  )
+
   const contextUsage = useMemo<ChatUsageState | undefined>(() => {
     if (props.compression === undefined) return undefined
     const limitTokens =
@@ -183,16 +200,19 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       ...(props.lastUsage !== undefined
         ? {
             turn: {
-              inputTokens: props.lastUsage.inputTokens,
+              inputTokens: turnStats?.cumulativeInputTokens ?? props.lastUsage.inputTokens,
               outputTokens: props.lastUsage.outputTokens,
               ...(props.lastUsage.cacheReadTokens !== undefined
                 ? { cacheReadTokens: props.lastUsage.cacheReadTokens }
+                : {}),
+              ...(props.lastUsage.cacheWriteTokens !== undefined
+                ? { cacheWriteTokens: props.lastUsage.cacheWriteTokens }
                 : {}),
             },
           }
         : {}),
     }
-  }, [props.compression, props.lastUsage])
+  }, [props.compression, props.lastUsage, turnStats])
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (offline) return
@@ -519,6 +539,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           {props.compression !== undefined && contextUsage !== undefined ? (
             <ContextRing
               usage={contextUsage}
+              {...(turnStats !== undefined ? { turnStats } : {})}
               compaction={{
                 compressedSpans: props.compression.compressedSpans,
                 prunedToolResults: props.compression.prunedToolResults,

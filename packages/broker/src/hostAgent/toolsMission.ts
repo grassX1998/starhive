@@ -20,12 +20,12 @@ export function buildMissionControlTools(
   return [
     {
       name: 'get_mission',
-      description: '查询指定 Mission 的完整阶段拓扑账本、实时进度与关联触发器。',
+      description: '查询指定 Mission 阶段拓扑、进度与触发器。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          chatId: { type: 'string', description: 'Mission 任务 chatId' },
+          chatId: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -41,18 +41,14 @@ export function buildMissionControlTools(
     },
     {
       name: 'list_missions',
-      description: '列出多阶段编排 Mission 及其进度摘要。',
+      description: '列出多阶段编排 Mission 进度摘要。',
       inputSchema: {
         type: 'object',
         properties: {
-          phase: {
-            type: 'string',
-            enum: [...MISSION_PHASES, 'active', 'all'],
-            description: '状态过滤（默认 all；active 表示未完结）',
-          },
-          projectPath: { type: 'string', description: '按项目路径过滤' },
-          ownerPlanChatId: { type: 'string', description: '按来源 Plan Task chatId 过滤' },
-          limit: { type: 'number', description: '返回条数上限（默认 30）' },
+          phase: { type: 'string', enum: [...MISSION_PHASES, 'active', 'all'], description: '默认 all' },
+          projectPath: { type: 'string' },
+          ownerPlanChatId: { type: 'string' },
+          limit: { type: 'number', description: '默认 30' },
         },
         additionalProperties: false,
       },
@@ -80,24 +76,16 @@ export function buildMissionControlTools(
     },
     {
       name: 'control_mission',
-      description:
-        '控制 Mission 生命周期（resume 可从失败阶段续跑，skip_stage 需传 stageId，rerun_verify 原子跳过未完成 verify-fix-* 并重置重跑 __verify__）。',
+      description: '控制 Mission 生命周期（resume/skip_stage/rerun_verify/pause/cancel）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'action'],
         properties: {
-          chatId: { type: 'string', description: 'Mission 任务 chatId' },
-          action: {
-            type: 'string',
-            enum: [...MISSION_CONTROL_ACTIONS],
-            description: '控制动作',
-          },
-          reason: { type: 'string', description: '暂停/取消/跳过原因' },
-          stageId: { type: 'string', description: 'skip_stage 目标阶段 ID' },
-          retryFailedStages: {
-            type: 'boolean',
-            description: 'resume 时重置并续跑失败阶段（默认 true）',
-          },
+          chatId: { type: 'string' },
+          action: { type: 'string', enum: [...MISSION_CONTROL_ACTIONS] },
+          reason: { type: 'string' },
+          stageId: { type: 'string', description: 'skip_stage 必填' },
+          retryFailedStages: { type: 'boolean', description: 'resume 默认 true' },
         },
         additionalProperties: false,
       },

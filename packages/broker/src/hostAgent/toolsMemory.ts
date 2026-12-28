@@ -15,22 +15,16 @@ function asMemoryScopeKind(value: unknown): MemoryScopeKind | undefined {
  * - `memory_forget`: 按 URI 或关键词遗忘 L1 主题（移入 .trash）或 L2 暂存，并重建 L0 索引
  */
 export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefinition[] {
+  if (backend.memory === undefined) return []
   return [
     {
       name: 'memory_list',
-      description: '列出当前可见的分层长期记忆主题目录（含 uri、标题、摘要与大小）。',
+      description: '列出可见长期记忆主题目录。',
       inputSchema: {
         type: 'object',
         properties: {
-          scope: {
-            type: 'string',
-            enum: ['global', 'bot', 'project'],
-            description: '可选作用域过滤（省略则返回全部可见作用域概览）',
-          },
-          projectPath: {
-            type: 'string',
-            description: '当 scope="project" 时可指定单个托管项目路径',
-          },
+          scope: { type: 'string', enum: ['global', 'bot', 'project'] },
+          projectPath: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -58,16 +52,12 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_read',
-      description:
-        '按 URI 按需读取单条长期记忆主题正文（支持 global/<slug>、bot/<slug>、project:<projectPath>/<slug>）。',
+      description: '按 URI 读取长期记忆主题正文（global/<slug> | bot/<slug> | project:<path>/<slug>）。',
       inputSchema: {
         type: 'object',
         required: ['uri'],
         properties: {
-          uri: {
-            type: 'string',
-            description: '记忆 URI，例如 global/device-infra 或 project:/abs/repo/architecture',
-          },
+          uri: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -103,33 +93,16 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_note',
-      description:
-        '记录新的长期偏好、项目约定或排障经验至 L2 暂存（不破坏 Prompt Cache，后台空闲期自动整理进主题库）。',
+      description: '记录长期偏好/约定/经验至 L2 暂存（空闲期自动整理）。',
       inputSchema: {
         type: 'object',
         required: ['content', 'scope'],
         properties: {
-          content: {
-            type: 'string',
-            description: '记忆内容（10..1000 字符）',
-          },
-          scope: {
-            type: 'string',
-            enum: ['global', 'bot', 'project'],
-            description: '目标作用域：global（全局）、bot（Bot 专属）、project（项目共享）',
-          },
-          projectPath: {
-            type: 'string',
-            description: '当 scope="project" 时必填，目标托管项目路径',
-          },
-          topicHint: {
-            type: 'string',
-            description: '可选主题提示（如 ui-verify、release-runbook）',
-          },
-          explicit: {
-            type: 'boolean',
-            description: '是否为用户明确要求“记住这个”的显式规则（触发空闲快速整理）',
-          },
+          content: { type: 'string', description: '10..1000字' },
+          scope: { type: 'string', enum: ['global', 'bot', 'project'] },
+          projectPath: { type: 'string', description: 'scope=project 必填' },
+          topicHint: { type: 'string' },
+          explicit: { type: 'boolean', description: '用户显式要求记住' },
         },
         additionalProperties: false,
       },
@@ -166,28 +139,14 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_forget',
-      description:
-        '当用户明确要求遗忘某条规则或主题时调用：移出匹配的 L1 主题至回收站并立即重建索引，或清除匹配的 L2 暂存。',
+      description: '按 URI 或关键词遗忘 L1 主题或 L2 暂存并重建索引。',
       inputSchema: {
         type: 'object',
         properties: {
-          uri: {
-            type: 'string',
-            description: '可选：精确遗忘指定 URI 的 L1 主题',
-          },
-          keyword: {
-            type: 'string',
-            description: '可选：按关键词匹配遗忘 L1 主题与 L2 暂存条目',
-          },
-          scope: {
-            type: 'string',
-            enum: ['global', 'bot', 'project'],
-            description: '当未提供 uri 时指定目标作用域',
-          },
-          projectPath: {
-            type: 'string',
-            description: '当 scope="project" 时必填',
-          },
+          uri: { type: 'string' },
+          keyword: { type: 'string' },
+          scope: { type: 'string', enum: ['global', 'bot', 'project'] },
+          projectPath: { type: 'string' },
         },
         additionalProperties: false,
       },
