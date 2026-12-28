@@ -12,7 +12,7 @@ import { clearContextConfirmCopy } from '../components/hostAgent/ClearContextCon
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
-export type BotWorkspacePane = 'chat' | 'display'
+export type BotWorkspacePane = 'chat' | 'display' | 'custom'
 
 export interface MobileBotWorkspaceHeaderProps {
   bot: BotDefinition | undefined
@@ -25,6 +25,10 @@ export interface MobileBotWorkspaceHeaderProps {
   pendingConfirmCount: number
   taskPendingApprovalCount: number
   taskActiveCount: number
+  /** 当前 Bot 是否存在自定义页（控制 2/3 槽指示点及 28px 自定义页直达图标按钮）。 */
+  hasCustomPages?: boolean
+  /** 自定义页是否存在未读/活跃聚合角标（用于 28px 图标按钮右上角红点）。 */
+  customPagesHasBadge?: boolean
   resolvedModel?: string
   showBack?: boolean
   onBack?: () => void
@@ -47,9 +51,17 @@ function buildCompactSubtitle(props: MobileBotWorkspaceHeaderProps): string {
   return parts.join(' · ')
 }
 
-/** 移动端 Bot 工作区单行紧凑顶栏（48px，取消二级 Tab 条，右侧胶囊一键切换对话/展示区）。 */
+/**
+ * 移动端 Bot 工作区单行紧凑顶栏（48px，零增高）：
+ * - 槽 0（对话）：显示 `概览` 胶囊（含待审批/活跃角标）+ 28px 自定义页图标按钮（有自定义页时）；
+ * - 槽 1（概览）：显示 `← 对话` 胶囊（含待确认红点）+ 同位 28px 自定义页图标按钮；
+ * - 槽 2（自定义页）：显示 `← 对话` 胶囊（含待确认红点）；
+ * - 顶栏底边中轴附带轻量 2 点 / 3 点位置指示器。
+ */
 export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): ReactNode {
-  const isDisplay = props.pane === 'display'
+  const isChat = props.pane === 'chat'
+  const isCustom = props.pane === 'custom'
+  const hasCustomPages = props.hasCustomPages === true
   const subtitle = buildCompactSubtitle(props)
   const displayBadge =
     props.taskPendingApprovalCount > 0
@@ -57,6 +69,9 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
       : props.taskActiveCount > 0
         ? { count: props.taskActiveCount, urgent: false }
         : null
+  const paneDots: readonly BotWorkspacePane[] = hasCustomPages
+    ? ['chat', 'display', 'custom']
+    : ['chat', 'display']
 
   return (
     <header className="m-appbar m-appbar-compact" data-testid="mobile-bot-workspace-header">
@@ -91,14 +106,14 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
 
       <button
         type="button"
-        className={`m-pane-toggle${isDisplay ? ' active' : ''}`}
-        aria-pressed={isDisplay}
-        aria-label={isDisplay ? '返回对话' : '打开展示区'}
+        className={`m-pane-toggle${!isChat ? ' active' : ''}`}
+        aria-pressed={!isChat}
+        aria-label={!isChat ? '返回对话' : '打开概览'}
         data-testid="mobile-bot-pane-toggle"
-        onClick={() => props.onOpenPane(isDisplay ? 'chat' : 'display')}
+        onClick={() => props.onOpenPane(isChat ? 'display' : 'chat')}
       >
-        <span>{isDisplay ? '← 对话' : '展示区'}</span>
-        {isDisplay ? (
+        <span>{!isChat ? '← 对话' : '概览'}</span>
+        {!isChat ? (
           props.pendingConfirmCount > 0 ? (
             <span className="m-pane-toggle-cnt urgent" data-testid="mobile-bot-pane-toggle-badge">
               {props.pendingConfirmCount}
@@ -114,6 +129,27 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
         ) : null}
       </button>
 
+      {hasCustomPages && !isCustom ? (
+        <button
+          type="button"
+          className="m-custom-pane-btn"
+          aria-label="打开自定义页"
+          title="打开自定义页"
+          data-testid="mobile-bot-custom-pane-btn"
+          data-has-badge={props.customPagesHasBadge ? 'true' : undefined}
+          onClick={() => props.onOpenPane('custom')}
+        >
+          <span aria-hidden="true">🧩</span>
+          {props.customPagesHasBadge ? (
+            <span
+              className="m-custom-pane-dot"
+              data-testid="mobile-bot-custom-pane-badge"
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
+      ) : null}
+
       <button
         type="button"
         className="m-icon-btn m-icon-btn-compact"
@@ -124,6 +160,22 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
       >
         ⋯
       </button>
+
+      <div
+        className="m-pane-dots"
+        aria-hidden="true"
+        data-testid="mobile-bot-pane-dots"
+        data-pane-count={paneDots.length}
+      >
+        {paneDots.map(slot => (
+          <span
+            key={slot}
+            className={`m-pane-dot${props.pane === slot ? ' active' : ''}`}
+            data-testid={`mobile-bot-pane-dot-${slot}`}
+            data-active={props.pane === slot ? 'true' : 'false'}
+          />
+        ))}
+      </div>
     </header>
   )
 }

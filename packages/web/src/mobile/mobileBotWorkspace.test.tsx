@@ -918,7 +918,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
     const displayPane = screen.getByTestId('mobile-bot-pane-display')
     expect(screen.getByTestId('mobile-bot-swipe-track')).toHaveStyle({
-      transform: 'translate3d(-50%, 0, 0)',
+      transform: 'translate3d(-100%, 0, 0)',
     })
     expect(screen.getByTestId('mobile-bot-pane-chat-slot')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByTestId('mobile-bot-pane-display-slot')).toHaveAttribute('aria-hidden', 'false')
