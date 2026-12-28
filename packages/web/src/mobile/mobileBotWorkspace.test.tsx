@@ -453,8 +453,9 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect(screen.queryByTestId('mobile-tab-inbox')).toBeNull()
     expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
 
-    // 从节点卡片项目胶囊直达项目详情页
+    // 从节点紧凑行打开底部抽屉，再进入托管项目详情页
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    fireEvent.click(screen.getByTestId('mobile-device-card-dev-1'))
     fireEvent.click(screen.getByTestId('mobile-device-project-dev-1-starhive'))
     expect(screen.getByTestId('mobile-project-detail')).toBeInTheDocument()
 
@@ -1524,9 +1525,10 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('Beta 巡检')
     expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('巡检告警待审批')
 
-    // 2. 返回首页进入「节点 → 项目详情」长按无归属对话 → 兜底跳 Alpha（starhive）挂载引用
+    // 2. 返回首页进入「节点 → 抽屉 → 项目详情」长按无归属对话 → 兜底跳 Alpha（starhive）挂载引用
     fireEvent.click(screen.getByRole('button', { name: '返回' }))
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    fireEvent.click(screen.getByTestId('mobile-device-card-dev-1'))
     fireEvent.click(screen.getByTestId('mobile-device-project-dev-1-starhive'))
     const projChatCard = await screen.findByTestId('mobile-project-chat-task-manual-proj')
     vi.useFakeTimers()
