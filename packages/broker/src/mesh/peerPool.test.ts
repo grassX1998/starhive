@@ -917,6 +917,136 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     await vi.waitFor(() => expect(destroySpy.mock.calls.length).toBeGreaterThan(afterRefreshCalls), { timeout: 2_000 })
   })
 
+  it('ignores stale refreshPeerInfo response from previous connection generation after reconnect', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-gen-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('self-gen')
+    const peerId = generateDeviceIdentity('peer-gen')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    let infoReqCount = 0
+    let releaseFirstInfo: (() => void) | null = null
+    let firstInfoFlushed = false
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (req, res) => {
+        if (req.url === '/peer/info') {
+          infoReqCount += 1
+          const reqNo = infoReqCount
+          const sendInfo = (version: string, caps: string[]) => {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(
+              JSON.stringify({
+                device: {
+                  deviceId: peerId.deviceId,
+                  hostname: 'peer-gen',
+                  os: 'linux',
+                  arch: 'x64',
+                  version,
+                  status: 'online',
+                  lastSeenAt: new Date().toISOString(),
+                  caps,
+                },
+              }),
+              () => {
+                if (reqNo === 1) firstInfoFlushed = true
+              },
+            )
+          }
+          if (reqNo === 1) {
+            releaseFirstInfo = () => sendInfo('0.135.0', ['old-cap'])
+            return
+          }
+          sendInfo('0.136.0', ['new-cap'])
+          return
+        }
+        res.writeHead(404).end()
+      },
+    )
+    const wss = new WebSocketServer({ server, path: '/ws/peer' })
+    const sockets: import('ws').WebSocket[] = []
+    wss.on('connection', ws => {
+      sockets.push(ws)
+    })
+    cleanups.push(async () => {
+      wss.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    const refreshedVersions: string[] = []
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      reconnectMinMs: 20,
+      reconnectMaxMs: 40,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerInfoRefreshed: summary => { refreshedVersions.push(summary.version) },
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'peer-gen',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.135.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    // 1. 首条连接建立并发出第 1 次 /peer/info（被挂起）
+    await vi.waitFor(() => expect(releaseFirstInfo).not.toBeNull(), { timeout: 2_000 })
+    expect(sockets).toHaveLength(1)
+
+    // 2. 服务端断开旧连接触发重连，第 2 次 /peer/info 立即返回新版本 0.136.0
+    sockets[0]!.close(1001, 'upgrade')
+    await vi.waitFor(() => expect(refreshedVersions).toEqual(['0.136.0']), { timeout: 3_000 })
+    expect(sockets.length).toBeGreaterThanOrEqual(2)
+
+    // 3. 放行旧 gen 迟到的 /peer/info（0.135.0），应被静默丢弃且不覆写新 summary/caps
+    releaseFirstInfo!()
+    await vi.waitFor(() => expect(firstInfoFlushed).toBe(true), { timeout: 2_000 })
+    await new Promise(r => setTimeout(r, 60))
+
+    expect(refreshedVersions).toEqual(['0.136.0'])
+    const current = pool.getSummary(peerId.deviceId)
+    expect(current?.version).toBe('0.136.0')
+    expect(current?.caps).toEqual(['new-cap'])
+  })
+
   it('PeerServer attaches persistent runtime error listener after listening', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-runtime-err-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))

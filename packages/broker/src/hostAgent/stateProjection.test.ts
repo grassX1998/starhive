@@ -13,7 +13,9 @@ import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
   computeContiguousCompressedEndSeq,
   isZeroCacheDegraded,
+  parseHostCacheDiagnostics,
   readTranscriptTailPage,
+  summarizeHostCacheDiagnostics,
   updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
 } from './storeHelpers.js'
@@ -230,7 +232,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       zeroCacheAlertCount: 1,
     })
 
-    // 恢复缓存命中后自动解除降级态并更新命中率
+    // 恢复缓存命中后自动解除降级态并更新命中率（anthropic-messages 分母含 input + cacheRead = 48k，8k/48k = 17%）
     store.recordCacheUsage(DEVICE_HOST_ID, {
       inputTokens: 10_000,
       cacheReadTokens: 8_000,
@@ -238,11 +240,92 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       at: '2026-12-11T03:04:00.000Z',
     })
     expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toEqual({
-      hitRatePct: 20,
+      hitRatePct: 17,
       consecutiveZeroCacheTurns: 0,
       zeroCacheDegraded: false,
       zeroCacheAlertCount: 1,
     })
+  })
+
+  it('computes cache hitRatePct accurately across anthropic-messages, openai-responses, and legacy persisted diagnostics', () => {
+    // 1. anthropic-messages：input=24.6M, cacheRead=169.3M -> 169.3 / (24.6 + 169.3) ≈ 87.3% -> 87%（而非旧逻辑的 100%）
+    const anthropicDiag = updateHostCacheDiagnostics(null, {
+      inputTokens: 24_600_000,
+      cacheReadTokens: 169_300_000,
+      routeProtocol: 'anthropic-messages',
+      at: '2026-12-28T01:00:00.000Z',
+    })
+    expect(anthropicDiag.totalPromptTokens).toBe(193_900_000)
+    expect(summarizeHostCacheDiagnostics(anthropicDiag)?.hitRatePct).toBe(87)
+
+    // anthropic-messages 含 cacheWriteTokens 时同样计入总输入分母
+    const anthropicWithWrite = updateHostCacheDiagnostics(null, {
+      inputTokens: 10_000,
+      cacheReadTokens: 70_000,
+      cacheWriteTokens: 20_000,
+      routeProtocol: 'anthropic-messages',
+      at: '2026-12-28T01:01:00.000Z',
+    })
+    expect(anthropicWithWrite.totalPromptTokens).toBe(100_000)
+    expect(summarizeHostCacheDiagnostics(anthropicWithWrite)?.hitRatePct).toBe(70)
+
+    // 2. openai-responses / openai-chat：inputTokens 已包含 cached_tokens，不重复相加
+    const responsesDiag = updateHostCacheDiagnostics(null, {
+      inputTokens: 100_000,
+      cacheReadTokens: 80_000,
+      routeProtocol: 'openai-responses',
+      at: '2026-12-28T01:02:00.000Z',
+    })
+    expect(responsesDiag.totalPromptTokens).toBe(100_000)
+    expect(summarizeHostCacheDiagnostics(responsesDiag)?.hitRatePct).toBe(80)
+
+    // 3. 跨协议切换累加：先 anthropic-messages（总输入 100k, cacheRead 70k），再切 openai-responses（总输入 100k, cacheRead 80k）
+    const mixedDiag = updateHostCacheDiagnostics(anthropicWithWrite, {
+      inputTokens: 100_000,
+      cacheReadTokens: 80_000,
+      routeProtocol: 'openai-responses',
+      at: '2026-12-28T01:03:00.000Z',
+    })
+    expect(mixedDiag.totalPromptTokens).toBe(200_000)
+    expect(summarizeHostCacheDiagnostics(mixedDiag)?.hitRatePct).toBe(75)
+
+    // 4. 兼容无 totalPromptTokens 字段的历史旧持久化数据
+    const legacyAnthropic = parseHostCacheDiagnostics({
+      eligibleTurns: 42,
+      totalInputTokens: 24_600_000,
+      totalCacheReadTokens: 169_300_000,
+      consecutiveZeroCacheTurns: 0,
+      consecutiveZeroCacheInputTokens: 0,
+      zeroCacheAlertCount: 0,
+      routeProtocol: 'anthropic-messages',
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    })
+    expect(legacyAnthropic).not.toBeNull()
+    expect(legacyAnthropic?.totalPromptTokens).toBeUndefined()
+    expect(summarizeHostCacheDiagnostics(legacyAnthropic)?.hitRatePct).toBe(87)
+
+    // 在旧持久化数据基础上继续累加新样本，总分母连续衔接不跳变
+    const continuedLegacy = updateHostCacheDiagnostics(legacyAnthropic, {
+      inputTokens: 100_000,
+      cacheReadTokens: 900_000,
+      routeProtocol: 'anthropic-messages',
+      at: '2026-12-28T01:05:00.000Z',
+    })
+    expect(continuedLegacy.totalPromptTokens).toBe(194_900_000)
+    expect(summarizeHostCacheDiagnostics(continuedLegacy)?.hitRatePct).toBe(87)
+
+    const legacyOpenai = parseHostCacheDiagnostics({
+      eligibleTurns: 10,
+      totalInputTokens: 100_000,
+      totalCacheReadTokens: 80_000,
+      consecutiveZeroCacheTurns: 0,
+      consecutiveZeroCacheInputTokens: 0,
+      zeroCacheAlertCount: 0,
+      routeProtocol: 'openai-responses',
+      updatedAt: '2026-12-27T12:00:00.000Z',
+    })
+    expect(legacyOpenai?.routeProtocol).toBe('openai-responses')
+    expect(summarizeHostCacheDiagnostics(legacyOpenai)?.hitRatePct).toBe(80)
   })
 
   it('reads transcript tail pages identically to full-file parsing across chunk boundaries, UTF-8 text, and corrupt lines', () => {

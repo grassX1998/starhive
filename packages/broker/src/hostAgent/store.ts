@@ -6,6 +6,7 @@ import {
   hostAgentTranscriptEntrySchema,
   type HostAgentScope,
   type HostAgentTranscriptEntry,
+  type ModelProtocol,
 } from '@starhive/protocol'
 
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -526,7 +527,8 @@ export class HostAgentStore {
     sample: {
       inputTokens?: number
       cacheReadTokens?: number
-      routeProtocol?: 'anthropic-messages' | 'openai-chat'
+      cacheWriteTokens?: number
+      routeProtocol?: ModelProtocol
       at: string
     },
   ): HostCacheDiagnostics {
