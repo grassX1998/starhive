@@ -2,10 +2,13 @@ import type {
   BotDefinition,
   BotIdeaItem,
   BotIdeaPriority,
+  BotScopedSubtasks,
   ChatEngine,
   ChatImageMimeType,
   ChatSummary,
   DeviceSummary,
+  HostAgentAutoArchivedTask,
+  HostAgentTaskDigest,
   MissionGetResponse,
   Project,
   ScenarioFlow,
@@ -18,11 +21,14 @@ import {
   type IdeaLightboxItem,
 } from '../components/bot/display/BotIdeaImageLightbox'
 import type { UseBotIdeasResult } from '../components/bot/display/useBotIdeas'
+import type { BatchArchiveProgress } from '../components/hostAgent/batchArchiveMerged'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UiConnection } from '../conn/UiConnection'
 import { basename } from '../copy'
 import { Button, StatusDot } from '../ui'
+import { MobileBotArchivedSection } from './MobileBotArchivedSection'
 import { MobileTasksView } from './MobileTasksView'
+import type { MobileArchiveTarget, MobileReopenTarget } from './useMobileBotTaskActions'
 
 const PRIORITY_LABELS: Record<BotIdeaPriority, string> = {
   p0: 'P0',
@@ -39,9 +45,12 @@ function ideaStatusLabel(status: BotIdeaItem['status']): string {
 
 export interface MobileBotOverviewSectionProps {
   bot: BotDefinition
+  allBots: readonly BotDefinition[]
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
+  boardSubtasks?: BotScopedSubtasks
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   connection: UiConnection | null
   connectionOpen: boolean
   online: boolean
@@ -51,6 +60,10 @@ export interface MobileBotOverviewSectionProps {
   ideasState: UseBotIdeasResult
   flows: readonly ScenarioFlow[]
   flowRuns: readonly ScenarioFlowRunRecord[]
+  archivingChatId?: string | null
+  batchArchiveProgress?: BatchArchiveProgress | null
+  reopeningChatId?: string | null
+  archivedRefreshNonce?: number
   loadIdeaImage?: (path: string, mimeType: ChatImageMimeType) => Promise<string>
   onOpenIdeaLightbox?: (items: readonly IdeaLightboxItem[], index: number) => void
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
@@ -69,6 +82,9 @@ export interface MobileBotOverviewSectionProps {
     chat: ChatSummary,
     decision: 'once' | 'reject',
   ) => Promise<void>
+  onArchiveTask?: (target: MobileArchiveTarget) => Promise<void>
+  onArchiveMergedTasks?: (targets: readonly HostAgentTaskDigest[]) => Promise<void>
+  onReopenArchivedTask?: (target: MobileReopenTarget) => Promise<boolean>
   onOpenQuickIdea: (botId: string) => void
   onPromoteIdea: (idea: BotIdeaItem) => Promise<void>
   onRunFlowNow?: (flowId: string) => Promise<unknown>
@@ -158,6 +174,7 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
           devices={devices}
           projects={projects}
           chatsByDevice={props.chatsByDevice}
+          {...(props.boardSubtasks !== undefined ? { boardSubtasks: props.boardSubtasks } : {})}
           connection={props.connection}
           connectionOpen={props.connectionOpen}
           {...(props.initialMissionDataByChatId !== undefined
@@ -171,14 +188,42 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
             : {})}
           canWrite={canWrite}
           now={props.now}
+          {...(props.archivingChatId !== undefined
+            ? { archivingChatId: props.archivingChatId }
+            : {})}
+          {...(props.batchArchiveProgress !== undefined
+            ? { batchArchiveProgress: props.batchArchiveProgress }
+            : {})}
           onOpenChat={props.onOpenChat}
           onOpenStageTask={props.onOpenTask}
           {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
           {...(props.onQuickApproveChat !== undefined
             ? { onQuickApproveChat: props.onQuickApproveChat }
             : {})}
+          {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+          {...(props.onArchiveMergedTasks !== undefined
+            ? { onArchiveMergedTasks: props.onArchiveMergedTasks }
+            : {})}
         />
       </section>
+
+      {/* ②.5 默认折叠的「📦 已归档」历史回溯区块（严禁计入红点） */}
+      <MobileBotArchivedSection
+        bot={bot}
+        allBots={props.allBots}
+        devices={devices}
+        recentAutoArchived={props.recentAutoArchived ?? []}
+        connection={props.connection}
+        online={online}
+        canWrite={canWrite}
+        now={props.now}
+        refreshNonce={props.archivedRefreshNonce ?? 0}
+        reopeningChatId={props.reopeningChatId ?? null}
+        onInspectArchived={props.onOpenChat}
+        onReopenTask={
+          props.onReopenArchivedTask ?? (async () => false)
+        }
+      />
 
       {/* ③ 默认折叠的「💡 Idea List」紧凑区块 */}
       <section className="m-overview-collapse" data-testid="mobile-bot-overview-ideas">

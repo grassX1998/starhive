@@ -446,6 +446,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   onCreateChat={handleCreateChat}
                   onQuickApproveChat={handleQuickApproveChat}
                   onOpenQuickIdea={handleOpenQuickIdea}
+                  onRefreshChats={props.onRefreshChats}
                   onToast={props.onToast}
                 />
               )
@@ -456,9 +457,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             connection={props.connection}
             deviceId={currentRoute.deviceId}
             deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
-            {...(devMap.get(currentRoute.deviceId)?.home !== undefined
-              ? { deviceHome: devMap.get(currentRoute.deviceId)!.home }
-              : {})}
+            {...(devMap.get(currentRoute.deviceId)?.home !== undefined ? { deviceHome: devMap.get(currentRoute.deviceId)!.home } : {})}
             projectPath={currentRoute.chat.cwd}
             summary={currentRoute.chat}
             connectionOpen={props.connectionPhase === 'open'}
@@ -466,6 +465,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             onBack={popRoute}
             onOpenTerminal={() => pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })}
             onArchived={() => props.onRefreshChats(currentRoute.deviceId)}
+            onReopened={() => props.onRefreshChats(currentRoute.deviceId)}
             onToast={props.onToast}
           />
         ) : currentRoute.kind === 'terminal' ? (

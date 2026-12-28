@@ -33,6 +33,7 @@ import { useActiveTheme, useResolvedScheme } from '../hooks/useScheme'
 import { Button } from '../ui'
 import { createMobileBotImageLoader } from './MobileBotChatPane'
 import { MobileBotOverviewSection } from './MobileBotOverviewSection'
+import { useMobileBotTaskActions } from './useMobileBotTaskActions'
 
 export type MobileBotDisplaySection = 'overview' | `page:${string}`
 
@@ -73,6 +74,8 @@ export interface MobileBotDisplayPaneProps {
   ) => Promise<void>
   onOpenQuickIdea: (botId: string) => void
   onRunFlowNow?: (flowId: string) => Promise<unknown>
+  onReloadBoard?: () => Promise<void> | void
+  onRefreshChats?: (deviceId: string) => void
   onToast: (message: string) => void
 }
 
@@ -116,6 +119,16 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
 
   const ideasState = useBotIdeas(connection, bot.id, online, props.onToast)
   const { refresh: refreshIdeas } = ideasState
+
+  const taskActions = useMobileBotTaskActions({
+    bot,
+    connection,
+    online,
+    canWrite,
+    ...(props.onReloadBoard !== undefined ? { onReloadBoard: props.onReloadBoard } : {}),
+    ...(props.onRefreshChats !== undefined ? { onRefreshChats: props.onRefreshChats } : {}),
+    onToast: props.onToast,
+  })
 
   useEffect(() => {
     if ((props.ideaRefreshNonce ?? 0) > 0 && online) {
@@ -342,9 +355,12 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
         <div className="m-scroll m-display-scroll">
           <MobileBotOverviewSection
             bot={bot}
+            allBots={allBots}
             devices={devices}
             projects={scopedProjects}
             chatsByDevice={props.chatsByDevice ?? {}}
+            boardSubtasks={subtasks}
+            recentAutoArchived={props.board?.recentAutoArchived ?? []}
             connection={connection}
             connectionOpen={props.connectionOpen ?? online}
             online={online}
@@ -354,6 +370,10 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
             ideasState={ideasState}
             flows={unifiedFlows}
             flowRuns={props.flowRuns ?? []}
+            archivingChatId={taskActions.archivingChatId}
+            batchArchiveProgress={taskActions.batchArchiveProgress}
+            reopeningChatId={taskActions.reopeningChatId}
+            archivedRefreshNonce={taskActions.archivedRefreshNonce}
             {...(loadIdeaImage !== undefined ? { loadIdeaImage } : {})}
             onOpenIdeaLightbox={(items, index) => setIdeaLightbox({ items, index })}
             {...(props.initialMissionDataByChatId !== undefined
@@ -371,6 +391,9 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
             {...(props.onQuickApproveChat !== undefined
               ? { onQuickApproveChat: props.onQuickApproveChat }
               : {})}
+            onArchiveTask={taskActions.archiveTask}
+            onArchiveMergedTasks={taskActions.archiveMergedTasks}
+            onReopenArchivedTask={taskActions.reopenArchivedTask}
             onOpenQuickIdea={props.onOpenQuickIdea}
             onPromoteIdea={handlePromoteIdea}
             {...(props.onRunFlowNow !== undefined ? { onRunFlowNow: props.onRunFlowNow } : {})}
