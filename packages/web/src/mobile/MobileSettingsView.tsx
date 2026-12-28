@@ -4,13 +4,10 @@ import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
 import { useResolvedScheme } from '../hooks/useScheme'
-import {
-  getClientBridge,
-  type DesktopUpdateState,
-  type TailnetProbeInfo,
-} from '../lib/clientBridge'
+import { getClientBridge, type TailnetProbeInfo } from '../lib/clientBridge'
 import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
+import { MobileAppUpdateCard } from './MobileAppUpdateCard'
 import { MobileNotificationSettingsCard } from './MobileNotificationSettingsCard'
 
 export interface MobileSettingsViewProps {
@@ -26,7 +23,6 @@ export interface MobileSettingsViewProps {
 /** 移动端全屏设置页（主题引擎同步 + Tailnet 连接诊断 + 工作区审批与扫码 + 客户端更新）。 */
 export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
-  const [updateState, setUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
   const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
   const [probingTailnet, setProbingTailnet] = useState(false)
   const appearance = useResolvedScheme()
@@ -61,27 +57,6 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
       await bridge.openTailscaleApp()
     } catch (error) {
       props.onToast(error instanceof Error ? error.message : '无法打开 Tailscale')
-    }
-  }
-
-  const handleUpdateAction = async (): Promise<void> => {
-    try {
-      if (updateState.status === 'downloaded' || updateState.status === 'available') {
-        const prevStatus = updateState.status
-        setUpdateState({ ...updateState, status: 'downloading' })
-        await bridge.installUpdate()
-        setUpdateState({ ...updateState, status: prevStatus })
-        return
-      }
-      setUpdateState({ status: 'checking' })
-      const res = await bridge.checkForUpdates()
-      setUpdateState(res)
-      if (res.status === 'idle') props.onToast('当前已是最新版本')
-      if (res.status === 'error') props.onToast(res.error ?? '检查更新失败')
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      setUpdateState({ status: 'error', error: msg })
-      props.onToast(msg)
     }
   }
 
@@ -240,20 +215,9 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
           />
         </section>
 
+        <MobileAppUpdateCard onToast={props.onToast} />
+
         <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {bridge.supportsNativeUpdates ? (
-            <Button style={{ minHeight: 44 }} onClick={() => void handleUpdateAction()}>
-              {updateState.status === 'checking'
-                ? '正在检查更新…'
-                : updateState.status === 'downloading'
-                  ? '正在下载并校验更新…'
-                  : updateState.status === 'available'
-                    ? `下载并安装 v${updateState.version ?? ''}`
-                    : updateState.status === 'downloaded'
-                      ? `安装新版本 v${updateState.version ?? ''}`
-                      : '检查客户端更新'}
-            </Button>
-          ) : null}
           {props.gatewayInfo?.principal?.authMethod !== 'desktop-ipc' ? (
             <Button style={{ minHeight: 44 }} onClick={props.onLogout}>
               退出当前会话

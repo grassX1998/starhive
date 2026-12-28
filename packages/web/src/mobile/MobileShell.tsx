@@ -17,6 +17,7 @@ import { BotForwardContext, useBotForwardController } from '../components/chat/B
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
+import { useNativeClientUpdate } from '../hooks/useDesktopClientUpdate'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { chatOwnerProject, projectForCwd } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'
@@ -34,6 +35,7 @@ import {
   resolveMobileTaskRoute,
 } from './mobileShellHelpers'
 import { MobileTerminalPage } from './MobileTerminalPage'
+import { MobileUpdateBanner } from './MobileUpdateBanner'
 import { buildMobileUrgentInbox } from './mobileUrgentInbox'
 import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
@@ -93,6 +95,7 @@ export interface MobileShellProps {
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
   const bridge = useMemo(() => getClientBridge(), [])
+  const nativeUpdate = useNativeClientUpdate()
   const [tab, setTab] = useState<MobileTab>('bots')
   const [stack, setStack] = useState<MobileRoute[]>([])
   const [urgentInboxOpen, setUrgentInboxOpen] = useState(false)
@@ -384,6 +387,14 @@ export function MobileShell(props: MobileShellProps): ReactNode {
           {props.connectionPhase !== 'open' ? (
             <div className="m-reconnect-bar" role="status" aria-label="正在重连" />
           ) : null}
+          {currentRoute.kind !== 'settings' ? (
+            <MobileUpdateBanner
+              updateState={nativeUpdate.updateState}
+              onInstall={nativeUpdate.installUpdate}
+              onDismiss={nativeUpdate.dismissUpdateVersion}
+              onToast={props.onToast}
+            />
+          ) : null}
 
           {currentRoute.kind === 'settings' ? (
             <MobileSettingsView
@@ -410,32 +421,18 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   devices={props.devices}
                   projects={props.projects}
                   chatsByDevice={props.chatsByDevice}
-                  {...(props.initialMissionDataByChatId !== undefined
-                    ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                    : {})}
-                  {...(props.chatApprovalPreviews !== undefined
-                    ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                    : {})}
-                  {...(props.enabledEnginesByDevice !== undefined
-                    ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                    : {})}
+                  {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+                  {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+                  {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
                   connection={props.connection}
                   connectionOpen={props.connectionPhase === 'open'}
                   canWrite={props.canWrite}
                   now={props.now}
                   fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
-                  {...(currentRoute.prefillPrompt !== undefined
-                    ? { initialPrefillPrompt: currentRoute.prefillPrompt }
-                    : {})}
-                  {...(currentRoute.focusReportSeq !== undefined
-                    ? { focusReportSeq: currentRoute.focusReportSeq }
-                    : {})}
-                  {...(currentRoute.focusConfirmationId !== undefined
-                    ? { focusConfirmationId: currentRoute.focusConfirmationId }
-                    : {})}
-                  {...(currentRoute.focusNonce !== undefined
-                    ? { focusNonce: currentRoute.focusNonce }
-                    : {})}
+                  {...(currentRoute.prefillPrompt !== undefined ? { initialPrefillPrompt: currentRoute.prefillPrompt } : {})}
+                  {...(currentRoute.focusReportSeq !== undefined ? { focusReportSeq: currentRoute.focusReportSeq } : {})}
+                  {...(currentRoute.focusConfirmationId !== undefined ? { focusConfirmationId: currentRoute.focusConfirmationId } : {})}
+                  {...(currentRoute.focusNonce !== undefined ? { focusNonce: currentRoute.focusNonce } : {})}
                   pendingForwardPrefill={pendingForward}
                   onConsumeForwardPrefill={consumePendingForward}
                   ideaRefreshNonce={ideaRefreshNonce}

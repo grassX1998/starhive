@@ -1898,6 +1898,134 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   flex-shrink: 0;
 }
 
+.m-update-banner {
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 6px 10px 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--run, #2563eb) 14%, var(--panel, #151820));
+  border-bottom: 1px solid color-mix(in srgb, var(--run, #2563eb) 32%, var(--line, rgba(255, 255, 255, 0.1)));
+  color: var(--text, #eef1f6);
+  font-size: 13px;
+}
+
+html[data-scheme='light'] .m-update-banner {
+  background: color-mix(in srgb, var(--run, #2563eb) 10%, #ffffff);
+  border-bottom-color: color-mix(in srgb, var(--run, #2563eb) 28%, rgba(15, 23, 42, 0.12));
+  color: #0f172a;
+}
+
+.m-update-banner-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok, #22c55e);
+  flex-shrink: 0;
+}
+
+.m-update-banner-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-update-banner-action {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: none;
+  background: var(--run, #2563eb);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.m-update-banner-action:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.m-update-banner-dismiss {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted, #94a3b8);
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.m-update-banner-dismiss:active {
+  background: rgba(128, 128, 128, 0.18);
+}
+
+.m-update-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line, rgba(148, 163, 184, 0.2));
+  overflow: hidden;
+  margin: 2px 0;
+}
+
+.m-update-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--run, #2563eb);
+  transition: width 0.2s ease;
+}
+
+.m-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  background: var(--bg, #0f1115);
+}
+
+html[data-scheme='light'] .m-segmented {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.m-segmented-btn {
+  min-height: 34px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted, #94a3b8);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.m-segmented-btn.active {
+  background: var(--run, #2563eb);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.m-segmented-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* 移动端任务对话页工作块（思考 + 工具分组）窄屏与触控适配 */
 .m-chat-list {
   display: flex;
