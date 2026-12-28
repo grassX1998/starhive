@@ -380,10 +380,12 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       ),
     )
 
-    // 进入 Bot 展示区 -> Idea 胶囊 -> 点击一键转调研 -> 直达调研 Task 页
+    // 进入 Bot 展示区 -> 概览中展开 Idea List 折叠区 -> 点击一键转调研 -> 直达调研 Task 页
     fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
     fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
-    fireEvent.click(screen.getByTestId('mobile-bot-pill-ideas'))
+    expect(screen.queryByTestId('mobile-bot-section-ideas')).toBeNull()
+    fireEvent.click(screen.getByTestId('mobile-bot-overview-ideas-toggle'))
+    expect(screen.getByTestId('mobile-bot-section-ideas')).toBeInTheDocument()
 
     const promoteBtn = await screen.findByRole('button', { name: /一键转调研/ })
     fireEvent.click(promoteBtn)
@@ -822,7 +824,7 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect((filtered['dev-1'] ?? []).map(c => c.chatId)).toEqual(expectedIds)
   })
 
-  it('助手 3-Tab（对话 / 任务 / 展示区）保活切换、角标优先级、概览跳转与 Bot 列表待审批联动', async () => {
+  it('助手 2-Tab（对话 / 展示区）保活切换、展示区徽标优先级、概览并入任务与 Bot 列表待审批联动', async () => {
     const dev2: DeviceSummary = { ...DEV, deviceId: 'dev-2', hostname: 'linux-gpu' }
     const botBetaOnDev2: BotDefinition = { ...BOT_B, hostDeviceId: 'dev-2' }
     const betaPendingChat: ChatSummary = {
@@ -880,38 +882,44 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect(screen.getByTestId('mobile-bot-card-pending-approvals-bot-beta')).toHaveTextContent('1 待审批')
     expect(screen.getByTestId('mobile-bot-card-badge-bot-beta')).toHaveTextContent('1')
 
-    // 进入 Beta 详情页：默认「对话」Tab，且「任务」Tab 懒挂载未渲染，带待审批告警角标
+    // 进入 Beta 详情页：顶层收敛为 2-Tab（.m-segmented-2），无独立任务 Tab，展示区承接待审批告警徽标
     fireEvent.click(screen.getByTestId('mobile-bot-card-bot-beta'))
-    expect(screen.getByTestId('mobile-bot-seg-tasks-badge')).toHaveTextContent('1')
-    expect(screen.queryByTestId('mobile-bot-pane-tasks')).toBeNull()
+    const tablist = screen.getByRole('tablist', { name: 'Bot 工作区视图' })
+    expect(tablist.classList.contains('m-segmented-2')).toBe(true)
+    expect(tablist.querySelectorAll('[role="tab"]')).toHaveLength(2)
+    expect(screen.queryByTestId('mobile-bot-seg-tasks')).toBeNull()
+    const displayBadge = screen.getByTestId('mobile-bot-seg-display-badge')
+    expect(displayBadge).toHaveTextContent('1')
+    expect(displayBadge.classList.contains('subtle')).toBe(false)
     expect(screen.queryByTestId('mobile-bot-pane-display')).toBeNull()
 
-    // 在对话输入草稿，切换到「任务」再切到「展示区」再切回「对话」，验证草稿保留且各分栏 CSS 保活不卸载
+    // 在对话输入草稿，切换到「展示区」再切回「对话」，验证草稿保留且展示区分栏 CSS 保活不卸载
     const composer = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
     fireEvent.change(composer, { target: { value: '切 Tab 不丢草稿' } })
 
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-tasks'))
-    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'flex' })
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    const displayPane = screen.getByTestId('mobile-bot-pane-display')
+    expect(displayPane).toHaveStyle({ display: 'flex' })
     expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'none' })
+    // 展示区概览首屏直接呈现任务列表且仅有一层 .m-scroll
     expect(screen.getByTestId('mobile-task-card-chat-beta-pending')).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-task-card-chat-alpha-manual')).toBeNull()
+    expect(displayPane.querySelectorAll('.m-scroll')).toHaveLength(1)
 
-    // 任务分栏内 `+ 新建` 应预选当前 Bot 宿主节点 dev-2
+    // 概览区 `+ 新建` 应预选当前 Bot 宿主节点 dev-2
     fireEvent.click(screen.getByTestId('mobile-tasks-new-btn'))
     expect((screen.getByLabelText('选择设备') as HTMLSelectElement).value).toBe('dev-2')
     fireEvent.keyDown(window, { key: 'Escape' })
 
-    // 切到「展示区」→ 概览页点击「查看任务 →」跳回「任务」分栏
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
-    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'flex' })
-    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'none' })
-    fireEvent.click(screen.getByTestId('mobile-bot-overview-open-tasks'))
-    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'flex' })
-    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'none' })
+    // 紧凑状态条默认收起项目胶囊，点击展开
+    expect(screen.queryByTestId('mobile-bot-managed-projects')).toBeNull()
+    fireEvent.click(screen.getByTestId('mobile-bot-overview-status'))
+    expect(screen.getByTestId('mobile-bot-managed-projects')).toHaveTextContent('starhive')
 
-    // 切回「对话」，草稿完好无损
+    // 切回「对话」，展示区以 display:none 保活，草稿完好无损
     fireEvent.click(screen.getByTestId('mobile-bot-seg-chat'))
     expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'flex' })
+    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'none' })
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '切 Tab 不丢草稿',
     )
@@ -1087,9 +1095,11 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect(screen.getByTestId('mobile-bot-status')).toHaveTextContent('在线')
 
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-seg-tasks-badge')).toHaveTextContent('1')
+      const badge = screen.getByTestId('mobile-bot-seg-display-badge')
+      expect(badge).toHaveTextContent('1')
+      expect(badge.classList.contains('subtle')).toBe(true)
     })
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-tasks'))
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
     expect(await screen.findByTestId('mobile-task-card-chat-glu-1')).toBeInTheDocument()
   })
 

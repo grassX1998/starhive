@@ -488,9 +488,9 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       expect(scrollIntoViewSpy).toHaveBeenCalled()
     })
 
-    // 2. 热恢复：切到「任务」Tab 后再次点击通知，自动切回「对话」Tab 并再次定位高亮
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-tasks'))
-    expect(screen.getByTestId('mobile-bot-pane-tasks')).toBeTruthy()
+    // 2. 热恢复：切到「展示区」Tab 后再次点击通知，自动切回「对话」Tab 并再次定位高亮
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    expect(screen.getByTestId('mobile-bot-pane-display')).toBeTruthy()
     scrollIntoViewSpy.mockClear()
     holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
     await waitFor(() => {

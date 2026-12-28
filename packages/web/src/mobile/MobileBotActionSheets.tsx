@@ -12,7 +12,7 @@ import { clearContextConfirmCopy } from '../components/hostAgent/ClearContextCon
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
-export type BotWorkspacePane = 'chat' | 'tasks' | 'display'
+export type BotWorkspacePane = 'chat' | 'display'
 
 export interface MobileBotWorkspaceHeaderProps {
   bot: BotDefinition | undefined
@@ -36,7 +36,7 @@ function botIcon(bot: BotDefinition | undefined): string {
   return bot?.kind === 'starhive' ? '✦' : '🤖'
 }
 
-/** 移动端 Bot 工作区顶栏与同维度 3-Tab（对话 / 任务 / 展示区）分段导航。 */
+/** 移动端 Bot 工作区顶栏与同维度 2-Tab（对话 / 展示区）分段导航。 */
 export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): ReactNode {
   return (
     <>
@@ -82,7 +82,7 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
         </button>
       </header>
 
-      <div className="m-segmented" role="tablist" aria-label="Bot 工作区视图">
+      <div className="m-segmented m-segmented-2" role="tablist" aria-label="Bot 工作区视图">
         <button
           type="button"
           role="tab"
@@ -101,31 +101,21 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
         <button
           type="button"
           role="tab"
-          aria-selected={props.pane === 'tasks'}
-          className={props.pane === 'tasks' ? 'active' : undefined}
-          data-testid="mobile-bot-seg-tasks"
-          onClick={() => props.onOpenPane('tasks')}
-        >
-          <span>📋 任务</span>
-          {props.taskPendingApprovalCount > 0 ? (
-            <span className="m-badge" data-testid="mobile-bot-seg-tasks-badge">
-              {props.taskPendingApprovalCount}
-            </span>
-          ) : props.taskActiveCount > 0 ? (
-            <span className="m-badge subtle" data-testid="mobile-bot-seg-tasks-badge">
-              {props.taskActiveCount}
-            </span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          role="tab"
           aria-selected={props.pane === 'display'}
           className={props.pane === 'display' ? 'active' : undefined}
           data-testid="mobile-bot-seg-display"
           onClick={() => props.onOpenPane('display')}
         >
           <span>🧩 展示区</span>
+          {props.taskPendingApprovalCount > 0 ? (
+            <span className="m-badge" data-testid="mobile-bot-seg-display-badge">
+              {props.taskPendingApprovalCount}
+            </span>
+          ) : props.taskActiveCount > 0 ? (
+            <span className="m-badge subtle" data-testid="mobile-bot-seg-display-badge">
+              {props.taskActiveCount}
+            </span>
+          ) : null}
         </button>
       </div>
     </>
