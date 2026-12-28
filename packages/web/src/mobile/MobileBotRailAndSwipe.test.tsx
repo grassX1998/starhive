@@ -262,6 +262,138 @@ describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIF
     expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('运维巡检')
   })
 
+  it('左侧 Bot Rail 始终保持固定默认顺序，不因 running/待审批/未读/活跃时间/离线变化或切换选中而重排，同时保留动态视觉提示', () => {
+    const conn = makeMockConn()
+    const botAlpha: BotDefinition = {
+      ...BOT_OPS,
+      id: 'bot-alpha',
+      name: 'Alpha 巡检',
+      createdAt: 1000,
+      updatedAt: 1100,
+    }
+    const botBeta: BotDefinition = {
+      ...BOT_OPS,
+      id: 'bot-beta',
+      name: 'Beta 发布',
+      createdAt: 2000,
+      updatedAt: 1200,
+    }
+    const botGamma: BotDefinition = {
+      ...BOT_OPS,
+      id: 'bot-gamma',
+      name: 'Gamma 审计',
+      createdAt: 3000,
+      updatedAt: 1300,
+    }
+    const allBots = [botGamma, botBeta, botAlpha, BOT_STAR]
+    const expectedOrder = ['bot:starhive', 'bot-alpha', 'bot-beta', 'bot-gamma']
+
+    const getRailBotIds = (): string[] =>
+      Array.from(screen.getByTestId('mobile-bot-rail').querySelectorAll('[data-testid^="mobile-rail-bot-"]')).map(
+        el => el.getAttribute('data-testid')!.replace('mobile-rail-bot-', ''),
+      )
+
+    const { rerender } = render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [] }}
+        sessionsByDevice={{ 'dev-1': [] }}
+        bots={allBots}
+        botSummaries={{
+          'bot:starhive': makeSummary('bot:starhive', { updatedAt: '2026-12-28T01:00:00Z' }),
+          'bot-alpha': makeSummary('bot-alpha', { updatedAt: '2026-12-28T01:00:00Z' }),
+          'bot-beta': makeSummary('bot-beta', { updatedAt: '2026-12-28T01:00:00Z' }),
+          'bot-gamma': makeSummary('bot-gamma', { updatedAt: '2026-12-28T01:00:00Z' }),
+        }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(getRailBotIds()).toEqual(expectedOrder)
+
+    // 变更 1：bot-gamma 变为 running + 3 项待确认 + 最新活跃时间 + 高 lastSeq；bot-alpha 离线；bot-beta 有待审批任务
+    const betaPendingTask: ChatSummary = {
+      chatId: 't-beta-1',
+      engine: 'agy',
+      cwd: '/home/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'running',
+      pendingApprovals: 2,
+      lastSeq: 5,
+      title: 'Beta 待审批任务',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'bot-beta',
+        botId: 'bot-beta',
+        boundAt: '2026-12-28T00:00:00Z',
+      },
+      createdAt: '2026-12-28T00:00:00Z',
+      updatedAt: '2026-12-28T05:00:00Z',
+    }
+    rerender(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [betaPendingTask] }}
+        sessionsByDevice={{ 'dev-1': [] }}
+        bots={allBots}
+        botSummaries={{
+          'bot:starhive': makeSummary('bot:starhive', { updatedAt: '2026-12-28T01:00:00Z' }),
+          'bot-alpha': makeSummary('bot-alpha', { updatedAt: '2026-12-28T02:00:00Z' }),
+          'bot-beta': makeSummary('bot-beta', { updatedAt: '2026-12-28T05:00:00Z', lastSeq: 12 }),
+          'bot-gamma': makeSummary('bot-gamma', {
+            turnState: 'running',
+            pendingDecisionsCount: 2,
+            unconfirmedTasksCount: 1,
+            lastSeq: 88,
+            updatedAt: '2026-12-28T09:59:59Z',
+          }),
+        }}
+        offlineBotIds={new Set(['bot-alpha'])}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 顺序严格不变
+    expect(getRailBotIds()).toEqual(expectedOrder)
+    // 动态视觉提示全部保留
+    expect(screen.getByTestId('mobile-rail-pulse-bot-gamma')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-rail-badge-bot-gamma')).toHaveTextContent('3')
+    expect(screen.getByTestId('mobile-rail-pulse-bot-beta')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-rail-badge-bot-beta')).toHaveTextContent('1')
+    expect(screen.getByTestId('mobile-rail-bot-bot-alpha')).toHaveAttribute('data-offline', 'true')
+
+    // 变更 2：点击切换选中 bot-gamma，再切到 bot-beta，顺序始终严格不变且选中高亮正确
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-gamma'))
+    expect(getRailBotIds()).toEqual(expectedOrder)
+    expect(screen.getByTestId('mobile-rail-bot-bot-gamma')).toHaveAttribute('data-active', 'true')
+
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-beta'))
+    expect(getRailBotIds()).toEqual(expectedOrder)
+    expect(screen.getByTestId('mobile-rail-bot-bot-beta')).toHaveAttribute('data-active', 'true')
+  })
+
   it('AC-8: 200% 轨道滑切与 BotPageSandbox 左侧 18px 边缘把手右滑返回对话，且保活不重载 iframe、不丢草稿', async () => {
     const conn = makeMockConn()
     render(

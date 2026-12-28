@@ -832,8 +832,14 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     expect(screen.queryByTestId('mobile-urgent-inbox-sheet')).toBeNull()
   })
 
-  it('sortMobileBots 待处理置顶（含离线宿主跨节点待审批）与常规态对齐桌面端；buildMobileUrgentInbox 补齐 ci_failed/mission/stalled 与 4A 降噪', () => {
-    const mkBot = (id: string, kind: 'starhive' | 'scenario', name: string, updatedAt: number): BotDefinition => ({
+  it('sortMobileBots 保持固定默认顺序（禁止按待处理/活跃度/离线动态重排）；buildMobileUrgentInbox 补齐 ci_failed/mission/stalled 与 4A 降噪', () => {
+    const mkBot = (
+      id: string,
+      kind: 'starhive' | 'scenario',
+      name: string,
+      createdAt: number,
+      updatedAt: number,
+    ): BotDefinition => ({
       id,
       kind,
       name,
@@ -841,13 +847,13 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       personaPrompt: '',
       attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
       hostDeviceId: 'dev-1',
-      createdAt: 1000,
+      createdAt,
       updatedAt,
     })
-    const starBot = mkBot('bot:starhive', 'starhive', 'Starhive', 1000)
-    const idleRecent = mkBot('bot-recent', 'scenario', 'Recent', 5000)
-    const offlineWithCrossNodeApproval = mkBot('bot-offline-urgent', 'scenario', 'OfflineUrgent', 2000)
-    const onlinePending = mkBot('bot-pending', 'scenario', 'Pending', 3000)
+    const starBot = mkBot('bot:starhive', 'starhive', 'Starhive', 3000, 1000)
+    const idleRecent = mkBot('bot-recent', 'scenario', 'Recent', 1000, 5000)
+    const offlineWithCrossNodeApproval = mkBot('bot-offline-urgent', 'scenario', 'OfflineUrgent', 2000, 2000)
+    const onlinePending = mkBot('bot-pending', 'scenario', 'Pending', 3000, 3000)
 
     const crossNodeChat: ChatSummary = {
       chatId: 'c-cross',
@@ -889,31 +895,40 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       updatedAt,
     })
 
-    // 1. 有待处理时：bot-pending(2) > bot-offline-urgent(1，宿主离线但跨节点任务待审批) > starhive > idleRecent
+    // 1. 即使存在待处理、运行态、离线与更新活跃时间，仍严格保持 bot:starhive 首位 + createdAt 升序固定顺序
+    //    且跨节点任务待审批仍准确计入 urgentCount 供角标展示
     const ordered = sortMobileBots({
-      bots: [idleRecent, starBot, offlineWithCrossNodeApproval, onlinePending],
+      bots: [onlinePending, offlineWithCrossNodeApproval, idleRecent, starBot],
       botSummaries: {
-        'bot-pending': baseSummary(2, '2026-12-10T01:00:00Z'),
+        'bot-pending': { ...baseSummary(2, '2026-12-10T09:00:00Z'), turnState: 'running', lastSeq: 99 },
         'bot-offline-urgent': baseSummary(5, '2026-12-10T02:00:00Z'),
       },
       offlineBotIds: new Set(['bot-offline-urgent']),
       chatsByDevice: { 'dev-2': [crossNodeChat] },
     })
     expect(ordered.map(e => e.bot.id)).toEqual([
-      'bot-pending',
-      'bot-offline-urgent',
       'bot:starhive',
       'bot-recent',
+      'bot-offline-urgent',
+      'bot-pending',
     ])
-    expect(ordered[1]?.urgentCount).toBe(1)
+    expect(ordered.find(e => e.bot.id === 'bot-offline-urgent')?.urgentCount).toBe(1)
+    expect(ordered.find(e => e.bot.id === 'bot-pending')?.urgentCount).toBe(2)
 
-    // 2. 无待处理时：bot:starhive 置顶，其余按在线优先 + 最近交互时间倒序
+    // 2. 清空待处理、变更离线态与活跃时间后，顺序完全一致（严禁跳动）
     const calmOrdered = sortMobileBots({
-      bots: [idleRecent, starBot, offlineWithCrossNodeApproval],
-      botSummaries: {},
-      offlineBotIds: new Set(['bot-offline-urgent']),
+      bots: [idleRecent, starBot, onlinePending, offlineWithCrossNodeApproval],
+      botSummaries: {
+        'bot-recent': baseSummary(0, '2026-12-10T12:00:00Z'),
+      },
+      offlineBotIds: new Set(['bot-recent']),
     })
-    expect(calmOrdered.map(e => e.bot.id)).toEqual(['bot:starhive', 'bot-recent', 'bot-offline-urgent'])
+    expect(calmOrdered.map(e => e.bot.id)).toEqual([
+      'bot:starhive',
+      'bot-recent',
+      'bot-offline-urgent',
+      'bot-pending',
+    ])
 
     // 3. buildMobileUrgentInbox：ci_failed 计红点，fixing_ci & stalled_task 归柔和提醒，orphan_approval 补漏计红点
     const stalledChat: ChatSummary = {

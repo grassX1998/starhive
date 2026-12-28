@@ -148,10 +148,10 @@ function isStarhiveBot(bot: Pick<BotDefinition, 'id' | 'kind'>): boolean {
 }
 
 /**
- * 移动端「助手」列表智能排序：
- * 1. 存在待处理（`pendingDecisionsCount` + `unconfirmedTasksCount` + 归属任务 `pendingApprovalCount`）的 Bot 自动置顶，
- *    且宿主离线但跨节点任务待审批的 Bot 同样触发置顶（不因离线清零 `taskStats.pendingApprovalCount`）；
- * 2. 无待处理时对齐桌面端 `selectSidebarBotQueue`：`bot:starhive` 置顶 → 其余 Scenario Bot 按在线优先 → 最近交互时间倒序 → 名称字典序。
+ * 移动端 Bot 固定默认排序（严禁按运行态、待审批/待确认数、未读数、活跃时间或在线态动态重排）：
+ * 1. `bot:starhive` 主助手始终固定首位；
+ * 2. 其余 Scenario Bot 按 `createdAt` 升序 → 名称字典序 → `id` 字典序稳定排列；
+ * 3. 动态状态仅保留在 `MobileBotListEntry` 的角标/运行态/离线字段中，供 Rail 视觉提示展示，绝不影响图标位置。
  */
 export function sortMobileBots(params: {
   bots: readonly BotDefinition[]
@@ -187,28 +187,15 @@ export function sortMobileBots(params: {
   }
 
   return entries.sort((a, b) => {
-    const aHasUrgent = a.urgentCount > 0
-    const bHasUrgent = b.urgentCount > 0
-    if (aHasUrgent !== bHasUrgent) return aHasUrgent ? -1 : 1
-    if (aHasUrgent && bHasUrgent) {
-      if (b.urgentCount !== a.urgentCount) return b.urgentCount - a.urgentCount
-      if (b.lastInteractionMs !== a.lastInteractionMs) {
-        return b.lastInteractionMs - a.lastInteractionMs
-      }
-      const aStar = isStarhiveBot(a.bot)
-      const bStar = isStarhiveBot(b.bot)
-      if (aStar !== bStar) return aStar ? -1 : 1
-      return a.bot.name.localeCompare(b.bot.name)
-    }
-
     const aStar = isStarhiveBot(a.bot)
     const bStar = isStarhiveBot(b.bot)
     if (aStar !== bStar) return aStar ? -1 : 1
-    if (a.offline !== b.offline) return a.offline ? 1 : -1
-    if (b.lastInteractionMs !== a.lastInteractionMs) {
-      return b.lastInteractionMs - a.lastInteractionMs
+    if (a.bot.createdAt !== b.bot.createdAt) {
+      return a.bot.createdAt - b.bot.createdAt
     }
-    return a.bot.name.localeCompare(b.bot.name)
+    const nameDiff = a.bot.name.localeCompare(b.bot.name)
+    if (nameDiff !== 0) return nameDiff
+    return a.bot.id.localeCompare(b.bot.id)
   })
 }
 
