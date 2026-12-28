@@ -140,8 +140,12 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(manifest).toContain('android:screenOrientation="portrait"')
     expect(manifest).toContain('android:name="com.journeyapps.barcodescanner.CaptureActivity"')
     expect(manifest).toContain('tools:replace="screenOrientation"')
-    // Zero cloud push (FCM) & zero ForegroundService boundary
-    expect(manifest).not.toContain('FOREGROUND_SERVICE')
+    // Opt-in remoteMessaging Foreground Service (zero cloud push / FCM)
+    expect(manifest).toContain('android:name=".StarhiveApplication"')
+    expect(manifest).toContain('android.permission.FOREGROUND_SERVICE')
+    expect(manifest).toContain('android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING')
+    expect(manifest).toContain('android:name=".NotificationSyncService"')
+    expect(manifest).toContain('android:foregroundServiceType="remoteMessaging"')
     expect(manifest).not.toContain('com.google.firebase')
 
     const portraitKt = readFileSync(join(kotlinDir, 'PortraitCaptureActivity.kt'), 'utf8')
@@ -345,6 +349,10 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'installUpdate',
       'notifyAttention',
       'cancelAttentionNotification',
+      'getNotificationSettings',
+      'setNotificationSettings',
+      'openBatteryOptimizationSettings',
+      'openNotificationChannelSettings',
       'onNotificationClick',
       'onBackButton',
       'onAppResume',
@@ -358,11 +366,23 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
     expect(notifKt).toContain('CHANNEL_CONFIRMATIONS_ID = "starhive_confirmations"')
     expect(notifKt).toContain('CHANNEL_DECISIONS_ID = "starhive_decisions"')
+    expect(notifKt).toContain('CHANNEL_BG_SYNC_ID = "starhive_bg_sync"')
     expect(notifKt).toContain('cancelAttentionNotification(')
+    expect(notifKt).toContain('buildForegroundServiceNotification(')
     expect(notifKt).toContain('EXTRA_NOTIFICATION_TARGET_JSON')
     expect(notifKt).toContain('POST_NOTIFICATIONS')
     expect(notifKt).not.toContain('firebase')
-    expect(notifKt).not.toContain('ForegroundService')
+
+    const syncSvcKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
+    expect(syncSvcKt).toContain('FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING')
+    expect(syncSvcKt).toContain('/ws/ui?features=bot.v1')
+    expect(syncSvcKt).toContain('bot.listSummaries')
+    expect(syncSvcKt).toContain('state_board')
+    expect(syncSvcKt).toContain('handleDeviceRevoked()')
+
+    const dedupeKt = readFileSync(join(kotlinDir, 'ConfirmationDedupeStore.kt'), 'utf8')
+    expect(dedupeKt).toContain('fun <T> reconcileActiveSet')
+    expect(dedupeKt).toContain('fun computeCancelledIds')
     expect(bridgeKt).toContain('https://api.github.com/repos/grassX1998/starhive/releases/latest')
     expect(bridgeKt).toContain('APK SHA-256 verification failed')
     expect(bridgeKt).toContain('canRequestPackageInstalls()')
@@ -665,12 +685,16 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
     expect(cryptoKt).toContain('pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)')
 
+    const appKt = readFileSync(join(kotlinDir, 'StarhiveApplication.kt'), 'utf8')
+    expect(appKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(appKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+    expect(appKt).toContain('TsnetController(vault, applicationContext)')
+
     const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
-    expect(mainKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(mainKt).toContain('StarhiveApplication.from(this)')
     expect(mainKt).toContain('tsnetController.rebind(onComplete = finishResume)')
     expect(mainKt).toContain('proxyServer.cancelActiveWebSockets()')
     expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
-    expect(mainKt).toContain('TsnetController(vault, applicationContext)')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
     expect(bridgeKt).toContain('mode = "embedded"')

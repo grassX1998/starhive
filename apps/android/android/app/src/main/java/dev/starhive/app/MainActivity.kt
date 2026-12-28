@@ -6,10 +6,6 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.net.ConnectivityManager
-import android.net.LinkProperties
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -101,13 +97,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private lateinit var app: StarhiveApplication
     private lateinit var vault: IdentityVault
     private lateinit var tsnetController: TsnetController
+    private lateinit var dedupeStore: ConfirmationDedupeStore
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
     private lateinit var bridge: StarhiveBridgePlugin
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
@@ -120,9 +117,6 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var pausedAtElapsedMs: Long? = null
-
-    @Volatile
-    private var networkChangedWhilePaused = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -292,16 +286,16 @@ class MainActivity : AppCompatActivity() {
         applySystemBarAppearance(isLight = !isNightMode)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
-        vault = IdentityVault(applicationContext)
-        tsnetController = TsnetController(vault, applicationContext)
-        tsnetController.setNetworkInterfacesProvider {
-            collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
-        }
+        app = StarhiveApplication.from(this)
+        vault = app.vault
+        tsnetController = app.tsnetController
+        dedupeStore = app.dedupeStore
         if (vault.isPaired()) {
             tsnetController.ensureStartedFromVaultAsync()
+            NotificationSyncService.syncWithSettings(applicationContext)
         }
-        registerNetworkRoamingCallback()
         pairingClient = PairingClient(vault, tsnetController) {
+            NotificationSyncService.syncWithSettings(applicationContext)
             runOnUiThread {
                 if (::webView.isInitialized) webView.reload()
             }
@@ -312,6 +306,8 @@ class MainActivity : AppCompatActivity() {
             pairingClient = pairingClient,
             tsnetController = tsnetController,
             onRevokedCallback = { reason ->
+                NotificationSyncService.stop(applicationContext)
+                dedupeStore.clearAll()
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
                 if (::bridge.isInitialized) bridge.dispatchRevokedToJs(reason)
             },
@@ -339,6 +335,7 @@ class MainActivity : AppCompatActivity() {
             vault = vault,
             proxyServer = proxyServer,
             tsnetController = tsnetController,
+            dedupeStore = dedupeStore,
             launchQrScanner = { callback ->
                 startQrScanFlow(callback)
             },
@@ -529,86 +526,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun collectActiveNetworkInterfacesJson(
-        cm: ConnectivityManager?,
-        network: Network? = null,
-        linkProperties: LinkProperties? = null,
-    ): String? {
-        val lp = linkProperties ?: runCatching {
-            val target = network ?: cm?.activeNetwork ?: return@runCatching null
-            cm?.getLinkProperties(target)
-        }.getOrNull() ?: return null
-
-        val addrs = lp.linkAddresses.mapNotNull { la ->
-            val hostAddr = la.address?.hostAddress?.substringBefore('%')?.trim()
-            if (hostAddr.isNullOrEmpty()) null else "$hostAddr/${la.prefixLength}"
-        }
-        val defaultGateway = lp.routes
-            .firstOrNull { it.isDefaultRoute && it.hasGateway() }
-            ?.gateway
-            ?.hostAddress
-            ?.substringBefore('%')
-            ?.trim()
-        val mtu = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) lp.mtu else 1500
-        return TsnetController.buildInterfacesJsonFromLinkProperties(
-            ifName = lp.interfaceName,
-            mtu = mtu,
-            linkAddresses = addrs,
-            defaultGateway = defaultGateway,
-        )
+    override fun onStart() {
+        super.onStart()
+        if (::app.isInitialized) app.onActivityStarted()
     }
 
-    private fun registerNetworkRoamingCallback() {
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
-        val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
-                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
-            }
-
-            override fun onLost(network: Network) {
-                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
-                tsnetController.notifyNetworkChanged("[]")
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
-                tsnetController.notifyNetworkChanged(
-                    collectActiveNetworkInterfacesJson(cm, network = network, linkProperties = linkProperties),
-                )
-            }
-
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
-            }
-        }
-        runCatching {
-            cm.registerDefaultNetworkCallback(cb)
-            networkCallback = cb
-        }
-    }
-
-    private fun unregisterNetworkRoamingCallback() {
-        val cb = networkCallback ?: return
-        networkCallback = null
-        runCatching {
-            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
-        }
+    override fun onStop() {
+        if (::app.isInitialized) app.onActivityStopped()
+        super.onStop()
     }
 
     override fun onPause() {
         super.onPause()
         pausedAtElapsedMs = SystemClock.elapsedRealtime()
-        networkChangedWhilePaused = false
     }
 
     override fun onResume() {
         super.onResume()
         val pausedAt = pausedAtElapsedMs
-        val netChanged = networkChangedWhilePaused
         pausedAtElapsedMs = null
-        networkChangedWhilePaused = false
+        val netChanged = pausedAt != null && ::app.isInitialized && app.hasNetworkChangedSince(pausedAt)
 
         val needHardReset = shouldHardResetOnResume(
             pausedAtElapsedMs = pausedAt,
@@ -636,7 +573,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        unregisterNetworkRoamingCallback()
         cancelPendingFileChooser()
         pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null
@@ -645,7 +581,6 @@ class MainActivity : AppCompatActivity() {
         if (::bridge.isInitialized) bridge.shutdown()
         if (::pairingClient.isInitialized) pairingClient.shutdown()
         if (::proxyServer.isInitialized) proxyServer.stop()
-        if (::tsnetController.isInitialized) tsnetController.shutdown()
         if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }

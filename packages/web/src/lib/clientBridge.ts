@@ -35,6 +35,23 @@ export interface DesktopAttentionNotificationPayload {
   badgeCount?: number
 }
 
+export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'bg_sync'
+
+export interface NativeNotificationSettings {
+  backgroundSyncEnabled: boolean
+  confirmationsEnabled: boolean
+  decisionsEnabled: boolean
+  permissionGranted: boolean
+  batteryOptimizationIgnored: boolean
+  serviceRunning: boolean
+}
+
+export interface NativeNotificationSettingsPatch {
+  backgroundSyncEnabled?: boolean
+  confirmationsEnabled?: boolean
+  decisionsEnabled?: boolean
+}
+
 export type ConnectionMode = 'lan' | 'embedded' | 'external' | 'none'
 
 export interface TailnetProbeInfo {
@@ -83,6 +100,12 @@ interface RawDesktopBridge {
     payload: DesktopAttentionNotificationPayload,
   ): Promise<{ notified: boolean; badgeCount?: number }>
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
+  getNotificationSettings?(): Promise<NativeNotificationSettings>
+  setNotificationSettings?(
+    patch: NativeNotificationSettingsPatch,
+  ): Promise<NativeNotificationSettings>
+  openBatteryOptimizationSettings?(): Promise<boolean>
+  openNotificationChannelSettings?(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
 }
 
@@ -106,6 +129,12 @@ interface RawAndroidBridge {
     payload: DesktopAttentionNotificationPayload,
   ): Promise<{ notified: boolean; badgeCount?: number }>
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
+  getNotificationSettings?(): Promise<NativeNotificationSettings>
+  setNotificationSettings?(
+    patch: NativeNotificationSettingsPatch,
+  ): Promise<NativeNotificationSettings>
+  openBatteryOptimizationSettings?(): Promise<boolean>
+  openNotificationChannelSettings?(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
   onBackButton?(listener: () => boolean): () => void
   onAppResume?(listener: () => void): () => void
@@ -125,6 +154,7 @@ export interface ClientBridge {
   readonly supportsQrScan: boolean
   readonly supportsLocalBrokerAttach: boolean
   readonly supportsNativeUpdates: boolean
+  readonly supportsBackgroundSync: boolean
   resolveWsUrl(): Promise<string>
   resolveProxyOrigin(): Promise<string | null>
   openExternal(url: string): Promise<void>
@@ -147,8 +177,72 @@ export interface ClientBridge {
   showNotification(payload: DesktopAttentionNotificationPayload): void
   notifyAttention(payload: DesktopAttentionNotificationPayload): void
   cancelAttentionNotification(id: string): void
+  getNotificationSettings(): Promise<NativeNotificationSettings>
+  setNotificationSettings(
+    patch: NativeNotificationSettingsPatch,
+  ): Promise<NativeNotificationSettings>
+  openBatteryOptimizationSettings(): Promise<boolean>
+  openNotificationChannelSettings(channel?: AndroidNotificationChannel): Promise<boolean>
   onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
   exitApp(): void
+}
+
+const WEB_NOTIFICATION_SETTINGS_KEY = 'starhive:web-notification-settings:v1'
+
+function readWebNotificationSettings(): NativeNotificationSettings {
+  let confirmationsEnabled = true
+  let decisionsEnabled = true
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(WEB_NOTIFICATION_SETTINGS_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<NativeNotificationSettings>
+        if (typeof parsed.confirmationsEnabled === 'boolean') {
+          confirmationsEnabled = parsed.confirmationsEnabled
+        }
+        if (typeof parsed.decisionsEnabled === 'boolean') {
+          decisionsEnabled = parsed.decisionsEnabled
+        }
+      }
+    } catch {
+      // 忽略本地存储异常
+    }
+  }
+  const permissionGranted =
+    typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  return {
+    backgroundSyncEnabled: false,
+    confirmationsEnabled,
+    decisionsEnabled,
+    permissionGranted,
+    batteryOptimizationIgnored: false,
+    serviceRunning: false,
+  }
+}
+
+function writeWebNotificationSettings(
+  patch: NativeNotificationSettingsPatch,
+): NativeNotificationSettings {
+  const current = readWebNotificationSettings()
+  const next: NativeNotificationSettings = {
+    ...current,
+    confirmationsEnabled: patch.confirmationsEnabled ?? current.confirmationsEnabled,
+    decisionsEnabled: patch.decisionsEnabled ?? current.decisionsEnabled,
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        WEB_NOTIFICATION_SETTINGS_KEY,
+        JSON.stringify({
+          confirmationsEnabled: next.confirmationsEnabled,
+          decisionsEnabled: next.decisionsEnabled,
+        }),
+      )
+    } catch {
+      // 忽略本地存储异常
+    }
+  }
+  return next
 }
 
 function defaultWsUrlFromLocation(): string {
@@ -189,6 +283,10 @@ export function getClientBridge(): ClientBridge {
     supportsNativeUpdates:
       (kind === 'desktop' && typeof desktop?.checkForUpdates === 'function') ||
       (kind === 'android' && typeof android?.checkForUpdates === 'function'),
+    supportsBackgroundSync:
+      kind === 'android' &&
+      typeof android?.getNotificationSettings === 'function' &&
+      typeof android?.setNotificationSettings === 'function',
 
     async resolveWsUrl(): Promise<string> {
       if (desktop !== undefined) {
@@ -384,6 +482,38 @@ export function getClientBridge(): ClientBridge {
         return
       }
       void desktop?.cancelAttentionNotification?.(trimmed)
+    },
+
+    async getNotificationSettings(): Promise<NativeNotificationSettings> {
+      if (android?.getNotificationSettings !== undefined) {
+        return android.getNotificationSettings()
+      }
+      return readWebNotificationSettings()
+    },
+
+    async setNotificationSettings(
+      patch: NativeNotificationSettingsPatch,
+    ): Promise<NativeNotificationSettings> {
+      if (android?.setNotificationSettings !== undefined) {
+        return android.setNotificationSettings(patch)
+      }
+      return writeWebNotificationSettings(patch)
+    },
+
+    async openBatteryOptimizationSettings(): Promise<boolean> {
+      if (android?.openBatteryOptimizationSettings !== undefined) {
+        return android.openBatteryOptimizationSettings()
+      }
+      return false
+    },
+
+    async openNotificationChannelSettings(
+      channel?: AndroidNotificationChannel,
+    ): Promise<boolean> {
+      if (android?.openNotificationChannelSettings !== undefined) {
+        return android.openNotificationChannelSettings(channel)
+      }
+      return false
     },
 
     onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
