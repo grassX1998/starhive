@@ -1,6 +1,7 @@
 import type { DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import { DeviceMetricsStrip } from '../components/DeviceMetricsStrip'
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileUrgentInboxButton } from './MobileUrgentInboxSheet'
@@ -121,6 +122,13 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
             <span>·</span>
             <span>{sessionCount} 会话</span>
           </div>
+          <DeviceMetricsStrip
+            metrics={dev.metrics}
+            offline={!isOnline}
+            variant="mobile"
+            allowExpandExtraDisks={false}
+            testId={`mobile-device-metrics-${dev.deviceId}`}
+          />
         </div>
         <div
           className="m-device-row-action"
@@ -275,6 +283,12 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
               ID：{selected.deviceId} · 平台：{osBadge(selected.os)} ({selected.arch}) · 版本 v
               {selected.version}
             </div>
+            <DeviceMetricsStrip
+              metrics={selected.metrics}
+              offline={selected.status !== 'online'}
+              variant="mobile"
+              testId={`mobile-device-sheet-metrics-${selected.deviceId}`}
+            />
             <Button
               variant="primary"
               style={{ minHeight: 44 }}

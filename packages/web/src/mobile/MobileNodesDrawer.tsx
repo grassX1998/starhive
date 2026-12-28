@@ -1,6 +1,8 @@
 import type { DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { DeviceMetricsStrip } from '../components/DeviceMetricsStrip'
+import { useDevicesMetricsSync } from '../hooks/useDevicesMetricsSync'
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -9,6 +11,8 @@ export interface MobileNodesDrawerProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  connectionPhase?: string
+  onRefreshDevices?: () => void
   onClose: () => void
   onOpenTerminal: (deviceId: string) => void
   onCreateShell: (deviceId: string) => void
@@ -28,8 +32,23 @@ function osBadge(os: string): string {
  * - 单列展示集群计算节点状态、平台/版本、托管项目胶囊与终端入口，点击直达对应全屏二级页。
  */
 export function MobileNodesDrawer(props: MobileNodesDrawerProps): ReactNode {
-  const { open, devices, projects, sessionsByDevice, onClose, onOpenTerminal, onCreateShell, onOpenProject } =
-    props
+  const {
+    open,
+    devices,
+    projects,
+    sessionsByDevice,
+    connectionPhase = 'open',
+    onRefreshDevices,
+    onClose,
+    onOpenTerminal,
+    onCreateShell,
+    onOpenProject,
+  } = props
+  useDevicesMetricsSync({
+    active: open,
+    connectionPhase,
+    ...(onRefreshDevices !== undefined ? { onRefreshDevices } : {}),
+  })
   const onlineCount = devices.filter(d => d.status === 'online').length
 
   return (
@@ -69,6 +88,12 @@ export function MobileNodesDrawer(props: MobileNodesDrawerProps): ReactNode {
                   <span>·</span>
                   <span>{sessionCount} 终端</span>
                 </div>
+                <DeviceMetricsStrip
+                  metrics={dev.metrics}
+                  offline={dev.status !== 'online'}
+                  variant="mobile"
+                  testId={`mobile-device-metrics-${dev.deviceId}`}
+                />
                 <div className="m-inline-actions">
                   <Button
                     variant="primary"

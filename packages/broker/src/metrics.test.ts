@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { HostRemoteCluster } from './hostAgent/remoteCluster.js'
 import {
+  DEFAULT_METRICS_INTERVAL_MS,
   MetricsSampler,
   collectMetrics,
   computeCpuPercent,
@@ -133,7 +134,8 @@ describe('metrics 跨平台采集与采样器', () => {
     expect(mWin.disks?.map(d => d.mount)).toEqual(['C:', 'D:'])
   })
 
-  it('MetricsSampler 按 15s 周期采样、60s 低频缓存 disks，并在 stop() 后彻底清理定时器', async () => {
+  it('MetricsSampler 默认按 10s 周期采样、60s 低频缓存 disks，并在 stop() 后彻底清理定时器', async () => {
+    expect(DEFAULT_METRICS_INTERVAL_MS).toBe(10_000)
     vi.useFakeTimers()
     let tick = 0
     const execDf = vi.fn(async () =>
@@ -141,7 +143,6 @@ describe('metrics 跨平台采集与采样器', () => {
     )
     const onSampled = vi.fn()
     const sampler = new MetricsSampler({
-      intervalMs: 15_000,
       diskCacheTtlMs: 60_000,
       initialDelayMs: 100,
       deps: {
@@ -167,8 +168,8 @@ describe('metrics 跨平台采集与采样器', () => {
     expect(execDf).toHaveBeenCalledTimes(1)
     expect(onSampled).toHaveBeenCalledTimes(1)
 
-    // 15s 后再次主采样，但未满 60s 不重复执行 df
-    await vi.advanceTimersByTimeAsync(15_000)
+    // 10s 后再次主采样，但未满 60s 不重复执行 df
+    await vi.advanceTimersByTimeAsync(10_000)
     expect(onSampled).toHaveBeenCalledTimes(2)
     expect(execDf).toHaveBeenCalledTimes(1)
 

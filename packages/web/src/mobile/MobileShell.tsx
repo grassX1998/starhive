@@ -85,6 +85,7 @@ export interface MobileShellProps {
   now: number
   onCreateShell: (deviceId: string, cwd: string) => void
   onRefreshChats: (deviceId: string) => void
+  onRefreshDevices?: () => void
   onToast: (message: string) => void
   onLogout: () => void
 }
@@ -577,6 +578,8 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             devices={props.devices}
             projects={props.projects}
             sessionsByDevice={props.sessionsByDevice}
+            connectionPhase={props.connectionPhase}
+            {...(props.onRefreshDevices !== undefined ? { onRefreshDevices: props.onRefreshDevices } : {})}
             onClose={() => setNodesDrawerOpen(false)}
             onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
             onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}

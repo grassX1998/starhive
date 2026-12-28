@@ -170,6 +170,11 @@ describe('DeviceOverviewWorkspace 纯设备 / 节点管理面板', () => {
         onToast={vi.fn()}
       />,
     )
-    expect(screen.getByTestId('device-overview-meta')).toHaveTextContent('CPU 42.6%')
+    const metricsEl = screen.getByTestId('device-overview-metrics-dev-win')
+    expect(metricsEl).toHaveTextContent('CPU')
+    expect(metricsEl).toHaveTextContent('43%')
+    expect(metricsEl).toHaveTextContent('25%')
+    expect(metricsEl).toHaveTextContent('20%')
+    expect(metricsEl.getAttribute('title')).toContain('CPU 42.6%')
   })
 })

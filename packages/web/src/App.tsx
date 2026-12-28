@@ -172,10 +172,7 @@ export function App(props: AppProps): ReactNode {
     loginBusy,
     bootstrapRetry,
     retryBootstrap,
-    login,
-    logout,
-    refreshGatewayInfo,
-    loadProjects,
+    login, logout, refreshGatewayInfo, refreshDevices, loadProjects,
     refreshSessions,
     applyUpdateSideEffects,
     applyDeviceRemoved,
@@ -380,7 +377,7 @@ export function App(props: AppProps): ReactNode {
     ...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice }),
     canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
-    onRefreshGatewayInfo: refreshGatewayInfo,
+    onRefreshGatewayInfo: refreshGatewayInfo, onRefreshDevices: refreshDevices,
     onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
     onRefreshChats: refreshDeviceChats, onToast: showToast, onLogout: logout,
   })
@@ -438,6 +435,7 @@ export function App(props: AppProps): ReactNode {
           onDeviceInfo={openDeviceInfo}
           onDeviceMenu={deviceMenu}
           onDeviceUpdate={ops.deviceUpdate}
+          onRefreshDevices={refreshDevices}
           onClearNew={deviceId => dispatch({ type: 'clear-new', deviceId })}
           onAddDevice={openAddDevice}
           onSettings={openSettingsGeneral}
