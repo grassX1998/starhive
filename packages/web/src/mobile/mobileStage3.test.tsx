@@ -77,7 +77,11 @@ const MISSION_LEDGER: MissionGetResponse = {
         advanceOn: 'pr_merged',
         failureCount: 0,
         updatedAt: '2026-12-18T09:45:00.000Z',
-        artifacts: { prNumber: 413, prState: 'MERGED' },
+        artifacts: {
+          prNumber: 413,
+          prState: 'MERGED',
+          prUrl: 'https://github.com/grassX1998/starhive/pull/413',
+        },
       },
       {
         id: 'stage-2',
@@ -246,6 +250,9 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
 
     expect(screen.getByTestId('mobile-mission-timeline')).toBeTruthy()
     expect(screen.getByTestId('mobile-mission-stage-stage-1')).toBeTruthy()
+    const stage1PrLink = screen.getByTestId('mobile-mission-stage-pr-stage-1')
+    expect(stage1PrLink.tagName).toBe('A')
+    expect(stage1PrLink.getAttribute('href')).toBe('https://github.com/grassX1998/starhive/pull/413')
     expect(screen.getByTestId('mobile-mission-stage-deps-stage-2').textContent).toContain('#1')
     expect(screen.getByTestId('mobile-mission-stage-deps-stage-3').textContent).toContain('#2')
 

@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.ValueCallback
@@ -34,6 +35,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Starhive Android pure client entry activity (`deviceKind = "client"`).
@@ -360,6 +362,7 @@ class MainActivity : AppCompatActivity() {
             allowUniversalAccessFromFileURLs = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = true
+            setSupportMultipleWindows(true)
         }
         val allowedOrigin = "http://127.0.0.1:$loopbackPort"
         val allowedOriginUri = Uri.parse(allowedOrigin)
@@ -398,7 +401,14 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return !isAllowedLoopbackUri(request?.url)
+                val uri = request?.url
+                if (isAllowedLoopbackUri(uri)) {
+                    return false
+                }
+                if (request?.isForMainFrame != false) {
+                    ExternalUrlLauncher.openExternal(this@MainActivity, uri?.toString(), loopbackPort)
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(
@@ -455,6 +465,60 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                if (!isUserGesture || view == null) return false
+                val hitUrl = view.hitTestResult?.extra
+                if (!hitUrl.isNullOrBlank() && ExternalUrlLauncher.isSafeExternalUrl(hitUrl, loopbackPort)) {
+                    ExternalUrlLauncher.openExternal(this@MainActivity, hitUrl, loopbackPort)
+                    return false
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val disposed = AtomicBoolean(false)
+                val tempWebView = WebView(this@MainActivity)
+                val destroyTemp = {
+                    if (disposed.compareAndSet(false, true)) {
+                        tempWebView.destroy()
+                    }
+                }
+                tempWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        subView: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        ExternalUrlLauncher.openExternal(
+                            this@MainActivity,
+                            request?.url?.toString(),
+                            loopbackPort,
+                        )
+                        destroyTemp()
+                        return true
+                    }
+
+                    override fun shouldInterceptRequest(
+                        subView: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+                tempWebView.postDelayed({ destroyTemp() }, 3_000L)
+                transport.webView = tempWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,

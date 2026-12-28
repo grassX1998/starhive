@@ -168,6 +168,24 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKtCheck).toContain('setCaptureActivity(PortraitCaptureActivity::class.java)')
     expect(mainKtCheck).toContain('Manifest.permission.CAMERA')
     expect(mainKtCheck).toContain('QrScanOutcome.Error(')
+    // External browser launch & multi-window fallback while preserving 403 subresource isolation
+    expect(manifest).toContain('android.intent.action.VIEW')
+    expect(manifest).toContain('android.intent.category.BROWSABLE')
+    expect(manifest).toContain('android:scheme="https"')
+    expect(manifest).toContain('android:scheme="http"')
+    expect(mainKtCheck).toContain('setSupportMultipleWindows(true)')
+    expect(mainKtCheck).toContain('override fun onCreateWindow(')
+    expect(mainKtCheck).toContain('if (!isUserGesture')
+    expect(mainKtCheck).toContain('ExternalUrlLauncher.openExternal(')
+    expect(mainKtCheck).toContain('403')
+
+    const externalLauncherKt = readFileSync(join(kotlinDir, 'ExternalUrlLauncher.kt'), 'utf8')
+    expect(externalLauncherKt).toContain('CATEGORY_BROWSABLE')
+    expect(externalLauncherKt).toContain('isLoopbackHost(')
+    expect(externalLauncherKt).toContain('normalizeExternalUrl(')
+
+    const bridgeKtExternal = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
+    expect(bridgeKtExternal).toContain('ExternalUrlLauncher.openExternal(')
 
     const pairingKtCheck = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
     expect(pairingKtCheck).toContain('fun normalizePairingToken(')

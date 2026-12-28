@@ -7,6 +7,7 @@ import {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
+import { getClientBridge } from '../../../lib/clientBridge'
 import styles from './BotProxyEmbedView.module.css'
 
 export interface BotProxyEmbedViewProps {
@@ -213,12 +214,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     if (activeTarget === null) return
     const fullUrl = resolveProxyUrl(activeTarget.mountPath)
     if (fullUrl === null) return
-    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
-    if (desktop !== undefined) {
-      void desktop.openExternal(fullUrl)
-      return
-    }
-    window.open(fullUrl, '_blank', 'noopener')
+    void getClientBridge().openExternal(fullUrl)
   }, [activeTarget, resolveProxyUrl])
 
   const handleSubmitToken = useCallback(

@@ -14,6 +14,7 @@ import {
 } from 'react'
 
 import { useActiveTheme, useResolvedScheme } from '../../../hooks/useScheme'
+import { getClientBridge } from '../../../lib/clientBridge'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import {
   BotPageErrorBoundary,
@@ -170,9 +171,13 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         confirmAction: enqueueConfirm,
         runFlow: flowId => propsRef.current.onRunFlow(flowId),
         resolveFlowName: flowId => propsRef.current.resolveFlowName?.(flowId),
-        ...(propsRef.current.onOpenExternal !== undefined
-          ? { openExternal: (url: string) => propsRef.current.onOpenExternal?.(url) }
-          : {}),
+        openExternal: (url: string) => {
+          if (propsRef.current.onOpenExternal !== undefined) {
+            propsRef.current.onOpenExternal(url)
+          } else {
+            void getClientBridge().openExternal(url)
+          }
+        },
         onReady: () => {
           isReady = true
           window.clearTimeout(timer)

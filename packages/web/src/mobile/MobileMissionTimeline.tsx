@@ -251,7 +251,22 @@ export function MobileMissionTimeline(props: MobileMissionTimelineProps): ReactN
                     ) : (
                       <span>起点阶段</span>
                     )}
-                    {prTag.kind === 'pr' ? <span>· PR {prTag.text}</span> : null}
+                    {prTag.kind === 'pr' ? (
+                      prTag.url !== undefined ? (
+                        <a
+                          href={prTag.url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="m-mission-pr-link"
+                          data-testid={`mobile-mission-stage-pr-${stage.id}`}
+                          onClick={e => e.stopPropagation()}
+                        >
+                          · PR {prTag.text} ↗
+                        </a>
+                      ) : (
+                        <span>· PR {prTag.text}</span>
+                      )
+                    ) : null}
                     {duration !== null ? <span>· {duration}</span> : null}
                   </div>
                   {objective && objective !== stage.title ? (
