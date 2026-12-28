@@ -480,4 +480,52 @@ describe('MeshUiHub protocol feature gates & events', () => {
       vi.useRealTimers()
     }
   })
+
+  it('replies UNSUPPORTED_BY_DEVICE to unknown req op without closing ws and ignores unknown evt op', async () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['bot.v1'])
+
+    // 1. Unknown req op -> UNSUPPORTED_BY_DEVICE, ws stays open
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'future-1', op: 'future.feature.ping', body: { foo: 1 } }),
+      false,
+    )
+    // 2. Unknown evt op -> ignored without closing ws
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'evt', op: 'future.client.signal', body: { bar: 2 } }),
+      false,
+    )
+    // 3. Subsequent known req on the same ws still succeeds
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'known-1', op: 'devices.subscribe', body: {} }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(ws.closed).toBe(false)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'future-1',
+        ok: false,
+        error: expect.objectContaining({ code: 'UNSUPPORTED_BY_DEVICE' }),
+      }),
+    )
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'known-1',
+        ok: true,
+      }),
+    )
+
+    // 4. Truly malformed JSON still closes with 1002
+    ws.emit('message', '{not-json', false)
+    expect(ws.closed).toBe(true)
+    hub.close()
+  })
 })

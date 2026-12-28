@@ -106,19 +106,20 @@ describe('Phase 3: FCM zero-plaintext wakeup protocol, NS2 storage & sender', ()
       }).success,
     ).toBe(true)
 
-    const memberParsed = memberRecordSchema.safeParse({
+    const baseMember = {
       workspaceId: 'ws_aaaaaaaaaaaaaaaaaaaaaaaaaa',
       deviceId: 'dev_android_1',
       signPubKey: 'pub1',
       boxPubKey: 'box1',
-      role: 'member',
+      role: 'member' as const,
       label: 'Pixel',
       approvedAt: '2026-12-28T10:00:00.000Z',
       approvedBy: 'dev_root',
-      pushEndpoint: ep,
       hlc: { pt: 1, lc: 0, nodeId: 'dev_root' },
-    })
-    expect(memberParsed.success).toBe(true)
+    }
+    expect(memberRecordSchema.safeParse(baseMember).success).toBe(true)
+    // NS1 memberRecordSchema 已移除 dead field pushEndpoint（推送端点统一走 NS2 通道）
+    expect(memberRecordSchema.safeParse({ ...baseMember, pushEndpoint: ep }).success).toBe(false)
   })
 
   it('persists device push endpoints in NS2, excludes revoked devices, and deletes cleanly', () => {

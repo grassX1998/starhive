@@ -23,14 +23,17 @@ import {
   MAX_AGENT_SKILL_FILE_BYTES,
   MAX_CHAT_TEXT_CHARS,
 } from '../constants.js'
+import { markStrictResponseSchema } from '../opChannel.js'
 
 /** 密钥只回传状态，永不回显原文（保持 strict 防止意外透出 value 等敏感字段）。 */
-export const agentConfigSecretStatusSchema = z
-  .object({
-    set: z.boolean(),
-    updatedAt: timestampSchema.optional(),
-  })
-  .strict()
+export const agentConfigSecretStatusSchema = markStrictResponseSchema(
+  z
+    .object({
+      set: z.boolean(),
+      updatedAt: timestampSchema.optional(),
+    })
+    .strict(),
+)
 
 export type AgentConfigSecretStatus = z.infer<typeof agentConfigSecretStatusSchema>
 
@@ -93,15 +96,21 @@ export const agentConfigSecretPutRequestSchema = z
 
 export type AgentConfigSecretPutRequest = z.infer<typeof agentConfigSecretPutRequestSchema>
 
-export const agentConfigSecretPutResponseSchema = z.object({
-  set: z.literal(true),
-  updatedAt: timestampSchema,
-})
+export const agentConfigSecretPutResponseSchema = markStrictResponseSchema(
+  z
+    .object({
+      set: z.literal(true),
+      updatedAt: timestampSchema,
+    })
+    .strict(),
+)
 
 export type AgentConfigSecretPutResponse = z.infer<typeof agentConfigSecretPutResponseSchema>
 
 /** DELETE /api/agent-config/secrets/:secretId。 */
-export const agentConfigSecretDeleteResponseSchema = z.object({ set: z.literal(false) })
+export const agentConfigSecretDeleteResponseSchema = markStrictResponseSchema(
+  z.object({ set: z.literal(false) }).strict(),
+)
 
 export type AgentConfigSecretDeleteResponse = z.infer<typeof agentConfigSecretDeleteResponseSchema>
 

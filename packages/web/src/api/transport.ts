@@ -3,6 +3,7 @@ import {
   FEATURE_HEADER,
   apiErrorResponseSchema,
   formatFeatureHeader,
+  toForwardCompatibleSchema,
 } from '@starhive/protocol'
 
 export interface SchemaLike<T> {
@@ -48,7 +49,7 @@ export type ApiRequestFn = <T>(
 ) => Promise<T>
 
 function unwrap<T>(schema: SchemaLike<T>, value: unknown, what: string, status: number): T {
-  const parsed = schema.safeParse(value)
+  const parsed = toForwardCompatibleSchema(schema).safeParse(value)
   if (!parsed.success) {
     console.warn(`[starhive] REST response schema mismatch for ${what}`, parsed.error)
     throw new ApiError(status, 'PROTOCOL_UNSUPPORTED', `incompatible ${what} response`)

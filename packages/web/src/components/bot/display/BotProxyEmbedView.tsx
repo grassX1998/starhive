@@ -1,4 +1,5 @@
 import {
+  toForwardCompatibleSchema,
   webProxyHealthResponseSchema,
   webProxyTargetsResponseSchema,
   type BotUiPageDefinition,
@@ -111,7 +112,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyTargetsResponseSchema.parse(await res.json())
+      const parsed = toForwardCompatibleSchema(webProxyTargetsResponseSchema).parse(await res.json())
       setServerTargets(parsed.targets)
     } catch (err) {
       setTargetsError(err instanceof Error ? err.message : String(err))
@@ -168,7 +169,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyHealthResponseSchema.parse(await res.json())
+      const parsed = toForwardCompatibleSchema(webProxyHealthResponseSchema).parse(await res.json())
       setHealth(parsed)
     } catch (err) {
       setHealth({

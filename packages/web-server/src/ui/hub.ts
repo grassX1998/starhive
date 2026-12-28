@@ -390,14 +390,8 @@ export class MeshUiHub {
     for (const timer of this.chatsChangedTimers.values()) clearTimeout(timer)
     this.chatsChangedTimers.clear()
     this.chatSummaryTracker.clear()
-    if (this.pingTimer !== null) {
-      clearInterval(this.pingTimer)
-      this.pingTimer = null
-    }
-    if (this.bgPingTimer !== null) {
-      clearInterval(this.bgPingTimer)
-      this.bgPingTimer = null
-    }
+    if (this.pingTimer !== null) { clearInterval(this.pingTimer); this.pingTimer = null }
+    if (this.bgPingTimer !== null) { clearInterval(this.bgPingTimer); this.bgPingTimer = null }
     for (const conn of this.connections) {
       conn.closed = true
       try {
@@ -474,6 +468,19 @@ export class MeshUiHub {
   private handleText(conn: UiConnection, text: string): void {
     const parsed = parseUiFrame(text)
     if (!parsed.ok) {
+      if (parsed.unknownOp !== undefined) {
+        const { t, op, id } = parsed.unknownOp
+        if (t === 'req' && id !== undefined) {
+          this.logger.warn(`ui client sent unsupported req op ${op}; replying UNSUPPORTED_BY_DEVICE without closing ws`)
+          this.sendResponse(conn, id, {
+            ok: false,
+            error: protocolError('UNSUPPORTED_BY_DEVICE', parsed.error.message),
+          })
+        } else {
+          this.logger.warn(`ignoring unsupported ui ${t} op ${op}`)
+        }
+        return
+      }
       this.logger.warn(`bad ui frame: ${parsed.error.message}`)
       conn.ws.close(1002, 'BAD_REQUEST')
       return
