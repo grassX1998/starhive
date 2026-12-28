@@ -170,6 +170,8 @@ export function App(props: AppProps): ReactNode {
     connection,
     loginError,
     loginBusy,
+    bootstrapRetry,
+    retryBootstrap,
     login,
     logout,
     refreshGatewayInfo,
@@ -361,6 +363,7 @@ export function App(props: AppProps): ReactNode {
   const connectionPhase: ConnectionPhase = state.connection
   const gated = renderAppEntryGate({
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
+    bootstrapRetry, onRetryBootstrap: retryBootstrap,
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
     bots: botShell.bots, botSummaries: botShell.summaries,

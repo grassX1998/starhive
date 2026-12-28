@@ -21,9 +21,23 @@ import {
   terminalFailureText,
   updateHeadline,
 } from '../copy'
-import { detectHostKind, getClientBridge } from '../lib/clientBridge'
+import { getClientBridge } from '../lib/clientBridge'
 import type { Action, AppState } from '../state/appState'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../state/workspaceState'
+import {
+  DESKTOP_BOOTSTRAP_RETRY_BASE_MS,
+  DESKTOP_BOOTSTRAP_RETRY_MAX_MS,
+  INITIAL_BOOTSTRAP_RETRY,
+  RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS,
+  hasActiveGatewayUpdate,
+  isManagedShell,
+  isTerminalUpdateStatus,
+  isTransientDesktopBootstrapError,
+  updateNotifyKey,
+  type BootstrapRetryState,
+} from './connectionHelpers'
+
+export type { BootstrapRetryState }
 
 export interface UseAppConnectionParams {
   api: ApiClient
@@ -42,47 +56,6 @@ export interface UseAppConnectionParams {
   setTerminalRuntime: Dispatch<SetStateAction<Record<string, TerminalRuntime>>>
   showToast: (message: string, actionLabel?: string, action?: () => void) => void
   clearMenu: () => void
-}
-
-const RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS = 4_000
-const DESKTOP_BOOTSTRAP_RETRY_BASE_MS = 500
-const DESKTOP_BOOTSTRAP_RETRY_MAX_MS = 5_000
-
-function isDesktopShell(): boolean {
-  if (detectHostKind() === 'desktop') return true
-  return (
-    typeof window !== 'undefined' &&
-    (window as { starhiveDesktop?: unknown }).starhiveDesktop !== undefined
-  )
-}
-
-function isTransientDesktopBootstrapError(error: unknown): boolean {
-  if (isApiError(error)) {
-    return error.status === 502 || error.status === 503 || error.status === 504 || error.status === 0
-  }
-  return true
-}
-
-function isTerminalUpdateStatus(status: UpdateRecord['status']): boolean {
-  return (
-    status === 'succeeded' ||
-    status === 'rolled_back' ||
-    status === 'failed' ||
-    status === 'halted' ||
-    status === 'unknown'
-  )
-}
-
-function updateNotifyKey(update: Pick<UpdateRecord, 'updateId' | 'status'>): string {
-  return `${update.updateId}\u0000${update.status}`
-}
-
-function hasActiveGatewayUpdate(updates: readonly UpdateRecord[]): boolean {
-  return updates.some(
-    update =>
-      update.target === 'gateway' &&
-      (update.status === 'pending' || update.status === 'running'),
-  )
 }
 
 export function useAppConnection(params: UseAppConnectionParams) {
@@ -108,6 +81,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
   const [connection, setConnection] = useState<UiConnection | null>(null)
   const [loginError, setLoginError] = useState('')
   const [loginBusy, setLoginBusy] = useState(false)
+  const [bootstrapRetry, setBootstrapRetry] = useState<BootstrapRetryState>(INITIAL_BOOTSTRAP_RETRY)
+  const retryBootstrapRef = useRef<(() => void) | null>(null)
   const notifiedRef = useRef(new Set<string>())
   const updatesBootstrappedRef = useRef(false)
   const inFlightSessions = useRef(new Set<string>())
@@ -219,6 +194,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
 
   useEffect(() => {
     let disposed = false
+    let succeeded = false
+    let inFlight = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let attempt = 0
     const retryBaseMs = bootstrapRetryBaseMs ?? DESKTOP_BOOTSTRAP_RETRY_BASE_MS
@@ -241,6 +218,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
         api.getGatewayInfo().catch(() => undefined),
       ])
       if (disposed) return
+      succeeded = true
+      setBootstrapRetry(INITIAL_BOOTSTRAP_RETRY)
       // 先写入 gatewayInfo（含 clientMode）再切换 authed，彻底杜绝未配对客户端闪现工作台。
       dispatch({ type: 'gateway-info', info: gwInfo })
       dispatch({ type: 'auth', auth: 'authed' })
@@ -253,33 +232,66 @@ export function useAppConnection(params: UseAppConnectionParams) {
     }
 
     const runBootstrap = (): void => {
-      void bootstrap().catch((error: unknown) => {
-        if (disposed) return
-        if (isApiError(error) && error.status === 401) {
-          dispatch({ type: 'auth', auth: 'login', expired: true })
-          return
-        }
-        // 桌面壳环境下本机 broker / 内置 host 启动或重启期间返回 502/503/网络错误时退避重试，避免误踢回密码登录页。
-        if (isDesktopShell() && isTransientDesktopBootstrapError(error)) {
-          const delay = Math.min(DESKTOP_BOOTSTRAP_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(attempt, 4))
-          attempt += 1
-          retryTimer = setTimeout(() => {
-            retryTimer = undefined
-            if (!disposed) runBootstrap()
-          }, delay)
-          return
-        }
-        dispatch({ type: 'auth', auth: 'login' })
-        setLoginError(networkErrorText())
-      })
+      if (disposed || succeeded || inFlight) return
+      inFlight = true
+      if (attempt > 0) {
+        setBootstrapRetry(prev => ({ ...prev, retrying: true, nextRetryAt: null }))
+      }
+      void bootstrap()
+        .catch((error: unknown) => {
+          if (disposed) return
+          if (isApiError(error) && error.status === 401) {
+            dispatch({ type: 'auth', auth: 'login', expired: true })
+            return
+          }
+          // 桌面壳 / Android 宿主冷启动或重启期间返回 502/503/网络错误时退避重试，避免误踢回密码登录页。
+          if (isManagedShell() && isTransientDesktopBootstrapError(error)) {
+            const delay = Math.min(DESKTOP_BOOTSTRAP_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(attempt, 4))
+            attempt += 1
+            const msg = isApiError(error) && error.message.trim().length > 0 ? error.message : networkErrorText()
+            setBootstrapRetry({ attempt, retrying: false, nextRetryAt: Date.now() + delay, lastError: msg })
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined
+              if (!disposed) runBootstrap()
+            }, delay)
+            return
+          }
+          dispatch({ type: 'auth', auth: 'login' })
+          setLoginError(networkErrorText())
+        })
+        .finally(() => {
+          inFlight = false
+        })
     }
+
+    const triggerImmediateRetry = (): void => {
+      if (disposed || succeeded) return
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer)
+        retryTimer = undefined
+      }
+      runBootstrap()
+    }
+    retryBootstrapRef.current = triggerImmediateRetry
+
+    const unsubscribeResume = isManagedShell()
+      ? getClientBridge().onAppResume(() => {
+          if (!succeeded) triggerImmediateRetry()
+        })
+      : undefined
 
     runBootstrap()
     return () => {
       disposed = true
+      retryBootstrapRef.current = null
+      unsubscribeResume?.()
       if (retryTimer !== undefined) clearTimeout(retryTimer)
     }
   }, [api, bootstrapRetryBaseMs, dispatch, refreshMeta, refreshOnline, wsDispatch])
+
+  const retryBootstrap = useCallback((): void => {
+    retryBootstrapRef.current?.()
+  }, [])
 
   const login = useCallback(
     (token: string): void => {
@@ -599,6 +611,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
     connection,
     loginError,
     loginBusy,
+    bootstrapRetry,
+    retryBootstrap,
     login,
     logout,
     refreshGatewayInfo,

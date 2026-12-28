@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -38,6 +39,7 @@ class TsnetController(
     private val engine: TsnetEngine = TsnetEngine(),
     private val caFetcher: ((url: String, hostHeader: String, spkiPin: String) -> ByteArray)? = null,
     @Volatile private var networkInterfacesProvider: (() -> String?)? = null,
+    private val readSelfLabel: () -> String? = { null },
 ) {
     constructor(
         vault: IdentityVault,
@@ -51,11 +53,13 @@ class TsnetController(
         wipeStoredConfig = vault::wipeTsnetState,
         engine = engine,
         networkInterfacesProvider = networkInterfacesProvider,
+        readSelfLabel = vault::getSelfLabel,
     )
 
     companion object {
         private const val MAX_CA_CERT_BYTES = 256 * 1024
         private const val POLL_INTERVAL_MS = 250L
+        private const val STARTING_WAIT_POLL_MS = 150L
         private const val AWAIT_READY_BUFFER_MS = 1_500L
         private const val REBIND_DEBOUNCE_MS = 800L
         private const val CA_FILE_NAME = "ca.crt"
@@ -161,6 +165,7 @@ class TsnetController(
     }
     private val lastRebindAtMs = AtomicLong(0L)
     private val cachedTlsProxy = AtomicReference<GoTlsProxyInfo?>(null)
+    private val vaultStartInFlight = AtomicBoolean(false)
 
     fun isNativeAvailable(): Boolean = runCatching { engine.isNativeAvailable() }.getOrDefault(false)
 
@@ -189,6 +194,48 @@ class TsnetController(
             username = st.proxyUser,
             password = st.proxyPassword,
         )
+    }
+
+    /**
+     * Waits briefly for embedded `tsnet` to finish cold-start bring-up when a Tailnet request
+     * arrives before the background `ensureStartedFromVaultAsync()` completes. Returns immediately
+     * if already ready, if native tsnet is unavailable, or if no startup is in progress.
+     */
+    fun awaitReadyIfStarting(
+        timeoutMs: Long = 8_000L,
+        pollIntervalMs: Long = STARTING_WAIT_POLL_MS,
+    ): TsnetProxyConfig? {
+        if (!isNativeAvailable()) return null
+        activeProxyConfig()?.let { return it }
+
+        val initial = status()
+        val isStartingNow = vaultStartInFlight.get() ||
+            initial.state == "starting" ||
+            initial.backendState == "Starting" ||
+            (initial.running && !initial.hasLoopbackProxy)
+        if (!isStartingNow) return null
+
+        val deadline = System.nanoTime() + timeoutMs.coerceAtLeast(50L) * 1_000_000L
+        val sleepMs = pollIntervalMs.coerceIn(10L, 500L)
+        while (System.nanoTime() < deadline) {
+            activeProxyConfig()?.let { return it }
+            val st = status()
+            if (st.state == "error") return null
+            if (!vaultStartInFlight.get() &&
+                !st.running &&
+                st.state != "starting" &&
+                st.backendState != "Starting"
+            ) {
+                return null
+            }
+            try {
+                Thread.sleep(sleepMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return activeProxyConfig()
+            }
+        }
+        return activeProxyConfig()
     }
 
     /**
@@ -264,6 +311,7 @@ class TsnetController(
             controlPin = tn.pin,
             caSha256 = tn.caSha256,
         )
+        val resolvedHostname = sanitizeHostname(hostname)
         saveStoredConfig(
             TsnetStoredConfig(
                 controlHost = tn.host,
@@ -271,6 +319,7 @@ class TsnetController(
                 controlPort = tn.port,
                 controlPin = tn.pin,
                 caSha256 = tn.caSha256,
+                hostname = resolvedHostname,
             ),
         )
 
@@ -289,7 +338,7 @@ class TsnetController(
                         caSha256 = tn.caSha256,
                         caCertPath = caFile.absolutePath,
                         authKey = tn.preAuthKey,
-                        hostname = sanitizeHostname(hostname),
+                        hostname = resolvedHostname,
                         ephemeral = false,
                         startupTimeoutMs = goStartupTimeoutMs,
                     ),
@@ -307,22 +356,45 @@ class TsnetController(
      * Silently starts embedded `tsnet` in the background on paired cold start when encrypted
      * control-plane metadata was previously persisted.
      */
-    fun ensureStartedFromVaultAsync(hostname: String = defaultHostname()) {
+    fun ensureStartedFromVaultAsync(hostname: String? = null) {
         if (!isNativeAvailable()) return
-        runCatching {
+        vaultStartInFlight.set(true)
+        val submitted = runCatching {
             bgExecutor.execute {
-                runCatching {
-                    ensureStartedFromVaultBlocking(hostname)
+                try {
+                    runCatching {
+                        ensureStartedFromVaultBlocking(hostname)
+                    }
+                } finally {
+                    vaultStartInFlight.set(false)
                 }
             }
+            true
+        }.getOrDefault(false)
+        if (!submitted) {
+            vaultStartInFlight.set(false)
         }
     }
 
-    internal fun ensureStartedFromVaultBlocking(hostname: String = defaultHostname()): Boolean {
+    internal fun ensureStartedFromVaultBlocking(hostname: String? = null): Boolean {
         if (!engine.isNativeAvailable()) return false
         val current = status()
         if (current.running && current.hasLoopbackProxy) return true
         val stored = readStoredConfig() ?: return false
+
+        val explicitHost = hostname?.trim()?.takeIf { it.isNotEmpty() }
+        val storedHost = stored.hostname.trim().takeIf { it.isNotEmpty() }
+        val snapshotLabel = if (explicitHost == null && storedHost == null) {
+            runCatching { readSelfLabel() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val effectiveHostname = sanitizeHostname(
+            explicitHost ?: storedHost ?: snapshotLabel ?: defaultHostname(),
+        )
+        if (storedHost == null && (explicitHost != null || snapshotLabel != null)) {
+            runCatching { saveStoredConfig(stored.copy(hostname = effectiveHostname)) }
+        }
 
         val caPath = if (stored.controlPin.isNotBlank() && stored.caSha256.isNotBlank()) {
             fetchAndPersistVerifiedCa(
@@ -348,7 +420,7 @@ class TsnetController(
                     caSha256 = stored.caSha256,
                     caCertPath = caPath,
                     authKey = "",
-                    hostname = sanitizeHostname(hostname),
+                    hostname = effectiveHostname,
                     ephemeral = false,
                 ),
             )
