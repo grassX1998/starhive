@@ -1338,4 +1338,44 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
     const runs2 = await fx.engine.emitEvent('git_push', { deviceId: 'dev-2', projectPath: '/srv/api' })
     expect(runs2.map(r => r.flowId).sort()).toEqual([explicitFlow.id, legacyTargetFlow.id].sort())
   })
+
+  it('triggers onFlowsChanged on recordRunStats and appendRun so overview stays in sync', async () => {
+    const root = makeTempRoot()
+    const onFlowsChanged = vi.fn()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      onFlowsChanged,
+    })
+    const flow = await store.upsertFlow(TEST_BOT.id, {
+      name: '实时同步巡检',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 * * * *' },
+      steps: [{ id: 's1', kind: 'remote_check', target: 'all_devices', command: 'echo ok' }],
+    })
+    onFlowsChanged.mockClear()
+
+    store.recordRunStats(TEST_BOT.id, flow.id, {
+      status: 'completed',
+      summary: '全部正常',
+      failed: false,
+      silent: false,
+    })
+    expect(onFlowsChanged).toHaveBeenCalledTimes(1)
+    expect(onFlowsChanged.mock.calls[0]?.[1]?.[0]?.lastStatus).toBe('completed')
+
+    store.appendRun(TEST_BOT.id, {
+      runId: 'run-sync-1',
+      flowId: flow.id,
+      botId: TEST_BOT.id,
+      triggerSource: 'manual',
+      status: 'completed',
+      startedAt: '2026-12-28T00:00:00.000Z',
+      finishedAt: '2026-12-28T00:00:01.000Z',
+      durationMs: 1000,
+      summary: '全部正常',
+      stepResults: [],
+    })
+    expect(onFlowsChanged).toHaveBeenCalledTimes(2)
+  })
 })

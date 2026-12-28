@@ -343,6 +343,10 @@ export class BotManager {
   async onTaskCopyApplied(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskCopyApplied(chatId) }
   getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return undefined }
   async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy) }
+  notifyBoardMutated(chatId?: string): void {
+    if (chatId !== undefined) { void this.resolveLocalEventContext(chatId).then(({ target }) => target?.notifyBoardMutated()).catch(() => undefined); return }
+    for (const rt of this.runtimes.values()) rt.notifyBoardMutated()
+  }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(
@@ -594,6 +598,7 @@ export class BotManager {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),
         })
+        this.runtimes.get(bot.id)?.notifyBoardMutated()
         return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {
         throw await this.enrichLocalInplaceConflictError(error)
@@ -607,7 +612,8 @@ export class BotManager {
     })) as HostAgentRemoteTaskCreateResponse
     if (this.deps.createBotHostAgent !== undefined || this.runtimes.has(bot.id)) {
       try {
-        this.getOrCreateRuntime(bot.id).remote.tracker.track({
+        const rt = this.getOrCreateRuntime(bot.id)
+        rt.remote.tracker.track({
           deviceId: input.targetDeviceId,
           chatId: created.chatId,
           projectPath: created.projectPath,
@@ -615,6 +621,7 @@ export class BotManager {
           ...(input.engine !== undefined ? { engine: input.engine } : {}),
           relation: 'owner',
         })
+        rt.notifyBoardMutated()
       } catch {
         // 运行时不可用时不阻塞派发结果返回
       }

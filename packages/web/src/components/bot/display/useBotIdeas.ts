@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BotRpcClient } from '../../../conn/botClient'
 import type { ConnectionEvent } from '../../../conn/types'
+import { useVisibilityRefresh } from '../../../hooks/useVisibilityRefresh'
 
 export interface BotIdeasConnection {
   bot: Pick<BotRpcClient, 'ideas'>
@@ -175,12 +176,20 @@ export function useBotIdeas(
     if (!hasIdeasClient || !botId || !ready) return
     void refresh()
     return connection.subscribe(event => {
+      if (event.type === 'state' && event.state === 'open') {
+        void refresh()
+        return
+      }
       if (event.type !== 'bot-event' || event.botId !== botId) return
       if (event.event.type === 'ideas_changed') {
         applyIdeasSnapshot(event.event.ideas, true)
       }
     })
   }, [applyIdeasSnapshot, botId, connection, hasIdeasClient, ready, refresh])
+
+  useVisibilityRefresh(hasIdeasClient && Boolean(botId) && ready, () => {
+    void refresh()
+  })
 
   const clearError = useCallback(() => {
     setError(null)

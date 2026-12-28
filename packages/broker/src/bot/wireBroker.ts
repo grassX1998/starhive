@@ -309,7 +309,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(isExternal ? { triggerOrigin: 'external' as const } : {}),
       })
       if (res.skipped !== false) return null
-      runtime.invalidateStateBoardCache()
+      runtime.notifyBoardMutated()
       return { chatId: res.chatId, reused: res.reused, projectPath: res.projectPath }
     },
     onAutoDispatchFinding: async ({ bot, flow, run, finding, deliveryOverride }) => {
@@ -350,6 +350,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           ? { triggerOrigin: 'external' as const }
           : {}),
       })
+      runtime.notifyBoardMutated()
       return { taskChatId: created.chatId }
     },
     onNotify: ({ bot, flow, run }) => {
@@ -558,7 +559,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       if (targetBot === undefined || targetBot.archived === true || targetBot.hostDeviceId !== input.selfDeviceId) return null
       try {
         const runtime = manager.getOrCreateRuntime(targetBot.id)
-        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.invalidateStateBoardCache() }
+        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.notifyBoardMutated() }
       } catch {
         return null
       }

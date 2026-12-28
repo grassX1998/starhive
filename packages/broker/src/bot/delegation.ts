@@ -286,7 +286,7 @@ export function deliverBotDelegationCallback(
       payload.targetHostDeviceId ?? deps.selfDeviceId,
       payload.createdTasks,
     )
-    if (trackedCount > 0) runtime.invalidateStateBoardCache()
+    if (trackedCount > 0) runtime.notifyBoardMutated()
     const nowIso = deps.now().toISOString()
     const statusLabel = payload.ok ? '已完成' : '执行失败'
     const digestLine = `Bot「${payload.targetBotName}」(${payload.targetBotId}) ${statusLabel}委托 [${payload.delegationId}]：${summarizeReply(payload.summary, 180)}`

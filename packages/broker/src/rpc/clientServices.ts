@@ -535,7 +535,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               const peerSent = params.onFanoutTaskSetupProgress?.(body) ?? false
               return hubSent || peerSent
             },
-            onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); params.onChatsChanged?.() },
+            onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); botManagerRef?.notifyBoardMutated(); params.onChatsChanged?.() },
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
           lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
