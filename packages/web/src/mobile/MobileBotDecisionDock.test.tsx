@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import {
   DEFAULT_BOT_ATTENTION_POLICY,
   type BotDefinition,
@@ -387,8 +390,11 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
     expect(screen.getByTestId('mobile-bot-pane-toggle-badge')).toHaveTextContent('1')
     fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
 
-    // 在抽屉内直接提交审批
+    // 在抽屉内直接提交审批，且抽屉经 Portal 挂载在 document.body 下，脱离 .m-swipe-track
     fireEvent.click(screen.getByTestId('mobile-bot-decision-expand-btn'))
+    const dialog = screen.getByRole('dialog', { name: /待处理工作台/ })
+    expect(dialog.parentElement).toBe(document.body)
+    expect(screen.getByTestId('mobile-bot-swipe-track').contains(dialog)).toBe(false)
     boardState = { ...boardState, pendingDecisions: [] }
     fireEvent.click(screen.getByTestId('mobile-bot-approve-once-req-apr-1'))
 
@@ -402,5 +408,46 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
       expect(screen.queryByTestId('mobile-bot-pane-toggle-badge')).toBeNull()
     })
     expect(botListener).toBeDefined()
+  })
+
+  it('移动端浮层 z-index 层级严格递增：Rail/把手 < FAB < BottomSheet < PreviewLayer < Lightbox < Toast', () => {
+    const mobileCss = readFileSync(resolve(__dirname, 'mobile.css'), 'utf8')
+    const tokensCss = readFileSync(resolve(__dirname, '../styles/tokens.css'), 'utf8')
+
+    const readRuleZ = (css: string, selector: string): number => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const block = new RegExp(`${escaped}\\s*\\{[^}]*z-index:\\s*([^;]+);`, 'm').exec(css)
+      expect(block, `未找到 ${selector} 的 z-index 定义`).not.toBeNull()
+      const raw = block![1]!.trim()
+      const num = Number(raw)
+      if (!Number.isNaN(num)) return num
+      const fallback = /var\([^,]+,\s*(\d+)\)/.exec(raw)
+      expect(fallback, `无法解析 ${selector} 的 z-index: ${raw}`).not.toBeNull()
+      return Number(fallback![1])
+    }
+    const readTokenZ = (name: string): number => {
+      const match = new RegExp(`${name}:\\s*(\\d+);`).exec(tokensCss)
+      expect(match, `未找到 token ${name}`).not.toBeNull()
+      return Number(match![1])
+    }
+
+    const edgeHandle = readRuleZ(mobileCss, '.m-iframe-edge-handle')
+    const botRail = readRuleZ(mobileCss, '.m-bot-rail')
+    const railPill = readRuleZ(mobileCss, '.m-rail-swipe-pill')
+    const fab = readRuleZ(mobileCss, '.m-fab')
+    const sheet = readRuleZ(mobileCss, '.m-sheet-backdrop')
+    const preview = readRuleZ(mobileCss, '.m-preview-overlay')
+    const previewExit = readRuleZ(mobileCss, '.m-preview-immersive-exit')
+    const lightbox = readTokenZ('--z-lightbox')
+    const toast = readTokenZ('--z-toast')
+
+    expect(edgeHandle).toBeLessThan(botRail)
+    expect(botRail).toBeLessThan(railPill)
+    expect(railPill).toBeLessThan(fab)
+    expect(fab).toBeLessThan(sheet)
+    expect(sheet).toBeLessThan(preview)
+    expect(preview).toBeLessThan(previewExit)
+    expect(previewExit).toBeLessThan(lightbox)
+    expect(lightbox).toBeLessThan(toast)
   })
 })

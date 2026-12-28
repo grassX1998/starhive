@@ -265,7 +265,14 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
 
                     {item.kind === 'approval' ? (
                       <>
-                        <div style={{ fontSize: 13, lineHeight: 1.45, wordBreak: 'break-word' }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            lineHeight: 1.45,
+                            overflowWrap: 'anywhere',
+                            wordBreak: 'break-word',
+                          }}
+                        >
                           {item.summary}
                         </div>
                         {item.command ? (
@@ -309,13 +316,15 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
                         </div>
                       </>
                     ) : questions !== null ? (
-                      <DecisionQuestionForm
-                        item={item}
-                        questions={questions}
-                        busy={itemBusy || !canWrite || !online}
-                        onSubmit={answers => props.onAnswerDecision(item, answers)}
-                        onCancel={() => props.onCancelDecision(item)}
-                      />
+                      <div className="m-decision-qform">
+                        <DecisionQuestionForm
+                          item={item}
+                          questions={questions}
+                          busy={itemBusy || !canWrite || !online}
+                          onSubmit={answers => props.onAnswerDecision(item, answers)}
+                          onCancel={() => props.onCancelDecision(item)}
+                        />
+                      </div>
                     ) : null}
                   </div>
                 )
@@ -396,7 +405,14 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
                       )}
                     </div>
 
-                    <div style={{ fontSize: 13, lineHeight: 1.45, wordBreak: 'break-word' }}>
+                    <div
+                      style={{
+                        fontSize: 13,
+                        lineHeight: 1.45,
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-word',
+                      }}
+                    >
                       {item.summary}
                     </div>
 
