@@ -186,6 +186,13 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     return sortedBotEntries[0]?.bot.id
   }, [selectedBotId, sortedBotEntries])
 
+  const prevBotRef = useRef<{ id: string | undefined; idx: number; dir: 'up' | 'down' | null }>({ id: undefined, idx: -1, dir: null })
+  const activeBotIndex = activeBotId !== undefined ? sortedBotEntries.findIndex(e => e.bot.id === activeBotId) : -1
+  if (prevBotRef.current.id !== activeBotId) {
+    prevBotRef.current = { id: activeBotId, idx: activeBotIndex, dir: prevBotRef.current.id !== undefined && prevBotRef.current.idx >= 0 && activeBotIndex >= 0 ? (activeBotIndex >= prevBotRef.current.idx ? 'down' : 'up') : null }
+  }
+  const botSwitchDirection = prevBotRef.current.dir
+
   useEffect(() => {
     if (activeBotId !== undefined) writeStoredMobileActiveBotId(activeBotId)
   }, [activeBotId])
@@ -498,9 +505,9 @@ export function MobileShell(props: MobileShellProps): ReactNode {
               <main className="m-workspace-col">
                 {activeBotId !== undefined ? (
                   <MobileBotWorkspace
-                    key={`bot:${activeBotId}`}
                     bot={activeBot}
                     botId={activeBotId}
+                    switchDirection={botSwitchDirection}
                     allBots={bots}
                     botSummaries={botSummaries}
                     offlineBotIds={offlineBotIds}

@@ -182,7 +182,7 @@ describe('useVerticalBotRailSwipe', () => {
     expect(onSelectBot).toHaveBeenCalledWith('bot-alpha')
   })
 
-  it('到顶/到底阻止循环，施加最大 ±6px 阻尼位移且边界回调每次仅触发 1 次', () => {
+  it('到顶/到底阻止循环，施加渐进阻尼位移（默认上限 ±10px）且边界回调每次仅触发 1 次', () => {
     const onSelectBot = vi.fn()
     const onBoundaryHit = vi.fn()
     render(
@@ -200,13 +200,115 @@ describe('useVerticalBotRailSwipe', () => {
     fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 260 }] })
     fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 200 }] })
     expect(state).toHaveAttribute('data-preview', 'bot:starhive')
-    expect(Number(state.getAttribute('data-overscroll'))).toBe(-6)
+    const damped = Number(state.getAttribute('data-overscroll'))
+    expect(damped).toBeLessThan(0)
+    expect(damped).toBeGreaterThanOrEqual(-10)
     expect(onBoundaryHit).toHaveBeenCalledTimes(1)
     expect(onBoundaryHit).toHaveBeenCalledWith('start')
 
     fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 200 }] })
     expect(state).toHaveAttribute('data-overscroll', '0')
     expect(onSelectBot).not.toHaveBeenCalled()
+  })
+
+  it('48px 物理 Pitch 与中线滞回：过半+滞回进格后微回 6px 不回跳，回退超回差带才退格，连滑 3 格精准落点', () => {
+    const onSelectBot = vi.fn()
+    render(<SwipeHarness botIds={BOT_IDS} activeBotId="bot:starhive" onSelectBot={onSelectBot} />)
+    const spacer = screen.getByTestId('spacer')
+    const state = screen.getByTestId('harness-state')
+
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 200 }] })
+    // 锁轴（slop=6）并前进 30px（effectiveDy=30 > 48*0.62=29.76）进入第 1 格
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 207 }] })
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 236 }] })
+    expect(state).toHaveAttribute('data-preview', 'bot-alpha')
+
+    // 临界点微回 6px（effectiveDy=24 > 48*0.38=18.24）：滞回保护绝不回跳
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 230 }] })
+    expect(state).toHaveAttribute('data-preview', 'bot-alpha')
+
+    // 继续回退至回差带外（effectiveDy=16 < 18.24）：干净退回第 0 格
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 222 }] })
+    expect(state).toHaveAttribute('data-preview', 'bot:starhive')
+
+    // 连滑 3 格（6 + 144 = 150px）：精准落第 3 格（bot-gamma）不累积滑多
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 350 }] })
+    expect(state).toHaveAttribute('data-preview', 'bot-gamma')
+    fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 350 }] })
+    expect(onSelectBot).toHaveBeenCalledWith('bot-gamma')
+  })
+
+  it('严格 WYSIWYG：已步进至第 2 格后高速松手仍 100% 提交当前预览项，绝不叠加惯性步数', () => {
+    let now = 2000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const onSelectBot = vi.fn()
+    render(<SwipeHarness botIds={BOT_IDS} activeBotId="bot:starhive" onSelectBot={onSelectBot} />)
+    const spacer = screen.getByTestId('spacer')
+
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 200 }] })
+    now += 15
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 240 }] })
+    now += 15
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 290 }] })
+    expect(screen.getByTestId('harness-state')).toHaveAttribute('data-preview', 'bot-beta')
+    now += 10
+    fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 300 }] })
+
+    expect(onSelectBot).toHaveBeenCalledTimes(1)
+    expect(onSelectBot).toHaveBeenCalledWith('bot-beta')
+  })
+
+  it('停顿后末段 60ms 瞬时速度轻拂：按下停顿 250ms 后 40ms 内快拂 22px 仍正确补切 1 格', () => {
+    let now = 3000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const onSelectBot = vi.fn()
+    render(<SwipeHarness botIds={BOT_IDS} activeBotId="bot:starhive" onSelectBot={onSelectBot} />)
+    const spacer = screen.getByTestId('spacer')
+
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 300 }] })
+    now += 250
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 307 }] })
+    now += 40
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 324 }] })
+    fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 329 }] })
+
+    expect(onSelectBot).toHaveBeenCalledTimes(1)
+    expect(onSelectBot).toHaveBeenCalledWith('bot-alpha')
+  })
+
+  it('onVisualFrame 驱动连续视觉帧且拖拽小步位移期间零 React 重渲染', () => {
+    const frames: Array<{ visualIndex: number; overscrollY: number; dragging: boolean }> = []
+    let renders = 0
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      cb(performance.now())
+      return 1
+    })
+
+    function CountedHarness(): ReactNode {
+      renders += 1
+      return (
+        <SwipeHarness
+          botIds={BOT_IDS}
+          activeBotId="bot:starhive"
+          onSelectBot={vi.fn()}
+          onVisualFrame={frame => frames.push(frame)}
+        />
+      )
+    }
+
+    render(<CountedHarness />)
+    const spacer = screen.getByTestId('spacer')
+    fireEvent.touchStart(spacer, { touches: [{ clientX: 26, clientY: 200 }] })
+    fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 207 }] })
+    const rendersAfterLock = renders
+
+    // 连续 8 帧小步移动（未跨过 0.62 滞回阈值）：零 React 重渲染，但视觉帧连续递增
+    for (let step = 1; step <= 8; step += 1) {
+      fireEvent.touchMove(spacer, { touches: [{ clientX: 26, clientY: 207 + step * 2 }] })
+    }
+    expect(renders).toBe(rendersAfterLock)
+    expect(frames.length).toBeGreaterThanOrEqual(8)
+    expect(frames[frames.length - 1]!.visualIndex).toBeGreaterThan(frames[0]!.visualIndex)
   })
 
   it('水平滑动让步（避开 Android 边缘返回），多指与激活模态框直接禁用', () => {

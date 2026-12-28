@@ -55,34 +55,30 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const resolvedBotId = options.botId ?? getAdaptedBotId(connection)
   const scopeKey = scopeKeyOf(deviceId, scope, resolvedBotId)
 
-  const [summary, setSummary] = useState<HostAgentSummary | null>(null)
-  const [board, setBoard] = useState<HostAgentStateBoard | null>(null)
-  const [models, setModels] = useState<HostAgentModelOption[]>([])
-  const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>([])
-  const [hasMore, setHasMore] = useState(false)
+  const initCached = useRef<ReturnType<typeof readCachedHostAgent> | null>(null)
+  if (initCached.current === null) initCached.current = readCachedHostAgent(connection, scopeKey)
+  const ic = initCached.current
+  const [summary, setSummary] = useState<HostAgentSummary | null>(() => ic?.summary ?? null)
+  const [board, setBoard] = useState<HostAgentStateBoard | null>(() => ic?.board ?? null)
+  const [models, setModels] = useState<HostAgentModelOption[]>(() => ic?.models ?? [])
+  const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>(() => ic?.entries ?? [])
+  const [hasMore, setHasMore] = useState(() => ic?.hasMore ?? false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [crons, setCrons] = useState<CronJob[]>([])
-  const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
-  const [triggers, setTriggers] = useState<TaskTriggerRecord[]>([])
-  const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>([])
-  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>({})
-  const [triggersLoaded, setTriggersLoaded] = useState(false)
-  const [memoryDraft, setMemoryDraft] = useState('')
-  const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
-  const [streamingText, setStreamingText] = useState('')
-  const [streamingReasoning, setStreamingReasoning] = useState('')
-  const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null)
-  const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
-  const [queue, setQueue] = useState<HostAgentQueueItem[]>([])
-  const [queueSupported, setQueueSupported] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const [busyAction, setBusyAction] = useState(false)
-  const [aborting, setAborting] = useState(false)
-  const [clearing, setClearing] = useState(false)
-  const [retryingFailedTurn, setRetryingFailedTurn] = useState(false)
-  const [retryFailedTurnError, setRetryFailedTurnError] = useState<string | null>(null)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [unsupported, setUnsupported] = useState(false)
+  const [crons, setCrons] = useState<CronJob[]>(() => ic?.crons ?? [])
+  const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>(() => ic?.recentRuns ?? [])
+  const [triggers, setTriggers] = useState<TaskTriggerRecord[]>(() => ic?.triggers ?? [])
+  const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>(() => ic?.triggerRecentRuns ?? [])
+  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>(() => ic?.triggerTaskMeta ?? {})
+  const [triggersLoaded, setTriggersLoaded] = useState(() => ic?.triggers !== undefined)
+  const [memoryDraft, setMemoryDraft] = useState(() => ic?.memoryDraft ?? '')
+  const [projectMemories, setProjectMemories] = useState<Record<string, string>>(() => ic?.projectMemories ?? {})
+  const [streamingText, setStreamingText] = useState(''); const [streamingReasoning, setStreamingReasoning] = useState('')
+  const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null); const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
+  const [queue, setQueue] = useState<HostAgentQueueItem[]>(() => ic?.queue ?? []); const [queueSupported, setQueueSupported] = useState(() => ic?.queueSupported ?? false)
+  const [loading, setLoading] = useState(false); const [busyAction, setBusyAction] = useState(false)
+  const [aborting, setAborting] = useState(false); const [clearing, setClearing] = useState(false)
+  const [retryingFailedTurn, setRetryingFailedTurn] = useState(false); const [retryFailedTurnError, setRetryFailedTurnError] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null); const [unsupported, setUnsupported] = useState(false)
 
   const loadSeqRef = useRef(0)
   const queueEventSeqRef = useRef(0)
@@ -625,19 +621,28 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   )
 
   const cancelTrigger = useCallback((triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason), [cancelTriggersBatch])
-  const activeTriggersCount = useMemo(() => (triggersLoaded ? countActiveTriggers(triggers) : (board?.activeTriggersCount ?? 0)), [triggersLoaded, triggers, board?.activeTriggersCount])
-
+  const sw = stateOwnerKeyRef.current !== scopeKey
+  const swr = sw ? readCachedHostAgent(connection, scopeKey) : undefined
+  const effTriggers = sw ? (swr?.triggers ?? []) : triggers; const effBoard = sw ? (swr?.board ?? null) : board
+  const effTriggersLoaded = sw ? swr?.triggers !== undefined : triggersLoaded
+  const activeTriggersCount = useMemo(() => (effTriggersLoaded ? countActiveTriggers(effTriggers) : (effBoard?.activeTriggersCount ?? 0)), [effTriggersLoaded, effTriggers, effBoard?.activeTriggersCount])
   return {
-    scopeKey, summary, setSummary, board, models, entries, hasMore, loadingOlder,
-    loadOlderHistory, loadHistoryAround, crons, recentRuns,
-    triggers, triggerRecentRuns, triggerTaskMeta, activeTriggersCount,
-    cancelTrigger, cancelTriggersBatch, memoryDraft, setMemoryDraft,
-    projectMemories, setProjectMemoryDraft, dismissConfirmation,
-    streamingText, streamingReasoning, retryStatus, liveTools,
-    queue, setQueue, queueSupported, queueEdit, loading, busyAction,
-    aborting, abortTurn, clearing, clearContext, retryingFailedTurn, retryFailedTurnError, retryFailedTurn,
-    errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
-    unsupported, reloadAll, runAction,
+    scopeKey, summary: sw ? (swr?.summary ?? null) : summary, setSummary, board: effBoard,
+    models: sw ? (swr?.models ?? []) : models, entries: sw ? (swr?.entries ?? []) : entries,
+    hasMore: sw ? (swr?.hasMore ?? false) : hasMore, loadingOlder: sw ? false : loadingOlder,
+    loadOlderHistory, loadHistoryAround, crons: sw ? (swr?.crons ?? []) : crons, recentRuns: sw ? (swr?.recentRuns ?? []) : recentRuns,
+    triggers: effTriggers, triggerRecentRuns: sw ? (swr?.triggerRecentRuns ?? []) : triggerRecentRuns,
+    triggerTaskMeta: sw ? (swr?.triggerTaskMeta ?? {}) : triggerTaskMeta, activeTriggersCount,
+    cancelTrigger, cancelTriggersBatch, memoryDraft: sw ? (swr?.memoryDraft ?? '') : memoryDraft, setMemoryDraft,
+    projectMemories: sw ? (swr?.projectMemories ?? {}) : projectMemories, setProjectMemoryDraft, dismissConfirmation,
+    streamingText: sw ? '' : streamingText, streamingReasoning: sw ? '' : streamingReasoning,
+    retryStatus: sw ? null : retryStatus, liveTools: sw ? [] : liveTools,
+    queue: sw ? (swr?.queue ?? []) : queue, setQueue, queueSupported: sw ? (swr?.queueSupported ?? false) : queueSupported, queueEdit,
+    loading: sw ? false : loading, busyAction, aborting: sw ? false : aborting, abortTurn,
+    clearing: sw ? false : clearing, clearContext, retryingFailedTurn: sw ? false : retryingFailedTurn,
+    retryFailedTurnError: sw ? null : retryFailedTurnError, retryFailedTurn,
+    errorMsg: sw ? null : errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
+    unsupported: sw ? false : unsupported, reloadAll, runAction,
   }
 }
 

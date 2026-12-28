@@ -631,4 +631,84 @@ describe('Stage 3: MobileBotRail、200% 跟手滑切、沙箱边缘把手与 LIF
     fireEvent.touchEnd(spacer, { changedTouches: [{ clientX: 26, clientY: 324 }] })
     expect(screen.getByTestId('mobile-bot-title')).toHaveTextContent('Starhive 总控')
   })
+
+  it('单轨滑块与无 key 连续切 Bot：局部状态严格隔离、命中 SWR 缓存首帧零白屏并记录切换方向', async () => {
+    const conn = makeMockConn()
+    ;(conn.bot.subscribe as ReturnType<typeof vi.fn>).mockImplementation(async (botId: string) => ({
+      hostId: botId,
+      summary: makeSummary(botId),
+      board: {
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingTaskConfirmations: [],
+        activeTriggersCount: 0,
+      },
+      crons: [],
+      triggers: [],
+      triggerRecentRuns: [],
+      queue: [],
+      entries: [
+        {
+          seq: 1,
+          kind: 'assistant',
+          createdAt: '2026-12-28T00:00:00Z',
+          text: `来自 ${botId} 的历史消息`,
+        },
+      ],
+      hasMore: false,
+    }))
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_STAR, BOT_OPS, BOT_OFFLINE]}
+        botSummaries={{
+          'bot:starhive': makeSummary('bot:starhive'),
+          'bot-ops': makeSummary('bot-ops'),
+          'bot-off': makeSummary('bot-off'),
+        }}
+        offlineBotIds={new Set(['bot-off'])}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 单轨滑块与未溢出 data-overflowed="false" 存在
+    expect(screen.getByTestId('mobile-rail-active-indicator')).toBeInTheDocument()
+    expect(screen.getByTestId('mobile-rail-bots')).toHaveAttribute('data-overflowed', 'false')
+
+    // 等待首位 Bot 历史消息落入 SWR 缓存，并填写草稿
+    await waitFor(() => expect(screen.getByText('来自 bot:starhive 的历史消息')).toBeInTheDocument())
+    fireEvent.change(screen.getByTestId('mobile-bot-composer-input'), {
+      target: { value: '总控专属草稿' },
+    })
+
+    // 向下切到 bot-ops：草稿隔离为空、方向为 down、加载 bot-ops 历史消息
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-ops'))
+    expect(screen.getByTestId('mobile-bot-workspace')).toHaveAttribute('data-switch-dir', 'down')
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe('')
+    await waitFor(() => expect(screen.getByText('来自 bot-ops 的历史消息')).toBeInTheDocument())
+    fireEvent.change(screen.getByTestId('mobile-bot-composer-input'), {
+      target: { value: '运维专属草稿' },
+    })
+
+    // 向上切回 bot:starhive：命中内存 SWR 缓存，无需等待异步即刻渲染历史消息，且草稿精准恢复
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot:starhive'))
+    expect(screen.getByTestId('mobile-bot-workspace')).toHaveAttribute('data-switch-dir', 'up')
+    expect(screen.getByText('来自 bot:starhive 的历史消息')).toBeInTheDocument()
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
+      '总控专属草稿',
+    )
+  })
 })

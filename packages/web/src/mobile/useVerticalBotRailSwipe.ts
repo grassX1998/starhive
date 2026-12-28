@@ -14,6 +14,15 @@ export const DEFAULT_RAIL_SWIPE_NEXT_ON_DOWN = true
 
 export type VerticalBotRailSwipeMode = 'step' | 'single'
 
+export interface VerticalBotRailVisualFrame {
+  /** 连续浮点位置（已限制在 `[0, botIds.length - 1]` 范围内）。 */
+  visualIndex: number
+  /** 到顶/到底越界拖动时的渐进阻尼位移（px）。 */
+  overscrollY: number
+  /** 当前是否处于垂直拖拽态。 */
+  dragging: boolean
+}
+
 export interface UseVerticalBotRailSwipeOptions {
   /** 有序 Bot ID 列表（与左侧 Rail 渲染顺序一致）。 */
   readonly botIds: readonly string[]
@@ -21,7 +30,7 @@ export interface UseVerticalBotRailSwipeOptions {
   activeBotId: string | undefined
   /** 松手提交目标 Bot 时的回调（单次手势至多触发 1 次）。 */
   onSelectBot: (botId: string) => void
-  /** `.m-rail-bots` 列表容器 ref，用于判断是否发生纵向溢出滚动。 */
+  /** `.m-rail-bots` 列表容器 ref，用于判断是否发生纵向溢出滚动与测量图标物理 Pitch。 */
   listRef: RefObject<HTMLElement | null>
   /** `.m-rail-swipe-spacer` 底部空白区 ref（主热区）。 */
   spacerRef: RefObject<HTMLElement | null>
@@ -31,26 +40,28 @@ export interface UseVerticalBotRailSwipeOptions {
   nextOnDown?: boolean
   /** 步进模式：`'step'` 连续步进（默认），`'single'` 单次滑动最多切 1 个。 */
   mode?: VerticalBotRailSwipeMode
-  /** 连续步进模式下每步垂直位移（px），默认 44。 */
+  /** 连续步进模式下每步垂直位移（px），默认动态测量真实物理 Pitch（fallback 48）。 */
   stepPx?: number
-  /** 锁轴前死区位移（px），默认 10。 */
+  /** 锁轴前死区位移（px），默认 6。 */
   slopPx?: number
-  /** 垂直锁轴所需 `|dy| / |dx|` 最小斜率，默认 1.2。 */
+  /** 垂直锁轴所需 `|dy| / |dx|` 最小斜率，默认 1.15。 */
   axisRatio?: number
-  /** 连续步进模式快速轻拂最小位移（px），默认 28。 */
+  /** 连续步进模式快速轻拂最小位移（px），默认 18。 */
   flickMinDistancePx?: number
-  /** 快速轻拂最小速度（px/ms），默认 0.35。 */
+  /** 快速轻拂末段窗口最小瞬时速度（px/ms），默认 0.42。 */
   flickMinVelocity?: number
   /** 单次切换模式位移阈值（px），默认 36。 */
   singleDistanceThresholdPx?: number
-  /** 单次切换模式快速轻拂最小位移（px），默认 24。 */
+  /** 单次切换模式快速轻拂最小位移（px），默认 18。 */
   singleFlickMinDistancePx?: number
-  /** 到顶/到底越界拖动时的最大橡皮筋阻尼位移（px），默认 6。 */
+  /** 到顶/到底越界拖动时的最大橡皮筋阻尼位移（px），默认 10。 */
   maxOverscrollPx?: number
   /** 步进预览项变化回调（如触发轻震动）。 */
   onStepPreview?: (botId: string, direction: 'next' | 'prev') => void
   /** 触及首/尾边界时触发（每次边界接触仅触发 1 次）。 */
   onBoundaryHit?: (edge: 'start' | 'end') => void
+  /** rAF 连续视觉帧回调：直接驱动滑块与胶囊 DOM transform，拖拽中零 React 重渲染。 */
+  onVisualFrame?: (frame: VerticalBotRailVisualFrame) => void
 }
 
 export interface VerticalBotRailSwipeTouchBind {
@@ -65,7 +76,7 @@ export interface UseVerticalBotRailSwipeResult {
   dragging: boolean
   /** 拖拽步进期间的预览高亮 Bot ID（非拖拽态为 `null`）。 */
   previewBotId: string | null
-  /** 边界越界拖动时的橡皮筋阻尼位移（px）。 */
+  /** 边界越界拖动时的橡皮筋阻尼位移（px）；使用 `onVisualFrame` 时保持为 0 以避免重渲染。 */
   overscrollY: number
   /** 刚完成一次垂直滑切拖拽后短时返回 `true`，用于抑制紧随其后的合成 `click`。 */
   shouldSuppressClick: () => boolean
@@ -76,39 +87,55 @@ export interface UseVerticalBotRailSwipeResult {
 type LockAxis = 'undecided' | 'vertical' | 'horizontal'
 type BoundaryEdge = 'start' | 'end' | null
 
+interface TouchSample {
+  y: number
+  t: number
+}
+
 interface GestureState {
   active: boolean
   axis: LockAxis
   startX: number
   startY: number
+  lockY: number
   lastY: number
-  startTime: number
   startIndex: number
   currentIndex: number
+  pitchPx: number
   boundaryHitEdge: BoundaryEdge
+  lastOverscrollY: number
+  samples: TouchSample[]
 }
 
-const DEFAULT_STEP_PX = 44
-const DEFAULT_SLOP_PX = 10
-const DEFAULT_AXIS_RATIO = 1.2
-const DEFAULT_FLICK_MIN_DISTANCE_PX = 28
-const DEFAULT_FLICK_MIN_VELOCITY = 0.35
+const DEFAULT_STEP_PX = 48
+const DEFAULT_SLOP_PX = 6
+const DEFAULT_AXIS_RATIO = 1.15
+const HYSTERESIS_RATIO = 0.12
+const DEFAULT_FLICK_MIN_DISTANCE_PX = 18
+const DEFAULT_FLICK_MIN_VELOCITY = 0.42
 const DEFAULT_SINGLE_DISTANCE_THRESHOLD_PX = 36
-const DEFAULT_SINGLE_FLICK_MIN_DISTANCE_PX = 24
-const DEFAULT_MAX_OVERSCROLL_PX = 6
-const OVERSCROLL_DAMPING = 0.18
+const DEFAULT_SINGLE_FLICK_MIN_DISTANCE_PX = 18
+const DEFAULT_MAX_OVERSCROLL_PX = 10
+const OVERSCROLL_DECAY_PX = 60
+const RECENT_VELOCITY_WINDOW_MS = 60
+const SAMPLE_RETENTION_MS = 120
 const SUPPRESS_CLICK_MS = 400
 
-const INITIAL_GESTURE: GestureState = {
-  active: false,
-  axis: 'undecided',
-  startX: 0,
-  startY: 0,
-  lastY: 0,
-  startTime: 0,
-  startIndex: -1,
-  currentIndex: -1,
-  boundaryHitEdge: null,
+function createInitialGesture(): GestureState {
+  return {
+    active: false,
+    axis: 'undecided',
+    startX: 0,
+    startY: 0,
+    lockY: 0,
+    lastY: 0,
+    startIndex: -1,
+    currentIndex: -1,
+    pitchPx: DEFAULT_STEP_PX,
+    boundaryHitEdge: null,
+    lastOverscrollY: 0,
+    samples: [],
+  }
 }
 
 function hasActiveModalDialog(): boolean {
@@ -132,12 +159,55 @@ function isListVerticallyOverflowed(listEl: HTMLElement | null): boolean {
   return listEl.scrollHeight > listEl.clientHeight + 1
 }
 
+function measureRailPitchPx(listEl: HTMLElement | null): number {
+  if (listEl === null) return DEFAULT_STEP_PX
+  const items = listEl.querySelectorAll<HTMLElement>('.m-rail-item')
+  if (items.length < 2) return DEFAULT_STEP_PX
+  const first = items[0]
+  const second = items[1]
+  if (first === undefined || second === undefined) return DEFAULT_STEP_PX
+  const delta = second.offsetTop - first.offsetTop
+  if (delta >= 24 && delta <= 96) return delta
+  return DEFAULT_STEP_PX
+}
+
+function dampedOverscroll(excessPx: number, maxPx: number): number {
+  if (excessPx === 0 || maxPx <= 0) return 0
+  const sign = excessPx > 0 ? 1 : -1
+  const mag = maxPx * (1 - Math.exp(-Math.abs(excessPx) / OVERSCROLL_DECAY_PX))
+  return Math.round(sign * mag * 10) / 10
+}
+
+function pushSample(samples: TouchSample[], y: number, now: number): void {
+  samples.push({ y, t: now })
+  const cutoff = now - SAMPLE_RETENTION_MS
+  while (samples.length > 2 && samples[0]!.t < cutoff) {
+    samples.shift()
+  }
+}
+
+function computeRecentDelta(samples: readonly TouchSample[], endY: number, now: number): { dy: number; dt: number } {
+  if (samples.length === 0) return { dy: 0, dt: 1 }
+  const windowStart = now - RECENT_VELOCITY_WINDOW_MS
+  let ref = samples[0]!
+  for (let i = samples.length - 1; i >= 0; i -= 1) {
+    const s = samples[i]!
+    ref = s
+    if (s.t <= windowStart) break
+  }
+  return {
+    dy: endY - ref.y,
+    dt: Math.max(1, now - ref.t),
+  }
+}
+
 /**
  * 移动端左侧 Bot Rail 纵向滑切纯 Hook：
  * - `.m-rail-swipe-spacer` 为主热区，列表未溢出时整条列表区可兜底滑切；
  * - 列表溢出滚动时图标区完全让步给原生 `overflow-y: auto`；
- * - 严格垂直锁轴（`|dy| >= |dx| * 1.2`）避开 Android 左边缘返回与右侧横向滑切；
- * - 拖拽步进期间仅更新 `previewBotId`，松手一次性提交 `onSelectBot`。
+ * - 物理 Pitch（默认动态测量 / 48px）+ 中线过半与 ±0.12 Pitch 双向滞回；
+ * - 已步进 100% WYSIWYG 提交，未步进时以末段 60ms 瞬时速度兜底轻拂；
+ * - 通过 `onVisualFrame` 在 rAF 内零重渲染推送连续 `visualIndex` 与渐进阻尼 `overscrollY`。
  */
 export function useVerticalBotRailSwipe(
   options: UseVerticalBotRailSwipeOptions,
@@ -148,14 +218,60 @@ export function useVerticalBotRailSwipe(
 
   const optionsRef = useRef(options)
   optionsRef.current = options
-  const gestureRef = useRef<GestureState>({ ...INITIAL_GESTURE })
+  const gestureRef = useRef<GestureState>(createInitialGesture())
   const suppressClickUntilRef = useRef(0)
+  const rafIdRef = useRef<number | null>(null)
+  const pendingFrameRef = useRef<VerticalBotRailVisualFrame | null>(null)
 
-  const resetGesture = (): void => {
-    gestureRef.current = { ...INITIAL_GESTURE }
-    setDragging(false)
-    setPreviewBotId(null)
-    setOverscrollY(0)
+  const cancelPendingRaf = (): void => {
+    if (rafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafIdRef.current)
+    }
+    rafIdRef.current = null
+    pendingFrameRef.current = null
+  }
+
+  const scheduleVisualFrame = (frame: VerticalBotRailVisualFrame): void => {
+    const cb = optionsRef.current.onVisualFrame
+    if (cb === undefined) return
+    pendingFrameRef.current = frame
+    if (rafIdRef.current !== null) return
+    if (typeof requestAnimationFrame !== 'function') {
+      pendingFrameRef.current = null
+      cb(frame)
+      return
+    }
+    let firedSync = false
+    const id = requestAnimationFrame(() => {
+      firedSync = true
+      rafIdRef.current = null
+      const latest = pendingFrameRef.current
+      pendingFrameRef.current = null
+      if (latest !== null) {
+        optionsRef.current.onVisualFrame?.(latest)
+      }
+    })
+    if (!firedSync) rafIdRef.current = id
+  }
+
+  const resetGesture = (settleIndex?: number): void => {
+    const prevAxis = gestureRef.current.axis
+    const prevOverscroll = gestureRef.current.lastOverscrollY
+    const fallbackIndex = settleIndex ?? gestureRef.current.currentIndex
+    cancelPendingRaf()
+    gestureRef.current = createInitialGesture()
+    if (prevAxis === 'vertical') {
+      setDragging(false)
+      setPreviewBotId(null)
+      if (prevOverscroll !== 0) setOverscrollY(0)
+      if (fallbackIndex >= 0) {
+        optionsRef.current.onVisualFrame?.({
+          visualIndex: fallbackIndex,
+          overscrollY: 0,
+          dragging: false,
+        })
+      }
+    }
   }
 
   useEffect(() => {
@@ -164,10 +280,12 @@ export function useVerticalBotRailSwipe(
     }
   }, [options.botIds.length, options.disabled])
 
+  useEffect(() => () => cancelPendingRaf(), [])
+
   const { bind, shouldSuppressClick } = useMemo(() => {
     const cancel = (): void => {
       if (!gestureRef.current.active && gestureRef.current.axis === 'undecided') return
-      resetGesture()
+      resetGesture(gestureRef.current.startIndex)
     }
 
     const onTouchStart = (event: ReactTouchEvent<HTMLElement>): void => {
@@ -190,16 +308,25 @@ export function useVerticalBotRailSwipe(
       const touch = event.touches[0]
       if (touch === undefined) return
 
+      const now = Date.now()
+      const pitchPx = Math.max(
+        1,
+        opts.stepPx !== undefined ? opts.stepPx : measureRailPitchPx(opts.listRef.current),
+      )
+
       gestureRef.current = {
         active: true,
         axis: 'undecided',
         startX: touch.clientX,
         startY: touch.clientY,
+        lockY: touch.clientY,
         lastY: touch.clientY,
-        startTime: Date.now(),
         startIndex,
         currentIndex: startIndex,
+        pitchPx,
         boundaryHitEdge: null,
+        lastOverscrollY: 0,
+        samples: [{ y: touch.clientY, t: now }],
       }
     }
 
@@ -216,9 +343,11 @@ export function useVerticalBotRailSwipe(
       const touch = event.touches[0]
       if (touch === undefined) return
 
+      const now = Date.now()
       const dx = touch.clientX - state.startX
       const dy = touch.clientY - state.startY
       state.lastY = touch.clientY
+      pushSample(state.samples, touch.clientY, now)
 
       if (state.axis === 'horizontal') return
 
@@ -231,10 +360,11 @@ export function useVerticalBotRailSwipe(
         const axisRatio = opts.axisRatio ?? DEFAULT_AXIS_RATIO
         if (absY >= slopPx && absY >= absX * axisRatio) {
           state.axis = 'vertical'
+          state.lockY = state.startY + Math.sign(dy) * slopPx
           setDragging(true)
           const initialId = opts.botIds[state.startIndex] ?? null
           setPreviewBotId(initialId)
-        } else if (absX >= slopPx && absX > absY) {
+        } else if (absX >= slopPx) {
           state.axis = 'horizontal'
           state.active = false
           return
@@ -244,27 +374,39 @@ export function useVerticalBotRailSwipe(
       }
 
       const dirSign = (opts.nextOnDown ?? DEFAULT_RAIL_SWIPE_NEXT_ON_DOWN) ? 1 : -1
-      const signedDy = dy * dirSign
+      const effectiveDy = touch.clientY - state.lockY
+      const signedEffectiveDy = effectiveDy * dirSign
       const mode = opts.mode ?? 'step'
-      const stepPx = Math.max(1, opts.stepPx ?? DEFAULT_STEP_PX)
+      const pitchPx = state.pitchPx
       const lastIndex = opts.botIds.length - 1
 
-      let rawSteps = 0
+      const rawVisualIndex = state.startIndex + signedEffectiveDy / pitchPx
+      let nextIndex = state.currentIndex
+
       if (mode === 'single') {
         const singleThreshold = opts.singleDistanceThresholdPx ?? DEFAULT_SINGLE_DISTANCE_THRESHOLD_PX
-        if (Math.abs(signedDy) >= singleThreshold) {
-          rawSteps = signedDy > 0 ? 1 : -1
+        const releaseThreshold = Math.max(0, singleThreshold - 8)
+        if (state.currentIndex === state.startIndex) {
+          if (Math.abs(signedEffectiveDy) >= singleThreshold) {
+            nextIndex = clamp(state.startIndex + (signedEffectiveDy > 0 ? 1 : -1), 0, lastIndex)
+          }
+        } else if (Math.abs(signedEffectiveDy) < releaseThreshold) {
+          nextIndex = state.startIndex
         }
       } else {
-        rawSteps = Math.trunc(signedDy / stepPx)
+        while (nextIndex < lastIndex && rawVisualIndex >= nextIndex + 0.5 + HYSTERESIS_RATIO) {
+          nextIndex += 1
+        }
+        while (nextIndex > 0 && rawVisualIndex <= nextIndex - 0.5 - HYSTERESIS_RATIO) {
+          nextIndex -= 1
+        }
       }
 
-      const clampedIndex = clamp(state.startIndex + rawSteps, 0, lastIndex)
-      if (clampedIndex !== state.currentIndex) {
-        const direction = clampedIndex > state.currentIndex ? 'next' : 'prev'
-        state.currentIndex = clampedIndex
+      if (nextIndex !== state.currentIndex) {
+        const direction = nextIndex > state.currentIndex ? 'next' : 'prev'
+        state.currentIndex = nextIndex
         state.boundaryHitEdge = null
-        const nextBotId = opts.botIds[clampedIndex]
+        const nextBotId = opts.botIds[nextIndex]
         if (nextBotId !== undefined) {
           setPreviewBotId(nextBotId)
           opts.onStepPreview?.(nextBotId, direction)
@@ -272,36 +414,40 @@ export function useVerticalBotRailSwipe(
       }
 
       const maxOverscroll = opts.maxOverscrollPx ?? DEFAULT_MAX_OVERSCROLL_PX
-      const startBoundarySigned = mode === 'step' ? (0 - state.startIndex) * stepPx : 0
-      const endBoundarySigned = mode === 'step' ? (lastIndex - state.startIndex) * stepPx : 0
+      let visualIndex = clamp(rawVisualIndex, 0, lastIndex)
+      let damped = 0
 
-      if (clampedIndex === 0 && signedDy < startBoundarySigned) {
-        const excessVisualY = (signedDy - startBoundarySigned) * dirSign
-        const damped = clamp(
-          Math.round(excessVisualY * OVERSCROLL_DAMPING * 10) / 10,
-          -maxOverscroll,
-          maxOverscroll,
+      if (mode === 'single') {
+        visualIndex = clamp(
+          rawVisualIndex,
+          Math.max(0, state.startIndex - 1),
+          Math.min(lastIndex, state.startIndex + 1),
         )
-        setOverscrollY(damped)
+      }
+
+      if (rawVisualIndex < 0) {
+        const excessVisualY = rawVisualIndex * pitchPx * dirSign
+        damped = dampedOverscroll(excessVisualY, maxOverscroll)
         if (state.boundaryHitEdge !== 'start') {
           state.boundaryHitEdge = 'start'
           opts.onBoundaryHit?.('start')
         }
-      } else if (clampedIndex === lastIndex && signedDy > endBoundarySigned) {
-        const excessVisualY = (signedDy - endBoundarySigned) * dirSign
-        const damped = clamp(
-          Math.round(excessVisualY * OVERSCROLL_DAMPING * 10) / 10,
-          -maxOverscroll,
-          maxOverscroll,
-        )
-        setOverscrollY(damped)
+      } else if (rawVisualIndex > lastIndex) {
+        const excessVisualY = (rawVisualIndex - lastIndex) * pitchPx * dirSign
+        damped = dampedOverscroll(excessVisualY, maxOverscroll)
         if (state.boundaryHitEdge !== 'end') {
           state.boundaryHitEdge = 'end'
           opts.onBoundaryHit?.('end')
         }
       } else {
         state.boundaryHitEdge = null
-        setOverscrollY(0)
+      }
+
+      if (opts.onVisualFrame !== undefined) {
+        scheduleVisualFrame({ visualIndex, overscrollY: damped, dragging: true })
+      } else if (damped !== state.lastOverscrollY) {
+        state.lastOverscrollY = damped
+        setOverscrollY(damped)
       }
     }
 
@@ -317,27 +463,33 @@ export function useVerticalBotRailSwipe(
       const opts = optionsRef.current
       const endTouch = event.changedTouches[0]
       const endY = endTouch !== undefined ? endTouch.clientY : state.lastY
-      const dy = endY - state.startY
-      const elapsedMs = Math.max(1, Date.now() - state.startTime)
+      const now = Date.now()
 
       let finalIndex = state.currentIndex
+      // 严格 WYSIWYG：已步进则 100% 提交当前预览项；仅未步进时启用末段 60ms 瞬时速度轻拂兜底
       if (finalIndex === state.startIndex && opts.botIds.length > 1) {
         const mode = opts.mode ?? 'step'
-        const absDy = Math.abs(dy)
-        const velocity = absDy / elapsedMs
+        const totalDy = endY - state.startY
+        const { dy: recentDy, dt: recentDt } = computeRecentDelta(state.samples, endY, now)
+        const recentVelocity = Math.abs(recentDy) / recentDt
         const flickMinDist =
           mode === 'single'
             ? (opts.singleFlickMinDistancePx ?? DEFAULT_SINGLE_FLICK_MIN_DISTANCE_PX)
             : (opts.flickMinDistancePx ?? DEFAULT_FLICK_MIN_DISTANCE_PX)
         const flickMinVel = opts.flickMinVelocity ?? DEFAULT_FLICK_MIN_VELOCITY
-        if (absDy >= flickMinDist && velocity >= flickMinVel) {
+
+        if (
+          Math.abs(totalDy) >= flickMinDist &&
+          recentVelocity >= flickMinVel &&
+          recentDy * totalDy > 0
+        ) {
           const dirSign = (opts.nextOnDown ?? DEFAULT_RAIL_SWIPE_NEXT_ON_DOWN) ? 1 : -1
-          const step = dy * dirSign > 0 ? 1 : -1
+          const step = recentDy * dirSign > 0 ? 1 : -1
           finalIndex = clamp(state.startIndex + step, 0, opts.botIds.length - 1)
         }
       }
 
-      resetGesture()
+      resetGesture(finalIndex)
 
       if (opts.disabled === true || hasActiveModalDialog()) return
       const targetBotId = opts.botIds[finalIndex]
