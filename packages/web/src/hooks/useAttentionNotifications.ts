@@ -1,176 +1,58 @@
+import type { HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import {
-  isAutoFixingCi,
   isBadgeAttentionItem,
   type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
-import { KIND_LABEL } from '../copy'
 import {
   getClientBridge,
   type DesktopAttentionNotificationPayload,
   type DesktopNotificationTarget,
 } from '../lib/clientBridge'
+import {
+  ATTENTION_NOTIFICATION_COALESCE_MS,
+  BASE_TITLE,
+  buildAttentionNotification,
+  collectHighPriorityTaskConfirmationNotifications,
+  DEFAULT_NOTIFIED_CONFIRM_STORAGE_KEY,
+  formatAttentionDocumentTitle,
+  mergeCategoryNotifications,
+  notificationCategoryOf,
+  pickNextAttentionItem,
+  readPersistedNotifiedConfirmKeys,
+  writePersistedNotifiedConfirmKeys,
+  type AttentionNotificationCategory,
+} from './attentionNotificationHelpers'
 
-const BASE_TITLE = 'Starhive'
-export const ATTENTION_NOTIFICATION_COALESCE_MS = 3_000
-
-export type AttentionNotificationCategory =
-  | 'decision'
-  | 'mission_attention'
-  | 'chat:ci_failed'
-  | 'join_request'
-  | 'plan_approval'
-
-export function notificationCategoryOf(
-  entry: UnifiedAttentionItem,
-): AttentionNotificationCategory | null {
-  if (entry.kind === 'chat') {
-    if (entry.item.attentionKind === 'waiting') return 'decision'
-    if (entry.item.attentionKind === 'mission_attention') return 'mission_attention'
-    if (entry.item.attentionKind === 'ci_failed' && !isAutoFixingCi(entry.item.chat)) {
-      return 'chat:ci_failed'
-    }
-    return null
-  }
-  if (entry.kind === 'host_attention') {
-    return entry.attention.pendingDecisionsCount > 0 ? 'decision' : null
-  }
-  if (entry.kind === 'join_request') return 'join_request'
-  if (entry.severity === 'high' || entry.severity === 'critical') {
-    return 'plan_approval'
-  }
-  return null
-}
-
-const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
-  decision: '待审批',
-  mission_attention: 'Mission 待决策/异常',
-  'chat:ci_failed': 'CI 失败',
-  join_request: '新设备入域申请',
-  plan_approval: '高危方案待审',
-}
-
-export function mergeCategoryNotifications(
-  category: AttentionNotificationCategory,
-  payloads: readonly DesktopAttentionNotificationPayload[],
-): DesktopAttentionNotificationPayload {
-  const first = payloads[0]!
-  if (payloads.length === 1) return first
-  return {
-    id: `${category}:batch:${payloads.length}:${first.id}`,
-    title: `${CATEGORY_MERGED_LABEL[category]}（新增 ${payloads.length} 项）`,
-    body: `${first.title} 等 ${payloads.length} 项待处理`,
-    ...(first.target !== undefined ? { target: first.target } : {}),
-  }
-}
-
-export function formatAttentionDocumentTitle(count: number): string {
-  return count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
-}
-
-/** 仅针对 waiting / mission_attention / 非自动修复中的 ci_failed / 高危 plan_approval / 入域审批生成桌面原生通知负载。 */
-export function buildAttentionNotification(
-  entry: UnifiedAttentionItem,
-): DesktopAttentionNotificationPayload | null {
-  if (entry.kind === 'chat') {
-    const { item } = entry
-    if (item.attentionKind === 'ci_failed' && isAutoFixingCi(item.chat)) return null
-    if (
-      item.attentionKind !== 'waiting' &&
-      item.attentionKind !== 'mission_attention' &&
-      item.attentionKind !== 'ci_failed'
-    ) {
-      return null
-    }
-    const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
-    const targetChatId =
-      item.attentionKind === 'mission_attention' && item.boundMission !== undefined
-        ? item.boundMission.chatId
-        : item.chat.chatId
-    return {
-      id: entry.id,
-      title:
-        item.attentionKind === 'waiting'
-          ? `待审批 · ${title}`
-          : item.attentionKind === 'mission_attention'
-            ? `Mission 待决策/异常 · ${title}`
-            : `CI 失败 · ${title}`,
-      body: `${item.projectName}${item.chat.worktree ? ` (${item.chat.worktree.branch})` : ''}`,
-      target: { kind: 'chat', projectKey: item.projectKey, chatId: targetChatId },
-    }
-  }
-  if (entry.kind === 'host_attention') {
-    const { attention } = entry
-    if (attention.pendingDecisionsCount <= 0) return null
-    return {
-      id: entry.id,
-      title: `待确认 · ${attention.label}`,
-      body: `${attention.pendingDecisionsCount} 项待拍板`,
-      target:
-        attention.sourceKind === 'bot'
-          ? { kind: 'bot', botId: attention.targetId }
-          : {
-              kind: 'host',
-              deviceId: attention.targetId,
-              ...(attention.projectKey !== undefined ? { projectKey: attention.projectKey } : {}),
-            },
-    }
-  }
-  if (entry.kind === 'join_request') {
-    const { request } = entry
-    return {
-      id: entry.id,
-      title: `新设备入域申请 · ${request.hostname}`,
-      body: `请核对 SAS 验证码 ${request.sasCode}（${request.os}/${request.arch}）`,
-      target: { kind: 'workspace-settings' },
-    }
-  }
-  if (entry.severity !== 'high' && entry.severity !== 'critical') {
-    return null
-  }
-  const { item } = entry
-  const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
-  const category = item.chat.findingMeta?.category
-  return {
-    id: entry.id,
-    title: `高危方案待审 · ${title}`,
-    body: `${item.projectName}${category !== undefined ? ` · ${category}` : ''}（请点进 Plan Task 详情审阅）`,
-    target: { kind: 'chat', projectKey: item.projectKey, chatId: item.chat.chatId },
-  }
-}
-
-/**
- * 按 `lastVisitedId` 定位下一条待处理项：
- * - 若上次访问的条目仍在列表内，顺延到其后一项（尽量跳过当前已激活项）；
- * - 若首次触发或上次访问项已解决，优先跳转当前未激活的最高优条目，避免解决榜首后跳项。
- */
-export function pickNextAttentionItem(
-  items: readonly UnifiedAttentionItem[],
-  lastVisitedId: string | null,
-  activeId?: string | null,
-): UnifiedAttentionItem | undefined {
-  if (items.length === 0) return undefined
-  if (items.length === 1) return items[0]
-  if (lastVisitedId !== null) {
-    const lastIdx = items.findIndex(item => item.id === lastVisitedId)
-    if (lastIdx >= 0) {
-      for (let offset = 1; offset <= items.length; offset += 1) {
-        const candidate = items[(lastIdx + offset) % items.length]!
-        if (activeId == null || candidate.id !== activeId) return candidate
-      }
-      return items[(lastIdx + 1) % items.length]
-    }
-  }
-  if (activeId != null) {
-    const firstInactive = items.find(item => item.id !== activeId)
-    if (firstInactive !== undefined) return firstInactive
-  }
-  return items[0]
-}
+export {
+  ATTENTION_NOTIFICATION_COALESCE_MS,
+  buildAttentionNotification,
+  buildTaskConfirmationNotification,
+  collectHighPriorityTaskConfirmationNotifications,
+  DEFAULT_NOTIFIED_CONFIRM_STORAGE_KEY,
+  formatAttentionDocumentTitle,
+  mergeCategoryNotifications,
+  notificationCategoryOf,
+  pickNextAttentionItem,
+  taskConfirmationNotificationId,
+  type AttentionNotificationCategory,
+} from './attentionNotificationHelpers'
 
 export interface UseAttentionNotificationsOptions {
   items: readonly UnifiedAttentionItem[]
+  /** 各 Bot 当前待确认任务明细（由 `bot.event` (`state_board`) 与 `bot.listSummaries`/`bot.get` 汇总）。 */
+  taskConfirmationsByBotId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
+  /** Bot 展示名称映射（用于通知标题）。 */
+  botLabelsById?: Readonly<Record<string, string>>
+  /** 离线 Bot 集合（离线时不产生新待确认通知）。 */
+  offlineBotIds?: ReadonlySet<string>
+  /** 待确认基线是否已完成首次加载（默认 true；false 时暂不建仓也不弹窗）。 */
+  confirmationsReady?: boolean
+  /** 是否注册原生通知点击监听（移动端由 MobileShell 单一路由，传 false 避免双监听冲突）。默认 true。 */
+  handleNotificationClicks?: boolean
+  /** 持久化已通知待确认键的 localStorage 键名。 */
+  persistStorageKey?: string
   /** 当前已激活的注意力条目 ID（如正在查看的对话或 Bot），Alt+A 优先跳过该项。 */
   activeAttentionId?: string | null
   onOpenProjectChat: (projectKey: string, chatId: string) => void
@@ -184,14 +66,20 @@ export interface UseAttentionNotificationsOptions {
 }
 
 /**
- * 同步 Web `document.title` 未读角标、Electron Dock/Tray 角标与原生通知，
- * 并提供「跳转下一待处理（Alt+A）」、3 秒同类通知合并与通知点击直达导航。
+ * 同步 Web `document.title` 未读角标、Electron Dock/Tray 角标与原生通知（含高优待确认事项），
+ * 并提供「跳转下一待处理（Alt+A）」、3 秒同类通知合并、跨端消解自动撤回与通知点击直达导航。
  */
 export function useAttentionNotifications(options: UseAttentionNotificationsOptions): {
   jumpToNextAttention: () => void
 } {
   const {
     items,
+    taskConfirmationsByBotId,
+    botLabelsById,
+    offlineBotIds,
+    confirmationsReady = true,
+    handleNotificationClicks = true,
+    persistStorageKey = DEFAULT_NOTIFIED_CONFIRM_STORAGE_KEY,
     activeAttentionId = null,
     onOpenProjectChat,
     onOpenProject,
@@ -205,11 +93,55 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   const bridge = useMemo(() => getClientBridge(), [])
   const notifiedIdsRef = useRef<Set<string>>(new Set())
   const seededRef = useRef(false)
+  const notifiedConfirmKeysRef = useRef<Set<string> | null>(null)
+  if (notifiedConfirmKeysRef.current === null) {
+    notifiedConfirmKeysRef.current = readPersistedNotifiedConfirmKeys(persistStorageKey)
+  }
+  const confirmSeededRef = useRef(false)
   const lastVisitedIdRef = useRef<string | null>(null)
   const pendingBucketsRef = useRef<
     Map<AttentionNotificationCategory, DesktopAttentionNotificationPayload[]>
   >(new Map())
   const bucketTimersRef = useRef<Map<AttentionNotificationCategory, number>>(new Map())
+  /** 已发出且仍处于活跃态的通知：`postedNotifId -> Set<sourceItemId>`。 */
+  const activePostedMapRef = useRef<Map<string, Set<string>>>(new Map())
+
+  const activeConfirmations = useMemo(
+    () =>
+      collectHighPriorityTaskConfirmationNotifications({
+        ...(taskConfirmationsByBotId !== undefined ? { confirmationsByBotId: taskConfirmationsByBotId } : {}),
+        ...(botLabelsById !== undefined ? { botLabelsById } : {}),
+        ...(offlineBotIds !== undefined ? { offlineBotIds } : {}),
+      }),
+    [botLabelsById, offlineBotIds, taskConfirmationsByBotId],
+  )
+
+  const enqueueNotification = useCallback(
+    (category: AttentionNotificationCategory, payload: DesktopAttentionNotificationPayload): void => {
+      const bucket = pendingBucketsRef.current.get(category) ?? []
+      if (!bucket.some(item => item.id === payload.id)) {
+        bucket.push(payload)
+        pendingBucketsRef.current.set(category, bucket)
+      }
+      if (!bucketTimersRef.current.has(category)) {
+        const timer = window.setTimeout(() => {
+          bucketTimersRef.current.delete(category)
+          const batch = pendingBucketsRef.current.get(category)
+          pendingBucketsRef.current.delete(category)
+          if (batch !== undefined && batch.length > 0) {
+            const merged = mergeCategoryNotifications(category, batch)
+            activePostedMapRef.current.set(
+              merged.id,
+              new Set(batch.map(item => item.id)),
+            )
+            bridge.notifyAttention(merged)
+          }
+        }, coalesceWindowMs)
+        bucketTimersRef.current.set(category, timer)
+      }
+    },
+    [bridge, coalesceWindowMs],
+  )
 
   const navigateTarget = useCallback(
     (target: DesktopNotificationTarget | undefined): void => {
@@ -270,42 +202,88 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     [bridge],
   )
 
-  // 仅对新增的高优先级待处理项触发 Electron 桌面通知（首次装载静默建基线，3s 内同类事件合并为单条）
+  // 仅对新增的高优先级待处理项与高优待确认事项触发原生通知（首次静默建基线，3s 同类合并，消解自动撤回）
   useEffect(() => {
-    const currentIds = new Set(items.map(item => item.id))
-    if (!seededRef.current) {
-      for (const id of currentIds) notifiedIdsRef.current.add(id)
-      seededRef.current = true
-      return
-    }
-    for (const entry of items) {
-      if (notifiedIdsRef.current.has(entry.id)) continue
-      notifiedIdsRef.current.add(entry.id)
-      const category = notificationCategoryOf(entry)
-      const payload = buildAttentionNotification(entry)
-      if (category === null || payload === null) continue
-      const bucket = pendingBucketsRef.current.get(category) ?? []
-      bucket.push(payload)
-      pendingBucketsRef.current.set(category, bucket)
-      if (!bucketTimersRef.current.has(category)) {
-        const timer = window.setTimeout(() => {
-          bucketTimersRef.current.delete(category)
-          const batch = pendingBucketsRef.current.get(category)
-          pendingBucketsRef.current.delete(category)
-          if (batch !== undefined && batch.length > 0) {
-            const merged = mergeCategoryNotifications(category, batch)
-            bridge.notifyAttention(merged)
-          }
-        }, coalesceWindowMs)
-        bucketTimersRef.current.set(category, timer)
+    const currentItemIds = new Set(items.map(item => item.id))
+    const currentConfirmIds = new Set(activeConfirmations.map(item => item.id))
+    const allActiveIds = new Set<string>([...currentItemIds, ...currentConfirmIds])
+
+    // 1. 清理合并等待队列中已消解的条目
+    for (const [category, bucket] of pendingBucketsRef.current.entries()) {
+      const remaining = bucket.filter(item => allActiveIds.has(item.id))
+      if (remaining.length === 0) {
+        pendingBucketsRef.current.delete(category)
+      } else if (remaining.length !== bucket.length) {
+        pendingBucketsRef.current.set(category, remaining)
       }
     }
-    for (const oldId of notifiedIdsRef.current) {
-      if (!currentIds.has(oldId)) notifiedIdsRef.current.delete(oldId)
-    }
-  }, [bridge, coalesceWindowMs, items])
 
-  useEffect(() => bridge.onNotificationClick(navigateTarget), [bridge, navigateTarget])
+    // 2. 跨端消解自动撤回已发出的状态栏通知
+    for (const [notifId, sourceIds] of activePostedMapRef.current.entries()) {
+      for (const srcId of Array.from(sourceIds)) {
+        if (!allActiveIds.has(srcId)) sourceIds.delete(srcId)
+      }
+      if (sourceIds.size === 0) {
+        activePostedMapRef.current.delete(notifId)
+        bridge.cancelAttentionNotification(notifId)
+      }
+    }
+
+    // 3. 原有 UnifiedAttentionItem 通知（首次静默建基线）
+    if (!seededRef.current) {
+      for (const id of currentItemIds) notifiedIdsRef.current.add(id)
+      seededRef.current = true
+    } else {
+      for (const entry of items) {
+        if (notifiedIdsRef.current.has(entry.id)) continue
+        notifiedIdsRef.current.add(entry.id)
+        const category = notificationCategoryOf(entry)
+        const payload = buildAttentionNotification(entry)
+        if (category === null || payload === null) continue
+        enqueueNotification(category, payload)
+      }
+      for (const oldId of Array.from(notifiedIdsRef.current)) {
+        if (!currentItemIds.has(oldId)) notifiedIdsRef.current.delete(oldId)
+      }
+    }
+
+    // 4. pendingTaskConfirmations 高优待确认通知（首次基线建仓 + 持久化去重键）
+    if (confirmationsReady) {
+      const seenKeys = notifiedConfirmKeysRef.current!
+      let persistedDirty = false
+      if (!confirmSeededRef.current) {
+        for (const item of activeConfirmations) {
+          if (!seenKeys.has(item.id)) {
+            seenKeys.add(item.id)
+            persistedDirty = true
+          }
+        }
+        confirmSeededRef.current = true
+      } else {
+        for (const item of activeConfirmations) {
+          if (seenKeys.has(item.id)) continue
+          seenKeys.add(item.id)
+          persistedDirty = true
+          enqueueNotification('task_confirmation', item.payload)
+        }
+      }
+      if (persistedDirty) {
+        writePersistedNotifiedConfirmKeys(seenKeys, persistStorageKey)
+      }
+    }
+  }, [
+    activeConfirmations,
+    bridge,
+    confirmationsReady,
+    enqueueNotification,
+    items,
+    persistStorageKey,
+  ])
+
+  useEffect(() => {
+    if (!handleNotificationClicks) return
+    return bridge.onNotificationClick(navigateTarget)
+  }, [bridge, handleNotificationClicks, navigateTarget])
 
   const jumpToNextAttention = useCallback((): void => {
     if (badgeItems.length === 0) {

@@ -11,12 +11,14 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { buildTsnetAar } from '../apps/android/scripts/build-tsnet-aar.mjs'
 import { syncAndroidWebAssets } from '../apps/android/scripts/sync-web.mjs'
+import { normalizeEd25519PublicKeyPem } from './build-desktop-bundle.mjs'
 import { runPnpm } from './lib/common.mjs'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
@@ -31,6 +33,8 @@ export function parseAndroidBuildArgs(argv) {
     out: 'dist/android',
     unsigned: false,
     skipWebBuild: false,
+    skipTsnetBuild: false,
+    signingPubKey: undefined,
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -41,6 +45,10 @@ export function parseAndroidBuildArgs(argv) {
     }
     if (arg === '--skip-web-build') {
       opts.skipWebBuild = true
+      continue
+    }
+    if (arg === '--skip-tsnet-build') {
+      opts.skipTsnetBuild = true
       continue
     }
     const eq = arg.indexOf('=')
@@ -57,6 +65,8 @@ export function parseAndroidBuildArgs(argv) {
       opts.version = cleaned
     } else if (flag === '--out') {
       opts.out = val
+    } else if (flag === '--signing-pub-key') {
+      opts.signingPubKey = val
     } else {
       throw new Error(`unknown option: ${arg}`)
     }
@@ -120,6 +130,49 @@ export function validateAndroidSigningEnv(env, unsigned = false) {
   }
 }
 
+export async function resolveAndroidSigningPubKeyPem({ signingPubKeyPath, env = process.env } = {}) {
+  if (typeof signingPubKeyPath === 'string' && signingPubKeyPath.trim().length > 0) {
+    const resolvedPath = resolve(signingPubKeyPath.trim())
+    if (!existsSync(resolvedPath)) {
+      throw new Error(`--signing-pub-key file does not exist: ${resolvedPath}`)
+    }
+    const rawPem = await readFile(resolvedPath, 'utf8')
+    return normalizeEd25519PublicKeyPem(rawPem)
+  }
+  const fromEnv = typeof env.STARHIVE_RELEASE_SIGNING_PUBKEY_PEM === 'string'
+    ? env.STARHIVE_RELEASE_SIGNING_PUBKEY_PEM.trim()
+    : ''
+  if (fromEnv.length > 0) {
+    return normalizeEd25519PublicKeyPem(fromEnv)
+  }
+  return ''
+}
+
+export function buildAndroidGradleEnv(
+  baseEnv,
+  { version, versionCode, unsigned = false, releaseSigningPubKeyPem = '' },
+) {
+  const gradleEnv = {
+    ...baseEnv,
+    STARHIVE_VERSION: version,
+    STARHIVE_VERSION_CODE: String(versionCode),
+  }
+  delete gradleEnv.STARHIVE_RELEASE_SIGNING_KEY
+  if (releaseSigningPubKeyPem.trim().length > 0) {
+    gradleEnv.STARHIVE_RELEASE_SIGNING_PUBKEY_PEM = normalizeEd25519PublicKeyPem(
+      releaseSigningPubKeyPem,
+    )
+  } else {
+    delete gradleEnv.STARHIVE_RELEASE_SIGNING_PUBKEY_PEM
+  }
+  if (unsigned) {
+    for (const key of [...ANDROID_SIGNING_ENV_KEYS, 'ANDROID_KEYSTORE_BASE64']) {
+      delete gradleEnv[key]
+    }
+  }
+  return gradleEnv
+}
+
 export async function runAndroidBuild(options) {
   const pkgJson = JSON.parse(await readFile(join(repoRoot, 'package.json'), 'utf8'))
   const version = options.version ?? String(pkgJson.version ?? '0.1.0').replace(/^v/i, '')
@@ -127,6 +180,10 @@ export async function runAndroidBuild(options) {
   const outDir = resolve(repoRoot, options.out)
 
   validateAndroidSigningEnv(process.env, options.unsigned)
+  const releaseSigningPubKeyPem = await resolveAndroidSigningPubKeyPem({
+    signingPubKeyPath: options.signingPubKey,
+    env: process.env,
+  })
 
   if (!options.skipWebBuild) {
     runPnpm(['--filter', '@starhive/web', 'build'], {
@@ -136,21 +193,24 @@ export async function runAndroidBuild(options) {
   }
   await syncAndroidWebAssets()
 
+  if (!options.skipTsnetBuild) {
+    const aar = await buildTsnetAar()
+    const aarMb = (aar.sizeBytes / (1024 * 1024)).toFixed(2)
+    process.stdout.write(
+      `[build-android] tsnet AAR ${aar.cached ? 'cached' : 'built'}: ${aar.outPath} (${aarMb} MB)\n`,
+    )
+  }
+
   const gradleCmd = existsSync(join(androidProjectDir, 'gradlew'))
     ? join(androidProjectDir, 'gradlew')
     : 'gradle'
 
-  const gradleEnv = {
-    ...process.env,
-    STARHIVE_VERSION: version,
-    STARHIVE_VERSION_CODE: String(versionCode),
-  }
-  delete gradleEnv.STARHIVE_RELEASE_SIGNING_KEY
-  if (options.unsigned) {
-    for (const key of [...ANDROID_SIGNING_ENV_KEYS, 'ANDROID_KEYSTORE_BASE64']) {
-      delete gradleEnv[key]
-    }
-  }
+  const gradleEnv = buildAndroidGradleEnv(process.env, {
+    version,
+    versionCode,
+    unsigned: options.unsigned,
+    releaseSigningPubKeyPem,
+  })
 
   // Always build release variant so applicationId stays `dev.starhive.app` (never `.debug`)
   execFileSync(
@@ -183,9 +243,10 @@ export async function runAndroidBuild(options) {
   const { apkName, sha256Name } = resolveAndroidArtifactNames(version, options.unsigned)
   const destApk = join(outDir, apkName)
   await copyFile(builtApk, destApk)
+  const apkSizeBytes = statSync(destApk).size
   const sha = createHash('sha256').update(await readFile(destApk)).digest('hex')
   await writeFile(join(outDir, sha256Name), `${sha}  ${apkName}\n`, 'utf8')
-  return { version, versionCode, destApk, sha256: sha, unsigned: options.unsigned }
+  return { version, versionCode, destApk, apkSizeBytes, sha256: sha, unsigned: options.unsigned }
 }
 
 const isCli =
@@ -196,10 +257,13 @@ if (isCli) {
   const parsed = parseAndroidBuildArgs(process.argv.slice(2))
   if (parsed === undefined) {
     process.stdout.write(
-      'Usage: node scripts/build-android.mjs --version <semver> [--out dist/android] [--unsigned] [--skip-web-build]\n',
+      'Usage: node scripts/build-android.mjs --version <semver> [--out dist/android] [--signing-pub-key <pub.pem>] [--unsigned] [--skip-web-build] [--skip-tsnet-build]\n',
     )
     process.exit(0)
   }
   const result = await runAndroidBuild(parsed)
-  process.stdout.write(`[build-android] built ${result.destApk} (sha256 ${result.sha256})\n`)
+  const apkMb = (result.apkSizeBytes / (1024 * 1024)).toFixed(2)
+  process.stdout.write(
+    `[build-android] built ${result.destApk} (${apkMb} MB / ${result.apkSizeBytes} bytes, sha256 ${result.sha256})\n`,
+  )
 }

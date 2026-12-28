@@ -1,6 +1,6 @@
 import {
   FEATURE_HEADER,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   decodeTerminalFrame,
   formatFeatureHeader,
   frameIdSchema,
@@ -25,6 +25,10 @@ import { WebSocket, type RawData } from 'ws'
 import type { Credentials } from '../enroll.js'
 import type { Logger } from '../log.js'
 import { brokerUrl } from '../url.js'
+import {
+  serializeBoundedRequestFrame,
+  serializeBoundedResponseFrame,
+} from '../shared/wsFrame.js'
 import { pendingKey, rawToBuffer, type PendingRequest } from './clientTypes.js'
 import { BrokerRequestError } from './router.js'
 
@@ -140,7 +144,7 @@ export class BrokerWsTransport {
           clientNoContextTakeover: true,
           serverNoContextTakeover: true,
         },
-        maxPayload: MAX_TEXT_FRAME_BYTES,
+        maxPayload: MAX_WS_PAYLOAD_BYTES,
         ...(url.startsWith('wss:')
           ? {
               rejectUnauthorized: true,
@@ -236,6 +240,13 @@ export class BrokerWsTransport {
         return
       }
       const id = `b${++this.nextRequestId}`
+      let serialized: string
+      try {
+        serialized = serializeBoundedRequestFrame(id, op, body)
+      } catch (error) {
+        reject(error)
+        return
+      }
       const key = pendingKey(id)
       const timer = setTimeout(() => {
         if (this.pending.delete(key)) {
@@ -249,7 +260,7 @@ export class BrokerWsTransport {
         timer,
       })
       try {
-        this.ws.send(JSON.stringify({ t: 'req', id, op, body }))
+        this.ws.send(serialized)
       } catch (error) {
         clearTimeout(timer)
         this.pending.delete(key)
@@ -263,11 +274,9 @@ export class BrokerWsTransport {
     result: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
   ): void {
     if (!this.isOpen || this.ws === null) return
-    const frame = result.ok
-      ? { t: 'res', id, ok: true, body: result.body }
-      : { t: 'res', id, ok: false, error: result.error }
+    const serialized = serializeBoundedResponseFrame(id, result, this.options.logger, 'broker-ws')
     try {
-      this.ws.send(JSON.stringify(frame))
+      this.ws.send(serialized)
     } catch (error) {
       this.options.logger.warn(`failed to send response: ${(error as Error).message}`)
     }

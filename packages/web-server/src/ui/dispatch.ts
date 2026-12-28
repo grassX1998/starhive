@@ -17,6 +17,7 @@ import {
   type BrokerResBody,
   type ChatAttachment,
   type DeviceSummary,
+  type EngineName,
   type HostAgentSummary,
   type ProtocolError,
   type ResumeResponse,
@@ -41,6 +42,7 @@ export interface UiDispatchContext {
   listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   logger: WebLogger
   terminals: UiTerminalManager
   subscriptions: UiSubscriptionManager
@@ -123,7 +125,9 @@ export async function dispatchUiRequest(
         chatId: string
         fromSeq: number
       }
-      if (!conn.features.has('chat.v2')) return {}
+      if (!conn.features.has('chat.v2')) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2 for chat.subscribe')
+      }
       const subscribed = await ctx.subscriptions.subscribeChat(
         conn,
         body.deviceId,
@@ -192,6 +196,17 @@ export async function dispatchUiRequest(
         }),
       )
       return { summaries, offlineBotIds }
+    }
+    case 'bot.setDefaultEngine': {
+      assertUiWriteAllowed(conn, frame.op)
+      if (!hasBotV1(conn.features)) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.setDefaultEngine')
+      }
+      if (ctx.setBotDefaultEngine === undefined) {
+        throw protocolError('UNSUPPORTED_BY_DEVICE', 'bot.setDefaultEngine is unavailable on this node')
+      }
+      const bot = await ctx.setBotDefaultEngine(frame.body.botId, frame.body.defaultEngine)
+      return { bot }
     }
     default: {
       return handleForwardedOp(ctx, conn, frame)
@@ -379,12 +394,6 @@ function assertForwardedOpFeatures(
       )
     }
   }
-  if (op.startsWith('hostAgent.') && !op.startsWith('hostAgent.memory.')) {
-    throw protocolError(
-      'PROTOCOL_UNSUPPORTED',
-      `${op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
-    )
-  }
   if (
     (op === 'chat.create' || op === 'task.create') &&
     isSystemEngine((body as { engine?: string }).engine ?? '')
@@ -434,6 +443,12 @@ async function handleForwardedOp(
   frame: UiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
   assertUiWriteAllowed(conn, frame.op)
+  if (frame.op.startsWith('hostAgent.') && !frame.op.startsWith('hostAgent.memory.')) {
+    throw protocolError(
+      'PROTOCOL_UNSUPPORTED',
+      `${frame.op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
+    )
+  }
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }

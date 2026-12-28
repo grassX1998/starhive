@@ -136,13 +136,13 @@ describe('EngineLoginManager', () => {
           ? { loggedIn: true, account: 'dev@openai.example', source: 'host-auth-json' }
           : { loggedIn: false },
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: loggedIn
           ? { loggedIn: true, account: 'dev@openai.example', source: 'host-auth-json' }
           : { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -192,11 +192,11 @@ describe('EngineLoginManager', () => {
       probeAuth: async (): Promise<EngineAuthStatus> =>
         loggedIn ? { loggedIn: true, account: 'ChatGPT 订阅', source: 'host-auth-json' } : { loggedIn: false },
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: loggedIn ? { loggedIn: true, account: 'ChatGPT 订阅' } : { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -244,11 +244,11 @@ describe('EngineLoginManager', () => {
           ? { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' }
           : { loggedIn: false },
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: loggedIn ? { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' } : { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -274,7 +274,7 @@ describe('EngineLoginManager', () => {
     }
   })
 
-  it('Claude 与 OpenCode：提取链接/设备码并支持取消清理', async () => {
+  it('OpenCode：提取链接/设备码并支持取消清理', async () => {
     const home = await tempHome()
     let fakePty!: FakePty
 
@@ -293,36 +293,26 @@ describe('EngineLoginManager', () => {
               '● Enter code: JWBP-HHJW\r\n● https://opencode.ai/console/device?user_code=JWBP-HHJW\r\n',
             )
           }, 30)
-        } else {
-          setTimeout(() => {
-            fakePty.emitData(
-              'Opening browser to sign in…\r\nhttps://claude.ai/oauth/authorize?z-abc\r\nPaste code here if prompted > ',
-            )
-          }, 10)
         }
         return fakePty
       },
       probeAuth: async () => ({ loggedIn: false }),
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
     try {
-      const claudeSession = await mgr.start('claude')
-      expect(claudeSession.authUrl).toBe('https://claude.ai/oauth/authorize?z-abc')
-      expect(claudeSession.needsInput).toBe(true)
-      await mgr.cancel(claudeSession.sessionId)
-      expect(fakePty.killed).toBe(true)
-
       const opencodeSession = await mgr.start('opencode')
       expect(opencodeSession.authUrl).toContain('https://opencode.ai/console/device')
       expect(opencodeSession.userCode).toBe('JWBP-HHJW')
       expect(opencodeSession.needsInput).toBe(false)
+      await mgr.cancel(opencodeSession.sessionId)
+      expect(fakePty.killed).toBe(true)
     } finally {
       mgr.stopAll()
     }
@@ -353,11 +343,11 @@ describe('EngineLoginManager', () => {
         return { loggedIn: false }
       },
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
 
@@ -375,7 +365,7 @@ describe('EngineLoginManager', () => {
 
       // 再验证 stopAll() 打断在途 start()：不会 spawn 新 PTY
       probeCalls = 0
-      const thirdPromise = mgr.start('claude')
+      const thirdPromise = mgr.start('opencode')
       mgr.stopAll()
       releaseFirstProbe()
       await expect(thirdPromise).rejects.toThrow(/登录服务已停止/)
@@ -412,11 +402,11 @@ describe('EngineLoginManager', () => {
       },
       probeAuth: async () => ({ loggedIn: false }),
       probeAllAuth: async () => ({
-        claude: { loggedIn: false },
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
+        omo: { loggedIn: false },
       }),
     })
     try {

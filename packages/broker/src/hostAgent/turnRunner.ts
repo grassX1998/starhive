@@ -1,7 +1,7 @@
 import type {
   ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
   HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
-  HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState,
+  HostAgentToolCallInfo, HostAgentTurnState,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -21,19 +21,33 @@ import { runHostAgentLoop } from './loop.js'
 import { resolveHostAgentMaxSteps, resolveTurnFallbackText } from './loopGuards.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
-import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
+import {
+  composeImmutableTurnPayload,
+  extractCompactLiveBoardSnapshot,
+  extractStaticTopologyFromBoard,
+  type CompactLiveBoardSnapshot,
+} from './stateDelta.js'
+import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import {
-  DEVICE_HOST_ID,
   computeContiguousCompressedEndSeq,
   resolveAdaptiveSoftBudgetTokens,
-  safeSliceChars,
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import {
+  buildReplyInjectionPrefix,
+  closeWireTurnMessages,
+  extractReadableImageRefs,
+  materializeWireTurns,
+  resolveLatestBaselineSnapshot,
+  resolveNextWireEpoch,
+  toStoredWireMessages,
+  type WireImageRef,
+} from './wireJournal.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -94,58 +108,6 @@ export interface ExecuteHostTurnDeps {
   recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
   clearFailedTurn?: (hostId: string) => void
   logger?: Logger
-}
-
-function extractEntryText(entry: HostAgentTranscriptEntry): string {
-  if (entry.kind === 'user') return entry.text
-  if (entry.kind === 'assistant') return entry.text
-  if (entry.kind === 'system_event') return entry.summary
-  return entry.message
-}
-
-async function buildReplyInjectionPrefix(
-  deps: ExecuteHostTurnDeps,
-  hostId: string,
-  replyTo: HostAgentReplyContext,
-  board: HostAgentStateBoard,
-): Promise<string> {
-  const lines: string[] = ['【用户引用回复上下文】']
-  const original = deps.store.readTranscriptEntryBySeq(hostId, replyTo.replyToSeq)
-  const quotedText =
-    original !== null
-      ? safeSliceChars(extractEntryText(original), 1500)
-      : replyTo.quotedExcerpt
-  const timePart = original !== null ? ` · ${original.at}` : ''
-  lines.push(`- 引用历史消息 #${replyTo.replyToSeq}（${replyTo.quotedRole}${timePart}）：`)
-  lines.push(`  > ${quotedText.replace(/\n/g, '\n  > ')}`)
-
-  if (replyTo.taskRef !== undefined) {
-    const ref = replyTo.taskRef
-    const branchPart = ref.branch !== undefined ? ` | 分支 ${ref.branch}` : ''
-    const devPart =
-      ref.deviceId !== undefined
-        ? ` | 远端设备 [${ref.deviceHostname ?? ref.deviceId}|${ref.deviceId}]`
-        : ''
-    lines.push(
-      `- 明确关联目标 Task：chatId=${ref.chatId}${devPart} | 标题「${ref.title}」| 项目 ${ref.projectPath}${branchPart}`,
-    )
-    const liveTask = board.activeTasks.find(t => t.chatId === ref.chatId)
-    if (liveTask !== undefined) {
-      const prPart = liveTask.prNumber !== undefined ? `PR#${liveTask.prNumber}(${liveTask.prState ?? '?'})` : '无PR'
-      const ciPart = liveTask.ciState !== undefined ? `CI:${liveTask.ciState}` : ''
-      const blockPart =
-        liveTask.blockedKind !== undefined
-          ? `阻塞[${liveTask.blockedKind}]: ${liveTask.blockedSummary ?? ''}`
-          : '无阻塞'
-      lines.push(`- 目标 Task 实时态：${liveTask.turnState} | ${prPart} ${ciPart} | ${blockPart}`.trim())
-    }
-    const projMem = deps.memoryStore.readIndex({ kind: 'project', projectPath: ref.projectPath })
-    if (projMem.length > 0) {
-      lines.push(`- 目标项目记忆索引（按需 memory_read 探索）：\n${safeSliceChars(projMem, 1000)}`)
-    }
-  }
-  lines.push('- 约束：请严格围绕上述引用消息与目标 Task 理解意图并执行操作，切勿混淆其他并行任务。')
-  return lines.join('\n')
 }
 
 export async function executeHostTurn(
@@ -247,6 +209,27 @@ export async function executeHostTurn(
   const wokenChats = new Set<string>()
   const createdTasks: DelegatedCreatedTask[] = []
   let latestBoardSnapshot: HostAgentStateBoard | undefined
+  let wireCtx:
+    | {
+        tail: LlmMessage
+        imageRefs: WireImageRef[]
+        snapshot: CompactLiveBoardSnapshot
+        isBaseline: boolean
+        epoch: number
+      }
+    | undefined
+  const persistWire = (endSeq: number, at: string, extra: readonly LlmMessage[], fallback: string): void => {
+    if (wireCtx === undefined) return
+    deps.store.appendWireTurn(hostId, {
+      turnSeq: currentSeq,
+      endSeq,
+      epoch: wireCtx.epoch,
+      at,
+      isBaseline: wireCtx.isBaseline,
+      messages: toStoredWireMessages(closeWireTurnMessages([wireCtx.tail, ...extra], fallback), wireCtx.imageRefs),
+      boardSnapshot: wireCtx.snapshot,
+    })
+  }
 
   const fetchBoard = (): Promise<HostAgentStateBoard> =>
     deps.buildStateBoard ? deps.buildStateBoard(scope) : deps.taskBridge.buildStateBoard(scope)
@@ -290,11 +273,6 @@ export async function executeHostTurn(
     const compressions = deps.store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
     const skipCompressedSeq = computeContiguousCompressedEndSeq(compressions, contextStartSeq)
     const transcript = deps.store.readTranscriptSinceSeq(hostId, skipCompressedSeq)
-    const systemPrefix = buildLayer0SystemPrefix({
-      scope,
-      memoryProjection,
-      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
-    })
     const toolsBackend = deps.buildToolsBackend({
       onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
       onTaskArchived: chatId => archivedChats.add(chatId),
@@ -304,35 +282,39 @@ export async function executeHostTurn(
     })
     const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()
     const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
-    const boardText = renderLayer2LiveStateBoard({
-      board,
-      crons: deps.listCrons(scope),
-      ...(digests.length > 0 ? { archiveDigests: digests } : {}),
-      ...(pendingTriggers !== undefined && pendingTriggers.length > 0 ? { pendingTriggers } : {}),
-      ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
+    const staticTopology = extractStaticTopologyFromBoard(board, deviceWorkspace)
+    const systemPrefix = buildLayer0SystemPrefix({
+      scope,
+      memoryProjection,
+      staticTopology,
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     })
+    const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
+    excludeSeqs.add(currentSeq)
+
+    const rawWireTurns = deps.store.readWireJournal(hostId).filter(
+      t => t.turnSeq > skipCompressedSeq && t.turnSeq > contextStartSeq && !excludeSeqs.has(t.turnSeq),
+    )
+    const { turns: materializedWireTurns, imageLimitExceeded } = await materializeWireTurns(rawWireTurns)
+    const compactSnapshot = extractCompactLiveBoardSnapshot(board, pendingTriggers)
+    const prevSnapshot = resolveLatestBaselineSnapshot(rawWireTurns)
     const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
-    const replyInjection =
-      replyTo !== undefined ? await buildReplyInjectionPrefix(deps, hostId, replyTo, board) : ''
+    const replyInjection = replyTo !== undefined
+      ? buildReplyInjectionPrefix({ readTranscriptEntryBySeq: seq => deps.store.readTranscriptEntryBySeq(hostId, seq), memoryStore: deps.memoryStore, replyTo, board })
+      : ''
     const effectivePayload = [
       replyInjection,
       resumeFrom !== undefined ? buildRecoveryTailPayload(payloadText.trim(), resumeFrom) : payloadText.trim(),
       ...missingNotes,
-      payloadText.trim().length === 0 && liveTailImages.length > 0
-        ? '（请结合附带图片分析并答复）'
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n')
-    const liveTailMessage = attachLiveBoardToPayload(boardText, effectivePayload)
+      payloadText.trim().length === 0 && liveTailImages.length > 0 ? '（请结合附带图片分析并答复）' : '',
+    ].filter(Boolean).join('\n\n')
+    const composed = composeImmutableTurnPayload({ effectivePayload, snapshot: compactSnapshot, ...(prevSnapshot !== undefined ? { prevSnapshot } : {}) })
+    const wireEpoch = resolveNextWireEpoch(rawWireTurns, composed.isBaseline)
+    const tailImageRefs = extractReadableImageRefs(attachments, liveTailImages.length)
 
-    const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
-    excludeSeqs.add(currentSeq)
-
-    const includeFlowTools = deps.botContext !== undefined || toolsBackend.executeFlowTool !== undefined
     const tools = buildHostControlTools(scope, deps.store, toolsBackend, {
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
-      includeFlowTools,
+      includeFlowTools: toolsBackend.executeFlowTool !== undefined,
     })
     // 保持 user/event 工具 Schema 列表一致以稳住 Prompt Cache 前缀，仅重启恢复只读收尾时过滤 mutation
     const exposedToolSchemas = tools
@@ -340,28 +322,21 @@ export async function executeHostTurn(
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
     const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
     const hardBudgetTokens = baseBudgets.hardBudgetTokens
-    const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
-      baseBudgets.softBudgetTokens,
-      hardBudgetTokens,
-      deps.store.readCacheDiagnostics(hostId),
-    )
+    const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, deps.store.readCacheDiagnostics(hostId))
 
     const pruned = buildPrunedLlmMessages({
-      systemPrefix,
-      transcript,
-      compressions,
-      excludeSeqs,
-      liveTailMessage,
+      systemPrefix, transcript, compressions,
+      ...(materializedWireTurns.length > 0 ? { wireTurns: materializedWireTurns } : {}),
+      ...(imageLimitExceeded ? { wireImageLimitExceeded: true } : {}),
+      ...(meta.activeSpanStartSeq !== undefined && meta.activeSpanStartSeq > 0 ? { activeSpanStartSeq: meta.activeSpanStartSeq } : {}),
+      excludeSeqs, liveTailMessage: composed.payload,
       ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
-      tools: exposedToolSchemas,
-      softBudgetTokens,
-      hardBudgetTokens,
-      archiveDigestCount: digests.length,
-      memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
-      ...(meta.compression.lastCompressedAt !== undefined
-        ? { lastCompressedAt: meta.compression.lastCompressedAt }
-        : {}),
+      tools: exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
+      archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
+      ...(meta.compression.lastCompressedAt !== undefined ? { lastCompressedAt: meta.compression.lastCompressedAt } : {}),
     })
+    const sentTail = pruned.messages[pruned.messages.length - 1]
+    if (sentTail !== undefined) wireCtx = { tail: sentTail, imageRefs: tailImageRefs, snapshot: compactSnapshot, isBaseline: composed.isBaseline, epoch: wireEpoch }
 
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
@@ -503,30 +478,26 @@ export async function executeHostTurn(
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
-      ...(entryStopKind !== undefined ? { stopKind: entryStopKind } : {}),
+      ...(entryStopKind !== undefined ? { stopKind: entryStopKind, ...(loopRes.stopDetail !== undefined ? { stopDetail: loopRes.stopDetail } : {}) } : {}),
     })
     recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
+    persistWire(assistantEntry.seq, nowIso, loopRes.newMessages, finalText)
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
 
-    // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）
+    // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）并立即刷新状态板，避免被长会话压缩阻塞
     if (!aborted) {
       await reconcileTurnConfirmations({
-        confirmations: deps.confirmations,
-        taskBridge: deps.taskBridge,
-        origin,
+        confirmations: deps.confirmations, taskBridge: deps.taskBridge, origin,
         ...(replyTo !== undefined ? { replyTo } : {}),
         ...(triggerEvents !== undefined ? { triggerEvents } : {}),
-        touchedConfirmations,
-        archivedChats,
-        wokenChats,
-        reportSeq: assistantEntry.seq,
-        nowIso,
+        touchedConfirmations, archivedChats, wokenChats, reportSeq: assistantEntry.seq, nowIso,
       })
     }
-
+    deps.taskBridge.invalidateStateBoardCache()
     const latestBoard = await fetchBoard()
+    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     const finalStats = await finalizeTurnCompression({
       hostId,
       scope,
@@ -562,7 +533,6 @@ export async function executeHostTurn(
     deps.setTurnState(hostId, 'idle')
     deps.clearPendingSeq?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'turn_end', usage: loopRes.usage, ...(aborted ? { aborted: true } : {}) })
-    deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
     return {
       ok: !aborted,
@@ -613,6 +583,12 @@ export async function executeHostTurn(
       message: message.slice(0, 4000),
       ...(sideEffects ? { sideEffects: true } : {}),
     })
+    persistWire(
+      errEntry.seq,
+      nowIso,
+      [],
+      latestPartialText.trim().length > 0 ? latestPartialText.trim() : '（本轮执行异常中断）',
+    )
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.setTurnState(hostId, 'error')
     deps.recordFailedTurn?.(hostId, {
@@ -627,11 +603,11 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'entry_appended', entry: errEntry })
     deps.emit(hostId, scope, { type: 'error', message: message.slice(0, 4000) })
     deps.emit(hostId, scope, { type: 'turn_end', aborted: abortController.signal.aborted })
+    deps.taskBridge.invalidateStateBoardCache()
+    const errorBoard = await fetchBoard().catch(() => latestBoardSnapshot)
+    if (errorBoard !== undefined) deps.emit(hostId, scope, { type: 'state_board', board: errorBoard })
     const latestMeta = deps.store.readMeta(hostId) ?? meta
-    deps.emit(hostId, scope, {
-      type: 'summary_updated',
-      summary: await deps.buildSummary(latestMeta),
-    })
+    deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(latestMeta, errorBoard) })
     return {
       ok: false,
       text: message,

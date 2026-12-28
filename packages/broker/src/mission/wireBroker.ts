@@ -15,8 +15,10 @@ import type { BotManager } from '../bot/manager.js'
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { DeviceRuntimeServices } from '../hostAgent/deviceRuntimeServices.js'
+import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
@@ -51,11 +53,11 @@ export interface CreateBrokerMissionRunnerInput {
   logger: Logger
 }
 
-function resolveEngine(raw?: string): EngineName {
+function resolveEngine(raw?: string, fallback: EngineName = DEFAULT_ENGINE): EngineName {
   if (raw !== undefined && (ENGINE_NAMES as readonly string[]).includes(raw)) {
     return raw as EngineName
   }
-  return DEFAULT_ENGINE
+  return fallback
 }
 
 function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
@@ -228,14 +230,49 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         clientProto: 3,
       })) as TaskApplyCopyResponse
     },
+    reconcileBotUiWorkspace: async ({ botId }) => {
+      const botMgr = input.getBotManager()
+      if (botMgr === null) {
+        return {
+          uiValid: false,
+          uiInvalidReason: 'BotManager 未初始化，无法校验 Bot UI 工作区',
+          pagesBroadcast: false,
+          dataBroadcast: false,
+        }
+      }
+      return botMgr.reconcileBotUiWorkspace(botId)
+    },
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
-      const engine = resolveEngine(stageInput.engine)
+      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
+        () => null,
+      )
+      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
+      const ownerBotDefaultEngine =
+        ownerBotId !== undefined
+          ? input.getBotManager()?.listHostedBots().find(b => b.id === ownerBotId)?.defaultEngine
+          : undefined
+      const engine = resolveEngine(stageInput.engine, ownerBotDefaultEngine ?? DEFAULT_ENGINE)
       const initialText = `# ${stageInput.title}\n\n${stageInput.prompt}`
       const trimmedModel = stageInput.model?.trim()
       const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
-      const inspected = await input.getGit()?.inspectDirectory?.(stageInput.projectPath).catch(() => null)
+      const isVerifyStage = stageInput.stageKind === 'verify'
+      const workspaceTarget = stageInput.workspaceTarget ?? 'project'
+      const isDeviceWorkspaceStage = !isVerifyStage && workspaceTarget === 'device_workspace'
+      const isBotUiStage = !isVerifyStage && workspaceTarget === 'bot_ui'
+      const isCrossWorkspaceStage = isDeviceWorkspaceStage || isBotUiStage
+      if (isDeviceWorkspaceStage) {
+        await ensureDeviceWorkspace(input.brokerRoot, input.getGit() ?? undefined)
+      } else if (isBotUiStage) {
+        if (ownerBotId === undefined) {
+          throw new Error('bot_ui 阶段缺少归属 ownerBotId，无法初始化 Bot UI 工作区')
+        }
+        await input.getBotManager()?.ensureBotUiWorkspace(ownerBotId)
+      }
+      const inspected = isCrossWorkspaceStage
+        ? null
+        : await input.getGit()?.inspectDirectory?.(stageInput.projectPath).catch(() => null)
       const isNonGit = inspected?.vcsKind === 'non-git'
       const defaults = isNonGit
         ? await input.getProjectTaskDefaults?.(stageInput.projectPath).catch(() => null)
@@ -244,29 +281,36 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         defaults?.defaultTaskMode === 'copy' || defaults?.defaultTaskMode === 'inplace'
           ? defaults.defaultTaskMode
           : 'inplace'
-      const isVerifyStage = stageInput.stageKind === 'verify'
       const effectiveWorkspaceMode = isVerifyStage
         ? 'auto'
-        : (stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree'))
-      const effectiveFetchRemote = isNonGit ? false : (isVerifyStage ? true : stageInput.fetchRemote)
+        : isCrossWorkspaceStage
+          ? 'inplace'
+          : (stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree'))
+      const effectiveFetchRemote = isNonGit || isCrossWorkspaceStage ? false : stageInput.fetchRemote
+      const effectiveAllowSharedInplace = isCrossWorkspaceStage || stageInput.allowSharedInplace === true
       const baseBody = {
         opId: `mission-${randomUUID().slice(0, 12)}`,
         projectPath: stageInput.projectPath,
         engine,
         workspaceMode: effectiveWorkspaceMode,
         fetchRemote: effectiveFetchRemote,
+        ...(effectiveAllowSharedInplace ? { allowSharedInplace: true } : {}),
         ...(isVerifyStage
           ? { taskIntent: 'explore' as const, recyclePolicy: 'on_stage_done' as const }
-          : {
-              ...(stageInput.autoApplyCopy !== undefined
-                ? { autoApplyCopy: stageInput.autoApplyCopy }
-                : {}),
-              ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
-              ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
-              ...(stageInput.deliveryOverride !== undefined
-                ? { deliveryOverride: stageInput.deliveryOverride }
-                : {}),
-            }),
+          : isDeviceWorkspaceStage
+            ? { taskIntent: 'ops' as const }
+            : isBotUiStage
+              ? {}
+              : {
+                  ...(stageInput.autoApplyCopy !== undefined
+                    ? { autoApplyCopy: stageInput.autoApplyCopy }
+                    : {}),
+                  ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
+                  ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
+                  ...(stageInput.deliveryOverride !== undefined
+                    ? { deliveryOverride: stageInput.deliveryOverride }
+                    : {}),
+                }),
         triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
@@ -282,11 +326,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
-      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
-        () => null,
-      )
       const selfDeviceId = input.selfDeviceId ?? parentMeta?.orchestrator?.deviceId ?? 'local'
-      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
       const ownerBotName =
         parentMeta?.orchestrator?.botName ??
         (ownerBotId !== undefined
@@ -316,6 +356,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       }).catch(() => undefined)
       chat.invalidateChatSummary?.(res.chatId)
       resolveTaskBridge()?.invalidateStateBoardCache()
+      input.getBotManager()?.notifyBoardMutated?.(res.chatId)
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -343,6 +384,15 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const delivery = await readTaskDeliveryState(input.brokerRoot, chatId).catch(() => null)
       const changedFiles = await collectTaskChangedFiles(meta, input.getGit(), input.brokerRoot)
       const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+      const chatMgr = input.getChat()
+      const hostAlive =
+        chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+      const bgCounts =
+        state !== null && hostAlive && meta.closedAt === undefined
+          ? countRunningTasks(state.runningTools, state.turnState)
+          : { runningSubagents: 0, runningBgTasks: 0 }
+      const hasPendingDecision =
+        state !== null && (state.questions.size > 0 || state.pending.size > 0)
       return {
         chatId: meta.chatId,
         title: meta.title ?? meta.chatId,
@@ -354,7 +404,10 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(state !== null ? { lastSeq: state.lastSeq } : {}),
         ...(changedFiles !== undefined ? { changedFiles } : {}),
         turnState: state?.turnState ?? 'idle',
-        lastAssistantText: lastAssistant?.text?.slice(-8000) ?? '',
+        runningSubagents: bgCounts.runningSubagents,
+        runningBgTasks: bgCounts.runningBgTasks,
+        hasPendingDecision,
+        lastAssistantText: lastAssistant?.text?.slice(-64_000) ?? '',
         remoteStatus,
         delivery,
         archived: meta.archived === true,
@@ -370,6 +423,73 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const chat = input.getChat()
       if (chat === null) return
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
+    },
+    scheduleMissionWakeup: async req => {
+      const triggers = resolveTriggers()
+      if (triggers === null) return
+      const when =
+        req.kind === 'timer'
+          ? {
+              kind: 'timer' as const,
+              at: req.fireAt,
+              misfirePolicy: 'fire_immediately' as const,
+            }
+          : {
+              kind: 'task_event' as const,
+              target: { chatId: req.targetChatId! },
+              on: ['completed', 'archived', 'error'] as Array<'completed' | 'archived' | 'error'>,
+            }
+      await triggers
+        .upsertTrigger(
+          {
+            name:
+              req.kind === 'timer'
+                ? `Mission 定时唤醒 (${req.stageId})`
+                : `Mission 锁释放监听 (${req.stageId})`,
+            when,
+            then: {
+              kind: 'wake_mission',
+              missionChatId: req.missionChatId,
+              stageId: req.stageId,
+              ...(req.reason !== undefined ? { reason: req.reason.slice(0, 400) } : {}),
+            },
+            onExpire: 'silent',
+            expiresInHours: 24,
+            ownerChatId: req.missionChatId,
+            category: 'orchestrator',
+            ...(req.idempotencyKey !== undefined ? { idempotencyKey: req.idempotencyKey } : {}),
+          },
+          { origin: 'user' },
+        )
+        .catch(err => {
+          input.logger.warn(
+            `mission scheduleMissionWakeup failed (${req.missionChatId}/${req.stageId}): ${String(err)}`,
+          )
+        })
+    },
+    cancelMissionWakeups: (missionChatId, stageId) => {
+      const triggers = resolveTriggers()
+      if (triggers === null) return
+      if (stageId === undefined) {
+        triggers.cancelTriggers({
+          ownerChatId: missionChatId,
+          category: 'orchestrator',
+          reason: 'Mission 状态变更，自动清理挂起唤醒触发器',
+        })
+        return
+      }
+      for (const item of triggers.store.listPending()) {
+        if (
+          item.ownerChatId === missionChatId &&
+          item.then.kind === 'wake_mission' &&
+          item.then.stageId === stageId
+        ) {
+          triggers.cancelTriggers({
+            triggerId: item.id,
+            reason: `阶段 ${stageId} 唤醒完成或已跳过，自动清理`,
+          })
+        }
+      }
     },
     notifyMissionEvent: ev => {
       void routeMissionNotification(ev, {
@@ -403,6 +523,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     },
     onMissionUpdated: missionChatId => {
       input.getChat()?.invalidateChatSummary?.(missionChatId)
+      input.getBotManager()?.notifyBoardMutated?.(missionChatId)
     },
     onOwnerPlanRecycleReleased: (planChatId, policy) => {
       input.onPlanRecyclePolicyChanged?.(planChatId, policy)
@@ -425,12 +546,18 @@ export function createBrokerMissionService(
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     runner: input.runner,
     getChat: input.getChat,
+    getBotDefaultEngine: botId =>
+      botId !== undefined
+        ? input.getBotManager()?.listHostedBots().find(b => b.id === botId)?.defaultEngine
+        : undefined,
     ...(input.listManagedProjects !== undefined
       ? { listManagedProjects: input.listManagedProjects }
       : {}),
     ...(input.assertBotTargetAllowed !== undefined
       ? { assertBotTargetAllowed: input.assertBotTargetAllowed }
       : {}),
+    isActiveHostedBot: botId =>
+      input.getBotManager()?.listHostedBots().some(b => b.id === botId) ?? false,
     ...(input.onPlanRecyclePolicyChanged !== undefined
       ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
       : {}),

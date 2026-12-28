@@ -109,6 +109,7 @@ export const CHAT_UI = {
   toolRunning: '处理中',
   toolSucceeded: '已完成',
   toolFailed: '失败',
+  toolCancelled: '已结束',
   toolDone: '完成',
   toolExitCode: (code: number): string => `退出码 ${code}`,
   toolSeconds: (seconds: number): string => formatDurationSeconds(seconds),
@@ -185,6 +186,10 @@ export const CHAT_UI = {
     `${used} / ${limit} tokens · 接近上限时会自动压缩`,
   contextLimitUnknown: '上限：未知（模型目录里没有填写上下文上限）',
   contextInput: '输入',
+  contextLastInput: '末步上下文',
+  contextCumulativeInput: (steps?: number): string =>
+    steps !== undefined && steps > 1 ? `本轮累计输入（${steps} 步）` : '本轮累计输入',
+  contextHostUsageNote: '末步上下文与累计输入均按含缓存总输入口径统计（统一 Anthropic / OpenAI）。',
   contextOutput: '输出',
   contextThinking: '思考',
   contextCacheRead: '缓存读取',
@@ -366,7 +371,7 @@ export const CHAT_UI = {
   listFailed: '对话列表读取失败，稍后会重试',
   busy: '对话正在生成，等这一轮结束再发送',
   oldDeviceTitle: '这台设备需要更新',
-  oldDeviceBody: '更新后就能在这里和 Claude、Codex、OpenCode 对话。文件、编辑和终端照常可用。',
+  oldDeviceBody: '更新后就能在这里和 Antigravity、Codex、OpenCode 对话。文件、编辑和终端照常可用。',
   updateTo: (version: string): string => `更新到 ${version}`,
   viewUpdates: '查看版本与更新',
   engineInstalling: '引擎准备中…',
@@ -513,12 +518,6 @@ const ACP_MODE_LABELS: Record<string, string> = {
 
 /** 每个引擎原生权限模式的人话文案（值域来自 protocol `CHAT_ENGINE_MODES`）。 */
 export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
-  claude: {
-    default: '询问',
-    acceptEdits: '自动接受编辑',
-    plan: '只规划',
-    bypassPermissions: '全部放行',
-  },
   codex: {
     'read-only': '只读',
     auto: '自动',
@@ -531,6 +530,7 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
   },
   agy: ACP_MODE_LABELS,
   dsh: { default: '默认（逐项确认）', bypassPermissions: '全部放行' },
+  omo: { 'read-only': '只读', auto: '自动', 'full-access': '完全访问' },
 }
 
 const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
@@ -540,12 +540,6 @@ const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
 
 /** 每个引擎模式的简短说明（用于模式弹出菜单副文案）。 */
 export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
-  claude: {
-    default: '读写文件与命令前逐项询问',
-    acceptEdits: '自动应用编辑，命令仍需确认',
-    plan: '仅分析与制定方案，不修改文件',
-    bypassPermissions: '自动批准工具与命令调用',
-  },
   codex: {
     'read-only': '只读检索与分析，禁止写入',
     auto: '工作区内可写，按需审批命令',
@@ -558,6 +552,7 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
   },
   agy: ACP_MODE_DESCRIPTIONS,
   dsh: { default: '敏感操作逐项确认', bypassPermissions: '自动批准全部工具权限请求' },
+  omo: { 'read-only': '只读分析，禁止修改与写入', auto: '常规工作区操作，高风险确认', 'full-access': '放开全部工具与写入权限' },
 }
 
 /** Task / Worktree 隔离与延迟创建文案。 */

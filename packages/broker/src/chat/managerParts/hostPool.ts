@@ -146,13 +146,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     }
   }
 
-  const deliveryDeps: HostRuntimeDeliveryDeps = {
-    options,
-    logger,
-    now,
-    sendHostMessage,
-    emit,
-  }
+  const deliveryDeps: HostRuntimeDeliveryDeps = { options, logger, now, sendHostMessage, emit, knownTurnStates }
 
   function runtimeFor(chatId: string): ChatRuntime {
     let runtime = runtimes.get(chatId)

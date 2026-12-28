@@ -4,7 +4,11 @@ import {
   botDefinitionSchema,
   botIdSchema,
   botRpcActionSchema,
+  botSetDefaultEngineBodySchema,
+  botSetDefaultEngineResponseSchema,
   type BotDefinition,
+  type BotSetDefaultEngineBody,
+  type BotSetDefaultEngineResponse,
 } from '../../bot.js'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
@@ -74,6 +78,7 @@ export interface UiBotEvtDef<Body> {
 export interface UiBotOps {
   readonly 'bot.rpc': UiBotReqDef<z.infer<typeof uiBotRpcBodySchema>, unknown>
   readonly 'bot.listSummaries': UiBotReqDef<Record<string, never>, UiBotListSummariesResponse>
+  readonly 'bot.setDefaultEngine': UiBotReqDef<BotSetDefaultEngineBody, BotSetDefaultEngineResponse>
   readonly 'bot.event': UiBotEvtDef<UiBotEventBody>
   readonly 'bots.changed': UiBotEvtDef<UiBotsChangedBody>
 }
@@ -90,6 +95,12 @@ export const uiBotOps: UiBotOps = {
     direction: 'browser->gateway',
     body: emptyObjectSchema,
     response: uiBotListSummariesResponseSchema,
+  },
+  'bot.setDefaultEngine': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: botSetDefaultEngineBodySchema,
+    response: botSetDefaultEngineResponseSchema,
   },
   'bot.event': {
     kind: 'evt',

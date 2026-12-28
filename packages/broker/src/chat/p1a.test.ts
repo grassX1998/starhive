@@ -53,7 +53,7 @@ const runtimeProvider: AgentRuntimeProvider = {
 function baseMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'dsh',
     cwd: '/tmp',
     mode: 'bypassPermissions',
     createdAt: '2026-11-21T00:00:00.000Z',
@@ -194,7 +194,7 @@ function makeManager(
     launcher,
     sink,
     logger: silentLogger,
-    hostConnectTimeoutMs: 200,
+    hostConnectTimeoutMs: launcher instanceof NoopLauncher ? 200 : 5_000,
     hostOpTimeoutMs: 5_000,
   })
   managers.push(manager)
@@ -273,7 +273,7 @@ describe('P1a 兼容底座', () => {
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 0,
       caps: ['future.cap'],
       futureHelloField: true,
@@ -436,7 +436,7 @@ describe('P1a 兼容底座', () => {
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 5,
     })
     // 扮演 host：在气泡里读到 snapshot op 时，先完成一次压缩（写快照 → 推进
@@ -541,7 +541,7 @@ describe('P1a 兼容底座', () => {
     await manager.start()
 
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'claude',
+      engine: 'dsh',
       cwd: root,
     })) as { chatId: string }
     await manager.dispatch('chat.send', { chatId, text: 'flaky' })

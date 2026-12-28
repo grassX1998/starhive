@@ -2305,5 +2305,180 @@ html[data-desktop-platform='darwin'] .login {
   position: relative;
   padding-top: 36px;
 }
+
+/* 设备资源占用紧凑条（桌面端侧栏 / 节点概览 / 移动端复用基础层） */
+.dev-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.dev-metrics.is-empty {
+  font-size: 11px;
+  color: var(--faint, var(--muted));
+  line-height: 1.3;
+}
+.dev-metrics-placeholder {
+  font-variant-numeric: tabular-nums;
+}
+.dev-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  min-width: 0;
+}
+.dev-metric-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dev-metric-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  min-width: 0;
+}
+.dev-metric-lbl {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-metric-val {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--text);
+  flex: none;
+}
+.dev-metric-bar {
+  height: 2px;
+  border-radius: 999px;
+  background: var(--bar);
+  margin-top: 3px;
+  overflow: hidden;
+}
+.dev-metric-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--run, #2563eb);
+  transition: width 160ms ease;
+}
+.dev-metric-cell.is-warn .dev-metric-val,
+.dev-metrics-extra-row.is-warn .dev-metrics-extra-vals strong {
+  color: var(--warn);
+}
+.dev-metric-cell.is-warn .dev-metric-bar i,
+.dev-metrics-extra-row.is-warn .dev-metric-bar i {
+  background: var(--warn-dot, var(--warn));
+}
+.dev-metric-cell.is-danger .dev-metric-val,
+.dev-metrics-extra-row.is-danger .dev-metrics-extra-vals strong {
+  color: var(--err);
+}
+.dev-metric-cell.is-danger .dev-metric-bar i,
+.dev-metrics-extra-row.is-danger .dev-metric-bar i {
+  background: var(--err-dot, var(--err));
+}
+.dev-metric-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-metrics--sidebar {
+  margin-top: 5px;
+}
+.dev-metrics--overview {
+  margin-top: 8px;
+}
+.dev-metrics--overview .dev-metrics-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 8px;
+}
+.dev-metrics--overview .dev-metric-cell {
+  flex: 1 1 136px;
+  min-width: 120px;
+  max-width: 220px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+}
+.dev-metrics--overview .dev-metric-head {
+  font-size: 11.5px;
+}
+.dev-metrics--overview .dev-metric-bar {
+  height: 3px;
+  margin-top: 4px;
+}
+.dev-metrics-extra-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.dev-metrics-extra-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.dev-metrics-extra-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+}
+.dev-metrics-extra-row {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dev-metrics-extra-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.dev-metrics-extra-mount {
+  color: var(--text);
+  font-family: var(--mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dev-metrics-extra-vals {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.dev-metrics-extra-vals strong {
+  font-weight: 600;
+  color: var(--text);
+}
 }
 

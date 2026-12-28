@@ -495,10 +495,7 @@
     letter-spacing: 1px;
   }
 
-  .rowMenu {
-    position: absolute;
-    right: 0;
-    top: calc(100% + 4px);
+  .rowMenuFloating {
     min-width: 112px;
     padding: 4px;
     border-radius: 8px;
@@ -508,7 +505,6 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    z-index: 30;
   }
 
   .rowMenuItem {

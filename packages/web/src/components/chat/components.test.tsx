@@ -166,12 +166,109 @@ describe('ApprovalBar', () => {
       ['med-1', 'reject'],
     ])
   })
+
+  const mediumAllChoicesReq: Extract<ChatEvent, { type: 'approval_req' }> = {
+    type: 'approval_req',
+    requestId: 'guard-1',
+    kind: 'command',
+    tool: 'bash',
+    summary: '运行单元测试',
+    command: 'pnpm test',
+    choices: ['once', 'session', 'reject'],
+  }
+
+  it.each([
+    ['display: none 祖先（保活隐藏工作区）', { style: { display: 'none' as const } }],
+    ['visibility: hidden 祖先', { style: { visibility: 'hidden' as const } }],
+    ['opacity: 0 祖先', { style: { opacity: '0' } }],
+    ['hidden 属性祖先', { hidden: true }],
+    ['aria-hidden="true" 祖先', { 'aria-hidden': 'true' as const }],
+  ])('容器位于 %s 中时不响应 Y/A/N，恢复可见后正常生效', (_label, wrapperProps) => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { rerender } = render(
+      <div {...wrapperProps}>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </div>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    rerender(
+      <div>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </div>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    expect(onDecide).toHaveBeenCalledWith('guard-1', 'once')
+  })
+
+  it('原生 checkVisibility 返回 false 或真实布局引擎下零几何尺寸时拦截快捷键', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { container } = render(
+      <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />,
+    )
+    const bar = container.querySelector<HTMLDivElement>('.capprove')
+    expect(bar).not.toBeNull()
+
+    const checkVisibility = vi.fn(() => false)
+    Object.defineProperty(bar, 'checkVisibility', { configurable: true, value: checkVisibility })
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    expect(checkVisibility).toHaveBeenCalledWith({ checkOpacity: true, checkVisibilityCSS: true })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    checkVisibility.mockReturnValue(true)
+    const rootRectSpy = vi
+      .spyOn(document.documentElement, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 1280, 720))
+    try {
+      // jsdom 中未覆写 getClientRects 时长度为 0，真实布局引擎分支应拦截
+      fireEvent.keyDown(window, { code: 'KeyA' })
+      expect(onDecide).not.toHaveBeenCalled()
+    } finally {
+      rootRectSpy.mockRestore()
+    }
+  })
+
+  it('可见模态框打开或事件已被 defaultPrevented 消费时拦截快捷键，隐藏模态框不误伤', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const { rerender } = render(
+      <>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+        <div role="dialog" aria-modal="true">
+          前景弹窗
+        </div>
+      </>,
+    )
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    // 隐藏态模态框不应阻断当前可见 ApprovalBar
+    rerender(
+      <>
+        <ApprovalBar approvals={[{ request: mediumAllChoicesReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+        <div role="dialog" aria-modal="true" style={{ display: 'none' }}>
+          隐藏弹窗
+        </div>
+      </>,
+    )
+    const consumedEvent = new KeyboardEvent('keydown', { code: 'KeyY', cancelable: true })
+    consumedEvent.preventDefault()
+    window.dispatchEvent(consumedEvent)
+    expect(onDecide).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide).toHaveBeenCalledWith('guard-1', 'reject')
+  })
 })
 
 describe('ChatComposer', () => {
   function renderComposer(overrides: Partial<Parameters<typeof ChatComposer>[0]> = {}) {
     const props = {
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       mode: 'bypassPermissions' as const,
       modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const,
       busy: false,
@@ -312,7 +409,7 @@ describe('ChatComposer', () => {
     window.localStorage.clear()
     const draftKey = 'd-1:chat-draft-1'
     const baseProps = {
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       mode: 'bypassPermissions' as const,
       modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] as const,
       busy: false,
@@ -343,7 +440,7 @@ describe('ChatComposer', () => {
 
 describe('ChatView / MessageList', () => {
   it('断线时显示断线条，审批条仍可见但按钮禁用', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'plan' })
     state.approvals = [{ request, status: 'pending' }]
     render(
       <ChatView
@@ -418,7 +515,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('长对话默认窗口化只渲染最新的若干条，往上滚动或点击可渐进加载更早记录', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'claude', mode: 'default' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'long-chat', engine: 'agy', mode: 'default' })
     state.items = Array.from({ length: 65 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
@@ -459,7 +556,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('往上滚动到顶部附近自动触发服务端更早历史分页加载（hasMoreHistory）', () => {
-    const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'claude', mode: 'default' })
+    const state = createChatState({ deviceId: 'd-1', chatId: 'scroll-chat', engine: 'agy', mode: 'default' })
     state.items = Array.from({ length: 8 }, (_, index) => ({
       kind: 'user' as const,
       id: `u-${index}`,
@@ -497,7 +594,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('batch-events 合并连续 text_delta 与同 blockId reasoning_delta 并保持最新 seq', () => {
-    const initial = createChatState({ deviceId: 'd-1', chatId: 'batch-1', engine: 'claude', mode: 'default' })
+    const initial = createChatState({ deviceId: 'd-1', chatId: 'batch-1', engine: 'agy', mode: 'default' })
     const next = chatReducer(initial, {
       type: 'batch-events',
       events: [
@@ -557,7 +654,7 @@ describe('ChatView / MessageList', () => {
       const baseMs = Date.parse('2026-11-25T12:00:00.000Z')
       vi.setSystemTime(baseMs)
 
-      let state = createChatState({ deviceId: 'd-1', chatId: 'time-chat', engine: 'claude', mode: 'default' })
+      let state = createChatState({ deviceId: 'd-1', chatId: 'time-chat', engine: 'agy', mode: 'default' })
       state = chatReducer(state, {
         type: 'event',
         seq: 1,
@@ -604,7 +701,7 @@ describe('ChatView / MessageList', () => {
   })
 
   it('空白助手消息既不入流也不渲染孤立时间戳，且不打断工具聚合', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'empty-asst', engine: 'claude', mode: 'default' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'empty-asst', engine: 'agy', mode: 'default' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,

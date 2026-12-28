@@ -23,6 +23,7 @@ import {
   heartbeatBodySchema,
   helloBodySchema,
   helloResponseSchema,
+  metricsUpdateBodySchema,
   sessionCreateBodySchema,
   sessionCreateResponseSchema,
   sessionKillBodySchema,
@@ -199,6 +200,11 @@ export const brokerCoreOps = {
     kind: 'evt',
     direction: 'broker->gateway',
     body: enginesStatusBodySchema,
+  },
+  'metrics.update': {
+    kind: 'evt',
+    direction: 'broker->gateway',
+    body: metricsUpdateBodySchema,
   },
   'agentConfig.applied': {
     kind: 'evt',

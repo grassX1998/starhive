@@ -29,13 +29,9 @@ export const ENGINES: readonly ManagedEngine[] = MANAGED_ENGINES
 
 export const ALL_ENGINES: readonly EngineName[] = ENGINE_NAMES
 
-export const ENGINE_LABEL: Record<ChatEngine, string> = {
-  agy: AGENT_PLUGIN_BY_ID.agy.label,
-  claude: AGENT_PLUGIN_BY_ID.claude.label,
-  codex: AGENT_PLUGIN_BY_ID.codex.label,
-  opencode: AGENT_PLUGIN_BY_ID.opencode.label,
-  dsh: AGENT_PLUGIN_BY_ID.dsh.label,
-}
+export const ENGINE_LABEL: Record<ChatEngine, string> = Object.fromEntries(
+  ENGINE_NAMES.map(engine => [engine, AGENT_PLUGIN_BY_ID[engine].label]),
+) as Record<ChatEngine, string>
 
 /** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
 export const MODEL_ALIASES: readonly string[] = [
@@ -313,13 +309,9 @@ export function withNewItem(
   scope: Scope,
   id: string,
 ): AgentConfig {
-  const engines: EngineUseMap = {
-    claude: { enabled: true },
-    codex: { enabled: true },
-    opencode: { enabled: true },
-    dsh: { enabled: true },
-    agy: { enabled: true },
-  }
+  const engines = Object.fromEntries(
+    ENGINE_NAMES.map(engine => [engine, { enabled: true }]),
+  ) as EngineUseMap
   let item: AgentItem
   if (kind === 'skill') {
     item = { id, name: id, description: '', body: '', files: [], engines }

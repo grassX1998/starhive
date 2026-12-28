@@ -2,14 +2,16 @@ import {
   AGENT_CONFIG_ITEM_KINDS,
   ENGINE_COMPAT_LEVELS,
   ENGINE_COMPAT_REASONS,
+  getAgentPlugin,
   pluginCompat,
   type AgentConfigItemKind,
   type EngineCompatLevel,
   type EngineCompatReason,
   type EngineCompatResult,
+  type EngineNpmDistTag,
 } from '../agentPlugins/index.js'
 import type { ChatEngine } from '../chat.js'
-import { MANAGED_ENGINES, type ManagedEngine } from '../engines.js'
+import { MANAGED_ENGINES, type EngineName, type ManagedEngine } from '../engines.js'
 import type {
   AgentConfig,
   EngineAuthConfig,
@@ -170,4 +172,36 @@ export function pruneSystemEngineDevices(
     result[engine] = Object.keys(devices).length > 0 ? { ...rest, devices } : rest
   }
   return result
+}
+
+/** 判断某引擎是否在全局自动热更新开启时默认纳入（由插件声明 `lifecycle.autoUpdateDefault` 派生）。 */
+export function isDefaultAutoUpdateEngine(engine: EngineName): boolean {
+  return getAgentPlugin(engine).lifecycle.autoUpdateDefault === true
+}
+
+/** 解析某引擎的 npm distTag 通道（按插件显式配置 → 插件默认 distTag → undefined）。 */
+export function resolveEngineAutoUpdateDistTag(
+  config: Pick<AgentConfig, 'engineAutoUpdate'>,
+  engine: EngineName,
+): EngineNpmDistTag | undefined {
+  const spec = getAgentPlugin(engine).lifecycle.npmPackage
+  if (spec === undefined) return undefined
+  const configured = config.engineAutoUpdate?.byEngine?.[engine]?.distTag
+  if (configured !== undefined && spec.distTags.includes(configured)) {
+    return configured
+  }
+  return spec.defaultDistTag
+}
+
+/** 某 Agent 插件是否启用了版本自动热更新（按插件显式覆盖 → 全局总开关开启时默认启用 autoUpdateDefault 插件 → false）。 */
+export function isEngineAutoUpdateEnabled(
+  config: Pick<AgentConfig, 'engineAutoUpdate'>,
+  engine: EngineName,
+): boolean {
+  const autoUpdate = config.engineAutoUpdate
+  if (autoUpdate === undefined) return false
+  const explicit = autoUpdate.byEngine?.[engine]?.enabled
+  if (explicit !== undefined) return explicit
+  if (!autoUpdate.enabled) return false
+  return isDefaultAutoUpdateEngine(engine)
 }

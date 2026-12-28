@@ -130,7 +130,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
         name: 'rogue',
         enabled: true,
         trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'plan', engine: 'agy', promptTemplate: 'x' },
       }),
     ).toThrow(/白名单/)
 
@@ -216,7 +216,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       projectPath: '/workspace/app-a',
       title: 'Fix bug',
       prompt: 'Details here',
-      engine: 'claude',
+      engine: 'agy',
       model: 'claude-sonnet-4',
     })
 
@@ -436,7 +436,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     const meta: ChatMeta = {
       chatId: 'local-1',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: '/wt/1',
       projectPath: '/workspace/local',
@@ -471,7 +471,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       chatId,
       kind: 'task',
       title,
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: `${root}/${chatId}`,
       projectPath: proj,

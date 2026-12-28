@@ -366,7 +366,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
       interruptForSend: () => this.interruptForSend(),
       noteCurrentModel: (model, emit) => this.noteCurrentModel(model, emit),
       scheduleCatalogRefresh: () => this.scheduleCatalogRefresh(),
-      emit: event => this.queue.push(event),
+      emit: event => this.redactionGuard.emit(event),
     }
   }
 
@@ -484,25 +484,29 @@ class OpencodeEngineAdapter implements EngineAdapter {
     try {
       await this.interrupt()
     } catch (error) {
-      await idle.catch(() => undefined)
+      idle.cancel()
       throw error
     }
-    await idle
+    await idle.promise
   }
 
-  private waitForIdle(timeoutMs = 30_000): Promise<void> {
-    if (this.activeTurn === null) return Promise.resolve()
-    return new Promise((resolve, reject) => {
+  private waitForIdle(timeoutMs = 30_000): { promise: Promise<void>; cancel: () => void } {
+    if (this.activeTurn === null) return { promise: Promise.resolve(), cancel: () => undefined }
+    let cancel = (): void => undefined
+    const promise = new Promise<void>((resolve, reject) => {
+      const done = (): void => { clearTimeout(timer); resolve() }
       const timer = setTimeout(() => {
         this.idleWaiters = this.idleWaiters.filter(item => item !== done)
         reject(new Error('等待 OpenCode 空闲超时'))
       }, timeoutMs)
-      const done = (): void => {
+      cancel = (): void => {
         clearTimeout(timer)
+        this.idleWaiters = this.idleWaiters.filter(item => item !== done)
         resolve()
       }
       this.idleWaiters.push(done)
     })
+    return { promise, cancel }
   }
 
   private resolveIdleWaiters(): void {
@@ -539,7 +543,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     this.legacyPlaceholderTitle = false
     if (title === this.lastEmittedTitle) return
     this.lastEmittedTitle = title
-    this.queue.push({ type: 'title', title })
+    this.redactionGuard.emit({ type: 'title', title })
   }
 
   private triggerTitleGeneration(): void {
@@ -597,7 +601,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (turn === null) return
     this.activeTurn = null
     this.resolveIdleWaiters()
-    if (turn.text.length > 0) this.queue.push({ type: 'assistant_message', text: turn.text })
+    if (turn.text.length > 0) this.redactionGuard.emit({ type: 'assistant_message', text: turn.text })
     this.queue.push({
       type: 'turn_finished',
       turnId: turn.id,
@@ -617,14 +621,14 @@ class OpencodeEngineAdapter implements EngineAdapter {
     message: string,
   ): void {
     if (this.activeTurn === null) return
-    this.queue.push({ type: 'error', kind, message: this.http.redactText(message) })
+    this.redactionGuard.emit({ type: 'error', kind, message })
     this.finishTurn(state)
   }
 
   private failNetwork(message: string): void {
     if (this.networkErrorEmitted) return
     this.networkErrorEmitted = true
-    this.queue.push({ type: 'error', kind: 'network', message: this.http.redactText(message) })
+    this.redactionGuard.emit({ type: 'error', kind: 'network', message })
     this.finishTurn('failed')
   }
 

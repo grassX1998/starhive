@@ -11,7 +11,7 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { readChatMeta, writeChatMeta } from '../chat/log.js'
+import { appendChatEvent, ensureChatDir, readChatMeta, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
@@ -330,7 +330,7 @@ describe('Scenario Bot task callback routing', () => {
       os: 'linux',
       arch: 'x64',
       lastSeenAt: new Date().toISOString(),
-      tools: { claude: false, codex: false, agy: true },
+      tools: { codex: false, agy: true },
     }
     const peerPool: HostRemotePeerPool = {
       listSummaries: () => [nasSummary],
@@ -517,7 +517,7 @@ describe('Scenario Bot task callback routing', () => {
       os: 'linux',
       arch: 'x64',
       lastSeenAt: new Date().toISOString(),
-      tools: { claude: true, codex: false, agy: false },
+      tools: { codex: false, agy: false },
     }
     const peerPool: HostRemotePeerPool = {
       listSummaries: () => [remoteSummary],
@@ -715,5 +715,81 @@ describe('Scenario Bot task callback routing', () => {
       manager.dispose()
       deviceHost.stop()
     }
+  })
+
+  it('BotManager.onChatEvent 对 interrupted 不误发 completed，且对活跃后台任务执行有效空闲门控与 tool_call 归零补发', async () => {
+    const rootDir = makeTempDir('starhive-bot-effective-idle-')
+    const chatId = 't-bot-eff-idle'
+    await ensureChatDir(rootDir, chatId)
+    await writeChatMeta(rootDir, {
+      chatId,
+      engine: 'agy',
+      cwd: '/repo/demo',
+      projectPath: '/repo/demo',
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '有效空闲路由测试',
+      createdAt: '2026-12-28T01:00:00.000Z',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(rootDir, chatId, 1, {
+      type: 'tool_call',
+      id: 'sub-9',
+      name: 'invoke_subagent',
+      status: 'running',
+      summary: '运行子代理',
+    })
+    await appendChatEvent(rootDir, chatId, 2, { type: 'turn_state', state: 'idle' })
+
+    const signals: Array<{ chatId: string; event: string }> = []
+    const manager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-a',
+      hostname: 'node-a',
+      registry: { getBot: () => undefined, listBots: () => [] } as never,
+      getLocalTaskBridge: () => null,
+      getLocalTriggers: () =>
+        ({
+          onTaskSignal: vi.fn(async (sig: { chatId: string; event: string }) => {
+            signals.push(sig)
+            return 1
+          }),
+        }) as never,
+      getPeerPool: () => null,
+    })
+
+    // 1) interrupted -> 映射为 error，严禁误发 completed
+    await manager.onChatEvent({
+      chatId,
+      seq: 1,
+      event: { type: 'turn_state', state: 'interrupted', reason: 'host_restart' },
+    })
+    expect(signals).toEqual([{ chatId, event: 'error' }])
+
+    // 2) idle 期间有活跃后台 subagent -> 不发 completed
+    await manager.onChatEvent({ chatId, seq: 2, event: { type: 'turn_state', state: 'idle' } })
+    expect(signals).toEqual([{ chatId, event: 'error' }])
+
+    // 3) subagent tool_call 终态归零且主 turn 为 idle -> 补发 completed
+    await appendChatEvent(rootDir, chatId, 3, {
+      type: 'tool_call',
+      id: 'sub-9',
+      name: 'invoke_subagent',
+      status: 'succeeded',
+      summary: '子代理完成',
+    })
+    await manager.onChatEvent({
+      chatId,
+      seq: 3,
+      event: { type: 'tool_call', id: 'sub-9', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    expect(signals).toEqual([
+      { chatId, event: 'error' },
+      { chatId, event: 'completed' },
+    ])
   })
 })

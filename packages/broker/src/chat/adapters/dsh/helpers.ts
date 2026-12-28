@@ -63,7 +63,22 @@ const UNSAFE_WIN_ARG_CTRL_RE = /[\r\n\0]/
 export interface DshActiveTurn {
   turnId: string
   text: string
+  /** 当前轮发给 `session/prompt` 的原始载荷块（零副作用阶段原样重发）。 */
+  promptBlocks: Array<Record<string, unknown>>
+  /** 本轮是否已出现任何工具调用。 */
+  hasToolActivity: boolean
+  /** 本轮是否已输出过实质助手消息。 */
+  hasEmittedAssistantMessage?: boolean
   promptGen: number
+  /** 本轮已触发的自动重试/续跑次数。 */
+  autoRetryCount: number
+  /** 自动重试退避等待中的取消控制器；interrupt / steer / close 时立即中止。 */
+  retryAbort?: AbortController
+  /** steer 写入窗口内，旧世代若抢先结算则暂存结果，写入失败回退时补发收尾。 */
+  steerWindow?: {
+    prevGen: number
+    outcome?: { result: unknown; error: Error | undefined }
+  }
 }
 
 export interface DshSpawnSpec {

@@ -221,30 +221,26 @@ export const agentConfigModelTestBodySchema = z
   .strict()
 
 /** 单协议连通测试明细（区分 Anthropic Messages / OpenAI Responses / OpenAI Chat）。 */
-export const agentConfigModelTestCheckSchema = z
-  .object({
-    protocol: modelProtocolSchema,
-    model: nonEmptyStringSchema.max(200),
-    ok: z.boolean(),
-    status: z.number().int().nonnegative().optional(),
-    latencyMs: z.number().int().nonnegative().optional(),
-    kind: chatErrorKindSchema.optional(),
-    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-  })
-  .strict()
+export const agentConfigModelTestCheckSchema = z.object({
+  protocol: modelProtocolSchema,
+  model: nonEmptyStringSchema.max(200),
+  ok: z.boolean(),
+  status: z.number().int().nonnegative().optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  kind: chatErrorKindSchema.optional(),
+  message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+})
 
 export type AgentConfigModelTestCheck = z.infer<typeof agentConfigModelTestCheckSchema>
 
 /** 脱敏的连通测试结果；不借用通用 exec 通道。 */
-export const agentConfigModelTestResponseSchema = z
-  .object({
-    ok: z.boolean(),
-    kind: chatErrorKindSchema.optional(),
-    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    latencyMs: z.number().int().nonnegative().optional(),
-    checks: z.array(agentConfigModelTestCheckSchema).max(8).optional(),
-  })
-  .strict()
+export const agentConfigModelTestResponseSchema = z.object({
+  ok: z.boolean(),
+  kind: chatErrorKindSchema.optional(),
+  message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  checks: z.array(agentConfigModelTestCheckSchema).max(8).optional(),
+})
 
 export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestResponseSchema>
 

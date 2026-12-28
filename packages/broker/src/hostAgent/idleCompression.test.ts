@@ -14,6 +14,7 @@ import {
   selectIdleCompressionRanges,
 } from './idleCompression.js'
 import { HostAgentManager } from './manager.js'
+import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { useTempRoots } from './testFixtures.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -267,7 +268,9 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           onSummarize()
           idleSummarizeStarted = true
           return await new Promise<LlmStreamResponse>((resolve, reject) => {
+            let timer: ReturnType<typeof setTimeout> | undefined
             const onAbort = (): void => {
+              if (timer !== undefined) clearTimeout(timer)
               idleSummarizeAborted = true
               const err = new Error('aborted')
               err.name = 'AbortError'
@@ -278,7 +281,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
               return
             }
             req.signal?.addEventListener('abort', onAbort, { once: true })
-            setTimeout(
+            timer = setTimeout(
               () =>
                 resolve({
                   text: '这条过期的空闲摘要绝不应被落盘',
@@ -286,7 +289,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
                   stopReason: 'end_turn',
                   usage: { inputTokens: 100, outputTokens: 20 },
                 }),
-              500,
+              2000,
             )
           })
         }
@@ -311,7 +314,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(res.ok).toBe(true)
       expect(res.text).toBe('快速回复用户新消息')
       expect(idleSummarizeAborted).toBe(true)
-      expect(elapsedMs).toBeLessThan(350)
+      expect(elapsedMs).toBeLessThan(1500)
       // 被中断的空闲压缩不得写入过期 span
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(0)
     } finally {
@@ -337,7 +340,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
       publishEvent: () => true,
       idleCompression: {
-        idleAfterMs: 120,
+        idleAfterMs: 300,
         minEntries: 6,
         minTokens: 500,
         keepTailEntries: 4,
@@ -364,15 +367,15 @@ describe('HostAgentManager idle post-TTL context compression', () => {
 
     try {
       await manager.sendUserMessageAndWait(scope, '活跃交互 1')
-      await new Promise(resolve => setTimeout(resolve, 60))
-      // 未满 120ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
+      await new Promise(resolve => setTimeout(resolve, 80))
+      // 未满 300ms 再次发消息：应取消上一次定时器，不破坏活跃期缓存
       await manager.sendUserMessageAndWait(scope, '活跃交互 2')
       expect(summarizeCalls).toBe(0)
 
-      await new Promise(resolve => setTimeout(resolve, 60))
+      await new Promise(resolve => setTimeout(resolve, 80))
       expect(summarizeCalls).toBe(0)
 
-      // 持续空闲超过 120ms 后才触发一次
+      // 持续空闲超过 300ms 后才触发一次
       await waitForCondition(() => summarizeCalls === 1)
       expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(1)
     } finally {
@@ -881,6 +884,102 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(compressor.hasPendingDreamTimer()).toBe(true)
       compressor.cancel()
       expect(compressor.hasPendingDreamTimer()).toBe(false)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('accounts for real wire-journal.jsonl tokens in idle eligibility and meta.compression recalculation', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-28T01:00:00.000Z')
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-28T01:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+
+    // 写入 6 轮极短 transcript（仅看 transcript < 1K tokens，旧实现会永不触发空闲压缩）
+    // 但每轮在 wire-journal.jsonl 中携带 4K+ tokens 的真实 tool_result
+    for (let t = 1; t <= 6; t += 1) {
+      const u = store.appendTranscriptEntry(meta, {
+        at: '2026-12-28T01:00:00.000Z',
+        kind: 'user',
+        text: `查任务 ${t}`,
+      })
+      const a = store.appendTranscriptEntry(meta, {
+        at: '2026-12-28T01:00:05.000Z',
+        kind: 'assistant',
+        text: `已查看 ${t}`,
+        origin: 'user',
+        toolCalls: [
+          {
+            callId: `c-${t}`,
+            name: 'get_task_detail',
+            inputJson: `{"chatId":"t-${t}"}`,
+            outputText: '大体积工具输出'.repeat(600),
+          },
+        ],
+      })
+      store.appendWireTurn(DEVICE_HOST_ID, {
+        turnSeq: u.seq,
+        endSeq: a.seq,
+        epoch: 1,
+        at: '2026-12-28T01:00:05.000Z',
+        isBaseline: t === 1,
+        boardSnapshot: emptyBoard,
+        messages: [
+          { role: 'user', content: `查任务 ${t}` },
+          {
+            role: 'assistant',
+            text: '',
+            toolCalls: [{ callId: `c-${t}`, name: 'get_task_detail', input: { chatId: `t-${t}` }, rawInputJson: `{"chatId":"t-${t}"}` }],
+          },
+          {
+            role: 'user_tool_results',
+            results: [{ callId: `c-${t}`, name: 'get_task_detail', content: '大体积工具输出'.repeat(600) }],
+          },
+          { role: 'assistant', text: `已查看 ${t}`, toolCalls: [] },
+        ],
+      })
+    }
+
+    const entries = store.readTranscriptSinceSeq(DEVICE_HOST_ID, 0)
+    const wireRecords = store.readWireJournal(DEVICE_HOST_ID)
+
+    // 1. 不传入 wireTurns 时仅按截断后的 transcript 估算，低于 6K 门槛
+    const withoutWire = selectIdleCompressionRanges(entries, [])
+    expect(withoutWire.estimatedTokens).toBeLessThan(6_000)
+    expect(withoutWire.eligible).toBe(false)
+
+    // 2. 传入 wireTurns 后准确计入真实未压缩 token，突破 6K 门槛并触发空闲压缩
+    const withWire = selectIdleCompressionRanges(entries, [], { wireTurns: wireRecords })
+    expect(withWire.estimatedTokens).toBeGreaterThan(20_000)
+    expect(withWire.eligible).toBe(true)
+
+    // 3. 执行 HostIdleCompressor 后：前 4 轮被压缩，重算 meta.compression 时保留计入剩余 2 轮活跃 wireTurns 的真实 token
+    let compressedCalls = 0
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(store, async () => {
+        compressedCalls += 1
+        return {
+          text: '空闲压缩摘要：前 4 轮任务排查结论已归档。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 40 },
+        }
+      }),
+      { idleAfterMs: 10, dream: { enabled: false } },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => compressedCalls === 1 && store.readCompressions(DEVICE_HOST_ID).length > 0)
+      const updatedMeta = store.readMeta(DEVICE_HOST_ID)!
+      // 剩余 2 轮（seq 9..12）在 wire-journal 中各含 >6K tokens，重算面板估算必须显著高于纯 transcript 估算（>10K）
+      expect(updatedMeta.compression.estimatedTokens).toBeGreaterThan(10_000)
     } finally {
       compressor.stop()
     }

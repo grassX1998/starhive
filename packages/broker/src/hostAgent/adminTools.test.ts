@@ -218,11 +218,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     )
 
     // 校验重复注册返回 alreadyRegistered=true 且未重复创建初始 commit
-    expect(turnRes.text).toContain('"alreadyRegistered": true')
-    expect(turnRes.text).toContain('"gitInitialized": false')
-    expect(turnRes.text).toContain('"createdInitialCommit": false')
-    expect(turnRes.text).toContain('"name": "Demo 应用"')
-    expect(turnRes.text).toContain('"isGitRepo": true')
+    expect(turnRes.text).toContain('"alreadyRegistered":true')
+    expect(turnRes.text).toContain('"gitInitialized":false')
+    expect(turnRes.text).toContain('"createdInitialCommit":false')
+    expect(turnRes.text).toContain('"name":"Demo 应用"')
+    expect(turnRes.text).toContain('"isGitRepo":true')
 
     // 验证两仓库均已有初始 commit，且真实 git worktree add 可立即成功
     const commitCount = (await execFileAsync('git', ['rev-list', '--count', 'HEAD'], { cwd: realProjectDir }))
@@ -253,7 +253,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       name: '每日巡检',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查健康度' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查健康度' },
     })
     expect(cronJob.name).toBe('每日巡检')
     expect(
@@ -397,14 +397,14 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         id: string
         ref?: string
         autoSyncIntervalMin?: number
-        defaultEngines: { claude: { enabled: boolean }; codex: { enabled: boolean } }
+        defaultEngines: { opencode: { enabled: boolean }; codex: { enabled: boolean } }
         lastSync?: { skillCount: number }
       }
     }
     expect(upsert2Body.created).toBe(false)
     expect(upsert2Body.source.ref).toBe('release')
     expect(upsert2Body.source.autoSyncIntervalMin).toBeUndefined()
-    expect(upsert2Body.source.defaultEngines.claude.enabled).toBe(true)
+    expect(upsert2Body.source.defaultEngines.opencode.enabled).toBe(true)
     expect(upsert2Body.source.defaultEngines.codex.enabled).toBe(false)
     expect(upsert2Body.source.lastSync?.skillCount).toBe(1)
 

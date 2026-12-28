@@ -192,7 +192,6 @@ export class HostSendAndControlOps {
               id: messageId,
               nativeSession,
               generation,
-              ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
               ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
             }
             this.ctx.events.setAnchor(messageId, recordedAnchor)

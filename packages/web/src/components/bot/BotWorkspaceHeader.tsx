@@ -60,7 +60,7 @@ export function BotWorkspaceHeader(props: BotWorkspaceHeaderProps): ReactNode {
           {!sidebarVisible ? (
             <button
               type="button"
-              className="ibtn"
+              className="ib"
               aria-label="展开侧栏"
               onClick={onShowSidebar}
             >

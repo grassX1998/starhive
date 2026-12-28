@@ -196,7 +196,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         hostname: 'MyMac',
         status: 'online',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
           opencode: { status: 'missing' },
         },
@@ -277,7 +276,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         hostname: 'MyMac',
         status: 'online',
         engines: {
-          claude: { status: 'missing' },
           codex: { status: 'missing' },
           opencode: { status: 'missing' },
         },
@@ -342,7 +340,11 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       deviceId: 'root-node',
       hostname: 'Root',
       status: 'online',
-      tools: { claude: false, codex: false },
+      tools: { codex: false },
+      engines: {
+        codex: { status: 'missing' },
+        opencode: { status: 'missing' },
+      },
     })
     const onToast = vi.fn()
     const baseOverviewProps = {
@@ -421,7 +423,12 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       deviceId: 'root-node',
       hostname: 'Root',
       status: 'online',
-      tools: { claude: true, codex: false },
+      tools: { codex: false, agy: true },
+      engines: {
+        codex: { status: 'missing' },
+        opencode: { status: 'missing' },
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+      },
     })
     const readyProjects = [{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]
     rerender(

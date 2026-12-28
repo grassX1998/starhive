@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import type { ChatAttachment } from '@starhive/protocol'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import {
   delegationBadgeLabel,
@@ -14,29 +15,209 @@ import {
   parseSendMessageTool,
   sendMessageBadgeLabel,
 } from '../components/chat/sendMessageTool'
-import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
+import { StepsToolCard } from '../components/chat/StepsToolCard'
+import { isStepsToolItem } from '../components/chat/stepsTool'
+import { CHAT_UI, DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
+import { Icon } from '../icons'
+import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../layout'
 import type { ChatItem } from '../state/chatStore'
+import { useMobileBackHandler } from './mobileBackStack'
+
+/** 移动端 Task 图片全屏预览 Lightbox（支持点击背景、按钮与 Esc 关闭）。 */
+export function MobileChatLightbox({
+  lightbox,
+  onClose,
+}: {
+  lightbox: { url: string; path: string } | null
+  onClose: () => void
+}): ReactNode {
+  const lightboxRef = useRef<HTMLDivElement>(null)
+  const scopedOverlayContainer = usePreviewOverlayContainer()
+
+  useMobileBackHandler(lightbox !== null, onClose)
+
+  useEffect(() => {
+    if (lightbox === null) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (
+        e.key !== 'Escape' ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        !isTopOverlayLayer(lightboxRef.current)
+      ) {
+        return
+      }
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox, onClose])
+
+  if (lightbox === null) return null
+  return (
+    <OverlayPortal container={scopedOverlayContainer}>
+      <div
+        ref={lightboxRef}
+        className="m-lightbox-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label="图片预览"
+        data-testid="mobile-chat-lightbox"
+        data-overlay-layer="true"
+        onClick={onClose}
+      >
+        <div className="m-lightbox-box" onClick={e => e.stopPropagation()}>
+          <div className="m-lightbox-bar">
+            <span className="m-lightbox-path">{lightbox.path}</span>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="mobile-chat-lightbox-close"
+              onClick={onClose}
+            >
+              关闭
+            </button>
+          </div>
+          <img src={lightbox.url} alt={lightbox.path} className="m-lightbox-img" />
+        </div>
+      </div>
+    </OverlayPortal>
+  )
+}
+
+function MobileUserImage({
+  attachment,
+  loadImage,
+  onPreview,
+}: {
+  attachment: ChatAttachment
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onPreview?: (url: string, path: string) => void
+}): ReactNode {
+  const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const name = attachment.path.split('/').pop() ?? attachment.path
+
+  useEffect(() => {
+    if (loadImage === undefined) return
+    let alive = true
+    setFailed(false)
+    loadImage(attachment.path, attachment.mimeType ?? 'image/png').then(
+      next => {
+        if (alive) setUrl(next)
+      },
+      () => {
+        if (alive) setFailed(true)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [attachment.path, attachment.mimeType, loadImage])
+
+  if (url === null) {
+    return (
+      <span
+        className={`cimage${failed ? ' error' : ' uploading'}`}
+        title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}
+      >
+        <Icon name="image" />
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      className="cimage clickable"
+      title={`预览原图：${attachment.path}`}
+      onClick={() => onPreview?.(url, attachment.path)}
+    >
+      <img src={url} alt={name} />
+    </button>
+  )
+}
+
+export const MOBILE_USER_PROMPT_COLLAPSE_CHARS = 260
+export const MOBILE_USER_PROMPT_COLLAPSE_LINES = 6
+
+/** 判断移动端用户消息是否属于长 Prompt（超过 260 字或超过 6 行时默认折叠）。 */
+export function isLongUserPrompt(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length > MOBILE_USER_PROMPT_COLLAPSE_CHARS) return true
+  return trimmed.split(/\r?\n/).length > MOBILE_USER_PROMPT_COLLAPSE_LINES
+}
+
+function MobileUserBubble({ text }: { text: string }): ReactNode {
+  const collapsible = isLongUserPrompt(text)
+  const [expanded, setExpanded] = useState(false)
+  const collapsed = collapsible && !expanded
+
+  return (
+    <div
+      className={`m-chat-user-bubble${collapsed ? ' is-collapsed' : ''}`}
+      data-testid="mobile-user-bubble"
+    >
+      <div
+        className={`m-chat-user-text${collapsed ? ' is-collapsed' : ''}`}
+        data-testid="mobile-user-bubble-text"
+      >
+        {text}
+      </div>
+      {collapsible ? (
+        <button
+          type="button"
+          className="m-chat-user-toggle"
+          data-testid="mobile-user-bubble-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(prev => !prev)}
+        >
+          {expanded ? '收起' : '展开全部'}
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+export interface MobileChatMessageItemProps {
+  item: ChatItem
+  deviceId?: string
+  baseDir?: string
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onPreviewImage?: (url: string, path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
+}
 
 /**
- * 移动端 Task/Chat 单条消息渲染（支持 Markdown 引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
+ * 移动端 Task/Chat 单条消息渲染（支持用户图片缩略图与全屏预览、Markdown 图片与引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
  */
-export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
+export function MobileChatMessageItem({
+  item,
+  deviceId,
+  baseDir,
+  loadImage,
+  onPreviewImage,
+  onOpenFile,
+}: MobileChatMessageItemProps): ReactNode {
   if (item.kind === 'user') {
+    const imgs = (item.attachments ?? []).filter(a => a.kind === 'image')
+    const hasText = item.text.trim().length > 0
     return (
-      <div
-        style={{
-          marginBottom: 10,
-          marginLeft: 32,
-          padding: '10px 12px',
-          borderRadius: 12,
-          background: 'var(--accent, #3b82f6)',
-          color: '#fff',
-          fontSize: 14,
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-        }}
-      >
-        {item.text}
+      <div className="cmsg user m-chat-user" data-testid="mobile-user-msg">
+        {imgs.length > 0 ? (
+          <div className="cimages">
+            {imgs.map((att, idx) => (
+              <MobileUserImage
+                key={`${att.path}-${idx}`}
+                attachment={att}
+                {...(loadImage !== undefined ? { loadImage } : {})}
+                {...(onPreviewImage !== undefined ? { onPreview: onPreviewImage } : {})}
+              />
+            ))}
+          </div>
+        ) : null}
+        {hasText ? <MobileUserBubble text={item.text} /> : null}
       </div>
     )
   }
@@ -50,19 +231,31 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
           marginBottom: 10,
           padding: '10px 12px',
           borderRadius: 12,
-          background: 'var(--bg-2, #151820)',
+          background: 'var(--card, #151820)',
+          color: 'var(--text, #eef1f6)',
           border: '1px solid var(--line, rgba(255,255,255,0.08))',
           fontSize: 14,
           wordBreak: 'break-word',
           overflowWrap: 'anywhere',
         }}
       >
-        <MarkdownView text={item.text} />
+        <MarkdownView
+          text={item.text}
+          preferPreviewImage
+          {...(baseDir !== undefined ? { baseDir } : {})}
+          {...(deviceId !== undefined ? { imageCacheScope: deviceId } : {})}
+          {...(loadImage !== undefined ? { loadImage } : {})}
+          {...(onPreviewImage !== undefined ? { onPreviewImage } : {})}
+          {...(onOpenFile !== undefined ? { onOpenFile } : {})}
+        />
       </div>
     )
   }
 
   if (item.kind === 'tool') {
+    if (isStepsToolItem(item)) {
+      return <StepsToolCard item={item} compact />
+    }
     if (item.toolKind === 'message' || isSendMessageToolName(item.name)) {
       const payload = parseSendMessageTool(item)
       const badge = sendMessageBadgeLabel(item.name, payload)
@@ -100,9 +293,11 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
             <span className="muted" style={{ marginLeft: 'auto' }}>
               {item.status === 'failed'
                 ? SEND_MESSAGE_UI.statusFailed
-                : item.status === 'succeeded'
-                  ? SEND_MESSAGE_UI.statusSent
-                  : SEND_MESSAGE_UI.statusSending}
+                : item.status === 'cancelled'
+                  ? SEND_MESSAGE_UI.statusCancelled
+                  : item.status === 'succeeded'
+                    ? SEND_MESSAGE_UI.statusSent
+                    : SEND_MESSAGE_UI.statusSending}
             </span>
           </div>
           {payload.body ? (
@@ -119,12 +314,15 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
       const badge = delegationBadgeLabel(item.name, category)
       const payload = parseDelegationPayload(item.input, item.output, item.detail)
       const isFailed = item.status === 'failed'
+      const isCancelled = item.status === 'cancelled'
       const isRunningTool = item.status === 'running' || item.status === 'started'
       const accent = isFailed
         ? 'var(--err, #ef4444)'
-        : isRunningTool
-          ? 'var(--run, #3b82f6)'
-          : 'var(--automerge, #0f766e)'
+        : isCancelled
+          ? 'var(--muted, #64748b)'
+          : isRunningTool
+            ? 'var(--run, #3b82f6)'
+            : 'var(--automerge, #0f766e)'
       return (
         <details
           data-tool-id={item.toolId}
@@ -161,9 +359,11 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
             <span className="muted" style={{ marginLeft: 'auto' }}>
               {isFailed
                 ? DELEGATION_UI.statusFailed
-                : isRunningTool
-                  ? DELEGATION_UI.statusRunning
-                  : DELEGATION_UI.statusSucceeded}
+                : isCancelled
+                  ? DELEGATION_UI.statusCancelled
+                  : isRunningTool
+                    ? DELEGATION_UI.statusRunning
+                    : DELEGATION_UI.statusSucceeded}
             </span>
           </summary>
           {payload.instruction ? (

@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream'
 import {
   BROKER_FEATURES,
   FEATURE_HEADER,
-  MAX_TEXT_FRAME_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   PROTOCOL_VERSION,
   decodeTerminalFrame,
   formatFeatureHeader,
@@ -33,6 +33,7 @@ import {
   attachWsHeartbeat,
   DEFAULT_PEER_PING_INTERVAL_MS,
   rawToBuffer,
+  serializeBoundedResponseFrame,
 } from '../shared/wsFrame.js'
 import { PairingHttpError } from '../workspace/pairing.js'
 import { REVOKE_PROOF_HEADER, type PeerCertClassification } from '../workspace/tls.js'
@@ -144,7 +145,7 @@ export class PeerServer {
 
     this.wss = new WebSocketServer({
       noServer: true,
-      maxPayload: MAX_TEXT_FRAME_BYTES,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
       perMessageDeflate: WS_PER_MESSAGE_DEFLATE,
     })
     this.wss.on('headers', (headers, request) => {
@@ -578,11 +579,9 @@ export class PeerServer {
       result: { ok: true; body: unknown } | { ok: false; error: ProtocolError },
     ): void => {
       if (ws.readyState !== WebSocket.OPEN) return
-      const frame = result.ok
-        ? { t: 'res', id, ok: true, body: result.body }
-        : { t: 'res', id, ok: false, error: result.error }
+      const serialized = serializeBoundedResponseFrame(id, result, this.logger, `peer=${peerDeviceId}`)
       try {
-        ws.send(JSON.stringify(frame))
+        ws.send(serialized)
       } catch {
         // ignore
       }

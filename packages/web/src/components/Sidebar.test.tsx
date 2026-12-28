@@ -679,7 +679,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         offline: false,
         chat: {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/repo',
           mode: 'default',
           kind: 'task',
@@ -744,7 +744,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
         offline: false,
         chat: {
           chatId: 'plan-low-only',
-          engine: 'claude',
+          engine: 'agy',
           cwd: '/repo',
           mode: 'default',
           kind: 'task',
@@ -828,7 +828,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     const onQuickApproveChat = vi.fn()
     const waitingChat = {
       chatId: 'chat-approve-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/starhive',
       mode: 'default' as const,
       title: '执行迁移脚本',
@@ -893,7 +893,7 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     const onActivateProjectChat = vi.fn()
     const waitingChat = {
       chatId: 'chat-high-1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: '/repo/starhive',
       mode: 'default' as const,
       title: '清理临时目录',

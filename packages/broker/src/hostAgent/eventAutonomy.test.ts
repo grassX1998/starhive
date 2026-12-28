@@ -14,6 +14,7 @@ import {
 } from './eventAutonomy.js'
 import type { HostControlEvent } from './eventBus.js'
 import { runHostAgentLoop } from './loop.js'
+import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import type { HostToolsBackend } from './toolsShared.js'
 
@@ -350,5 +351,173 @@ describe('runHostAgentLoop + buildScopedControlTools — event Turn 端到端集
     expect(createTask).not.toHaveBeenCalled()
     expect(res.toolCalls[0]?.isError).toBe(true)
     expect(res.toolCalls[0]?.outputText).toContain('安全拦截')
+  })
+
+  it('event Turn 无污点可逆刹车权：仅放行本 Bot 归属且在预算内的 control_mission(pause) 与 pause_task_delivery，拒绝有污点/跨 Bot/超预算/非 pause 及 stop_task (AC-7/AC-8)', async () => {
+    const budget = new EventAutonomyBudgetTracker(() => 10_000)
+    const controlMission = vi.fn(async (input: { chatId: string; action: string }) => ({
+      chatId: input.chatId,
+      ledger: { phase: 'paused' },
+      progress: { phase: 'paused' },
+    }))
+    const pauseTaskDelivery = vi.fn(async (input: { chatId: string }) => ({
+      ok: true,
+      paused: true,
+      chatId: input.chatId,
+      phase: 'paused',
+    }))
+    const stopTask = vi.fn(async () => ({ ok: true }))
+    const backend = {
+      listManagedProjects: () => ['/repo/app'],
+      stopTask,
+      pauseTaskDelivery,
+      resumeTaskDelivery: vi.fn(),
+      missions: {
+        getMission: vi.fn(),
+        listMissions: vi.fn(),
+        controlMission,
+      },
+      eventAutonomy: {
+        getBotAutonomy: () => 'l0' as const,
+        getProjectAutonomy: async () => 'l0' as const,
+        resolveTargetNode: () => ({ isLocal: true, role: 'root' as const }),
+        inspectTaskForEventSend: async (chatId: string) =>
+          chatId === 'owned-task'
+            ? { exists: true, isOwnedBySelfBot: true, projectPath: '/repo/app' }
+            : chatId === 'other-bot-task'
+              ? { exists: true, isOwnedBySelfBot: false, projectPath: '/repo/app' }
+              : { exists: false, isOwnedBySelfBot: false },
+        inspectMissionForEventBrake: async (chatId: string) =>
+          chatId === 'owned-mission'
+            ? { exists: true, isOwnedBySelfBot: true, phase: 'running' }
+            : chatId === 'other-bot-mission'
+              ? { exists: true, isOwnedBySelfBot: false, phase: 'running' }
+              : { exists: false, isOwnedBySelfBot: false },
+        getHourlyUsedCount: () => budget.countInWindow('bot:test'),
+        recordAutoAction: () => budget.record('bot:test'),
+      },
+    } as unknown as HostToolsBackend
+
+    const buildTools = () => {
+      const turnL0Counter = { used: 0 }
+      return [
+        ...buildScopedControlTools({ kind: 'device' }, backend, { turnL0Counter }),
+        ...buildMissionControlTools(backend, { turnL0Counter }),
+      ]
+    }
+
+    // 1. 无污点 + 本 Bot 归属 + 预算内：control_mission(pause) 与 pause_task_delivery 均放行；第 3 次超单轮预算被拒；非 pause 动作与 stop_task 一律拒绝
+    let step = 0
+    const untaintedRes = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      taintSources: [],
+      route: dummyRoute,
+      systemPrefix: 'sys',
+      initialMessages: [{ role: 'user', content: 'clean brake event' }],
+      tools: buildTools(),
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        step += 1
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { callId: 'b1', name: 'control_mission', input: { chatId: 'owned-mission', action: 'pause', reason: '异常先暂停' }, rawInputJson: '{}' },
+              { callId: 'b2', name: 'pause_task_delivery', input: { chatId: 'owned-task', reason: '暂停交付' }, rawInputJson: '{}' },
+              { callId: 'b3', name: 'control_mission', input: { chatId: 'owned-mission', action: 'pause', reason: '超预算' }, rawInputJson: '{}' },
+              { callId: 'b4', name: 'control_mission', input: { chatId: 'owned-mission', action: 'resume' }, rawInputJson: '{}' },
+              { callId: 'b5', name: 'control_mission', input: { chatId: 'owned-mission', action: 'cancel' }, rawInputJson: '{}' },
+              { callId: 'b6', name: 'stop_task', input: { chatId: 'owned-task' }, rawInputJson: '{}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 10, outputTokens: 10 },
+          }
+        }
+        return { text: '已处理', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+      },
+    })
+
+    expect(controlMission).toHaveBeenCalledTimes(1)
+    expect(pauseTaskDelivery).toHaveBeenCalledTimes(1)
+    expect(stopTask).not.toHaveBeenCalled()
+    expect(untaintedRes.toolCalls[0]?.isError).toBeUndefined()
+    expect(untaintedRes.toolCalls[0]?.autoHandled).toBe(true)
+    expect(untaintedRes.toolCalls[1]?.isError).toBeUndefined()
+    expect(untaintedRes.toolCalls[1]?.autoHandled).toBe(true)
+    expect(untaintedRes.toolCalls[2]?.isError).toBe(true)
+    expect(untaintedRes.toolCalls[2]?.outputText).toContain('预算拦截')
+    expect(untaintedRes.toolCalls[3]?.isError).toBe(true)
+    expect(untaintedRes.toolCalls[4]?.isError).toBe(true)
+    expect(untaintedRes.toolCalls[5]?.isError).toBe(true)
+
+    // 2. 跨 Bot 归属拒绝
+    let stepCross = 0
+    const crossBotRes = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      taintSources: [],
+      route: dummyRoute,
+      systemPrefix: 'sys',
+      initialMessages: [{ role: 'user', content: 'cross-bot brake' }],
+      tools: buildTools(),
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        stepCross += 1
+        if (stepCross === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { callId: 'x1', name: 'control_mission', input: { chatId: 'other-bot-mission', action: 'pause' }, rawInputJson: '{}' },
+              { callId: 'x2', name: 'pause_task_delivery', input: { chatId: 'other-bot-task' }, rawInputJson: '{}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 10, outputTokens: 10 },
+          }
+        }
+        return { text: '已拦截', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+      },
+    })
+    expect(crossBotRes.toolCalls[0]?.isError).toBe(true)
+    expect(crossBotRes.toolCalls[0]?.outputText).toContain('本 Bot 归属')
+    expect(crossBotRes.toolCalls[1]?.isError).toBe(true)
+    expect(crossBotRes.toolCalls[1]?.outputText).toContain('本 Bot 归属')
+
+    // 3. 有污点事件轮次全部拒绝刹车动作
+    let stepTaint = 0
+    const taintedRes = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'event',
+      taintSources: ['external_pr_comment'],
+      route: dummyRoute,
+      systemPrefix: 'sys',
+      initialMessages: [{ role: 'user', content: 'tainted brake' }],
+      tools: buildTools(),
+      signal: new AbortController().signal,
+      streamImpl: async () => {
+        stepTaint += 1
+        if (stepTaint === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              { callId: 't1', name: 'control_mission', input: { chatId: 'owned-mission', action: 'pause' }, rawInputJson: '{}' },
+              { callId: 't2', name: 'pause_task_delivery', input: { chatId: 'owned-task' }, rawInputJson: '{}' },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 10, outputTokens: 10 },
+          }
+        }
+        return { text: '已拦截', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+      },
+    })
+    expect(taintedRes.toolCalls[0]?.isError).toBe(true)
+    expect(taintedRes.toolCalls[0]?.outputText).toContain('安全拦截')
+    expect(taintedRes.toolCalls[1]?.isError).toBe(true)
+    expect(taintedRes.toolCalls[1]?.outputText).toContain('安全拦截')
+    expect(controlMission).toHaveBeenCalledTimes(1)
+    expect(pauseTaskDelivery).toHaveBeenCalledTimes(1)
   })
 })

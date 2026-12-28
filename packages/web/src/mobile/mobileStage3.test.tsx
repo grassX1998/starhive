@@ -13,6 +13,7 @@ import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { MobileChatPage } from './MobileChatPage'
+import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -76,7 +77,11 @@ const MISSION_LEDGER: MissionGetResponse = {
         advanceOn: 'pr_merged',
         failureCount: 0,
         updatedAt: '2026-12-18T09:45:00.000Z',
-        artifacts: { prNumber: 413, prState: 'MERGED' },
+        artifacts: {
+          prNumber: 413,
+          prState: 'MERGED',
+          prUrl: 'https://github.com/grassX1998/starhive/pull/413',
+        },
       },
       {
         id: 'stage-2',
@@ -118,7 +123,7 @@ const MISSION_LEDGER: MissionGetResponse = {
 
 const MISSION_CHAT: ChatSummary = {
   chatId: 'chat-mission-1',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -134,7 +139,7 @@ const MISSION_CHAT: ChatSummary = {
 
 const STALLED_CHAT: ChatSummary = {
   chatId: 'chat-stage-2',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -151,7 +156,7 @@ const STALLED_CHAT: ChatSummary = {
 
 const DONE_CHAT: ChatSummary = {
   chatId: 'chat-stage-1',
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/dev/starhive',
   mode: 'default',
   kind: 'task',
@@ -170,7 +175,7 @@ function makeMockConnection(): UiConnection {
     subscribe: vi.fn(() => () => undefined),
     openChat: vi.fn(async () => ({
       chatId: STALLED_CHAT.chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/home/dev/starhive',
       mode: 'default',
       turnState: 'running',
@@ -245,6 +250,9 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
 
     expect(screen.getByTestId('mobile-mission-timeline')).toBeTruthy()
     expect(screen.getByTestId('mobile-mission-stage-stage-1')).toBeTruthy()
+    const stage1PrLink = screen.getByTestId('mobile-mission-stage-pr-stage-1')
+    expect(stage1PrLink.tagName).toBe('A')
+    expect(stage1PrLink.getAttribute('href')).toBe('https://github.com/grassX1998/starhive/pull/413')
     expect(screen.getByTestId('mobile-mission-stage-deps-stage-2').textContent).toContain('#1')
     expect(screen.getByTestId('mobile-mission-stage-deps-stage-3').textContent).toContain('#2')
 
@@ -255,15 +263,15 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     const stallBadge = screen.getByTestId('mobile-task-stall-badge-chat-stage-2')
     expect(stallBadge.textContent).toContain('已静默 10m')
 
-    // 筛选「已完成」仅保留 DONE_CHAT
-    fireEvent.click(screen.getByTestId('mobile-tasks-filter-done'))
-    expect(screen.getByTestId('mobile-task-card-chat-stage-1')).toBeTruthy()
-    expect(screen.queryByTestId('mobile-task-card-chat-stage-2')).toBeNull()
-
-    // 筛选「活跃」仅保留 running 任务
-    fireEvent.click(screen.getByTestId('mobile-tasks-filter-active'))
+    // 筛选「运行中」仅保留 running 任务（STALLED_CHAT 与运行中的 MISSION_CHAT）
+    fireEvent.click(screen.getByTestId('mobile-tasks-filter-running'))
     expect(screen.getByTestId('mobile-task-card-chat-stage-2')).toBeTruthy()
     expect(screen.queryByTestId('mobile-task-card-chat-stage-1')).toBeNull()
+
+    // 切回「全部」可看到分组与已完成空闲任务
+    fireEvent.click(screen.getByTestId('mobile-tasks-filter-all'))
+    expect(screen.getByTestId('mobile-task-card-chat-stage-1')).toBeTruthy()
+    expect(screen.getByTestId('mobile-task-card-chat-stage-2')).toBeTruthy()
   })
 
   it('MobileChatPage 展示 Stall 告警横幅、一键快捷解卡、收敛顶栏与更多菜单（复制 ID / 归档 / 终端）', async () => {
@@ -338,16 +346,13 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    fireEvent.click(screen.getByTestId('mobile-rail-nodes-btn'))
+    expect(screen.getByTestId('mobile-nodes-drawer')).toBeTruthy()
     expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
     expect(screen.queryByTestId('mobile-device-host-agent-dev-1')).toBeNull()
     expect(screen.getByTestId('mobile-device-terminal-dev-1')).toBeTruthy()
+    expect(screen.getByTestId('mobile-device-new-shell-dev-1')).toBeTruthy()
     expect(screen.getByTestId('mobile-device-project-dev-1-starhive')).toBeTruthy()
-
-    // 点击节点卡片打开底部操作抽屉：无 Host Agent 入口，保留自由终端/新建 Shell/托管项目
-    fireEvent.click(screen.getByTestId('mobile-device-card-dev-1'))
-    expect(screen.queryByTestId('mobile-device-sheet-host-agent')).toBeNull()
-    expect(screen.getByTestId('mobile-device-sheet-terminal')).toBeTruthy()
   })
 
   it('clientBridge Android 分支打通 notifyAttention 与 onNotificationClick 并由 MobileShell 路由到对应 Bot/Task', async () => {
@@ -355,6 +360,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       listener: null,
     }
     const notifySpy = vi.fn(async () => ({ notified: true }))
+    const cancelSpy = vi.fn(async () => ({ cancelled: true }))
     window.__STARHIVE_ANDROID__ = {
       platform: 'android',
       getBackendInfo: vi.fn(async () => ({
@@ -368,6 +374,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       checkForUpdates: vi.fn(async () => ({ status: 'idle' as const })),
       installUpdate: vi.fn(async () => undefined),
       notifyAttention: notifySpy,
+      cancelAttentionNotification: cancelSpy,
       onNotificationClick: listener => {
         holder.listener = listener
         return () => {
@@ -378,14 +385,85 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
 
     const bridge = getClientBridge()
     bridge.notifyAttention({
-      id: 'att-bot-1',
+      id: 'confirm:bot-alpha:chat-1:42',
       title: '待确认',
       body: '产品研究助手有待确认事项',
-      target: { kind: 'bot', botId: 'bot-alpha' },
+      channel: 'confirmations',
+      target: { kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42', chatId: 'chat-1' },
     })
+    bridge.cancelAttentionNotification('confirm:bot-alpha:chat-1:42')
     expect(notifySpy).toHaveBeenCalledTimes(1)
+    expect(cancelSpy).toHaveBeenCalledWith('confirm:bot-alpha:chat-1:42')
 
     const conn = makeMockConnection()
+    const scrollIntoViewSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoViewSpy
+    const botSummary = {
+      hostId: 'bot-alpha',
+      scope: { kind: 'device' as const },
+      turnState: 'idle' as const,
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      unconfirmedTasksCount: 1,
+      enabledCronsCount: 0,
+      lastSeq: 42,
+      updatedAt: '2026-12-28T01:00:00Z',
+    }
+    const botBoard = {
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [
+        {
+          id: 'conf-42',
+          taskRef: { chatId: 'chat-1', title: '发布验收', projectPath: '/repo' },
+          category: 'pr_merge' as const,
+          state: 'pending' as const,
+          reportSeq: 42,
+          summary: '请确认是否合并 PR #42',
+          createdAt: '2026-12-28T01:00:00Z',
+          updatedAt: '2026-12-28T01:00:00Z',
+        },
+      ],
+      activeTriggersCount: 0,
+    }
+    const botEntries = [
+      {
+        seq: 42,
+        at: '2026-12-28T01:00:00Z',
+        kind: 'assistant' as const,
+        text: 'PR #42 已就绪，请确认是否合并',
+      },
+    ]
+    ;(conn as unknown as Record<string, unknown>).bot = {
+      get: vi.fn(async () => ({
+        bot: BOT_ALPHA,
+        summary: botSummary,
+        board: botBoard,
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: botEntries,
+        hasMore: false,
+      })),
+      subscribe: vi.fn(async () => ({
+        hostId: 'bot-alpha',
+        summary: botSummary,
+        board: botBoard,
+        crons: [],
+        triggers: [],
+        triggerRecentRuns: [],
+        queue: [],
+        entries: botEntries,
+        hasMore: false,
+      })),
+      unsubscribe: vi.fn(async () => ({ ok: true })),
+      history: vi.fn(async () => ({ entries: botEntries, hasMore: false })),
+      listCrons: vi.fn(async () => ({ crons: [] })),
+      listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
+      listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+    }
+
     render(
       <MobileShell
         api={{} as ApiClient}
@@ -407,7 +485,182 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     )
 
     expect(holder.listener).not.toBeNull()
-    holder.listener?.({ kind: 'bot', botId: 'bot-alpha' })
+    // 1. 冷启动点击通知直达 MobileBotWorkspace 对话 Tab 并滚动高亮 reportSeq=42
+    holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
     expect(await screen.findByTestId('mobile-bot-workspace')).toBeTruthy()
+    await waitFor(() => {
+      expect(scrollIntoViewSpy).toHaveBeenCalled()
+    })
+
+    // 2. 热恢复：切到「展示区」后再次点击通知，自动切回「对话」并再次定位高亮
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
+    expect(screen.getByTestId('mobile-bot-pane-display')).toBeTruthy()
+    scrollIntoViewSpy.mockClear()
+    holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
+    await waitFor(() => {
+      expect(scrollIntoViewSpy).toHaveBeenCalled()
+    })
+  })
+
+  it('MobileSettingsView 与 Android 原生 Bridge 双向同步后台保活与通知开关并支持系统引导', async () => {
+    const resumeHolder: { listener: (() => void) | null } = { listener: null }
+    let state = {
+      backgroundSyncEnabled: false,
+      confirmationsEnabled: true,
+      decisionsEnabled: true,
+      repliesEnabled: true,
+      permissionGranted: true,
+      notificationsEnabled: true,
+      urgentChannelImportance: 4,
+      urgentChannelMuted: false,
+      batteryOptimizationIgnored: false,
+      serviceRunning: false,
+      wsState: 'connected' as 'connected' | 'connecting' | 'disconnected' | 'offline',
+      activeNodeLabel: 'MacBook-Pro',
+      lastSyncAtMs: Date.now() - 5_000,
+      lastError: undefined as string | undefined,
+      wakeupChannelMode: 'local_live' as 'fcm' | 'local_live',
+      bgPingIntervalSec: 50,
+    }
+    const getNotificationSettings = vi.fn(async () => ({ ...state }))
+    const setNotificationSettings = vi.fn(async (patch: Partial<typeof state>) => {
+      state = {
+        ...state,
+        ...patch,
+        serviceRunning: patch.backgroundSyncEnabled ?? state.backgroundSyncEnabled,
+      }
+      return { ...state }
+    })
+    const sendTestNotification = vi.fn(async () => ({ sent: true }))
+    let powerState = {
+      mode: 'smart' as 'smart' | 'extreme' | 'realtime',
+      tier: 'L2_FOREGROUND' as 'L2_FOREGROUND' | 'L1_LOW_POWER_LIVE' | 'L0_DEEP_SLEEP',
+      runningTasksCount: 0,
+      isCharging: false,
+      lanBypassActive: true,
+    }
+    const getPowerMode = vi.fn(async () => ({ ...powerState }))
+    const setPowerMode = vi.fn(async (mode: 'smart' | 'extreme' | 'realtime') => {
+      powerState = { ...powerState, mode }
+      return { ...powerState }
+    })
+    const openBatteryOptimizationSettings = vi.fn(async () => true)
+    const openNotificationChannelSettings = vi.fn(async () => true)
+
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '1.0.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings,
+      setNotificationSettings,
+      sendTestNotification,
+      getPowerMode,
+      setPowerMode,
+      openBatteryOptimizationSettings,
+      openNotificationChannelSettings,
+      onAppResume: fn => {
+        resumeHolder.listener = fn
+        return () => {
+          resumeHolder.listener = null
+        }
+      },
+    }
+
+    const onToast = vi.fn()
+    const fakeApi = {
+      workspace: {
+        getStatus: vi.fn(async () => ({
+          enabled: false,
+          members: [],
+          joinRequests: [],
+        })),
+      },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('mobile-notification-settings-card')).toBeTruthy()
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-notif-status').textContent).toContain('仅前台提醒')
+    })
+
+    // 开启后台实时提醒 -> 调原生 setNotificationSettings 并回显运行中
+    fireEvent.click(screen.getByTestId('toggle-bg-sync'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ backgroundSyncEnabled: true })
+      expect(screen.getByTestId('mobile-notif-status').textContent).toContain('后台保活运行中')
+    })
+
+    // 关闭待确认提醒
+    fireEvent.click(screen.getByTestId('toggle-confirmations-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ confirmationsEnabled: false })
+    })
+
+    // 关闭待审批提醒
+    fireEvent.click(screen.getByTestId('toggle-decisions-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ decisionsEnabled: false })
+    })
+
+    // 关闭 Bot 回复与任务汇报提醒
+    fireEvent.click(screen.getByTestId('toggle-replies-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ repliesEnabled: false })
+    })
+
+    // 校验通知链路诊断卡内容与一键发送测试通知
+    expect(screen.getByTestId('mobile-notif-diagnostics')).toBeTruthy()
+    expect(screen.getByTestId('diag-ws-status').textContent).toContain('MacBook-Pro')
+    expect(screen.getByTestId('diag-ws-status').textContent).toContain('50s 心跳')
+    expect(screen.getByTestId('diag-last-error').textContent).toContain('无异常')
+    fireEvent.click(screen.getByTestId('btn-send-test-notif'))
+    await waitFor(() => {
+      expect(sendTestNotification).toHaveBeenCalledTimes(1)
+      expect(onToast).toHaveBeenCalledWith('测试通知已发送，请查看系统通知栏')
+    })
+
+    // 后台省电模式三档切换与 LAN 直连标识
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-power-tier-badge').textContent).toContain('LAN 直连省电')
+    })
+    fireEvent.click(screen.getByTestId('power-mode-extreme'))
+    await waitFor(() => {
+      expect(setPowerMode).toHaveBeenCalledWith('extreme')
+      expect(screen.getByTestId('mobile-power-mode-hint').textContent).toContain('切后台 20 秒')
+    })
+    fireEvent.click(screen.getByTestId('power-mode-realtime'))
+    await waitFor(() => {
+      expect(setPowerMode).toHaveBeenCalledWith('realtime')
+      expect(screen.getByTestId('mobile-power-mode-hint').textContent).toContain('始终维持低功耗长连')
+    })
+
+    // 系统通知渠道 & 电池优化跳转
+    fireEvent.click(screen.getByTestId('btn-open-notif-settings'))
+    fireEvent.click(screen.getByTestId('btn-open-battery-settings'))
+    await waitFor(() => {
+      expect(openNotificationChannelSettings).toHaveBeenCalledTimes(1)
+      expect(openBatteryOptimizationSettings).toHaveBeenCalledTimes(1)
+    })
+
+    // 从系统设置返回（onAppResume）时重新拉取权限与电池优化状态
+    state = { ...state, batteryOptimizationIgnored: true }
+    resumeHolder.listener?.()
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-battery-opt-status').textContent).toContain('已忽略优化')
+    })
   })
 })

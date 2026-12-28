@@ -6,9 +6,12 @@ import type {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BotRpcClient } from '../../../conn/botClient'
+import type { ConnectionEvent } from '../../../conn/types'
+import { useVisibilityRefresh } from '../../../hooks/useVisibilityRefresh'
 
 export interface BotTelemetryConnection {
   bot: Pick<BotRpcClient, 'telemetry'>
+  subscribe?: (listener: (event: ConnectionEvent) => void) => () => void
 }
 
 export interface UseBotTelemetryResult {
@@ -90,7 +93,17 @@ export function useBotTelemetry(
   useEffect(() => {
     if (!hasClient || !botId || !ready) return
     void refresh()
-  }, [botId, hasClient, ready, refresh])
+    if (typeof connection?.subscribe !== 'function') return
+    return connection.subscribe(event => {
+      if (event.type === 'state' && event.state === 'open') {
+        void refresh()
+      }
+    })
+  }, [botId, connection, hasClient, ready, refresh])
+
+  useVisibilityRefresh(hasClient && Boolean(botId) && ready, () => {
+    void refresh()
+  })
 
   const setBusy = useCallback((fingerprint: string, busy: boolean) => {
     setBusyFingerprints(prev => {

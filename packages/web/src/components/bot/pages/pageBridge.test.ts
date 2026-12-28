@@ -10,6 +10,7 @@ import {
   type HostBridgeSnapshot,
   type PageBridgeHandlers,
 } from './pageBridge'
+import { extractPageBadgeValue } from './useBotUiPages'
 
 function makeSnapshot(): HostBridgeSnapshot {
   return {
@@ -316,5 +317,126 @@ describe('pageBridge', () => {
       'ui.rollback',
       'ui.deletePage',
     ])
+  })
+
+  it('BotRpcClient.ui.readData 本地补全缺失的 json（含 ~900 KB 转义 JSON）并兼容旧 Broker', async () => {
+    const items = Array.from({ length: 15_500 }, (_, i) => ({
+      id: i,
+      note: `item-${i} "quote" \\slash\nnewline`,
+    }))
+    const largeContent = JSON.stringify({ count: items.length, items })
+    expect(largeContent.length).toBeGreaterThan(850 * 1024)
+
+    const legacyParsed = { count: 7, source: 'legacy' }
+    const request = vi.fn(async (_op: string, body: { payload?: { key?: string } }) => {
+      const key = body.payload?.key
+      if (key === 'large.json') {
+        return {
+          key,
+          ext: '.json',
+          content: largeContent,
+          sizeBytes: largeContent.length,
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        }
+      }
+      if (key === 'legacy.json') {
+        return {
+          key,
+          ext: '.json',
+          content: JSON.stringify(legacyParsed),
+          json: legacyParsed,
+          sizeBytes: 30,
+          updatedAt: '2026-12-26T00:00:00.000Z',
+        }
+      }
+      return {
+        key: key ?? 'note.md',
+        ext: '.md',
+        content: '42',
+        sizeBytes: 2,
+        updatedAt: '2026-12-26T00:00:00.000Z',
+      }
+    })
+    const host: ConnChannelHost = {
+      isOpen: () => true,
+      connGen: () => 1,
+      request: request as unknown as ConnChannelHost['request'],
+      emit: vi.fn(),
+    }
+    const client = new BotRpcClient(host)
+
+    const largeRes = await client.ui.readData('bot:starhive', 'large.json')
+    expect(largeRes.content).toBe(largeContent)
+    expect((largeRes.json as { count: number; items: unknown[] }).count).toBe(items.length)
+    expect(extractPageBadgeValue(largeRes)).toBe(items.length)
+
+    const legacyRes = await client.ui.readData('bot:starhive', 'legacy.json')
+    expect(legacyRes.json).toBe(legacyParsed)
+
+    const mdRes = await client.ui.readData('bot:starhive', 'note.md')
+    expect(mdRes.json).toBeUndefined()
+    expect(extractPageBadgeValue(mdRes)).toBe('42')
+  })
+
+  it('starhive:swipe 严格校验 source/token、状态机门禁、dx clamp、独立于 4A 限频且 dispose 自动 cancel', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    const onSwipe = vi.fn()
+    const handlers = makeHandlers({ onSwipe })
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_sw',
+      pageId: 'ops',
+      pageTitle: '运维面板',
+      handlers,
+    })
+
+    const sendSwipe = (data: Record<string, unknown>, source: Window = fakeWindow) => {
+      window.dispatchEvent(new MessageEvent('message', { source, data }))
+    }
+
+    // 错误 source / 错误 token / 未 start 的孤立 move & end & cancel 一律丢弃
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'start' }, window)
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_bad', phase: 'start' })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'move', dx: 50 })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'end', dx: 120 })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'cancel' })
+    expect(onSwipe).not.toHaveBeenCalled()
+
+    // 正常 start -> move (含非法 dx 忽略 & 越界 clamp) -> end
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'start' })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'move', dx: Number.NaN })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'move', dx: Number.POSITIVE_INFINITY })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'move', dx: 9999 })
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'end', dx: 150 })
+    expect(onSwipe.mock.calls).toEqual([
+      [{ phase: 'start' }],
+      [{ phase: 'move', dx: 2000 }],
+      [{ phase: 'end', dx: 150 }],
+    ])
+
+    // 高频 25 次 swipe move 不消耗 4A 10 req/10s 交互配额
+    onSwipe.mockClear()
+    sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'start' })
+    for (let i = 1; i <= 25; i += 1) {
+      sendSwipe({ type: 'starhive:swipe', channelToken: 'tok_sw', phase: 'move', dx: i * 4 })
+    }
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeWindow,
+        data: {
+          type: 'starhive:rpc',
+          channelToken: 'tok_sw',
+          reqId: 'rpc_after_swipe',
+          method: 'ui.prefillChat',
+          params: { text: 'ok' },
+        },
+      }),
+    )
+    await flushPromises()
+    expect(posted.find(p => p.data.reqId === 'rpc_after_swipe')?.data.ok).toBe(true)
+
+    // 拖拽进行中 dispose 自动补发 cancel 防止宿主卡死
+    bridge.dispose()
+    expect(onSwipe).toHaveBeenLastCalledWith({ phase: 'cancel' })
   })
 })

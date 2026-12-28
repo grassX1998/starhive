@@ -1,8 +1,11 @@
 import {
   TASK_REOPEN_RECYCLE_POLICIES,
+  type HostAgentDeviceOverview,
   type HostAgentScope,
   type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
+
+import { safeSliceHead, safeSliceTail } from '../shared/textSlice.js'
 
 import {
   readTranscriptHistory,
@@ -30,6 +33,129 @@ import type { HostToolDefinition } from './types.js'
 
 export type { HostToolsBackend } from './toolsShared.js'
 
+export const DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS = 1_800
+export const MAX_STATE_SNAPSHOT_CHARS = 6_000
+
+/** 将 get_task_detail 返回值投影为无损紧凑视图（默认头尾摘要 ≤ 1,800 字、省略空数组与冗余重复路径）。 */
+export function compactTaskDetailForTool(
+  raw: Record<string, unknown>,
+  options?: { includeFullOutput?: boolean; isExplicitSlice?: boolean },
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw }
+  if (Array.isArray(out.pendingQuestions) && out.pendingQuestions.length === 0) {
+    delete out.pendingQuestions
+  }
+  if (Array.isArray(out.pendingApprovals) && out.pendingApprovals.length === 0) {
+    delete out.pendingApprovals
+  }
+
+  const projectPath = typeof out.projectPath === 'string' ? out.projectPath : undefined
+  const branch = typeof out.branch === 'string' ? out.branch : undefined
+  const baseRef = typeof out.baseRef === 'string' ? out.baseRef : undefined
+
+  const workspaceObj =
+    out.workspace !== null && typeof out.workspace === 'object' && !Array.isArray(out.workspace)
+      ? { ...(out.workspace as Record<string, unknown>) }
+      : null
+  const worktreeObj =
+    out.worktree !== null && typeof out.worktree === 'object' && !Array.isArray(out.worktree)
+      ? { ...(out.worktree as Record<string, unknown>) }
+      : null
+
+  if (workspaceObj !== null) {
+    if (projectPath !== undefined && workspaceObj.path === projectPath) delete workspaceObj.path
+    if (branch !== undefined && workspaceObj.branch === branch) delete workspaceObj.branch
+    if (baseRef !== undefined && workspaceObj.baseBranch === baseRef) delete workspaceObj.baseBranch
+    if (Object.keys(workspaceObj).length === 0) delete out.workspace
+    else out.workspace = workspaceObj
+  }
+  if (worktreeObj !== null) {
+    if (projectPath !== undefined && (worktreeObj.repoPath === projectPath || worktreeObj.path === projectPath)) {
+      delete worktreeObj.repoPath
+      if (worktreeObj.path === projectPath) delete worktreeObj.path
+    }
+    if (workspaceObj !== null && worktreeObj.path !== undefined && worktreeObj.path === workspaceObj.path) {
+      delete worktreeObj.path
+    }
+    if (branch !== undefined && worktreeObj.branch === branch) delete worktreeObj.branch
+    if (baseRef !== undefined && worktreeObj.baseBranch === baseRef) delete worktreeObj.baseBranch
+    if (Object.keys(worktreeObj).length === 0) delete out.worktree
+    else out.worktree = worktreeObj
+  }
+
+  const includeFullOutput = options?.includeFullOutput === true
+  const isExplicitSlice = options?.isExplicitSlice === true
+  if (
+    !includeFullOutput &&
+    !isExplicitSlice &&
+    typeof out.lastAssistantText === 'string' &&
+    out.lastAssistantText.length > DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS
+  ) {
+    const rawText = out.lastAssistantText
+    const prevMeta =
+      out.lastAssistantTextMeta !== null &&
+      typeof out.lastAssistantTextMeta === 'object' &&
+      !Array.isArray(out.lastAssistantTextMeta)
+        ? (out.lastAssistantTextMeta as Record<string, unknown>)
+        : undefined
+    const totalChars =
+      typeof prevMeta?.totalChars === 'number' && prevMeta.totalChars >= rawText.length
+        ? prevMeta.totalChars
+        : rawText.length
+    const makeMarker = (omitted: number): string =>
+      `\n…[省略 ${omitted} 字，共 ${totalChars} 字；传 includeFullOutput=true 或 textOffset 取全量]…\n`
+    const budget = Math.max(200, DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS - makeMarker(totalChars).length)
+    const headPart = safeSliceHead(rawText, Math.floor(budget * 0.5))
+    const tailPart = safeSliceTail(rawText, budget - headPart.length)
+    const omitted = Math.max(0, totalChars - headPart.length - tailPart.length)
+    const compactText = `${headPart}${makeMarker(omitted)}${tailPart}`
+    out.lastAssistantText = compactText
+    out.lastAssistantTextMeta = {
+      ...(prevMeta ?? {}),
+      totalChars,
+      returnedChars: compactText.length,
+      truncated: true,
+      mode: 'head_tail',
+      omittedChars: omitted,
+      nextOffset: headPart.length,
+    }
+  }
+
+  return out
+}
+
+/** 将集群节点概览投影为紧凑视图（默认省略嵌套 metrics 明细，保留精简负载标量摘要）。 */
+export function compactDeviceOverviewForTool(
+  device: HostAgentDeviceOverview,
+  includeMetrics = false,
+): Record<string, unknown> {
+  if (includeMetrics || device.metrics === undefined) {
+    return device as unknown as Record<string, unknown>
+  }
+  const { metrics, ...rest } = device
+  const memPct =
+    metrics.mem.totalBytes > 0 ? Math.round((metrics.mem.usedBytes / metrics.mem.totalBytes) * 100) : 0
+  const diskPct =
+    metrics.disk.totalBytes > 0 ? Math.round((metrics.disk.usedBytes / metrics.disk.totalBytes) * 100) : 0
+  return {
+    ...rest,
+    metricsSummary: {
+      ...(metrics.cpuPercent !== undefined ? { cpuPct: Math.round(metrics.cpuPercent) } : {}),
+      load1: Number(metrics.cpuLoad.load1.toFixed(2)),
+      memPct,
+      diskPct,
+    },
+  }
+}
+
+/** 将 get_state_snapshot 载荷序列化为紧凑 JSON 并收敛至 <= 6,000 字符。 */
+export function serializeStateSnapshotCompact(payload: unknown): string {
+  const full = JSON.stringify(payload)
+  if (full.length <= MAX_STATE_SNAPSHOT_CHARS) return full
+  const kept = safeSliceHead(full, MAX_STATE_SNAPSHOT_CHARS - 64)
+  return `${kept}\n…[快照已截断，总长度 ${full.length} 字符]`
+}
+
 /**
  * 构建物理隔离的单机 Host Agent 控制面工具集（零文件读写、零 Shell）。
  */
@@ -39,29 +165,27 @@ export function buildHostControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
-  const snapshotSections = ['tasks', 'pending_decisions']
+  const snapshotSections = ['tasks', 'pending_decisions', 'crons', 'overview']
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
-      description:
-        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策；tasks 支持 includeRecentArchived=true 同时返回最近自动回收任务）。',
+      description: 'Query snapshot (tasks|pending_decisions|crons|overview).',
       inputSchema: {
         type: 'object',
         required: ['section'],
         properties: {
           section: { type: 'string', enum: snapshotSections },
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          projectPath: { type: 'string', description: '项目路径过滤' },
+          deviceId: { type: 'string' },
+          projectPath: { type: 'string' },
           includeRecentArchived: {
             type: 'boolean',
-            description: '仅 section="tasks" 生效：true 时同时返回最近 24h 自动回收任务',
+            description: 'tasks: +24h archived',
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: async input => {
+      execute: async (input, ctx) => {
         const section = asString(input.section)
         const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
@@ -70,21 +194,41 @@ export function buildHostControlTools(
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
           if (includeRecentArchived) {
             return {
-              text: JSON.stringify(
-                {
-                  activeTasks: board.activeTasks,
-                  recentAutoArchived: board.recentAutoArchived ?? [],
-                },
-                null,
-                2,
-              ),
+              text: serializeStateSnapshotCompact({
+                activeTasks: board.activeTasks,
+                recentAutoArchived: board.recentAutoArchived ?? [],
+              }),
             }
           }
-          return { text: JSON.stringify(board.activeTasks, null, 2) }
+          return { text: serializeStateSnapshotCompact(board.activeTasks) }
         }
         if (section === 'pending_decisions') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
-          return { text: JSON.stringify(board.pendingDecisions, null, 2) }
+          return { text: serializeStateSnapshotCompact(board.pendingDecisions) }
+        }
+        if (section === 'crons') {
+          const res = backend.listCrons(scope, projectPath)
+          return { text: serializeStateSnapshotCompact(res) }
+        }
+        if (section === 'overview') {
+          const board = await backend.getStateBoard(scope, projectPath, deviceId)
+          const archiveDigests = store.readArchiveDigests(ctx.hostId).slice(-20)
+          const pendingTriggers = backend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
+          const deviceWorkspace = backend.getDeviceWorkspaceView?.()
+          return {
+            text: serializeStateSnapshotCompact({
+              generatedAt: board.generatedAt,
+              projectOverviews: board.projectOverviews ?? [],
+              clusterDevices: board.clusterDevices ?? [],
+              activeTasksCount: board.activeTasks.length,
+              pendingDecisionsCount: board.pendingDecisions.length,
+              pendingTaskConfirmations: board.pendingTaskConfirmations ?? [],
+              recentAutoArchived: board.recentAutoArchived ?? [],
+              archiveDigests,
+              ...(pendingTriggers !== undefined ? { pendingTriggers } : {}),
+              ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
+            }),
+          }
         }
         return {
           text: `参数无效：section 必须为 ${snapshotSections.join(' | ')}`,
@@ -94,24 +238,17 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description:
-        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文。',
+      description: 'Get task detail/CI; compact by default (includeFullOutput or textOffset for more).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          textOffset: {
-            type: 'number',
-            description: '可选：按字符偏移切片读取 lastAssistantText（从 0 开始）',
-          },
-          textMaxChars: {
-            type: 'number',
-            description: '可选：单次切片最大字符数（上限自动限制为 9000）',
-          },
+          includeFullOutput: { type: 'boolean' },
+          textOffset: { type: 'number', description: '>0 slice only' },
+          textMaxChars: { type: 'number', description: 'max 11000' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -119,6 +256,7 @@ export function buildHostControlTools(
         const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
+        const includeFullOutput = input.includeFullOutput === true
         const textOffset = asNumber(input.textOffset)
         const textMaxChars = asNumber(input.textMaxChars)
         const textOptions =
@@ -129,23 +267,28 @@ export function buildHostControlTools(
               }
             : undefined
         const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
-        return { text: JSON.stringify(detail, null, 2) }
+        const compacted = compactTaskDetailForTool(detail, {
+          includeFullOutput,
+          isExplicitSlice: textOptions !== undefined,
+        })
+        return { text: JSON.stringify(compacted) }
       },
     },
-    ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),
+    ...(options.includeFlowTools === true && backend.executeFlowTool !== undefined
+      ? buildFlowControlTools(backend, options)
+      : []),
     ...buildMemoryExploreTools(backend),
     {
       name: 'compress_history',
-      description: '折叠已完成区间 [startSeq..endSeq] 为摘要（1<=startSeq<=endSeq<当前seq，≥20字）。',
+      description: 'Fold [startSeq..endSeq] (>=20 chars, endSeq<current).',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
           startSeq: { type: 'number' },
           endSeq: { type: 'number' },
-          summary: { type: 'string', description: '关键结论、决策、ID 与未决事项' },
+          summary: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -207,7 +350,7 @@ export function buildHostControlTools(
     },
     {
       name: 'read_history',
-      description: '按 [startSeq..endSeq] 读取原始对话明细。',
+      description: 'Read transcript [startSeq..endSeq].',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq'],
@@ -215,7 +358,6 @@ export function buildHostControlTools(
           startSeq: { type: 'number' },
           endSeq: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -235,12 +377,12 @@ export function buildHostControlTools(
         }
         const rangeEntries = store.readTranscriptRange(ctx.hostId, start, end)
         const result = readTranscriptHistory(rangeEntries, start, end)
-        return { text: JSON.stringify(result, null, 2) }
+        return { text: JSON.stringify(result) }
       },
     },
     {
       name: 'search_history',
-      description: '按关键词检索历史对话与归档片段。',
+      description: 'Search history/archive by keyword.',
       inputSchema: {
         type: 'object',
         required: ['query'],
@@ -249,7 +391,6 @@ export function buildHostControlTools(
           projectPath: { type: 'string' },
           limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -260,7 +401,7 @@ export function buildHostControlTools(
         const all = store.readAllTranscript(ctx.hostId)
         const hits = searchTranscriptHistorySnippets(all, query, limit, projectPath)
         if (hits.length >= limit || ctx.hostId !== DEVICE_HOST_ID) {
-          return { text: JSON.stringify(hits, null, 2) }
+          return { text: JSON.stringify(hits) }
         }
         const remaining = Math.max(0, limit - hits.length)
         const legacyHits: Array<{ legacyProject?: string; hit: HistorySearchHit }> = []
@@ -278,32 +419,38 @@ export function buildHostControlTools(
             })
           }
         }
-        if (legacyHits.length === 0) return { text: JSON.stringify(hits, null, 2) }
-        return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }, null, 2) }
+        if (legacyHits.length === 0) return { text: JSON.stringify(hits) }
+        return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }) }
       },
     },
   ]
 
+  const turnL0Counter = { used: 0 }
   tools.push(...buildAdminControlTools(backend, options))
-  tools.push(...buildScopedControlTools(scope, backend, options))
+  tools.push(...buildScopedControlTools(scope, backend, { ...options, turnL0Counter }))
 
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description: '列出集群计算节点状态、角色、引擎及任务统计。',
+      description: 'List cluster devices, status, engines & metrics.',
       inputSchema: {
         type: 'object',
         properties: {
-          includeOffline: { type: 'boolean', description: '含离线节点（默认 true）' },
+          includeOffline: { type: 'boolean' },
+          includeMetrics: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async input => {
         const includeOffline = input.includeOffline !== false
+        const includeMetrics = input.includeMetrics === true
         const devices = await backend.listDevices!(includeOffline)
-        return { text: JSON.stringify(devices, null, 2) }
+        return {
+          text: JSON.stringify(
+            devices.map(d => compactDeviceOverviewForTool(d, includeMetrics)),
+          ),
+        }
       },
     })
   }
@@ -311,20 +458,18 @@ export function buildHostControlTools(
   if (backend.reopenTask !== undefined) {
     tools.push({
       name: 'reopen_task',
-      description: '恢复已归档且工作区完整的原地任务（explore / plan / inplace）继续对话，默认将自动回收策略切为 manual。',
+      description: 'Reopen archived explore/plan task (default manual).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          deviceId: { type: 'string' },
           chatId: { type: 'string' },
           recyclePolicy: {
             type: 'string',
             enum: [...TASK_REOPEN_RECYCLE_POLICIES],
-            description: '恢复后的自动回收策略（默认 manual）',
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: false,
@@ -354,7 +499,7 @@ export function buildHostControlTools(
 
   tools.push(...buildBotCollaborationTools(backend, options))
   tools.push(...buildTriggerControlTools(backend))
-  tools.push(...buildMissionControlTools(backend))
+  tools.push(...buildMissionControlTools(backend, { turnL0Counter }))
   tools.push(...buildBotUiTools(backend))
   tools.push(...buildIdeaControlTools(backend, options))
   return tools

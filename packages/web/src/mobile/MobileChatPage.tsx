@@ -1,21 +1,32 @@
-import { CHAT_IMAGE_MIME_TYPES, isSubtaskSummary, type ChatSummary } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { isSubtaskSummary, type ChatSendV3Input, type ChatSummary } from '@starhive/protocol'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { useChatImages } from '../components/chat/chatImages'
+import { createSessionBlobLoader } from '../components/chat/chatBlobCache'
+import { loadChatImagePreview, useChatImages } from '../components/chat/chatImages'
+import { catalogFeatureSet } from '../components/chat/chatViewHelpers'
+import { newClientMessageId } from '../components/chat/composerUtils'
+import type { PlanDecision } from '../components/chat/PlanCard'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import { CopyTaskIdButton } from '../components/CopyTaskIdButton'
+import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
 import type { UiConnection } from '../conn/UiConnection'
+import { CHAT_UI } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
+import { extractAgentPlan } from '../state/chat/agentPlan'
+import type { ChatApprovalState } from '../state/chat/types'
 import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileChatMessageItem } from './MobileChatMessageItem'
+import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
+import { MobileChatLightbox } from './MobileChatMessageItem'
+import { MobileChatMessageList } from './MobileChatMessageList'
 import { MobileDiffSheet } from './MobileDiffSheet'
+import { MobileFilePreviewLayer, type MobileInlinePreviewDoc } from './MobileFilePreviewLayer'
 import { MobileInteractionDock } from './MobileInteractionDock'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
+import { collectMobilePlanDocs, MobilePlanSheet } from './MobilePlanSheet'
 
 export interface MobileChatPageProps {
   connection: UiConnection | null
@@ -29,6 +40,7 @@ export interface MobileChatPageProps {
   onBack: () => void
   onOpenTerminal: () => void
   onArchived?: () => void
+  onReopened?: () => void
   onToast: (message: string) => void
 }
 
@@ -44,15 +56,38 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [archiving, setArchiving] = useState(false)
+  const [reopening, setReopening] = useState(false)
+  const [reopenedLocally, setReopenedLocally] = useState(false)
   const [locallyMuted, setLocallyMuted] = useState(false)
   const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
   const [keyboardOffset, setKeyboardOffset] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
+  const [inlinePreview, setInlinePreview] = useState<MobileInlinePreviewDoc | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const pinnedToBottomRef = useRef(true)
 
-  const { state } = useChatSubscription({
+  const filePreview = useHostAgentFilePreview({
+    resetKey: `${props.deviceId}:${props.summary.chatId}`,
+    resolveBaseDir: () => props.projectPath,
+  })
+
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (props.connection === null) return Promise.reject(new Error('not connected'))
+      return loadChatImagePreview(
+        props.connection,
+        props.deviceId,
+        path,
+        mimeType,
+        MAX_PREVIEW_IMAGE_BYTES,
+      )
+    },
+    [props.connection, props.deviceId],
+  )
+
+  const { state, catalog, catalogStatus } = useChatSubscription({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: props.summary.chatId,
@@ -63,6 +98,15 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     onNotice: props.onToast,
   })
 
+  const v3Ready = catalogStatus === 'ready'
+  const features = useMemo(() => catalogFeatureSet(catalog, v3Ready), [catalog, v3Ready])
+  const loadBlob = useMemo(
+    () => createSessionBlobLoader(props.connection, props.deviceId, props.summary.chatId),
+    [props.connection, props.deviceId, props.summary.chatId],
+  )
+  const canSteer = v3Ready && features.has('steer')
+  const canQueue = v3Ready && features.has('queue')
+
   const images = useChatImages({
     connection: props.connection,
     deviceId: props.deviceId,
@@ -72,32 +116,40 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   })
 
   const planTasks = state.plan?.tasks ?? []
+  const extractedPlan = useMemo(
+    () => extractAgentPlan(state.items, { turnState: state.turnState }),
+    [state.items, state.turnState],
+  )
+  const planDocs = useMemo(
+    () => collectMobilePlanDocs(state.plan, extractedPlan.artifacts),
+    [extractedPlan.artifacts, state.plan],
+  )
+  const pendingPlan = useMemo(
+    () => state.approvals.find(a => a.status === 'pending' && a.request.kind === 'plan'),
+    [state.approvals],
+  )
+  const hasPlanEntry = planDocs.length > 0 || planTasks.length > 0 || pendingPlan !== undefined
+  const quickPreviewFiles = useMemo(
+    () => planDocs.map(doc => ({ path: doc.path, label: doc.title ?? doc.name })),
+    [planDocs],
+  )
   const isRunning = state.turnState === 'running'
   const readOnlySubtask = isSubtaskSummary(props.summary)
+  const isArchived = props.summary.archived === true && !reopenedLocally
   const online = props.connection !== null && props.connectionOpen && props.deviceOnline
 
-  const stallSummary = useMemo(
-    () => ({
+  const stallSummary = useMemo(() => {
+    const s = props.summary
+    return {
       turnState: state.turnState,
-      ...(props.summary.stallLevel !== undefined ? { stallLevel: props.summary.stallLevel } : {}),
-      ...(props.summary.lastActivityAt !== undefined
-        ? { lastActivityAt: props.summary.lastActivityAt }
-        : {}),
-      ...(props.summary.runningSince !== undefined
-        ? { runningSince: props.summary.runningSince }
-        : {}),
-      ...(props.summary.stalledSince !== undefined
-        ? { stalledSince: props.summary.stalledSince }
-        : {}),
-      ...(props.summary.activeToolSummary !== undefined
-        ? { activeToolSummary: props.summary.activeToolSummary }
-        : {}),
-      ...(props.summary.stallMutedTurnId !== undefined
-        ? { stallMutedTurnId: props.summary.stallMutedTurnId }
-        : {}),
-    }),
-    [props.summary, state.turnState],
-  )
+      ...(s.stallLevel !== undefined ? { stallLevel: s.stallLevel } : {}),
+      ...(s.lastActivityAt !== undefined ? { lastActivityAt: s.lastActivityAt } : {}),
+      ...(s.runningSince !== undefined ? { runningSince: s.runningSince } : {}),
+      ...(s.stalledSince !== undefined ? { stalledSince: s.stalledSince } : {}),
+      ...(s.activeToolSummary !== undefined ? { activeToolSummary: s.activeToolSummary } : {}),
+      ...(s.stallMutedTurnId !== undefined ? { stallMutedTurnId: s.stallMutedTurnId } : {}),
+    }
+  }, [props.summary, state.turnState])
   const stallVisible = !locallyMuted && isStallBannerVisible(stallSummary)
 
   useEffect(() => {
@@ -139,24 +191,77 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }, [state.items])
 
-  const handleSend = async (): Promise<void> => {
+  const handleSend = async (
+    delivery?: MobileComposerDelivery,
+    clientMessageId?: string,
+  ): Promise<boolean> => {
     const text = draft.trim()
-    if ((!text && images.attachments.length === 0) || props.connection === null || busy) return
+    if ((!text && images.attachments.length === 0) || props.connection === null || busy) {
+      return false
+    }
     if (images.uploading) {
       props.onToast('图片正在上传，请稍候…')
-      return
+      return false
     }
     setBusy(true)
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
-      await props.connection.sendChat(props.deviceId, props.summary.chatId, text, attachments)
+      if (v3Ready && typeof props.connection.sendChatV3 === 'function') {
+        const input: ChatSendV3Input =
+          attachments !== undefined
+            ? { kind: 'prompt', text, attachments }
+            : { kind: 'prompt', text }
+        await props.connection.sendChatV3(props.deviceId, props.summary.chatId, {
+          clientMessageId: clientMessageId ?? newClientMessageId(),
+          input,
+          ...(delivery !== undefined ? { delivery } : {}),
+          ...(state.revert?.staged === true ? { revertVersion: state.revert.version } : {}),
+        })
+        if (delivery === 'queue') props.onToast(CHAT_UI.sendQueued)
+        else if (delivery === 'steer') props.onToast(CHAT_UI.sendSteerQueued)
+      } else {
+        await props.connection.sendChat(props.deviceId, props.summary.chatId, text, attachments)
+      }
       setDraft('')
       images.clear()
       bridge.haptic('light')
+      return true
     } catch (error) {
       props.onToast(error instanceof Error ? error.message : String(error))
+      return false
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleQueueEdit = async (
+    clientMessageId: string,
+    version: number,
+    op: 'cancel' | 'steer' | 'replace',
+    text?: string,
+  ): Promise<boolean> => {
+    if (props.connection === null || typeof props.connection.chatQueueEdit !== 'function') {
+      return false
+    }
+    try {
+      await props.connection.chatQueueEdit(
+        props.deviceId,
+        props.summary.chatId,
+        clientMessageId,
+        version,
+        op,
+        text,
+      )
+      return true
+    } catch {
+      props.onToast(
+        op === 'cancel'
+          ? CHAT_UI.queueCancelFailed
+          : op === 'steer'
+            ? CHAT_UI.queueSteerFailed
+            : CHAT_UI.queueEditFailed,
+      )
+      return false
     }
   }
 
@@ -221,6 +326,30 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }
 
+  const handleReopen = async (): Promise<void> => {
+    if (props.connection === null || reopening) return
+    setReopening(true)
+    try {
+      if (props.summary.kind !== 'session' && typeof props.connection.reopenTask === 'function') {
+        await props.connection.reopenTask(props.deviceId, { chatId: props.summary.chatId, recyclePolicy: 'manual' })
+      } else if (typeof props.connection.chatArchive === 'function') {
+        await props.connection.chatArchive(props.deviceId, props.summary.chatId, false)
+      } else {
+        props.onToast('当前连接暂不支持恢复操作')
+        return
+      }
+      bridge.haptic('success')
+      setReopenedLocally(true)
+      setSheet('none')
+      props.onToast('已恢复任务，可继续对话')
+      props.onReopened?.()
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '恢复任务失败')
+    } finally {
+      setReopening(false)
+    }
+  }
+
   const handleApprove = async (
     requestId: string,
     decision: 'once' | 'session' | 'reject',
@@ -234,6 +363,42 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
       props.onToast(error instanceof Error ? error.message : String(error))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleDecidePlan = async (requestId: string, decision: PlanDecision): Promise<void> => {
+    if (props.connection === null) return
+    setBusy(true)
+    try {
+      await props.connection.approveChat(
+        props.deviceId,
+        props.summary.chatId,
+        requestId,
+        decision.decision,
+        {
+          ...(decision.nextMode !== undefined ? { nextMode: decision.nextMode } : {}),
+          ...(decision.message !== undefined ? { message: decision.message } : {}),
+          ...(decision.edited !== undefined ? { edited: decision.edited } : {}),
+        },
+      )
+      bridge.haptic('success')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handlePreviewPendingPlan = (approval: ChatApprovalState): void => {
+    const plan = approval.request.kind === 'plan' ? approval.request.plan : undefined
+    if (plan === undefined) return
+    setInlinePreview({ title: '待审阅执行计划', content: plan.text, baseDir: props.projectPath })
+    if (plan.ref !== undefined) {
+      const controller = new AbortController()
+      void loadBlob(plan.ref, () => undefined, controller.signal).then(
+        full => setInlinePreview(prev => (prev !== null ? { ...prev, content: full } : prev)),
+        () => undefined,
+      )
     }
   }
 
@@ -258,320 +423,154 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const stallTool = stallSummary.activeToolSummary?.trim()
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        flex: 1,
-        minHeight: 0,
-        paddingBottom: keyboardOffset,
-      }}
-      data-testid="mobile-chat-page"
-    >
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, paddingBottom: keyboardOffset }} data-testid="mobile-chat-page">
       <header className="m-appbar">
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="返回"
-          data-testid="mobile-chat-back-btn"
-          onClick={props.onBack}
-        >
-          ←
-        </button>
+        <button type="button" className="m-icon-btn" aria-label="返回" data-testid="mobile-chat-back-btn" onClick={props.onBack}>←</button>
         <div className="m-appbar-title">
           <strong>{title}</strong>
-          <small>
-            {props.deviceHostname} ·{' '}
-            {props.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? props.projectPath}
-          </small>
+          <small>{props.deviceHostname} · {props.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? props.projectPath}</small>
         </div>
-        <button
-          type="button"
-          className="m-icon-btn"
-          data-testid="mobile-chat-diff-btn"
-          onClick={() => setSheet('diff')}
-        >
-          Diff
-        </button>
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="更多操作"
-          data-testid="mobile-chat-more-btn"
-          onClick={() => setSheet('more')}
-        >
-          ⋯
-        </button>
+        {hasPlanEntry ? (
+          <button type="button" className="m-icon-btn m-appbar-plan-btn" data-testid="mobile-chat-plan-btn" onClick={() => setSheet('plan')}>
+            Plan
+            {pendingPlan !== undefined ? <span className="m-appbar-badge-dot" aria-label="有待审阅计划" /> : planDocs.length > 0 ? <span className="m-badge subtle">{planDocs.length}</span> : null}
+          </button>
+        ) : null}
+        <button type="button" className="m-icon-btn" data-testid="mobile-chat-diff-btn" onClick={() => setSheet('diff')}>Diff</button>
+        <button type="button" className="m-icon-btn" aria-label="更多操作" data-testid="mobile-chat-more-btn" onClick={() => setSheet('more')}>⋯</button>
       </header>
 
       {stallVisible ? (
-        <div
-          className={`m-stall-banner${stallSummary.stallLevel === 'critical' ? ' critical' : ''}`}
-          role="status"
-          data-testid="mobile-chat-stall-banner"
-        >
+        <div className={`m-stall-banner${stallSummary.stallLevel === 'critical' ? ' critical' : ''}`} role="status" data-testid="mobile-chat-stall-banner">
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>
-              ⚠️ 疑似卡死{silentMins !== undefined ? ` · 已静默 ${silentMins}m` : ''}
-            </div>
-            <div className="muted" style={{ fontSize: 12 }}>
-              {stallTool ? `等待工具：${stallTool}` : '等待模型响应'}
-            </div>
+            <div style={{ fontWeight: 600, fontSize: 13 }}>⚠️ 疑似卡死{silentMins !== undefined ? ` · 已静默 ${silentMins}m` : ''}</div>
+            <div className="muted" style={{ fontSize: 12 }}>{stallTool ? `等待工具：${stallTool}` : '等待模型响应'}</div>
           </div>
           <div className="m-inline-actions" style={{ marginTop: 0 }}>
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="mobile-chat-unstuck-btn"
-              loading={restarting}
-              disabled={!online || restarting || readOnlySubtask}
-              onClick={() => void handleQuickUnstuck()}
-            >
-              ⚡ 快捷解卡
-            </Button>
-            <Button
-              size="sm"
-              data-testid="mobile-chat-stall-mute-btn"
-              disabled={restarting}
-              onClick={() => void handleMuteStall()}
-            >
-              静音
-            </Button>
+            <Button variant="primary" size="sm" data-testid="mobile-chat-unstuck-btn" loading={restarting} disabled={!online || restarting || readOnlySubtask} onClick={() => void handleQuickUnstuck()}>⚡ 快捷解卡</Button>
+            <Button size="sm" data-testid="mobile-chat-stall-mute-btn" disabled={restarting} onClick={() => void handleMuteStall()}>静音</Button>
           </div>
         </div>
       ) : null}
 
-      <div
-        ref={scrollRef}
-        className="m-scroll"
-        data-testid="mobile-chat-scroll"
-        onScroll={handleScroll}
-        style={{ position: 'relative' }}
-      >
+      <div ref={scrollRef} className="m-scroll" data-testid="mobile-chat-scroll" onScroll={handleScroll} style={{ position: 'relative' }}>
         {props.summary.kind === 'task' ? (
-          <TaskPlanReviewPanel
-            connection={props.connection}
-            connectionOpen={props.connectionOpen}
-            deviceOnline={props.deviceOnline}
-            deviceId={props.deviceId}
-            chat={props.summary}
-            onNotice={props.onToast}
-          />
+          <TaskPlanReviewPanel connection={props.connection} connectionOpen={props.connectionOpen} deviceOnline={props.deviceOnline} deviceId={props.deviceId} chat={props.summary} onNotice={props.onToast} />
         ) : null}
         {state.items.length === 0 ? (
-          <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>
-            暂无消息，在下方输入指令开始对话。
-          </div>
+          <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>暂无消息，在下方输入指令开始对话。</div>
         ) : (
-          state.items.map(item => <MobileChatMessageItem key={item.id} item={item} />)
+          <MobileChatMessageList
+            items={state.items} deviceId={props.deviceId} chatId={props.summary.chatId} cwd={props.projectPath}
+            {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
+            v3={v3Ready} features={features} loadImage={loadImage} loadBlob={loadBlob}
+            onPreviewImage={(url, path) => setLightbox({ url, path })}
+            onOpenFile={(path, line) => { setInlinePreview(null); filePreview.openFile(path, line) }}
+            onOpenDiff={() => setSheet('diff')}
+          />
         )}
         {state.error !== undefined ? (
-          <div className="mark-err small" role="alert" style={{ padding: '8px 10px' }}>
-            对话错误：{state.error.message}
-          </div>
+          <div className="mark-err small" role="alert" style={{ padding: '8px 10px' }}>对话错误：{state.error.message}</div>
         ) : null}
       </div>
 
       {showScrollBottom ? (
         <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0', flexShrink: 0 }}>
-          <button
-            type="button"
-            className="m-chip"
-            data-testid="mobile-scroll-bottom-btn"
-            style={{ minHeight: 30, fontSize: 12 }}
-            onClick={scrollToBottom}
-          >
-            ↓ 回到底部
-          </button>
+          <button type="button" className="m-chip" data-testid="mobile-scroll-bottom-btn" style={{ minHeight: 30, fontSize: 12 }} onClick={scrollToBottom}>↓ 回到底部</button>
         </div>
       ) : null}
 
       {readOnlySubtask ? (
-        <div
-          className="m-composer muted small"
-          data-testid="mobile-subtask-readonly-banner"
-          style={{ justifyContent: 'center', padding: '10px 12px', textAlign: 'center' }}
-        >
+        <div className="m-composer muted small" data-testid="mobile-subtask-readonly-banner" style={{ justifyContent: 'center', padding: '10px 12px', textAlign: 'center' }}>
           跨项目只读子任务（由父任务托管），不支持直接输入或审批操作
+        </div>
+      ) : isArchived ? (
+        <div className="m-archived-banner" role="status" data-testid="mobile-chat-archived-banner">
+          <span className="small muted">📦 该任务已归档（只读模式），恢复后可继续对话</span>
+          <Button variant="primary" size="sm" data-testid="mobile-chat-reopen-btn" loading={reopening} disabled={!online || reopening} onClick={() => void handleReopen()}>{reopening ? '恢复中…' : '恢复继续'}</Button>
         </div>
       ) : (
         <>
           <MobileInteractionDock
             approvals={state.approvals}
             {...(state.questions !== undefined ? { questions: state.questions } : {})}
-            busy={busy || !online}
+            busy={busy || !online} loadBlob={loadBlob}
             onApprove={(id, dec) => void handleApprove(id, dec)}
+            onDecidePlan={(id, dec) => void handleDecidePlan(id, dec)}
+            onPreviewPlanText={(docTitle, content) => setInlinePreview({ title: docTitle, content, baseDir: props.projectPath })}
             onAnswer={(id, ans) => void handleAnswer(id, ans)}
           />
-
-          {images.images.length > 0 ? (
-            <div className="m-attach-strip" data-testid="mobile-chat-attach-strip">
-              {images.images.map(img => (
-                <div key={img.id} className="m-attach-chip">
-                  <span>
-                    {img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}
-                  </span>
-                  <span className="m-attach-name">{img.name}</span>
-                  <button
-                    type="button"
-                    aria-label="移除附件"
-                    onClick={() => images.remove(img.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="m-composer">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={IMAGE_ACCEPT}
-              multiple
-              style={{ display: 'none' }}
-              data-testid="mobile-chat-image-input"
-              onChange={e => {
-                const files = Array.from(e.target.files ?? [])
-                if (files.length > 0) images.add(files)
-                e.target.value = ''
-              }}
-            />
-            <button
-              type="button"
-              className="m-icon-btn"
-              aria-label="添加图片附件"
-              data-testid="mobile-chat-attach-btn"
-              disabled={!online}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              📷
-            </button>
-            <textarea
-              aria-label="输入消息"
-              rows={1}
-              value={draft}
-              disabled={!online}
-              onChange={e => setDraft(e.target.value)}
-              placeholder={props.deviceOnline ? '给 Agent 发送指令…' : '目标设备已离线'}
-            />
-            {isRunning ? (
-              <Button
-                size="sm"
-                disabled={!online}
-                style={{ minHeight: 40, background: 'var(--err, #ef4444)', color: '#fff' }}
-                onClick={() => void handleStop()}
-              >
-                停止
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                style={{ minHeight: 40 }}
-                disabled={(!draft.trim() && images.attachments.length === 0) || busy || !online}
-                onClick={() => void handleSend()}
-              >
-                发送
-              </Button>
-            )}
-          </div>
+          <MobileChatComposer
+            testIdPrefix="mobile-chat" draft={draft} onDraftChange={setDraft}
+            placeholder={props.deviceOnline ? '给 Agent 发送指令…' : '目标设备已离线'} textareaAriaLabel="输入消息"
+            fileInputRef={fileInputRef} online={online} disableInputWhenOffline isRunning={isRunning} sending={busy}
+            canSteer={canSteer} canQueue={canQueue} queue={canQueue || canSteer ? (state.queue ?? []) : []}
+            onQueueEdit={handleQueueEdit} images={images.images}
+            onAddImages={files => images.add(files)} onRemoveImage={id => images.remove(id)}
+            onSend={handleSend} onAbort={() => void handleStop()}
+          />
         </>
       )}
 
-      <MobileBottomSheet open={sheet === 'plan'} title="计划进度 (Plan)" onClose={() => setSheet('none')}>
-        {planTasks.length > 0 ? (
-          <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
-            {planTasks.map((task, i) => (
-              <li
-                key={i}
-                style={{
-                  padding: '8px 0',
-                  borderBottom: '1px solid var(--line, rgba(255,255,255,0.08))',
-                  fontSize: 13,
-                }}
-              >
-                {task.status === 'completed' ? '✅' : task.status === 'in_progress' ? '🔄' : '⬜'}{' '}
-                {task.text}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <div className="muted small">当前对话尚未生成结构化计划步骤。</div>
-        )}
-      </MobileBottomSheet>
-
-      <MobileDiffSheet
-        open={sheet === 'diff'}
-        deviceId={props.deviceId}
-        projectPath={props.projectPath}
-        connection={props.connection}
-        onClose={() => setSheet('none')}
+      <MobilePlanSheet
+        open={sheet === 'plan'} onClose={() => setSheet('none')} docs={planDocs} tasks={planTasks}
+        {...(pendingPlan !== undefined ? { pendingPlan } : {})} busy={busy || !online}
+        onOpenFile={path => { setInlinePreview(null); filePreview.openFile(path) }}
+        onPreviewPendingPlan={handlePreviewPendingPlan} onDecidePlan={(id, dec) => void handleDecidePlan(id, dec)}
       />
+      <MobileDiffSheet open={sheet === 'diff'} deviceId={props.deviceId} projectPath={props.projectPath} connection={props.connection} onClose={() => setSheet('none')} />
 
       <MobileBottomSheet open={sheet === 'more'} title="任务操作" onClose={() => setSheet('none')}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div
-            className="m-card-row"
-            style={{
-              justifyContent: 'space-between',
-              padding: '8px 10px',
-              borderRadius: 10,
-              background: 'var(--bg, #0f1115)',
-              border: '1px solid var(--line, rgba(255,255,255,0.1))',
-            }}
-          >
+          <div className="m-card-row" style={{ justifyContent: 'space-between', padding: '8px 10px', borderRadius: 10, background: 'var(--bg, #0f1115)', border: '1px solid var(--line, rgba(255,255,255,0.1))' }}>
             <span className="muted small">Task ID</span>
-            <CopyTaskIdButton
-              taskId={props.summary.chatId}
-              testId="mobile-chat-copy-task-id"
-            />
+            <CopyTaskIdButton taskId={props.summary.chatId} testId="mobile-chat-copy-task-id" />
           </div>
-
-          {!readOnlySubtask ? (
-            <Button
-              style={{ minHeight: 44 }}
-              data-testid="mobile-chat-more-unstuck"
-              loading={restarting}
-              disabled={!online || restarting}
-              onClick={() => void handleQuickUnstuck()}
-            >
+          {!readOnlySubtask && !isArchived ? (
+            <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-unstuck" loading={restarting} disabled={!online || restarting} onClick={() => void handleQuickUnstuck()}>
               ⚡ 快捷解卡（重启引擎续跑）
             </Button>
           ) : null}
-
-          <Button
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-plan"
-            onClick={() => setSheet('plan')}
-          >
-            📋 查看计划进度 (Plan){planTasks.length > 0 ? ` · ${planTasks.length}` : ''}
+          <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-plan" onClick={() => setSheet('plan')}>
+            📋 查看方案与进度 (Plan){planDocs.length + planTasks.length > 0 ? ` · ${planDocs.length || planTasks.length}` : ''}
           </Button>
-
-          <Button
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-terminal"
-            onClick={() => {
-              setSheet('none')
-              props.onOpenTerminal()
-            }}
-          >
+          <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-terminal" onClick={() => { setSheet('none'); props.onOpenTerminal() }}>
             ⌨️ 打开关联项目终端
           </Button>
-
-          <Button
-            variant="danger"
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-archive"
-            loading={archiving}
-            disabled={!online || archiving}
-            onClick={() => void handleArchive()}
-          >
-            📦 归档任务
-          </Button>
+          {isArchived ? (
+            <Button variant="primary" style={{ minHeight: 44 }} data-testid="mobile-chat-more-reopen" loading={reopening} disabled={!online || reopening} onClick={() => void handleReopen()}>
+              ♻️ 恢复任务继续对话
+            </Button>
+          ) : (
+            <Button variant="danger" style={{ minHeight: 44 }} data-testid="mobile-chat-more-archive" loading={archiving} disabled={!online || archiving} onClick={() => void handleArchive()}>
+              📦 归档任务
+            </Button>
+          )}
         </div>
       </MobileBottomSheet>
+
+      <MobileFilePreviewLayer
+        connection={props.connection}
+        connectionOpen={online}
+        deviceId={props.deviceId}
+        target={filePreview.active ?? null}
+        inlineDoc={inlinePreview}
+        canGoBack={filePreview.canGoBack}
+        quickFiles={quickPreviewFiles}
+        loadImage={loadImage}
+        onOpenFile={(path, line) => {
+          setInlinePreview(null)
+          filePreview.openFile(path, line)
+        }}
+        onGoBack={filePreview.goBack}
+        onClose={() => {
+          filePreview.close()
+          setInlinePreview(null)
+        }}
+        onToast={props.onToast}
+      />
+
+      <MobileChatLightbox lightbox={lightbox} onClose={() => setLightbox(null)} />
     </div>
   )
 }

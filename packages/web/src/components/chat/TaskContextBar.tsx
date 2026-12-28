@@ -93,6 +93,7 @@ export function TaskContextBar({
       const res = await connection.setTaskIntent(deviceId, {
         chatId: chat.chatId,
         taskIntent: 'execute',
+        humanConfirmed: true,
         ...(isInplaceWorkspace ? { allowInplaceExecute: true } : {}),
       })
       setIntentOverride(res.taskIntent)

@@ -30,7 +30,7 @@ async function seedTaskChat(root: string, chatId: string, projectPath: string, t
   await ensureChatDir(root, chatId)
   await writeChatMeta(root, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: projectPath,
     mode: 'bypassPermissions',
     kind: 'task',
@@ -429,7 +429,7 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     mkdirSync(proj, { recursive: true })
     await writeChatMeta(root, {
       chatId: 't-local-old',
-      engine: 'claude',
+      engine: 'agy',
       cwd: proj,
       mode: 'default',
       kind: 'task',

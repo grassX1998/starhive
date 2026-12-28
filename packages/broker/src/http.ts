@@ -12,6 +12,7 @@ export interface GatewayHttpOptions {
   timeoutMs?: number
   /** 响应体上限（解压后），超过即以错误结束请求。 */
   maxBytes?: number
+  signal?: AbortSignal
 }
 
 export interface GatewayHttpResponse {
@@ -62,6 +63,12 @@ export function gatewayRequest(
   const requestFn = secure ? httpsRequest : httpRequest
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxBytes = options.maxBytes
+  const signal = options.signal
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : new Error('request aborted'),
+    )
+  }
   const headers: OutgoingHttpHeaders = { ...(options.headers ?? {}) }
   if (!hasHeaderCaseInsensitive(headers, 'accept-encoding')) {
     headers['accept-encoding'] = 'br, gzip'
@@ -69,10 +76,18 @@ export function gatewayRequest(
 
   return new Promise<GatewayHttpResponse>((resolve, reject) => {
     let settled = false
+    let cleanupSignal = (): void => undefined
     const fail = (error: Error): void => {
       if (settled) return
       settled = true
+      cleanupSignal()
       reject(error)
+    }
+    const succeed = (result: GatewayHttpResponse): void => {
+      if (settled) return
+      settled = true
+      cleanupSignal()
+      resolve(result)
     }
 
     const request = requestFn(
@@ -116,9 +131,7 @@ export function gatewayRequest(
             chunks.push(chunk)
           })
           response.on('end', () => {
-            if (settled) return
-            settled = true
-            resolve({
+            succeed({
               status: response.statusCode ?? 0,
               headers: response.headers,
               body: Buffer.concat(chunks),
@@ -155,9 +168,7 @@ export function gatewayRequest(
           chunks.push(chunk)
         })
         decoder.on('end', () => {
-          if (settled) return
-          settled = true
-          resolve({
+          succeed({
             status: response.statusCode ?? 0,
             headers: response.headers,
             body: Buffer.concat(chunks),
@@ -172,6 +183,15 @@ export function gatewayRequest(
     )
 
     request.on('error', (error: Error) => fail(error))
+    if (signal !== undefined) {
+      const onAbort = (): void => {
+        const err = signal.reason instanceof Error ? signal.reason : new Error('request aborted')
+        request.destroy(err)
+        fail(err)
+      }
+      cleanupSignal = () => signal.removeEventListener('abort', onAbort)
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
     if (timeoutMs > 0) {
       request.setTimeout(timeoutMs, () => {
         request.destroy(new Error(`request timed out after ${timeoutMs}ms`))
@@ -187,6 +207,7 @@ export interface DownloadOptions {
   ca?: string
   timeoutMs?: number
   maxBytes?: number
+  signal?: AbortSignal
 }
 
 /**
@@ -206,5 +227,6 @@ export async function downloadToFile(
   if (response.status < 200 || response.status > 299) {
     throw new Error(`GET ${url} returned HTTP ${response.status}`)
   }
+  options.signal?.throwIfAborted()
   await writeFile(dest, response.body, { mode: 0o600 })
 }

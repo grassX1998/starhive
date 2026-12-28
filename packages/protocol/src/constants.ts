@@ -17,10 +17,17 @@ export const BINARY_FRAME_HEADER_BYTES = 4
 export const MAX_BINARY_FRAME_BYTES = 1024 * 1024
 
 /**
- * 单个文本帧（JSON 编码后）的上限。/ws/ui 与 broker 通道的 ws maxPayload 都用它；
- * fs/git/chat 的大块数据必须按下面的分块上限切分。
+ * 协议内主动分页/分块（chat.v3 / agentConfig / event-log / ideaStore）的单帧软预算（JSON 编码后 1 MiB）。
+ * fs/git/chat 的大块数据仍按此预算及下面的分块上限切分，不随传输层硬上限放大。
  */
 export const MAX_TEXT_FRAME_BYTES = 1024 * 1024
+
+/**
+ * WebSocket 传输层单帧收发硬上限（UTF-8 字节，4 MiB）。
+ * `/ws/peer`、`/ws/ui` 与 broker WS 通道的 `maxPayload` 及发送前帧长拦截统一使用此上限，
+ * 相对 `MAX_TEXT_FRAME_BYTES` 留出 4x 余量，避免单份 1 MiB 含转义数据或页面 Bundle 触发 close 1009 断链。
+ */
+export const MAX_WS_PAYLOAD_BYTES = 4 * 1024 * 1024
 
 /** fs / git 原始字节分块上限（编码前）。 */
 export const FS_CHUNK_BYTES = 512 * 1024
@@ -56,7 +63,7 @@ export const MAX_CHAT_DELTA_CHARS = 64 * 1024
 export const MAX_CHAT_TEXT_CHARS = 192 * 1024
 
 /**
- * 对话图片附件单张上限（原始字节）。取 Claude 单图 base64 上限 5 MiB 的 3/4，
+ * 对话图片附件单张上限（原始字节）。取单图 base64 上限 5 MiB 的 3/4，
  * 保证 base64 编码后不超过引擎限制；Web 粘贴时超限会先缩放/重编码。
  */
 export const MAX_CHAT_IMAGE_BYTES = (5 * 1024 * 1024 * 3) / 4

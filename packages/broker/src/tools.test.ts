@@ -53,7 +53,6 @@ describe('detectTools', () => {
     const env = await fakeToolEnv('codex', 'agy')
     expect(await detectTools({ env })).toEqual({
       codex: true,
-      claude: false,
       opencode: false,
       agy: true,
     })
@@ -70,7 +69,6 @@ describe('detectTools', () => {
     }
     expect(await detectTools({ env })).toEqual({
       codex: false,
-      claude: false,
       opencode: false,
       agy: false,
     })
@@ -86,7 +84,6 @@ describe('detectTools', () => {
     }
     expect(await detectTools({ env, platform: 'win32' })).toEqual({
       codex: true,
-      claude: false,
       opencode: false,
       agy: true,
     })
@@ -116,6 +113,6 @@ describe('hello.tools', () => {
 
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
-    expect(hello.tools).toEqual({ codex: true, claude: false, opencode: false, agy: true })
+    expect(hello.tools).toEqual({ codex: true, opencode: false, agy: true })
   })
 })

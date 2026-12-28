@@ -1,7 +1,9 @@
 import {
   isMissionStageSatisfied,
+  type MissionAcceptanceCriterion,
   type MissionControlAction,
   type MissionStage,
+  type MissionStageWorkspaceTarget,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
@@ -11,17 +13,28 @@ import styles from './MissionBoard.module.css'
 import { MissionVerifyResultSection } from './MissionVerifyResultSection'
 import {
   extractStageObjective,
+  formatInplaceBackoffHint,
+  formatShortTimeLabel,
   formatStageDuration,
+  formatStageExecutionMode,
+  formatStageWorkspaceLocation,
+  formatTimeGateRuleSummary,
+  getStageOpenTaskLabel,
   getStagePrTag,
+  getStageWorkspaceTargetBadge,
   missionStageStatusLabel,
+  resolveStageWorkspaceTarget,
   stageStatusTone,
   type SemanticTone,
+  type StageWorkspaceBadgeTone,
 } from './missionBoardHelpers'
 
 export interface MissionStageDrawerProps {
   open: boolean
   stage: MissionStage | null
   allStages: readonly MissionStage[]
+  isCrossWorkspace?: boolean
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   triggers: readonly TaskTriggerRecord[]
   stageTaskTitles?: Record<string, string>
   isTerminal: boolean
@@ -35,7 +48,23 @@ export interface MissionStageDrawerProps {
     extra?: { stageId?: string; retryFailedStages?: boolean; reason?: string },
   ) => Promise<void>
   onOpenTriggerTask?: (targetChatId: string, targetDeviceId?: string) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
+}
+
+function workspaceBadgeClass(tone: StageWorkspaceBadgeTone): string {
+  switch (tone) {
+    case 'botUi':
+      return `${styles.wsBadge} ${styles.wsBadgeBotUi}`
+    case 'deviceWs':
+      return `${styles.wsBadge} ${styles.wsBadgeDeviceWs}`
+    default:
+      return `${styles.wsBadge} ${styles.wsBadgeProject}`
+  }
 }
 
 function badgeToneClass(tone: SemanticTone): string {
@@ -70,6 +99,8 @@ export function MissionStageDrawer({
   open,
   stage,
   allStages,
+  isCrossWorkspace = false,
+  acceptanceCriteria,
   triggers,
   stageTaskTitles,
   isTerminal,
@@ -100,10 +131,21 @@ export function MissionStageDrawer({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const workspaceTarget = resolveStageWorkspaceTarget(stage)
+  const wsBadge = getStageWorkspaceTargetBadge(stage, isCrossWorkspace)
+  const wsLocation = formatStageWorkspaceLocation(stage)
+  const execMode = formatStageExecutionMode(stage)
+  const openTaskLabel = getStageOpenTaskLabel(stage)
+  const isTimeGate = stage.kind === 'time_gate'
+  const isInplaceBackoff = stage.status === 'pending' && Boolean(stage.waitingHolderChatId)
+  const backoffHint = isInplaceBackoff ? formatInplaceBackoffHint(stage) : null
   const canSkip =
     !isTerminal &&
     !isMissionStageSatisfied(stage) &&
-    (stage.status === 'pending' || stage.status === 'paused' || stage.status === 'failed')
+    (stage.status === 'pending' ||
+      stage.status === 'paused' ||
+      stage.status === 'failed' ||
+      (isTimeGate && stage.status === 'running'))
   const canRetry = !isTerminal && (stage.status === 'paused' || stage.status === 'failed')
 
   const stageMap = new Map(allStages.map(s => [s.id, s]))
@@ -125,6 +167,10 @@ export function MissionStageDrawer({
   const branchName = stage.artifacts?.branch ?? stage.branch
   const changedFiles = stage.artifacts?.changedFiles ?? []
   const verifyResult = stage.artifacts?.verifyResult
+  const stageCriteria =
+    stage.kind !== 'verify' && stage.kind !== 'time_gate'
+      ? (acceptanceCriteria ?? []).filter(ac => ac.ownerStageId === stage.id)
+      : []
 
   return (
     <aside
@@ -139,9 +185,28 @@ export function MissionStageDrawer({
           <h4 className={styles.drawerTitle}>{stage.title}</h4>
           <div className={styles.drawerSub}>
             <span className={badgeToneClass(tone)}>{missionStageStatusLabel(stage.status)}</span>
+            {wsBadge !== null ? (
+              <span
+                className={workspaceBadgeClass(wsBadge.tone)}
+                title={wsBadge.title}
+                data-testid="mission-drawer-workspace-badge"
+              >
+                {wsBadge.label}
+              </span>
+            ) : null}
             {stage.kind === 'verify' ? (
               <span className={styles.verifyKindTag} data-testid="mission-drawer-verify-kind">
                 测试验收
+              </span>
+            ) : null}
+            {isTimeGate ? (
+              <span className={styles.timeGateKindTag} data-testid="mission-drawer-time-gate-kind">
+                时间门禁
+              </span>
+            ) : null}
+            {isInplaceBackoff ? (
+              <span className={styles.backoffTag} data-testid="mission-drawer-backoff-badge">
+                写锁退避等待
               </span>
             ) : null}
             <code className={styles.codeChip}>{stage.id}</code>
@@ -185,6 +250,35 @@ export function MissionStageDrawer({
           </div>
         </div>
 
+        {isTimeGate && stage.timeGate !== undefined ? (
+          <div className={styles.dSection} data-testid="mission-drawer-time-gate">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>时间门禁规则（0-Token）</span>
+              <span className={styles.dHint}>不拉起子任务</span>
+            </div>
+            <div className={styles.dBox}>
+              {formatTimeGateRuleSummary(stage.timeGate)}
+              {stage.waitingUntil !== undefined
+                ? `\n预计放行时间：${formatShortTimeLabel(stage.waitingUntil) ?? stage.waitingUntil}`
+                : ''}
+              {stage.timeGate.reason ? `\n说明：${stage.timeGate.reason}` : ''}
+            </div>
+          </div>
+        ) : null}
+
+        {isInplaceBackoff && backoffHint !== null ? (
+          <div className={styles.dSection} data-testid="mission-drawer-inplace-backoff">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>原地工作区写锁退避（INPLACE_LOCKED）</span>
+              <span className={styles.dHint}>自动监听释放</span>
+            </div>
+            <div className={`${styles.dBox} ${styles.dBoxWarn}`}>
+              {backoffHint}
+              {'\n'}当前阶段未计入失败次数，持锁任务结束或归档后将自动恢复派发。
+            </div>
+          </div>
+        ) : null}
+
         {stage.errorReason ? (
           <div className={styles.dSection}>
             <span className={styles.dLabel}>
@@ -201,7 +295,36 @@ export function MissionStageDrawer({
         ) : null}
 
         {verifyResult !== undefined ? (
-          <MissionVerifyResultSection result={verifyResult} />
+          <MissionVerifyResultSection
+            result={verifyResult}
+            {...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {})}
+            onSelectStage={onSelectStage}
+          />
+        ) : null}
+
+        {stageCriteria.length > 0 ? (
+          <div className={styles.dSection} data-testid="mission-drawer-stage-acs">
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>本阶段认领的验收标准</span>
+              <span className={styles.dHint}>{stageCriteria.length} 项</span>
+            </div>
+            <ul className={styles.verifyRtmList}>
+              {stageCriteria.map(ac => (
+                <li key={ac.id} className={styles.verifyRtmRow}>
+                  <div className={styles.verifyRtmHead}>
+                    <div className={styles.verifyRtmMeta}>
+                      <code className={styles.verifyRtmId}>{ac.id}</code>
+                      <span className={styles.verifyRtmKind}>{ac.verifyKind}</span>
+                      {ac.mandatory !== false ? (
+                        <span className={styles.verifyRtmMandatory}>必达</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className={styles.verifyRtmSummary}>{ac.summary}</div>
+                </li>
+              ))}
+            </ul>
+          </div>
         ) : null}
 
         {stage.summary ? (
@@ -215,6 +338,18 @@ export function MissionStageDrawer({
           <span className={styles.dLabel}>元信息</span>
           <div className={styles.dKvGrid}>
             <div className={styles.dKv}>
+              <span>目标工作区</span>
+              <strong title={wsLocation} data-testid="mission-drawer-workspace-location">
+                {wsLocation}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
+              <span>执行模式</span>
+              <strong className={styles.dKvMono} data-testid="mission-drawer-exec-mode">
+                {execMode}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
               <span>推进条件</span>
               <strong>
                 {stage.advanceOn === 'pr_merged' ? 'PR 合并后推进' : '任务完成后推进'}
@@ -227,7 +362,7 @@ export function MissionStageDrawer({
             <div className={styles.dKv}>
               <span>分支</span>
               <strong className={styles.dKvMono} title={branchName ?? '-'}>
-                {branchName ?? '未创建'}
+                {branchName ?? (workspaceTarget === 'project' ? '未创建' : '原地执行')}
               </strong>
             </div>
             <div className={styles.dKv}>
@@ -358,12 +493,17 @@ export function MissionStageDrawer({
                   chatId: stage.chatId!,
                   projectPath: stage.projectPath,
                   ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                  workspaceTarget,
                 })
               }
             >
-              打开子任务会话
+              {openTaskLabel}
             </button>
           )
+        ) : isTimeGate ? (
+          <span className={styles.dHint} data-testid="mission-drawer-time-gate-notask">
+            0-Token 时间门禁（无子任务）
+          </span>
         ) : (
           <span className={styles.dHint}>尚未派发</span>
         )}

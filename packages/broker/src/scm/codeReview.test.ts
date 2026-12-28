@@ -64,8 +64,8 @@ function makeRuntimeProvider(available: ReadonlySet<ChatEngine>): AgentRuntimePr
 
 describe('selectReviewerEngine', () => {
   it.each<{ author: ChatEngine; available: ChatEngine[]; expected: ChatEngine }>([
-    { author: 'claude', available: ['claude', 'codex', 'agy'], expected: 'codex' },
-    { author: 'codex', available: ['claude', 'codex'], expected: 'claude' },
+    { author: 'agy', available: ['agy', 'codex', 'agy'], expected: 'codex' },
+    { author: 'codex', available: ['agy', 'codex'], expected: 'agy' },
     { author: 'agy', available: ['agy', 'opencode', 'codex'], expected: 'codex' },
     { author: 'opencode', available: ['opencode', 'agy'], expected: 'agy' },
   ])('selects heterogeneous reviewer ($expected) for author $author', async ({ author, available, expected }) => {
@@ -77,8 +77,8 @@ describe('selectReviewerEngine', () => {
   })
 
   it('gracefully degrades to author engine with explicit annotation when only single engine is available', async () => {
-    const selected = await selectReviewerEngine('claude', makeRuntimeProvider(new Set(['claude'])))
-    expect(selected.engine).toBe('claude')
+    const selected = await selectReviewerEngine('agy', makeRuntimeProvider(new Set(['agy'])))
+    expect(selected.engine).toBe('agy')
     expect(selected.heterogeneous).toBe(false)
     expect(selected.degraded).toBe(true)
     expect(selected.degradedReason).toContain('优雅降级')
@@ -87,23 +87,23 @@ describe('selectReviewerEngine', () => {
 
   it('honors explicit reviewerEngine and marks same-engine selection as degraded', async () => {
     const same = await selectReviewerEngine(
-      'claude',
-      makeRuntimeProvider(new Set(['claude', 'codex'])),
-      'claude',
+      'agy',
+      makeRuntimeProvider(new Set(['agy', 'codex'])),
+      'agy',
     )
-    expect(same.engine).toBe('claude')
+    expect(same.engine).toBe('agy')
     expect(same.heterogeneous).toBe(false)
     expect(same.degraded).toBe(true)
     expect(same.degradedReason).toContain('显式指定')
 
     await expect(
-      selectReviewerEngine('claude', makeRuntimeProvider(new Set(['claude'])), 'codex'),
+      selectReviewerEngine('agy', makeRuntimeProvider(new Set(['agy'])), 'codex'),
     ).rejects.toThrow(/codex 不可用/)
   })
 
   it('throws SERVICE_UNAVAILABLE when no engine is available', async () => {
     await expect(
-      selectReviewerEngine('claude', makeRuntimeProvider(new Set())),
+      selectReviewerEngine('agy', makeRuntimeProvider(new Set())),
     ).rejects.toThrow(/当前无可用评审引擎/)
   })
 })
@@ -242,7 +242,7 @@ describe('executeAdapterCodeReview (read-only enforcement)', () => {
     )
 
     expect(readOnlyModeForEngine('codex')).toBe('read-only')
-    expect(readOnlyModeForEngine('claude')).toBe('plan')
+    expect(readOnlyModeForEngine('agy')).toBe('plan')
     expect(startedModes).toEqual(['read-only'])
     expect(rejectedRefs).toEqual(['appr-1'])
     expect(cancelledQuestions).toEqual(['q-1'])
@@ -269,7 +269,7 @@ describe('CodeReviewService + TaskBridge CLI + Broker RPC integration', () => {
 
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: brokerRoot,
       mode: 'default',
       createdAt: now,
@@ -334,7 +334,7 @@ describe('CodeReviewService + TaskBridge CLI + Broker RPC integration', () => {
     const reviewService = createCodeReviewService({
       brokerRoot,
       getGit: () => fakeGit,
-      runtimeProvider: makeRuntimeProvider(new Set(['claude', 'codex'])),
+      runtimeProvider: makeRuntimeProvider(new Set(['agy', 'codex'])),
       executor: async input => {
         capturedPrompts.push(input.prompt)
         return {
@@ -472,7 +472,7 @@ describe('CodeReviewService + TaskBridge CLI + Broker RPC integration', () => {
     const now = '2026-12-17T00:00:00.000Z'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: copyPath,
       projectPath: projDir,
       mode: 'bypassPermissions',
@@ -494,7 +494,7 @@ describe('CodeReviewService + TaskBridge CLI + Broker RPC integration', () => {
     const reviewService = createCodeReviewService({
       brokerRoot,
       getGit: () => undefined,
-      runtimeProvider: makeRuntimeProvider(new Set(['claude', 'codex'])),
+      runtimeProvider: makeRuntimeProvider(new Set(['agy', 'codex'])),
       executor: async input => {
         capturedPrompts.push(input.prompt)
         return {

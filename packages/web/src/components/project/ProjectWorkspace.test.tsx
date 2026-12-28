@@ -54,7 +54,7 @@ function makeProps(overrides: Partial<ProjectWorkspaceProps> = {}): ProjectWorks
     name: 'starhive',
     device: makeDevice({
       caps: ['fs', 'git', 'chat'],
-      tools: { claude: true, codex: true, opencode: true },
+      tools: { codex: true, opencode: true },
     }),
     scene: createWorkspaceState(),
     sessions: [],
@@ -226,7 +226,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
 
   it('项目下的全部终端会话（含非 shell 类型）都归入底部终端，不在左侧对话列显示', async () => {
     const shell = makeSession({ name: 'shell-1', kind: 'shell', createdAt: iso(-2000) })
-    const claudeTerm = makeSession({ name: 'claude-1', kind: 'claude', createdAt: iso(-1000) })
+    const claudeTerm = makeSession({ name: 'claude-1', kind: 'codex', createdAt: iso(-1000) })
     const connection = makeConnection()
     render(
       <ProjectWorkspace
@@ -259,7 +259,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
     const chats = [
       {
         chatId: 't-a',
-        engine: 'claude' as const,
+        engine: 'agy' as const,
         cwd: wtA,
         mode: 'default' as const,
         title: 'Task A',
@@ -274,7 +274,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
       },
       {
         chatId: 't-b',
-        engine: 'claude' as const,
+        engine: 'agy' as const,
         cwd: wtB,
         mode: 'default' as const,
         title: 'Task B',
@@ -289,7 +289,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
       },
       {
         chatId: 's-1',
-        engine: 'claude' as const,
+        engine: 'agy' as const,
         cwd: primary,
         mode: 'default' as const,
         title: 'Main Session',
@@ -311,7 +311,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
       })),
       unsubscribeChat: vi.fn(async () => undefined),
       catalogChat: vi.fn(async () => ({
-        engine: 'claude',
+        engine: 'agy',
         features: [],
         models: [],
         modes: ['default'],

@@ -372,7 +372,6 @@ export function buildReadOnlyFetchSource(body: AgentConfigFetchSkillSourceBody):
         ? { auth: { type: 'token' as const, secret: { secretId: 'ephemeral' } } }
         : {}),
     defaultEngines: {
-      claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
     },

@@ -52,7 +52,7 @@ import { CodexSubagentUsageTracker } from './codex/subagents.js'
 import { CodexTitleGenerator } from './codex/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import { applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets } from './shared/redactor.js'
 
 /**
@@ -98,7 +98,7 @@ class CodexEngineAdapter implements EngineAdapter {
     getMode: () => this.mode,
     isActive: () => !this.closed && !this.exitEmitted,
     request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.pushEvent(event),
   })
   private readonly titles: CodexTitleGenerator
   private readonly childHistoryReader = new CodexChildHistoryReader((childThreadId, includeTurns) =>
@@ -151,12 +151,13 @@ class CodexEngineAdapter implements EngineAdapter {
       getModel: () => this.model,
       isActive: () => !this.closed && !this.exitEmitted,
       request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
-      emitEvent: event => this.queue.push(event),
+      emitEvent: event => this.pushEvent(event),
       ...(options.titleFallbackDelayMs !== undefined ? { fallbackDelayMs: options.titleFallbackDelayMs } : {}),
       ...(options.titleGenerateTimeoutMs !== undefined ? { generateTimeoutMs: options.titleGenerateTimeoutMs } : {}),
     })
     this.sessionHost = {
       isClosed: () => this.closed,
+      isExitEmitted: () => this.exitEmitted,
       getThreadId: () => this.threadId,
       setThreadId: threadId => { this.threadId = threadId },
       getCwd: () => this.cwd,
@@ -432,6 +433,8 @@ class CodexEngineAdapter implements EngineAdapter {
           graceMs: CLOSE_GRACE_MS,
           sigtermMs: SIGTERM_GRACE_MS,
         })
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -444,7 +447,7 @@ class CodexEngineAdapter implements EngineAdapter {
 
   private async drainNextQueued(): Promise<void> {
     if (this.closed || this.exitEmitted || this.activeTurnId !== undefined) return
-    const next = this.pendingQueue.peek()
+    const next = this.pendingQueue.peekQueued()
     if (next === undefined) return
     this.pendingQueue.markSending(next)
     this.emitQueue()
@@ -454,10 +457,10 @@ class CodexEngineAdapter implements EngineAdapter {
       this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
-        this.queue.push({
+        this.pushEvent({
           type: 'error',
           kind: 'engine',
-          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
+          message: `排队消息发送失败：${(error as Error).message}`,
         })
       }
       return
@@ -487,12 +490,12 @@ class CodexEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`codex 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.pushEvent({ type: 'error', kind: 'engine', message })
   }
 
   private onProcessClose(code: number | null): void {
-    this.rpc.flushStdout()
-    this.emitExit(code)
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
+    this.rpc.flushStdout(); this.emitExit(code)
   }
 
   private request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
@@ -521,10 +524,10 @@ class CodexEngineAdapter implements EngineAdapter {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({
+      this.pushEvent({
         type: 'error',
         kind: 'engine',
-        message: this.redact(`codex 引擎异常退出（code ${label}）${suffix}`),
+        message: `codex 引擎异常退出（code ${label}）${suffix}`,
       })
     }
     this.queue.push({ type: 'exited', code })
@@ -597,7 +600,7 @@ class CodexEngineAdapter implements EngineAdapter {
             startedAt: Date.now(),
           }
         }
-        this.queue.push({
+        this.pushEvent({
           type: 'reasoning_delta',
           text: delta,
           blockId: this.activeReasoning.blockId,

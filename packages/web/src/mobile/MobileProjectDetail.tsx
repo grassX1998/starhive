@@ -5,6 +5,7 @@ import type { UiConnection } from '../conn/UiConnection'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import { MobileDiffSheet } from './MobileDiffSheet'
+import { LongPressSurface } from './useLongPress'
 
 export interface MobileProjectDetailProps {
   project: Project
@@ -15,6 +16,7 @@ export interface MobileProjectDetailProps {
   now: number
   onBack: () => void
   onOpenChat: (chat: ChatSummary) => void
+  onQuoteTask?: (chat: ChatSummary) => void
   onOpenTerminal: (sessionName?: string) => void
   onCreateShell: () => void
 }
@@ -74,10 +76,15 @@ export function MobileProjectDetail(props: MobileProjectDetailProps): ReactNode 
             </div>
           ) : (
             props.chats.map(chat => (
-              <button
+              <LongPressSurface
+                as="button"
                 key={chat.chatId}
                 type="button"
                 className="m-card"
+                dataTestId={`mobile-project-chat-${chat.chatId}`}
+                {...(props.onQuoteTask !== undefined
+                  ? { onLongPress: () => props.onQuoteTask!(chat) }
+                  : {})}
                 onClick={() => props.onOpenChat(chat)}
               >
                 <div className="m-card-row">
@@ -92,7 +99,7 @@ export function MobileProjectDetail(props: MobileProjectDetailProps): ReactNode 
                   <span>·</span>
                   <span>{chat.turnState}</span>
                 </div>
-              </button>
+              </LongPressSurface>
             ))
           )
         ) : segment === 'terminal' ? (

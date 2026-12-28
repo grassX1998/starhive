@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
 import { MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { engineNameSchema } from './engines.js'
-import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
+import {
+  hostAgentConfirmationRecommendedActionSchema,
+  taskConfirmationCategorySchema,
+} from './hostAgentConfirmations.js'
 import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
@@ -21,6 +24,7 @@ import {
 } from './taskWorkspace.js'
 import {
   chatTaskWorkspaceSchema,
+  taskBlueprintRefSchema,
   taskDeliveryModeSchema,
   taskIntentSchema,
   taskLocalMergeStrategySchema,
@@ -60,7 +64,7 @@ export const hostAgentRemoteTaskDetailBodySchema = z
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
     textOffset: z.number().int().min(0).max(10_000_000).optional(),
-    textMaxChars: z.number().int().min(1).max(9_000).optional(),
+    textMaxChars: z.number().int().min(1).max(11_000).optional(),
   })
   .strict()
 
@@ -94,6 +98,7 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     triggerOrigin: taskTriggerOriginSchema.optional(),
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),
+    blueprintRef: taskBlueprintRefSchema.optional(),
   })
   .strict()
 
@@ -130,6 +135,7 @@ export const hostAgentRemoteTaskPromoteBodySchema = z
     branch: nonEmptyStringSchema.max(200).optional(),
     fetchRemote: z.boolean().optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
     carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
@@ -216,6 +222,7 @@ export const hostAgentRemoteTaskConfirmationBodySchema = z
     state: z.enum(['awaiting_confirmation', 'resolved']),
     category: taskConfirmationCategorySchema.optional(),
     summary: z.string().max(400).optional(),
+    recommendedAction: hostAgentConfirmationRecommendedActionSchema.optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
@@ -226,6 +233,7 @@ export const hostAgentRemoteTaskConfirmationResponseSchema = z
     ok: z.boolean(),
     chatId: nonEmptyStringSchema.max(64),
     state: z.string().max(64),
+    tainted: z.boolean().optional(),
   })
   .strict()
 export type HostAgentRemoteTaskConfirmationResponse = z.infer<

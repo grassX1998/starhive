@@ -44,6 +44,9 @@ export interface BrokerAutoUpdateControllerOptions {
   logger?: Logger
 }
 
+/** 远端派发连续出现 BROKER_DISCONNECTED / TIMEOUT 达到该次数后熔断跳过该候选版本。 */
+const MAX_DISPATCH_TRANSIENT_ATTEMPTS = 3
+
 function errorCodeOf(error: unknown): string | undefined {
   if (error instanceof UpdateInProgressError) return error.code
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -376,15 +379,41 @@ export class BrokerAutoUpdateController {
         return false
       }
       const msg = errorMessageOf(error)
+      if (code === 'BROKER_DISCONNECTED' || code === 'TIMEOUT') {
+        // 远端派发临时断连/超时纳入持久化指数退避（2m → 10m → ...）；
+        // 连续 3 次仍断连则熔断跳过该候选版本；第 2 次及以上自动重试失败静默丢弃不向 UI 广播。
+        const retryEntry = this.directReleases.recordTransientFailure(
+          peer.deviceId,
+          resolved.version,
+          `dispatch:${code}`,
+        )
+        const attempts = retryEntry?.attempts ?? 1
+        if (attempts >= MAX_DISPATCH_TRANSIENT_ATTEMPTS) {
+          this.directReleases.markVersionSkipped(
+            peer.deviceId,
+            resolved.version,
+            `dispatch:${code}:circuit_open`,
+          )
+          this.logger.warn(
+            `auto-update (${reason}): peer ${peer.deviceId} -> ${resolved.version} hit ${attempts} consecutive ${code}; circuit opened`,
+          )
+        } else {
+          this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.disconnectCooldownMs)
+          this.logger.warn(
+            `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version} (attempt ${attempts}/${MAX_DISPATCH_TRANSIENT_ATTEMPTS}): ${msg}`,
+          )
+        }
+        if (attempts >= 2) {
+          this.directReleases.discardUpdate(record.updateId)
+        } else {
+          const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
+          if (failed !== undefined) transport.notifyUpdateStatus(failed)
+        }
+        return false
+      }
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
       if (failed !== undefined) transport.notifyUpdateStatus(failed)
-      // 仅对非临时断连错误记录防循环跳过，避免设备短暂离线后永久不再自动更新；
-      // 临时断连/超时则施加短冷却，防止瞬断重连期间持续刷出失败记录。
-      if (code !== 'BROKER_DISCONNECTED' && code !== 'TIMEOUT') {
-        this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
-      } else {
-        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.disconnectCooldownMs)
-      }
+      this.directReleases.markVersionSkipped(peer.deviceId, resolved.version, `dispatch:${code ?? 'error'}`)
       this.logger.warn(
         `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version}: ${msg}`,
       )

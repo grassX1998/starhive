@@ -70,6 +70,8 @@ function collectLocalChatIds(record: TaskTriggerRecord, selfDeviceId?: string): 
     ids.add(then.target.chatId)
   } else if (then.kind === 'wake_orchestrator' && isLocal(then.orchestratorDeviceId)) {
     ids.add(then.orchestratorChatId)
+  } else if (then.kind === 'wake_mission') {
+    ids.add(then.missionChatId)
   }
   return [...ids]
 }

@@ -1,13 +1,23 @@
-import type { MissionLedger, MissionStage } from '@starhive/protocol'
+import type {
+  MissionAcceptanceCriterion,
+  MissionLedger,
+  MissionProgress,
+  MissionStage,
+} from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
+import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { Logger } from '../log.js'
 import { isAutoRecyclableMissionLedger } from './missionAutoRecycle.js'
 import type { MissionRunnerNotification } from './types.js'
 
 const MAX_NOTICE_CHARS = 6_000
 
-function formatStageLine(stage: MissionStage, verbose: boolean): string {
+function formatStageLine(
+  stage: MissionStage,
+  verbose: boolean,
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[],
+): string {
   const lines: string[] = [
     `- 阶段「${stage.title}」(${stage.id}) | 状态：${stage.status}${stage.failureCount > 0 ? ` | 失败次数：${stage.failureCount}` : ''}`,
   ]
@@ -36,6 +46,47 @@ function formatStageLine(stage: MissionStage, verbose: boolean): string {
       lines.push(`  阻断性缺陷清单（共 ${blocking.length} 项）：`)
       for (const f of blocking.slice(0, 8)) {
         lines.push(`    - [${f.severity}] ${f.title}${f.file ? ` (${f.file})` : ''}：${f.detail.slice(0, 200)}`)
+      }
+    }
+    const criteriaResults = vr.criteriaResults ?? []
+    const declaredCriteria = acceptanceCriteria ?? []
+    if (criteriaResults.length > 0 || declaredCriteria.length > 0) {
+      const declaredById = new Map(declaredCriteria.map(ac => [ac.id, ac]))
+      const metCount = criteriaResults.filter(c => c.status === 'met').length
+      const unmetCount = criteriaResults.filter(c => c.status === 'unmet').length
+      const waivedCount = criteriaResults.filter(c => c.status === 'waived').length
+      const seenIds = new Set(criteriaResults.map(c => c.id))
+      const missingCriteria = declaredCriteria.filter(ac => !seenIds.has(ac.id))
+      const missingPart = missingCriteria.length > 0 ? ` / missing=${missingCriteria.length}` : ''
+      const declaredPart = declaredCriteria.length > 0 ? `（共声明 ${declaredCriteria.length} 项）` : ''
+      lines.push(`  RTM 覆盖：met=${metCount} / unmet=${unmetCount} / waived=${waivedCount}${missingPart}${declaredPart}`)
+
+      const gaps: string[] = []
+      for (const c of criteriaResults) {
+        const declared = declaredById.get(c.id)
+        if (c.status === 'unmet') {
+          const summaryPart = declared ? ` ${declared.summary.slice(0, 120)}` : ''
+          const evidencePart = c.evidence ? `：${c.evidence.slice(0, 160)}` : ''
+          gaps.push(`    - [UNMET] ${c.id}${summaryPart}${evidencePart}`)
+        } else if (c.status === 'waived') {
+          const emptyReason = c.waiveReason === undefined || c.waiveReason.trim().length === 0
+          const illegalMandatory = declared !== undefined && declared.mandatory !== false
+          if (illegalMandatory || emptyReason) {
+            const detail = illegalMandatory
+              ? '必达项禁止自动豁免'
+              : '缺少非空 waiveReason'
+            gaps.push(`    - [违规 WAIVED] ${c.id}：${detail}`)
+          }
+        }
+      }
+      for (const ac of missingCriteria) {
+        gaps.push(`    - [MISSING] ${ac.id}：${ac.summary.slice(0, 140)}`)
+      }
+      if (gaps.length > 0) {
+        lines.push(`  RTM 缺口明细（共 ${gaps.length} 项）：`)
+        for (const g of gaps.slice(0, 8)) {
+          lines.push(g)
+        }
       }
     }
   }
@@ -78,14 +129,14 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
       sections.push(
         '',
         '【触发暂停 / 异常阶段详情】',
-        ...focusStages.map(stage => formatStageLine(stage, true)),
+        ...focusStages.map(stage => formatStageLine(stage, true, ledger?.acceptanceCriteria)),
       )
     }
     if (completedStages.length > 0) {
       sections.push(
         '',
         '【已完成阶段产出】',
-        ...completedStages.map(stage => formatStageLine(stage, false)),
+        ...completedStages.map(stage => formatStageLine(stage, false, ledger?.acceptanceCriteria)),
       )
     }
     sections.push(
@@ -93,8 +144,30 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
       '【监护行动指引】',
       '- 可调用 `get_managed_mission` 查看完整账本与阶段依赖；',
       '- 若需修订未执行/失败阶段定义或拆分补丁阶段，请调用 `update_mission_stages`（仅允许修改 `pending`/`failed` 阶段，严禁篡改已运行/已合并阶段）；',
-      '- 修复 DAG 后可调用 `control_mission(action="resume" | "skip_stage")` 继续推进；',
+      '- 修复 DAG 后可调用 `control_mission(action="resume" | "skip_stage" | "rerun_verify")` 继续推进或重跑终态验收；',
       '- 若涉及高风险冲突、方案方向变更或需人工拍板，请调用 `control_mission(action="escalate", reason=...)` 向 HostAgent / 用户上报「需人工决策」摘要。',
+    )
+    const text = sections.join('\n')
+    return text.length > MAX_NOTICE_CHARS ? `${text.slice(0, MAX_NOTICE_CHARS - 20)}\n…(已截断)` : text
+  }
+
+  if (notification.kind === 'stage_stalled') {
+    const focusStage = stages.find(stage => stage.id === notification.stageId)
+    const sections: string[] = [
+      '[Starhive Mission 监护告警 · 阶段任务疑似停滞]',
+      `Mission ID：${notification.missionChatId}`,
+      `目标：${goal.slice(0, 300)}`,
+      `当前进度：${doneCount}/${totalCount} 阶段已完成`,
+      `停滞告警：${notification.reason ?? notification.summary}`,
+    ]
+    if (focusStage !== undefined) {
+      sections.push('', '【停滞阶段详情】', formatStageLine(focusStage, true, ledger?.acceptanceCriteria))
+    }
+    sections.push(
+      '',
+      '【监护处理建议】',
+      '- 严禁仅凭草稿输出放行验收或盲目跳过；请先检查该子任务是否因后台工具/交互命令挂起；',
+      '- 确认卡死后可按需重启该任务引擎、跳过阶段或通过 `control_mission(action="escalate", reason=...)` 上报人工处理。',
     )
     const text = sections.join('\n')
     return text.length > MAX_NOTICE_CHARS ? `${text.slice(0, MAX_NOTICE_CHARS - 20)}\n…(已截断)` : text
@@ -111,7 +184,11 @@ export function buildOwnerPlanMissionNotice(notification: MissionRunnerNotificat
     sections.push('', '【完成汇总】', ledger.finalSummary.summary.slice(0, 1200))
   }
   if (stages.length > 0) {
-    sections.push('', '【各阶段交付产出】', ...stages.map(stage => formatStageLine(stage, true)))
+    sections.push(
+      '',
+      '【各阶段交付产出】',
+      ...stages.map(stage => formatStageLine(stage, true, ledger?.acceptanceCriteria)),
+    )
   }
   sections.push(
     '',
@@ -190,7 +267,9 @@ export async function routeMissionNotification(
     ev.ledger !== undefined &&
     isAutoRecyclableMissionLedger(ev.ledger)
   const shouldWakePlan =
-    ev.kind === 'mission_paused' || (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
+    ev.kind === 'mission_paused' ||
+    ev.kind === 'stage_stalled' ||
+    (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
   let notifiedOwnerPlan = false
   if (shouldWakePlan) {
     const planMeta = await readChatMeta(deps.brokerRoot, ownerPlanChatId).catch(() => null)
@@ -221,6 +300,36 @@ export async function routeMissionNotification(
   }
 
   return { notifiedOwnerPlan: true, notifiedHostAgent: false, fallbackToHostAgent: false }
+}
+
+/** 构造阶段任务达到 critical 停滞阈值时的 MissionRunner 告警通知（不强杀任务，不篡改阶段状态）。 */
+export function buildStageStalledNotification(input: {
+  missionChatId: string
+  ledger: MissionLedger
+  stage: MissionStage
+  notice: TaskStalledNotice
+  progress: MissionProgress
+}): MissionRunnerNotification {
+  const silentMin = Math.max(1, Math.round(input.notice.silentMs / 60_000))
+  const toolPart = input.notice.activeToolSummary
+    ? `（等待工具：${input.notice.activeToolSummary}）`
+    : ''
+  const reason = `阶段「${input.stage.title}」(${input.stage.id}) 子任务 ${input.notice.chatId} 已静默 ${silentMin}m 疑似停滞${toolPart}`
+  return {
+    kind: 'stage_stalled',
+    missionChatId: input.missionChatId,
+    stageId: input.stage.id,
+    stageChatId: input.notice.chatId,
+    reason,
+    summary: `Mission「${input.ledger.goal.slice(0, 80)}」${reason}`,
+    progress: input.progress,
+    ledger: input.ledger,
+    at: input.notice.stalledSince,
+    ...(input.ledger.ownerBotId !== undefined ? { ownerBotId: input.ledger.ownerBotId } : {}),
+    ...(input.ledger.ownerPlanChatId !== undefined
+      ? { ownerPlanChatId: input.ledger.ownerPlanChatId }
+      : {}),
+  }
 }
 
 /** 构造 Plan Task 显式上报给 HostAgent / Bot 的「需人工决策」摘要。 */

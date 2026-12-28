@@ -1,13 +1,14 @@
-import type {
-  EngineName,
-  TaskApplyCopyResponse,
-  TaskDiffResponse,
-  TaskIntent,
-  TaskLocalMergeStrategy,
-  TaskRecyclePolicy,
-  TaskReopenRecyclePolicy,
-  TaskRollbackResponse,
-  TaskCreateWorkspaceMode,
+import {
+  DEFAULT_ENGINE,
+  type EngineName,
+  type TaskApplyCopyResponse,
+  type TaskDiffResponse,
+  type TaskIntent,
+  type TaskLocalMergeStrategy,
+  type TaskRecyclePolicy,
+  type TaskReopenRecyclePolicy,
+  type TaskRollbackResponse,
+  type TaskCreateWorkspaceMode,
 } from '@starhive/protocol'
 
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -22,6 +23,7 @@ export interface RemoteBackendHelperDeps {
   store: HostAgentStore
   confirmations: TaskConfirmationStore
   now: () => Date
+  getDefaultEngine?: () => EngineName
   botContext?: { id: string; name: string }
   onTaskArchived?: (chatId: string) => void
   onTaskCreated?: (task: DelegatedCreatedTask) => void
@@ -204,13 +206,14 @@ export async function createRemoteDeviceTaskBackend(
   projectPath: string
   workspaceMode?: string
 }> {
+  const resolvedEngine = input.engine ?? deps.getDefaultEngine?.() ?? DEFAULT_ENGINE
   const res = await deps.remote.cluster.createRemoteDeviceTask(deviceId, {
     title: input.title,
     prompt: input.prompt,
     taskIntent: input.taskIntent ?? 'ops',
     workspaceMode: input.workspaceMode ?? 'inplace',
     allowSharedInplace: input.allowSharedInplace ?? true,
-    ...(input.engine !== undefined ? { engine: input.engine } : {}),
+    engine: resolvedEngine,
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
     ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
@@ -226,7 +229,7 @@ export async function createRemoteDeviceTaskBackend(
     chatId: res.chatId,
     projectPath: res.projectPath,
     title: input.title,
-    ...(input.engine !== undefined ? { engine: input.engine } : {}),
+    engine: resolvedEngine,
     relation: 'owner',
   })
   deps.onRemoteTracked?.()
@@ -234,7 +237,7 @@ export async function createRemoteDeviceTaskBackend(
     chatId: res.chatId,
     projectPath: res.projectPath,
     title: input.title,
-    ...(input.engine !== undefined ? { engine: input.engine } : {}),
+    engine: resolvedEngine,
     deviceId,
     deviceHostname,
   })

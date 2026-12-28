@@ -9,8 +9,8 @@ import okhttp3.WebSocket
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.EOFException
+import java.io.File
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -19,6 +19,10 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -41,15 +45,47 @@ class LocalProxyServer(
     private val context: Context,
     private val vault: IdentityVault,
     private val pairingClient: PairingClient,
+    private val tsnetController: TsnetController? = null,
+    private val webBundleManager: AndroidWebBundleManager? = null,
     private val onRevokedCallback: (reason: String) -> Unit,
 ) {
     companion object {
         const val DESKTOP_COOKIE_NAME = "starhive_desktop_session"
+        const val PREFERRED_LOOPBACK_PORT = LoopbackPortBinder.PREFERRED_LOOPBACK_PORT
         private const val PROTOCOL_VERSION = 2
         private const val HTTP_HEADER_TIMEOUT_MS = 5_000
         private const val HTTP_BODY_TIMEOUT_MS = 30_000
+        private const val TSNET_COLD_START_WAIT_MS = 8_000L
+        private const val MAX_CONCURRENT_HTTP = 16
         private const val MAX_CONCURRENT_WS = 16
+        internal const val WORKER_POOL_KEEP_ALIVE_SEC = 30L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Creates a bounded elastic thread pool that spawns up to [maxThreads] workers on demand
+         * and reclaims all idle threads (including core threads) after [keepAliveSeconds].
+         */
+        internal fun createElasticBoundedPool(
+            maxThreads: Int,
+            threadPrefix: String,
+            keepAliveSeconds: Long = WORKER_POOL_KEEP_ALIVE_SEC,
+        ): ThreadPoolExecutor {
+            val safeMax = maxThreads.coerceAtLeast(1)
+            val safeKeepAlive = keepAliveSeconds.coerceAtLeast(1L)
+            val seq = AtomicInteger(0)
+            return ThreadPoolExecutor(
+                safeMax,
+                safeMax,
+                safeKeepAlive,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+                ThreadFactory { r ->
+                    Thread(r, "$threadPrefix-${seq.incrementAndGet()}").apply { isDaemon = true }
+                },
+            ).apply {
+                allowCoreThreadTimeOut(true)
+            }
+        }
 
         private val FORBIDDEN_ENCODED_PATH_SEQ = Regex("%(?:00|2e|2f|5c)", RegexOption.IGNORE_CASE)
 
@@ -84,6 +120,68 @@ class LocalProxyServer(
                 lower.contains("not a member") ||
                 lower.contains("unknown device")
         }
+
+        internal fun mapDesktopApiException(e: Exception): Triple<Int, String, String> = when (e) {
+            is PairingNetworkException -> Triple(
+                502,
+                "BAD_GATEWAY",
+                e.message ?: "无法连接到配对节点，请确认与电脑在同一局域网或网络连接正常",
+            )
+            is IllegalArgumentException -> Triple(
+                400,
+                "BAD_REQUEST",
+                e.message ?: "desktop api error",
+            )
+            else -> Triple(
+                400,
+                "BAD_REQUEST",
+                e.message ?: "desktop api error",
+            )
+        }
+
+        internal fun cancelWebSockets(active: MutableSet<WebSocket>): Int {
+            val wsSnapshot = active.toList()
+            active.clear()
+            var cancelled = 0
+            for (ws in wsSnapshot) {
+                runCatching { ws.cancel() }
+                cancelled += 1
+            }
+            return cancelled
+        }
+
+        /**
+         * Orders candidate upstream nodes for multi-node failover:
+         * 1. Currently healthy active endpoint first (avoids unnecessary switching);
+         * 2. Remaining LAN endpoints (low-latency direct path);
+         * 3. Remaining Tailnet endpoints (embedded tsnet or external Tailscale).
+         */
+        internal fun orderCandidateNodes(
+            all: List<UpstreamNodeEndpoint>,
+            active: UpstreamNodeEndpoint?,
+        ): List<UpstreamNodeEndpoint> {
+            val lan = ArrayList<UpstreamNodeEndpoint>()
+            val tailnet = ArrayList<UpstreamNodeEndpoint>()
+            var activeMatch: UpstreamNodeEndpoint? = null
+            for (node in all) {
+                if (active != null &&
+                    node.deviceId == active.deviceId &&
+                    node.host == active.host &&
+                    node.webPort == active.webPort
+                ) {
+                    activeMatch = node
+                } else if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
+                    lan.add(node)
+                } else {
+                    tailnet.add(node)
+                }
+            }
+            val result = ArrayList<UpstreamNodeEndpoint>(all.size)
+            if (activeMatch != null) result.add(activeMatch)
+            result.addAll(lan)
+            result.addAll(tailnet)
+            return result
+        }
     }
 
     private val startedAtIso = Instant.now().toString()
@@ -91,8 +189,10 @@ class LocalProxyServer(
     private val bootToken = AtomicReference<String?>(CryptoUtils.randomTokenHex(24))
     private val running = AtomicBoolean(false)
     private val acceptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val httpExecutor: ExecutorService = Executors.newFixedThreadPool(16)
-    private val wsExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_WS)
+    private val httpExecutor: ThreadPoolExecutor =
+        createElasticBoundedPool(MAX_CONCURRENT_HTTP, "starhive-proxy-http")
+    private val wsExecutor: ThreadPoolExecutor =
+        createElasticBoundedPool(MAX_CONCURRENT_WS, "starhive-proxy-ws")
     private val activeWsCount = AtomicInteger(0)
     private val upstreamCookies = ConcurrentHashMap<String, String>()
     private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -119,9 +219,12 @@ class LocalProxyServer(
         return vault.listOnlineWebNodes().firstOrNull()
     }
 
+    fun pairingProgressMessage(): String? = pairingClient.currentProgressMessage()
+
     fun start(): Int {
         if (!running.compareAndSet(false, true)) return port
-        val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val portFile = File(File(context.filesDir, "workspace"), LoopbackPortBinder.PORT_STATE_FILE_NAME)
+        val ss = LoopbackPortBinder.bindLoopbackSocket(portFile)
         serverSocket = ss
         acceptExecutor.execute {
             while (running.get() && !ss.isClosed) {
@@ -148,6 +251,13 @@ class LocalProxyServer(
         return ss.localPort
     }
 
+    /**
+     * Cancels all active upstream WebSocket tunnels without stopping the loopback server.
+     * Used after long background resume or network transition so stale TCP half-open sockets
+     * unblock immediately and WebView can re-establish `/ws/ui` on the fresh route.
+     */
+    fun cancelActiveWebSockets(): Int = cancelWebSockets(activeUpstreamWs)
+
     fun stop() {
         running.set(false)
         upstreamCookies.clear()
@@ -155,11 +265,7 @@ class LocalProxyServer(
         serverSocket = null
         // Proactively cancel active upstream WebSockets and close all client sockets so
         // blocked InputStream.read() calls unblock immediately instead of leaking threads.
-        val wsSnapshot = activeUpstreamWs.toList()
-        activeUpstreamWs.clear()
-        for (ws in wsSnapshot) {
-            runCatching { ws.cancel() }
-        }
+        cancelActiveWebSockets()
         val sockSnapshot = activeSockets.toList()
         activeSockets.clear()
         for (sock in sockSnapshot) {
@@ -171,11 +277,16 @@ class LocalProxyServer(
         wsExecutor.shutdownNow()
     }
 
-    /** Wipes workspace + rotates device identity so a revoked client can re-pair cleanly. */
+    /** Wipes workspace + embedded tsnet state + rotates device identity so a revoked client can re-pair cleanly. */
     fun handleRevocation(reason: String) {
         pairingClient.cancelPairing()
+        runCatching {
+            val app = StarhiveApplication.from(context)
+            app.fcmPushRegistrar.unregisterOnLogoutOrRevocation(app)
+        }
         upstreamCookies.clear()
         activeNode = null
+        runCatching { tsnetController?.stopAndWipeState() }
         vault.wipeAllIdentityAndWorkspace()
         onRevokedCallback(reason)
     }
@@ -368,7 +479,11 @@ class LocalProxyServer(
                 else -> LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "unknown desktop api route")
             }
         } catch (e: Exception) {
-            LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", e.message ?: "desktop api error")
+            val (status, code, message) = mapDesktopApiException(e)
+            LoopbackHttpIo.writeApiError(output, status, code, message)
+        } catch (t: Throwable) {
+            if (t is OutOfMemoryError) throw t
+            LoopbackHttpIo.writeApiError(output, 500, "INTERNAL_ERROR", "desktop api internal error")
         }
     }
 
@@ -427,7 +542,7 @@ class LocalProxyServer(
                 revokedReason = revoked.message ?: "device_revoked"
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
             } catch (e: Exception) {
-                lastError = e.message
+                lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
             }
         }
@@ -439,6 +554,30 @@ class LocalProxyServer(
         LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", lastError ?: "all workspace nodes unreachable")
     }
 
+    private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): okhttp3.OkHttpClient {
+        val tlsProxyInfo = tsnetController?.ensureTlsProxy()
+        if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
+            return CryptoUtils.getGoTlsProxiedOkHttpClient(
+                expectedSpkiPin = node.spkiPin,
+                wsMode = wsMode,
+                tlsProxyInfo = tlsProxyInfo,
+                useTsnetRoute = false,
+                fallbackProxyConfig = null,
+                connectTimeoutSec = if (wsMode) 4L else 3L,
+            )
+        }
+        val proxyConfig = tsnetController?.activeProxyConfig()
+            ?: tsnetController?.ensureStartedOnDemandForTailnet(TSNET_COLD_START_WAIT_MS)
+        return CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = node.spkiPin,
+            wsMode = wsMode,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(node, proxyConfig != null),
+            fallbackProxyConfig = proxyConfig,
+            connectTimeoutSec = 8L,
+        )
+    }
+
     private fun forwardOnceToNode(
         node: UpstreamNodeEndpoint,
         method: String,
@@ -448,7 +587,7 @@ class LocalProxyServer(
         allowReauth: Boolean,
     ): Triple<Int, String, ByteArray>? {
         val cookie = ensureUpstreamCookie(node)
-        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val client = resolveClientForNode(node, wsMode = false)
         val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
         val reqBuilder = Request.Builder()
             .url("$baseOrigin$fullTarget")
@@ -488,13 +627,14 @@ class LocalProxyServer(
         }
         val candidates = orderedCandidateNodes()
         var revokedReason: String? = null
+        var lastError: String? = null
         for (node in candidates) {
             var attempt = 0
             while (attempt < 2) {
                 attempt += 1
                 try {
                     val cookie = ensureUpstreamCookie(node)
-                    val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = true)
+                    val client = resolveClientForNode(node, wsMode = true)
                     val baseOrigin = "https://${formatHost(node.host)}:${node.webPort}"
                     val wsUrl = "wss://${formatHost(node.host)}:${node.webPort}$fullTarget"
                     socket.soTimeout = 0
@@ -528,6 +668,7 @@ class LocalProxyServer(
                             continue
                         }
                         is WsConnectOutcome.Failed -> {
+                            lastError = outcome.reason
                             if (activeNode?.deviceId == node.deviceId) activeNode = null
                             break
                         }
@@ -536,7 +677,8 @@ class LocalProxyServer(
                     revokedReason = revoked.message ?: "device_revoked"
                     if (activeNode?.deviceId == node.deviceId) activeNode = null
                     break
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
                     if (activeNode?.deviceId == node.deviceId) activeNode = null
                     break
                 }
@@ -547,14 +689,14 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 401, "UNAUTHORIZED", "device revoked")
             return
         }
-        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", "unable to connect upstream websocket")
+        LoopbackHttpIo.writeApiError(output, 502, "BAD_GATEWAY", lastError ?: "unable to connect upstream websocket")
     }
 
     private fun ensureUpstreamCookie(node: UpstreamNodeEndpoint): String {
         upstreamCookies[node.deviceId]?.let { return it }
         val wsId = vault.getWorkspaceId() ?: throw IllegalStateException("unpaired")
         val deviceId = vault.getDeviceId()
-        val client = CryptoUtils.getPinnedOkHttpClient(node.spkiPin, wsMode = false)
+        val client = resolveClientForNode(node, wsMode = false)
         val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
 
         val chReq = Request.Builder()
@@ -597,11 +739,8 @@ class LocalProxyServer(
         }
     }
 
-    private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> {
-        val all = vault.listOnlineWebNodes()
-        val current = activeNode ?: return all
-        return all.sortedByDescending { it.deviceId == current.deviceId }
-    }
+    private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> =
+        orderCandidateNodes(vault.listOnlineWebNodes(), activeNode)
 
     private fun serveStaticAsset(rawPath: String, output: OutputStream) {
         val clean = rawPath.removePrefix("/").ifEmpty { "index.html" }
@@ -609,9 +748,7 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "invalid path")
             return
         }
-        val direct = runCatching {
-            context.assets.open("public/$clean").use { it.readBytes() }
-        }.getOrNull()
+        val direct = readActiveBundleOrAsset(clean)
         if (direct != null) {
             LoopbackHttpIo.writeRawResponse(output, 200, LoopbackHttpIo.guessMime(clean), direct)
             return
@@ -620,14 +757,22 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "asset not found")
             return
         }
-        val fallback = runCatching {
-            context.assets.open("public/index.html").use { it.readBytes() }
-        }.getOrNull()
+        val fallback = readActiveBundleOrAsset("index.html")
         if (fallback == null) {
             LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "index.html not found")
             return
         }
         LoopbackHttpIo.writeRawResponse(output, 200, "text/html; charset=utf-8", fallback)
+    }
+
+    private fun readActiveBundleOrAsset(cleanPath: String): ByteArray? {
+        val bundled = webBundleManager?.resolveActiveAsset(cleanPath)?.let { file ->
+            runCatching { file.readBytes() }.getOrNull()
+        }
+        if (bundled != null) return bundled
+        return runCatching {
+            context.assets.open("public/$cleanPath").use { it.readBytes() }
+        }.getOrNull()
     }
 
     private fun hasValidSessionCookie(cookieHeader: String?): Boolean {

@@ -134,4 +134,76 @@ describe('设备重命名交互', () => {
       expect(onRenameDevice).toHaveBeenCalledTimes(1)
     }
   })
+
+  it('DeviceInfoDialog 优先展示 Windows cpuPercent 进度条、多分区 disks 与 sampledAt，并兼容旧节点回退', () => {
+    const winDevice: DeviceSummary = {
+      ...sampleDevice,
+      os: 'win32',
+      metrics: {
+        cpuLoad: { load1: 0, load5: 0, load15: 0 },
+        cpuPercent: 53.2,
+        cpuCores: 8,
+        sampledAt: '2026-12-22T08:10:00.000Z',
+        mem: { totalBytes: 32 * 1024 ** 3, usedBytes: 16 * 1024 ** 3 },
+        disk: { totalBytes: 500 * 1024 ** 3, usedBytes: 250 * 1024 ** 3 },
+        disks: [
+          { mount: 'C:', totalBytes: 500 * 1024 ** 3, usedBytes: 250 * 1024 ** 3 },
+          { mount: 'D:', totalBytes: 1000 * 1024 ** 3, usedBytes: 400 * 1024 ** 3 },
+        ],
+        uptimeSec: 3600,
+      },
+    }
+    const { rerender } = render(
+      <DeviceInfoDialog
+        device={winDevice}
+        connection="open"
+        config={undefined}
+        updates={[]}
+        ackedUpdates={[]}
+        availableVersion={undefined}
+        gatewayUpdating={false}
+        now={Date.now()}
+        onClose={() => {}}
+        onUpdate={() => {}}
+        onAck={() => {}}
+        onNewSession={() => {}}
+        onRunCommand={() => {}}
+        onRemove={() => {}}
+      />,
+    )
+    expect(screen.getByText('53.2%（8 核）')).toBeInTheDocument()
+    expect(screen.getByText('磁盘 (C:)')).toBeInTheDocument()
+    expect(screen.getByText('磁盘 (D:)')).toBeInTheDocument()
+    expect(screen.getByText('指标采样')).toBeInTheDocument()
+
+    // 旧节点无 cpuPercent / disks 时回退 CPU 负载与单磁盘
+    rerender(
+      <DeviceInfoDialog
+        device={{
+          ...sampleDevice,
+          metrics: {
+            cpuLoad: { load1: 1.45, load5: 1.1, load15: 0.9 },
+            mem: { totalBytes: 16 * 1024 ** 3, usedBytes: 8 * 1024 ** 3 },
+            disk: { totalBytes: 500 * 1024 ** 3, usedBytes: 100 * 1024 ** 3 },
+            uptimeSec: 3600,
+          },
+        }}
+        connection="open"
+        config={undefined}
+        updates={[]}
+        ackedUpdates={[]}
+        availableVersion={undefined}
+        gatewayUpdating={false}
+        now={Date.now()}
+        onClose={() => {}}
+        onUpdate={() => {}}
+        onAck={() => {}}
+        onNewSession={() => {}}
+        onRunCommand={() => {}}
+        onRemove={() => {}}
+      />,
+    )
+    expect(screen.getByText('CPU 负载')).toBeInTheDocument()
+    expect(screen.getByText('1.45')).toBeInTheDocument()
+  })
 })

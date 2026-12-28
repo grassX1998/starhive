@@ -237,7 +237,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
     const nowIso = '2026-12-08T10:00:00.000Z'
     const meta: ChatMeta = {
       chatId: 'dev-task-1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: ws,
       projectPath: ws,
       kind: 'task',
@@ -275,6 +275,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
     const fakeChat = makeFakeChat(chatOps)
 
     const observedPrompts: string[] = []
+    const observedSystemPrefixes: string[] = []
     let step = 0
     const manager = new HostAgentManager({
       brokerRoot,
@@ -288,6 +289,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
       publishEvent: () => true,
       logger: silentLogger,
       streamImpl: async (_route, req): Promise<LlmStreamResponse> => {
+        observedSystemPrefixes.push(req.systemPrefix)
         const lastUser = req.messages.filter(m => m.role === 'user').slice(-1)[0]
         if (lastUser?.role === 'user') observedPrompts.push(lastUser.content)
         step += 1
@@ -314,7 +316,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
                 input: {
                   title: '盘点当前 NAS 配置',
                   prompt: '只读巡检 systemd 服务与挂载点，输出结构化报告。',
-                  engine: 'claude',
+                  engine: 'agy',
                 },
                 rawInputJson: '{}',
               },
@@ -340,10 +342,11 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
 
     expect(res.ok).toBe(true)
     const expectedHome = realpathSync(home)
-    expect(observedPrompts[0]).toContain('### 设备工作区环境')
-    expect(observedPrompts[0]).toContain(expectedHome)
-    expect(observedPrompts[0]).toContain('### 本设备托管项目 (0)')
-    expect(observedPrompts[0]).toContain('设备级隐藏系统工作区: 已就绪')
+    expect(observedSystemPrefixes[0]).toContain('### 设备工作区白名单')
+    expect(observedSystemPrefixes[0]).toContain(expectedHome)
+    expect(observedSystemPrefixes[0]).toContain('### 托管项目拓扑 (0)')
+    expect(observedSystemPrefixes[0]).toContain('设备级隐藏系统工作区: 已就绪')
+    expect(observedPrompts[0]).toContain('【状态基线】')
 
     const registeredPath = join(expectedHome, 'nas-deploy')
     expect(projects.list().map(p => p.path)).toEqual([registeredPath])

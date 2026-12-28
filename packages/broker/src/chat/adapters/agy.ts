@@ -2,27 +2,15 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { homedir } from 'node:os'
 
 import type {
-  ChatApprovalDecision,
-  ChatCatalogCommand,
-  ChatCatalogMcp,
-  ChatCatalogModel,
-  ChatCatalogSkill,
-  ChatChildHistoryResponse,
-  ChatEngine,
-  ChatMode,
+  ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatCatalogModel,
+  ChatCatalogSkill, ChatChildHistoryResponse, ChatEngine, ChatMode,
 } from '@starhive/protocol'
 
 import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../shared/agyAuth.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
-  AdapterCatalog,
-  AdapterEvent,
-  AdapterQuestionAnswer,
-  EngineAdapter,
-  EngineStartOptions,
-  QueueEditRequest,
-  SendPayload,
-  SetModelRequest,
+  AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter,
+  EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest,
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import {
@@ -66,7 +54,7 @@ import { AgyToolTracker } from './agy/tools.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
-import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import {
   applyExtraPathDirs,
   collectSecretValues,
@@ -74,6 +62,7 @@ import {
   redactSecrets,
   redactToolDetail,
 } from './shared/redactor.js'
+import { TransientTurnRetryBudget, type TransientTurnRetryBudgetOptions } from './shared/transientTurnRetry.js'
 
 export { AGY_SLASH_ESCAPE, AgyStartError, classifyWarning, escapeLeadingSlash }
 
@@ -84,6 +73,7 @@ export interface AgyAdapterOptions {
   interruptTimeoutMs?: number
   retryDelaysMs?: readonly number[]
   turnRetryDelaysMs?: readonly number[]
+  turnRetryBudget?: TransientTurnRetryBudgetOptions
   coldStartRetryDelaysMs?: readonly number[]
 }
 
@@ -105,12 +95,11 @@ class AgyEngineAdapter implements EngineAdapter {
     writeLine: message => this.rpc.writeLine(message),
     writeLineAwait: message => this.rpc.writeLineAwait(message),
     dispatchSend: payload => this.dispatchSend(payload),
-    emitEvent: event => this.queue.push(event),
+    emitEvent: event => this.redactionGuard.emit(event),
   })
-  private readonly pendingQueue = new AdapterPendingQueue({
-    engineLabel: 'agy',
-    previewLimit: QUEUE_PREVIEW_LIMIT,
-  })
+  private readonly pendingQueue = new AdapterPendingQueue({ engineLabel: 'agy', previewLimit: QUEUE_PREVIEW_LIMIT })
+  private readonly turnRetryBudget: TransientTurnRetryBudget
+  private tainted = false
 
   private child: ChildProcessWithoutNullStreams | null = null
   private stderrTail = ''
@@ -128,7 +117,6 @@ class AgyEngineAdapter implements EngineAdapter {
   private mcpServers: ChatCatalogMcp[] = []
   private currentModel: string | undefined
   private requestedModel: string | undefined
-  private modelReady = true
   private active: ActiveTurn | null = null
   private interruptTimer: NodeJS.Timeout | null = null
   private reasoningCounter = 0
@@ -162,6 +150,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
     this.tools = new AgyToolTracker(options.subagentPollMs)
+    this.turnRetryBudget = new TransientTurnRetryBudget(options.turnRetryBudget)
   }
 
   async start(options: EngineStartOptions): Promise<void> {
@@ -175,6 +164,8 @@ class AgyEngineAdapter implements EngineAdapter {
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
     this.mode = options.mode
+    this.tainted = options.tainted === true
+    this.turnRetryBudget.reset()
     this.secretValues = collectSecretValues(options.runtime.env, [], { proxyUrls: [options.runtime.providerProxyUrl] })
     this.redactionGuard.reset()
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
@@ -321,6 +312,8 @@ class AgyEngineAdapter implements EngineAdapter {
           graceMs: CLOSE_GRACE_MS,
           sigtermMs: SIGTERM_GRACE_MS,
         })
+      } else if (child !== null) {
+        await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
     })()
@@ -449,7 +442,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.interruptingForSend = false
     this.flushReasoning()
     if (turn.text.length > 0) {
-      this.queue.push({ type: 'assistant_message', text: turn.text })
+      this.redactionGuard.emit({ type: 'assistant_message', text: turn.text })
       turn.text = ''
       turn.hasEmittedAssistantMessage = true
     }
@@ -484,7 +477,7 @@ class AgyEngineAdapter implements EngineAdapter {
       this.pendingQueue.remove(next)
       this.emitQueue()
       if (!this.closed && !this.exitEmitted) {
-        this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`排队消息发送失败：${(error as Error).message}`) })
+        this.redactionGuard.emit({ type: 'error', kind: 'engine', message: `排队消息发送失败：${(error as Error).message}` })
       }
       return
     }
@@ -506,7 +499,6 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private updateCurrentModel(model: string, publish = true): void {
-    this.modelReady = true
     if (model === this.currentModel) return
     this.currentModel = model
     if (!this.models.some(entry => entry.id === model) && this.models.length < 256) this.models.push({ id: model })
@@ -517,10 +509,14 @@ class AgyEngineAdapter implements EngineAdapter {
     this.spawnError = error
     const message = this.redact(`agy 引擎进程错误：${error.message}`)
     this.rpc.rejectAll(new Error(message))
-    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+    if (!this.exitEmitted) this.redactionGuard.emit({ type: 'error', kind: 'engine', message })
   }
 
-  private onProcessClose(code: number | null): void { this.rpc.flushStdout(); this.emitExit(code) }
+  private onProcessClose(code: number | null): void {
+    if (this.child !== null) void cleanupExitedProcessGroup(this.child)
+    this.rpc.flushStdout()
+    this.emitExit(code)
+  }
 
   private async request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
     try {
@@ -554,7 +550,7 @@ class AgyEngineAdapter implements EngineAdapter {
       const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
       const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
       const label = code === null ? '未知' : String(code)
-      this.queue.push({ type: 'error', kind: 'engine', message: this.redact(`agy 引擎异常退出（code ${label}）${suffix}`) })
+      this.redactionGuard.emit({ type: 'error', kind: 'engine', message: `agy 引擎异常退出（code ${label}）${suffix}` })
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
@@ -578,8 +574,6 @@ class AgyEngineAdapter implements EngineAdapter {
       getCurrentModel: () => this.currentModel,
       setCurrentModelValue: model => { this.currentModel = model },
       updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
-      isModelReady: () => this.modelReady,
-      setModelReady: ready => { this.modelReady = ready },
       getRequestedModel: () => this.requestedModel,
       setRequestedModel: model => { this.requestedModel = model },
       getCommands: () => this.commands,
@@ -588,6 +582,8 @@ class AgyEngineAdapter implements EngineAdapter {
       setReady: ready => { this.ready = ready },
       isClosed: () => this.closed,
       isExitEmitted: () => this.exitEmitted,
+      isTainted: () => this.tainted,
+      consumeTurnRetryBudget: () => this.turnRetryBudget.consume(),
       getActiveTurn: () => this.active,
       setActiveTurn: turn => { this.active = turn },
       getAutoDrainPaused: () => this.autoDrainPaused,
@@ -609,7 +605,7 @@ class AgyEngineAdapter implements EngineAdapter {
         if (this.activeReasoning === null) {
           this.activeReasoning = { blockId: `think-${++this.reasoningCounter}`, startedAt: Date.now() }
         }
-        this.queue.push({ type: 'reasoning_delta', text, blockId: this.activeReasoning.blockId })
+        this.redactionGuard.emit({ type: 'reasoning_delta', text, blockId: this.activeReasoning.blockId })
       },
       flushReasoning: () => this.flushReasoning(),
       emitTodo: items => this.emitTodo(items),
@@ -636,7 +632,7 @@ class AgyEngineAdapter implements EngineAdapter {
     const sig = JSON.stringify(items)
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig
-    this.queue.push({ type: 'todo', items })
+    this.redactionGuard.emit({ type: 'todo', items })
   }
 
   private redact(text: string): string { return redactSecrets(text, this.secretValues) }
