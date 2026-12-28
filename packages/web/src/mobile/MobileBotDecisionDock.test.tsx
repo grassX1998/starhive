@@ -206,7 +206,7 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
     fireEvent.click(screen.getByTestId('mobile-bot-confirm-reply-t-tainted'))
     expect(onReplyConfirm).toHaveBeenCalled()
 
-    // 重新渲染为 isRunning=true 时禁用一键直发按钮
+    // 重新渲染为 isRunning=true 且旧端 queueSupported=false 时禁用一键直发按钮
     rerender(
       <MobileBotDecisionDock
         pendingDecisions={[]}
@@ -216,6 +216,7 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
         canWrite
         online
         isRunning
+        queueSupported={false}
         confirmBusy={false}
         confirmingItemId={null}
         busyDecisionKey={null}
@@ -230,6 +231,68 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
       />,
     )
     expect(screen.getByTestId('mobile-bot-confirm-all-btn')).toBeDisabled()
+
+    // 支持队列（queueSupported=true）时，isRunning 仍可点击自动加入排队，且已排队后按钮切为「已排队」
+    const onConfirmRecommendedAll = vi.fn()
+    rerender(
+      <MobileBotDecisionDock
+        pendingDecisions={[]}
+        confirmations={[SAFE_CONFIRM]}
+        confirmBatch={classifyHostAttentionBatchAction([SAFE_CONFIRM])}
+        pendingConfirmCount={1}
+        canWrite
+        online
+        isRunning
+        queueSupported
+        confirmBusy={false}
+        confirmingItemId={null}
+        busyDecisionKey={null}
+        onApproveDecision={onApproveDecision}
+        onAnswerDecision={onAnswerDecision}
+        onCancelDecision={vi.fn(async () => undefined)}
+        onConfirmSingle={onConfirmSingle}
+        onConfirmRecommendedAll={onConfirmRecommendedAll}
+        onPrefillConfirm={onPrefillConfirm}
+        onReplyConfirm={onReplyConfirm}
+        onOpenTask={onOpenTask}
+      />,
+    )
+    const allBtn = screen.getByTestId('mobile-bot-confirm-all-btn')
+    expect(allBtn).not.toBeDisabled()
+    fireEvent.click(allBtn)
+    expect(onConfirmRecommendedAll).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('mobile-bot-decision-expand-btn'))
+    expect(screen.getByTestId('mobile-bot-confirm-running-hint')).toHaveTextContent('自动加入排队')
+
+    rerender(
+      <MobileBotDecisionDock
+        pendingDecisions={[]}
+        confirmations={[SAFE_CONFIRM]}
+        confirmBatch={classifyHostAttentionBatchAction([SAFE_CONFIRM])}
+        pendingConfirmCount={1}
+        canWrite
+        online
+        isRunning
+        queueSupported
+        queuedIds={new Set([SAFE_CONFIRM.id])}
+        confirmBusy={false}
+        confirmingItemId={null}
+        busyDecisionKey={null}
+        onApproveDecision={onApproveDecision}
+        onAnswerDecision={onAnswerDecision}
+        onCancelDecision={vi.fn(async () => undefined)}
+        onConfirmSingle={onConfirmSingle}
+        onConfirmRecommendedAll={onConfirmRecommendedAll}
+        onPrefillConfirm={onPrefillConfirm}
+        onReplyConfirm={onReplyConfirm}
+        onOpenTask={onOpenTask}
+      />,
+    )
+    expect(screen.getByTestId('mobile-bot-confirm-all-btn')).toHaveTextContent('已排队')
+    expect(screen.getByTestId('mobile-bot-confirm-all-btn')).toBeDisabled()
+    expect(screen.getByTestId('mobile-bot-confirm-single-t-safe')).toHaveTextContent('已排队')
+    expect(screen.getByTestId('mobile-bot-confirm-single-t-safe')).toBeDisabled()
   })
 
   it('AC-2 & AC-3 集成：空 state_board 推送清除幽灵条，顶栏角标计入 pendingDecisions 并支持 Bot 内联决策', async () => {

@@ -252,7 +252,11 @@ export function useBotIdeas(
         } else if (res.alreadyPromoting) {
           onToastRef.current?.('该 Idea 正在派发中，请等待 Bot 创建 Task')
         } else if (res.accepted) {
-          onToastRef.current?.('已直发给 Bot，正在创建只读调研 Task…')
+          onToastRef.current?.(
+            res.outcome === 'queued'
+              ? 'Bot 正在运行中，已将转调研指令加入排队，当前轮结束后自动创建 Task'
+              : '已直发给 Bot，正在创建只读调研 Task…',
+          )
         }
         return res
       } catch (err) {

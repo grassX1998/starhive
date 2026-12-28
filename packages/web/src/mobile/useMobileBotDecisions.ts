@@ -3,6 +3,7 @@ import type {
   HostAgentPendingDecision,
   HostAgentReplyContext,
   HostAgentScope,
+  HostAgentSendOutcome,
   HostAgentTaskConfirmation,
 } from '@starhive/protocol'
 import { useCallback, useMemo, useState } from 'react'
@@ -12,8 +13,14 @@ import {
   classifyConfirmationQuickAction,
   type HostAgentConfirmationActionsBundle,
 } from '../components/hostAgent/HostAgentConfirmationActions'
+import {
+  buildQuickQueueSendOptions,
+  formatQuickSendBatchToast,
+  useQueuedConfirmations,
+} from '../components/hostAgent/hostAgentQuickSend'
 import type { HostAgentSessionState } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
+import { CHAT_UI } from '../copy'
 import type { ClientBridge } from '../lib/clientBridge'
 import { buildMobileBotConfirmationActions } from './MobileBotChatPane'
 import { classifyHostAttentionBatchAction } from './mobileShellHelpers'
@@ -68,6 +75,9 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null)
   const [busyDecisionKey, setBusyDecisionKey] = useState<string | null>(null)
+
+  const queuedConfirmations = useQueuedConfirmations(session.queue, session.scopeKey, isRunning)
+  const canQueueSend = online && canWrite && adaptedConn !== null && (!isRunning || session.queueSupported)
 
   const pendingDecisions = useMemo<readonly HostAgentPendingDecision[]>(
     () => session.board?.pendingDecisions ?? [],
@@ -163,23 +173,31 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
 
   const handleConfirmSingle = useCallback(
     async (item: HostAgentTaskConfirmation): Promise<void> => {
-      if (!online || !canWrite || adaptedConn === null || confirmBusy || isRunning) return
+      if (!canQueueSend || confirmBusy || queuedConfirmations.queuedIds.has(item.id)) return
       const quick = classifyConfirmationQuickAction(item)
       if (quick.kind !== 'explicit') return
       setConfirmBusy(true)
       setConfirmingItemId(item.id)
       pinToBottom()
       try {
-        await adaptedConn.hostAgent.send(
+        const opts = buildQuickQueueSendOptions(session.queueSupported)
+        const res = await adaptedConn.hostAgent.send(
           hostDeviceId,
           scope,
           quick.prompt,
           undefined,
           buildConfirmationReplyContext(item),
+          opts,
         )
+        const isQueued = res?.outcome === 'queued'
+        if (isQueued && opts !== undefined) {
+          queuedConfirmations.markQueued(item.id, opts.clientMessageId)
+        }
         bridge.haptic('success')
-        onToast(`已确认：${item.taskRef.title}`)
-        await session.reloadAll()
+        onToast(
+          isQueued ? `已加入排队：${item.taskRef.title}` : `已确认：${item.taskRef.title}`,
+        )
+        if (!isQueued) await session.reloadAll()
       } catch (err) {
         onToast(err instanceof Error ? err.message : '确认发送失败')
       } finally {
@@ -187,34 +205,51 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         setConfirmingItemId(null)
       }
     },
-    [adaptedConn, bridge, canWrite, confirmBusy, hostDeviceId, isRunning, onToast, online, pinToBottom, scope, session],
+    [
+      adaptedConn,
+      bridge,
+      canQueueSend,
+      confirmBusy,
+      hostDeviceId,
+      onToast,
+      pinToBottom,
+      queuedConfirmations,
+      scope,
+      session,
+    ],
   )
 
   const handleConfirmRecommendedAll = useCallback(async (): Promise<void> => {
-    if (
-      !online ||
-      !canWrite ||
-      adaptedConn === null ||
-      confirmBusy ||
-      isRunning ||
-      confirmBatch.explicit.length === 0
-    ) {
+    if (!canQueueSend || confirmBusy || confirmBatch.explicit.length === 0) return
+    const targets = confirmBatch.explicit.filter(
+      ({ item }) => !queuedConfirmations.queuedIds.has(item.id),
+    )
+    if (targets.length === 0) {
+      onToast('所选推荐确认均已在排队中')
       return
     }
     setConfirmBusy(true)
     try {
-      for (const { item, action } of confirmBatch.explicit) {
-        await adaptedConn.hostAgent.send(
+      const outcomes: (HostAgentSendOutcome | undefined)[] = []
+      for (const { item, action } of targets) {
+        const opts = buildQuickQueueSendOptions(session.queueSupported)
+        const res = await adaptedConn.hostAgent.send(
           hostDeviceId,
           scope,
           action.prompt,
           undefined,
           buildConfirmationReplyContext(item),
+          opts,
         )
+        outcomes.push(res?.outcome)
+        if (res?.outcome === 'queued' && opts !== undefined) {
+          queuedConfirmations.markQueued(item.id, opts.clientMessageId)
+        }
       }
       bridge.haptic('success')
-      onToast(`已按推荐确认 ${confirmBatch.explicit.length} 项`)
-      await session.reloadAll()
+      const toastMsg = formatQuickSendBatchToast(outcomes)
+      if (toastMsg !== null) onToast(toastMsg)
+      if (outcomes.some(o => o !== 'queued')) await session.reloadAll()
     } catch (err) {
       onToast(err instanceof Error ? err.message : '推荐确认发送失败')
     } finally {
@@ -223,13 +258,12 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   }, [
     adaptedConn,
     bridge,
-    canWrite,
+    canQueueSend,
     confirmBatch.explicit,
     confirmBusy,
     hostDeviceId,
-    isRunning,
     onToast,
-    online,
+    queuedConfirmations,
     scope,
     session,
   ])
@@ -257,15 +291,33 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
     () =>
       buildMobileBotConfirmationActions({
         items: effectiveConfirmations,
+        queuedIds: queuedConfirmations.queuedIds,
         online: online && adaptedConn !== null,
         isRunning,
+        queueSupported: session.queueSupported,
         sending,
         setSending,
         pinToBottom,
         onHaptic: () => bridge.haptic('light'),
         onToast,
-        sendConfirm: (prompt, replyTo) =>
-          adaptedConn!.hostAgent.send(hostDeviceId, scope, prompt, undefined, replyTo),
+        sendConfirm: async (prompt, replyTo) => {
+          const opts = buildQuickQueueSendOptions(session.queueSupported)
+          const res = await adaptedConn!.hostAgent.send(
+            hostDeviceId,
+            scope,
+            prompt,
+            undefined,
+            replyTo,
+            opts,
+          )
+          if (res?.outcome === 'queued') {
+            if (opts !== undefined && replyTo.confirmationId !== undefined) {
+              queuedConfirmations.markQueued(replyTo.confirmationId, opts.clientMessageId)
+            }
+            onToast(CHAT_UI.sendQueued)
+          }
+          return res
+        },
         startReply,
         setDraft,
         openChatPane,
@@ -282,8 +334,10 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       online,
       openChatPane,
       pinToBottom,
+      queuedConfirmations,
       scope,
       sending,
+      session.queueSupported,
       setDraft,
       setSending,
       startReply,
@@ -299,6 +353,8 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
     confirmBusy,
     confirmingItemId,
     busyDecisionKey,
+    queuedIds: queuedConfirmations.queuedIds,
+    markQueued: queuedConfirmations.markQueued,
     confirmationActions,
     handleApproveDecision,
     handleAnswerDecision,

@@ -1,11 +1,11 @@
 import type {
   ChatApprovalDecision,
   DeviceSummary,
-  EngineName,
   HostAgentDelivery,
   HostAgentModelSelection,
   HostAgentReplyContext,
   HostAgentScope,
+  HostAgentSendOutcome,
   HostAgentUsage,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
@@ -26,6 +26,7 @@ import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentF
 import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
+import { buildQuickQueueSendOptions, continueQueueKey, useQueuedConfirmations } from './hostAgentQuickSend'
 import { continuePromptForStopKind } from './HostAgentStopBanner'
 import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './hostDeviceTypes'
@@ -184,6 +185,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const conn = props.connection
   const draftKeyRef = useRef(draftKey); draftKeyRef.current = draftKey
   const isRunning = ready && state.summary?.turnState === 'running'
+  const canQuickQueueSend = ready && (!isRunning || state.queueSupported)
+  const queuedConfirmations = useQueuedConfirmations(state.queue, viewKey, isRunning)
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
   const pendingDecisions = useMemo(() => {
@@ -298,6 +301,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     replyContext?: HostAgentReplyContext | null,
     delivery?: HostAgentDelivery,
     clientMessageId?: string,
+    onOutcome?: (outcome: HostAgentSendOutcome | undefined) => void,
   ): Promise<boolean> => {
     if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
@@ -305,46 +309,36 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
-      const opts =
-        delivery !== undefined
-          ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) }
-          : undefined
-      const res =
-        opts !== undefined
-          ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts)
-          : rep !== undefined
-            ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep)
-            : att !== undefined
-              ? await conn.hostAgent.send(props.deviceId, props.scope, text, att)
-              : await conn.hostAgent.send(props.deviceId, props.scope, text)
-      if (!isStillCurrent() || delivery === undefined) return
-      if (res.outcome === 'queued') {
-        props.onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
-      } else if (res.outcome === 'steered') {
-        props.onToast(CHAT_UI.sendSteerQueued)
-      }
+      const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
+      const res = opts !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts) : rep !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep) : att !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att) : await conn.hostAgent.send(props.deviceId, props.scope, text)
+      if (!isStillCurrent()) return
+      onOutcome?.(res.outcome)
+      if (delivery === undefined) return
+      if (res.outcome === 'queued') props.onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+      else if (res.outcome === 'steered') props.onToast(CHAT_UI.sendSteerQueued)
     })
     if (ok && clearInput && draftKeyRef.current === originDraftKey) {
-      // 请求返回前用户可能已输入新内容：仅当仍在原视图且草稿仍是本次发送的文本时才清空。
       setDraftText(current => (current.trim() === text ? '' : current))
-      images.clear()
-      reply.clearReply()
+      images.clear(); reply.clearReply()
     }
     return ok
   }
 
-  const handleSend = (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> => {
-    if (images.uploading) return Promise.resolve(false)
-    return sendPayload(draftText.trim(), images.attachments, true, reply.replyTo, delivery, clientMessageId)
+  const sendQuickPayload = (text: string, attachments: typeof images.attachments, replyContext?: HostAgentReplyContext | null, queueKey?: string): Promise<boolean> => {
+    const opts = buildQuickQueueSendOptions(state.queueSupported)
+    return sendPayload(text, attachments, false, replyContext, opts?.delivery, opts?.clientMessageId, outcome => {
+      if (outcome === 'queued' && opts !== undefined && queueKey !== undefined) queuedConfirmations.markQueued(queueKey, opts.clientMessageId)
+    })
   }
 
+  const handleSend = (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> =>
+    images.uploading ? Promise.resolve(false) : sendPayload(draftText.trim(), images.attachments, true, reply.replyTo, delivery, clientMessageId)
+
   const handleQuickPrompt = (prompt: string): void => {
-    if (actionDisabled || isRunning) {
-      setDraftText(prompt)
-      window.setTimeout(() => composerRef.current?.focus(), 10)
-      return
+    if (!canQuickQueueSend || state.loading || state.unsupported) {
+      setDraftText(prompt); window.setTimeout(() => composerRef.current?.focus(), 10); return
     }
-    void sendPayload(prompt, [], false)
+    void sendQuickPayload(prompt, [])
   }
 
   const handlePrefillReply = (prompt: string, replyTo: HostAgentReplyContext): void => {
@@ -352,7 +346,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }
   const confirmationActions = {
     items: pendingConfirmations,
-    onSend: (prompt: string, replyTo: HostAgentReplyContext) => sendPayload(prompt, [], false, replyTo),
+    queuedIds: queuedConfirmations.queuedIds,
+    onSend: (prompt: string, replyTo: HostAgentReplyContext) => sendQuickPayload(prompt, [], replyTo, replyTo.confirmationId),
     onPrefill: handlePrefillReply,
   }
 
@@ -472,8 +467,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               hasMore={state.hasMore}
               loadingOlder={state.loadingOlder}
               entries={state.entries}
-              isRunning={isRunning}
-              ready={ready}
+              isRunning={isRunning} ready={ready} queueSupported={state.queueSupported} queuedIds={queuedConfirmations.queuedIds}
               streamingText={state.streamingText}
               streamingReasoning={state.streamingReasoning}
               retryStatus={state.retryStatus}
@@ -487,15 +481,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               }}
               retryingFailedTurn={state.retryingFailedTurn}
               retryFailedTurnError={state.retryFailedTurnError}
-              {...(lastUserMessage !== undefined && !isRunning && ready
-                ? {
-                    onRetryLast: () =>
-                      void sendPayload(
-                        lastUserMessage.text,
-                        lastUserMessage.attachments ?? [],
-                        false,
-                      ),
-                  }
+              {...(lastUserMessage !== undefined && canQuickQueueSend
+                ? { onRetryLast: () => void sendQuickPayload(lastUserMessage.text, lastUserMessage.attachments ?? []) }
                 : {})}
               onDismissError={state.clearError}
               {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
@@ -521,7 +508,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
               confirmationActions={confirmationActions}
-              {...(!isRunning && ready ? { onContinueTurn: stopKind => void sendPayload(continuePromptForStopKind(stopKind), [], false) } : {})}
+              {...(canQuickQueueSend ? { onContinueTurn: (stopKind, entrySeq) => void sendQuickPayload(continuePromptForStopKind(stopKind), [], undefined, entrySeq !== undefined ? continueQueueKey(entrySeq) : undefined) } : {})}
             />
           </div>
 

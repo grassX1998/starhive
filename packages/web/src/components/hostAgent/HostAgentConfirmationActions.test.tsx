@@ -97,6 +97,42 @@ describe('HostAgentConfirmationActions 汇报消息底部快捷确认', () => {
     expect(screen.queryByTestId('host-confirm-actions-10')).toBeNull()
   })
 
+  it('sendDisabled 仅限制直发按钮而不阻塞「编辑」按钮；queuedIds 切为「已排队」防连点', () => {
+    const onSend = vi.fn(async () => true)
+    const onPrefill = vi.fn()
+    const item = makeConf({
+      recommendedAction: { label: '全部按推荐确认', prompt: '全部按推荐确认' },
+    })
+
+    const { rerender } = render(
+      <HostAgentConfirmationActions
+        entry={ASSISTANT_ENTRY}
+        bundle={{ items: [item], onSend, onPrefill }}
+        disabled={false}
+        sendDisabled={true}
+      />,
+    )
+    expect((screen.getByTestId('host-confirm-send-task-1') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('host-confirm-edit-task-1') as HTMLButtonElement).disabled).toBe(false)
+
+    // 已入队时按钮展示「已排队」并禁用，编辑按钮保持可用
+    rerender(
+      <HostAgentConfirmationActions
+        entry={ASSISTANT_ENTRY}
+        bundle={{ items: [item], queuedIds: new Set(['conf:task-1']), onSend, onPrefill }}
+        disabled={false}
+        sendDisabled={false}
+      />,
+    )
+    const sendBtn = screen.getByTestId('host-confirm-send-task-1') as HTMLButtonElement
+    expect(sendBtn.textContent).toBe('已排队')
+    expect(sendBtn.disabled).toBe(true)
+    expect(sendBtn.dataset.queued).toBe('true')
+    fireEvent.click(sendBtn)
+    expect(onSend).not.toHaveBeenCalled()
+    expect((screen.getByTestId('host-confirm-edit-task-1') as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('单条汇报绑定多条 pending 项时逐项标注任务名防串线', () => {
     const onSend = vi.fn(async () => true)
     const onPrefill = vi.fn()

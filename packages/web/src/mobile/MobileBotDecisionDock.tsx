@@ -53,6 +53,8 @@ export interface MobileBotDecisionDockProps {
   canWrite: boolean
   online: boolean
   isRunning: boolean
+  queueSupported?: boolean
+  queuedIds?: ReadonlySet<string>
   confirmBusy: boolean
   confirmingItemId: string | null
   busyDecisionKey: string | null
@@ -88,6 +90,8 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
     canWrite,
     online,
     isRunning,
+    queueSupported,
+    queuedIds,
     confirmBusy,
     confirmingItemId,
     busyDecisionKey,
@@ -125,7 +129,12 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
         ? `待拍板决策 (${pendingDecisions.length})`
         : `待确认事项 (${pendingConfirmCount})`
 
-  const directSendDisabled = confirmBusy || isRunning || !canWrite || !online
+  const directSendDisabled =
+    confirmBusy || (isRunning && queueSupported !== true) || !canWrite || !online
+  const unqueuedExplicitCount = confirmBatch.explicit.filter(
+    ({ item }) => queuedIds?.has(item.id) !== true,
+  ).length
+  const allExplicitQueued = confirmBatch.explicit.length > 0 && unqueuedExplicitCount === 0
 
   return (
     <>
@@ -172,11 +181,14 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
             variant="primary"
             size="sm"
             data-testid="mobile-bot-confirm-all-btn"
+            data-queued={allExplicitQueued ? 'true' : undefined}
             loading={confirmBusy}
-            disabled={directSendDisabled}
+            disabled={directSendDisabled || allExplicitQueued}
             onClick={props.onConfirmRecommendedAll}
           >
-            ✓ 确认{confirmBatch.explicit.length > 1 ? ` (${confirmBatch.explicit.length})` : ''}
+            {allExplicitQueued
+              ? '已排队'
+              : `✓ 确认${unqueuedExplicitCount > 1 ? ` (${unqueuedExplicitCount})` : ''}`}
           </Button>
         ) : null}
 
@@ -325,11 +337,14 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
                     variant="primary"
                     size="sm"
                     data-testid="mobile-bot-sheet-confirm-all-btn"
+                    data-queued={allExplicitQueued ? 'true' : undefined}
                     loading={confirmBusy && confirmingItemId === null}
-                    disabled={directSendDisabled}
+                    disabled={directSendDisabled || allExplicitQueued}
                     onClick={props.onConfirmRecommendedAll}
                   >
-                    ✓ 全部按推荐确认 ({confirmBatch.explicit.length})
+                    {allExplicitQueued
+                      ? '已全部排队'
+                      : `✓ 全部按推荐确认 (${unqueuedExplicitCount})`}
                   </Button>
                 ) : null}
               </div>
@@ -340,7 +355,9 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
                   data-testid="mobile-bot-confirm-running-hint"
                   style={{ marginBottom: 8 }}
                 >
-                  助手正在运行中，已暂时禁用一键直发，可先编辑预填或等待当前轮次完成。
+                  {queueSupported === true
+                    ? '助手正在运行中，点击确认将自动加入排队，当前轮结束后按序执行。'
+                    : '助手正在运行中，已暂时禁用一键直发，可先编辑预填或等待当前轮次完成。'}
                 </div>
               ) : null}
 
@@ -420,18 +437,22 @@ export function MobileBotDecisionDock(props: MobileBotDecisionDockProps): ReactN
                       </>
                     ) : quick.kind === 'explicit' ? (
                       <div className="m-inline-actions">
-                        {canWrite && online ? (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            data-testid={`mobile-bot-confirm-single-${item.taskRef.chatId}`}
-                            loading={confirmingItemId === item.id}
-                            disabled={directSendDisabled}
-                            onClick={() => void props.onConfirmSingle(item)}
-                          >
-                            ✓ {quick.label}
-                          </Button>
-                        ) : null}
+                        {canWrite && online ? (() => {
+                          const isQueued = queuedIds?.has(item.id) === true
+                          return (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              data-testid={`mobile-bot-confirm-single-${item.taskRef.chatId}`}
+                              data-queued={isQueued ? 'true' : undefined}
+                              loading={confirmingItemId === item.id}
+                              disabled={directSendDisabled || isQueued}
+                              onClick={() => void props.onConfirmSingle(item)}
+                            >
+                              {isQueued ? '已排队' : `✓ ${quick.label}`}
+                            </Button>
+                          )
+                        })() : null}
                         <Button
                           size="sm"
                           data-testid={`mobile-bot-confirm-edit-${item.taskRef.chatId}`}

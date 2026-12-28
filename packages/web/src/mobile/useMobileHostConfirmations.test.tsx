@@ -94,4 +94,53 @@ describe('useMobileHostConfirmations', () => {
       expect(result.current.confirmationsByAttentionId).toEqual({})
     })
   })
+
+  it('handleConfirmHostRecommended 统一携带 delivery:queue 与 clientMessageId 并按 outcome 分流 Toast', async () => {
+    const confA = makeConf('task-a')
+    const confB = makeConf('task-b')
+    const sendBot = vi
+      .fn()
+      .mockResolvedValueOnce({ hostId: 'bot-a', acceptedSeq: 1, outcome: 'started' })
+      .mockResolvedValueOnce({ hostId: 'bot-a', outcome: 'queued', clientMessageId: 'cm-2' })
+    const onToast = vi.fn()
+    const conn = {
+      bot: {
+        get: vi.fn(async () => ({
+          board: { activeTasks: [], pendingDecisions: [], pendingTaskConfirmations: [confA, confB] },
+        })),
+        send: sendBot,
+      },
+    } as unknown as UiConnection
+
+    const attentionItem = makeHostAttention('bot-a', 2)
+    const { result } = renderHook(() =>
+      useMobileHostConfirmations({
+        connection: conn,
+        connectionPhase: 'open',
+        unifiedAttention: [attentionItem],
+        bridge: mockBridge,
+        onToast,
+      }),
+    )
+
+    if (attentionItem.kind !== 'host_attention') throw new Error('expected host_attention')
+    await result.current.handleConfirmHostRecommended(attentionItem.attention, [
+      { item: confA, action: { kind: 'explicit', label: '按推荐确认', prompt: '按推荐确认' } },
+      { item: confB, action: { kind: 'explicit', label: '按推荐确认', prompt: '按推荐确认' } },
+    ])
+
+    expect(sendBot).toHaveBeenCalledTimes(2)
+    expect(sendBot.mock.calls[0]?.[4]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    expect(sendBot.mock.calls[1]?.[4]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    expect(sendBot.mock.calls[0]?.[4]?.clientMessageId).not.toBe(
+      sendBot.mock.calls[1]?.[4]?.clientMessageId,
+    )
+    expect(onToast).toHaveBeenCalledWith('已发送 1 项，其余 1 项已自动加入排队')
+  })
 })
