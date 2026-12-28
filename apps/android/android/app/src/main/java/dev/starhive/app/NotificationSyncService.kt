@@ -75,12 +75,6 @@ class NotificationSyncService : Service() {
             }
         }
 
-        internal enum class L1KeepAliveOutcome {
-            ALREADY_RUNNING,
-            STARTED_IN_FOREGROUND,
-            BLOCKED_IN_BACKGROUND,
-        }
-
         /**
          * Decides how `onEnterL1` should handle `NotificationSyncService` without violating
          * Android 12+ background `startForegroundService()` restrictions.
@@ -165,6 +159,12 @@ class NotificationSyncService : Service() {
             }
             return posted
         }
+    }
+
+    internal enum class L1KeepAliveOutcome {
+        ALREADY_RUNNING,
+        STARTED_IN_FOREGROUND,
+        BLOCKED_IN_BACKGROUND,
     }
 
     internal enum class ConnectPrecondition {
