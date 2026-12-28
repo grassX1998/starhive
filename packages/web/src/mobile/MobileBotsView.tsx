@@ -1,5 +1,5 @@
 import type { BotDefinition, ChatSummary, DeviceSummary, HostAgentSummary } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
 import { StatusDot } from '../ui'
@@ -23,11 +23,6 @@ export interface MobileBotsViewProps {
   onOpenSettings?: () => void
 }
 
-interface BotMetaDigest {
-  backlogIdeas: number
-  customPages: number
-}
-
 function botIcon(bot: BotDefinition): string {
   if (bot.avatar?.trim()) return bot.avatar.trim()
   return bot.kind === 'starhive' ? '✦' : '🤖'
@@ -35,12 +30,12 @@ function botIcon(bot: BotDefinition): string {
 
 /**
  * Tab 2：场景助手列表页：
- * - 展示每个 Bot 的头像/图标、宿主在线/离线态、待确认警示角标、未读/活跃任务数、待调研 Idea 数与自定义页摘要；
+ * - 展示每个 Bot 的头像/图标、宿主在线/离线态、待确认警示角标与未读/活跃任务数；
+ * - 仅依赖已同步的 `botSummaries` 与 `chatsByDevice`，不再对所有在线 Bot 发起 2N 并发 `ideas.list` / `ui.listPages` 请求
+ *   （Idea 与自定义页改为展开当前 Bot 展示区时按需加载）；
  * - 点击推入全屏 `MobileBotWorkspace`，右下角提供「💡 随手记 Idea」悬浮 FAB。
  */
 export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
-  const { connection, connectionOpen = true } = props
-  const [metaByBotId, setMetaByBotId] = useState<Record<string, BotMetaDigest>>({})
   const devMap = new Map(props.devices.map(d => [d.deviceId, d]))
   const sortedEntries = sortMobileBots({
     bots: props.bots,
@@ -50,48 +45,6 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
   })
   const visibleBots = sortedEntries.map(entry => entry.bot)
   const onlineCount = sortedEntries.filter(entry => !entry.offline).length
-  const visibleBotIdsKey = visibleBots.map(b => b.id).join(',')
-
-  useEffect(() => {
-    if (!connection || !connectionOpen || visibleBots.length === 0) return
-    let cancelled = false
-    const hasIdeas = typeof connection.bot?.ideas?.list === 'function'
-    const hasPages = typeof connection.bot?.ui?.listPages === 'function'
-    if (!hasIdeas && !hasPages) return
-
-    void Promise.all(
-      visibleBots.map(async bot => {
-        if (props.offlineBotIds.has(bot.id)) return
-        let backlogIdeas = 0
-        let customPages = 0
-        try {
-          if (hasIdeas) {
-            const res = await connection.bot.ideas.list(bot.id)
-            backlogIdeas = res.ideas.filter(
-              i => i.status === 'backlog' || i.status === 'promoting',
-            ).length
-          }
-        } catch {
-          // 单 Bot 失败忽略
-        }
-        try {
-          if (hasPages) {
-            const res = await connection.bot.ui.listPages(bot.id)
-            customPages = res.pages.length
-          }
-        } catch {
-          // 单 Bot 失败忽略
-        }
-        if (!cancelled) {
-          setMetaByBotId(prev => ({ ...prev, [bot.id]: { backlogIdeas, customPages } }))
-        }
-      }),
-    )
-
-    return () => {
-      cancelled = true
-    }
-  }, [connection, connectionOpen, props.offlineBotIds, visibleBotIdsKey])
 
   return (
     <div
@@ -137,7 +90,6 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
           sortedEntries.map(({ bot, offline, summary, taskStats: botTaskStats, urgentCount }) => {
             const activeTasks = Math.max(summary?.activeTasksCount ?? 0, botTaskStats.activeCount)
             const isRunning = summary?.turnState === 'running' || botTaskStats.runningCount > 0
-            const meta = metaByBotId[bot.id]
             const hostName = devMap.get(bot.hostDeviceId)?.hostname ?? bot.hostDeviceId
             const preview =
               offline && botTaskStats.pendingApprovalCount > 0
@@ -192,18 +144,6 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
                     <>
                       <span>·</span>
                       <span>{activeTasks} 活跃任务</span>
-                    </>
-                  ) : null}
-                  {meta !== undefined && meta.backlogIdeas > 0 ? (
-                    <>
-                      <span>·</span>
-                      <span>💡 {meta.backlogIdeas} Idea</span>
-                    </>
-                  ) : null}
-                  {meta !== undefined && meta.customPages > 0 ? (
-                    <>
-                      <span>·</span>
-                      <span>🧩 {meta.customPages} 自定义页</span>
                     </>
                   ) : null}
                 </div>

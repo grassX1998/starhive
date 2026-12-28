@@ -160,6 +160,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     connection: adaptedConn,
     deviceId: hostDeviceId,
     scope: BOT_DEVICE_SCOPE,
+    botId,
     onToast,
   })
 

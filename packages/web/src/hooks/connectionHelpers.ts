@@ -1,6 +1,9 @@
-import type { UpdateRecord } from '@starhive/protocol'
+import type { DeviceSummary, Project, UpdateRecord } from '@starhive/protocol'
 
 import { isApiError } from '../api/client'
+import type { GatewayInfoResponse } from '../api/types'
+import { getPersistentCache } from '../cache'
+import { clearAllInMemoryChatCaches } from '../chatCore'
 import { detectHostKind } from '../lib/clientBridge'
 
 export interface BootstrapRetryState {
@@ -62,4 +65,49 @@ export function hasActiveGatewayUpdate(updates: readonly UpdateRecord[]): boolea
       update.target === 'gateway' &&
       (update.status === 'pending' || update.status === 'running'),
   )
+}
+
+/** 同步 gatewayInfo 中的 workspaceId 至 IDB；若切换了工作区则同步清空内存缓存。 */
+export function syncCacheWorkspaceFromGateway(info: GatewayInfoResponse | undefined): void {
+  const workspaceId = info?.workspace?.workspaceId
+  if (workspaceId === undefined || workspaceId.trim() === '') return
+  void getPersistentCache()
+    .setActiveWorkspaceId(workspaceId)
+    .then(({ cleared }) => {
+      if (cleared) clearAllInMemoryChatCaches()
+    })
+}
+
+/** 登出或设备被吊销时原子清空内存与 IndexedDB 全库。 */
+export function clearAllClientCaches(): void {
+  clearAllInMemoryChatCaches()
+  void getPersistentCache().clearAll()
+}
+
+export function persistDevicesSnapshot(devices: readonly DeviceSummary[]): void {
+  getPersistentCache().schedulePatchMeta({ devicesSnapshot: [...devices] })
+}
+
+export function persistProjectsSnapshot(projects: readonly Project[]): void {
+  getPersistentCache().schedulePatchMeta({ projectsSnapshot: [...projects] })
+}
+
+/** 冷启动从 IDB meta 异步回显设备与项目列表快照（未收到服务端实时数据前）。 */
+export function hydrateBootstrapMetaFromCache(opts: {
+  isDisposed: () => boolean
+  hasDevices: () => boolean
+  hasProjects: () => boolean
+  onDevices: (devices: DeviceSummary[]) => void
+  onProjects: (projects: Project[]) => void
+}): void {
+  if (!getPersistentCache().isAvailable()) return
+  void getPersistentCache().readMeta().then(meta => {
+    if (opts.isDisposed() || meta === null) return
+    if (!opts.hasDevices() && (meta.devicesSnapshot?.length ?? 0) > 0) {
+      opts.onDevices(meta.devicesSnapshot!)
+    }
+    if (!opts.hasProjects() && (meta.projectsSnapshot?.length ?? 0) > 0) {
+      opts.onProjects(meta.projectsSnapshot!)
+    }
+  })
 }

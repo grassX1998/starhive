@@ -39,10 +39,13 @@ export function sameHostScope(a: HostAgentScope, b: HostAgentScope): boolean {
   )
 }
 
-export function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
+export function scopeKeyOf(deviceId: string, scope: HostAgentScope, botId?: string): string {
+  if (botId !== undefined && botId !== '') {
+    return `bot:${botId}`
+  }
   return scope.kind === 'device'
-    ? `${deviceId}::device`
-    : `${deviceId}::project::${normalizeHostPath(scope.projectPath)}`
+    ? `host:${deviceId}:device`
+    : `host:${deviceId}:project:${normalizeHostPath(scope.projectPath)}`
 }
 
 export function mergeEntriesBySeq(
