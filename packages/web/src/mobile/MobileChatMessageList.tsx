@@ -1,5 +1,5 @@
 import type { ChatCatalogFeature } from '@starhive/protocol'
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type ReactNode, type RefObject } from 'react'
 
 import { isDelegationToolItem } from '../components/chat/delegationTool'
 import { DiffPreviewCard } from '../components/chat/DiffPreviewCard'
@@ -12,11 +12,7 @@ import { protocolToolKind, summarizeSubagentChildren, toolDetailLines } from '..
 import { useReasoningDurations } from '../components/chat/useReasoningDurations'
 import { useWorkBlockExpandState } from '../components/chat/useWorkBlockExpandState'
 import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf, type WorkBlockRun } from '../components/chat/workBlock'
-import {
-  computeMessageListWindow,
-  MESSAGE_LIST_WINDOW_STEP,
-  MESSAGE_LIST_WINDOW_THRESHOLD,
-} from '../lib/messageListWindow'
+import { useMessageListWindow } from '../lib/messageListWindow'
 import type { ChatItem, ChatToolItem } from '../state/chatStore'
 import { MobileChatMessageItem } from './MobileChatMessageItem'
 
@@ -27,12 +23,18 @@ type MobileTopBlock =
 export interface MobileChatMessageListProps {
   items: readonly ChatItem[]
   deviceId?: string
+  /** 当前会话 ID（用于切换会话时重置列表窗口）。 */
+  chatId?: string
   /** 当前会话/项目工作目录（用于缩短路径与 Markdown 相对图片）。 */
   cwd?: string
   /** 当前设备 home 目录（项目外路径缩短为 `~/`）。 */
   deviceHome?: string
   v3?: boolean
   features?: ReadonlySet<ChatCatalogFeature>
+  hasMore?: boolean
+  loadingOlder?: boolean
+  olderSentinelRef?: RefObject<HTMLDivElement>
+  onTriggerLoadOlder?: () => void
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
   onPreviewImage?: (url: string, path: string) => void
@@ -49,10 +51,15 @@ export interface MobileChatMessageListProps {
 export const MobileChatMessageList = memo(function MobileChatMessageList({
   items,
   deviceId,
+  chatId,
   cwd,
   deviceHome,
   v3 = false,
   features,
+  hasMore = false,
+  loadingOlder = false,
+  olderSentinelRef,
+  onTriggerLoadOlder,
   loadImage,
   loadBlob,
   onPreviewImage,
@@ -63,7 +70,6 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
   const expandState = useWorkBlockExpandState()
   const subagents = features?.has('subagents') === true
   const showToolOutput = features?.has('toolOutput') === true
-  const [visibleCount, setVisibleCount] = useState(MESSAGE_LIST_WINDOW_THRESHOLD)
 
   const { childrenByParent, childIds, parentHasChild } = useMemo(() => {
     const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
@@ -113,7 +119,9 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
     return blocks
   }, [items, v3, subagents, showToolOutput, childIds, parentHasChild])
 
-  const windowSlice = computeMessageListWindow(topBlocks.length, visibleCount)
+  const sessionKey = `${deviceId ?? ''}\0${chatId ?? ''}\0${cwd ?? ''}`
+  const blockKeys = useMemo(() => topBlocks.map(block => block.id), [topBlocks])
+  const { windowSlice, expandMore } = useMessageListWindow({ sessionKey, blockKeys })
   const visibleBlocks =
     windowSlice.startIndex > 0 ? topBlocks.slice(windowSlice.startIndex) : topBlocks
 
@@ -359,13 +367,26 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
 
   return (
     <div className="m-chat-list">
+      {hasMore && windowSlice.hiddenCount === 0 ? (
+        <div ref={olderSentinelRef} className="m-window-expand-bar">
+          <button
+            type="button"
+            className="m-chip"
+            data-testid="mobile-chat-load-older"
+            disabled={loadingOlder}
+            onClick={onTriggerLoadOlder}
+          >
+            {loadingOlder ? '正在加载更早历史…' : '向上滚动或点击加载更早历史'}
+          </button>
+        </div>
+      ) : null}
       {windowSlice.hiddenCount > 0 ? (
         <div className="m-window-expand-bar">
           <button
             type="button"
             className="m-chip"
             data-testid="mobile-chat-window-expand"
-            onClick={() => setVisibleCount(count => count + MESSAGE_LIST_WINDOW_STEP)}
+            onClick={expandMore}
           >
             展开更早 {windowSlice.hiddenCount} 条消息
           </button>

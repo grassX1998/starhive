@@ -17,6 +17,7 @@ internal class WebViewBackgroundFreezeController(
     private val freezeDelayMs: Long = DEFAULT_FREEZE_DELAY_MS,
     private val scheduleDelayed: (delayMs: Long, task: Runnable) -> Runnable,
     private val onNotifyBackground: () -> Unit,
+    private val onNotifyForeground: () -> Unit = {},
     private val onDisconnectWebSockets: () -> Unit,
     private val onFreezeWebView: () -> Unit,
     private val onUnfreezeWebView: () -> Unit,
@@ -72,6 +73,7 @@ internal class WebViewBackgroundFreezeController(
             frozen = false
             onUnfreezeWebView()
         }
+        onNotifyForeground()
     }
 
     fun onTrimMemory(level: Int) {

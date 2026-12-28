@@ -190,8 +190,11 @@ export function useHorizontalTabSwipe<T extends string>(
   optionsRef.current = options
   const gestureRef = useRef<GestureState>({ ...INITIAL_GESTURE })
   const enterTimerRef = useRef<number | null>(null)
+  const edgeMouseCleanupRef = useRef<(() => void) | null>(null)
 
   const resetGesture = (): void => {
+    edgeMouseCleanupRef.current?.()
+    edgeMouseCleanupRef.current = null
     gestureRef.current = { ...INITIAL_GESTURE }
     setOffsetX(0)
     setDragging(false)
@@ -205,6 +208,8 @@ export function useHorizontalTabSwipe<T extends string>(
 
   useEffect(() => {
     return () => {
+      edgeMouseCleanupRef.current?.()
+      edgeMouseCleanupRef.current = null
       if (enterTimerRef.current !== null && typeof window !== 'undefined') {
         window.clearTimeout(enterTimerRef.current)
       }
@@ -445,12 +450,20 @@ export function useHorizontalTabSwipe<T extends string>(
       event.preventDefault()
       beginPointer(event.clientX, event.clientY, true)
 
+      edgeMouseCleanupRef.current?.()
       const handleMove = (e: MouseEvent): void => movePointer(e.clientX, e.clientY)
-      const handleUp = (e: MouseEvent): void => {
+      const cleanupMouse = (): void => {
         window.removeEventListener('mousemove', handleMove)
         window.removeEventListener('mouseup', handleUp)
+        if (edgeMouseCleanupRef.current === cleanupMouse) {
+          edgeMouseCleanupRef.current = null
+        }
+      }
+      const handleUp = (e: MouseEvent): void => {
+        cleanupMouse()
         endPointer(e.clientX)
       }
+      edgeMouseCleanupRef.current = cleanupMouse
       window.addEventListener('mousemove', handleMove)
       window.addEventListener('mouseup', handleUp)
     }

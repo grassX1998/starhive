@@ -461,7 +461,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
           <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>暂无消息，在下方输入指令开始对话。</div>
         ) : (
           <MobileChatMessageList
-            items={state.items} deviceId={props.deviceId} cwd={props.projectPath}
+            items={state.items} deviceId={props.deviceId} chatId={props.summary.chatId} cwd={props.projectPath}
             {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
             v3={v3Ready} features={features} loadImage={loadImage} loadBlob={loadBlob}
             onPreviewImage={(url, path) => setLightbox({ url, path })}

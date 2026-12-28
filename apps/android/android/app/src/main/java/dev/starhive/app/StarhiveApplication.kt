@@ -76,12 +76,26 @@ class StarhiveApplication : Application() {
             onEnterL2 = {
                 if (vault.isPaired()) {
                     ensureNetworkReadyPreferringLan()
+                    ensureForegroundSyncServiceInL2()
                 }
             },
             onEnterL1 = {
                 if (vault.isPaired() && dedupeStore.getSettings().backgroundSyncEnabled) {
                     ensureNetworkReadyPreferringLan()
-                    NotificationSyncService.start(applicationContext)
+                    when (
+                        NotificationSyncService.evaluateL1FgsAction(
+                            isServiceRunning = NotificationSyncService.isRunning(),
+                            isAppInForeground = isAppInForeground(),
+                        )
+                    ) {
+                        NotificationSyncService.L1KeepAliveOutcome.ALREADY_RUNNING -> Unit
+                        NotificationSyncService.L1KeepAliveOutcome.STARTED_IN_FOREGROUND -> {
+                            NotificationSyncService.start(applicationContext)
+                        }
+                        NotificationSyncService.L1KeepAliveOutcome.BLOCKED_IN_BACKGROUND -> {
+                            powerModeController.onForegroundServiceUnavailable()
+                        }
+                    }
                 }
             },
             onEnterL0 = {
@@ -129,10 +143,19 @@ class StarhiveApplication : Application() {
 
     fun isAppInForeground(): Boolean = foregroundActivities.get() > 0
 
+    fun ensureForegroundSyncServiceInL2() {
+        if (!vault.isPaired()) return
+        if (!::powerModeController.isInitialized) return
+        if (powerModeController.shouldPrewarmForegroundServiceInL2() && !NotificationSyncService.isRunning()) {
+            NotificationSyncService.start(applicationContext)
+        }
+    }
+
     fun onActivityStarted() {
         foregroundActivities.incrementAndGet()
         if (::powerModeController.isInitialized) {
             powerModeController.onForeground()
+            ensureForegroundSyncServiceInL2()
         }
         if (::fcmPushRegistrar.isInitialized && vault.isPaired() && !fcmPushRegistrar.isHealthyRegistered()) {
             fcmPushRegistrar.syncRegistrationAsync(this)

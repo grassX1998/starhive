@@ -397,4 +397,103 @@ class PowerModeAndLanBypassTest {
         )
         assertEquals(listOf(3, 1), observedCounts)
     }
+
+    @Test
+    fun l2PrewarmsFgsAfterL0AndL1AvoidsIllegalBackgroundStart() {
+        val scheduler = FakeScheduler()
+        var bgSyncEnabled = true
+        var fgsRunning = false
+        var illegalBackgroundStarts = 0
+        var l2FgsStarts = 0
+        var l0FgsStops = 0
+        val stateFile = tempFile("power-mode-p108.json")
+
+        lateinit var ctl: PowerModeController
+        ctl = PowerModeController(
+            stateFile = stateFile,
+            scheduleDelayed = scheduler::schedule,
+            isChargingProvider = { false },
+            isBackgroundSyncEnabledProvider = { bgSyncEnabled },
+            onEnterL2 = {
+                if (ctl.shouldPrewarmForegroundServiceInL2() && !fgsRunning) {
+                    fgsRunning = true
+                    l2FgsStarts += 1
+                }
+            },
+            onEnterL1 = {
+                when (
+                    NotificationSyncService.evaluateL1FgsAction(
+                        isServiceRunning = fgsRunning,
+                        isAppInForeground = false,
+                    )
+                ) {
+                    NotificationSyncService.L1KeepAliveOutcome.ALREADY_RUNNING -> Unit
+                    NotificationSyncService.L1KeepAliveOutcome.STARTED_IN_FOREGROUND -> {
+                        illegalBackgroundStarts += 1
+                    }
+                    NotificationSyncService.L1KeepAliveOutcome.BLOCKED_IN_BACKGROUND -> {
+                        ctl.onForegroundServiceUnavailable()
+                    }
+                }
+            },
+            onEnterL0 = {
+                fgsRunning = false
+                l0FgsStops += 1
+            },
+        )
+
+        // 1. Prewarm policy respects mode & backgroundSyncEnabled
+        assertTrue(ctl.shouldPrewarmForegroundServiceInL2())
+        ctl.setMode(PowerMode.EXTREME)
+        assertFalse(ctl.shouldPrewarmForegroundServiceInL2())
+        ctl.setMode(PowerMode.SMART)
+        bgSyncEnabled = false
+        assertFalse(ctl.shouldPrewarmForegroundServiceInL2())
+        bgSyncEnabled = true
+        assertTrue(ctl.shouldPrewarmForegroundServiceInL2())
+
+        // 2. Idle background enters L0 and stops FGS
+        fgsRunning = true
+        ctl.onBackground()
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
+        assertFalse(fgsRunning)
+        assertEquals(1, l0FgsStops)
+
+        // 3. Return to foreground (L2) restarts FGS while foreground exemption is active
+        ctl.onForeground()
+        assertEquals(PowerTier.L2_FOREGROUND, ctl.getTier())
+        assertTrue(fgsRunning)
+        assertEquals(1, l2FgsStarts)
+
+        // 4. Active task synced via restarted FGS -> background 20s enters L1 with zero illegal starts
+        ctl.onRunningTasksCountChanged(2)
+        ctl.onBackground()
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L1_LOW_POWER_LIVE, ctl.getTier())
+        assertTrue(fgsRunning)
+        assertEquals(0, illegalBackgroundStarts)
+
+        // 5. If OS killed FGS in background, entering L1 gracefully degrades to L0 without illegal start
+        ctl.onForeground()
+        fgsRunning = false
+        ctl.onBackground()
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
+        assertEquals(0, illegalBackgroundStarts)
+
+        // 6. Pure decision helper covers all three outcomes
+        assertEquals(
+            NotificationSyncService.L1KeepAliveOutcome.ALREADY_RUNNING,
+            NotificationSyncService.evaluateL1FgsAction(isServiceRunning = true, isAppInForeground = false),
+        )
+        assertEquals(
+            NotificationSyncService.L1KeepAliveOutcome.STARTED_IN_FOREGROUND,
+            NotificationSyncService.evaluateL1FgsAction(isServiceRunning = false, isAppInForeground = true),
+        )
+        assertEquals(
+            NotificationSyncService.L1KeepAliveOutcome.BLOCKED_IN_BACKGROUND,
+            NotificationSyncService.evaluateL1FgsAction(isServiceRunning = false, isAppInForeground = false),
+        )
+    }
 }

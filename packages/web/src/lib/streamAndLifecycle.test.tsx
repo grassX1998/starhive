@@ -12,7 +12,9 @@ import { useVisibleInterval } from '../hooks/useVisibleInterval'
 import { MobileChatMessageList } from '../mobile/MobileChatMessageList'
 import type { ChatItem } from '../state/chatStore'
 import {
+  disposePageLifecycle,
   initPageLifecycle,
+  isPageHidden,
   notifyPageBackground,
   notifyPageForeground,
   notifyTrimMemory,
@@ -191,27 +193,124 @@ describe('Phase 4: 流式 rAF 合帧、可见性定时器、列表窗口化与 B
     expect(tick).toHaveBeenCalledTimes(4)
   })
 
-  it('MobileChatMessageList 与 HostAgentMessageList 超 80 条启用安全窗口化，且不破坏 jumpToSeq 定位', () => {
+  it('P1-07: window.__starhiveAndroidOnForeground 与 onAppResume 清除 androidBackgroundForced 并支持 cleanup 解绑', () => {
+    disposePageLifecycle()
+    const resumeListeners = new Set<() => void>()
+    const prevAndroid = window.__STARHIVE_ANDROID__
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      onAppResume: (cb: () => void) => {
+        resumeListeners.add(cb)
+        return () => resumeListeners.delete(cb)
+      },
+    } as unknown as Window['__STARHIVE_ANDROID__']
+
+    const win = window as Window & {
+      __starhiveAndroidOnBackground?: () => void
+      __starhiveAndroidOnForeground?: () => void
+    }
+    try {
+      const cleanup = initPageLifecycle()
+      expect(typeof win.__starhiveAndroidOnForeground).toBe('function')
+      expect(resumeListeners.size).toBe(1)
+
+      // 1) 原生 __starhiveAndroidOnBackground -> __starhiveAndroidOnForeground 重置
+      act(() => win.__starhiveAndroidOnBackground?.())
+      expect(isPageHidden()).toBe(true)
+      act(() => win.__starhiveAndroidOnForeground?.())
+      expect(isPageHidden()).toBe(false)
+
+      // 2) 原生 __starhiveAndroidOnBackground -> bridge onAppResume 重置
+      act(() => win.__starhiveAndroidOnBackground?.())
+      expect(isPageHidden()).toBe(true)
+      act(() => {
+        for (const cb of [...resumeListeners]) cb()
+      })
+      expect(isPageHidden()).toBe(false)
+
+      // 3) cleanup 正确解绑 onAppResume
+      cleanup()
+      expect(resumeListeners.size).toBe(0)
+    } finally {
+      window.__STARHIVE_ANDROID__ = prevAndroid
+      initPageLifecycle()
+    }
+  })
+
+  it('P1-09 & P2-09: 窗口化仅在 hiddenCount===0 渲染远端哨兵，prepend 扩窗、切会话重置且跨窗 jumpToSeq 不坍缩', () => {
+    const mobileSentinelRef = createRef<HTMLDivElement>()
     const mobileItems: ChatItem[] = Array.from({ length: 105 }, (_, i) => ({
       kind: 'user' as const,
-      id: `u-${i + 1}`,
-      text: `移动端消息-${i + 1}`,
+      id: `u-${i + 21}`,
+      text: `移动端消息-${i + 21}`,
       at: '2026-12-28T00:00:00Z',
     }))
-    render(<MobileChatMessageList items={mobileItems} />)
+    const { rerender: rerenderMobile, unmount: unmountMobile } = render(
+      <MobileChatMessageList
+        items={mobileItems}
+        deviceId="dev-1"
+        chatId="chat-a"
+        hasMore
+        olderSentinelRef={mobileSentinelRef}
+        onTriggerLoadOlder={vi.fn()}
+      />,
+    )
 
+    // hiddenCount > 0 时不渲染远端历史哨兵
     expect(screen.getByTestId('mobile-chat-window-expand')).toHaveTextContent('展开更早 25 条消息')
-    expect(screen.queryByText('移动端消息-1')).toBeNull()
-    expect(screen.getByText('移动端消息-105')).toBeInTheDocument()
+    expect(mobileSentinelRef.current).toBeNull()
+    expect(screen.queryByText('移动端消息-21')).toBeNull()
+    expect(screen.getByText('移动端消息-125')).toBeInTheDocument()
 
+    // 展开本地窗口后 hiddenCount === 0，远端历史哨兵出现
     fireEvent.click(screen.getByTestId('mobile-chat-window-expand'))
-    expect(screen.getByText('移动端消息-1')).toBeInTheDocument()
+    expect(screen.getByText('移动端消息-21')).toBeInTheDocument()
+    expect(mobileSentinelRef.current).not.toBeNull()
 
-    // HostAgentMessageList 窗口化 + highlightedSeq 自动扩窗不破坏 jumpToSeq
+    // 头部 prepend 20 条更早历史消息 -> 立即可见，不隐藏
+    const prependedMobile: ChatItem[] = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        kind: 'user' as const,
+        id: `u-${i + 1}`,
+        text: `移动端消息-${i + 1}`,
+        at: '2026-12-28T00:00:00Z',
+      })),
+      ...mobileItems,
+    ]
+    rerenderMobile(
+      <MobileChatMessageList
+        items={prependedMobile}
+        deviceId="dev-1"
+        chatId="chat-a"
+        hasMore
+        olderSentinelRef={mobileSentinelRef}
+        onTriggerLoadOlder={vi.fn()}
+      />,
+    )
+    expect(screen.getByText('移动端消息-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-chat-window-expand')).toBeNull()
+
+    // 切换会话 chatId -> 重置 visibleCount 为 80
+    rerenderMobile(
+      <MobileChatMessageList
+        items={prependedMobile}
+        deviceId="dev-1"
+        chatId="chat-b"
+        hasMore
+        olderSentinelRef={mobileSentinelRef}
+        onTriggerLoadOlder={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('mobile-chat-window-expand')).toHaveTextContent('展开更早 45 条消息')
+    expect(mobileSentinelRef.current).toBeNull()
+    unmountMobile()
+
+    // HostAgentMessageList: hiddenCount > 0 隐藏远端哨兵 + jumpToSeq 持久化扩窗 + prepend 立即可见 + 切设备重置
+    const hostSentinelRef = createRef<HTMLDivElement>()
     const entries: HostAgentTranscriptEntry[] = Array.from({ length: 105 }, (_, i) => ({
-      seq: i + 1,
+      seq: i + 21,
       kind: 'user',
-      text: `Host消息-${i + 1}`,
+      text: `Host消息-${i + 21}`,
       at: '2026-12-28T00:00:00Z',
     }))
     const baseProps = {
@@ -222,24 +321,46 @@ describe('Phase 4: 流式 rAF 合帧、可见性定时器、列表窗口化与 B
       unsupported: false,
       loading: false,
       errorMsg: null,
-      hasMore: false,
+      hasMore: true,
       loadingOlder: false,
       entries,
       isRunning: false,
       streamingText: '',
       streamingReasoning: '',
       liveTools: [],
-      olderSentinelRef: createRef<HTMLDivElement>(),
+      olderSentinelRef: hostSentinelRef,
       onTriggerLoadOlder: vi.fn(),
     }
     const { rerender } = render(<HostAgentMessageList {...baseProps} />)
     expect(screen.getByTestId('host-agent-window-expand')).toHaveTextContent('显示更早 25 条消息')
-    expect(document.querySelector('[data-entry-seq="5"]')).toBeNull()
-    expect(document.querySelector('[data-entry-seq="105"]')).not.toBeNull()
+    expect(hostSentinelRef.current).toBeNull()
+    expect(document.querySelector('[data-entry-seq="25"]')).toBeNull()
 
-    // 当 jumpToSeq 高亮 seq=5 时自动扩窗，确保目标节点存在
-    rerender(<HostAgentMessageList {...baseProps} highlightedSeq={5} />)
-    expect(document.querySelector('[data-entry-seq="5"]')).not.toBeNull()
+    // P2-09: jumpToSeq 高亮 seq=25 自动扩窗，2s 后 highlightedSeq 归 null 仍持久化不坍缩
+    rerender(<HostAgentMessageList {...baseProps} highlightedSeq={25} />)
+    expect(document.querySelector('[data-entry-seq="25"]')).not.toBeNull()
+    rerender(<HostAgentMessageList {...baseProps} highlightedSeq={null} />)
+    expect(document.querySelector('[data-entry-seq="25"]')).not.toBeNull()
+    expect(hostSentinelRef.current).not.toBeNull()
+
+    // P1-09: 头部 prepend 20 条远端历史 -> 立即可见
+    const prependedEntries: HostAgentTranscriptEntry[] = [
+      ...Array.from({ length: 20 }, (_, i) => ({
+        seq: i + 1,
+        kind: 'user' as const,
+        text: `Host消息-${i + 1}`,
+        at: '2026-12-28T00:00:00Z',
+      })),
+      ...entries,
+    ]
+    rerender(<HostAgentMessageList {...baseProps} entries={prependedEntries} highlightedSeq={null} />)
+    expect(document.querySelector('[data-entry-seq="1"]')).not.toBeNull()
+    expect(screen.queryByTestId('host-agent-window-expand')).toBeNull()
+
+    // 切换 deviceId -> 重置窗口
+    rerender(<HostAgentMessageList {...baseProps} deviceId="dev-2" entries={prependedEntries} highlightedSeq={null} />)
+    expect(screen.getByTestId('host-agent-window-expand')).toHaveTextContent('显示更早 45 条消息')
+    expect(hostSentinelRef.current).toBeNull()
   })
 
   it('BotPageSandbox 在 hidden 超时、onTrimMemory 或切后台时安全回收 iframe，重新可见时平滑重载', () => {

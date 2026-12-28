@@ -541,6 +541,13 @@ class StarhiveBridgePlugin(
                 val ctl = powerModeController
                 val snap = if (ctl != null) {
                     ctl.setMode(parsed)
+                    if (ctl.getTier() == PowerTier.L2_FOREGROUND &&
+                        ctl.shouldPrewarmForegroundServiceInL2() &&
+                        vault.isPaired() &&
+                        !NotificationSyncService.isRunning()
+                    ) {
+                        NotificationSyncService.start(activity.applicationContext)
+                    }
                     ctl.toStatusJson()
                 } else {
                     JSONObject()

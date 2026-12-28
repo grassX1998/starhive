@@ -38,6 +38,7 @@ function SwipeHarness({
       <div data-testid="dragging">{String(swipe.dragging)}</div>
       <div data-testid="enter-dir">{swipe.enterDirection ?? 'none'}</div>
       <div data-testid="plain-area">正文内容区</div>
+      <div data-testid="edge-handle" {...swipe.edgeBackBind}>边缘返回把手</div>
       <div data-testid="ignore-box" data-swipe-ignore="true">
         <textarea data-testid="composer-input" aria-label="输入" />
       </div>
@@ -243,5 +244,29 @@ describe('useHorizontalTabSwipe', () => {
     performSwipe(screen.getByTestId('plain-area'), 260, 130)
     expect(screen.getByTestId('active-tab')).toHaveTextContent('display')
     expect(document.activeElement).not.toBe(input)
+  })
+
+  it('P2-10: 边缘返回把手鼠标拖拽中卸载组件时自动清理 window mousemove/mouseup 监听', () => {
+    const onSwitch = vi.fn()
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const { unmount } = render(<SwipeHarness initialTab="display" onSwitch={onSwitch} />)
+
+    fireEvent.mouseDown(screen.getByTestId('edge-handle'), { button: 0, clientX: 8, clientY: 200 })
+    const moveAdded = addSpy.mock.calls.filter(([type]) => type === 'mousemove')
+    const upAdded = addSpy.mock.calls.filter(([type]) => type === 'mouseup')
+    expect(moveAdded).toHaveLength(1)
+    expect(upAdded).toHaveLength(1)
+
+    // 拖拽途中直接卸载组件（未触发 mouseup）
+    unmount()
+
+    expect(removeSpy).toHaveBeenCalledWith('mousemove', moveAdded[0]![1])
+    expect(removeSpy).toHaveBeenCalledWith('mouseup', upAdded[0]![1])
+
+    // 卸载后再派发 mousemove / mouseup 不应触发回调
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 200 })
+    fireEvent.mouseUp(window, { clientX: 200, clientY: 200 })
+    expect(onSwitch).not.toHaveBeenCalled()
   })
 })
