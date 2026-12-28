@@ -282,6 +282,7 @@ class StarhiveBridgePlugin(
             cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
             getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
             setNotificationSettings: function(patch) { return callAsync('setNotificationSettings', patch || {}); },
+            sendTestNotification: function() { return callAsync('sendTestNotification'); },
             getPowerMode: function() { return callAsync('getPowerMode'); },
             setPowerMode: function(mode) { return callAsync('setPowerMode', { mode: String(mode || '') }); },
             openBatteryOptimizationSettings: function() { return callAsync('openBatteryOptimizationSettings'); },
@@ -525,6 +526,23 @@ class StarhiveBridgePlugin(
                 } else {
                     val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
                     resolveJs(callId, true, snap.toString())
+                }
+            }
+            "sendTestNotification" -> {
+                val respondTest = {
+                    val (sent, reason) = LocalNotificationHelper.sendTestNotification(activity)
+                    val res = JSONObject().put("sent", sent)
+                    if (reason != null) res.put("reason", reason)
+                    resolveJs(callId, true, res.toString())
+                }
+                if (!LocalNotificationHelper.canPostNotifications(activity) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ) {
+                    activity.runOnUiThread {
+                        requestNotificationPermission { _ -> respondTest() }
+                    }
+                } else {
+                    respondTest()
                 }
             }
             "getPowerMode" -> {

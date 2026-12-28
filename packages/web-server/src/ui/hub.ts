@@ -48,7 +48,7 @@ import {
 export type { MeshUiHubOptions } from './types.js'
 
 const DEFAULT_PING_INTERVAL_MS = 25_000
-const BACKGROUND_PING_INTERVAL_MS = 180_000
+const BACKGROUND_PING_INTERVAL_MS = 60_000
 const CHATS_CHANGED_DEBOUNCE_MS = 80
 
 /**

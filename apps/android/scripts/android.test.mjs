@@ -851,7 +851,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
     expect(cryptoKt).toContain('WS_PING_INTERVAL_FG_SEC = 45L')
-    expect(cryptoKt).toContain('WS_PING_INTERVAL_BG_SEC = 180L')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_BG_CELLULAR_SEC = 50L')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_BG_WIFI_SEC = 90L')
+    expect(cryptoKt).toContain('resolveBgWsPingIntervalSec(')
     expect(cryptoKt).toContain('pingInterval(effectivePingSec, TimeUnit.SECONDS)')
 
     const appKt = readFileSync(join(kotlinDir, 'StarhiveApplication.kt'), 'utf8')
@@ -872,7 +874,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
     expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1&mode=bg')
-    expect(syncSvcBgKt).toContain('WS_PING_INTERVAL_BG_SEC')
+    expect(syncSvcBgKt).toContain('resolveBgWsPingIntervalSec(')
+    expect(syncSvcBgKt).toContain('shouldForceReconnectOnNetworkChange(')
+    expect(syncSvcBgKt).toContain('NotificationDiagnostics.')
     expect(syncSvcBgKt).toContain('SUSPEND_OFFLINE')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')

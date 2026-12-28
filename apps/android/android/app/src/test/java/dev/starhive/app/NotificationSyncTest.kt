@@ -84,8 +84,8 @@ class NotificationSyncTest {
         assertTrue(NotificationSyncService.isHighPriorityConfirmation("plan_approval", null))
         assertTrue(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "high"))
         assertTrue(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "critical"))
-        assertFalse(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "low"))
-        assertFalse(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "medium"))
+        assertTrue(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "low"))
+        assertTrue(NotificationSyncService.isHighPriorityConfirmation("plan_approval", "medium"))
 
         val board = JSONObject()
             .put(
@@ -146,7 +146,7 @@ class NotificationSyncTest {
             )
 
         val parsed = NotificationSyncService.parseBoardNotifications("bot-alpha", "研发助手", board)
-        assertEquals(2, parsed.size)
+        assertEquals(3, parsed.size)
 
         val confirm = parsed[0]
         assertEquals("confirm:bot-alpha:chat-42:42", confirm.id)
@@ -159,7 +159,10 @@ class NotificationSyncTest {
         assertEquals(42, confirmTarget.getInt("reportSeq"))
         assertEquals("conf-hi", confirmTarget.getString("confirmationId"))
 
-        val decision = parsed[1]
+        val lowPlan = parsed[1]
+        assertEquals("confirm:bot-alpha:chat-43:43", lowPlan.id)
+
+        val decision = parsed[2]
         assertEquals("decision:bot-alpha:chat-99:req-99", decision.id)
         assertEquals("待审批 · 研发助手", decision.title)
         assertEquals("数据库迁移：请求执行迁移脚本", decision.body)
@@ -329,5 +332,112 @@ class NotificationSyncTest {
         )
         assertNotNull(parsedMsg)
         assertEquals("setNotificationSettings", parsedMsg?.method)
+    }
+
+    @Test
+    fun recurrentChatKeysReNotifyAfterResolutionAndBotTurnEndNotifiesWithoutDuplicatingConfirmation() {
+        val stateFile = File(tempFolder.root, "recurrent-reply-state.json")
+        val store = ConfirmationDedupeStore(stateFile)
+
+        // 1. Recurrent chat:waiting key clears from seenKeys once resolved so second approval notifies
+        store.reconcileActiveSet(emptyList<String>(), isBaseline = true, keyOf = { it })
+        val firstWaiting = store.reconcileActiveSet(listOf("chat:waiting:dev-1:chat-a"), isBaseline = false, keyOf = { it })
+        assertEquals(listOf("chat:waiting:dev-1:chat-a"), firstWaiting.toNotify)
+        store.markPosted("chat:waiting:dev-1:chat-a")
+
+        val resolved = store.reconcileActiveSet(emptyList<String>(), isBaseline = false, keyOf = { it })
+        assertEquals(listOf("chat:waiting:dev-1:chat-a"), resolved.toCancel)
+        assertFalse(store.hasSeen("chat:waiting:dev-1:chat-a"))
+
+        val secondWaiting = store.reconcileActiveSet(listOf("chat:waiting:dev-1:chat-a"), isBaseline = false, keyOf = { it })
+        assertEquals(listOf("chat:waiting:dev-1:chat-a"), secondWaiting.toNotify)
+
+        // 2. One-shot reply notification is never auto-cancelled by subsequent state_board reconciles
+        store.markPosted("reply:bot-alpha:88")
+        val afterBoard = store.reconcileActiveSet(emptyList<String>(), isBaseline = false, keyOf = { it })
+        assertTrue(afterBoard.toCancel.isEmpty())
+
+        // 3. Bot entry_appended + turn_end triggers reply notification, skipping when same reportSeq has confirmation
+        val notified = ArrayList<LocalNotificationHelper.AttentionPayload>()
+        val sm = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store,
+            sendFrame = { true },
+            onNotify = { p ->
+                notified.add(p)
+                store.markPosted(p.id)
+            },
+            onCancel = {},
+        )
+        sm.onSocketOpened()
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", "bg-sum-1")
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "summaries",
+                        JSONObject().put(
+                            "bot-alpha",
+                            JSONObject().put("title", "研发助手").put("unconfirmedTasksCount", 0),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        assertTrue(sm.baselineCompleted)
+
+        // Normal user-triggered assistant reply -> notifies on turn_end
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot-alpha")
+                        .put(
+                            "event",
+                            JSONObject()
+                                .put("type", "entry_appended")
+                                .put(
+                                    "entry",
+                                    JSONObject()
+                                        .put("kind", "assistant")
+                                        .put("seq", 91)
+                                        .put("origin", "user")
+                                        .put("text", "已完成方案设计与单测验证"),
+                                ),
+                        ),
+                )
+                .toString(),
+        )
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot-alpha")
+                        .put("event", JSONObject().put("type", "turn_end")),
+                )
+                .toString(),
+        )
+        assertEquals(1, notified.size)
+        assertEquals("reply:bot-alpha:91", notified[0].id)
+        assertEquals("新回复 · 研发助手", notified[0].title)
+        assertEquals(LocalNotificationHelper.CHANNEL_REPLIES_ID, notified[0].channelId)
+
+        // Diagnostics state records connect/error/sync cleanly
+        NotificationDiagnostics.reset()
+        NotificationDiagnostics.markConnected("Mac-Studio", 50L, nowMs = 1_000L)
+        assertEquals(NotificationDiagnostics.WS_STATE_CONNECTED, NotificationDiagnostics.getWsState())
+        assertEquals("Mac-Studio", NotificationDiagnostics.getActiveNodeLabel())
+        assertEquals(50L, NotificationDiagnostics.getBgPingIntervalSec())
+        assertNull(NotificationDiagnostics.getLastError())
+        NotificationDiagnostics.markDisconnected("timeout", nowMs = 2_000L)
+        assertEquals("timeout", NotificationDiagnostics.getLastError())
     }
 }

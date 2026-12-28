@@ -452,27 +452,30 @@ describe('MeshUiHub protocol feature gates & events', () => {
       expect(wsFg.closed).toBe(false)
       expect(wsBg.closed).toBe(false)
 
-      // Foreground replies with pong; background stays untouched through 175s
+      // Foreground replies with pong; background stays untouched through 55s
       wsFg.emit('pong')
-      vi.advanceTimersByTime(150_000)
-      expect(wsFg.pingCount).toBe(2) // pinged at 50s, then terminated at 75s without pong
-      expect(wsFg.closed).toBe(true)
+      vi.advanceTimersByTime(30_000)
+      expect(wsFg.pingCount).toBe(2) // pinged at 50s
       expect(wsBg.pingCount).toBe(0)
       expect(wsBg.closed).toBe(false)
 
-      // At 180s: background receives its first ping
+      // At 60s: background receives its first ping (5s later)
       vi.advanceTimersByTime(5_000)
       expect(wsBg.pingCount).toBe(1)
       expect(wsBg.closed).toBe(false)
 
-      // Background replies with pong -> survives next 180s cycle and gets ping #2 at 360s
+      // At 75s: foreground terminated without pong
+      vi.advanceTimersByTime(15_000)
+      expect(wsFg.closed).toBe(true)
+
+      // Background replies with pong -> survives next 60s cycle and gets ping #2 at 120s
       wsBg.emit('pong')
-      vi.advanceTimersByTime(180_000)
+      vi.advanceTimersByTime(45_000)
       expect(wsBg.pingCount).toBe(2)
       expect(wsBg.closed).toBe(false)
 
-      // Without pong -> background connection terminated at 540s
-      vi.advanceTimersByTime(180_000)
+      // Without pong -> background connection terminated at 180s
+      vi.advanceTimersByTime(60_000)
       expect(wsBg.closed).toBe(true)
 
       hub.close()

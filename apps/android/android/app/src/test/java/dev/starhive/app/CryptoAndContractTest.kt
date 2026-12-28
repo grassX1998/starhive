@@ -714,7 +714,7 @@ class CryptoAndContractTest {
             useTsnetRoute = true,
         )
         assertEquals(45_000, goWsClient.pingIntervalMillis)
-        assertEquals(180_000, goBgWsClient.pingIntervalMillis)
+        assertEquals(90_000, goBgWsClient.pingIntervalMillis)
         assertEquals(0, goHttpClient.pingIntervalMillis)
 
         // Hard resume policy: >= 15s background or network change while paused

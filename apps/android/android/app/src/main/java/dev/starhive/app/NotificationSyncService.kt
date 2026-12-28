@@ -112,6 +112,12 @@ class NotificationSyncService : Service() {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }
 
+        internal fun shouldForceReconnectOnNetworkChange(
+            isStopped: Boolean,
+            hasActiveSocket: Boolean,
+            isSubstantiveChange: Boolean,
+        ): Boolean = !isStopped && hasActiveSocket && isSubstantiveChange
+
         internal fun computeBackoffMs(attempt: Int): Long {
             val shift = (attempt - 1).coerceIn(0, 6)
             return (BACKOFF_BASE_MS shl shift).coerceAtMost(BACKOFF_MAX_MS)
@@ -207,6 +213,17 @@ class NotificationSyncService : Service() {
             scheduleConnect(delayMs = 300L)
         }
     }
+    private val substantiveNetworkChangeListener: () -> Unit = {
+        val currentWs = activeWs.get()
+        if (shouldForceReconnectOnNetworkChange(stopped.get(), currentWs != null, isSubstantiveChange = true)) {
+            if (activeWs.compareAndSet(currentWs, null)) {
+                runCatching { currentWs?.cancel() }
+            }
+            NotificationDiagnostics.markDisconnected("network_changed")
+            reconnectAttempt.set(0)
+            scheduleConnect(delayMs = 300L)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -226,6 +243,7 @@ class NotificationSyncService : Service() {
             },
         )
         app.addNetworkAvailableListener(networkListener)
+        app.addNetworkSubstantiveChangeListener(substantiveNetworkChangeListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -264,7 +282,9 @@ class NotificationSyncService : Service() {
     override fun onDestroy() {
         stopped.set(true)
         serviceRunning.set(false)
+        NotificationDiagnostics.markDisconnected()
         app.removeNetworkAvailableListener(networkListener)
+        app.removeNetworkSubstantiveChangeListener(substantiveNetworkChangeListener)
         scheduledReconnect.getAndSet(null)?.cancel(false)
         activeWs.getAndSet(null)?.close(1000, "service_stopped")
         scheduler.shutdownNow()
@@ -328,6 +348,7 @@ class NotificationSyncService : Service() {
 
     private fun suspendUntilNetworkAvailable() {
         scheduledReconnect.getAndSet(null)?.cancel(false)
+        NotificationDiagnostics.markOffline()
         updateForegroundStatus("无可用网络，等待网络恢复…")
     }
 
@@ -355,16 +376,21 @@ class NotificationSyncService : Service() {
 
         val candidates = LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), activeNode)
         if (candidates.isEmpty()) {
+            NotificationDiagnostics.markDisconnected("no_online_nodes")
             scheduleBackoffReconnect("等待集群节点上线…")
             return
         }
 
+        val pingIntervalSec = CryptoUtils.resolveBgWsPingIntervalSec(app.isCellularNetworkActive())
+        NotificationDiagnostics.markConnecting(pingIntervalSec)
+
         var revokedReason: String? = null
+        var lastError: String? = null
         for (node in candidates) {
             if (stopped.get()) return
             try {
                 val cookie = ensureUpstreamCookie(node)
-                val client = resolveClientForNode(node, wsMode = true)
+                val client = resolveClientForNode(node, wsMode = true, pingIntervalSec = pingIntervalSec)
                 val hostFormatted = formatHost(node.host)
                 val origin = "https://$hostFormatted:${node.webPort}"
                 val wsUrl = "wss://$hostFormatted:${node.webPort}${buildWsPathWithFeatures()}"
@@ -382,12 +408,14 @@ class NotificationSyncService : Service() {
                             opened.set(true)
                             activeNode = node
                             reconnectAttempt.set(0)
+                            NotificationDiagnostics.markConnected(node.label, pingIntervalSec)
                             updateForegroundStatus("已连接 ${node.label} · 实时监听中")
                             stateMachine.onSocketOpened()
                             fetchWorkspaceStatusAsync(node)
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
+                            NotificationDiagnostics.markSynced()
                             stateMachine.onTextFrame(text)
                         }
 
@@ -398,12 +426,19 @@ class NotificationSyncService : Service() {
                                 return
                             }
                             if (code == 4001) upstreamCookies.remove(node.deviceId)
+                            NotificationDiagnostics.markDisconnected("ws_closed_$code")
                             if (!stopped.get()) scheduleBackoffReconnect("连接已断开，准备重连…")
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             activeWs.compareAndSet(webSocket, null)
                             if (response?.code == 401) upstreamCookies.remove(node.deviceId)
+                            val errDesc = if (response != null) {
+                                "http_${response.code}: ${NotificationDiagnostics.summarizeException(t)}"
+                            } else {
+                                NotificationDiagnostics.summarizeException(t)
+                            }
+                            NotificationDiagnostics.markDisconnected(errDesc)
                             if (!stopped.get()) {
                                 val label = if (opened.get()) "连接中断，准备重连…" else "节点暂不可达，准备重连…"
                                 scheduleBackoffReconnect(label)
@@ -416,7 +451,8 @@ class NotificationSyncService : Service() {
             } catch (revoked: DeviceRevokedException) {
                 revokedReason = revoked.message ?: "device_revoked"
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastError = NotificationDiagnostics.summarizeException(e)
                 if (activeNode?.deviceId == node.deviceId) activeNode = null
             }
         }
@@ -425,6 +461,7 @@ class NotificationSyncService : Service() {
             handleDeviceRevoked()
             return
         }
+        NotificationDiagnostics.markDisconnected(lastError ?: "cluster_unreachable")
         scheduleBackoffReconnect("集群暂不可达，退避重试中…")
     }
 
@@ -452,9 +489,12 @@ class NotificationSyncService : Service() {
         stopSelf()
     }
 
-    private fun resolveClientForNode(node: UpstreamNodeEndpoint, wsMode: Boolean): OkHttpClient {
+    private fun resolveClientForNode(
+        node: UpstreamNodeEndpoint,
+        wsMode: Boolean,
+        pingIntervalSec: Long = CryptoUtils.resolveBgWsPingIntervalSec(app.isCellularNetworkActive()),
+    ): OkHttpClient {
         val tlsProxyInfo = app.tsnetController.ensureTlsProxy()
-        val pingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_SEC
         if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
             return CryptoUtils.getGoTlsProxiedOkHttpClient(
                 expectedSpkiPin = node.spkiPin,

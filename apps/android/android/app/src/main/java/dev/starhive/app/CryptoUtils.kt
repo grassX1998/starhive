@@ -47,8 +47,17 @@ object CryptoUtils {
     const val DOMAIN_SEP_JOIN_REQUEST = "starhive.ws.v1.ns3.joinRequest\n"
     const val DOMAIN_SEP_WEB_LOGIN = "starhive.ws.v1.webLogin\n"
     internal const val WS_PING_INTERVAL_FG_SEC = 45L
-    internal const val WS_PING_INTERVAL_BG_SEC = 180L
+    internal const val WS_PING_INTERVAL_BG_CELLULAR_SEC = 50L
+    internal const val WS_PING_INTERVAL_BG_WIFI_SEC = 90L
+    internal const val WS_PING_INTERVAL_BG_SEC = WS_PING_INTERVAL_BG_WIFI_SEC
     internal const val WS_PING_INTERVAL_SEC = WS_PING_INTERVAL_FG_SEC
+
+    /**
+     * Resolves background WebSocket ping interval to prevent carrier 5G/4G NAT blackholes
+     * (30~120s NAT timeout on cellular vs. longer Wi-Fi/LAN NAT lease).
+     */
+    internal fun resolveBgWsPingIntervalSec(isCellular: Boolean): Long =
+        if (isCellular) WS_PING_INTERVAL_BG_CELLULAR_SEC else WS_PING_INTERVAL_BG_WIFI_SEC
 
     /** Matches `spkiPinSchema` in `packages/protocol/src/workspaceRest.ts` (`sha256//<base64>`). */
     val SPKI_PIN_REGEX = Regex("^sha256//[A-Za-z0-9+/]{43}=?$")

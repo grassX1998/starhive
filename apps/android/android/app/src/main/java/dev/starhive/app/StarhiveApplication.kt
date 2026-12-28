@@ -1,6 +1,7 @@
 package dev.starhive.app
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,6 +32,16 @@ class StarhiveApplication : Application() {
         fun from(context: Context): StarhiveApplication {
             return context.applicationContext as StarhiveApplication
         }
+
+        /**
+         * Pure JVM-testable foreground check that treats locked or screen-off devices as
+         * backgrounded so notifications are never dropped during lockscreen transitions.
+         */
+        internal fun evaluateForegroundState(
+            foregroundActivityCount: Int,
+            isScreenInteractive: Boolean,
+            isKeyguardLocked: Boolean,
+        ): Boolean = foregroundActivityCount > 0 && isScreenInteractive && !isKeyguardLocked
     }
 
     lateinit var vault: IdentityVault
@@ -54,6 +66,7 @@ class StarhiveApplication : Application() {
     private val foregroundActivities = AtomicInteger(0)
     private val lastNetworkChangeElapsedMs = AtomicLong(0L)
     private val networkAvailableListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val networkSubstantiveChangeListeners = CopyOnWriteArraySet<() -> Unit>()
 
     override fun onCreate() {
         super.onCreate()
@@ -73,6 +86,7 @@ class StarhiveApplication : Application() {
             isChargingProvider = { isDeviceCharging() },
             isBackgroundSyncEnabledProvider = { dedupeStore.getSettings().backgroundSyncEnabled },
             isLanBypassActiveProvider = { tsnetController.isLanBypassActive() },
+            hasHealthyWakeupChannelProvider = { fcmPushRegistrar.isHealthyRegistered() },
             onEnterL2 = {
                 if (vault.isPaired()) {
                     ensureNetworkReadyPreferringLan()
@@ -141,7 +155,15 @@ class StarhiveApplication : Application() {
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
-    fun isAppInForeground(): Boolean = foregroundActivities.get() > 0
+    fun isAppInForeground(): Boolean {
+        val count = foregroundActivities.get()
+        if (count <= 0) return false
+        val pm = getSystemService(PowerManager::class.java)
+        val isInteractive = pm?.let { runCatching { it.isInteractive }.getOrDefault(true) } ?: true
+        val km = getSystemService(KeyguardManager::class.java)
+        val isLocked = km?.let { runCatching { it.isKeyguardLocked }.getOrDefault(false) } ?: false
+        return evaluateForegroundState(count, isInteractive, isLocked)
+    }
 
     fun ensureForegroundSyncServiceInL2() {
         if (!vault.isPaired()) return
@@ -204,6 +226,14 @@ class StarhiveApplication : Application() {
         networkAvailableListeners.remove(listener)
     }
 
+    fun addNetworkSubstantiveChangeListener(listener: () -> Unit) {
+        networkSubstantiveChangeListeners.add(listener)
+    }
+
+    fun removeNetworkSubstantiveChangeListener(listener: () -> Unit) {
+        networkSubstantiveChangeListeners.remove(listener)
+    }
+
     private fun collectActiveNetworkInterfacesJson(
         cm: ConnectivityManager?,
         network: Network? = null,
@@ -263,6 +293,12 @@ class StarhiveApplication : Application() {
         }
     }
 
+    private fun notifyNetworkSubstantiveChangeListeners() {
+        for (listener in networkSubstantiveChangeListeners) {
+            runCatching { listener() }
+        }
+    }
+
     private fun registerNetworkRoamingCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
@@ -286,6 +322,7 @@ class StarhiveApplication : Application() {
                 )
                 if (decision.recordNetworkChange) {
                     lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                    notifyNetworkSubstantiveChangeListeners()
                 }
                 if (decision.shouldNotifyTsnet) {
                     tsnetController.notifyNetworkChanged(linkSig)
@@ -328,6 +365,7 @@ class StarhiveApplication : Application() {
                 )
                 if (decision.recordNetworkChange) {
                     lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                    notifyNetworkSubstantiveChangeListeners()
                 }
                 if (decision.shouldNotifyTsnet) {
                     tsnetController.notifyNetworkChanged(linkSig)
@@ -346,6 +384,7 @@ class StarhiveApplication : Application() {
                 )
                 if (decision.recordNetworkChange) {
                     lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                    notifyNetworkSubstantiveChangeListeners()
                 }
                 if (decision.shouldNotifyTsnet) {
                     tsnetController.notifyNetworkChanged(

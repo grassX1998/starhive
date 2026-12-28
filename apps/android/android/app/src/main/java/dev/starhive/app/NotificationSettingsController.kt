@@ -17,6 +17,7 @@ object NotificationSettingsController {
         val backgroundSyncEnabled: Boolean? = null,
         val confirmationsEnabled: Boolean? = null,
         val decisionsEnabled: Boolean? = null,
+        val repliesEnabled: Boolean? = null,
     )
 
     internal fun parseSettingsPatch(argJson: String?): SettingsPatch {
@@ -39,6 +40,11 @@ object NotificationSettingsController {
                 } else {
                     null
                 },
+                repliesEnabled = if (obj.has("repliesEnabled") && !obj.isNull("repliesEnabled")) {
+                    obj.optBoolean("repliesEnabled")
+                } else {
+                    null
+                },
             )
         }.getOrDefault(SettingsPatch())
     }
@@ -53,10 +59,32 @@ object NotificationSettingsController {
 
     fun snapshotJson(context: Context, dedupeStore: ConfirmationDedupeStore): JSONObject {
         val settings = dedupeStore.getSettings()
-        return settings.toJson(
-            permissionGranted = LocalNotificationHelper.canPostNotifications(context),
-            batteryOptimizationIgnored = LocalNotificationHelper.isIgnoringBatteryOptimizations(context),
-            serviceRunning = NotificationSyncService.isRunning(),
+        return enrichDiagnostics(
+            context = context,
+            dedupeStore = dedupeStore,
+            base = settings.toJson(
+                permissionGranted = LocalNotificationHelper.canPostNotifications(context),
+                batteryOptimizationIgnored = LocalNotificationHelper.isIgnoringBatteryOptimizations(context),
+                serviceRunning = NotificationSyncService.isRunning(),
+            ),
+        )
+    }
+
+    private fun enrichDiagnostics(
+        context: Context,
+        dedupeStore: ConfirmationDedupeStore,
+        base: JSONObject,
+    ): JSONObject {
+        val fcmHealthy = runCatching {
+            StarhiveApplication.from(context.applicationContext).fcmPushRegistrar.isHealthyRegistered()
+        }.getOrDefault(false)
+        base.put("notificationsEnabled", LocalNotificationHelper.areNotificationsEnabled(context))
+        base.put("urgentChannelImportance", LocalNotificationHelper.getUrgentChannelImportance(context))
+        base.put("urgentChannelMuted", LocalNotificationHelper.isUrgentChannelMuted(context))
+        return NotificationDiagnostics.appendToJson(
+            target = base,
+            fallbackLastSyncAtMs = dedupeStore.lastReconciledAtMs(),
+            wakeupChannelMode = if (fcmHealthy) "fcm" else "local_live",
         )
     }
 
@@ -70,7 +98,7 @@ object NotificationSettingsController {
         isPaired: Boolean,
     ): Boolean {
         val autoEnabled = dedupeStore.autoEnableBackgroundSyncIfFirstGrant()
-        if (autoEnabled && isPaired) {
+        if (isPaired && (autoEnabled || dedupeStore.getSettings().backgroundSyncEnabled)) {
             NotificationSyncService.syncWithSettings(context.applicationContext)
         }
         return autoEnabled
@@ -86,6 +114,7 @@ object NotificationSettingsController {
             backgroundSyncEnabled = patch.backgroundSyncEnabled,
             confirmationsEnabled = patch.confirmationsEnabled,
             decisionsEnabled = patch.decisionsEnabled,
+            repliesEnabled = patch.repliesEnabled,
         )
         val serviceStarted = if (patch.backgroundSyncEnabled != null) {
             runCatching {
@@ -97,10 +126,14 @@ object NotificationSettingsController {
         } else {
             NotificationSyncService.isRunning()
         }
-        return updated.toJson(
-            permissionGranted = LocalNotificationHelper.canPostNotifications(context),
-            batteryOptimizationIgnored = LocalNotificationHelper.isIgnoringBatteryOptimizations(context),
-            serviceRunning = serviceStarted || NotificationSyncService.isRunning(),
+        return enrichDiagnostics(
+            context = context,
+            dedupeStore = dedupeStore,
+            base = updated.toJson(
+                permissionGranted = LocalNotificationHelper.canPostNotifications(context),
+                batteryOptimizationIgnored = LocalNotificationHelper.isIgnoringBatteryOptimizations(context),
+                serviceRunning = serviceStarted || NotificationSyncService.isRunning(),
+            ),
         )
     }
 
