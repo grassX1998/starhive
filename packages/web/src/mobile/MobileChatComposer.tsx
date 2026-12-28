@@ -20,6 +20,27 @@ const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export type MobileComposerDelivery = 'steer' | 'queue'
 
+/**
+ * 计算移动端输入栏实际展示的 placeholder：
+ * - 离线、无写权限或空闲时保留调用方传入的 `placeholder`；
+ * - 运行中且支持插话/排队时给出明确引导，避免仅见「停止」按钮时误以为无法发消息。
+ */
+export function resolveMobileComposerPlaceholder(params: {
+  placeholder: string
+  online: boolean
+  canWrite?: boolean
+  isRunning: boolean
+  canSteer: boolean
+  canQueue: boolean
+}): string {
+  const { placeholder, online, canWrite = true, isRunning, canSteer, canQueue } = params
+  if (!online || !canWrite || !isRunning) return placeholder
+  if (canSteer && canQueue) return '运行中，输入后可插话或排队…'
+  if (canSteer) return '运行中，输入后可插话…'
+  if (canQueue) return '运行中，输入后可排队…'
+  return placeholder
+}
+
 export interface MobileChatComposerProps {
   testIdPrefix: 'mobile-bot' | 'mobile-chat'
   draft: string
@@ -116,6 +137,14 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
   const hasContent = draft.trim().length > 0 || readyImageCount > 0
   const visibleQueue = (queue ?? []).filter(item => item.state === 'queued' || item.state === 'sending')
   const canDynamicRunning = isRunning && hasContent && (canSteer || canQueue)
+  const effectivePlaceholder = resolveMobileComposerPlaceholder({
+    placeholder,
+    online,
+    canWrite,
+    isRunning,
+    canSteer,
+    canQueue,
+  })
 
   const submit = async (delivery?: MobileComposerDelivery): Promise<void> => {
     if (!ready || sending || uploading || !hasContent) return
@@ -290,7 +319,7 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           rows={1}
           aria-label={textareaAriaLabel}
           data-testid={`${testIdPrefix}-composer-input`}
-          placeholder={placeholder}
+          placeholder={effectivePlaceholder}
           value={draft}
           disabled={disableInputWhenOffline && !online}
           onChange={event => {
