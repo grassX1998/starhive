@@ -467,7 +467,7 @@ class StarhiveBridgePlugin(
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                     return
                 }
-                if (!dedupeStore.recordIfNew(payload.id)) {
+                if (dedupeStore.hasSeen(payload.id)) {
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                     return
                 }

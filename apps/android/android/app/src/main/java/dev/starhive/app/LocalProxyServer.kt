@@ -9,8 +9,8 @@ import okhttp3.WebSocket
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.EOFException
+import java.io.File
 import java.io.OutputStream
-import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -47,6 +47,7 @@ class LocalProxyServer(
 ) {
     companion object {
         const val DESKTOP_COOKIE_NAME = "starhive_desktop_session"
+        const val PREFERRED_LOOPBACK_PORT = LoopbackPortBinder.PREFERRED_LOOPBACK_PORT
         private const val PROTOCOL_VERSION = 2
         private const val HTTP_HEADER_TIMEOUT_MS = 5_000
         private const val HTTP_BODY_TIMEOUT_MS = 30_000
@@ -188,7 +189,8 @@ class LocalProxyServer(
 
     fun start(): Int {
         if (!running.compareAndSet(false, true)) return port
-        val ss = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val portFile = File(File(context.filesDir, "workspace"), LoopbackPortBinder.PORT_STATE_FILE_NAME)
+        val ss = LoopbackPortBinder.bindLoopbackSocket(portFile)
         serverSocket = ss
         acceptExecutor.execute {
             while (running.get() && !ss.isClosed) {

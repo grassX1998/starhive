@@ -60,6 +60,22 @@ object NotificationSettingsController {
         )
     }
 
+    /**
+     * Automatically enables background notification sync once on the first notification permission
+     * grant and immediately reconciles both [NotificationSyncService] and [NotificationWatchdogWorker].
+     */
+    fun onNotificationPermissionGranted(
+        context: Context,
+        dedupeStore: ConfirmationDedupeStore,
+        isPaired: Boolean,
+    ): Boolean {
+        val autoEnabled = dedupeStore.autoEnableBackgroundSyncIfFirstGrant()
+        if (autoEnabled && isPaired) {
+            NotificationSyncService.syncWithSettings(context.applicationContext)
+        }
+        return autoEnabled
+    }
+
     fun applyPatch(
         context: Context,
         dedupeStore: ConfirmationDedupeStore,

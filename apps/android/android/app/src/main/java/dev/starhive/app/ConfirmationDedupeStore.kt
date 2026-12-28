@@ -53,11 +53,54 @@ class ConfirmationDedupeStore(private val stateFile: File) {
     private val seenKeys = LinkedHashSet<String>()
     private val activePostedIds = LinkedHashSet<String>()
     private var settings = NotificationSettings()
+    private var baselineInitialized = false
+    private var lastReconciledAtMs = 0L
+    private var backgroundSyncAutoEnabledOnce = false
     private var loaded = false
 
     fun getSettings(): NotificationSettings = synchronized(lock) {
         ensureLoadedLocked()
         settings
+    }
+
+    fun isBaselineInitialized(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        baselineInitialized
+    }
+
+    fun lastReconciledAtMs(): Long = synchronized(lock) {
+        ensureLoadedLocked()
+        lastReconciledAtMs
+    }
+
+    fun markBaselineInitialized(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
+        ensureLoadedLocked()
+        if (!baselineInitialized || nowMs > lastReconciledAtMs) {
+            baselineInitialized = true
+            if (nowMs > lastReconciledAtMs) lastReconciledAtMs = nowMs
+            persistLocked()
+        }
+    }
+
+    fun hasAutoEnabledBackgroundSync(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        backgroundSyncAutoEnabledOnce
+    }
+
+    /**
+     * Automatically enables `backgroundSyncEnabled = true` once upon the user's first
+     * notification permission grant. Subsequent calls are no-ops so an explicit user opt-out
+     * is always respected.
+     */
+    fun autoEnableBackgroundSyncIfFirstGrant(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        if (backgroundSyncAutoEnabledOnce) return false
+        backgroundSyncAutoEnabledOnce = true
+        if (!settings.backgroundSyncEnabled) {
+            settings = settings.copy(backgroundSyncEnabled = true)
+        }
+        persistLocked()
+        true
     }
 
     fun updateSettings(
@@ -71,7 +114,12 @@ class ConfirmationDedupeStore(private val stateFile: File) {
             confirmationsEnabled = confirmationsEnabled ?: settings.confirmationsEnabled,
             decisionsEnabled = decisionsEnabled ?: settings.decisionsEnabled,
         )
-        if (next != settings) {
+        var dirty = next != settings
+        if (backgroundSyncEnabled != null && !backgroundSyncAutoEnabledOnce) {
+            backgroundSyncAutoEnabledOnce = true
+            dirty = true
+        }
+        if (dirty) {
             settings = next
             persistLocked()
         }
@@ -83,6 +131,7 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         when (channelId) {
             LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID -> settings.confirmationsEnabled
             LocalNotificationHelper.CHANNEL_DECISIONS_ID -> settings.decisionsEnabled
+            LocalNotificationHelper.CHANNEL_URGENT_ID -> settings.confirmationsEnabled || settings.decisionsEnabled
             else -> true
         }
     }
@@ -123,11 +172,19 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         }
     }
 
+    /**
+     * Records a notification as both seen and actively posted after system notification delivery
+     * succeeds. Recording `seenKeys` here (instead of prematurely before foreground checks)
+     * prevents foreground/background dedupe deadlocks.
+     */
     fun markPosted(id: String) = synchronized(lock) {
         ensureLoadedLocked()
         val clean = id.trim()
         if (clean.isEmpty()) return
-        if (activePostedIds.add(clean)) {
+        val seenAdded = seenKeys.add(clean)
+        val postedAdded = activePostedIds.add(clean)
+        if (seenAdded || postedAdded) {
+            trimLocked(seenKeys, MAX_SEEN_KEYS)
             trimLocked(activePostedIds, MAX_ACTIVE_POSTED_IDS)
             persistLocked()
         }
@@ -175,14 +232,18 @@ class ConfirmationDedupeStore(private val stateFile: File) {
 
     /**
      * Reconciles the latest cluster-wide active item snapshot against seen & posted state:
-     * - When [isBaseline] is true: silently seeds all active items into `seenKeys` (zero re-pop)
-     *   while still returning stale `toCancel` IDs resolved on other devices while disconnected.
-     * - When [isBaseline] is false: returns newly appeared items in `toNotify` and resolved IDs
-     *   in `toCancel`.
+     * - When [isBaseline] is true (first-ever pairing / post-clear baseline): silently seeds all
+     *   active items into `seenKeys`, marks `baselineInitialized = true`, and returns stale
+     *   `toCancel` IDs resolved on other devices while disconnected.
+     * - When [isBaseline] is false (reconnects & live updates): returns unseen active items in
+     *   `toNotify` WITHOUT prematurely writing them into `seenKeys` (callers must call
+     *   [markPosted] only after actually posting a notification), and returns resolved IDs in
+     *   `toCancel`.
      */
     fun <T> reconcileActiveSet(
         currentActiveItems: List<T>,
         isBaseline: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
         keyOf: (T) -> String,
     ): ReconcileResult<T> = synchronized(lock) {
         ensureLoadedLocked()
@@ -196,12 +257,18 @@ class ConfirmationDedupeStore(private val stateFile: File) {
             currentKeys.add(key)
             if (isBaseline) {
                 if (seenKeys.add(key)) dirty = true
-            } else {
-                if (seenKeys.add(key)) {
-                    dirty = true
-                    toNotify.add(item)
-                }
+            } else if (!seenKeys.contains(key)) {
+                toNotify.add(item)
             }
+        }
+
+        if (isBaseline && !baselineInitialized) {
+            baselineInitialized = true
+            dirty = true
+        }
+        if (nowMs > lastReconciledAtMs) {
+            lastReconciledAtMs = nowMs
+            dirty = true
         }
 
         val toCancel = ArrayList<String>()
@@ -228,6 +295,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         seenKeys.clear()
         activePostedIds.clear()
         settings = NotificationSettings()
+        baselineInitialized = false
+        lastReconciledAtMs = 0L
+        backgroundSyncAutoEnabledOnce = false
         loaded = true
         runCatching { if (stateFile.exists()) stateFile.delete() }
     }
@@ -246,6 +316,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                     decisionsEnabled = settingsObj.optBoolean("decisionsEnabled", true),
                 )
             }
+            baselineInitialized = obj.optBoolean("baselineInitialized", false)
+            lastReconciledAtMs = obj.optLong("lastReconciledAtMs", 0L).coerceAtLeast(0L)
+            backgroundSyncAutoEnabledOnce = obj.optBoolean("backgroundSyncAutoEnabledOnce", false)
             val seenArr = obj.optJSONArray("seenKeys")
             if (seenArr != null) {
                 for (i in 0 until seenArr.length()) {
@@ -288,6 +361,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                         .put("confirmationsEnabled", settings.confirmationsEnabled)
                         .put("decisionsEnabled", settings.decisionsEnabled),
                 )
+                .put("baselineInitialized", baselineInitialized)
+                .put("lastReconciledAtMs", lastReconciledAtMs)
+                .put("backgroundSyncAutoEnabledOnce", backgroundSyncAutoEnabledOnce)
                 .put("seenKeys", seenArr)
                 .put("activePostedIds", postedArr)
             val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
