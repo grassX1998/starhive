@@ -50,8 +50,10 @@ import {
   summarizeMobileBotTasks,
 } from './mobileShellHelpers'
 import { useMobileBotDecisions } from './useMobileBotDecisions'
+import { useHorizontalTabSwipe } from './useHorizontalTabSwipe'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
+const BOT_WORKSPACE_PANES: readonly BotWorkspacePane[] = ['chat', 'display']
 
 export interface MobileBotWorkspaceProps {
   bot: BotDefinition | undefined
@@ -121,6 +123,20 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       setDisplayMounted(true)
     }
   }, [])
+
+  const swipe = useHorizontalTabSwipe({
+    tabs: BOT_WORKSPACE_PANES,
+    activeTab: pane,
+    onChangeTab: openPane,
+    disabled: switcherOpen || menuOpen || clearConfirmOpen,
+    onSwitch: () => bridge.haptic('light'),
+  })
+  const paneEnterClass =
+    swipe.enterDirection === 'from-right'
+      ? 'm-bot-pane-enter-from-right'
+      : swipe.enterDirection === 'from-left'
+        ? 'm-bot-pane-enter-from-left'
+        : ''
 
   const draftKey = botDraftKey(botId)
   const [draft, setDraft] = useState(() => readChatDraft(draftKey))
@@ -457,6 +473,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     <div
       style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
       data-testid="mobile-bot-workspace"
+      {...swipe.bind}
     >
       <MobileBotWorkspaceHeader
         bot={bot}
@@ -475,8 +492,15 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         onOpenPane={openPane}
       />
 
-      <MobileBotChatPane
-        visible={pane === 'chat'}
+      <div
+        className="m-bot-pane-stage"
+        data-testid="mobile-bot-pane-stage"
+        data-swipe-dragging={swipe.dragging ? 'true' : undefined}
+        style={swipe.offsetX !== 0 ? { transform: `translate3d(${swipe.offsetX}px, 0, 0)` } : undefined}
+      >
+        <MobileBotChatPane
+          visible={pane === 'chat'}
+          paneClassName={pane === 'chat' ? paneEnterClass : ''}
         botLabel={bot?.name ?? botId}
         offline={offline}
         online={online}
@@ -533,7 +557,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
       {displayMounted || pane === 'display' ? (
         <div
-          className="m-bot-pane"
+          className={`m-bot-pane${pane === 'display' && paneEnterClass ? ` ${paneEnterClass}` : ''}`}
           style={{ display: pane === 'display' ? 'flex' : 'none' }}
           data-testid="mobile-bot-pane-display"
         >
@@ -592,6 +616,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
           )}
         </div>
       ) : null}
+      </div>
 
       <MobileBotActionSheets
         menuOpen={menuOpen} clearConfirmOpen={clearConfirmOpen} isRunning={isRunning}

@@ -302,6 +302,12 @@
   background: var(--panel, var(--card, #151820));
 }
 
+.m-composer-root {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .m-composer {
   flex-shrink: 0;
   display: flex;
@@ -1374,12 +1380,74 @@
   overflow-wrap: anywhere;
 }
 
-/* 移动端 Bot 工作区 2-Tab 分栏容器与概览紧凑状态条 / 折叠区块 */
+/* 移动端 Bot 工作区 2-Tab 分栏容器、左右滑切阻尼舞台与概览紧凑状态条 / 折叠区块 */
+.m-bot-pane-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: pan-y;
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-bot-pane-stage[data-swipe-dragging='true'] {
+  transition: none;
+  will-change: transform;
+}
+
 .m-bot-pane {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  touch-action: pan-y;
+}
+
+.m-bot-pane pre,
+.m-bot-pane .m-chips {
+  touch-action: pan-x pan-y;
+}
+
+.m-bot-pane-enter-from-right {
+  animation: m-bot-pane-in-right 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-bot-pane-enter-from-left {
+  animation: m-bot-pane-in-left 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes m-bot-pane-in-right {
+  from {
+    opacity: 0.88;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes m-bot-pane-in-left {
+  from {
+    opacity: 0.88;
+    transform: translate3d(-18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-bot-pane-stage {
+    transition: none;
+  }
+
+  .m-bot-pane-enter-from-right,
+  .m-bot-pane-enter-from-left {
+    animation: none;
+  }
 }
 
 .m-overview-stack {
