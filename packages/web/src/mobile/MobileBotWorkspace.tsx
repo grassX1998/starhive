@@ -41,7 +41,11 @@ import {
   MobileBotChatPane,
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
-import { filterMobileChatsForBot, summarizeMobileBotTasks } from './mobileShellHelpers'
+import {
+  filterMobileChatsForBot,
+  mergeBotBoardTasksIntoMobileChats,
+  summarizeMobileBotTasks,
+} from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
 import { useMobileBotDecisions } from './useMobileBotDecisions'
 
@@ -228,15 +232,11 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     void reloadFlows()
   }, [reloadFlows])
 
-  const botScopedChatsByDevice = useMemo(
-    () => filterMobileChatsForBot(props.chatsByDevice ?? {}, bot, allBots),
-    [allBots, bot, props.chatsByDevice],
-  )
-
-  const taskStats = useMemo(
-    () => summarizeMobileBotTasks(botScopedChatsByDevice),
-    [botScopedChatsByDevice],
-  )
+  const { botScopedChatsByDevice, taskStats } = useMemo(() => {
+    const merged = mergeBotBoardTasksIntoMobileChats(props.chatsByDevice ?? {}, session.board?.activeTasks, bot, allBots)
+    const scoped = filterMobileChatsForBot(merged, bot, allBots)
+    return { botScopedChatsByDevice: scoped, taskStats: summarizeMobileBotTasks(scoped) }
+  }, [allBots, bot, props.chatsByDevice, session.board?.activeTasks])
 
   const isRunning = online && session.summary?.turnState === 'running'
   const ready = online && props.canWrite
@@ -279,11 +279,12 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     () =>
       buildMobileBotTriggerContext({
         session,
+        hostDeviceId,
         actionDisabled,
         onOpenTask: props.onOpenTask,
         onToast,
       }),
-    [actionDisabled, onToast, props.onOpenTask, session],
+    [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
   )
 
   const handleStopTask = useCallback(
