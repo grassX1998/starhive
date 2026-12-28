@@ -7,6 +7,7 @@ import {
   type ChatSummary,
   type CronJob,
   type DeviceSummary,
+  type HostAgentReplyContext,
   type HostAgentStateBoard,
   type MissionGetResponse,
   type Project,
@@ -61,6 +62,7 @@ export interface MobileBotDisplayPaneProps {
   onPrefillChat: (text: string) => void
   onOpenChat?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
     deviceId: string,
     cwd: string,
@@ -387,6 +389,7 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
               : {})}
             onOpenChat={handleOpenChat}
             onOpenTask={props.onOpenTask}
+            {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
             {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
             {...(props.onQuickApproveChat !== undefined
               ? { onQuickApproveChat: props.onQuickApproveChat }

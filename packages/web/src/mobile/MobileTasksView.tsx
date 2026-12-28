@@ -3,6 +3,7 @@ import type {
   ChatEngine,
   ChatSummary,
   DeviceSummary,
+  HostAgentReplyContext,
   HostAgentTaskDigest,
   MissionGetResponse,
   Project,
@@ -26,11 +27,13 @@ import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import { MobileMissionTimeline, type MobileMissionEntry } from './MobileMissionTimeline'
 import { MobileNewChatSheet } from './MobileNewChatSheet'
+import { buildMobileChatReplyContext } from './mobileShellHelpers'
 import {
   partitionMobileTasks,
   type MobileTaskEntry,
   type MobileTaskFilter,
 } from './mobileTaskPartition'
+import { LongPressSurface } from './useLongPress'
 import type { MobileArchiveTarget } from './useMobileBotTaskActions'
 
 function chatDisplayTitle(chat: ChatSummary): string {
@@ -93,6 +96,7 @@ export interface MobileTasksViewProps {
   batchArchiveProgress?: BatchArchiveProgress | null
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
   onOpenStageTask?: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
     deviceId: string,
     cwd: string,
@@ -199,14 +203,31 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
       entry.prClosedUnmerged ||
       entry.recycleStalled
     const cardClass = `m-card${cardUrgent ? ' urgent' : stalled ? ' stalled' : ''}`
+    const quoteEntry = (target: MobileTaskEntry): (() => void) | undefined =>
+      props.onQuoteTask !== undefined
+        ? () =>
+            props.onQuoteTask!(
+              buildMobileChatReplyContext({
+                chat: target.chat,
+                device: target.device,
+                ...(target.confirmation !== undefined ? { confirmation: target.confirmation } : {}),
+                ...(target.digest.blockedSummary !== undefined
+                  ? { blockedSummary: target.digest.blockedSummary }
+                  : {}),
+                ...(target.digest.branch !== undefined ? { branch: target.digest.branch } : {}),
+              }),
+            )
+        : undefined
+    const handleLongPressCard = quoteEntry(entry)
 
     return (
       <div key={`${device.deviceId}:${chat.chatId}`}>
-        <div
+        <LongPressSurface
           role="button"
           tabIndex={0}
           className={cardClass}
-          data-testid={`mobile-task-card-${chat.chatId}`}
+          dataTestId={`mobile-task-card-${chat.chatId}`}
+          {...(handleLongPressCard !== undefined ? { onLongPress: handleLongPressCard } : {})}
           onClick={() => props.onOpenChat(device.deviceId, chat)}
           onKeyDown={e => {
             if (e.target !== e.currentTarget) return
@@ -393,30 +414,37 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
               ) : null}
             </div>
           ) : null}
-        </div>
+        </LongPressSurface>
 
         {missionExpanded ? (
           <div
             className="m-task-children"
             data-testid={`mobile-task-mission-children-${chat.chatId}`}
           >
-            {missionChildren.map(child => (
-              <button
-                key={`${child.device.deviceId}:${child.chat.chatId}`}
-                type="button"
-                className="m-task-child-row"
-                data-testid={`mobile-task-child-${child.chat.chatId}`}
-                onClick={() => props.onOpenChat(child.device.deviceId, child.chat)}
-              >
-                <StatusDot tone={statusDotTone(child)} />
-                <span className="m-task-child-title">{chatDisplayTitle(child.chat)}</span>
-                <span
-                  className={`m-task-pill ${primaryPillTone(child.status, child.awaitingReview)}`}
+            {missionChildren.map(child => {
+              const handleLongPressChild = quoteEntry(child)
+              return (
+                <LongPressSurface
+                  as="button"
+                  key={`${child.device.deviceId}:${child.chat.chatId}`}
+                  type="button"
+                  className="m-task-child-row"
+                  dataTestId={`mobile-task-child-${child.chat.chatId}`}
+                  {...(handleLongPressChild !== undefined
+                    ? { onLongPress: handleLongPressChild }
+                    : {})}
+                  onClick={() => props.onOpenChat(child.device.deviceId, child.chat)}
                 >
-                  {child.primaryLabel}
-                </span>
-              </button>
-            ))}
+                  <StatusDot tone={statusDotTone(child)} />
+                  <span className="m-task-child-title">{chatDisplayTitle(child.chat)}</span>
+                  <span
+                    className={`m-task-pill ${primaryPillTone(child.status, child.awaitingReview)}`}
+                  >
+                    {child.primaryLabel}
+                  </span>
+                </LongPressSurface>
+              )
+            })}
           </div>
         ) : null}
       </div>
@@ -435,6 +463,7 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
             ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
             : {})}
           onOpenMissionChat={props.onOpenChat}
+          {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
           onOpenStageTask={(chatId, projectPath, deviceId) => {
             if (props.onOpenStageTask !== undefined) {
               props.onOpenStageTask(chatId, projectPath, deviceId)

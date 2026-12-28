@@ -3,6 +3,7 @@ import {
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
+  type HostAgentReplyContext,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
   type MissionGetResponse,
@@ -31,7 +32,9 @@ import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
 import { MobileSettingsView } from './MobileSettingsView'
 import {
   blurFocusedInput,
+  buildMobileChatReplyContext,
   countMobileBotAttention,
+  resolveMobileTaskOwnerBotId,
   resolveMobileTaskRoute,
 } from './mobileShellHelpers'
 import { MobileTerminalPage } from './MobileTerminalPage'
@@ -50,6 +53,8 @@ type MobileRoute =
       kind: 'bot-detail'
       botId: string
       prefillPrompt?: string
+      initialReplyTo?: HostAgentReplyContext
+      replyNonce?: number
       focusReportSeq?: number
       focusConfirmationId?: string
       focusNonce?: number
@@ -104,6 +109,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   const [ideaRefreshNonce, setIdeaRefreshNonce] = useState(0)
   const lastBackAtRef = useRef(0)
   const notifFocusNonceRef = useRef(0)
+  const replyNonceRef = useRef(0)
   const backStackApiRef = useRef<{
     register: (h: () => boolean) => () => void
     dispatch: () => boolean
@@ -190,10 +196,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     onToast: props.onToast,
   })
 
-  const devMap = useMemo(
-    () => new Map(props.devices.map(d => [d.deviceId, d])),
-    [props.devices],
-  )
+  const devMap = useMemo(() => new Map(props.devices.map(d => [d.deviceId, d])), [props.devices])
 
   const defaultCwdFor = (deviceId: string): string => devMap.get(deviceId)?.home ?? '~'
 
@@ -202,9 +205,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
       buildMobileUrgentInbox({
         devices: props.devices,
         chatsByDevice: props.chatsByDevice,
-        ...(props.unifiedAttention !== undefined
-          ? { unifiedAttention: props.unifiedAttention }
-          : {}),
+        ...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {}),
       }),
     [props.chatsByDevice, props.devices, props.unifiedAttention],
   )
@@ -214,19 +215,35 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [botSummaries, bots, offlineBotIds],
   )
 
-  const handleOpenSettings = useCallback((): void => {
-    pushRoute({ kind: 'settings' })
-  }, [pushRoute])
+  const handleOpenSettings = useCallback((): void => pushRoute({ kind: 'settings' }), [pushRoute])
 
   const handleOpenBot = useCallback(
-    (botId: string, prefillPrompt?: string): void => {
-      pushRoute({
-        kind: 'bot-detail',
-        botId,
-        ...(prefillPrompt !== undefined ? { prefillPrompt } : {}),
-      })
-    },
+    (botId: string, prefillPrompt?: string): void =>
+      pushRoute({ kind: 'bot-detail', botId, ...(prefillPrompt !== undefined ? { prefillPrompt } : {}) }),
     [pushRoute],
+  )
+
+  const handleQuoteTaskToBot = useCallback(
+    (chat: ChatSummary, device?: DeviceSummary, deviceId?: string): void => {
+      const targetBotId = resolveMobileTaskOwnerBotId(chat, bots)
+      const replyTo = buildMobileChatReplyContext({
+        chat,
+        ...(device !== undefined ? { device } : {}),
+        ...(deviceId !== undefined ? { deviceId } : {}),
+      })
+      const replyNonce = ++replyNonceRef.current
+      setUrgentInboxOpen(false)
+      setStack(prev => {
+        const top = prev[prev.length - 1]
+        if (top?.kind === 'bot-detail' && top.botId === targetBotId) {
+          return [...prev.slice(0, -1), { ...top, initialReplyTo: replyTo, replyNonce }]
+        }
+        return [...prev, { kind: 'bot-detail', botId: targetBotId, initialReplyTo: replyTo, replyNonce }]
+      })
+      bridge.haptic('light')
+      onToast(`已引用任务「${replyTo.taskRef?.title ?? '任务'}」`)
+    },
+    [bots, bridge, onToast],
   )
 
   const handleOpenHost = useCallback(
@@ -266,28 +283,22 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [props, pushRoute],
   )
 
-  const handleOpenBotFromNotification = useCallback(
-    (target: Extract<DesktopNotificationTarget, { kind: 'bot' }>): void => {
-      const focusNonce = ++notifFocusNonceRef.current
-      const nextBotRoute: MobileRoute = {
-        kind: 'bot-detail',
-        botId: target.botId,
-        ...(target.reportSeq !== undefined ? { focusReportSeq: target.reportSeq } : {}),
-        ...(target.confirmationId !== undefined
-          ? { focusConfirmationId: target.confirmationId }
-          : {}),
-        focusNonce,
-      }
-      setStack(prev => {
-        const top = prev[prev.length - 1]
-        if (top?.kind === 'bot-detail' && top.botId === target.botId) {
-          return [...prev.slice(0, -1), { ...top, ...nextBotRoute }]
-        }
-        return [...prev, nextBotRoute]
-      })
-    },
-    [],
-  )
+  const handleOpenBotFromNotification = useCallback((target: Extract<DesktopNotificationTarget, { kind: 'bot' }>): void => {
+    const focusNonce = ++notifFocusNonceRef.current
+    const nextBotRoute: MobileRoute = {
+      kind: 'bot-detail',
+      botId: target.botId,
+      ...(target.reportSeq !== undefined ? { focusReportSeq: target.reportSeq } : {}),
+      ...(target.confirmationId !== undefined ? { focusConfirmationId: target.confirmationId } : {}),
+      focusNonce,
+    }
+    setStack(prev => {
+      const top = prev[prev.length - 1]
+      return top?.kind === 'bot-detail' && top.botId === target.botId
+        ? [...prev.slice(0, -1), { ...top, ...nextBotRoute }]
+        : [...prev, nextBotRoute]
+    })
+  }, [])
 
   // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / 设置
   useEffect(() => {
@@ -325,11 +336,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     }
   }
 
-  const handleQuickApproveChat = (
-    deviceId: string,
-    chat: ChatSummary,
-    decision: 'once' | 'reject',
-  ): Promise<void> =>
+  const handleQuickApproveChat = (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject'): Promise<void> =>
     quickApproveMobileChat({
       connection: props.connection,
       deviceId,
@@ -341,37 +348,25 @@ export function MobileShell(props: MobileShellProps): ReactNode {
       onToast: props.onToast,
     })
 
-  const handleCreateChat = async (
-    deviceId: string,
-    cwd: string,
-    engine: ChatEngine,
-    firstMessage: string,
-  ): Promise<void> => {
+  const handleCreateChat = async (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string): Promise<void> => {
     if (props.connection === null) {
       props.onToast('连接尚未就绪，请稍候重试')
       throw new Error('connection unavailable')
     }
     try {
       const created = await props.connection.createChat(deviceId, engine, cwd)
-      if (firstMessage) {
-        await props.connection.sendChat(deviceId, created.chatId, firstMessage)
-      }
+      if (firstMessage) await props.connection.sendChat(deviceId, created.chatId, firstMessage)
       props.onRefreshChats(deviceId)
       const nowIso = new Date().toISOString()
       pushRoute({
         kind: 'chat',
         deviceId,
         chat: {
-          chatId: created.chatId,
-          engine,
-          cwd,
-          mode: 'default',
+          chatId: created.chatId, engine, cwd, mode: 'default',
           turnState: firstMessage ? 'running' : 'idle',
-          pendingApprovals: 0,
-          lastSeq: 0,
+          pendingApprovals: 0, lastSeq: 0,
           title: firstMessage.slice(0, 48) || undefined,
-          createdAt: nowIso,
-          updatedAt: nowIso,
+          createdAt: nowIso, updatedAt: nowIso,
         },
       })
     } catch (error) {
@@ -430,6 +425,8 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   now={props.now}
                   fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
                   {...(currentRoute.prefillPrompt !== undefined ? { initialPrefillPrompt: currentRoute.prefillPrompt } : {})}
+                  {...(currentRoute.initialReplyTo !== undefined ? { initialReplyTo: currentRoute.initialReplyTo } : {})}
+                  {...(currentRoute.replyNonce !== undefined ? { replyNonce: currentRoute.replyNonce } : {})}
                   {...(currentRoute.focusReportSeq !== undefined ? { focusReportSeq: currentRoute.focusReportSeq } : {})}
                   {...(currentRoute.focusConfirmationId !== undefined ? { focusConfirmationId: currentRoute.focusConfirmationId } : {})}
                   {...(currentRoute.focusNonce !== undefined ? { focusNonce: currentRoute.focusNonce } : {})}
@@ -510,6 +507,9 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 onBack={popRoute}
                 onOpenChat={chat =>
                   pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
+                }
+                onQuoteTask={chat =>
+                  handleQuoteTaskToBot(chat, projDev, currentRoute.project.deviceId)
                 }
                 onOpenTerminal={sessionName =>
                   pushRoute({
@@ -608,6 +608,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             now={props.now}
             onClose={() => setUrgentInboxOpen(false)}
             onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+            onQuoteTask={(device, chat) => handleQuoteTaskToBot(chat, device, device.deviceId)}
             onOpenBot={handleOpenBot}
             onOpenHost={handleOpenHost}
             onConfirmHostRecommended={handleConfirmHostRecommended}

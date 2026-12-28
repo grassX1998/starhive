@@ -1,4 +1,10 @@
-import type { ChatSummary, DeviceSummary, MissionGetResponse, MissionStage } from '@starhive/protocol'
+import type {
+  ChatSummary,
+  DeviceSummary,
+  HostAgentReplyContext,
+  MissionGetResponse,
+  MissionStage,
+} from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
@@ -13,8 +19,11 @@ import {
   type SemanticTone,
 } from '../components/chat/missionBoardHelpers'
 import { useMissionLiveRefresh } from '../components/chat/useMissionLiveRefresh'
+import { buildTaskReplyContext } from '../components/hostAgent/HostAgentConfirmationActions'
 import type { UiConnection } from '../conn/UiConnection'
 import { Button } from '../ui'
+import { buildMobileChatReplyContext } from './mobileShellHelpers'
+import { LongPressSurface } from './useLongPress'
 
 export interface MobileMissionEntry {
   device: DeviceSummary
@@ -29,6 +38,7 @@ export interface MobileMissionTimelineProps {
   initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
   onOpenMissionChat: (deviceId: string, chat: ChatSummary) => void
   onOpenStageTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onQuoteTask?: (replyTo: HostAgentReplyContext) => void
 }
 
 function toneClass(tone: SemanticTone): string {
@@ -177,7 +187,22 @@ export function MobileMissionTimeline(props: MobileMissionTimelineProps): ReactN
         </div>
       ) : null}
 
-      <div className="m-mission-head">
+      <LongPressSurface
+        className="m-mission-head"
+        dataTestId={`mobile-mission-head-${active.chat.chatId}`}
+        {...(props.onQuoteTask !== undefined
+          ? {
+              onLongPress: () =>
+                props.onQuoteTask!(
+                  buildMobileChatReplyContext({
+                    chat: active.chat,
+                    device: active.device,
+                    titleOverride: missionTitle,
+                  }),
+                ),
+            }
+          : {})}
+      >
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="m-card-row" style={{ gap: 6 }}>
             <span className={`m-mission-pill ${phaseTone}`}>{missionPhaseLabel(phase)}</span>
@@ -198,7 +223,7 @@ export function MobileMissionTimeline(props: MobileMissionTimelineProps): ReactN
         >
           主控会话
         </Button>
-      </div>
+      </LongPressSurface>
 
       {loading && orderedStages.length === 0 ? (
         <div className="muted small" style={{ padding: '8px 0' }}>
@@ -226,11 +251,33 @@ export function MobileMissionTimeline(props: MobileMissionTimelineProps): ReactN
               })
               .filter(Boolean)
             const hasChildTask = stage.chatId !== undefined && stage.chatId.length > 0
+            const quoteStage =
+              props.onQuoteTask !== undefined
+                ? () => {
+                    const targetChatId = hasChildTask ? stage.chatId! : active.chat.chatId
+                    const targetProjectPath =
+                      stage.projectPath ?? active.chat.projectPath ?? active.chat.cwd
+                    const targetDeviceId = stage.deviceId ?? active.device.deviceId
+                    props.onQuoteTask!(
+                      buildTaskReplyContext({
+                        chatId: targetChatId,
+                        title: hasChildTask ? stage.title : `${missionTitle} · ${stage.title}`,
+                        projectPath: targetProjectPath,
+                        deviceId: targetDeviceId,
+                        ...(targetDeviceId === active.device.deviceId
+                          ? { deviceHostname: active.device.hostname }
+                          : {}),
+                      }),
+                    )
+                  }
+                : undefined
             return (
-              <li
+              <LongPressSurface
+                as="li"
                 key={stage.id}
                 className={`m-timeline-item ${tone}`}
-                data-testid={`mobile-mission-stage-${stage.id}`}
+                dataTestId={`mobile-mission-stage-${stage.id}`}
+                {...(quoteStage !== undefined ? { onLongPress: quoteStage } : {})}
               >
                 <div className="m-timeline-rail" aria-hidden="true">
                   <span className={`m-timeline-dot ${tone}`}>{idx + 1}</span>
@@ -290,7 +337,7 @@ export function MobileMissionTimeline(props: MobileMissionTimelineProps): ReactN
                     </div>
                   ) : null}
                 </div>
-              </li>
+              </LongPressSurface>
             )
           })}
         </ol>

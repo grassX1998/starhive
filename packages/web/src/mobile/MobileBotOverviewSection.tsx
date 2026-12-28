@@ -8,6 +8,7 @@ import type {
   ChatSummary,
   DeviceSummary,
   HostAgentAutoArchivedTask,
+  HostAgentReplyContext,
   HostAgentTaskDigest,
   MissionGetResponse,
   Project,
@@ -71,6 +72,7 @@ export interface MobileBotOverviewSectionProps {
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
     deviceId: string,
     cwd: string,
@@ -196,6 +198,7 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
             : {})}
           onOpenChat={props.onOpenChat}
           onOpenStageTask={props.onOpenTask}
+          {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
           {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
           {...(props.onQuickApproveChat !== undefined
             ? { onQuickApproveChat: props.onQuickApproveChat }

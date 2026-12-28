@@ -21,6 +21,7 @@ import {
   urgentAlertBadgeLabel,
   type MobileUrgentFilter,
 } from './mobileUrgentInbox'
+import { LongPressSurface } from './useLongPress'
 
 function chatDisplayTitle(chat: ChatSummary): string {
   return chat.title?.trim() || `${chat.engine} 对话`
@@ -75,6 +76,7 @@ export interface MobileUrgentInboxSheetProps {
   now: number
   onClose: () => void
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
+  onQuoteTask?: (device: DeviceSummary, chat: ChatSummary) => void
   onOpenBot?: (botId: string, prefillPrompt?: string) => void
   onOpenHost?: (deviceId: string, projectKey?: string) => void
   onConfirmHostRecommended?: (
@@ -137,6 +139,14 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
     props.onOpenChat(deviceId, chat)
   }
 
+  const quoteTask = (device: DeviceSummary, chat: ChatSummary): (() => void) | undefined =>
+    props.onQuoteTask !== undefined
+      ? () => {
+          props.onClose()
+          props.onQuoteTask!(device, chat)
+        }
+      : undefined
+
   const navigateOpenHostAttention = (
     attention: InboxHostAttentionItem,
     prefillPrompt?: string,
@@ -163,14 +173,16 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
     const allowQuickOnce = canInline && preview?.kind === 'approval' && !highRisk
     const dirLabel = projectLabel || chat.cwd.split(/[\\/]/).filter(Boolean).pop() || chat.cwd
     const openDetail = (): void => navigateOpenChat(device.deviceId, chat)
+    const onLongPress = quoteTask(device, chat)
 
     return (
-      <div
+      <LongPressSurface
         key={key}
         role="button"
         tabIndex={0}
         className="m-card urgent"
-        data-testid={`mobile-urgent-chat-${chat.chatId}`}
+        dataTestId={`mobile-urgent-chat-${chat.chatId}`}
+        {...(onLongPress !== undefined ? { onLongPress } : {})}
         onClick={openDetail}
         onKeyDown={onCardKeyDown(openDetail)}
       >
@@ -269,7 +281,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
             ) : null}
           </div>
         ) : null}
-      </div>
+      </LongPressSurface>
     )
   }
 
@@ -341,13 +353,15 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
                 return renderApprovalChatCard(entry.id, item.device, item.chat, item.projectName)
               }
               const openAlert = (): void => navigateOpenChat(item.device.deviceId, item.chat)
+              const onLongPressAlert = quoteTask(item.device, item.chat)
               return (
-                <div
+                <LongPressSurface
                   key={entry.id}
                   role="button"
                   tabIndex={0}
                   className={`m-card${autoFixingCi ? '' : ' urgent'}`}
-                  data-testid={`mobile-urgent-alert-${item.chat.chatId}`}
+                  dataTestId={`mobile-urgent-alert-${item.chat.chatId}`}
+                  {...(onLongPressAlert !== undefined ? { onLongPress: onLongPressAlert } : {})}
                   onClick={openAlert}
                   onKeyDown={onCardKeyDown(openAlert)}
                 >
@@ -368,7 +382,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
                     <span>·</span>
                     <span>{relativeTime(item.chat.updatedAt, props.now)}</span>
                   </div>
-                </div>
+                </LongPressSurface>
               )
             }
 
@@ -544,13 +558,15 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
               const { item, severity } = entry
               const highRisk = severity === 'critical' || severity === 'high'
               const openPlan = (): void => navigateOpenChat(item.device.deviceId, item.chat)
+              const onLongPressPlan = quoteTask(item.device, item.chat)
               return (
-                <div
+                <LongPressSurface
                   key={entry.id}
                   role="button"
                   tabIndex={0}
                   className={`m-card${highRisk ? ' urgent' : ''}`}
-                  data-testid={`mobile-attention-plan-${item.chat.chatId}`}
+                  dataTestId={`mobile-attention-plan-${item.chat.chatId}`}
+                  {...(onLongPressPlan !== undefined ? { onLongPress: onLongPressPlan } : {})}
                   onClick={openPlan}
                   onKeyDown={onCardKeyDown(openPlan)}
                 >
@@ -572,19 +588,21 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
                     <span>·</span>
                     <span>点击进详情审阅</span>
                   </div>
-                </div>
+                </LongPressSurface>
               )
             }
 
             const { device, chat } = entry
             const openStalled = (): void => navigateOpenChat(device.deviceId, chat)
+            const onLongPressStalled = quoteTask(device, chat)
             return (
-              <div
+              <LongPressSurface
                 key={entry.id}
                 role="button"
                 tabIndex={0}
                 className="m-card"
-                data-testid={`mobile-urgent-stalled-${chat.chatId}`}
+                dataTestId={`mobile-urgent-stalled-${chat.chatId}`}
+                {...(onLongPressStalled !== undefined ? { onLongPress: onLongPressStalled } : {})}
                 onClick={openStalled}
                 onKeyDown={onCardKeyDown(openStalled)}
               >
@@ -606,7 +624,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
                   <span>·</span>
                   <span>点击介入查看</span>
                 </div>
-              </div>
+              </LongPressSurface>
             )
           })}
         </div>

@@ -5,6 +5,7 @@ import {
   type DeviceSummary,
   type HostAgentDelivery,
   type HostAgentModelSelection,
+  type HostAgentReplyContext,
   type HostAgentScope,
   type HostAgentStopKind,
   type HostAgentSummary,
@@ -74,6 +75,8 @@ export interface MobileBotWorkspaceProps {
   now?: number
   fallbackConfirmations?: readonly HostAgentTaskConfirmation[]
   initialPrefillPrompt?: string
+  initialReplyTo?: HostAgentReplyContext
+  replyNonce?: number
   focusReportSeq?: number
   focusConfirmationId?: string
   focusNonce?: number
@@ -84,17 +87,8 @@ export interface MobileBotWorkspaceProps {
   onSwitchBot: (botId: string) => void
   onOpenChat?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
-  onCreateChat?: (
-    deviceId: string,
-    cwd: string,
-    engine: ChatEngine,
-    firstMessage: string,
-  ) => Promise<void>
-  onQuickApproveChat?: (
-    deviceId: string,
-    chat: ChatSummary,
-    decision: 'once' | 'reject',
-  ) => Promise<void>
+  onCreateChat?: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+  onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
   onOpenQuickIdea: (botId: string) => void
   onRefreshChats?: (deviceId: string) => void
   onToast: (message: string) => void
@@ -121,9 +115,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const openPane = useCallback((next: BotWorkspacePane): void => {
     setPane(next)
-    if (next === 'display') {
-      setDisplayMounted(true)
-    }
+    if (next === 'display') setDisplayMounted(true)
   }, [])
 
   const swipe = useHorizontalTabSwipe({
@@ -148,17 +140,11 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
   const hostDeviceId = bot?.hostDeviceId ?? ''
-  const hostDevice = useMemo(
-    () => props.devices.find(d => d.deviceId === hostDeviceId),
-    [hostDeviceId, props.devices],
-  )
+  const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
   const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
   const online = connection !== null && connectionOpen && !offline && bot !== undefined
 
-  const adaptedConn = useMemo(
-    () => (bot !== undefined ? createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId) : null),
-    [bot, connection],
-  )
+  const adaptedConn = useMemo(() => (bot !== undefined ? createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId) : null), [bot, connection])
 
   const session = useHostAgentSession({
     enabled: online,
@@ -187,17 +173,28 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onLoadOlder: session.loadOlderHistory,
   })
 
+  const externalReply = useMemo(
+    () =>
+      props.initialReplyTo !== undefined && props.replyNonce !== undefined
+        ? { replyTo: props.initialReplyTo, seq: props.replyNonce }
+        : null,
+    [props.initialReplyTo, props.replyNonce],
+  )
+
   const reply = useHostAgentReply({
     viewKey: `bot:${botId}`,
+    entries: session.entries,
     listRef: scroll.listRef,
     composerRef,
     loadHistoryAround: session.loadHistoryAround,
+    externalReply,
   })
 
-  const loadImage = useMemo(
-    () => createMobileBotImageLoader(connection, hostDeviceId),
-    [connection, hostDeviceId],
-  )
+  useEffect(() => {
+    if (externalReply !== null) setPane('chat')
+  }, [externalReply])
+
+  const loadImage = useMemo(() => createMobileBotImageLoader(connection, hostDeviceId), [connection, hostDeviceId])
 
   // 切换 Bot 时按 `bot:${botId}` 严格隔离草稿，不串线
   useEffect(() => {
@@ -425,6 +422,14 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     focusComposer()
   }, [focusComposer])
 
+  const handleQuoteTask = useCallback((replyTo: HostAgentReplyContext) => {
+    reply.startReply(replyTo)
+    setPane('chat')
+    focusComposer()
+    bridge.haptic('light')
+    onToast(`已引用任务「${replyTo.taskRef?.title ?? '任务'}」`)
+  }, [bridge, focusComposer, onToast, reply])
+
   const handleRunFlowNow = useCallback(async (flowId: string): Promise<void> => {
     if (!online || connection?.bot?.runFlowNow === undefined) return
     await session.runAction(async () => {
@@ -438,10 +443,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     })
   }, [botId, connection, onToast, online, reloadFlows, session])
 
-  const switchableBots = useMemo(
-    () => allBots.filter(b => b.archived !== true),
-    [allBots],
-  )
+  const switchableBots = useMemo(() => allBots.filter(b => b.archived !== true), [allBots])
 
   const messageListProps = buildMobileBotMessageListProps({
     title: bot?.name ?? botId,
@@ -572,31 +574,20 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
               flows={flows}
               flowRuns={flowRuns}
               busyAction={session.busyAction}
-              {...(props.initialMissionDataByChatId !== undefined
-                ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                : {})}
-              {...(props.chatApprovalPreviews !== undefined
-                ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                : {})}
-              {...(props.enabledEnginesByDevice !== undefined
-                ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                : {})}
-              {...(props.ideaRefreshNonce !== undefined
-                ? { ideaRefreshNonce: props.ideaRefreshNonce }
-                : {})}
+              {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+              {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+              {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
+              {...(props.ideaRefreshNonce !== undefined ? { ideaRefreshNonce: props.ideaRefreshNonce } : {})}
               onPrefillChat={handlePrefillFromChild}
-              onOpenChat={(deviceId, chat) => {
-                if (props.onOpenChat !== undefined) {
-                  props.onOpenChat(deviceId, chat)
-                } else {
-                  props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
-                }
-              }}
+              onOpenChat={(deviceId, chat) =>
+                props.onOpenChat !== undefined
+                  ? props.onOpenChat(deviceId, chat)
+                  : props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId)
+              }
               onOpenTask={props.onOpenTask}
+              onQuoteTask={handleQuoteTask}
               {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
-              {...(props.onQuickApproveChat !== undefined
-                ? { onQuickApproveChat: props.onQuickApproveChat }
-                : {})}
+              {...(props.onQuickApproveChat !== undefined ? { onQuickApproveChat: props.onQuickApproveChat } : {})}
               onOpenQuickIdea={props.onOpenQuickIdea}
               onRunFlowNow={handleRunFlowNow}
               onReloadBoard={() => session.reloadAll()}

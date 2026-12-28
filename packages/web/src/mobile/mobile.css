@@ -1898,6 +1898,30 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   flex-shrink: 0;
 }
 
+/* 移动端任务卡片长按引用回复：禁用 WebView 系统文本选区与弹出菜单 + 按压微反馈 */
+.m-long-pressable {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.m-long-pressable.is-pressing {
+  transform: scale(0.985);
+  border-color: var(--run, #2563eb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--run, #2563eb) 28%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-long-pressable {
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .m-long-pressable.is-pressing {
+    transform: none;
+  }
+}
+
 .m-update-banner {
   flex-shrink: 0;
   min-height: 40px;
