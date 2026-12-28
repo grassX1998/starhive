@@ -107,11 +107,15 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
       },
     })
     const bot = createGenesisStarhiveBot('dev-root')
-    const sendUserMessage = vi.fn().mockResolvedValue({ hostId: 'device:self', acceptedSeq: 42 })
+    const sendUserMessageWithDelivery = vi.fn().mockResolvedValue({
+      hostId: 'device:self',
+      acceptedSeq: 42,
+      outcome: 'started',
+    })
     const touchInteraction = vi.fn()
     const rpc = new BotIdeaRpcHandler({
       store,
-      getRuntime: () => ({ sendUserMessage }),
+      getRuntime: () => ({ sendUserMessageWithDelivery }),
       touchInteraction,
     })
 
@@ -121,21 +125,27 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
       projectPath: '/workspace/starhive',
     })) as { idea: BotIdeaItem }
 
-    // 1. First promote succeeds -> status transitions to promoting & sends user prompt
+    // 1. First promote succeeds -> status transitions to promoting & sends user prompt via queue
     const res1 = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea.id })) as {
       idea: BotIdeaItem
       accepted: boolean
       seq?: number
+      outcome?: string
     }
     expect(res1.accepted).toBe(true)
     expect(res1.seq).toBe(42)
+    expect(res1.outcome).toBe('started')
     expect(res1.idea.status).toBe('promoting')
     expect(touchInteraction).toHaveBeenCalledWith(bot.id)
-    expect(sendUserMessage).toHaveBeenCalledTimes(1)
-    const sentText = sendUserMessage.mock.calls[0]![1] as string
-    expect(sentText).toContain(idea.id)
-    expect(sentText).toContain('taskIntent: "explore"')
-    expect(sentText).toContain('/workspace/starhive')
+    expect(sendUserMessageWithDelivery).toHaveBeenCalledTimes(1)
+    const sentInput = sendUserMessageWithDelivery.mock.calls[0]![1] as {
+      text: string
+      delivery: string
+    }
+    expect(sentInput.delivery).toBe('queue')
+    expect(sentInput.text).toContain(idea.id)
+    expect(sentInput.text).toContain('taskIntent: "explore"')
+    expect(sentInput.text).toContain('/workspace/starhive')
 
     // 2. Duplicate promote while promoting -> idempotent no-op
     const res2 = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea.id })) as {
@@ -144,7 +154,7 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
     }
     expect(res2.accepted).toBe(false)
     expect(res2.alreadyPromoting).toBe(true)
-    expect(sendUserMessage).toHaveBeenCalledTimes(1)
+    expect(sendUserMessageWithDelivery).toHaveBeenCalledTimes(1)
 
     // 3. After markPromoted -> duplicate promote returns alreadyLinked
     await store.markPromoted(bot.id, idea.id, { chatId: 'chat_explore_1', deviceId: 'dev-root' })
@@ -162,11 +172,26 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
       title: '离线失败回滚验证',
       priority: 'p2',
     })) as { idea: BotIdeaItem }
-    sendUserMessage.mockRejectedValueOnce(new Error('host offline'))
+    sendUserMessageWithDelivery.mockRejectedValueOnce(new Error('host offline'))
     await expect(rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea2.id })).rejects.toThrow('host offline')
     expect(store.get(bot.id, idea2.id)?.status).toBe('backlog')
     expect(store.get(bot.id, idea2.id)?.promotingAt).toBeUndefined()
     expect(broadcastStatuses.at(-1)).toContain('backlog')
+
+    // 5. Bot running -> queued outcome is forwarded transparently
+    sendUserMessageWithDelivery.mockResolvedValueOnce({
+      hostId: 'device:self',
+      outcome: 'queued',
+      clientMessageId: 'cm-idea-1',
+    })
+    const resQueued = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea2.id })) as {
+      accepted: boolean
+      outcome?: string
+      seq?: number
+    }
+    expect(resQueued.accepted).toBe(true)
+    expect(resQueued.outcome).toBe('queued')
+    expect(resQueued.seq).toBeUndefined()
   })
 
   it('builds auto-match prompt when projectPath is omitted', () => {
@@ -243,7 +268,7 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
     const bot = createGenesisStarhiveBot('dev-root')
     const rpc = new BotIdeaRpcHandler({
       store,
-      getRuntime: () => ({ sendUserMessage: vi.fn() }),
+      getRuntime: () => ({ sendUserMessageWithDelivery: vi.fn() }),
     })
 
     await expect(
@@ -389,11 +414,13 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
     const missingImg = join(imgDir, 'gone.png')
     writeFileSync(existingImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]))
 
-    const sendUserMessage = vi.fn().mockResolvedValue({ hostId: 'device:self', acceptedSeq: 7 })
+    const sendUserMessageWithDelivery = vi
+      .fn()
+      .mockResolvedValue({ hostId: 'device:self', acceptedSeq: 7, outcome: 'started' })
     const rpc = new BotIdeaRpcHandler({
       store,
       homeDir: fakeHome,
-      getRuntime: () => ({ sendUserMessage }),
+      getRuntime: () => ({ sendUserMessageWithDelivery }),
     })
 
     const { idea } = (await rpc.dispatch(bot, 'ideas.upsert', {
@@ -409,14 +436,15 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
       ideaId: idea.id,
     })) as { accepted: boolean }
     expect(res.accepted).toBe(true)
-    expect(sendUserMessage).toHaveBeenCalledTimes(1)
+    expect(sendUserMessageWithDelivery).toHaveBeenCalledTimes(1)
 
-    const [, prompt, attachments] = sendUserMessage.mock.calls[0]!
-    expect(attachments).toEqual([{ kind: 'image', path: existingImg, mimeType: 'image/png' }])
-    expect(prompt).toContain(existingImg)
-    expect(prompt).toContain(missingImg)
-    expect(prompt).toContain('缺失附图')
-    expect(prompt).toContain('结合你直接看到的截图视觉内容提炼关键信息')
+    const [, sentInput] = sendUserMessageWithDelivery.mock.calls[0]!
+    expect(sentInput.delivery).toBe('queue')
+    expect(sentInput.attachments).toEqual([{ kind: 'image', path: existingImg, mimeType: 'image/png' }])
+    expect(sentInput.text).toContain(existingImg)
+    expect(sentInput.text).toContain(missingImg)
+    expect(sentInput.text).toContain('缺失附图')
+    expect(sentInput.text).toContain('结合你直接看到的截图视觉内容提炼关键信息')
 
     // Exceeding max image count yields friendly Chinese error
     const tooMany = Array.from({ length: BOT_IDEA_MAX_IMAGES + 1 }, (_, i) => ({

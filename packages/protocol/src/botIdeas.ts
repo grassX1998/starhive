@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { chatImageMimeTypeSchema } from './chatSchemas/primitives.js'
 import { filePathSchema, isAbsolutePath, nonEmptyStringSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
+import { hostAgentSendOutcomeSchema } from './hostAgentQueue.js'
 
 /** 原生 Bot Idea List 条目状态机。 */
 export const BOT_IDEA_STATUSES = ['backlog', 'promoting', 'promoted', 'archived'] as const
@@ -155,6 +156,7 @@ export const botIdeasPromoteToTaskResponseSchema = z
     alreadyLinked: z.boolean().optional(),
     alreadyPromoting: z.boolean().optional(),
     seq: z.number().int().positive().optional(),
+    outcome: hostAgentSendOutcomeSchema.optional(),
   })
   .strict()
 export type BotIdeasPromoteToTaskResponse = z.infer<typeof botIdeasPromoteToTaskResponseSchema>

@@ -77,6 +77,7 @@ export interface HostAgentStopBannerProps {
   usage?: HostAgentUsage
   showContinue: boolean
   disabled?: boolean
+  queued?: boolean
   onContinue?: (stopKind: HostAgentStopKind) => void
 }
 
@@ -87,6 +88,7 @@ export function HostAgentStopBanner({
   usage,
   showContinue,
   disabled,
+  queued,
   onContinue,
 }: HostAgentStopBannerProps): ReactNode {
   if (stopKind === 'normal') return null
@@ -118,10 +120,11 @@ export function HostAgentStopBanner({
           type="button"
           className={styles.stopBannerBtn}
           data-testid="host-agent-continue-btn"
-          disabled={disabled === true}
+          data-queued={queued === true ? 'true' : undefined}
+          disabled={disabled === true || queued === true}
           onClick={() => onContinue(stopKind)}
         >
-          继续
+          {queued === true ? '已排队' : '继续'}
         </button>
       ) : null}
     </div>

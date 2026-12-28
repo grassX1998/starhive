@@ -1,4 +1,4 @@
-import type { ChatSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
+import type { ChatSummary, HostAgentSendOutcome, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { classifyApprovalRisk, type ApprovalRiskInput } from '../components/chat/approvalRisk'
@@ -6,6 +6,10 @@ import {
   buildConfirmationReplyContext,
   classifyConfirmationQuickAction,
 } from '../components/hostAgent/HostAgentConfirmationActions'
+import {
+  createQueueSendOptions,
+  formatQuickSendBatchToast,
+} from '../components/hostAgent/hostAgentQuickSend'
 import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import type { ClientBridge } from '../lib/clientBridge'
@@ -123,27 +127,39 @@ export function useMobileHostConfirmations(params: {
       if (safeItems.length === 0) return
 
       try {
+        const outcomes: (HostAgentSendOutcome | undefined)[] = []
         for (const { item, action } of safeItems) {
           const replyTo = buildConfirmationReplyContext(item)
+          const opts = createQueueSendOptions()
           if (attention.sourceKind === 'bot') {
-            await connection.bot.send(attention.targetId, action.prompt, undefined, replyTo)
+            const res = await connection.bot.send(
+              attention.targetId,
+              action.prompt,
+              undefined,
+              replyTo,
+              opts,
+            )
+            outcomes.push(res?.outcome)
           } else {
             const parsed = attention.projectKey ? parseProjectKey(attention.projectKey) : undefined
             const scope =
               parsed !== undefined
                 ? ({ kind: 'project', projectPath: parsed.path } as const)
                 : ({ kind: 'device' } as const)
-            await connection.hostAgent.send(
+            const res = await connection.hostAgent.send(
               attention.targetId,
               scope,
               action.prompt,
               undefined,
               replyTo,
+              opts,
             )
+            outcomes.push(res?.outcome)
           }
         }
         bridge.haptic('success')
-        onToast(`已按推荐确认 ${safeItems.length} 项`)
+        const toastMsg = formatQuickSendBatchToast(outcomes)
+        if (toastMsg !== null) onToast(toastMsg)
       } catch (error) {
         onToast(error instanceof Error ? error.message : '推荐确认发送失败')
         throw error

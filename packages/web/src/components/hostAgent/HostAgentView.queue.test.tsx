@@ -661,4 +661,150 @@ describe('HostAgentView queue & steer (hostAgent.queue.v1)', () => {
     unmount()
     expect(unsubscribe).toHaveBeenCalledWith('dev-c', 'host-dev-c')
   })
+
+  it('运行中点击消息流推荐确认与「继续」按钮自动走 delivery:queue、切「已排队」并在队列取消后自动恢复', async () => {
+    const onToast = vi.fn()
+    const sendImpl = vi.fn<SendImpl>(async (_d, _s, _t, _att, _rep, options) => ({
+      hostId: 'device:self',
+      outcome: 'queued',
+      ...(options?.clientMessageId !== undefined
+        ? { clientMessageId: options.clientMessageId }
+        : {}),
+    }))
+    const conf = {
+      id: 'conf:task-q1',
+      taskRef: { chatId: 'task-q1', title: '性能优化方案', projectPath: '/workspace/starhive' },
+      category: 'plan_approval' as const,
+      state: 'pending' as const,
+      reportSeq: 5,
+      summary: '建议按方案 A 落地',
+      recommendedAction: { label: '按推荐推进', prompt: '按推荐推进性能优化' },
+      createdAt: '2026-12-04T00:00:00.000Z',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    }
+    const mock = createMockConnection({
+      sendImpl,
+      subscribeImpl: async (_deviceId, scope) => ({
+        ...makeSubscribeResponse(scope, { queue: [] }),
+        summary: { ...makeSubscribeResponse(scope).summary, turnState: 'running' as const },
+        board: {
+          ...makeSubscribeResponse(scope).board,
+          pendingTaskConfirmations: [conf],
+        },
+        entries: [
+          {
+            seq: 5,
+            kind: 'assistant' as const,
+            origin: 'event' as const,
+            at: '2026-12-04T00:00:00.000Z',
+            text: '调研完成，等待确认。',
+            stopKind: 'max_steps' as const,
+          },
+        ],
+      }),
+    })
+
+    render(
+      <HostAgentView
+        variant="column"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={PROJECT_SCOPE}
+        title="starhive"
+        connection={mock.connection}
+        connectionOpen
+        onToast={onToast}
+      />,
+    )
+
+    const confirmBtn = (await screen.findByTestId(
+      'host-confirm-send-task-q1',
+    )) as HTMLButtonElement
+    const continueBtn = screen.getByTestId('host-agent-continue-btn') as HTMLButtonElement
+    expect(confirmBtn.disabled).toBe(false)
+    expect(continueBtn.disabled).toBe(false)
+
+    // 1. 点击推荐确认 -> 带 delivery:'queue' + replyTo
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(sendImpl).toHaveBeenCalledTimes(1))
+    expect(sendImpl.mock.calls[0]?.[2]).toBe('按推荐推进性能优化')
+    expect(sendImpl.mock.calls[0]?.[4]).toEqual(
+      expect.objectContaining({ confirmationId: 'conf:task-q1', replyToSeq: 5 }),
+    )
+    const confClientMsgId = sendImpl.mock.calls[0]?.[5]?.clientMessageId
+    expect(sendImpl.mock.calls[0]?.[5]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    await waitFor(() => expect(confirmBtn.textContent).toBe('已排队'))
+    expect(confirmBtn.disabled).toBe(true)
+
+    // 2. 点击「继续」-> 带 delivery:'queue'
+    fireEvent.click(continueBtn)
+    await waitFor(() => expect(sendImpl).toHaveBeenCalledTimes(2))
+    const contClientMsgId = sendImpl.mock.calls[1]?.[5]?.clientMessageId
+    expect(sendImpl.mock.calls[1]?.[5]).toEqual({
+      delivery: 'queue',
+      clientMessageId: expect.any(String),
+    })
+    await waitFor(() => expect(continueBtn.textContent).toBe('已排队'))
+    expect(continueBtn.disabled).toBe(true)
+
+    // 3. 模拟 WS queue 事件先出现两条，随后取消第一条 -> 推荐确认按钮恢复可点击，「继续」仍保持「已排队」
+    act(() => {
+      mock.emit({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: PROJECT_SCOPE,
+        event: {
+          type: 'queue',
+          items: [
+            {
+              clientMessageId: confClientMsgId!,
+              preview: '按推荐推进性能优化',
+              delivery: 'queue',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel'],
+            },
+            {
+              clientMessageId: contClientMsgId!,
+              preview: '请继续完成上一轮未尽的排查与总结',
+              delivery: 'queue',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel'],
+            },
+          ],
+        },
+      })
+    })
+    act(() => {
+      mock.emit({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: PROJECT_SCOPE,
+        event: {
+          type: 'queue',
+          items: [
+            {
+              clientMessageId: contClientMsgId!,
+              preview: '请继续完成上一轮未尽的排查与总结',
+              delivery: 'queue',
+              state: 'queued',
+              version: 1,
+              actions: ['cancel'],
+            },
+          ],
+        },
+      })
+    })
+
+    await waitFor(() => expect(confirmBtn.textContent).toBe('✓ 按推荐推进'))
+    expect(confirmBtn.disabled).toBe(false)
+    expect(continueBtn.textContent).toBe('已排队')
+    expect(continueBtn.disabled).toBe(true)
+  })
 })

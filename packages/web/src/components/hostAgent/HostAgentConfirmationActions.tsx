@@ -88,6 +88,8 @@ export function buildTaskReplyContext(
 
 export interface HostAgentConfirmationActionsBundle {
   items: readonly HostAgentTaskConfirmation[]
+  /** 已入队等待执行的 confirmationId 集合（用于按钮切「已排队」防连点）。 */
+  queuedIds?: ReadonlySet<string>
   onSend: (prompt: string, replyTo: HostAgentReplyContext) => Promise<boolean> | void
   onPrefill: (prompt: string, replyTo: HostAgentReplyContext) => void
 }
@@ -95,7 +97,10 @@ export interface HostAgentConfirmationActionsBundle {
 export interface HostAgentConfirmationActionsProps {
   entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>
   bundle: HostAgentConfirmationActionsBundle
+  /** 控制「编辑 / 预填」按钮禁用（仅离线/未就绪时禁用，不受 isRunning 限制）。 */
   disabled: boolean
+  /** 控制一键直发按钮禁用（未传时回落为 disabled；运行中且不支持队列时禁用）。 */
+  sendDisabled?: boolean
 }
 
 /**
@@ -122,7 +127,8 @@ export function HostAgentConfirmationActions(
   if (matched.length === 0) return null
 
   const showTaskLabel = matched.length > 1
-  const isBusy = props.disabled || sendingId !== null
+  const directSendDisabled = props.sendDisabled ?? props.disabled
+  const isSendBusy = directSendDisabled || sendingId !== null
 
   return (
     <div
@@ -132,6 +138,7 @@ export function HostAgentConfirmationActions(
       {matched.map(({ item, action }) => {
         const replyTo = buildConfirmationReplyContext(item, props.entry.seq)
         const isSendingThis = sendingId === item.id
+        const isQueued = props.bundle.queuedIds?.has(item.id) === true
         return (
           <div
             key={item.id}
@@ -151,16 +158,18 @@ export function HostAgentConfirmationActions(
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary}`}
                     data-testid={`host-confirm-send-${item.taskRef.chatId}`}
-                    disabled={isBusy}
-                    title={`发送：${action.prompt}`}
+                    data-queued={isQueued ? 'true' : undefined}
+                    disabled={isSendBusy || isQueued}
+                    title={isQueued ? '已加入排队，当前轮结束后自动发送' : `发送：${action.prompt}`}
                     onClick={() => {
+                      if (isQueued) return
                       setSendingId(item.id)
                       void Promise.resolve(props.bundle.onSend(action.prompt, replyTo)).finally(
                         () => setSendingId(prev => (prev === item.id ? null : prev)),
                       )
                     }}
                   >
-                    {isSendingThis ? '发送中…' : `✓ ${action.label}`}
+                    {isSendingThis ? '发送中…' : isQueued ? '已排队' : `✓ ${action.label}`}
                   </button>
                   <button
                     type="button"
