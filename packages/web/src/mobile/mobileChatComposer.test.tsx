@@ -147,7 +147,11 @@ describe('MobileChatComposer 共享输入栏动态切换与幂等重试', () => 
     )
     expect(screen.getByTestId('mobile-chat-steer-btn')).toHaveTextContent(CHAT_UI.sendSteer)
     expect(screen.getByTestId('mobile-chat-queue-btn')).toHaveTextContent(CHAT_UI.sendQueue)
-    expect(screen.getByTestId('mobile-chat-stop-icon-btn')).toHaveTextContent('⏹')
+    const stopIconBtn = screen.getByTestId('mobile-chat-stop-icon-btn')
+    expect(stopIconBtn).toHaveAttribute('aria-label', '停止')
+    expect(stopIconBtn.querySelector('svg')).not.toBeNull()
+    expect(screen.getByTestId('mobile-chat-composer-shell')).toHaveClass('is-running-split')
+    expect(screen.getByTestId('mobile-chat-attach-btn').querySelector('svg')).not.toBeNull()
 
     // 首次点击插话失败，再次点击重试应复用同一 clientMessageId
     fireEvent.click(screen.getByTestId('mobile-chat-steer-btn'))
