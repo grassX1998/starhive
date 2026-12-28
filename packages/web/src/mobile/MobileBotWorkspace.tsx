@@ -43,7 +43,11 @@ import {
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { classifyHostAttentionBatchAction } from './MobileInboxView'
-import { filterMobileChatsForBot, summarizeMobileBotTasks } from './mobileShellHelpers'
+import {
+  filterMobileChatsForBot,
+  mergeBotBoardTasksIntoMobileChats,
+  summarizeMobileBotTasks,
+} from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
@@ -231,8 +235,18 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   }, [reloadFlows])
 
   const botScopedChatsByDevice = useMemo(
-    () => filterMobileChatsForBot(props.chatsByDevice ?? {}, bot, allBots),
-    [allBots, bot, props.chatsByDevice],
+    () =>
+      filterMobileChatsForBot(
+        mergeBotBoardTasksIntoMobileChats(
+          props.chatsByDevice ?? {},
+          session.board?.activeTasks,
+          bot,
+          allBots,
+        ),
+        bot,
+        allBots,
+      ),
+    [allBots, bot, props.chatsByDevice, session.board?.activeTasks],
   )
 
   const taskStats = useMemo(
@@ -268,11 +282,12 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     () =>
       buildMobileBotTriggerContext({
         session,
+        hostDeviceId,
         actionDisabled,
         onOpenTask: props.onOpenTask,
         onToast,
       }),
-    [actionDisabled, onToast, props.onOpenTask, session],
+    [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
   )
 
   const handleStopTask = useCallback(

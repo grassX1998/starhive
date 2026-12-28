@@ -57,10 +57,11 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
           </span>
         </button>
 
-        <div style={{ flex: 1 }} />
-        <StatusDot tone={props.offline ? 'off' : props.isRunning ? 'warn' : 'ok'} />
-        <span className="muted small">
-          {props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+        <span className="m-bot-status" data-testid="mobile-bot-status">
+          <StatusDot tone={props.offline ? 'off' : props.isRunning ? 'warn' : 'ok'} />
+          <span className="muted small">
+            {props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+          </span>
         </span>
         <button
           type="button"

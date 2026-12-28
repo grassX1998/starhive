@@ -292,7 +292,7 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                       ⚡ {formatStallBadgeLabel(chat, props.now)}
                     </span>
                   ) : null}
-                  <span className="muted" style={{ fontSize: 11 }}>
+                  <span className="muted" style={{ fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 }}>
                     {relativeTime(chat.updatedAt, props.now)}
                   </span>
                 </div>

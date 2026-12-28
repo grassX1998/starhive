@@ -23,11 +23,12 @@ import type { HostAttentionBatchClassification } from './mobileShellHelpers'
 
 export function buildMobileBotTriggerContext(params: {
   session: HostAgentSessionState
+  hostDeviceId?: string
   actionDisabled: boolean
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
   onToast: (message: string) => void
 }): HostAgentTriggerContext {
-  const { session, actionDisabled, onOpenTask, onToast } = params
+  const { session, hostDeviceId, actionDisabled, onOpenTask, onToast } = params
   const activeTasks = session.board?.activeTasks ?? []
   return {
     triggers: session.triggers,
@@ -39,7 +40,11 @@ export function buildMobileBotTriggerContext(params: {
     onOpenTask: (chatId, targetDeviceId) => {
       const digest = activeTasks.find(t => t.chatId === chatId)
       if (digest !== undefined) {
-        onOpenTask(chatId, digest.projectPath, targetDeviceId ?? digest.deviceId)
+        onOpenTask(
+          chatId,
+          digest.projectPath,
+          targetDeviceId ?? digest.deviceId ?? (hostDeviceId || undefined),
+        )
         return
       }
       onToast('该目标任务已归档或不在当前活跃列表中')
