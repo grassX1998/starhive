@@ -51,6 +51,7 @@ class StarhiveBridgePlugin(
     private val launchQrScanner: (onResult: (QrScanOutcome) -> Unit) -> Unit,
     private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
     private val tsnetController: TsnetController? = null,
+    private val dedupeStore: ConfirmationDedupeStore = ConfirmationDedupeStore(activity.applicationContext),
 ) {
     companion object {
         const val WEB_MESSAGE_OBJECT_NAME = "_StarhiveNativePort"
@@ -268,6 +269,12 @@ class StarhiveBridgePlugin(
             installUpdate: function() { return callAsync('installUpdate'); },
             notifyAttention: function(payload) { return callAsync('notifyAttention', payload || {}); },
             cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
+            getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
+            setNotificationSettings: function(patch) { return callAsync('setNotificationSettings', patch || {}); },
+            openBatteryOptimizationSettings: function() { return callAsync('openBatteryOptimizationSettings'); },
+            openNotificationChannelSettings: function(channel) {
+              return callAsync('openNotificationChannelSettings', channel ? { channel: String(channel) } : {});
+            },
             onNotificationClick: function(listener) {
               notificationClickListeners.add(listener);
               if (pendingNotificationTarget !== null) {
@@ -448,12 +455,17 @@ class StarhiveBridgePlugin(
             }
             "notifyAttention" -> {
                 val payload = LocalNotificationHelper.parsePayload(argJson)
-                if (payload == null) {
+                if (payload == null || !dedupeStore.isChannelEnabledByUser(payload.channelId)) {
+                    resolveJs(callId, true, JSONObject().put("notified", false).toString())
+                    return
+                }
+                if (!dedupeStore.recordIfNew(payload.id)) {
                     resolveJs(callId, true, JSONObject().put("notified", false).toString())
                     return
                 }
                 if (LocalNotificationHelper.canPostNotifications(activity)) {
                     val posted = LocalNotificationHelper.postAttentionNotification(activity, payload)
+                    if (posted) dedupeStore.markPosted(payload.id)
                     resolveJs(callId, true, JSONObject().put("notified", posted).toString())
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     notificationPermissionRequested.compareAndSet(false, true)
@@ -465,6 +477,7 @@ class StarhiveBridgePlugin(
                             } else {
                                 false
                             }
+                            if (posted) dedupeStore.markPosted(payload.id)
                             resolveJs(callId, true, JSONObject().put("notified", posted).toString())
                         }
                     }
@@ -478,8 +491,42 @@ class StarhiveBridgePlugin(
                     resolveJs(callId, true, JSONObject().put("cancelled", false).toString())
                     return
                 }
+                dedupeStore.markCancelled(id)
                 val cancelled = LocalNotificationHelper.cancelAttentionNotification(activity, id)
                 resolveJs(callId, true, JSONObject().put("cancelled", cancelled).toString())
+            }
+            "getNotificationSettings" -> {
+                val snap = NotificationSettingsController.snapshotJson(activity, dedupeStore)
+                resolveJs(callId, true, snap.toString())
+            }
+            "setNotificationSettings" -> {
+                val patch = NotificationSettingsController.parseSettingsPatch(argJson)
+                val needPermissionPrompt = patch.backgroundSyncEnabled == true &&
+                    !LocalNotificationHelper.canPostNotifications(activity) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                if (needPermissionPrompt) {
+                    activity.runOnUiThread {
+                        requestNotificationPermission { _ ->
+                            val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
+                            resolveJs(callId, true, snap.toString())
+                        }
+                    }
+                } else {
+                    val snap = NotificationSettingsController.applyPatch(activity, dedupeStore, argJson)
+                    resolveJs(callId, true, snap.toString())
+                }
+            }
+            "openBatteryOptimizationSettings" -> {
+                activity.runOnUiThread {
+                    val ok = NotificationSettingsController.openBatteryOptimizationSettings(activity)
+                    resolveJs(callId, true, ok.toString())
+                }
+            }
+            "openNotificationChannelSettings" -> {
+                activity.runOnUiThread {
+                    val ok = NotificationSettingsController.openNotificationChannelSettings(activity, argJson)
+                    resolveJs(callId, true, ok.toString())
+                }
             }
             "checkForUpdates" -> ioExecutor.execute {
                 resolveJs(callId, true, checkGithubApkUpdate().toString())

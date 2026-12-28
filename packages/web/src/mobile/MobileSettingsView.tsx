@@ -11,6 +11,7 @@ import {
 } from '../lib/clientBridge'
 import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
+import { MobileNotificationSettingsCard } from './MobileNotificationSettingsCard'
 
 export interface MobileSettingsViewProps {
   api: ApiClient
@@ -207,6 +208,8 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
             </div>
           </div>
         </section>
+
+        <MobileNotificationSettingsCard bridge={bridge} onToast={props.onToast} />
 
         <section style={{ marginBottom: 18 }}>
           <h4 style={{ margin: '0 0 8px' }}>外观主题</h4>

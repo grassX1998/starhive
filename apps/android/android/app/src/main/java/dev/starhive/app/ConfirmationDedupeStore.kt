@@ -1,0 +1,301 @@
+package dev.starhive.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * User-configurable notification and background sync preferences persisted locally on Android.
+ */
+data class NotificationSettings(
+    val backgroundSyncEnabled: Boolean = false,
+    val confirmationsEnabled: Boolean = true,
+    val decisionsEnabled: Boolean = true,
+) {
+    fun toJson(
+        permissionGranted: Boolean = false,
+        batteryOptimizationIgnored: Boolean = false,
+        serviceRunning: Boolean = false,
+    ): JSONObject = JSONObject()
+        .put("backgroundSyncEnabled", backgroundSyncEnabled)
+        .put("confirmationsEnabled", confirmationsEnabled)
+        .put("decisionsEnabled", decisionsEnabled)
+        .put("permissionGranted", permissionGranted)
+        .put("batteryOptimizationIgnored", batteryOptimizationIgnored)
+        .put("serviceRunning", serviceRunning)
+}
+
+/**
+ * Shared persistent deduplication, active-notification tracking, and notification preference store
+ * used by both foreground WebView bridge and background `NotificationSyncService`.
+ *
+ * Pure JVM-testable when constructed with a [File] directly.
+ */
+class ConfirmationDedupeStore(private val stateFile: File) {
+    constructor(context: Context) : this(
+        File(File(context.filesDir, "workspace").apply { mkdirs() }, STATE_FILE_NAME),
+    )
+
+    data class ReconcileResult<T>(
+        val toNotify: List<T>,
+        val toCancel: List<String>,
+    )
+
+    companion object {
+        private const val STATE_FILE_NAME = "notification-state.json"
+        private const val STATE_VERSION = 1
+        internal const val MAX_SEEN_KEYS = 200
+        internal const val MAX_ACTIVE_POSTED_IDS = 100
+    }
+
+    private val lock = Any()
+    private val seenKeys = LinkedHashSet<String>()
+    private val activePostedIds = LinkedHashSet<String>()
+    private var settings = NotificationSettings()
+    private var loaded = false
+
+    fun getSettings(): NotificationSettings = synchronized(lock) {
+        ensureLoadedLocked()
+        settings
+    }
+
+    fun updateSettings(
+        backgroundSyncEnabled: Boolean? = null,
+        confirmationsEnabled: Boolean? = null,
+        decisionsEnabled: Boolean? = null,
+    ): NotificationSettings = synchronized(lock) {
+        ensureLoadedLocked()
+        val next = settings.copy(
+            backgroundSyncEnabled = backgroundSyncEnabled ?: settings.backgroundSyncEnabled,
+            confirmationsEnabled = confirmationsEnabled ?: settings.confirmationsEnabled,
+            decisionsEnabled = decisionsEnabled ?: settings.decisionsEnabled,
+        )
+        if (next != settings) {
+            settings = next
+            persistLocked()
+        }
+        settings
+    }
+
+    fun isChannelEnabledByUser(channelId: String): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        when (channelId) {
+            LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID -> settings.confirmationsEnabled
+            LocalNotificationHelper.CHANNEL_DECISIONS_ID -> settings.decisionsEnabled
+            else -> true
+        }
+    }
+
+    fun hasSeen(key: String): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        val clean = key.trim()
+        clean.isNotEmpty() && seenKeys.contains(clean)
+    }
+
+    /**
+     * Atomically records [key] if it has not been notified recently.
+     * Returns `true` only the first time [key] is observed.
+     */
+    fun recordIfNew(key: String): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        val clean = key.trim()
+        if (clean.isEmpty() || seenKeys.contains(clean)) return false
+        seenKeys.add(clean)
+        trimLocked(seenKeys, MAX_SEEN_KEYS)
+        persistLocked()
+        true
+    }
+
+    /** Silently seeds baseline keys without triggering new notifications. */
+    fun seedBaseline(activeKeys: Collection<String>) = synchronized(lock) {
+        ensureLoadedLocked()
+        var dirty = false
+        for (raw in activeKeys) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && seenKeys.add(clean)) {
+                dirty = true
+            }
+        }
+        if (dirty) {
+            trimLocked(seenKeys, MAX_SEEN_KEYS)
+            persistLocked()
+        }
+    }
+
+    fun markPosted(id: String) = synchronized(lock) {
+        ensureLoadedLocked()
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        if (activePostedIds.add(clean)) {
+            trimLocked(activePostedIds, MAX_ACTIVE_POSTED_IDS)
+            persistLocked()
+        }
+    }
+
+    fun markCancelled(id: String) = synchronized(lock) {
+        ensureLoadedLocked()
+        val clean = id.trim()
+        if (clean.isEmpty()) return
+        if (activePostedIds.remove(clean)) {
+            persistLocked()
+        }
+    }
+
+    fun snapshotActivePostedIds(): Set<String> = synchronized(lock) {
+        ensureLoadedLocked()
+        LinkedHashSet(activePostedIds)
+    }
+
+    fun snapshotSeenKeys(): Set<String> = synchronized(lock) {
+        ensureLoadedLocked()
+        LinkedHashSet(seenKeys)
+    }
+
+    /**
+     * Computes notification IDs that were previously posted and are no longer in [currentActiveKeys],
+     * removing them from `activePostedIds` so the caller can cancel them in one pass.
+     */
+    fun computeCancelledIds(currentActiveKeys: Set<String>): List<String> = synchronized(lock) {
+        ensureLoadedLocked()
+        val toCancel = ArrayList<String>()
+        val iter = activePostedIds.iterator()
+        while (iter.hasNext()) {
+            val postedId = iter.next()
+            if (postedId !in currentActiveKeys) {
+                toCancel.add(postedId)
+                iter.remove()
+            }
+        }
+        if (toCancel.isNotEmpty()) {
+            persistLocked()
+        }
+        toCancel
+    }
+
+    /**
+     * Reconciles the latest cluster-wide active item snapshot against seen & posted state:
+     * - When [isBaseline] is true: silently seeds all active items into `seenKeys` (zero re-pop)
+     *   while still returning stale `toCancel` IDs resolved on other devices while disconnected.
+     * - When [isBaseline] is false: returns newly appeared items in `toNotify` and resolved IDs
+     *   in `toCancel`.
+     */
+    fun <T> reconcileActiveSet(
+        currentActiveItems: List<T>,
+        isBaseline: Boolean,
+        keyOf: (T) -> String,
+    ): ReconcileResult<T> = synchronized(lock) {
+        ensureLoadedLocked()
+        val currentKeys = LinkedHashSet<String>(currentActiveItems.size)
+        val toNotify = ArrayList<T>()
+        var dirty = false
+
+        for (item in currentActiveItems) {
+            val key = keyOf(item).trim()
+            if (key.isEmpty()) continue
+            currentKeys.add(key)
+            if (isBaseline) {
+                if (seenKeys.add(key)) dirty = true
+            } else {
+                if (seenKeys.add(key)) {
+                    dirty = true
+                    toNotify.add(item)
+                }
+            }
+        }
+
+        val toCancel = ArrayList<String>()
+        val iter = activePostedIds.iterator()
+        while (iter.hasNext()) {
+            val postedId = iter.next()
+            if (postedId !in currentKeys) {
+                toCancel.add(postedId)
+                iter.remove()
+                dirty = true
+            }
+        }
+
+        if (dirty) {
+            trimLocked(seenKeys, MAX_SEEN_KEYS)
+            trimLocked(activePostedIds, MAX_ACTIVE_POSTED_IDS)
+            persistLocked()
+        }
+        ReconcileResult(toNotify = toNotify, toCancel = toCancel)
+    }
+
+    /** Clears all persisted notification state (used on device revocation / workspace reset). */
+    fun clearAll() = synchronized(lock) {
+        seenKeys.clear()
+        activePostedIds.clear()
+        settings = NotificationSettings()
+        loaded = true
+        runCatching { if (stateFile.exists()) stateFile.delete() }
+    }
+
+    private fun ensureLoadedLocked() {
+        if (loaded) return
+        loaded = true
+        if (!stateFile.exists()) return
+        runCatching {
+            val obj = JSONObject(stateFile.readText(Charsets.UTF_8))
+            val settingsObj = obj.optJSONObject("settings")
+            if (settingsObj != null) {
+                settings = NotificationSettings(
+                    backgroundSyncEnabled = settingsObj.optBoolean("backgroundSyncEnabled", false),
+                    confirmationsEnabled = settingsObj.optBoolean("confirmationsEnabled", true),
+                    decisionsEnabled = settingsObj.optBoolean("decisionsEnabled", true),
+                )
+            }
+            val seenArr = obj.optJSONArray("seenKeys")
+            if (seenArr != null) {
+                for (i in 0 until seenArr.length()) {
+                    val k = seenArr.optString(i, "").trim()
+                    if (k.isNotEmpty()) seenKeys.add(k)
+                }
+                trimLocked(seenKeys, MAX_SEEN_KEYS)
+            }
+            val postedArr = obj.optJSONArray("activePostedIds")
+            if (postedArr != null) {
+                for (i in 0 until postedArr.length()) {
+                    val id = postedArr.optString(i, "").trim()
+                    if (id.isNotEmpty()) activePostedIds.add(id)
+                }
+                trimLocked(activePostedIds, MAX_ACTIVE_POSTED_IDS)
+            }
+        }
+    }
+
+    private fun trimLocked(set: LinkedHashSet<String>, maxSize: Int) {
+        while (set.size > maxSize) {
+            val first = set.iterator().next()
+            set.remove(first)
+        }
+    }
+
+    private fun persistLocked() {
+        runCatching {
+            stateFile.parentFile?.mkdirs()
+            val seenArr = JSONArray()
+            for (k in seenKeys) seenArr.put(k)
+            val postedArr = JSONArray()
+            for (id in activePostedIds) postedArr.put(id)
+            val root = JSONObject()
+                .put("v", STATE_VERSION)
+                .put(
+                    "settings",
+                    JSONObject()
+                        .put("backgroundSyncEnabled", settings.backgroundSyncEnabled)
+                        .put("confirmationsEnabled", settings.confirmationsEnabled)
+                        .put("decisionsEnabled", settings.decisionsEnabled),
+                )
+                .put("seenKeys", seenArr)
+                .put("activePostedIds", postedArr)
+            val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(stateFile)) {
+                stateFile.writeText(root.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+}

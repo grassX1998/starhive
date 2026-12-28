@@ -1,6 +1,7 @@
 package dev.starhive.app
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,21 +9,26 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
- * Lightweight local-only notification helper for Starhive Android (no cloud push or background service).
- * Creates the attention NotificationChannel, validates payload targets, and degrades silently if
- * the user denies `POST_NOTIFICATIONS` on Android 13+.
+ * Local notification helper for Starhive Android (zero cloud push).
+ * Manages the dual attention channels (`confirmations` & `decisions`) plus the silent
+ * `starhive_bg_sync` Foreground Service status channel, validates payload targets, and degrades
+ * silently if the user denies `POST_NOTIFICATIONS` on Android 13+.
  */
 object LocalNotificationHelper {
     const val CHANNEL_CONFIRMATIONS_ID = "starhive_confirmations"
     const val CHANNEL_CONFIRMATIONS_NAME = "待确认事项"
     const val CHANNEL_DECISIONS_ID = "starhive_decisions"
     const val CHANNEL_DECISIONS_NAME = "待审批与异常"
+    const val CHANNEL_BG_SYNC_ID = "starhive_bg_sync"
+    const val CHANNEL_BG_SYNC_NAME = "后台连接状态"
+    const val FOREGROUND_SERVICE_NOTIFICATION_ID = 10_001
     const val EXTRA_NOTIFICATION_TARGET_JSON = "dev.starhive.app.EXTRA_NOTIFICATION_TARGET_JSON"
 
     private val ALLOWED_TARGET_KINDS = setOf("chat", "bot", "workspace-settings")
@@ -38,6 +44,7 @@ object LocalNotificationHelper {
     internal fun resolveChannelId(rawChannel: String?): String = when (rawChannel?.trim()) {
         "confirmations" -> CHANNEL_CONFIRMATIONS_ID
         "decisions" -> CHANNEL_DECISIONS_ID
+        "bg_sync" -> CHANNEL_BG_SYNC_ID
         else -> CHANNEL_DECISIONS_ID
     }
 
@@ -111,7 +118,37 @@ object LocalNotificationHelper {
 
     internal fun notificationIdFor(id: String): Int {
         val hash = id.hashCode()
-        return if (hash == Int.MIN_VALUE) 1 else kotlin.math.abs(hash).coerceAtLeast(1)
+        val positive = if (hash == Int.MIN_VALUE) 1 else kotlin.math.abs(hash).coerceAtLeast(1)
+        return if (positive == FOREGROUND_SERVICE_NOTIFICATION_ID) positive + 1 else positive
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+    }
+
+    fun buildForegroundServiceNotification(context: Context, statusText: String): Notification {
+        ensureChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            FOREGROUND_SERVICE_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_BG_SYNC_ID)
+            .setSmallIcon(R.drawable.ic_stat_starhive)
+            .setContentTitle("Starhive 后台保活")
+            .setContentText(statusText)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(pendingIntent)
+            .build()
     }
 
     fun canPostNotifications(context: Context): Boolean {
@@ -140,8 +177,20 @@ object LocalNotificationHelper {
         ).apply {
             description = "Starhive 待审批、Mission 决策与任务异常本地提醒"
         }
+        val bgSyncChannel = NotificationChannel(
+            CHANNEL_BG_SYNC_ID,
+            CHANNEL_BG_SYNC_NAME,
+            NotificationManager.IMPORTANCE_MIN,
+        ).apply {
+            description = "Starhive 后台轻量监听服务静默常驻通知"
+            setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
         manager.createNotificationChannel(confirmationsChannel)
         manager.createNotificationChannel(decisionsChannel)
+        manager.createNotificationChannel(bgSyncChannel)
     }
 
     fun cancelAttentionNotification(context: Context, id: String): Boolean {

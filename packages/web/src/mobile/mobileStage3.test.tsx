@@ -13,6 +13,7 @@ import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { MobileChatPage } from './MobileChatPage'
+import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -494,6 +495,110 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     holder.listener?.({ kind: 'bot', botId: 'bot-alpha', reportSeq: 42, confirmationId: 'conf-42' })
     await waitFor(() => {
       expect(scrollIntoViewSpy).toHaveBeenCalled()
+    })
+  })
+
+  it('MobileSettingsView 与 Android 原生 Bridge 双向同步后台保活与通知开关并支持系统引导', async () => {
+    const resumeHolder: { listener: (() => void) | null } = { listener: null }
+    let state = {
+      backgroundSyncEnabled: false,
+      confirmationsEnabled: true,
+      decisionsEnabled: true,
+      permissionGranted: true,
+      batteryOptimizationIgnored: false,
+      serviceRunning: false,
+    }
+    const getNotificationSettings = vi.fn(async () => ({ ...state }))
+    const setNotificationSettings = vi.fn(async (patch: Partial<typeof state>) => {
+      state = {
+        ...state,
+        ...patch,
+        serviceRunning: patch.backgroundSyncEnabled ?? state.backgroundSyncEnabled,
+      }
+      return { ...state }
+    })
+    const openBatteryOptimizationSettings = vi.fn(async () => true)
+    const openNotificationChannelSettings = vi.fn(async () => true)
+
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '1.0.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings,
+      setNotificationSettings,
+      openBatteryOptimizationSettings,
+      openNotificationChannelSettings,
+      onAppResume: fn => {
+        resumeHolder.listener = fn
+        return () => {
+          resumeHolder.listener = null
+        }
+      },
+    }
+
+    const onToast = vi.fn()
+    const fakeApi = {
+      workspace: {
+        getStatus: vi.fn(async () => ({
+          enabled: false,
+          members: [],
+          joinRequests: [],
+        })),
+      },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('mobile-notification-settings-card')).toBeTruthy()
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-notif-status').textContent).toContain('仅前台提醒')
+    })
+
+    // 开启后台实时提醒 -> 调原生 setNotificationSettings 并回显运行中
+    fireEvent.click(screen.getByTestId('toggle-bg-sync'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ backgroundSyncEnabled: true })
+      expect(screen.getByTestId('mobile-notif-status').textContent).toContain('后台保活运行中')
+    })
+
+    // 关闭待确认提醒
+    fireEvent.click(screen.getByTestId('toggle-confirmations-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ confirmationsEnabled: false })
+    })
+
+    // 关闭待审批提醒
+    fireEvent.click(screen.getByTestId('toggle-decisions-notif'))
+    await waitFor(() => {
+      expect(setNotificationSettings).toHaveBeenCalledWith({ decisionsEnabled: false })
+    })
+
+    // 系统通知渠道 & 电池优化跳转
+    fireEvent.click(screen.getByTestId('btn-open-notif-settings'))
+    fireEvent.click(screen.getByTestId('btn-open-battery-settings'))
+    await waitFor(() => {
+      expect(openNotificationChannelSettings).toHaveBeenCalledTimes(1)
+      expect(openBatteryOptimizationSettings).toHaveBeenCalledTimes(1)
+    })
+
+    // 从系统设置返回（onAppResume）时重新拉取权限与电池优化状态
+    state = { ...state, batteryOptimizationIgnored: true }
+    resumeHolder.listener?.()
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-battery-opt-status').textContent).toContain('已忽略优化')
     })
   })
 })
