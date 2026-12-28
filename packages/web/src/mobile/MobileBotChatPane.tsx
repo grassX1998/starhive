@@ -21,10 +21,8 @@ import { resolveLatestTaskReportSeq } from '../components/hostAgent/useHostAgent
 import type { HostAgentSessionState } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
-import type { BotWorkspacePane } from './MobileBotActionSheets'
-import { MobileBotComposerDock } from './MobileBotComposerDock'
+import { MobileBotDecisionDock, type MobileBotDecisionDockProps } from './MobileBotDecisionDock'
 import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
-import type { HostAttentionBatchClassification } from './mobileShellHelpers'
 
 /**
  * 移动端通知点击进入/恢复 Bot 工作区时的 3-Tab 定位控制器：
@@ -89,8 +87,6 @@ export function useMobileBotNotificationFocus(params: {
     onOpenChatPane,
   ])
 }
-
-export type { BotWorkspacePane }
 
 export function buildMobileBotTriggerContext(params: {
   session: HostAgentSessionState
@@ -268,8 +264,8 @@ export interface MobileBotChatPaneProps {
   isRunning: boolean
   aborting: boolean
   sending: boolean
-  confirmBusy: boolean
   messageListProps: HostAgentMessageListProps
+  decisionDockProps: MobileBotDecisionDockProps
   scrollRef: RefObject<HTMLDivElement>
   onScroll: () => void
   showJumpBottom: boolean
@@ -281,12 +277,8 @@ export interface MobileBotChatPaneProps {
   hasAttachments: boolean
   queue: readonly HostAgentQueueItem[]
   queueSupported: boolean
-  pendingConfirmCount: number
-  confirmBatch: HostAttentionBatchClassification
   fileInputRef: MutableRefObject<HTMLInputElement | null>
   composerRef: MutableRefObject<HTMLTextAreaElement | null>
-  onConfirmRecommendedAll: () => void
-  onPrefillConfirm: (prompt: string) => void
   onCancelReply: () => void
   onAddImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
@@ -316,8 +308,8 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
     isRunning,
     aborting,
     sending,
-    confirmBusy,
     messageListProps,
+    decisionDockProps,
     scrollRef,
     onScroll,
     showJumpBottom,
@@ -329,8 +321,6 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
     hasAttachments,
     queue,
     queueSupported,
-    pendingConfirmCount,
-    confirmBatch,
     fileInputRef,
     composerRef,
   } = props
@@ -368,16 +358,7 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
         </div>
       ) : null}
 
-      <MobileBotComposerDock
-        pendingConfirmCount={pendingConfirmCount}
-        confirmBatch={confirmBatch}
-        canWrite={canWrite}
-        online={online}
-        isRunning={isRunning}
-        confirmBusy={confirmBusy}
-        onConfirmRecommendedAll={props.onConfirmRecommendedAll}
-        onPrefillConfirm={props.onPrefillConfirm}
-      />
+      <MobileBotDecisionDock {...decisionDockProps} />
 
       <MobileChatComposer
         testIdPrefix="mobile-bot"
