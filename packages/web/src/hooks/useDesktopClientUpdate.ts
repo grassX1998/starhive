@@ -12,6 +12,8 @@ export interface UseNativeClientUpdateResult {
   hostKind: ClientHostKind
   supportsNativeUpdates: boolean
   appVersion: string | undefined
+  shellVersion: string | undefined
+  bundleSource: 'builtin' | 'bundle' | undefined
   updateState: DesktopUpdateState
   checkForUpdates: () => Promise<DesktopUpdateState>
   installUpdate: () => Promise<void>
@@ -63,6 +65,8 @@ export function useNativeClientUpdate(): UseNativeClientUpdateResult {
   const bridge = useMemo(() => getClientBridge(), [])
   const supportsNativeUpdates = bridge.supportsNativeUpdates
   const [appVersion, setAppVersion] = useState<string | undefined>(undefined)
+  const [shellVersion, setShellVersion] = useState<string | undefined>(undefined)
+  const [bundleSource, setBundleSource] = useState<'builtin' | 'bundle' | undefined>(undefined)
   const [rawUpdateState, setRawUpdateState] = useState<DesktopUpdateState>({ status: 'idle' })
 
   const updateState = useMemo(
@@ -73,8 +77,12 @@ export function useNativeClientUpdate(): UseNativeClientUpdateResult {
   const installUpdate = useCallback(async (): Promise<void> => {
     if (!supportsNativeUpdates) return
     await bridge.installUpdate()
-    const nextVer = await bridge.getAppVersion().catch(() => undefined)
-    if (nextVer !== undefined) setAppVersion(nextVer)
+    const nextInfo = await bridge.getVersionInfo().catch(() => undefined)
+    if (nextInfo !== undefined) {
+      if (nextInfo.version !== undefined) setAppVersion(nextInfo.version)
+      if (nextInfo.shellVersion !== undefined) setShellVersion(nextInfo.shellVersion)
+      if (nextInfo.bundleSource !== undefined) setBundleSource(nextInfo.bundleSource)
+    }
   }, [bridge, supportsNativeUpdates])
 
   const checkForUpdates = useCallback(async (): Promise<DesktopUpdateState> => {
@@ -133,8 +141,11 @@ export function useNativeClientUpdate(): UseNativeClientUpdateResult {
       setRawUpdateState(next)
     }
 
-    void bridge.getAppVersion().then(ver => {
-      if (active) setAppVersion(ver)
+    void bridge.getVersionInfo().then(info => {
+      if (!active) return
+      setAppVersion(info.version)
+      setShellVersion(info.shellVersion)
+      setBundleSource(info.bundleSource)
     })
     void bridge.getUpdateState().then(handleState)
     const unsubscribe = bridge.onUpdateState(handleState)
@@ -149,6 +160,8 @@ export function useNativeClientUpdate(): UseNativeClientUpdateResult {
     hostKind: bridge.kind,
     supportsNativeUpdates,
     appVersion,
+    shellVersion,
+    bundleSource,
     updateState,
     checkForUpdates,
     installUpdate,

@@ -45,6 +45,7 @@ class StarhiveBridgePlugin(
     private val launchQrScanner: (onResult: (QrScanOutcome) -> Unit) -> Unit,
     private val requestNotificationPermission: (onResult: (Boolean) -> Unit) -> Unit = { it(false) },
     private val tsnetController: TsnetController? = null,
+    private val webBundleManager: AndroidWebBundleManager? = null,
     private val dedupeStore: ConfirmationDedupeStore = ConfirmationDedupeStore(activity.applicationContext),
 ) {
     companion object {
@@ -125,6 +126,7 @@ class StarhiveBridgePlugin(
         prefsStore = SharedPrefsApkUpdatePrefsStore(activity.applicationContext),
         isUnmeteredNetwork = { AndroidApkUpdater.isUnmeteredNetwork(activity.applicationContext) },
         updatesDirProvider = { File(activity.cacheDir, "updates") },
+        webBundleManager = webBundleManager,
         onStateChanged = { stateJson -> dispatchUpdateStateToJs(stateJson.toString()) },
     )
     private val legacyBridgeToken = AtomicReference<String>(CryptoUtils.randomTokenHex(24))
@@ -360,7 +362,9 @@ class StarhiveBridgePlugin(
         when (method) {
             "getBackendInfo" -> {
                 val res = JSONObject().apply {
-                    put("version", BuildConfig.VERSION_NAME)
+                    put("version", webBundleManager?.effectiveVersion() ?: BuildConfig.VERSION_NAME)
+                    put("shellVersion", BuildConfig.VERSION_NAME)
+                    put("bundleSource", webBundleManager?.bundleSource() ?: "builtin")
                     put("wsBaseUrl", "ws://127.0.0.1:${proxyServer.port}")
                     put("mode", if (vault.isPaired()) "paired" else "unpaired")
                     proxyServer.activeNodeLabel()?.let { put("activeNodeLabel", it) }
@@ -555,10 +559,21 @@ class StarhiveBridgePlugin(
             }
             "installUpdate" -> ioExecutor.execute {
                 try {
-                    downloadVerifyAndPromptInstallApk()
+                    if (apkUpdater.isHotUpdateActive()) {
+                        val applied = apkUpdater.applyPendingHotUpdate {
+                            activity.runOnUiThread {
+                                webView.reload()
+                            }
+                        }
+                        if (!applied) {
+                            throw IllegalStateException("热更新资源包尚未就绪，请重新检查更新")
+                        }
+                    } else {
+                        downloadVerifyAndPromptInstallApk()
+                    }
                     resolveJs(callId, true, "null")
                 } catch (e: Exception) {
-                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "APK update failed").toString())
+                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "update failed").toString())
                 }
             }
             else -> resolveJs(callId, false, JSONObject().put("error", "unknown method: $method").toString())

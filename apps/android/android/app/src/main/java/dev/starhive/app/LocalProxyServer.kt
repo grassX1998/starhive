@@ -42,6 +42,7 @@ class LocalProxyServer(
     private val vault: IdentityVault,
     private val pairingClient: PairingClient,
     private val tsnetController: TsnetController? = null,
+    private val webBundleManager: AndroidWebBundleManager? = null,
     private val onRevokedCallback: (reason: String) -> Unit,
 ) {
     companion object {
@@ -707,9 +708,7 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 400, "BAD_REQUEST", "invalid path")
             return
         }
-        val direct = runCatching {
-            context.assets.open("public/$clean").use { it.readBytes() }
-        }.getOrNull()
+        val direct = readActiveBundleOrAsset(clean)
         if (direct != null) {
             LoopbackHttpIo.writeRawResponse(output, 200, LoopbackHttpIo.guessMime(clean), direct)
             return
@@ -718,14 +717,22 @@ class LocalProxyServer(
             LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "asset not found")
             return
         }
-        val fallback = runCatching {
-            context.assets.open("public/index.html").use { it.readBytes() }
-        }.getOrNull()
+        val fallback = readActiveBundleOrAsset("index.html")
         if (fallback == null) {
             LoopbackHttpIo.writeApiError(output, 404, "NOT_FOUND", "index.html not found")
             return
         }
         LoopbackHttpIo.writeRawResponse(output, 200, "text/html; charset=utf-8", fallback)
+    }
+
+    private fun readActiveBundleOrAsset(cleanPath: String): ByteArray? {
+        val bundled = webBundleManager?.resolveActiveAsset(cleanPath)?.let { file ->
+            runCatching { file.readBytes() }.getOrNull()
+        }
+        if (bundled != null) return bundled
+        return runCatching {
+            context.assets.open("public/$cleanPath").use { it.readBytes() }
+        }.getOrNull()
     }
 
     private fun hasValidSessionCookie(cookieHeader: String?): Boolean {

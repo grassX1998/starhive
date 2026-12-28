@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -25,9 +26,11 @@ import {
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  buildAndroidGradleEnv,
   computeVersionCode,
   parseAndroidBuildArgs,
   resolveAndroidArtifactNames,
+  resolveAndroidSigningPubKeyPem,
   validateAndroidSigningEnv,
 } from '../../../scripts/build-android.mjs'
 import { TAILSCALE_VERSION } from '../../../scripts/net/constants.mjs'
@@ -88,18 +91,56 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     ).rejects.toThrow(/monaco-editor/i)
   })
 
-  it('build-android.mjs validates args, signing env completeness, prerelease-aware versionCode and unsigned artifact naming', () => {
-    const parsed = parseAndroidBuildArgs(['--version', 'v1.4.2', '--out', 'dist/apk', '--unsigned'])
+  it('build-android.mjs validates args, signing env completeness, prerelease-aware versionCode, public key injection, and unsigned artifact naming', async () => {
+    const parsed = parseAndroidBuildArgs([
+      '--version',
+      'v1.4.2',
+      '--out',
+      'dist/apk',
+      '--signing-pub-key',
+      'pub.pem',
+      '--unsigned',
+    ])
     expect(parsed).toEqual({
       version: '1.4.2',
       out: 'dist/apk',
       unsigned: true,
       skipWebBuild: false,
       skipTsnetBuild: false,
+      signingPubKey: 'pub.pem',
     })
     expect(parseAndroidBuildArgs(['--skip-tsnet-build'])?.skipTsnetBuild).toBe(true)
     expect(() => parseAndroidBuildArgs(['--version', 'not-semver'])).toThrow(/invalid --version/)
     expect(() => parseAndroidBuildArgs(['--unknown', '1'])).toThrow(/unknown option/)
+
+    // Ed25519 public key resolution & private key stripping in Gradle env
+    const kp = generateKeyPairSync('ed25519')
+    const pubPem = kp.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const tmp = mkdtempSync(join(tmpdir(), 'starhive-android-pubkey-'))
+    cleanups.push(() => rmSync(tmp, { recursive: true, force: true }))
+    const pubPath = join(tmp, 'release-signing.pub.pem')
+    writeFileSync(pubPath, pubPem, 'utf8')
+    const resolvedPub = await resolveAndroidSigningPubKeyPem({ signingPubKeyPath: pubPath, env: {} })
+    expect(resolvedPub).toBe(pubPem)
+    const gradleEnv = buildAndroidGradleEnv(
+      {
+        PATH: '/usr/bin',
+        STARHIVE_RELEASE_SIGNING_KEY: 'must-be-stripped',
+      },
+      {
+        version: '1.4.2',
+        versionCode: computeVersionCode('1.4.2'),
+        unsigned: true,
+        releaseSigningPubKeyPem: resolvedPub,
+      },
+    )
+    expect('STARHIVE_RELEASE_SIGNING_KEY' in gradleEnv).toBe(false)
+    expect(gradleEnv.STARHIVE_RELEASE_SIGNING_PUBKEY_PEM).toBe(pubPem)
+    expect(gradleEnv.STARHIVE_VERSION).toBe('1.4.2')
+
+    const buildGradle = readFileSync(join(androidDir, 'android/app/build.gradle'), 'utf8')
+    expect(buildGradle).toContain('RELEASE_SIGNING_PUBKEY_PEM')
+    expect(buildGradle).toContain('STARHIVE_RELEASE_SIGNING_PUBKEY_PEM')
 
     // Monotonic versionCode ordering across prereleases and stable releases
     expect(computeVersionCode('1.4.1')).toBeLessThan(computeVersionCode('1.4.2-alpha.1'))
@@ -443,8 +484,28 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKtUpdate).toContain('SILENT_UPDATE_COLD_START_DELAY_MS')
     expect(mainKtUpdate).toContain('bridge.triggerSilentUpdateCheckIfDue()')
     expect(mainKtUpdate).toContain('bridge.resumePendingInstallIfAuthorized()')
+    expect(mainKtUpdate).toContain('webBundleManager.prepareActiveBundleOnBoot()')
+    expect(mainKtUpdate).toContain('webBundleManager.markActiveBundleHealthy()')
+
+    const bundleMgrKt = readFileSync(join(kotlinDir, 'AndroidWebBundleManager.kt'), 'utf8')
+    expect(bundleMgrKt).toContain('BuildConfig.RELEASE_SIGNING_PUBKEY_PEM')
+    expect(bundleMgrKt).toContain('CryptoUtils.verifyEd25519Raw(')
+    expect(bundleMgrKt).toContain('minAndroidShellVersion')
+    expect(bundleMgrKt).toContain('extractWebAssetsFromTarGz(')
+    expect(bundleMgrKt).toContain('prepareActiveBundleOnBoot()')
+    expect(bundleMgrKt).toContain('markActiveBundleHealthy()')
+    expect(bundleMgrKt).toContain('activatePendingBundleNow()')
+    expect(bundleMgrKt).toContain('resolveActiveAsset(')
 
     const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
+    expect(proxyKt).toContain('webBundleManager?.resolveActiveAsset(')
+    expect(proxyKt).toContain('readActiveBundleOrAsset(')
+    expect(bridgeKt).toContain('put("shellVersion", BuildConfig.VERSION_NAME)')
+    expect(bridgeKt).toContain('put("bundleSource", webBundleManager?.bundleSource() ?: "builtin")')
+    expect(bridgeKt).toContain('apkUpdater.isHotUpdateActive()')
+    expect(bridgeKt).toContain('apkUpdater.applyPendingHotUpdate')
+    expect(updaterKt).toContain('tryEvaluateWebOtaForTag(')
+    expect(updaterKt).toContain('downloadPendingHotBundle(')
     const wsKt = readFileSync(join(kotlinDir, 'LoopbackWsBridge.kt'), 'utf8')
     const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
     const vaultKt = readFileSync(join(kotlinDir, 'IdentityVault.kt'), 'utf8')

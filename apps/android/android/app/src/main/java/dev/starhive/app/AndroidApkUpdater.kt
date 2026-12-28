@@ -133,6 +133,7 @@ class AndroidApkUpdater(
     private val prefsStore: ApkUpdatePrefsStore = InMemoryApkUpdatePrefsStore(),
     private val isUnmeteredNetwork: () -> Boolean = { true },
     private val updatesDirProvider: (() -> File)? = null,
+    private val webBundleManager: AndroidWebBundleManager? = null,
     private val onStateChanged: ((JSONObject) -> Unit)? = null,
 ) {
     companion object {
@@ -167,6 +168,11 @@ class AndroidApkUpdater(
             val prefetchedSha256: String? = null,
         )
 
+        internal data class PendingHotUpdate(
+            val manifest: AndroidWebBundleManager.Companion.WebBundleManifest,
+            val tgzUrl: String,
+        )
+
         internal data class ReleaseAssetUrls(
             val version: String,
             val apkUrl: String,
@@ -175,6 +181,7 @@ class AndroidApkUpdater(
 
         internal data class UpdateStateSnapshot(
             val status: String = "idle",
+            val mode: String = "shell",
             val version: String? = null,
             val progress: Int? = null,
             val error: String? = null,
@@ -184,7 +191,7 @@ class AndroidApkUpdater(
             fun toJson(): JSONObject {
                 return JSONObject().apply {
                     put("status", status)
-                    put("mode", "shell")
+                    put("mode", mode)
                     put("policy", policy.wireValue)
                     version?.takeIf { it.isNotBlank() }?.let { put("version", it) }
                     progress?.let { put("progress", it.coerceIn(0, 100)) }
@@ -381,20 +388,46 @@ class AndroidApkUpdater(
         .build()
 
     private val pendingUpdate = AtomicReference<PendingUpdate?>(null)
+    private val pendingHotUpdate = AtomicReference<PendingHotUpdate?>(null)
     private val cachedApiRelease = AtomicReference<CachedApiRelease?>(null)
     private val checkInProgress = AtomicBoolean(false)
     private val downloadInProgress = AtomicBoolean(false)
     private val installInProgress = AtomicBoolean(false)
-    private val stateRef = AtomicReference(
-        UpdateStateSnapshot(
+    private val stateRef = AtomicReference(buildInitialState())
+
+    private fun effectiveCurrentVersion(): String =
+        webBundleManager?.effectiveVersion() ?: currentVersion
+
+    private fun buildInitialState(): UpdateStateSnapshot {
+        val policy = AutoUpdatePolicy.fromWireValue(prefsStore.getAutoUpdatePolicy())
+        val dismissed = prefsStore.getDismissedVersion()?.takeIf { it.isNotBlank() }
+        val stagedHot = webBundleManager?.pendingBundleVersion()
+        if (stagedHot != null && isNewerSemver(stagedHot, effectiveCurrentVersion())) {
+            return UpdateStateSnapshot(
+                status = "downloaded",
+                mode = "hot",
+                version = stagedHot,
+                progress = 100,
+                policy = policy,
+                dismissedVersion = dismissed,
+            )
+        }
+        return UpdateStateSnapshot(
             status = "idle",
-            version = currentVersion,
-            policy = AutoUpdatePolicy.fromWireValue(prefsStore.getAutoUpdatePolicy()),
-            dismissedVersion = prefsStore.getDismissedVersion()?.takeIf { it.isNotBlank() },
-        ),
-    )
+            mode = "shell",
+            version = effectiveCurrentVersion(),
+            policy = policy,
+            dismissedVersion = dismissed,
+        )
+    }
 
     internal fun currentPendingUpdate(): PendingUpdate? = pendingUpdate.get()
+
+    internal fun isHotUpdateActive(): Boolean {
+        val cur = stateRef.get()
+        if (cur.mode != "hot") return false
+        return pendingHotUpdate.get() != null || webBundleManager?.pendingBundleVersion() != null
+    }
 
     fun getAutoUpdatePolicy(): AutoUpdatePolicy {
         return AutoUpdatePolicy.fromWireValue(prefsStore.getAutoUpdatePolicy())
@@ -472,13 +505,13 @@ class AndroidApkUpdater(
             if (!shouldRunAutoCheck(nowMillis(), cooldownMs)) {
                 // Cooldown active; if a pending update is already available and policy now permits auto-download,
                 // opportunistically pre-download without hitting GitHub check endpoints again.
-                if (autoDownload &&
-                    currentState.status == "available" &&
-                    updatesDir != null &&
-                    shouldAutoDownload()
-                ) {
+                if (autoDownload && currentState.status == "available" && shouldAutoDownload()) {
                     return runCatching {
-                        downloadPendingApk(updatesDir)
+                        if (currentState.mode == "hot" && pendingHotUpdate.get() != null) {
+                            downloadPendingHotBundle()
+                        } else if (updatesDir != null) {
+                            downloadPendingApk(updatesDir)
+                        }
                         getUpdateState()
                     }.getOrElse { getUpdateState() }
                 }
@@ -497,19 +530,21 @@ class AndroidApkUpdater(
                     error = null,
                 )
             }
-            val primaryResult = runCatching { checkViaWebRedirect() }
+            val primaryResult = runCatching { checkViaWebRedirect(autoDownload) }
             val rawPayload = if (primaryResult.isSuccess && primaryResult.getOrNull() != null) {
                 primaryResult.getOrNull()!!
             } else {
-                checkViaGithubApi(primaryFailure = primaryResult.exceptionOrNull())
+                checkViaGithubApi(primaryFailure = primaryResult.exceptionOrNull(), autoDownload = autoDownload)
             }
 
             val status = rawPayload.optString("status", "idle")
+            val mode = rawPayload.optString("mode", "shell")
             if (status == "error") {
                 val err = rawPayload.optString("error", "update check failed")
                 return updateState {
                     it.copy(
                         status = "error",
+                        mode = mode,
                         progress = null,
                         error = err,
                     )
@@ -518,6 +553,21 @@ class AndroidApkUpdater(
 
             prefsStore.setLastCheckAtMs(nowMillis())
 
+            // Web OTA hot-update path already resolved (downloaded / available / idle)
+            if (mode == "hot") {
+                val ver = rawPayload.optString("version", effectiveCurrentVersion())
+                val prog = if (status == "downloaded") 100 else null
+                return updateState {
+                    it.copy(
+                        status = status,
+                        mode = "hot",
+                        version = ver,
+                        progress = prog,
+                        error = null,
+                    )
+                }
+            }
+
             if (status != "available") {
                 if (updatesDir != null) {
                     cleanupUpdatesDir(updatesDir, keepApkName = null)
@@ -525,7 +575,8 @@ class AndroidApkUpdater(
                 return updateState {
                     it.copy(
                         status = "idle",
-                        version = currentVersion,
+                        mode = "shell",
+                        version = effectiveCurrentVersion(),
                         progress = null,
                         error = null,
                     )
@@ -537,7 +588,8 @@ class AndroidApkUpdater(
                 return updateState {
                     it.copy(
                         status = "idle",
-                        version = currentVersion,
+                        mode = "shell",
+                        version = effectiveCurrentVersion(),
                         progress = null,
                         error = null,
                     )
@@ -557,6 +609,7 @@ class AndroidApkUpdater(
                         return updateState {
                             it.copy(
                                 status = "downloaded",
+                                mode = "shell",
                                 version = pending.version,
                                 progress = 100,
                                 error = null,
@@ -569,6 +622,7 @@ class AndroidApkUpdater(
             val availableState = updateState {
                 it.copy(
                     status = "available",
+                    mode = "shell",
                     version = pending.version,
                     progress = null,
                     error = null,
@@ -583,6 +637,7 @@ class AndroidApkUpdater(
                     updateState {
                         it.copy(
                             status = "error",
+                            mode = "shell",
                             version = pending.version,
                             progress = null,
                             error = e.message ?: "APK 下载失败",
@@ -598,10 +653,24 @@ class AndroidApkUpdater(
     }
 
     fun triggerAutoDownloadIfEligible(updatesDir: File? = updatesDirProvider?.invoke()): JSONObject {
-        if (updatesDir == null) return getUpdateState()
         val cur = stateRef.get()
-        if (cur.status != "available" || pendingUpdate.get() == null) return getUpdateState()
-        if (!shouldAutoDownload()) return getUpdateState()
+        if (cur.status != "available" || !shouldAutoDownload()) return getUpdateState()
+        if (cur.mode == "hot" && pendingHotUpdate.get() != null) {
+            return runCatching {
+                downloadPendingHotBundle()
+                getUpdateState()
+            }.getOrElse { e ->
+                updateState {
+                    it.copy(
+                        status = "error",
+                        mode = "hot",
+                        progress = null,
+                        error = e.message ?: "Web 热更新下载失败",
+                    )
+                }
+            }
+        }
+        if (updatesDir == null || pendingUpdate.get() == null) return getUpdateState()
         return runCatching {
             downloadPendingApk(updatesDir)
             getUpdateState()
@@ -609,11 +678,90 @@ class AndroidApkUpdater(
             updateState {
                 it.copy(
                     status = "error",
+                    mode = "shell",
                     progress = null,
                     error = e.message ?: "APK 下载失败",
                 )
             }
         }
+    }
+
+    fun downloadPendingHotBundle(onProgress: ((Int) -> Unit)? = null): File {
+        val manager = webBundleManager ?: throw IllegalStateException("web bundle manager not configured")
+        if (!downloadInProgress.compareAndSet(false, true)) {
+            throw IllegalStateException("update download already in progress")
+        }
+        try {
+            val pending = pendingHotUpdate.get() ?: throw IllegalStateException("no pending Web OTA bundle")
+            val ver = pending.manifest.version
+            updateState {
+                it.copy(
+                    status = "downloading",
+                    mode = "hot",
+                    version = ver,
+                    progress = 0,
+                    error = null,
+                )
+            }
+            val slotDir = manager.downloadAndStageBundle(pending.manifest, pending.tgzUrl) { pct ->
+                onProgress?.invoke(pct)
+                if (pct in 1..99) {
+                    updateState {
+                        it.copy(
+                            status = "downloading",
+                            mode = "hot",
+                            version = ver,
+                            progress = pct,
+                            error = null,
+                        )
+                    }
+                }
+            }
+            pendingHotUpdate.set(null)
+            onProgress?.invoke(100)
+            updateState {
+                it.copy(
+                    status = "downloaded",
+                    mode = "hot",
+                    version = ver,
+                    progress = 100,
+                    error = null,
+                )
+            }
+            return slotDir
+        } catch (e: Exception) {
+            updateState {
+                it.copy(
+                    status = "error",
+                    mode = "hot",
+                    progress = null,
+                    error = e.message ?: "Web 热更新下载失败",
+                )
+            }
+            throw e
+        } finally {
+            downloadInProgress.set(false)
+        }
+    }
+
+    fun applyPendingHotUpdate(onActivated: () -> Unit): Boolean {
+        val manager = webBundleManager ?: return false
+        if (pendingHotUpdate.get() != null) {
+            downloadPendingHotBundle()
+        }
+        val activated = manager.activatePendingBundleNow()
+        if (!activated) return false
+        updateState {
+            it.copy(
+                status = "idle",
+                mode = "hot",
+                version = manager.effectiveVersion(),
+                progress = null,
+                error = null,
+            )
+        }
+        onActivated()
+        return true
     }
 
     fun downloadPendingApk(
@@ -807,14 +955,86 @@ class AndroidApkUpdater(
     }
 
     /**
+     * Evaluates Web OTA hot-update eligibility for [tag] before falling back to Stage 1 APK update.
+     * Returns a terminal JSON payload when handled as `mode = "hot"` (or verification error),
+     * or `null` to gracefully degrade to Stage 1 `mode = "shell"` APK update.
+     */
+    private fun tryEvaluateWebOtaForTag(tag: String, autoDownload: Boolean): JSONObject? {
+        val manager = webBundleManager ?: return null
+        if (!manager.isConfigured()) return null
+        return when (val outcome = manager.evaluateRelease(tag)) {
+            is AndroidWebBundleManager.Companion.BundleCheckOutcome.AlreadyStaged -> {
+                pendingUpdate.set(null)
+                pendingHotUpdate.set(null)
+                JSONObject()
+                    .put("status", "downloaded")
+                    .put("mode", "hot")
+                    .put("version", outcome.manifest.version)
+            }
+            is AndroidWebBundleManager.Companion.BundleCheckOutcome.HotUpdateAvailable -> {
+                pendingUpdate.set(null)
+                pendingHotUpdate.set(PendingHotUpdate(outcome.manifest, outcome.tgzUrl))
+                if (autoDownload && shouldAutoDownload()) {
+                    return runCatching {
+                        downloadPendingHotBundle()
+                        JSONObject()
+                            .put("status", "downloaded")
+                            .put("mode", "hot")
+                            .put("version", outcome.manifest.version)
+                    }.getOrElse { e ->
+                        JSONObject()
+                            .put("status", "error")
+                            .put("mode", "hot")
+                            .put("error", e.message ?: "Web 热更新下载失败")
+                    }
+                }
+                JSONObject()
+                    .put("status", "available")
+                    .put("mode", "hot")
+                    .put("version", outcome.manifest.version)
+            }
+            AndroidWebBundleManager.Companion.BundleCheckOutcome.UpToDate -> {
+                pendingUpdate.set(null)
+                pendingHotUpdate.set(null)
+                JSONObject()
+                    .put("status", "idle")
+                    .put("mode", "hot")
+                    .put("version", effectiveCurrentVersion())
+            }
+            is AndroidWebBundleManager.Companion.BundleCheckOutcome.VerificationFailed -> {
+                pendingUpdate.set(null)
+                pendingHotUpdate.set(null)
+                JSONObject()
+                    .put("status", "error")
+                    .put("mode", "hot")
+                    .put("error", outcome.error)
+            }
+            is AndroidWebBundleManager.Companion.BundleCheckOutcome.RequiresShellUpdate,
+            is AndroidWebBundleManager.Companion.BundleCheckOutcome.Blacklisted,
+            AndroidWebBundleManager.Companion.BundleCheckOutcome.NotAvailable,
+            -> {
+                pendingHotUpdate.set(null)
+                null
+            }
+        }
+    }
+
+    /**
      * Primary zero-quota check via `github.com/<owner>/<repo>/releases/latest` 302 Location.
      * Returns `null` when the redirect response is unexpected so the caller can fall back to the API.
      */
-    private fun checkViaWebRedirect(): JSONObject? {
+    private fun checkViaWebRedirect(autoDownload: Boolean): JSONObject? {
         val tag = fetchLatestTagViaRedirect() ?: return null
+        if (!isNewerSemver(tag, effectiveCurrentVersion())) {
+            pendingUpdate.set(null)
+            pendingHotUpdate.set(null)
+            return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
+        }
+        tryEvaluateWebOtaForTag(tag, autoDownload)?.let { return it }
+
         if (!isNewerSemver(tag, currentVersion)) {
             pendingUpdate.set(null)
-            return JSONObject().put("status", "idle").put("version", currentVersion)
+            return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
         }
         val urls = buildReleaseAssetUrls(tag)
         require(isAllowedGithubAssetUrl(urls.apkUrl) && isAllowedGithubAssetUrl(urls.shaUrl)) {
@@ -830,12 +1050,12 @@ class AndroidApkUpdater(
                         prefetchedSha256 = prefetch.sha256,
                     ),
                 )
-                JSONObject().put("status", "available").put("version", urls.version)
+                JSONObject().put("status", "available").put("mode", "shell").put("version", urls.version)
             }
             ShaPrefetchResult.NotFound -> {
                 // Release exists but Android APK asset has not been published for this tag
                 pendingUpdate.set(null)
-                JSONObject().put("status", "idle").put("version", currentVersion)
+                JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
             }
             is ShaPrefetchResult.Failed -> {
                 // Trigger API fallback (or surface error if fallback also fails)
@@ -897,7 +1117,7 @@ class AndroidApkUpdater(
         }
     }
 
-    private fun checkViaGithubApi(primaryFailure: Throwable?): JSONObject {
+    private fun checkViaGithubApi(primaryFailure: Throwable?, autoDownload: Boolean): JSONObject {
         return try {
             val cached = cachedApiRelease.get()
             val reqBuilder = Request.Builder()
@@ -910,7 +1130,7 @@ class AndroidApkUpdater(
             }
             httpClient.newCall(reqBuilder.build()).execute().use { res ->
                 if (res.code == 304 && cached != null) {
-                    return evaluateApiRelease(cached.version, cached.apkUrl, cached.shaUrl)
+                    return evaluateApiRelease(cached.version, cached.apkUrl, cached.shaUrl, autoDownload)
                 }
                 if (!res.isSuccessful) {
                     val errMsg = formatGithubHttpError(
@@ -920,7 +1140,7 @@ class AndroidApkUpdater(
                         responseBody = res.body?.string(),
                         nowMs = nowMillis(),
                     )
-                    return JSONObject().put("status", "error").put("error", errMsg)
+                    return JSONObject().put("status", "error").put("mode", "shell").put("error", errMsg)
                 }
                 val release = JSONObject(res.body?.string().orEmpty())
                 val tag = release.optString("tag_name").trim().removePrefix("v")
@@ -947,11 +1167,11 @@ class AndroidApkUpdater(
                         ),
                     )
                 }
-                evaluateApiRelease(tag, apkUrl, shaUrl)
+                evaluateApiRelease(tag, apkUrl, shaUrl, autoDownload)
             }
         } catch (e: Exception) {
             val detail = e.message ?: primaryFailure?.message ?: "update check failed"
-            JSONObject().put("status", "error").put("error", detail)
+            JSONObject().put("status", "error").put("mode", "shell").put("error", detail)
         }
     }
 
@@ -959,7 +1179,11 @@ class AndroidApkUpdater(
         tag: String?,
         apkUrl: String?,
         shaUrl: String?,
+        autoDownload: Boolean,
     ): JSONObject {
+        if (tag != null && SEMVER_STRICT.matches(tag) && isNewerSemver(tag, effectiveCurrentVersion())) {
+            tryEvaluateWebOtaForTag(tag, autoDownload)?.let { return it }
+        }
         if (tag != null &&
             SEMVER_STRICT.matches(tag) &&
             isNewerSemver(tag, currentVersion) &&
@@ -969,10 +1193,10 @@ class AndroidApkUpdater(
             isAllowedGithubAssetUrl(shaUrl)
         ) {
             pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
-            return JSONObject().put("status", "available").put("version", tag)
+            return JSONObject().put("status", "available").put("mode", "shell").put("version", tag)
         }
         pendingUpdate.set(null)
-        return JSONObject().put("status", "idle").put("version", currentVersion)
+        return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
     }
 
     fun downloadVerifyAndInstall(

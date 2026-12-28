@@ -11,7 +11,8 @@ export interface MobileUpdateBannerProps {
 
 /**
  * 移动端顶部轻量就绪横幅：
- * 仅在 APK 已下载校验就绪（或正在安装）且用户未忽略该版本时展示，自然位于顶栏上方不遮挡操作按钮。
+ * 仅在更新资源已就绪（`mode: 'hot'` Web 热更或 `mode: 'shell'` APK 安装包）且用户未忽略该版本时展示，
+ * 自然位于顶栏上方不遮挡操作按钮。
  */
 export function MobileUpdateBanner(props: MobileUpdateBannerProps): ReactNode {
   const { updateState, onInstall, onDismiss, onToast } = props
@@ -23,14 +24,23 @@ export function MobileUpdateBanner(props: MobileUpdateBannerProps): ReactNode {
     return null
   }
 
+  const isHot = updateState.mode === 'hot'
   const installing = submitting || updateState.status === 'installing'
+  const bannerText = isHot ? `新界面 v${version} 已就绪` : `v${version} 已就绪`
+  const actionLabel = isHot
+    ? installing
+      ? '刷新中…'
+      : '立即刷新'
+    : installing
+      ? '安装中…'
+      : '立即更新'
 
   const handleInstall = async (): Promise<void> => {
     setSubmitting(true)
     try {
       await onInstall()
     } catch (error) {
-      onToast(error instanceof Error ? error.message : '启动更新安装失败')
+      onToast(error instanceof Error ? error.message : isHot ? '应用界面热更新失败' : '启动更新安装失败')
     } finally {
       setSubmitting(false)
     }
@@ -45,10 +55,15 @@ export function MobileUpdateBanner(props: MobileUpdateBannerProps): ReactNode {
   }
 
   return (
-    <div className="m-update-banner" role="status" data-testid="mobile-update-banner">
+    <div
+      className="m-update-banner"
+      role="status"
+      data-testid="mobile-update-banner"
+      data-update-mode={isHot ? 'hot' : 'shell'}
+    >
       <span className="m-update-banner-dot" aria-hidden="true" />
       <span className="m-update-banner-text" data-testid="mobile-update-banner-text">
-        v{version} 已就绪
+        {bannerText}
       </span>
       <button
         type="button"
@@ -57,7 +72,7 @@ export function MobileUpdateBanner(props: MobileUpdateBannerProps): ReactNode {
         disabled={installing}
         onClick={() => void handleInstall()}
       >
-        {installing ? '安装中…' : '立即更新'}
+        {actionLabel}
       </button>
       <button
         type="button"
