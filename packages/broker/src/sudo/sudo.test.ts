@@ -313,11 +313,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
 
     const result = await service.exec(
       {
-        argv: [
-          process.execPath,
-          '-e',
-          'process.stdout.write("ok token=supersecret123 https://u:p@example.com")',
-        ],
+        argv: ['printf', '%s', 'ok token=supersecret123 https://u:p@example.com'],
         reason: 'unit-test',
       },
       { deviceId: 'dev-trusted', role: 'trusted', isRemote: true },

@@ -178,6 +178,139 @@ function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean 
   return true
 }
 
+/**
+ * 远程 sudo.exec 未配置 `allowedCommands` 白名单时默认禁止的 Shell、脚本解释器与命令包装器/子进程执行器。
+ * 防止远程调用方借助解释器或包装器绕过静态敏感目录护栏（如变量拼接读取 `<root>/state`）。
+ */
+const REMOTE_DISALLOWED_EXECUTORS = new Set([
+  // Shells & multi-call binaries
+  'sh',
+  'bash',
+  'rbash',
+  'dash',
+  'ash',
+  'zsh',
+  'ksh',
+  'mksh',
+  'pdksh',
+  'csh',
+  'tcsh',
+  'fish',
+  'busybox',
+  'toybox',
+  // Script / language interpreters
+  'python',
+  'python2',
+  'python3',
+  'pypy',
+  'pypy3',
+  'node',
+  'nodejs',
+  'deno',
+  'bun',
+  'tsx',
+  'ts-node',
+  'perl',
+  'ruby',
+  'irb',
+  'php',
+  'lua',
+  'luajit',
+  'pwsh',
+  'powershell',
+  'tclsh',
+  'wish',
+  'expect',
+  'osascript',
+  'rscript',
+  'julia',
+  'guile',
+  'gosh',
+  // Command wrappers & subprocess / subcommand executors
+  'env',
+  'timeout',
+  'nice',
+  'nohup',
+  'stdbuf',
+  'setsid',
+  'ionice',
+  'chrt',
+  'taskset',
+  'sudo',
+  'su',
+  'doas',
+  'runuser',
+  'chroot',
+  'nsenter',
+  'unshare',
+  'awk',
+  'gawk',
+  'mawk',
+  'nawk',
+  'find',
+  'xargs',
+  'script',
+  'flock',
+  'watch',
+  'time',
+  'strace',
+  'ltrace',
+  'gdb',
+  'lldb',
+  'systemd-run',
+  'setpriv',
+  'capsh',
+  'prlimit',
+  'numactl',
+  'schedtool',
+  'eatmydata',
+  'fakeroot',
+  'fakechroot',
+  'bwrap',
+  'firejail',
+  'rlwrap',
+  'parallel',
+])
+
+const REMOTE_DISALLOWED_VERSIONED_EXECUTOR_RE =
+  /^(?:python|pypy|perl|ruby|php|lua|luajit|node|bash|zsh|ksh|gawk|tclsh|wish|guile)-?\d+(?:\.\d+)*$/
+
+function normalizeExecutableBaseName(bin: string): string {
+  const segments = bin.trim().split(/[\\/]+/).filter(Boolean)
+  const last = (segments[segments.length - 1] ?? '').toLowerCase()
+  return last.endsWith('.exe') ? last.slice(0, -4) : last
+}
+
+function isDisallowedRemoteExecutorName(baseName: string): boolean {
+  if (baseName.length === 0) return true
+  return (
+    REMOTE_DISALLOWED_EXECUTORS.has(baseName) ||
+    REMOTE_DISALLOWED_VERSIONED_EXECUTOR_RE.test(baseName)
+  )
+}
+
+/**
+ * 解析远程无白名单调用中命中的受限解释器或命令包装器名称；合法非解释器命令返回 `null`。
+ */
+function resolveRemoteDisallowedExecutor(argv: readonly string[]): string | null {
+  const bin = argv[0]?.trim() ?? ''
+  const baseName = normalizeExecutableBaseName(bin)
+  if (isDisallowedRemoteExecutorName(baseName)) {
+    return baseName.length > 0 ? baseName : '(empty)'
+  }
+  if (hasPathSeparator(bin)) {
+    try {
+      const realBase = normalizeExecutableBaseName(realpathSync(bin))
+      if (isDisallowedRemoteExecutorName(realBase)) {
+        return realBase
+      }
+    } catch {
+      // 目标路径尚不存在时回退词法名判定。
+    }
+  }
+  return null
+}
+
 function matchesAllowedCommand(bin: string, allowed: readonly string[]): boolean {
   if (bin.length === 0) return false
   for (const item of allowed) {
@@ -337,7 +470,8 @@ function referencesSensitiveDir(
  * 2. 远端调用必须满足 `allowRemote: true`；
  * 3. 禁止借 sudo 访问 `<brokerRoot>/state`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录（按 `req.cwd` 与 realpath 解析类路径参数）；
  * 4. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
- * 5. 若命中 `deniedPatterns`，直接拒绝。
+ * 5. 若为远端调用且未配置 `allowedCommands` 白名单，则拒绝 `--shell`、Shell/脚本解释器及命令包装器/子进程执行器；
+ * 6. 若命中 `deniedPatterns`，直接拒绝。
  */
 export function evaluateSudoPolicy(
   policy: SudoPolicy,
@@ -383,6 +517,21 @@ export function evaluateSudoPolicy(
       return {
         allowed: false,
         reason: `命令 "${bin}" 不在当前节点 allowedCommands 白名单内`,
+      }
+    }
+  } else if (isRemote) {
+    if (req.argv === undefined || req.argv.length === 0) {
+      return {
+        allowed: false,
+        reason:
+          '远程 sudo.exec 未配置 allowedCommands 白名单时禁止 --shell 脚本模式（请使用 -- <cmd> [args...] 或显式配置 allowedCommands）',
+      }
+    }
+    const disallowed = resolveRemoteDisallowedExecutor(req.argv)
+    if (disallowed !== null) {
+      return {
+        allowed: false,
+        reason: `远程 sudo.exec 未配置 allowedCommands 白名单时禁止调用解释器或命令包装器 "${disallowed}"（请改用具体非解释器命令或在节点配置 allowedCommands 白名单）`,
       }
     }
   }

@@ -163,7 +163,7 @@ Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（�
 
 ## 2. 权限边界与诊断排查
 
-- **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。
+- **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。远程 \`sudo.exec\` 未配置 \`allowedCommands\` 白名单时默认拒绝 \`--shell\`、Shell/脚本解释器及 \`timeout\`/\`nice\`/\`nohup\`/\`env\`/\`awk\`/\`find\`/\`xargs\`/\`busybox\` 等命令包装器与子进程执行器。
 - **节点自治 Opt-in**：每台节点通过 \`<root>/state/sudo-policy.json\` 独立控制 \`enabled\`（默认 \`false\`）与 \`allowRemote\`（可切为仅本机）；未开启时提示管理员在目标节点执行 \`sudo setup\`。
 - **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS 通信），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
 - **不可跳过审计**：所有允许与被拒绝的 \`sudo\` 调用均脱敏落盘至目标节点 \`<root>/state/sudo-audit.jsonl\`。
