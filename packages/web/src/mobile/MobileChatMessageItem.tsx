@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import type { ChatAttachment } from '@starhive/protocol'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import {
   delegationBadgeLabel,
@@ -16,29 +17,159 @@ import {
 } from '../components/chat/sendMessageTool'
 import { StepsToolCard } from '../components/chat/StepsToolCard'
 import { isStepsToolItem } from '../components/chat/stepsTool'
-import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
+import { CHAT_UI, DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
+import { Icon } from '../icons'
+import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../layout'
 import type { ChatItem } from '../state/chatStore'
 
-/**
- * 移动端 Task/Chat 单条消息渲染（支持 Markdown 引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
- */
-export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
-  if (item.kind === 'user') {
-    return (
+/** 移动端 Task 图片全屏预览 Lightbox（支持点击背景、按钮与 Esc 关闭）。 */
+export function MobileChatLightbox({
+  lightbox,
+  onClose,
+}: {
+  lightbox: { url: string; path: string } | null
+  onClose: () => void
+}): ReactNode {
+  const lightboxRef = useRef<HTMLDivElement>(null)
+  const scopedOverlayContainer = usePreviewOverlayContainer()
+
+  useEffect(() => {
+    if (lightbox === null) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (
+        e.key !== 'Escape' ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        !isTopOverlayLayer(lightboxRef.current)
+      ) {
+        return
+      }
+      e.preventDefault()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [lightbox, onClose])
+
+  if (lightbox === null) return null
+  return (
+    <OverlayPortal container={scopedOverlayContainer}>
       <div
-        style={{
-          marginBottom: 10,
-          marginLeft: 32,
-          padding: '10px 12px',
-          borderRadius: 12,
-          background: 'var(--accent, #3b82f6)',
-          color: '#fff',
-          fontSize: 14,
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-        }}
+        ref={lightboxRef}
+        className="m-lightbox-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label="图片预览"
+        data-testid="mobile-chat-lightbox"
+        data-overlay-layer="true"
+        onClick={onClose}
       >
-        {item.text}
+        <div className="m-lightbox-box" onClick={e => e.stopPropagation()}>
+          <div className="m-lightbox-bar">
+            <span className="m-lightbox-path">{lightbox.path}</span>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="mobile-chat-lightbox-close"
+              onClick={onClose}
+            >
+              关闭
+            </button>
+          </div>
+          <img src={lightbox.url} alt={lightbox.path} className="m-lightbox-img" />
+        </div>
+      </div>
+    </OverlayPortal>
+  )
+}
+
+function MobileUserImage({
+  attachment,
+  loadImage,
+  onPreview,
+}: {
+  attachment: ChatAttachment
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onPreview?: (url: string, path: string) => void
+}): ReactNode {
+  const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const name = attachment.path.split('/').pop() ?? attachment.path
+
+  useEffect(() => {
+    if (loadImage === undefined) return
+    let alive = true
+    setFailed(false)
+    loadImage(attachment.path, attachment.mimeType ?? 'image/png').then(
+      next => {
+        if (alive) setUrl(next)
+      },
+      () => {
+        if (alive) setFailed(true)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [attachment.path, attachment.mimeType, loadImage])
+
+  if (url === null) {
+    return (
+      <span
+        className={`cimage${failed ? ' error' : ' uploading'}`}
+        title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}
+      >
+        <Icon name="image" />
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      className="cimage clickable"
+      title={`预览原图：${attachment.path}`}
+      onClick={() => onPreview?.(url, attachment.path)}
+    >
+      <img src={url} alt={name} />
+    </button>
+  )
+}
+
+export interface MobileChatMessageItemProps {
+  item: ChatItem
+  deviceId?: string
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onPreviewImage?: (url: string, path: string) => void
+}
+
+/**
+ * 移动端 Task/Chat 单条消息渲染（支持用户图片缩略图与全屏预览、Markdown 图片与引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
+ */
+export function MobileChatMessageItem({
+  item,
+  deviceId,
+  loadImage,
+  onPreviewImage,
+}: MobileChatMessageItemProps): ReactNode {
+  if (item.kind === 'user') {
+    const imgs = (item.attachments ?? []).filter(a => a.kind === 'image')
+    const hasText = item.text.trim().length > 0
+    return (
+      <div className="cmsg user m-chat-user" data-testid="mobile-user-msg">
+        {imgs.length > 0 ? (
+          <div className="cimages">
+            {imgs.map((att, idx) => (
+              <MobileUserImage
+                key={`${att.path}-${idx}`}
+                attachment={att}
+                {...(loadImage !== undefined ? { loadImage } : {})}
+                {...(onPreviewImage !== undefined ? { onPreview: onPreviewImage } : {})}
+              />
+            ))}
+          </div>
+        ) : null}
+        {hasText ? <div className="m-chat-user-bubble">{item.text}</div> : null}
       </div>
     )
   }
@@ -59,7 +190,11 @@ export function MobileChatMessageItem({ item }: { item: ChatItem }): ReactNode {
           overflowWrap: 'anywhere',
         }}
       >
-        <MarkdownView text={item.text} />
+        <MarkdownView
+          text={item.text}
+          {...(deviceId !== undefined ? { imageCacheScope: deviceId } : {})}
+          {...(loadImage !== undefined ? { loadImage } : {})}
+        />
       </div>
     )
   }

@@ -7,12 +7,16 @@ import {
   type DeviceSummary,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
+  type HostAgentTranscriptEntry,
   type Project,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
+import { resetChatImagePreviews } from '../components/chat/chatImages'
 import type { UiConnection } from '../conn/UiConnection'
 import { botDraftKey, writeChatDraft } from '../state/persistence'
 import { MobileShell } from './MobileShell'
@@ -87,14 +91,19 @@ function makeSummary(botId: string): HostAgentSummary {
 }
 
 function createMockConnection(options?: {
-  entriesByBot?: Record<string, { seq: number; kind: 'user' | 'assistant'; text: string; at: number }[]>
+  entriesByBot?: Record<string, HostAgentTranscriptEntry[]>
   ideasByBot?: Record<string, BotIdeaItem[]>
+  activeTasksByBot?: Record<string, HostAgentTaskDigest[]>
+  triggersByBot?: Record<string, TaskTriggerRecord[]>
 }) {
   const ideasStore: Record<string, BotIdeaItem[]> = {
     'bot-alpha': [...(options?.ideasByBot?.['bot-alpha'] ?? [])],
     'bot-beta': [...(options?.ideasByBot?.['bot-beta'] ?? [])],
   }
   const sendBot = vi.fn(async () => ({ hostId: 'bot-alpha', seq: 99 }))
+  const retryBot = vi.fn(async () => ({ hostId: 'bot-alpha', seq: 100 }))
+  const interruptChat = vi.fn(async () => undefined)
+  const readFileBytes = vi.fn(async () => new Uint8Array([137, 80, 78, 71]))
   const upsertIdea = vi.fn(async (botId: string, payload: Record<string, unknown>) => {
     const idea: BotIdeaItem = {
       id: `idea-${Date.now()}`,
@@ -129,15 +138,17 @@ function createMockConnection(options?: {
     subscribe: vi.fn(() => () => undefined),
     subscribeChat: vi.fn(async () => undefined),
     unsubscribeChat: vi.fn(async () => undefined),
+    interruptChat,
+    readFileBytes,
     bot: {
       listSummaries: vi.fn(async () => ({ summaries: {} })),
       get: vi.fn(async (botId: string) => ({
         summary: makeSummary(botId),
         board: {
-          activeTasks: [],
+          activeTasks: options?.activeTasksByBot?.[botId] ?? [],
           pendingDecisions: [],
           pendingTaskConfirmations: [],
-          activeTriggersCount: 0,
+          activeTriggersCount: (options?.triggersByBot?.[botId] ?? []).length,
         },
         models: [],
         memory: '',
@@ -154,9 +165,14 @@ function createMockConnection(options?: {
       unsubscribe: vi.fn(async () => undefined),
       history: vi.fn(async (botId: string) => ({ hostId: botId, entries: [], hasMore: false })),
       send: sendBot,
+      retry: retryBot,
       abort: vi.fn(async () => undefined),
       listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
-      listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [] })),
+      listTriggers: vi.fn(async (botId: string) => ({
+        triggers: options?.triggersByBot?.[botId] ?? [],
+        recentRuns: [],
+      })),
+      cancelTrigger: vi.fn(async () => ({ ok: true })),
       listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
       ideas: {
         list: vi.fn(async (botId: string) => ({
@@ -173,11 +189,12 @@ function createMockConnection(options?: {
     },
   } as unknown as UiConnection
 
-  return { conn, sendBot, upsertIdea, promoteToTask }
+  return { conn, sendBot, retryBot, interruptChat, readFileBytes, upsertIdea, promoteToTask }
 }
 
 afterEach(() => {
   cleanup()
+  resetChatImagePreviews()
   localStorage.clear()
   delete window.__STARHIVE_ANDROID__
 })
@@ -246,7 +263,8 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
           {
             seq: 1,
             kind: 'assistant',
-            at: Date.now(),
+            origin: 'user',
+            at: new Date().toISOString(),
             text: '请交由巡检助手处理：\n```forward bot:bot-beta\n检查线上 502 日志\n```',
           },
         ],
@@ -416,6 +434,319 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     })
     expect(screen.queryByTestId('mobile-bot-switcher-sheet')).toBeNull()
     expect(backHandler).toBeNull()
+  })
+
+  it('AC-1: Bot 对话渲染用户带图/纯图缩略图与 Markdown 图片，点击可靠弹出并关闭 Lightbox', async () => {
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:mobile-bot-img'),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => undefined),
+    })
+    try {
+      const { conn, readFileBytes } = createMockConnection({
+        entriesByBot: {
+          'bot-alpha': [
+            {
+              seq: 1,
+              kind: 'user',
+              at: '2026-12-18T00:00:00Z',
+              text: '请帮我分析这张截图',
+              attachments: [
+                {
+                  kind: 'image',
+                  path: '/Users/dev/.cache/starhive/chat-images/bot-alpha/with-text.png',
+                  mimeType: 'image/png',
+                },
+              ],
+            },
+            {
+              seq: 2,
+              kind: 'user',
+              at: '2026-12-18T00:00:01Z',
+              text: '',
+              attachments: [
+                {
+                  kind: 'image',
+                  path: '/Users/dev/.cache/starhive/chat-images/bot-alpha/image-only.png',
+                  mimeType: 'image/png',
+                },
+              ],
+            },
+            {
+              seq: 3,
+              kind: 'assistant',
+              origin: 'user',
+              at: '2026-12-18T00:00:02Z',
+              text: '架构对比如下：\n\n![架构图](/Users/dev/arch.png)',
+            },
+          ],
+        },
+      })
+
+      render(
+        <MobileShell
+          api={{} as ApiClient}
+          connection={conn}
+          connectionPhase="open"
+          gatewayInfo={undefined}
+          devices={[DEV]}
+          projects={[PROJ]}
+          chatsByDevice={{}}
+          sessionsByDevice={{}}
+          bots={[BOT_A]}
+          botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+          offlineBotIds={new Set()}
+          canWrite
+          now={Date.now()}
+          onCreateShell={vi.fn()}
+          onRefreshChats={vi.fn()}
+          onToast={vi.fn()}
+          onLogout={vi.fn()}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+      fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+
+      const imgWithText = await screen.findByAltText('with-text.png')
+      const imgOnly = await screen.findByAltText('image-only.png')
+      expect(imgWithText).toHaveAttribute('src', 'blob:mobile-bot-img')
+      expect(imgOnly).toHaveAttribute('src', 'blob:mobile-bot-img')
+
+      // 纯图消息不渲染空白气泡
+      const pureImgEntry = imgOnly.closest('[data-entry-seq="2"]')
+      expect(pureImgEntry?.querySelector('.cbubble')).toBeNull()
+
+      // MarkdownView 传入了 loadImage 并触发加载 /Users/dev/arch.png
+      await waitFor(() =>
+        expect(readFileBytes).toHaveBeenCalledWith('dev-1', '/Users/dev/arch.png', expect.any(Number)),
+      )
+
+      // 点击缩略图弹出全屏 Lightbox 并可通过「关闭」与 Esc 关闭
+      fireEvent.click(imgWithText.closest('button')!)
+      const dialog = await screen.findByRole('dialog', { name: '图片预览' })
+      expect(dialog).toBeInTheDocument()
+      fireEvent.click(dialog.querySelector('button')!)
+      expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+
+      fireEvent.click(imgOnly.closest('button')!)
+      expect(await screen.findByRole('dialog', { name: '图片预览' })).toBeInTheDocument()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreate })
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevoke })
+    }
+  })
+
+  it('AC-2: Bot 对话完整渲染思考/工具/派发任务跳转/Trigger/回复引用/错误重试与停止继续横幅', async () => {
+    const activeTask: HostAgentTaskDigest = {
+      chatId: 'task-dispatch-1',
+      deviceId: 'dev-1',
+      projectPath: '/Users/dev/starhive',
+      title: '修复移动端图片预览',
+      engine: 'agy',
+      turnState: 'running',
+      updatedAt: '2026-12-18T00:00:05Z',
+    }
+    const trigger: TaskTriggerRecord = {
+      id: 'trg-1',
+      name: '完成后汇报',
+      status: 'pending',
+      when: {
+        kind: 'task_event',
+        target: { chatId: 'task-dispatch-1', deviceId: 'dev-1' },
+        on: ['completed'],
+      },
+      then: {
+        kind: 'wake_bot',
+        instruction: '汇总任务结果',
+        severity: 'high',
+        includeSourceContext: true,
+      },
+      createdAt: '2026-12-18T00:00:03Z',
+      updatedAt: '2026-12-18T00:00:03Z',
+      expiresAt: '2026-12-19T00:00:03Z',
+      onExpire: 'wake_bot',
+      category: 'host',
+      chainId: 'chn-1',
+      chainDepth: 0,
+      createdOrigin: 'user',
+    }
+    const entries: HostAgentTranscriptEntry[] = [
+      {
+        seq: 1,
+        kind: 'assistant',
+        origin: 'user',
+        at: '2026-12-18T00:00:02Z',
+        reasoning: '先检查当前分支并派发修复任务',
+        toolCalls: [
+          {
+            callId: 'tc-reg-1',
+            name: 'list_tasks',
+            inputJson: '{}',
+            outputText: JSON.stringify({ tasks: [] }),
+            isError: false,
+          },
+          {
+            callId: 'tc-del-1',
+            name: 'dispatch_task',
+            inputJson: JSON.stringify({ projectPath: '/Users/dev/starhive', title: '修复移动端图片预览' }),
+            outputText: JSON.stringify({
+              chatId: 'task-dispatch-1',
+              projectPath: '/Users/dev/starhive',
+              title: '修复移动端图片预览',
+            }),
+            isError: false,
+          },
+          {
+            callId: 'tc-trg-1',
+            name: 'upsert_task_trigger',
+            inputJson: JSON.stringify({
+              targetChatId: 'task-dispatch-1',
+              events: ['turn_completed'],
+              action: { kind: 'notify_host', message: '汇总任务结果' },
+            }),
+            outputText: JSON.stringify({
+              trigger: { id: 'trg-1', name: '完成后汇报', status: 'pending' },
+            }),
+            isError: false,
+          },
+        ],
+        text: '已派发任务并挂载触发器。',
+      },
+      {
+        seq: 2,
+        kind: 'user',
+        at: '2026-12-18T00:00:04Z',
+        text: '收到，帮我跟进',
+        replyTo: {
+          replyToSeq: 1,
+          quotedExcerpt: '已派发任务并挂载触发器。',
+          quotedRole: 'assistant',
+        },
+      },
+      {
+        seq: 3,
+        kind: 'error',
+        at: '2026-12-18T00:00:06Z',
+        message: '上游模型连接超时',
+        sideEffects: false,
+      },
+    ]
+
+    const { conn, sendBot, retryBot } = createMockConnection({
+      entriesByBot: { 'bot-alpha': entries },
+      activeTasksByBot: { 'bot-alpha': [activeTask] },
+      triggersByBot: { 'bot-alpha': [trigger] },
+    })
+
+    const { rerender } = render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+
+    // 思考过程、控制面工具、Trigger 卡片、引用定位、错误重试均渲染
+    expect(await screen.findByText('思考过程')).toBeInTheDocument()
+    expect(screen.getByTestId('host-tool-work-block')).toBeInTheDocument()
+    expect(screen.getByTestId('task-trigger-card-trg-1')).toBeInTheDocument()
+    expect(screen.getByTestId('host-quote-ref-2')).toBeInTheDocument()
+    expect(screen.getByTestId('host-agent-error-3')).toHaveTextContent('上游模型连接超时')
+
+    // 点击重试调用 retryFailedTurn -> bot.retry
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(retryBot).toHaveBeenCalledWith('bot-alpha'))
+
+    // 点击回复按钮展示输入框上方引用条，发送时透传 replyTo
+    fireEvent.click(screen.getByTestId('host-reply-btn-1'))
+    expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('回复 #1')
+    fireEvent.change(screen.getByTestId('mobile-bot-composer-input'), { target: { value: '请补充截图' } })
+    fireEvent.click(screen.getByTestId('mobile-bot-send-btn'))
+    await waitFor(() =>
+      expect(sendBot).toHaveBeenCalledWith(
+        'bot-alpha',
+        '请补充截图',
+        undefined,
+        expect.objectContaining({ replyToSeq: 1 }),
+        undefined,
+      ),
+    )
+
+    // 点击派发任务卡片的「打开任务」切入 MobileChatPage
+    const openTaskBtns = screen.getAllByRole('button', { name: '打开任务' })
+    expect(openTaskBtns.length).toBeGreaterThan(0)
+    fireEvent.click(openTaskBtns[0]!)
+    expect(await screen.findByTestId('mobile-chat-page')).toBeInTheDocument()
+
+    // 返回并验证停止/继续横幅（切换至带 stopKind 的 Beta Bot）
+    fireEvent.click(screen.getByTestId('mobile-chat-back-btn'))
+    const stopConn = createMockConnection({
+      entriesByBot: {
+        'bot-beta': [
+          {
+            seq: 1,
+            kind: 'assistant',
+            origin: 'user',
+            at: '2026-12-18T00:00:10Z',
+            text: '已达到最大步数限制',
+            stopKind: 'max_steps',
+          },
+        ],
+      },
+    })
+    rerender(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={stopConn.conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[BOT_A, BOT_B]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha'), 'bot-beta': makeSummary('bot-beta') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('mobile-bot-switcher-btn'))
+    fireEvent.click(screen.getByTestId('mobile-bot-switch-item-bot-beta'))
+    const continueBtn = await screen.findByRole('button', { name: /继续/ })
+    fireEvent.click(continueBtn)
+    await waitFor(() => expect(stopConn.sendBot).toHaveBeenCalledTimes(1))
   })
 
   it.each([

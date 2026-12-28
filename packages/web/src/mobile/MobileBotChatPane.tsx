@@ -1,52 +1,173 @@
-import { CHAT_IMAGE_MIME_TYPES } from '@starhive/protocol'
-import type { MutableRefObject, ReactNode } from 'react'
+import {
+  CHAT_IMAGE_MIME_TYPES,
+  type DeviceSummary,
+  type HostAgentReplyContext,
+  type HostAgentStopKind,
+} from '@starhive/protocol'
+import type { MutableRefObject, ReactNode, RefObject } from 'react'
 
-import { MarkdownView } from '../components/chat/MarkdownView'
+import { loadChatImagePreview, type PendingChatImage } from '../components/chat/chatImages'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
-import { Button, StatusDot } from '../ui'
+import {
+  HostAgentMessageList,
+  type HostAgentMessageListProps,
+} from '../components/hostAgent/HostAgentMessageList'
+import type { HostAgentTriggerContext } from '../components/hostAgent/HostAgentToolCalls'
+import { buildTriggerTaskTitleMap } from '../components/hostAgent/taskTriggerFormat'
+import type { HostAgentSessionState } from '../components/hostAgent/useHostAgentSession'
+import type { UiConnection } from '../conn/UiConnection'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
+import { Button } from '../ui'
+import { MobileBotComposerDock } from './MobileBotComposerDock'
 import type { HostAttentionBatchClassification } from './mobileShellHelpers'
 
 const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
-export interface MobileBotChatEntry {
-  seq: number
-  kind: string
-  text?: string
+export function buildMobileBotTriggerContext(params: {
+  session: HostAgentSessionState
+  actionDisabled: boolean
+  onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onToast: (message: string) => void
+}): HostAgentTriggerContext {
+  const { session, actionDisabled, onOpenTask, onToast } = params
+  const activeTasks = session.board?.activeTasks ?? []
+  return {
+    triggers: session.triggers,
+    recentRuns: session.triggerRecentRuns,
+    taskTitles: buildTriggerTaskTitleMap(activeTasks),
+    taskMeta: session.triggerTaskMeta,
+    disabled: actionDisabled,
+    onCancelTrigger: session.cancelTrigger,
+    onOpenTask: (chatId, targetDeviceId) => {
+      const digest = activeTasks.find(t => t.chatId === chatId)
+      if (digest !== undefined) {
+        onOpenTask(chatId, digest.projectPath, targetDeviceId ?? digest.deviceId)
+        return
+      }
+      onToast('该目标任务已归档或不在当前活跃列表中')
+    },
+  }
 }
 
-export interface MobileBotChatImage {
-  id: string
-  name: string
-  status: string
+export function buildMobileBotMessageListProps(params: {
+  title: string
+  hostDevice: DeviceSummary | undefined
+  hostDeviceId: string
+  online: boolean
+  ready: boolean
+  isRunning: boolean
+  connection: UiConnection | null
+  session: HostAgentSessionState
+  olderSentinelRef: RefObject<HTMLDivElement>
+  onTriggerLoadOlder: () => void
+  activeTaskIds: ReadonlySet<string> | undefined
+  triggerContext: HostAgentTriggerContext
+  highlightedSeq: number | null
+  onReplyToEntry: HostAgentMessageListProps['onReplyToEntry']
+  onJumpToSeq: (seq: number) => void
+  onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
+  onStopTask: (chatId: string, targetDeviceId?: string) => Promise<void>
+  onContinueTurn: (stopKind: HostAgentStopKind) => Promise<void>
+  loadImage: (path: string, mimeType: string) => Promise<string>
+}): HostAgentMessageListProps {
+  const {
+    title,
+    hostDevice,
+    hostDeviceId,
+    online,
+    ready,
+    isRunning,
+    connection,
+    session,
+    olderSentinelRef,
+    onTriggerLoadOlder,
+    activeTaskIds,
+    triggerContext,
+    highlightedSeq,
+    onReplyToEntry,
+    onJumpToSeq,
+    onOpenTask,
+    onStopTask,
+    onContinueTurn,
+    loadImage,
+  } = params
+  return {
+    title,
+    scopeKind: 'device',
+    ...(hostDevice?.home !== undefined ? { baseDir: hostDevice.home } : {}),
+    online,
+    ...(hostDevice?.hostname !== undefined ? { hostname: hostDevice.hostname } : {}),
+    deviceId: hostDeviceId,
+    unsupported: session.unsupported,
+    loading: session.loading,
+    errorMsg: session.errorMsg,
+    hasMore: session.hasMore,
+    loadingOlder: session.loadingOlder,
+    entries: session.entries,
+    isRunning,
+    ready,
+    streamingText: session.streamingText,
+    streamingReasoning: session.streamingReasoning,
+    retryStatus: session.retryStatus,
+    liveTools: session.liveTools,
+    olderSentinelRef,
+    onTriggerLoadOlder,
+    loadImage,
+    onRetryFailedTurn: () => {
+      if (ready) void session.retryFailedTurn()
+    },
+    retryingFailedTurn: session.retryingFailedTurn,
+    retryFailedTurnError: session.retryFailedTurnError,
+    onDismissError: session.clearError,
+    onOpenTask: (chatId, projectPath, targetDeviceId) => onOpenTask(chatId, projectPath, targetDeviceId),
+    ...(connection !== null ? { onStopTask } : {}),
+    ...(activeTaskIds !== undefined ? { activeTaskIds } : {}),
+    ...(session.board != null ? { activeTasks: session.board.activeTasks } : {}),
+    triggerContext,
+    highlightedSeq,
+    ...(onReplyToEntry !== undefined ? { onReplyToEntry } : {}),
+    onJumpToSeq,
+    ...(!isRunning && ready ? { onContinueTurn: stopKind => void onContinueTurn(stopKind) } : {}),
+  }
+}
+
+export function createMobileBotImageLoader(
+  connection: UiConnection | null,
+  hostDeviceId: string,
+): (path: string, mimeType: string) => Promise<string> {
+  return (path: string, mimeType: string): Promise<string> => {
+    if (connection === null) return Promise.reject(new Error('not connected'))
+    return loadChatImagePreview(connection, hostDeviceId, path, mimeType, MAX_PREVIEW_IMAGE_BYTES)
+  }
 }
 
 export interface MobileBotChatPaneProps {
   visible: boolean
   botLabel: string
-  hostName: string
   offline: boolean
   online: boolean
   canWrite: boolean
-  loading: boolean
-  hasMore: boolean
-  loadingOlder: boolean
   isRunning: boolean
   aborting: boolean
   sending: boolean
   confirmBusy: boolean
-  entries: readonly MobileBotChatEntry[]
-  streamingText: string
+  messageListProps: HostAgentMessageListProps
+  scrollRef: RefObject<HTMLDivElement>
+  onScroll: () => void
+  showJumpBottom: boolean
+  unreadCount: number
+  onJumpToBottom: () => void
   draft: string
-  images: readonly MobileBotChatImage[]
+  replyTo: HostAgentReplyContext | null
+  images: readonly PendingChatImage[]
   hasAttachments: boolean
   pendingConfirmCount: number
   confirmBatch: HostAttentionBatchClassification
-  scrollRef: MutableRefObject<HTMLDivElement | null>
   fileInputRef: MutableRefObject<HTMLInputElement | null>
   composerRef: MutableRefObject<HTMLTextAreaElement | null>
-  onLoadOlderHistory: () => void
   onConfirmRecommendedAll: () => void
   onPrefillConfirm: (prompt: string) => void
+  onCancelReply: () => void
   onAddImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
   onDraftChange: (value: string) => void
@@ -55,30 +176,30 @@ export interface MobileBotChatPaneProps {
   onSend: () => void
 }
 
-/** 移动端 Bot 工作区「💬 对话」分栏（配合 CSS `display: none` 保活滚动位置与草稿）。 */
+/** 移动端 Bot 工作区「💬 对话」分栏（复用桌面端 `HostAgentMessageList` 并配合 CSS `display: none` 保活滚动位置与草稿）。 */
 export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
   const {
     visible,
     botLabel,
-    hostName,
     offline,
     online,
     canWrite,
-    loading,
-    hasMore,
-    loadingOlder,
     isRunning,
     aborting,
     sending,
     confirmBusy,
-    entries,
-    streamingText,
+    messageListProps,
+    scrollRef,
+    onScroll,
+    showJumpBottom,
+    unreadCount,
+    onJumpToBottom,
     draft,
+    replyTo,
     images,
     hasAttachments,
     pendingConfirmCount,
     confirmBatch,
-    scrollRef,
     fileInputRef,
     composerRef,
   } = props
@@ -93,109 +214,42 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
       }}
       data-testid="mobile-bot-pane-chat"
     >
-      <div ref={scrollRef} className="m-scroll" data-testid="mobile-bot-chat-scroll">
-        {hasMore ? (
-          <div style={{ textAlign: 'center', marginBottom: 10 }}>
-            <Button size="sm" loading={loadingOlder} onClick={props.onLoadOlderHistory}>
-              加载更早消息
-            </Button>
-          </div>
-        ) : null}
-
-        {entries.length === 0 && !streamingText ? (
-          <div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>
-            {offline
-              ? `宿主节点（${hostName}）当前离线，可预填草稿待上线后发送。`
-              : loading
-                ? '正在同步 Bot 会话…'
-                : `与「${botLabel}」开始对话。`}
-          </div>
-        ) : (
-          entries.map(entry => {
-            if (entry.kind === 'user') {
-              return (
-                <div key={entry.seq} className="m-msg-user">
-                  <div className="m-msg-bubble user">{entry.text ?? ''}</div>
-                </div>
-              )
-            }
-            if (entry.kind === 'assistant') {
-              return (
-                <div key={entry.seq} className="m-msg-assistant">
-                  <div className="m-msg-bubble assistant m-md">
-                    <MarkdownView text={entry.text ?? ''} />
-                  </div>
-                </div>
-              )
-            }
-            return null
-          })
-        )}
-
-        {streamingText ? (
-          <div className="m-msg-assistant">
-            <div className="m-msg-bubble assistant m-md">
-              <MarkdownView text={streamingText} />
-            </div>
-          </div>
-        ) : null}
+      <div
+        ref={scrollRef}
+        className="m-scroll"
+        data-testid="mobile-bot-chat-scroll"
+        onScroll={onScroll}
+      >
+        <HostAgentMessageList {...messageListProps} />
       </div>
 
-      {pendingConfirmCount > 0 ? (
-        <div className="m-interaction-dock" data-testid="mobile-bot-confirm-dock">
-          <div className="m-card-row" style={{ marginBottom: 6 }}>
-            <StatusDot tone="warn" />
-            <strong style={{ fontSize: 13, flex: 1 }}>待确认事项 ({pendingConfirmCount})</strong>
-          </div>
-          {confirmBatch.blockedCount > 0 && confirmBatch.explicit.length === 0 ? (
-            <div className="muted small" data-testid="mobile-bot-confirm-blocked">
-              含污点或高危待确认项，禁止一键直发，请审阅后在下方手动回复。
-            </div>
-          ) : null}
-          <div className="m-inline-actions">
-            {confirmBatch.explicit.length > 0 && canWrite && online ? (
-              <Button
-                variant="primary"
-                size="sm"
-                data-testid="mobile-bot-confirm-all-btn"
-                loading={confirmBusy}
-                disabled={confirmBusy}
-                onClick={props.onConfirmRecommendedAll}
-              >
-                ✓ 全部按推荐确认
-                {confirmBatch.explicit.length > 1 ? ` (${confirmBatch.explicit.length})` : ''}
-              </Button>
-            ) : null}
-            {confirmBatch.prefill.length > 0 ? (
-              <Button
-                size="sm"
-                data-testid="mobile-bot-confirm-prefill-btn"
-                onClick={() => props.onPrefillConfirm(confirmBatch.prefill[0]!.action.prompt)}
-              >
-                预填确认草稿
-              </Button>
-            ) : null}
-          </div>
+      {showJumpBottom ? (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0', flexShrink: 0 }}>
+          <button
+            type="button"
+            className="m-chip"
+            data-testid="mobile-bot-scroll-bottom-btn"
+            style={{ minHeight: 30, fontSize: 12 }}
+            onClick={onJumpToBottom}
+          >
+            ↓ {unreadCount > 0 ? `${unreadCount} 条新消息` : '回到底部'}
+          </button>
         </div>
       ) : null}
 
-      {images.length > 0 ? (
-        <div className="m-attach-strip" data-testid="mobile-bot-attach-strip">
-          {images.map(img => (
-            <div key={img.id} className="m-attach-chip">
-              <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
-              <span className="m-attach-name">{img.name}</span>
-              <button
-                type="button"
-                aria-label="移除附件"
-                onClick={() => props.onRemoveImage(img.id)}
-              >
-                ×
-              </button>
-            </div>
-          ))}
-        </div>
-      ) : null}
+      <MobileBotComposerDock
+        pendingConfirmCount={pendingConfirmCount}
+        confirmBatch={confirmBatch}
+        canWrite={canWrite}
+        online={online}
+        confirmBusy={confirmBusy}
+        replyTo={replyTo}
+        images={images}
+        onConfirmRecommendedAll={props.onConfirmRecommendedAll}
+        onPrefillConfirm={props.onPrefillConfirm}
+        onCancelReply={props.onCancelReply}
+        onRemoveImage={props.onRemoveImage}
+      />
 
       <div className="m-composer">
         <input
