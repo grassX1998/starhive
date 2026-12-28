@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BotRpcClient } from '../../../conn/botClient'
 import type { ConnectionEvent } from '../../../conn/types'
+import { useVisibilityRefresh } from '../../../hooks/useVisibilityRefresh'
 
 /** LRU 最多保活的已打开自举页数量。 */
 export const BOT_UI_MAX_MOUNTED_PAGES = 3
@@ -320,12 +321,20 @@ export function useBotUiPages(
     setBundleErrors({})
   }, [botId])
 
+  useVisibilityRefresh(connection != null && Boolean(botId) && ready, () => {
+    void refreshPages()
+  })
+
   useEffect(() => {
     if (connection == null || !botId || !ready) return
 
     void refreshPages()
 
     return connection.subscribe(event => {
+      if (event.type === 'state' && event.state === 'open') {
+        void refreshPages()
+        return
+      }
       if (event.type !== 'bot-event' || event.botId !== botId) return
 
       if (event.event.type === 'ui_pages_changed') {

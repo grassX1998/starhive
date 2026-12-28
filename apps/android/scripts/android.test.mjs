@@ -657,10 +657,15 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(proxyKt).toContain('orderCandidateNodes(')
     expect(proxyKt).toContain('resolveClientForNode(')
     expect(proxyKt).toContain('tsnetController?.stopAndWipeState()')
+    expect(proxyKt).toContain('fun cancelActiveWebSockets()')
+
+    const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
+    expect(cryptoKt).toContain('pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)')
 
     const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
     expect(mainKt).toContain('ConnectivityManager.NetworkCallback')
-    expect(mainKt).toContain('tsnetController.rebind()')
+    expect(mainKt).toContain('tsnetController.rebind(onComplete = finishResume)')
+    expect(mainKt).toContain('proxyServer.cancelActiveWebSockets()')
     expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
     expect(mainKt).toContain('TsnetController(vault, applicationContext)')
 

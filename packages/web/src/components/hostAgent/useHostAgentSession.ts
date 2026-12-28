@@ -17,12 +17,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
+import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
 import {
+  HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS,
+  appendLiveToolStart,
   applyBoardToSummary,
   applyCancelledTriggers,
+  isHostAgentTransientError,
   isHostAgentUnsupportedError,
+  markLiveToolEnded,
+  mergeEntriesAfterEpoch,
   mergeEntriesBySeq,
   normalizeHostPath,
+  resolveRetryFailedTurnMessage,
   sameHostScope,
   scopeKeyOf,
   type ActiveToolStatus,
@@ -90,6 +97,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const clearingRef = useRef(false)
   const retryingFailedRef = useRef(false)
   const contextStartSeqRef = useRef(0)
+  const transientRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const transientRetryAttemptRef = useRef(0)
+
+  const clearTransientRetry = useCallback(() => {
+    if (transientRetryTimerRef.current !== null) {
+      clearTimeout(transientRetryTimerRef.current)
+      transientRetryTimerRef.current = null
+    }
+  }, [])
 
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
@@ -112,6 +128,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
 
   // 切换设备或项目作用域时：优先命中 SWR 缓存秒开，未命中则清空上一作用域现场防止串台闪烁
   useEffect(() => {
+    clearTransientRetry()
+    transientRetryAttemptRef.current = 0
     const cached = readCachedHostAgent(connection, scopeKey)
     loadSeqRef.current += 1
     metaLoadedKeyRef.current = null
@@ -147,16 +165,21 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     })
   }, [connection, scopeKey, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
-  // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅，防止订阅泄漏
+  // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅并清理瞬态重试定时器
   useEffect(() => {
-    if (!enabled) setLoading(false)
+    if (!enabled) {
+      setLoading(false)
+      clearTransientRetry()
+      transientRetryAttemptRef.current = 0
+    }
     return () => {
+      clearTransientRetry()
       const sub = subscribedRef.current
       if (sub === null) return
       subscribedRef.current = null
       void sub.conn.hostAgent?.unsubscribe?.(sub.deviceId, sub.hostId).catch(() => undefined)
     }
-  }, [connection, deviceId, scopeKey, enabled])
+  }, [connection, deviceId, scopeKey, enabled, clearTransientRetry])
 
   const reloadAll = useCallback(
     async (opts: { clearStream?: boolean; fetchMeta?: boolean; full?: boolean } = {}) => {
@@ -216,15 +239,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         const serverStartSeq = subRes.summary.contextStartSeq ?? 0
         contextStartSeqRef.current = serverStartSeq
         const epochAdvanced = serverStartSeq > prevStartSeq
-        if (isInitial || epochAdvanced) {
-          setHasMore(subRes.hasMore === true)
-        }
-        setEntries(prev => {
-          const validIncoming = subRes.entries.filter(item => item.seq > serverStartSeq)
-          if (epochAdvanced) return validIncoming
-          const validPrev = prev.filter(item => item.seq > serverStartSeq)
-          return mergeEntriesBySeq(validPrev, validIncoming)
-        })
+        if (isInitial || epochAdvanced) setHasMore(subRes.hasMore === true)
+        setEntries(prev => mergeEntriesAfterEpoch(prev, subRes.entries, serverStartSeq, epochAdvanced))
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
         if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
@@ -234,13 +250,27 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setTriggersLoaded(true)
         }
         if (opts.clearStream || subRes.summary.turnState !== 'running') resetStreamUi()
+        transientRetryAttemptRef.current = 0
+        clearTransientRetry()
       } catch (err) {
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         if (isHostAgentUnsupportedError(err)) {
+          transientRetryAttemptRef.current = 0
+          clearTransientRetry()
           setUnsupported(true)
           setErrorMsg(null)
         } else {
           setErrorMsg(err instanceof Error ? err.message : String(err))
+          const retryIdx = transientRetryAttemptRef.current
+          if (isHostAgentTransientError(err) && retryIdx < HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS.length) {
+            transientRetryAttemptRef.current = retryIdx + 1
+            clearTransientRetry()
+            transientRetryTimerRef.current = setTimeout(() => {
+              transientRetryTimerRef.current = null
+              if (activeKeyRef.current !== reqKey) return
+              void reloadAll({ clearStream: opts.clearStream === true })
+            }, HOST_AGENT_TRANSIENT_RETRY_DELAYS_MS[retryIdx])
+          }
         }
       } finally {
         if (loadSeqRef.current === reqSeq && activeKeyRef.current === reqKey) {
@@ -248,7 +278,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         }
       }
     },
-    [enabled, connection, deviceId, scopeKey],
+    [enabled, connection, deviceId, scopeKey, clearTransientRetry, resetStreamUi],
   )
 
   const loadOlderHistory = useCallback(async () => {
@@ -287,6 +317,11 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   useEffect(() => {
     void reloadAll({ clearStream: true, full: true })
   }, [reloadAll])
+
+  // 页面切回前台时做节流补拉，兜底 WS 处于半开或重连期间丢失的事件
+  useVisibilityRefresh(enabled && connection !== null && Boolean(deviceId), () => {
+    void reloadAll({ clearStream: false })
+  })
 
   // 订阅实时事件 + WS 重连增量补拉
   useEffect(() => {
@@ -332,36 +367,11 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setRetryStatus(null)
           break
         case 'tool_start':
-          setLiveTools(prev => [
-            ...prev,
-            {
-              callId: payload.callId,
-              name: payload.name,
-              inputJson: payload.inputJson,
-              done: false,
-              startedAt: Date.now(),
-              ...(payload.autoHandled === true ? { autoHandled: true } : {}),
-            },
-          ])
+          setLiveTools(prev => appendLiveToolStart(prev, payload))
           setRetryStatus(null)
           break
         case 'tool_end':
-          setLiveTools(prev =>
-            prev.map(t =>
-              t.callId === payload.callId
-                ? {
-                    ...t,
-                    done: true,
-                    outputText: payload.outputText,
-                    ...(t.startedAt !== undefined
-                      ? { durationMs: Math.max(0, Date.now() - t.startedAt) }
-                      : {}),
-                    ...(payload.isError ? { isError: true } : {}),
-                    ...(payload.autoHandled === true ? { autoHandled: true } : {}),
-                  }
-                : t,
-            ),
-          )
+          setLiveTools(prev => markLiveToolEnded(prev, payload))
           break
         case 'entry_appended':
           if (payload.entry.seq > contextStartSeqRef.current) {
@@ -542,16 +552,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       await connection.hostAgent.retry(deviceId, scopeRef.current)
     } catch (err) {
       if (activeKeyRef.current === originKey) {
-        const msg = err instanceof Error ? err.message : String(err)
-        const errCode =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? (err as { code?: unknown }).code
-            : undefined
-        setRetryFailedTurnError(
-          errCode === 'UNSUPPORTED_BY_DEVICE' || msg.includes('UNSUPPORTED_BY_DEVICE')
-            ? '设备 broker 版本过旧，不支持重试'
-            : msg,
-        )
+        setRetryFailedTurnError(resolveRetryFailedTurnMessage(err))
       }
     } finally {
       if (activeKeyRef.current === originKey) {
@@ -592,11 +593,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         return true
       } catch {
         onToast(
-          op === 'cancel'
-            ? CHAT_UI.queueCancelFailed
-            : op === 'steer'
-              ? CHAT_UI.queueSteerFailed
-              : CHAT_UI.queueEditFailed,
+          op === 'cancel' ? CHAT_UI.queueCancelFailed : op === 'steer' ? CHAT_UI.queueSteerFailed : CHAT_UI.queueEditFailed,
         )
         return false
       }

@@ -81,7 +81,7 @@ export interface MobileShellProps {
  * - 底部 3-Tab（待办 / 助手 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由（任务已整合进助手详情页 3-Tab）；
  * - 严格按优先级消费 Android 返回键：
  *   `关闭 Bottom Sheet / 弹窗 → 收起软键盘 → 全屏二级详情页退栈 → 切回待办首页 → 2 秒内双击退出`；
- * - 顶部 2px 细条重连指示器，前后台切回仅在 `idle` 态安全唤醒重连。
+ * - 顶部 2px 细条重连指示器，前后台切回通过 `handleForegroundResume()` 探活或立刻重连。
  */
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
@@ -134,15 +134,12 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     })
   }, [bridge, popRoute])
 
-  // 前后台切回静默重连（仅在 idle 状态触发，避免并发孤儿 socket）
+  // 前后台切回：reconnecting 清退避立刻重连，open 态轻量探活并在半开僵尸态踢断重连
   const connRef = useRef(props.connection)
   connRef.current = props.connection
   useEffect(() => {
     return bridge.onAppResume(() => {
-      const conn = connRef.current
-      if (conn && conn.state === 'idle') {
-        conn.connect()
-      }
+      connRef.current?.handleForegroundResume()
     })
   }, [bridge])
 
