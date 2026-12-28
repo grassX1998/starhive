@@ -41,6 +41,7 @@ import {
   buildMobileBotTriggerContext,
   createMobileBotImageLoader,
   MobileBotChatPane,
+  useMobileBotNotificationFocus,
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { classifyHostAttentionBatchAction } from './MobileInboxView'
@@ -67,6 +68,9 @@ export interface MobileBotWorkspaceProps {
   now?: number
   fallbackConfirmations?: readonly HostAgentTaskConfirmation[]
   initialPrefillPrompt?: string
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusNonce?: number
   pendingForwardPrefill?: PendingBotForward | null
   onConsumeForwardPrefill?: (seq: number) => void
   ideaRefreshNonce?: number
@@ -237,38 +241,32 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     return { botScopedChatsByDevice: scoped, taskStats: summarizeMobileBotTasks(scoped) }
   }, [allBots, bot, props.chatsByDevice, session.board?.activeTasks])
 
-  const effectiveConfirmations = useMemo(() => {
-    if (session.board != null) return session.board.pendingTaskConfirmations ?? []
-    return props.fallbackConfirmations ?? []
-  }, [props.fallbackConfirmations, session.board])
-
-  const confirmBatch = useMemo(
-    () => classifyHostAttentionBatchAction(effectiveConfirmations),
-    [effectiveConfirmations],
+  const effectiveConfirmations = useMemo(
+    () => (session.board != null ? (session.board.pendingTaskConfirmations ?? []) : (props.fallbackConfirmations ?? [])),
+    [props.fallbackConfirmations, session.board],
   )
-  const pendingConfirmCount =
-    confirmBatch.explicit.length + confirmBatch.prefill.length + confirmBatch.blockedCount
+  const openChatPane = useCallback(() => setPane('chat'), [])
+  useMobileBotNotificationFocus({
+    ...(props.focusReportSeq !== undefined ? { focusReportSeq: props.focusReportSeq } : {}),
+    ...(props.focusConfirmationId !== undefined ? { focusConfirmationId: props.focusConfirmationId } : {}),
+    ...(props.focusNonce !== undefined ? { focusNonce: props.focusNonce } : {}),
+    loading: session.loading, entries: session.entries, confirmations: effectiveConfirmations,
+    onOpenChatPane: openChatPane, onJumpToSeq: reply.jumpToSeq,
+  })
 
+  const confirmBatch = useMemo(() => classifyHostAttentionBatchAction(effectiveConfirmations), [effectiveConfirmations])
+  const pendingConfirmCount = confirmBatch.explicit.length + confirmBatch.prefill.length + confirmBatch.blockedCount
   const isRunning = online && session.summary?.turnState === 'running'
   const ready = online && props.canWrite
   const actionDisabled = !ready || session.loading || session.busyAction || session.unsupported
-  const hasContextToClear =
-    session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+  const hasContextToClear = session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
 
   const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
     () => (session.board != null ? new Set(session.board.activeTasks.map(t => t.chatId)) : undefined),
     [session.board],
   )
-
   const triggerContext = useMemo(
-    () =>
-      buildMobileBotTriggerContext({
-        session,
-        hostDeviceId,
-        actionDisabled,
-        onOpenTask: props.onOpenTask,
-        onToast,
-      }),
+    () => buildMobileBotTriggerContext({ session, hostDeviceId, actionDisabled, onOpenTask: props.onOpenTask, onToast }),
     [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
   )
 

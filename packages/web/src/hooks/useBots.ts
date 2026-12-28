@@ -6,6 +6,7 @@ import {
   type BotDefinition,
   type BotUpsertInput,
   type HostAgentSummary,
+  type HostAgentTaskConfirmation,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -17,6 +18,8 @@ export interface UseBotsResult {
   bots: BotDefinition[]
   summaries: Record<string, HostAgentSummary>
   offlineBotIds: ReadonlySet<string>
+  confirmationsByBotId: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
+  confirmationsReady: boolean
   loading: boolean
   loaded: boolean
   refresh: () => Promise<void>
@@ -38,16 +41,74 @@ export function useBots(
   botsRef.current = bots
   const [summaries, setSummaries] = useState<Record<string, HostAgentSummary>>({})
   const [offlineBotIds, setOfflineBotIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [confirmationsByBotId, setConfirmationsByBotId] = useState<
+    Record<string, readonly HostAgentTaskConfirmation[]>
+  >({})
+  const [confirmationsReady, setConfirmationsReady] = useState(false)
   const [loading, setLoading] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refreshSeqRef = useRef(0)
 
   const refreshSummaries = useCallback(async (conn: UiConnection | null) => {
     if (conn === null) return
+    const seq = ++refreshSeqRef.current
     try {
       const res = await conn.bot.listSummaries()
+      if (seq !== refreshSeqRef.current) return
+      const offlineSet = new Set(res.offlineBotIds)
       setSummaries(res.summaries)
-      setOfflineBotIds(new Set(res.offlineBotIds))
+      setOfflineBotIds(offlineSet)
+
+      const idsToFetch: string[] = []
+      const clearedIds: string[] = []
+      for (const [botId, summary] of Object.entries(res.summaries)) {
+        if (offlineSet.has(botId)) continue
+        if ((summary.unconfirmedTasksCount ?? 0) > 0) idsToFetch.push(botId)
+        else clearedIds.push(botId)
+      }
+
+      if (clearedIds.length > 0 || idsToFetch.length === 0) {
+        setConfirmationsByBotId(prev => {
+          let changed = false
+          const next = { ...prev }
+          for (const botId of clearedIds) {
+            if ((next[botId]?.length ?? 0) > 0) {
+              next[botId] = []
+              changed = true
+            }
+          }
+          for (const botId of Object.keys(next)) {
+            if (!(botId in res.summaries) || offlineSet.has(botId)) {
+              delete next[botId]
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        })
+      }
+
+      if (idsToFetch.length > 0 && typeof conn.bot?.get === 'function') {
+        const fetched = await Promise.all(
+          idsToFetch.map(async botId => {
+            try {
+              const detail = await conn.bot.get(botId)
+              return [botId, detail.board.pendingTaskConfirmations ?? []] as const
+            } catch {
+              return null
+            }
+          }),
+        )
+        if (seq !== refreshSeqRef.current) return
+        setConfirmationsByBotId(prev => {
+          const next = { ...prev }
+          for (const pair of fetched) {
+            if (pair !== null) next[pair[0]] = pair[1]
+          }
+          return next
+        })
+      }
+      if (seq === refreshSeqRef.current) setConfirmationsReady(true)
     } catch {
       // 旧端或离线状态静默容错
     }
@@ -86,6 +147,8 @@ export function useBots(
       setBots([])
       setSummaries({})
       setOfflineBotIds(new Set())
+      setConfirmationsByBotId({})
+      setConfirmationsReady(false)
       setLoaded(false)
       return
     }
@@ -142,18 +205,22 @@ export function useBots(
           return
         }
         if (streamEv.type === 'state_board') {
+          const knownBots = botsRef.current
+          const matchedBot = knownBots.find(b => b.id === botId)
+          const scoped = filterBotOwnedSubtasks(streamEv.board, {
+            botId,
+            botKind: matchedBot?.kind ?? inferBotKindFromId(botId),
+            ...(knownBots.length > 0
+              ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(knownBots) }
+              : {}),
+          })
+          setConfirmationsByBotId(prev => ({
+            ...prev,
+            [botId]: scoped.confirmations,
+          }))
           setSummaries(prev => {
             const cur = prev[botId]
             if (cur === undefined) return prev
-            const knownBots = botsRef.current
-            const matchedBot = knownBots.find(b => b.id === botId)
-            const scoped = filterBotOwnedSubtasks(streamEv.board, {
-              botId,
-              botKind: matchedBot?.kind ?? inferBotKindFromId(botId),
-              ...(knownBots.length > 0
-                ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(knownBots) }
-                : {}),
-            })
             const counts = summarizeBotBoardCounts(scoped)
             return {
               ...prev,
@@ -221,6 +288,12 @@ export function useBots(
         delete next[botId]
         return next
       })
+      setConfirmationsByBotId(prev => {
+        if (!(botId in prev)) return prev
+        const next = { ...prev }
+        delete next[botId]
+        return next
+      })
       return res.bot
     },
     [api],
@@ -230,6 +303,8 @@ export function useBots(
     bots,
     summaries,
     offlineBotIds,
+    confirmationsByBotId,
+    confirmationsReady,
     loading,
     loaded,
     refresh,

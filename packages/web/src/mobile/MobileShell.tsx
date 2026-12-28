@@ -17,7 +17,7 @@ import { BotForwardContext, useBotForwardController } from '../components/chat/B
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
-import { getClientBridge } from '../lib/clientBridge'
+import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { chatOwnerProject, projectForCwd } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
@@ -44,7 +44,14 @@ export type MobileTab = 'inbox' | 'bots' | 'nodes'
 type MobileRoute =
   | { kind: 'tabs' }
   | { kind: 'settings' }
-  | { kind: 'bot-detail'; botId: string; prefillPrompt?: string }
+  | {
+      kind: 'bot-detail'
+      botId: string
+      prefillPrompt?: string
+      focusReportSeq?: number
+      focusConfirmationId?: string
+      focusNonce?: number
+    }
   | { kind: 'project'; project: Project }
   | { kind: 'chat'; deviceId: string; chat: ChatSummary }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
@@ -92,6 +99,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   const [quickIdeaBotId, setQuickIdeaBotId] = useState<string | undefined>(undefined)
   const [ideaRefreshNonce, setIdeaRefreshNonce] = useState(0)
   const lastBackAtRef = useRef(0)
+  const notifFocusNonceRef = useRef(0)
   const backStackApiRef = useRef<{
     register: (h: () => boolean) => () => void
     dispatch: () => boolean
@@ -250,19 +258,42 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [props, pushRoute],
   )
 
+  const handleOpenBotFromNotification = useCallback(
+    (target: Extract<DesktopNotificationTarget, { kind: 'bot' }>): void => {
+      const focusNonce = ++notifFocusNonceRef.current
+      const nextBotRoute: MobileRoute = {
+        kind: 'bot-detail',
+        botId: target.botId,
+        ...(target.reportSeq !== undefined ? { focusReportSeq: target.reportSeq } : {}),
+        ...(target.confirmationId !== undefined
+          ? { focusConfirmationId: target.confirmationId }
+          : {}),
+        focusNonce,
+      }
+      setStack(prev => {
+        const top = prev[prev.length - 1]
+        if (top?.kind === 'bot-detail' && top.botId === target.botId) {
+          return [...prev.slice(0, -1), { ...top, ...nextBotRoute }]
+        }
+        return [...prev, nextBotRoute]
+      })
+    },
+    [],
+  )
+
   // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / 设置
   useEffect(() => {
     return bridge.onNotificationClick(target => {
       if (target === undefined) return
       if (target.kind === 'bot') {
-        handleOpenBot(target.botId)
+        handleOpenBotFromNotification(target)
       } else if (target.kind === 'chat') {
         handleOpenTaskById(target.chatId)
       } else if (target.kind === 'workspace-settings') {
         handleOpenSettings()
       }
     })
-  }, [bridge, handleOpenBot, handleOpenSettings, handleOpenTaskById])
+  }, [bridge, handleOpenBotFromNotification, handleOpenSettings, handleOpenTaskById])
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
@@ -390,6 +421,15 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
                   {...(currentRoute.prefillPrompt !== undefined
                     ? { initialPrefillPrompt: currentRoute.prefillPrompt }
+                    : {})}
+                  {...(currentRoute.focusReportSeq !== undefined
+                    ? { focusReportSeq: currentRoute.focusReportSeq }
+                    : {})}
+                  {...(currentRoute.focusConfirmationId !== undefined
+                    ? { focusConfirmationId: currentRoute.focusConfirmationId }
+                    : {})}
+                  {...(currentRoute.focusNonce !== undefined
+                    ? { focusNonce: currentRoute.focusNonce }
                     : {})}
                   pendingForwardPrefill={pendingForward}
                   onConsumeForwardPrefill={consumePendingForward}

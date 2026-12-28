@@ -19,8 +19,10 @@ import org.json.JSONObject
  * the user denies `POST_NOTIFICATIONS` on Android 13+.
  */
 object LocalNotificationHelper {
-    const val CHANNEL_ID = "starhive_attention"
-    const val CHANNEL_NAME = "Starhive 待办提醒"
+    const val CHANNEL_CONFIRMATIONS_ID = "starhive_confirmations"
+    const val CHANNEL_CONFIRMATIONS_NAME = "待确认事项"
+    const val CHANNEL_DECISIONS_ID = "starhive_decisions"
+    const val CHANNEL_DECISIONS_NAME = "待审批与异常"
     const val EXTRA_NOTIFICATION_TARGET_JSON = "dev.starhive.app.EXTRA_NOTIFICATION_TARGET_JSON"
 
     private val ALLOWED_TARGET_KINDS = setOf("chat", "bot", "workspace-settings")
@@ -29,8 +31,15 @@ object LocalNotificationHelper {
         val id: String,
         val title: String,
         val body: String,
+        val channelId: String = CHANNEL_DECISIONS_ID,
         val targetJson: String?,
     )
+
+    internal fun resolveChannelId(rawChannel: String?): String = when (rawChannel?.trim()) {
+        "confirmations" -> CHANNEL_CONFIRMATIONS_ID
+        "decisions" -> CHANNEL_DECISIONS_ID
+        else -> CHANNEL_DECISIONS_ID
+    }
 
     internal fun parsePayload(argJson: String?): AttentionPayload? {
         if (argJson.isNullOrBlank()) return null
@@ -40,9 +49,24 @@ object LocalNotificationHelper {
             if (title.isEmpty()) return null
             val id = obj.optString("id").trim().ifEmpty { title }
             val body = obj.optString("body").trim()
+            val channelId = resolveChannelId(obj.optString("channel"))
             val rawTarget = obj.optJSONObject("target")
             val targetJson = sanitizeTarget(rawTarget)?.toString()
-            AttentionPayload(id = id, title = title, body = body, targetJson = targetJson)
+            AttentionPayload(
+                id = id,
+                title = title,
+                body = body,
+                channelId = channelId,
+                targetJson = targetJson,
+            )
+        }.getOrNull()
+    }
+
+    internal fun parseCancelId(argJson: String?): String? {
+        if (argJson.isNullOrBlank()) return null
+        return runCatching {
+            val id = JSONObject(argJson).optString("id").trim()
+            id.ifEmpty { null }
         }.getOrNull()
     }
 
@@ -57,6 +81,22 @@ object LocalNotificationHelper {
                     val botId = rawTarget.optString("botId").trim()
                     if (botId.isEmpty()) return null
                     put("botId", botId)
+                    val rawSeq = rawTarget.opt("reportSeq")
+                    if (rawSeq is Number) {
+                        val seqDouble = rawSeq.toDouble()
+                        val seqInt = rawSeq.toInt()
+                        if (seqInt > 0 && seqDouble == seqInt.toDouble()) {
+                            put("reportSeq", seqInt)
+                        }
+                    }
+                    val confirmationId = rawTarget.optString("confirmationId").trim()
+                    if (confirmationId.isNotEmpty() && confirmationId.length <= 128) {
+                        put("confirmationId", confirmationId)
+                    }
+                    val chatId = rawTarget.optString("chatId").trim()
+                    if (chatId.isNotEmpty() && chatId.length <= 64) {
+                        put("chatId", chatId)
+                    }
                 }
                 "chat" -> {
                     val chatId = rawTarget.optString("chatId").trim()
@@ -82,24 +122,41 @@ object LocalNotificationHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun ensureChannel(context: Context) {
+    fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            CHANNEL_NAME,
+        val confirmationsChannel = NotificationChannel(
+            CHANNEL_CONFIRMATIONS_ID,
+            CHANNEL_CONFIRMATIONS_NAME,
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Starhive 待审批、待确认与任务异常本地提醒"
+            description = "Starhive Bot 待确认任务汇报本地提醒"
         }
-        manager.createNotificationChannel(channel)
+        val decisionsChannel = NotificationChannel(
+            CHANNEL_DECISIONS_ID,
+            CHANNEL_DECISIONS_NAME,
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Starhive 待审批、Mission 决策与任务异常本地提醒"
+        }
+        manager.createNotificationChannel(confirmationsChannel)
+        manager.createNotificationChannel(decisionsChannel)
+    }
+
+    fun cancelAttentionNotification(context: Context, id: String): Boolean {
+        val trimmed = id.trim()
+        if (trimmed.isEmpty()) return false
+        return runCatching {
+            NotificationManagerCompat.from(context).cancel(notificationIdFor(trimmed))
+            true
+        }.getOrDefault(false)
     }
 
     internal fun postAttentionNotification(context: Context, payload: AttentionPayload): Boolean {
         if (!canPostNotifications(context)) return false
         return runCatching {
-            ensureChannel(context)
+            ensureChannels(context)
             val tapIntent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 if (payload.targetJson != null) {
@@ -113,7 +170,7 @@ object LocalNotificationHelper {
                 tapIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val notification = NotificationCompat.Builder(context, payload.channelId)
                 .setSmallIcon(R.drawable.ic_stat_starhive)
                 .setContentTitle(payload.title)
                 .setContentText(payload.body)

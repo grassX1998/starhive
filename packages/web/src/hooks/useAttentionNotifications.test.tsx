@@ -1,15 +1,22 @@
+import type { HostAgentTaskConfirmation } from '@starhive/protocol'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { DesktopAttentionNotificationPayload, DesktopNotificationTarget } from '../lib/clientBridge'
 import { makeDevice } from '../test/fixtures'
-import { buildAttentionNotification, useAttentionNotifications } from './useAttentionNotifications'
+import {
+  buildAttentionNotification,
+  taskConfirmationNotificationId,
+  useAttentionNotifications,
+} from './useAttentionNotifications'
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
   delete window.__STARHIVE_DESKTOP__
+  delete window.__STARHIVE_ANDROID__
+  window.localStorage.clear()
 })
 
 describe('useAttentionNotifications', () => {
@@ -196,6 +203,169 @@ describe('useAttentionNotifications', () => {
     }
     const payload = buildAttentionNotification(missionItem)
     expect(payload?.title).toBe('Mission 待决策/异常 · 发布自动化')
+    expect(payload?.channel).toBe('decisions')
     expect(payload?.target).toEqual({ kind: 'chat', projectKey: 'd-1:/repo', chatId: 'miss-1' })
+  })
+
+  it('高优待确认事项按条目级去重、首次基线与重连不重弹、新增同 Bot/新汇报必弹且消解自动撤回', () => {
+    vi.useFakeTimers()
+    const notifyAttention = vi.fn<
+      (payload: DesktopAttentionNotificationPayload) => Promise<{ notified: boolean }>
+    >(async () => ({ notified: true }))
+    const cancelAttentionNotification = vi.fn<
+      (id: string) => Promise<{ cancelled: boolean }>
+    >(async () => ({ cancelled: true }))
+    const onNotificationClick = vi.fn(() => () => undefined)
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(async () => ({
+        version: '0.160.0',
+        wsBaseUrl: 'ws://127.0.0.1:18080',
+        mode: 'paired' as const,
+      })),
+      scanQrCode: vi.fn(async () => null),
+      probeTailnet: vi.fn(async () => ({ checked: true, reachable: true })),
+      openExternal: vi.fn(async () => true),
+      checkForUpdates: vi.fn(async () => ({ status: 'idle' as const })),
+      installUpdate: vi.fn(async () => undefined),
+      notifyAttention,
+      cancelAttentionNotification,
+      onNotificationClick,
+    }
+
+    const makeConf = (overrides: Partial<HostAgentTaskConfirmation>): HostAgentTaskConfirmation => ({
+      id: 'conf-1',
+      taskRef: { chatId: 'task-1', title: '发布任务', projectPath: '/repo' },
+      category: 'pr_merge',
+      state: 'pending',
+      reportSeq: 10,
+      summary: 'PR #101 已通过 CI，请确认是否合并',
+      createdAt: '2026-12-28T01:00:00Z',
+      updatedAt: '2026-12-28T01:00:00Z',
+      ...overrides,
+    })
+
+    const initialOld = makeConf({ id: 'conf-old', taskRef: { chatId: 'task-old', title: '历史任务', projectPath: '/repo' }, reportSeq: 5 })
+    const lowPriorityPlan = makeConf({
+      id: 'conf-low',
+      taskRef: { chatId: 'task-low', title: '低危巡检', projectPath: '/repo' },
+      category: 'plan_approval',
+      severity: 'low',
+      reportSeq: 8,
+    })
+
+    const storageKey = 'test:notified-confirm-keys'
+    const baseOpts = {
+      items: [] as readonly UnifiedAttentionItem[],
+      botLabelsById: { 'bot-a': '发布管家' },
+      handleNotificationClicks: false,
+      persistStorageKey: storageKey,
+      coalesceWindowMs: 100,
+      onOpenProjectChat: vi.fn(),
+      onOpenProject: vi.fn(),
+      onOpenWorkspaceSettings: vi.fn(),
+      onToast: vi.fn(),
+    }
+
+    // 1. 移动端禁用点击监听，不与 MobileShell 冲突；confirmationsReady=false 时不弹窗
+    const { rerender, unmount } = renderHook(
+      (props: {
+        confirmationsByBotId: Record<string, readonly HostAgentTaskConfirmation[]>
+        confirmationsReady: boolean
+      }) =>
+        useAttentionNotifications({
+          ...baseOpts,
+          taskConfirmationsByBotId: props.confirmationsByBotId,
+          confirmationsReady: props.confirmationsReady,
+        }),
+      {
+        initialProps: {
+          confirmationsByBotId: { 'bot-a': [initialOld, lowPriorityPlan] },
+          confirmationsReady: false,
+        },
+      },
+    )
+    expect(onNotificationClick).not.toHaveBeenCalled()
+
+    // 2. 首次基线建仓（confirmationsReady: false -> true）静默收录历史旧项，绝不弹窗
+    rerender({
+      confirmationsByBotId: { 'bot-a': [initialOld, lowPriorityPlan] },
+      confirmationsReady: true,
+    })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(notifyAttention).not.toHaveBeenCalled()
+
+    // 3. 同一 Bot 新增高优待确认 + 低危巡检 -> 仅高优项弹出，携带 channel='confirmations' 与 reportSeq
+    const newHigh = makeConf({ id: 'conf-2', taskRef: { chatId: 'task-2', title: '重构任务', projectPath: '/repo' }, reportSeq: 12 })
+    const newLow = makeConf({
+      id: 'conf-3',
+      taskRef: { chatId: 'task-3', title: '中危巡检', projectPath: '/repo' },
+      category: 'plan_approval',
+      severity: 'medium',
+      reportSeq: 13,
+    })
+    rerender({
+      confirmationsByBotId: { 'bot-a': [initialOld, newHigh, newLow] },
+      confirmationsReady: true,
+    })
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(notifyAttention).toHaveBeenCalledTimes(1)
+    const firstSent = notifyAttention.mock.calls[0]?.[0]
+    expect(firstSent?.id).toBe(taskConfirmationNotificationId('bot-a', newHigh))
+    expect(firstSent?.id).toBe('confirm:bot-a:task-2:12')
+    expect(firstSent?.channel).toBe('confirmations')
+    expect(firstSent?.target).toEqual({
+      kind: 'bot',
+      botId: 'bot-a',
+      reportSeq: 12,
+      confirmationId: 'conf-2',
+      chatId: 'task-2',
+    })
+
+    // 4. 同一任务产生新汇报（reportSeq 12 -> 18）必弹新通知，旧通知消解自动撤回
+    const newerReport = makeConf({
+      id: 'conf-2',
+      taskRef: { chatId: 'task-2', title: '重构任务', projectPath: '/repo' },
+      reportSeq: 18,
+      summary: '已补充修复，再次请确认',
+    })
+    rerender({
+      confirmationsByBotId: { 'bot-a': [initialOld, newerReport] },
+      confirmationsReady: true,
+    })
+    expect(cancelAttentionNotification).toHaveBeenCalledWith('confirm:bot-a:task-2:12')
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(notifyAttention).toHaveBeenCalledTimes(2)
+    expect(notifyAttention.mock.calls[1]?.[0]?.id).toBe(
+      'confirm:bot-a:task-2:18',
+    )
+
+    // 5. 跨端消解（state 变为 resolved）自动撤回通知
+    rerender({
+      confirmationsByBotId: { 'bot-a': [initialOld, { ...newerReport, state: 'resolved' }] },
+      confirmationsReady: true,
+    })
+    expect(cancelAttentionNotification).toHaveBeenCalledWith('confirm:bot-a:task-2:18')
+
+    // 6. 模拟冷启动/重连重新挂载并收到包含历史项的快照 -> 持久化去重保证绝不重弹
+    unmount()
+    const remount = renderHook(() =>
+      useAttentionNotifications({
+        ...baseOpts,
+        taskConfirmationsByBotId: { 'bot-a': [initialOld, newHigh, newerReport] },
+        confirmationsReady: true,
+      }),
+    )
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(notifyAttention).toHaveBeenCalledTimes(2)
+    remount.unmount()
   })
 })
