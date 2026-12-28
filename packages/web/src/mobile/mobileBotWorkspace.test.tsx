@@ -1763,9 +1763,8 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
-    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    fireEvent.click(screen.getByTestId('mobile-rail-bot-bot-alpha'))
+    fireEvent.click(screen.getByTestId('mobile-bot-pane-toggle'))
 
     // 折叠态计数只统计待调研（backlog + promoting = 2）
     await waitFor(() => {
