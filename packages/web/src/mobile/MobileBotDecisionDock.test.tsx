@@ -308,9 +308,12 @@ describe('MobileBotDecisionDock & MobileBotWorkspace 决策确认闭环 (AC-2 / 
       />,
     )
 
-    // 顶栏状态使用 .m-appbar-status 包裹且显示「运行中」
+    // 顶栏状态使用 .m-bot-status 紧凑胶囊包裹且显示「运行中」并带 pulse 动效
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-bot-status')).toHaveTextContent('运行中')
+      const statusEl = screen.getByTestId('mobile-bot-status')
+      expect(statusEl).toHaveClass('m-bot-status', 'running')
+      expect(statusEl).toHaveTextContent('运行中')
+      expect(statusEl.querySelector('[class*="pulse"]')).not.toBeNull()
     })
 
     // session.board 已就绪且 pendingTaskConfirmations=[] 时不回退 fallbackConfirmations；

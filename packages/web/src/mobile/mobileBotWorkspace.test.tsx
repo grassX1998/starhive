@@ -1093,7 +1093,10 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
 
     fireEvent.click(screen.getByTestId('mobile-tab-bots'))
     fireEvent.click(screen.getByTestId('mobile-bot-card-bot:scn_gluttonous_trade'))
-    expect(screen.getByTestId('mobile-bot-status')).toHaveTextContent('在线')
+    const statusEl = screen.getByTestId('mobile-bot-status')
+    expect(statusEl).toHaveAttribute('aria-label', '在线')
+    expect(statusEl).toHaveTextContent('')
+    expect(screen.getByTestId('mobile-bot-switcher-btn')).toContainElement(statusEl)
 
     await waitFor(() => {
       const badge = screen.getByTestId('mobile-bot-seg-display-badge')
