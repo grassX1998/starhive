@@ -11,6 +11,7 @@ class FakeWebSocket extends EventEmitter {
   readyState = 1
   bufferedAmount = 0
   sent: unknown[] = []
+  pingCount = 0
   closed = false
 
   send(data: string | Buffer | Uint8Array): void {
@@ -21,7 +22,9 @@ class FakeWebSocket extends EventEmitter {
     }
   }
 
-  ping(): void {}
+  ping(): void {
+    this.pingCount += 1
+  }
 
   close(): void {
     this.closed = true
@@ -431,5 +434,50 @@ describe('MeshUiHub protocol feature gates & events', () => {
       }),
     )
     hub.close()
+  })
+
+  it('uses 25s heartbeat for foreground clients and 180s heartbeat for mode=bg clients', () => {
+    vi.useFakeTimers()
+    try {
+      const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger })
+      const wsFg = new FakeWebSocket()
+      const wsBg = new FakeWebSocket()
+      hub.attach(wsFg as unknown as WebSocket, ['bot.v1'])
+      hub.attach(wsBg as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
+
+      // At 25s: foreground gets pinged; background is untouched
+      vi.advanceTimersByTime(25_000)
+      expect(wsFg.pingCount).toBe(1)
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsFg.closed).toBe(false)
+      expect(wsBg.closed).toBe(false)
+
+      // Foreground replies with pong; background stays untouched through 175s
+      wsFg.emit('pong')
+      vi.advanceTimersByTime(150_000)
+      expect(wsFg.pingCount).toBe(2) // pinged at 50s, then terminated at 75s without pong
+      expect(wsFg.closed).toBe(true)
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsBg.closed).toBe(false)
+
+      // At 180s: background receives its first ping
+      vi.advanceTimersByTime(5_000)
+      expect(wsBg.pingCount).toBe(1)
+      expect(wsBg.closed).toBe(false)
+
+      // Background replies with pong -> survives next 180s cycle and gets ping #2 at 360s
+      wsBg.emit('pong')
+      vi.advanceTimersByTime(180_000)
+      expect(wsBg.pingCount).toBe(2)
+      expect(wsBg.closed).toBe(false)
+
+      // Without pong -> background connection terminated at 540s
+      vi.advanceTimersByTime(180_000)
+      expect(wsBg.closed).toBe(true)
+
+      hub.close()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

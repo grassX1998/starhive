@@ -46,7 +46,9 @@ data class TsnetProxyConfig(
 object CryptoUtils {
     const val DOMAIN_SEP_JOIN_REQUEST = "starhive.ws.v1.ns3.joinRequest\n"
     const val DOMAIN_SEP_WEB_LOGIN = "starhive.ws.v1.webLogin\n"
-    internal const val WS_PING_INTERVAL_SEC = 20L
+    internal const val WS_PING_INTERVAL_FG_SEC = 45L
+    internal const val WS_PING_INTERVAL_BG_SEC = 180L
+    internal const val WS_PING_INTERVAL_SEC = WS_PING_INTERVAL_FG_SEC
 
     /** Matches `spkiPinSchema` in `packages/protocol/src/workspaceRest.ts` (`sha256//<base64>`). */
     val SPKI_PIN_REGEX = Regex("^sha256//[A-Za-z0-9+/]{43}=?$")
@@ -331,11 +333,13 @@ object CryptoUtils {
         wsMode: Boolean = false,
         proxyConfig: TsnetProxyConfig? = null,
         connectTimeoutSec: Long = 8L,
+        wsPingIntervalSec: Long = WS_PING_INTERVAL_FG_SEC,
     ): OkHttpClient {
         require(isValidSpkiPin(expectedSpkiPin)) { "invalid SPKI pin format: $expectedSpkiPin" }
         val safeTimeout = connectTimeoutSec.coerceIn(1L, 30L)
+        val effectivePingSec = if (wsMode) wsPingIntervalSec.coerceAtLeast(0L) else 0L
         val proxyKey = proxyConfig?.cacheKey() ?: "direct"
-        val cacheKey = "${if (wsMode) "ws" else "http"}|$safeTimeout|$expectedSpkiPin|$proxyKey"
+        val cacheKey = "${if (wsMode) "ws:$effectivePingSec" else "http"}|$safeTimeout|$expectedSpkiPin|$proxyKey"
         return pinnedClientCache.computeIfAbsent(cacheKey) {
             val trustManager = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -370,8 +374,8 @@ object CryptoUtils {
                 .readTimeout(if (wsMode) 0L else 20L, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
 
-            if (wsMode) {
-                builder.pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)
+            if (wsMode && effectivePingSec > 0L) {
+                builder.pingInterval(effectivePingSec, TimeUnit.SECONDS)
             }
 
             if (proxyConfig != null) {
@@ -407,6 +411,7 @@ object CryptoUtils {
         useTsnetRoute: Boolean = false,
         fallbackProxyConfig: TsnetProxyConfig? = null,
         connectTimeoutSec: Long = 8L,
+        wsPingIntervalSec: Long = WS_PING_INTERVAL_FG_SEC,
     ): OkHttpClient {
         require(isValidSpkiPin(expectedSpkiPin)) { "invalid SPKI pin format: $expectedSpkiPin" }
         if (tlsProxyInfo == null || !tlsProxyInfo.isValid) {
@@ -415,11 +420,13 @@ object CryptoUtils {
                 wsMode = wsMode,
                 proxyConfig = if (useTsnetRoute) fallbackProxyConfig else null,
                 connectTimeoutSec = connectTimeoutSec,
+                wsPingIntervalSec = wsPingIntervalSec,
             )
         }
         val safeTimeout = connectTimeoutSec.coerceIn(1L, 30L)
+        val effectivePingSec = if (wsMode) wsPingIntervalSec.coerceAtLeast(0L) else 0L
         val route = if (useTsnetRoute) GoTlsProxyInterceptor.ROUTE_TSNET else GoTlsProxyInterceptor.ROUTE_DIRECT
-        val cacheKey = "gotls|${if (wsMode) "ws" else "http"}|$safeTimeout|$route|$expectedSpkiPin|${tlsProxyInfo.cacheKey()}"
+        val cacheKey = "gotls|${if (wsMode) "ws:$effectivePingSec" else "http"}|$safeTimeout|$route|$expectedSpkiPin|${tlsProxyInfo.cacheKey()}"
         return pinnedClientCache.computeIfAbsent(cacheKey) {
             val builder = sharedBaseClient.newBuilder()
                 .proxy(Proxy.NO_PROXY)
@@ -434,11 +441,15 @@ object CryptoUtils {
                 .connectTimeout(safeTimeout, TimeUnit.SECONDS)
                 .readTimeout(if (wsMode) 0L else (safeTimeout + 15L), TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
-            if (wsMode) {
-                builder.pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)
+            if (wsMode && effectivePingSec > 0L) {
+                builder.pingInterval(effectivePingSec, TimeUnit.SECONDS)
             }
             builder.build()
         }
+    }
+
+    fun evictIdleConnections() {
+        sharedBaseClient.connectionPool.evictAll()
     }
 
     fun clearClientCache() {

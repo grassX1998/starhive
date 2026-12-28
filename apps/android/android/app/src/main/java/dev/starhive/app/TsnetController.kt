@@ -184,6 +184,13 @@ class TsnetController(
 
     fun status(): TsnetStatus = runCatching { engine.status() }.getOrElse { TsnetStatus.stopped() }
 
+    fun isRunning(): Boolean = isNativeAvailable() && status().running
+
+    /** Evicts idle HTTP/TLS connections from the shared OkHttp pool on memory trim / backgrounding. */
+    fun closeIdleConnections() {
+        runCatching { CryptoUtils.evictIdleConnections() }
+    }
+
     fun activeProxyConfig(): TsnetProxyConfig? {
         if (!engine.isNativeAvailable()) return null
         val st = status()

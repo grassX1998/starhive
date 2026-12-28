@@ -819,12 +819,17 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(proxyKt).toContain('resolveClientForNode(')
     expect(proxyKt).toContain('tsnetController?.stopAndWipeState()')
     expect(proxyKt).toContain('fun cancelActiveWebSockets()')
+    expect(proxyKt).toContain('createElasticBoundedPool(')
+    expect(proxyKt).toContain('allowCoreThreadTimeOut(true)')
 
     const cryptoKt = readFileSync(join(kotlinDir, 'CryptoUtils.kt'), 'utf8')
-    expect(cryptoKt).toContain('pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_FG_SEC = 45L')
+    expect(cryptoKt).toContain('WS_PING_INTERVAL_BG_SEC = 180L')
+    expect(cryptoKt).toContain('pingInterval(effectivePingSec, TimeUnit.SECONDS)')
 
     const appKt = readFileSync(join(kotlinDir, 'StarhiveApplication.kt'), 'utf8')
     expect(appKt).toContain('ConnectivityManager.NetworkCallback')
+    expect(appKt).toContain('NetworkChangeFilter()')
     expect(appKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
     expect(appKt).toContain('TsnetController(vault, applicationContext)')
 
@@ -833,6 +838,15 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('tsnetController.rebind(onComplete = finishResume)')
     expect(mainKt).toContain('proxyServer.cancelActiveWebSockets()')
     expect(mainKt).toContain('tsnetController.ensureStartedFromVaultAsync()')
+    expect(mainKt).toContain('WebViewBackgroundFreezeController(')
+    expect(mainKt).toContain('__starhiveAndroidOnBackground')
+    expect(mainKt).toContain('override fun onTrimMemory(')
+    expect(mainKt).toContain('tsnetController.closeIdleConnections()')
+
+    const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
+    expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1&mode=bg')
+    expect(syncSvcBgKt).toContain('WS_PING_INTERVAL_BG_SEC')
+    expect(syncSvcBgKt).toContain('SUSPEND_OFFLINE')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
     expect(bridgeKt).toContain('mode = "embedded"')
