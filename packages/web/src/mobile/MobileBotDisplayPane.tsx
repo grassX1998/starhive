@@ -231,51 +231,104 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
       style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
       data-testid="mobile-bot-display-pane"
     >
-      <div className="m-scroll">
-        <div className="m-chips" role="tablist" aria-label="展示区子页">
-          <button
-            type="button"
-            className={`m-chip${section === 'overview' ? ' active' : ''}`}
-            data-testid="mobile-bot-pill-overview"
-            onClick={() => setSection('overview')}
-          >
-            📊 概览
-          </button>
-          <button
-            type="button"
-            className={`m-chip${section === 'ideas' ? ' active' : ''}`}
-            data-testid="mobile-bot-pill-ideas"
-            onClick={() => setSection('ideas')}
-          >
-            💡 Idea ({backlogIdeaCount})
-          </button>
-          <button
-            type="button"
-            className={`m-chip${section === 'flows' ? ' active' : ''}`}
-            data-testid="mobile-bot-pill-flows"
-            onClick={() => setSection('flows')}
-          >
-            ⚡ Flows ({unifiedFlows.length})
-          </button>
-          {pages.map(page => {
-            const tabKey: MobileBotDisplaySection = `page:${page.id}`
-            const badge = pageBadges[page.id]
-            return (
-              <button
-                key={page.id}
-                type="button"
-                className={`m-chip${section === tabKey ? ' active' : ''}`}
-                data-testid={`mobile-bot-pill-page-${page.id}`}
-                onClick={() => setSection(tabKey)}
-              >
-                <span>{page.icon ? `${page.icon} ` : '🧩 '}{page.title}</span>
-                {badge !== undefined ? <span className="m-badge">{badge}</span> : null}
-              </button>
-            )
-          })}
-        </div>
+      <div className="m-chips m-display-chips" role="tablist" aria-label="展示区子页">
+        <button
+          type="button"
+          className={`m-chip${section === 'overview' ? ' active' : ''}`}
+          data-testid="mobile-bot-pill-overview"
+          onClick={() => setSection('overview')}
+        >
+          📊 概览
+        </button>
+        <button
+          type="button"
+          className={`m-chip${section === 'ideas' ? ' active' : ''}`}
+          data-testid="mobile-bot-pill-ideas"
+          onClick={() => setSection('ideas')}
+        >
+          💡 Idea ({backlogIdeaCount})
+        </button>
+        <button
+          type="button"
+          className={`m-chip${section === 'flows' ? ' active' : ''}`}
+          data-testid="mobile-bot-pill-flows"
+          onClick={() => setSection('flows')}
+        >
+          ⚡ Flows ({unifiedFlows.length})
+        </button>
+        {pages.map(page => {
+          const tabKey: MobileBotDisplaySection = `page:${page.id}`
+          const badge = pageBadges[page.id]
+          return (
+            <button
+              key={page.id}
+              type="button"
+              className={`m-chip${section === tabKey ? ' active' : ''}`}
+              data-testid={`mobile-bot-pill-page-${page.id}`}
+              onClick={() => setSection(tabKey)}
+            >
+              <span>{page.icon ? `${page.icon} ` : '🧩 '}{page.title}</span>
+              {badge !== undefined ? <span className="m-badge">{badge}</span> : null}
+            </button>
+          )
+        })}
+      </div>
 
-        {section === 'overview' ? (
+      {activeCustomPage !== null ? (
+        <div
+          className="m-sandbox-wrap"
+          data-testid={`mobile-bot-custom-page-${activeCustomPage.id}`}
+        >
+          {bundleLoading[activeCustomPage.id] && bundles[activeCustomPage.id] === undefined ? (
+            <div className="muted small" style={{ textAlign: 'center', marginTop: 32, padding: '0 12px' }}>
+              正在加载自定义页面「{activeCustomPage.title}」…
+            </div>
+          ) : bundleErrors[activeCustomPage.id] !== undefined &&
+            bundles[activeCustomPage.id] === undefined ? (
+            <div className="m-card urgent" style={{ cursor: 'default', margin: 12, width: 'auto' }}>
+              <div className="small">加载失败：{bundleErrors[activeCustomPage.id]}</div>
+              <div className="m-inline-actions">
+                <Button
+                  size="sm"
+                  onClick={() => void loadBundle(activeCustomPage.id, { force: true })}
+                >
+                  重试
+                </Button>
+              </div>
+            </div>
+          ) : bundles[activeCustomPage.id] !== undefined ? (
+            <BotPageErrorBoundary
+              resetKey={`${bot.id}:${activeCustomPage.id}`}
+              pageId={activeCustomPage.id}
+              pageTitle={activeCustomPage.title}
+              onPrefillChat={props.onPrefillChat}
+              onBackToOverview={() => setSection('overview')}
+            >
+              <BotPageSandbox
+                bundle={bundles[activeCustomPage.id]!}
+                hostState={hostState}
+                readData={readData}
+                listProjectFiles={listProjectFiles}
+                readProjectFile={readProjectFile}
+                onPrefillChat={props.onPrefillChat}
+                onOpenTab={tabId => {
+                  if (tabId === 'overview') setSection('overview')
+                  else if (pages.some(p => p.id === tabId)) setSection(`page:${tabId}`)
+                }}
+                onOpenTask={chatId => props.onOpenTask(chatId)}
+                onRunFlow={flowId =>
+                  props.onRunFlowNow ? props.onRunFlowNow(flowId) : Promise.resolve()
+                }
+                resolveFlowName={resolveFlowName}
+                subscribeDataPush={uiPages.subscribeDataPush}
+                onBackToOverview={() => setSection('overview')}
+              />
+            </BotPageErrorBoundary>
+          ) : null}
+        </div>
+      ) : (
+        <div className="m-scroll m-display-scroll">
+          {section === 'overview' ? (
           <div data-testid="mobile-bot-section-overview">
             <div className="m-card" style={{ cursor: 'default' }}>
               <div className="m-card-row">
@@ -482,57 +535,9 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
               })
             )}
           </div>
-        ) : activeCustomPage !== null ? (
-          <div className="m-sandbox-wrap" data-testid={`mobile-bot-custom-page-${activeCustomPage.id}`}>
-            {bundleLoading[activeCustomPage.id] && bundles[activeCustomPage.id] === undefined ? (
-              <div className="muted small" style={{ textAlign: 'center', marginTop: 32 }}>
-                正在加载自定义页面「{activeCustomPage.title}」…
-              </div>
-            ) : bundleErrors[activeCustomPage.id] !== undefined &&
-              bundles[activeCustomPage.id] === undefined ? (
-              <div className="m-card urgent" style={{ cursor: 'default' }}>
-                <div className="small">加载失败：{bundleErrors[activeCustomPage.id]}</div>
-                <div className="m-inline-actions">
-                  <Button
-                    size="sm"
-                    onClick={() => void loadBundle(activeCustomPage.id, { force: true })}
-                  >
-                    重试
-                  </Button>
-                </div>
-              </div>
-            ) : bundles[activeCustomPage.id] !== undefined ? (
-              <BotPageErrorBoundary
-                resetKey={`${bot.id}:${activeCustomPage.id}`}
-                pageId={activeCustomPage.id}
-                pageTitle={activeCustomPage.title}
-                onPrefillChat={props.onPrefillChat}
-                onBackToOverview={() => setSection('overview')}
-              >
-                <BotPageSandbox
-                  bundle={bundles[activeCustomPage.id]!}
-                  hostState={hostState}
-                  readData={readData}
-                  listProjectFiles={listProjectFiles}
-                  readProjectFile={readProjectFile}
-                  onPrefillChat={props.onPrefillChat}
-                  onOpenTab={tabId => {
-                    if (tabId === 'overview') setSection('overview')
-                    else if (pages.some(p => p.id === tabId)) setSection(`page:${tabId}`)
-                  }}
-                  onOpenTask={chatId => props.onOpenTask(chatId)}
-                  onRunFlow={flowId =>
-                    props.onRunFlowNow ? props.onRunFlowNow(flowId) : Promise.resolve()
-                  }
-                  resolveFlowName={resolveFlowName}
-                  subscribeDataPush={uiPages.subscribeDataPush}
-                  onBackToOverview={() => setSection('overview')}
-                />
-              </BotPageErrorBoundary>
-            ) : null}
-          </div>
         ) : null}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
