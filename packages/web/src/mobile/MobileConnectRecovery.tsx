@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { ApiClient } from '../api/client'
 import { ClientOnboarding } from '../components/onboarding/ClientOnboarding'
 import type { BootstrapRetryState } from '../hooks/useAppConnection'
+import { useVisibleInterval } from '../hooks/useVisibleInterval'
 import { getClientBridge, type TailnetProbeInfo } from '../lib/clientBridge'
 import { Button, StatusDot } from '../ui'
 
@@ -79,18 +80,20 @@ export function MobileConnectRecovery(props: MobileConnectRecoveryProps): ReactN
   useEffect(() => {
     if (showOnboarding) return
     void runProbe()
-    const id = setInterval(() => {
-      void runProbe()
-    }, PROBE_INTERVAL_MS)
-    return () => clearInterval(id)
   }, [runProbe, showOnboarding])
 
+  useVisibleInterval(() => {
+    void runProbe()
+  }, showOnboarding ? null : PROBE_INTERVAL_MS)
+
   useEffect(() => {
-    if (bootstrapRetry.nextRetryAt === null) return
-    setNowMs(Date.now())
-    const id = setInterval(() => setNowMs(Date.now()), 500)
-    return () => clearInterval(id)
+    if (bootstrapRetry.nextRetryAt !== null) setNowMs(Date.now())
   }, [bootstrapRetry.nextRetryAt])
+
+  useVisibleInterval(
+    () => setNowMs(Date.now()),
+    bootstrapRetry.nextRetryAt === null ? null : 500,
+  )
 
   if (showOnboarding) {
     return (

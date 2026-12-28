@@ -5,9 +5,15 @@ import type {
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { basename, CHAT_UI } from '../../copy'
+import { useVisibleRelativeClock } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
+import {
+  computeMessageListWindow,
+  MESSAGE_LIST_WINDOW_STEP,
+  MESSAGE_LIST_WINDOW_THRESHOLD,
+} from '../../lib/messageListWindow'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
@@ -24,18 +30,13 @@ type GroupedTranscriptBlock =
   | { kind: 'entry'; entry: Exclude<HostAgentTranscriptEntry, SystemEventEntry> }
   | { kind: 'activities'; key: number; events: SystemEventEntry[] }
 
-function groupTranscriptEntries(
-  entries: readonly HostAgentTranscriptEntry[],
-): GroupedTranscriptBlock[] {
+function groupTranscriptEntries(entries: readonly HostAgentTranscriptEntry[]): GroupedTranscriptBlock[] {
   const blocks: GroupedTranscriptBlock[] = []
   for (const entry of entries) {
     if (entry.kind === 'system_event') {
       const prev = blocks[blocks.length - 1]
-      if (prev !== undefined && prev.kind === 'activities') {
-        prev.events.push(entry)
-      } else {
-        blocks.push({ kind: 'activities', key: entry.seq, events: [entry] })
-      }
+      if (prev !== undefined && prev.kind === 'activities') prev.events.push(entry)
+      else blocks.push({ kind: 'activities', key: entry.seq, events: [entry] })
     } else {
       blocks.push({ kind: 'entry', entry })
     }
@@ -43,25 +44,7 @@ function groupTranscriptEntries(
   return blocks
 }
 
-function useRelativeClock(entries: readonly HostAgentTranscriptEntry[]): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (entries.length === 0) return
-    const latest = entries[entries.length - 1]
-    const parsed = latest ? Date.parse(latest.at) : NaN
-    const ageMs = Number.isNaN(parsed) ? 60_000 : Math.max(0, Date.now() - parsed)
-    const delay = ageMs < 60_000 ? 1_000 : ageMs < 3_600_000 ? 30_000 : 60_000
-    const timer = setTimeout(() => setNow(Date.now()), delay)
-    return () => clearTimeout(timer)
-  }, [entries, now])
-  return now
-}
-
-function HostUserImage({
-  attachment,
-  loadImage,
-  onPreview,
-}: {
+function HostUserImage({ attachment, loadImage, onPreview }: {
   attachment: ChatAttachment
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onPreview: (url: string, path: string) => void
@@ -83,22 +66,14 @@ function HostUserImage({
 
   if (url === null) {
     return (
-      <span
-        className={`cimage${failed ? ' error' : ' uploading'}`}
-        title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}
-      >
+      <span className={`cimage${failed ? ' error' : ' uploading'}`} title={failed ? `${CHAT_UI.imageLoadFailed}：${attachment.path}` : attachment.path}>
         <Icon name="image" />
       </span>
     )
   }
 
   return (
-    <button
-      type="button"
-      className="cimage clickable"
-      title={`预览原图：${attachment.path}`}
-      onClick={() => onPreview(url, attachment.path)}
-    >
+    <button type="button" className="cimage clickable" title={`预览原图：${attachment.path}`} onClick={() => onPreview(url, attachment.path)}>
       <img src={url} alt={name} />
     </button>
   )
@@ -167,11 +142,31 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     () => (props.activeTasks === undefined ? undefined : new Map(props.activeTasks.map(t => [t.chatId, t]))),
     [props.activeTasks],
   )
-  const now = useRelativeClock(props.entries)
+  const [visibleCount, setVisibleCount] = useState(MESSAGE_LIST_WINDOW_THRESHOLD)
+  const requiredBlockIndex = useMemo(() => {
+    if (props.highlightedSeq === undefined || props.highlightedSeq === null) return undefined
+    const targetSeq = props.highlightedSeq
+    const idx = groupedBlocks.findIndex(block =>
+      block.kind === 'entry'
+        ? block.entry.seq === targetSeq
+        : block.events.some(ev => ev.seq === targetSeq),
+    )
+    return idx >= 0 ? idx : undefined
+  }, [groupedBlocks, props.highlightedSeq])
+  const windowSlice = computeMessageListWindow(groupedBlocks.length, visibleCount, requiredBlockIndex)
+  const visibleBlocks =
+    windowSlice.startIndex > 0 ? groupedBlocks.slice(windowSlice.startIndex) : groupedBlocks
+  const latestEntryAt = props.entries[props.entries.length - 1]?.at
+  const now = useVisibleRelativeClock(latestEntryAt)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const scopedOverlayContainer = usePreviewOverlayContainer()
   const lightboxRef = useRef<HTMLDivElement>(null)
+  const liveNormalizedTools = useMemo(() => fromLiveTools(props.liveTools), [props.liveTools])
+  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } = useMemo(
+    () => partitionHostTools(liveNormalizedTools),
+    [liveNormalizedTools],
+  )
 
   useEffect(() => {
     if (lightbox === null) return
@@ -197,23 +192,17 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     setLightbox({ url, path })
   }
 
-  const openTaskById =
-    props.onOpenTask !== undefined && props.baseDir !== undefined
-      ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!)
-      : undefined
-  const openDelegationTask =
-    props.onOpenTask !== undefined
-      ? (target: { chatId: string; projectPath?: string; nodeId?: string }) => {
-          const proj = target.projectPath ?? props.baseDir ?? ''
-          if (target.nodeId !== undefined) props.onOpenTask?.(target.chatId, proj, target.nodeId)
-          else props.onOpenTask?.(target.chatId, proj)
-        }
-      : undefined
-  const stopDelegationTask =
-    props.onStopTask !== undefined
-      ? (target: { chatId: string; nodeId?: string }) =>
-          props.onStopTask?.(target.chatId, target.nodeId)
-      : undefined
+  const openTaskById = props.onOpenTask !== undefined && props.baseDir !== undefined ? (cid: string) => props.onOpenTask?.(cid, props.baseDir!) : undefined
+  const openDelegationTask = props.onOpenTask !== undefined
+    ? (target: { chatId: string; projectPath?: string; nodeId?: string }) => {
+        const proj = target.projectPath ?? props.baseDir ?? ''
+        if (target.nodeId !== undefined) props.onOpenTask?.(target.chatId, proj, target.nodeId)
+        else props.onOpenTask?.(target.chatId, proj)
+      }
+    : undefined
+  const stopDelegationTask = props.onStopTask !== undefined
+    ? (target: { chatId: string; nodeId?: string }) => props.onStopTask?.(target.chatId, target.nodeId)
+    : undefined
 
   if (!props.online) {
     return (
@@ -247,8 +236,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
   const lastEntrySeq = props.entries[props.entries.length - 1]?.seq
   const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
   const hasLiveBoard = props.activeTasks !== undefined
-  const liveNormalizedTools = fromLiveTools(props.liveTools)
-  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } = partitionHostTools(liveNormalizedTools)
   const hasRunningLiveTool = liveNormalizedTools.some(t => t.status === 'running')
   const reasoningDraft = props.streamingText.length === 0 && liveNormalizedTools.length === 0
   const hasActiveInlineSpinner = (props.streamingReasoning.length > 0 && reasoningDraft) || hasRunningLiveTool
@@ -273,16 +260,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         <div className={styles.msgError} role="alert">
           <div className={styles.msgErrorBody}>{props.errorMsg}</div>
           <div className={styles.msgErrorActions}>
-            {props.onRetryLast !== undefined ? (
-              <button type="button" className="btn sm" onClick={props.onRetryLast}>
-                重试上一条
-              </button>
-            ) : null}
-            {props.onDismissError !== undefined ? (
-              <button type="button" className="btn sm ghost" onClick={props.onDismissError}>
-                关闭
-              </button>
-            ) : null}
+            {props.onRetryLast !== undefined ? <button type="button" className="btn sm" onClick={props.onRetryLast}>重试上一条</button> : null}
+            {props.onDismissError !== undefined ? <button type="button" className="btn sm ghost" onClick={props.onDismissError}>关闭</button> : null}
           </div>
         </div>
       ) : null}
@@ -320,7 +299,21 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         </div>
       ) : null}
 
-      {groupedBlocks.map(block => {
+      {windowSlice.hiddenCount > 0 ? (
+        <div className={styles.historyBar}>
+          <button
+            type="button"
+            className={styles.historyBtn}
+            data-testid="host-agent-window-expand"
+            onClick={() => setVisibleCount(count => count + MESSAGE_LIST_WINDOW_STEP)}
+          >
+            显示更早 {windowSlice.hiddenCount} 条消息
+          </button>
+        </div>
+      ) : null}
+
+      {visibleBlocks.map((block, visibleIdx) => {
+        const cvClass = visibleIdx < visibleBlocks.length - 2 ? ' m-cv-item' : ''
         if (block.kind === 'activities') {
           return (
             <ActivityStrip
@@ -339,7 +332,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             <div
               key={entry.seq}
               data-entry-seq={entry.seq}
-              className={`cmsg user${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+              className={`cmsg user${cvClass}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
             >
               {entry.replyTo !== undefined ? (() => {
                 const { replyToSeq, taskRef, quotedExcerpt } = entry.replyTo
@@ -460,7 +453,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           <div
             key={entry.seq}
             data-entry-seq={entry.seq}
-            className={`cmsg assistant ${styles.msgAssistant}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
+            className={`cmsg assistant ${styles.msgAssistant}${cvClass}${isHighlighted ? ` ${styles.entryHighlighted}` : ''}`}
           >
             {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
             {delegationTools.length > 0 ? (

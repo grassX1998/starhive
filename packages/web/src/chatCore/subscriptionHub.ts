@@ -8,6 +8,7 @@ import { getPersistentCache } from '../cache'
 import { ConnectionError } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI } from '../copy'
+import { createRafScheduler, type RafScheduler } from '../lib/rafBatcher'
 import { chatReducer, createChatState } from '../state/chatStore'
 import type { ChatAction, ChatState } from '../state/chat/types'
 import { readCachedStandardChat, standardChatCacheKey, writeCachedStandardChat } from './cache'
@@ -90,6 +91,9 @@ export class SharedChatChannel {
   private replayBuffer: Array<{ seq: number; event: ChatStreamEvent }> = []
   private replayCatalogChanged = false
   private replayFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private liveEventBuffer: Array<{ seq: number; event: ChatStreamEvent }> = []
+  private liveCatalogChanged = false
+  private readonly liveFlushScheduler: RafScheduler
   private fastTailTimer: ReturnType<typeof setTimeout> | null = null
   private subscribeWatchdogTimer: ReturnType<typeof setTimeout> | null = null
   private fastTailFetched = false
@@ -116,6 +120,9 @@ export class SharedChatChannel {
         engine,
         summary: initialSummary,
       })
+    this.liveFlushScheduler = createRafScheduler(() => {
+      this.flushLiveEvents()
+    })
     this.snapshotCache = this.computeSnapshot()
     if (!this.idbHydrated && getPersistentCache().isAvailable()) {
       this.idbHydratePromise = this.hydrateFromIdb()
@@ -157,7 +164,8 @@ export class SharedChatChannel {
   }
 
   getLastSeq(): number {
-    return this.state.lastSeq
+    const lastLive = this.liveEventBuffer[this.liveEventBuffer.length - 1]?.seq ?? 0
+    return Math.max(this.state.lastSeq, lastLive)
   }
 
   attach(
@@ -196,6 +204,7 @@ export class SharedChatChannel {
     this.deviceOnline = deviceOnline
 
     if (!nextOnline) {
+      this.flushLiveEvents()
       if (prevOnline) this.reconnected = true
       const hadLiveOrWire = this.synced || this.subscribedOnWire
       this.synced = false
@@ -213,6 +222,7 @@ export class SharedChatChannel {
   }
 
   dispatch(action: ChatAction): void {
+    this.flushLiveEvents()
     this.state = chatReducer(this.state, action)
     if (this.state.items.length > 0) this.previewState = null
     writeCachedStandardChat(this.connection, this.state)
@@ -340,12 +350,13 @@ export class SharedChatChannel {
           this.scheduleProgressiveReplayFlush()
           return
         }
-        this.state = chatReducer(this.state, { type: 'event', seq: event.seq, event: event.event })
-        if (this.state.items.length > 0) this.previewState = null
-        writeCachedStandardChat(this.connection, this.state)
-        this.subscribeError = null
-        this.emitUpdate()
-        if (event.event.type === 'catalog_changed') this.notifyCatalogChanged()
+        this.liveEventBuffer.push({ seq: event.seq, event: event.event })
+        if (event.event.type === 'catalog_changed') this.liveCatalogChanged = true
+        if (this.shouldFlushLiveImmediately(event.event)) {
+          this.flushLiveEvents()
+        } else {
+          this.liveFlushScheduler.schedule()
+        }
         return
       }
       if (
@@ -353,6 +364,7 @@ export class SharedChatChannel {
         event.deviceId === this.deviceId &&
         event.chatId === this.chatId
       ) {
+        this.flushLiveEvents()
         this.state = chatReducer(this.state, { type: 'summary', summary: event.summary })
         const needsReplay = event.replayTo > this.state.lastSeq
         this.replaying = needsReplay
@@ -541,7 +553,31 @@ export class SharedChatChannel {
     }
   }
 
+  private shouldFlushLiveImmediately(event: ChatStreamEvent): boolean {
+    return (
+      event.type !== 'text_delta' &&
+      event.type !== 'reasoning_delta' &&
+      event.type !== 'tool_output'
+    )
+  }
+
+  private flushLiveEvents(): void {
+    this.liveFlushScheduler.cancel()
+    const buffered = this.liveEventBuffer
+    const catalogChanged = this.liveCatalogChanged
+    if (buffered.length === 0) return
+    this.liveEventBuffer = []
+    this.liveCatalogChanged = false
+    this.state = chatReducer(this.state, { type: 'batch-events', events: buffered })
+    if (this.state.items.length > 0) this.previewState = null
+    writeCachedStandardChat(this.connection, this.state)
+    this.subscribeError = null
+    this.emitUpdate()
+    if (catalogChanged) this.notifyCatalogChanged()
+  }
+
   private clearAsyncTimers(): void {
+    this.liveFlushScheduler.cancel()
     if (this.replayFlushTimer !== null) {
       clearTimeout(this.replayFlushTimer)
       this.replayFlushTimer = null
@@ -562,6 +598,8 @@ export class SharedChatChannel {
     this.replaying = false
     this.replayBuffer = []
     this.replayCatalogChanged = false
+    this.liveEventBuffer = []
+    this.liveCatalogChanged = false
     if (this.unsubConnEvents !== null) {
       this.unsubConnEvents()
       this.unsubConnEvents = null

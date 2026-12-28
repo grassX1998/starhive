@@ -410,3 +410,46 @@
     }
   }
 }
+
+/* 长对话历史消息原生零 JS 开销虚拟化 */
+.m-cv-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.m-window-expand-bar {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
+}
+
+/* 页面隐藏或低电量/省电模式下暂停全部 CSS 动画与过渡，后台零 GPU 空转 */
+:root[data-page-hidden='true'] *,
+:root[data-page-hidden='true'] *::before,
+:root[data-page-hidden='true'] *::after,
+:root[data-low-power='true'] *,
+:root[data-low-power='true'] *::before,
+:root[data-low-power='true'] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* 低电量/省电或隐藏态下降级 backdrop-filter 毛玻璃为半透明纯色背景 */
+:root[data-low-power='true'] .m-lightbox-overlay,
+:root[data-low-power='true'] .m-preview-immersive-exit,
+:root[data-low-power='true'] .md-img-lightbox,
+:root[data-page-hidden='true'] .m-lightbox-overlay,
+:root[data-page-hidden='true'] .m-preview-immersive-exit,
+:root[data-page-hidden='true'] .md-img-lightbox {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-low-power='true'] .m-lightbox-overlay,
+:root[data-low-power='true'] .md-img-lightbox {
+  background: rgba(15, 23, 42, 0.86) !important;
+}
+
+:root[data-low-power='true'] .m-preview-immersive-exit {
+  background: rgba(15, 23, 42, 0.92) !important;
+}

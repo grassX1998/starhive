@@ -131,8 +131,18 @@ export function useHostAgentReply(opts: UseHostAgentReplyOptions) {
       }
 
       if (scrollAndFlash()) return
+      // 若消息已在内存中但被超长列表窗口化折叠，先高亮触发扩窗，下一帧再滚动定位
+      const alreadyInMemory = entriesRef.current?.some(item => item.seq === seq) === true
+      if (alreadyInMemory) {
+        setHighlightedSeq(seq)
+        window.setTimeout(() => {
+          scrollAndFlash()
+        }, 60)
+        return
+      }
       const loaded = await loadHistoryAround(seq)
       if (!loaded) return
+      setHighlightedSeq(seq)
       window.setTimeout(() => {
         scrollAndFlash()
       }, 60)

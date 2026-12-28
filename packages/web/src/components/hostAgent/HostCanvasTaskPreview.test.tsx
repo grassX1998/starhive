@@ -352,7 +352,7 @@ describe('HostCanvasTaskPreview', () => {
         event: { type: 'text_delta', text: '最新流式进展：单测已全部通过。' },
       })
     })
-    expect(screen.getByText('最新流式进展：单测已全部通过。')).toBeTruthy()
+    expect(await screen.findByText('最新流式进展：单测已全部通过。')).toBeTruthy()
 
     // 4) 支持在状态栏折叠/展开
     const toggleBtn = screen.getByTestId('host-task-toggle-status-rail')

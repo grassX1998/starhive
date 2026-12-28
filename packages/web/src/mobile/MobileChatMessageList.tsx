@@ -1,5 +1,5 @@
 import type { ChatCatalogFeature } from '@starhive/protocol'
-import { Fragment, memo, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 
 import { isDelegationToolItem } from '../components/chat/delegationTool'
 import { DiffPreviewCard } from '../components/chat/DiffPreviewCard'
@@ -11,9 +11,18 @@ import { ToolGroup } from '../components/chat/ToolGroup'
 import { protocolToolKind, summarizeSubagentChildren, toolDetailLines } from '../components/chat/toolKind'
 import { useReasoningDurations } from '../components/chat/useReasoningDurations'
 import { useWorkBlockExpandState } from '../components/chat/useWorkBlockExpandState'
-import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf } from '../components/chat/workBlock'
+import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf, type WorkBlockRun } from '../components/chat/workBlock'
+import {
+  computeMessageListWindow,
+  MESSAGE_LIST_WINDOW_STEP,
+  MESSAGE_LIST_WINDOW_THRESHOLD,
+} from '../lib/messageListWindow'
 import type { ChatItem, ChatToolItem } from '../state/chatStore'
 import { MobileChatMessageItem } from './MobileChatMessageItem'
+
+type MobileTopBlock =
+  | { kind: 'run'; id: string; run: WorkBlockRun }
+  | { kind: 'item'; id: string; item: ChatItem }
 
 export interface MobileChatMessageListProps {
   items: readonly ChatItem[]
@@ -54,22 +63,59 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
   const expandState = useWorkBlockExpandState()
   const subagents = features?.has('subagents') === true
   const showToolOutput = features?.has('toolOutput') === true
+  const [visibleCount, setVisibleCount] = useState(MESSAGE_LIST_WINDOW_THRESHOLD)
 
-  const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
-  const toolIds = new Set(toolItems.map(item => item.toolId))
-  const childrenByParent = new Map<string, ChatToolItem[]>()
-  const childIds = new Set<string>()
-  if (subagents) {
-    for (const item of toolItems) {
-      if (item.parentId === undefined) continue
-      childIds.add(item.toolId)
-      if (!toolIds.has(item.parentId)) continue
-      const list = childrenByParent.get(item.parentId)
-      if (list === undefined) childrenByParent.set(item.parentId, [item])
-      else list.push(item)
+  const { childrenByParent, childIds, parentHasChild } = useMemo(() => {
+    const toolItems = items.filter((item): item is ChatToolItem => item.kind === 'tool')
+    const toolIds = new Set(toolItems.map(item => item.toolId))
+    const nextChildrenByParent = new Map<string, ChatToolItem[]>()
+    const nextChildIds = new Set<string>()
+    if (subagents) {
+      for (const item of toolItems) {
+        if (item.parentId === undefined) continue
+        nextChildIds.add(item.toolId)
+        if (!toolIds.has(item.parentId)) continue
+        const list = nextChildrenByParent.get(item.parentId)
+        if (list === undefined) nextChildrenByParent.set(item.parentId, [item])
+        else list.push(item)
+      }
     }
-  }
-  const parentHasChild = new Set(childrenByParent.keys())
+    return {
+      childrenByParent: nextChildrenByParent,
+      childIds: nextChildIds,
+      parentHasChild: new Set(nextChildrenByParent.keys()),
+    }
+  }, [items, subagents])
+
+  const topBlocks = useMemo<readonly MobileTopBlock[]>(() => {
+    const blocks: MobileTopBlock[] = []
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index]
+      if (item === undefined || isEmptyAssistantItem(item)) continue
+      if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
+
+      const run = scanWorkBlockRun(
+        items,
+        index,
+        v3,
+        subagents,
+        showToolOutput,
+        childIds,
+        parentHasChild,
+      )
+      if (run !== null) {
+        blocks.push({ kind: 'run', id: item.id, run })
+        index = run.end
+        continue
+      }
+      blocks.push({ kind: 'item', id: item.id, item })
+    }
+    return blocks
+  }, [items, v3, subagents, showToolOutput, childIds, parentHasChild])
+
+  const windowSlice = computeMessageListWindow(topBlocks.length, visibleCount)
+  const visibleBlocks =
+    windowSlice.startIndex > 0 ? topBlocks.slice(windowSlice.startIndex) : topBlocks
 
   function displayTool(item: ChatToolItem): ChatToolItem {
     if (!showToolOutput || item.streamOutput === undefined) return item
@@ -216,22 +262,10 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
     }
   }
 
-  const rendered: ReactNode[] = []
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]
-    if (item === undefined || isEmptyAssistantItem(item)) continue
-    if (subagents && item.kind === 'tool' && childIds.has(item.toolId)) continue
-
-    const run = scanWorkBlockRun(
-      items,
-      index,
-      v3,
-      subagents,
-      showToolOutput,
-      childIds,
-      parentHasChild,
-    )
-    if (run !== null) {
+  const rendered: ReactNode[] = visibleBlocks.map((block, visibleIdx) => {
+    const isHistoryItem = visibleIdx < visibleBlocks.length - 2
+    if (block.kind === 'run') {
+      const { run } = block
       const reasoningNode =
         run.reasonings.length === 0 ? null : (
           <ReasoningGroup
@@ -248,8 +282,8 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
               }
             })}
             {...(loadBlob === undefined ? {} : { loadBlob })}
-            defaultOpen={expandState.getReasoningDefaultOpen(item.id)}
-            onOpenChange={open => expandState.setReasoningOpen(item.id, open)}
+            defaultOpen={expandState.getReasoningDefaultOpen(block.id)}
+            onOpenChange={open => expandState.setReasoningOpen(block.id, open)}
           />
         )
       const singleTool = run.tools.length === 1 ? run.tools[0] : undefined
@@ -278,9 +312,9 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
             showToolOutput={showToolOutput}
             {...(loadBlob === undefined ? {} : { loadBlob })}
             {...(onOpenDiff === undefined ? {} : { onOpenDiff })}
-            defaultOpen={expandState.getToolGroupDefaultOpen(item.id, run.tools)}
+            defaultOpen={expandState.getToolGroupDefaultOpen(block.id, run.tools)}
             initialExpandedIds={expandState.getInitialExpandedToolIds(run.tools)}
-            onOpenChange={open => expandState.setToolGroupOpen(item.id, open)}
+            onOpenChange={open => expandState.setToolGroupOpen(block.id, open)}
             onToggleItem={expandState.setToolExpanded}
           />
         )
@@ -296,20 +330,48 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
             {toolsNode}
           </>
         )
-      rendered.push(
-        <Fragment key={item.id}>
+      const body = (
+        <>
           {stacked}
           {run.standaloneTools.map(standalone => (
             <Fragment key={standalone.id}>{renderToolTree(standalone)}</Fragment>
           ))}
-        </Fragment>,
+        </>
       )
-      index = run.end
-      continue
+      return isHistoryItem ? (
+        <div key={block.id} className="m-cv-item">
+          {body}
+        </div>
+      ) : (
+        <Fragment key={block.id}>{body}</Fragment>
+      )
     }
 
-    rendered.push(<Fragment key={item.id}>{renderStandaloneItem(item)}</Fragment>)
-  }
+    const body = renderStandaloneItem(block.item)
+    return isHistoryItem ? (
+      <div key={block.id} className="m-cv-item">
+        {body}
+      </div>
+    ) : (
+      <Fragment key={block.id}>{body}</Fragment>
+    )
+  })
 
-  return <div className="m-chat-list">{rendered}</div>
+  return (
+    <div className="m-chat-list">
+      {windowSlice.hiddenCount > 0 ? (
+        <div className="m-window-expand-bar">
+          <button
+            type="button"
+            className="m-chip"
+            data-testid="mobile-chat-window-expand"
+            onClick={() => setVisibleCount(count => count + MESSAGE_LIST_WINDOW_STEP)}
+          >
+            展开更早 {windowSlice.hiddenCount} 条消息
+          </button>
+        </div>
+      ) : null}
+      {rendered}
+    </div>
+  )
 })

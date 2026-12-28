@@ -1,7 +1,8 @@
 import { NON_SUBAGENT_TOOL_NAMES, type ChatTurnState } from '@starhive/protocol'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
 import {
@@ -130,11 +131,7 @@ export function BackgroundTasksBar({
   const totalCount = tasks.length + missingSubagents
 
   const hasTimedTask = tasks.some(task => task.startedAt !== undefined)
-  useEffect(() => {
-    if (!hasTimedTask) return
-    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [hasTimedTask])
+  useVisibleInterval(() => setNowMs(Date.now()), hasTimedTask ? 1_000 : null)
 
   const statsByToolId = useMemo(() => {
     const map = new Map<string, SubagentActivityStats>()

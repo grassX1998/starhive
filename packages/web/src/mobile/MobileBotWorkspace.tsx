@@ -544,7 +544,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                   <MobileBotDisplayPane
                     bot={bot} allBots={allBots} devices={props.devices} projects={props.projects}
                     chatsByDevice={botScopedChatsByDevice} connection={connection} connectionOpen={connectionOpen}
-                    online={online} canWrite={props.canWrite} now={props.now ?? Date.now()}
+                    online={online} canWrite={props.canWrite} hidden={pane !== 'display'} now={props.now ?? Date.now()}
                     board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns}
                     busyAction={session.busyAction}
                     {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
