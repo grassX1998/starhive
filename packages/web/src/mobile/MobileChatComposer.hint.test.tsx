@@ -123,7 +123,7 @@ describe('MobileChatComposer 运行中插话/排队引导提示', () => {
     expect(input).toHaveAttribute('aria-label', 'Bot 对话输入框')
   })
 
-  it('运行中空输入显示引导提示与停止按钮，输入非空文本后切换为插话/排队/⏹', () => {
+  it('运行中空输入显示引导提示与停止按钮，输入非空文本后切换为双行插话/排队/SVG停止钮', () => {
     const { rerender } = renderComposer({
       testIdPrefix: 'mobile-bot',
       draft: '',
@@ -136,6 +136,7 @@ describe('MobileChatComposer 运行中插话/排队引导提示', () => {
     expect(input).toHaveAttribute('placeholder', '运行中，输入后可插话或排队…')
     expect(screen.getByTestId('mobile-bot-stop-btn')).toHaveTextContent('停止')
     expect(screen.queryByTestId('mobile-bot-steer-btn')).toBeNull()
+    expect(screen.getByTestId('mobile-bot-composer-shell')).not.toHaveClass('is-running-split')
 
     rerender(
       <MobileChatComposer
@@ -159,6 +160,42 @@ describe('MobileChatComposer 运行中插话/排队引导提示', () => {
 
     expect(screen.getByTestId('mobile-bot-steer-btn')).toHaveTextContent(CHAT_UI.sendSteer)
     expect(screen.getByTestId('mobile-bot-queue-btn')).toHaveTextContent(CHAT_UI.sendQueue)
-    expect(screen.getByTestId('mobile-bot-stop-icon-btn')).toHaveTextContent('⏹')
+    const stopBtn = screen.getByTestId('mobile-bot-stop-icon-btn')
+    expect(stopBtn).toHaveAttribute('aria-label', '停止')
+    expect(stopBtn.querySelector('svg')).not.toBeNull()
+    expect(screen.getByTestId('mobile-bot-composer-shell')).toHaveClass('is-running-split')
+  })
+
+  it('图标按钮均渲染线性 SVG 且不包含原生 Emoji，空闲发送钮随内容状态切换可用态', () => {
+    const { rerender } = renderComposer({ testIdPrefix: 'mobile-bot', draft: '', isRunning: false })
+    const attachBtn = screen.getByTestId('mobile-bot-attach-btn')
+    const sendBtn = screen.getByTestId('mobile-bot-send-btn')
+    expect(attachBtn.querySelector('svg')).not.toBeNull()
+    expect(attachBtn.textContent).toBe('')
+    expect(sendBtn.querySelector('svg')).not.toBeNull()
+    expect(sendBtn).toHaveAttribute('aria-label', '发送')
+    expect(sendBtn).toBeDisabled()
+
+    rerender(
+      <MobileChatComposer
+        testIdPrefix="mobile-bot"
+        draft="你好"
+        onDraftChange={vi.fn()}
+        placeholder="向 Alpha 助手 发送指令…"
+        textareaAriaLabel="Bot 对话输入框"
+        online
+        canWrite
+        isRunning={false}
+        canSteer
+        canQueue
+        images={[]}
+        onAddImages={vi.fn()}
+        onRemoveImage={vi.fn()}
+        onSend={vi.fn(async () => true)}
+        onAbort={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('mobile-bot-send-btn')).not.toBeDisabled()
+    expect(screen.getByTestId('mobile-bot-send-btn')).toHaveClass('is-ready')
   })
 })

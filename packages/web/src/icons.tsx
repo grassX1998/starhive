@@ -118,8 +118,10 @@ const PATHS = {
   ),
   run: <path d="M5 3.5l7 4.5-7 4.5z" />,
   send: <path d="M2.5 8L13 3.2 9.6 13 7.4 9.2 2.5 8z" />,
+  arrowUp: <path d="M8 12.6V3.6M4.2 7.2L8 3.4l3.8 3.8" />,
   code: <path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3" />,
   stop: <rect x="4" y="4" width="8" height="8" rx="1.2" />,
+  stopSolid: <rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.8" fill="currentColor" stroke="none" />,
   min: <path d="M3.5 8h9" />,
   collapse: <path d="M10 4L6 8l4 4" />,
   panel: (
@@ -220,9 +222,9 @@ const PATHS = {
   ),
   image: (
     <>
-      <rect x="2" y="3" width="12" height="10" rx="1.8" />
-      <circle cx="5.8" cy="6.5" r="1.2" />
-      <path d="M2.5 12l3.8-3.6 2.6 2.4 2-1.8 2.6 2.4" />
+      <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" />
+      <circle cx="5.6" cy="6.2" r="1.1" />
+      <path d="M2.7 11.6l3.1-2.9a.75.75 0 011.02.02l1.95 1.85a.75.75 0 001.02.01l1.28-1.2a.75.75 0 011.03.02l1.2 1.15" />
     </>
   ),
   file: (

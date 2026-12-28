@@ -12,7 +12,7 @@ import { ComposerQueueBar } from '../components/chat/ComposerQueueBar'
 import { newClientMessageId } from '../components/chat/composerUtils'
 import { useAutoResizeTextarea } from '../components/chat/useAutoResizeTextarea'
 import { basename, CHAT_UI } from '../copy'
-import { Button } from '../ui'
+import { Icon } from '../icons'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatLightbox } from './MobileChatMessageItem'
 
@@ -80,8 +80,8 @@ export interface MobileChatComposerProps {
 
 /**
  * 移动端 Bot & Task 共享输入栏：
- * 复用 `ComposerQueueBar` 管理排队/插话消息，并实现运行中动态切换（空输入显示「停止」，
- * 有文本或已就绪图片且支持时切换「插话」「排队」+ 紧凑「⏹」）。
+ * 复用 `ComposerQueueBar` 管理排队/插话消息，并实现一体化圆角输入壳与运行中双行动态切换
+ * （空输入显示「停止」，有文本或已就绪图片且支持时展开双行操作栏「插话」「排队」+ 圆形停止钮）。
  */
 export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
   const {
@@ -129,12 +129,13 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     [props.textareaRef],
   )
 
-  useAutoResizeTextarea(innerTextareaRef, draft, { minHeight: 40, maxHeight: 112 })
+  useAutoResizeTextarea(innerTextareaRef, draft, { minHeight: 36, maxHeight: 112 })
 
   const ready = online && canWrite
   const uploading = images.some(img => img.status === 'uploading')
   const readyImageCount = images.filter(img => img.status === 'ready').length
   const hasContent = draft.trim().length > 0 || readyImageCount > 0
+  const canSend = ready && !sending && !uploading && hasContent
   const visibleQueue = (queue ?? []).filter(item => item.state === 'queued' || item.state === 'sending')
   const canDynamicRunning = isRunning && hasContent && (canSteer || canQueue)
   const effectivePlaceholder = resolveMobileComposerPlaceholder({
@@ -164,231 +165,256 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     }
   }
 
+  const attachButton = (
+    <button
+      type="button"
+      className="m-composer-attach-btn"
+      aria-label="添加图片附件"
+      title="添加图片附件"
+      data-testid={`${testIdPrefix}-attach-btn`}
+      disabled={!ready}
+      onClick={() => fileInputRef.current?.click()}
+    >
+      <Icon name="image" className="m-composer-attach-icon" />
+    </button>
+  )
+
+  const textareaEl = (
+    <textarea
+      ref={setTextareaNode}
+      rows={1}
+      aria-label={textareaAriaLabel}
+      data-testid={`${testIdPrefix}-composer-input`}
+      placeholder={effectivePlaceholder}
+      value={draft}
+      disabled={disableInputWhenOffline && !online}
+      onChange={event => {
+        pendingSendRef.current = null
+        onDraftChange(event.target.value)
+      }}
+      onKeyDown={handleKeyDown}
+    />
+  )
+
   return (
     <>
       <div className="m-composer-root" data-swipe-ignore="true">
-      {visibleQueue.length > 0 ? (
-        <div className="m-queue-wrap" data-testid={`${testIdPrefix}-queue-bar`}>
-          <ComposerQueueBar
-            queue={visibleQueue}
-            busy={isRunning}
-            offline={!ready}
-            {...(onQueueEdit !== undefined ? { onQueueEdit } : {})}
-          />
-        </div>
-      ) : null}
-
-      {replyTo !== undefined && replyTo !== null ? (() => {
-        const canJump = replyTo.replyToSeq !== undefined && onJumpToReplySeq !== undefined
-        const canSwitchTask =
-          onChangeReplyTask !== undefined &&
-          ((availableTasks?.length ?? 0) > 0 || replyTo.taskRef !== undefined)
-        const replyInner = (
-          <>
-            <div className="m-reply-bar-head">
-              <span>{replyTo.replyToSeq !== undefined ? `↩ 回复 #${replyTo.replyToSeq}` : '↩ 引用任务'}</span>
-              {replyTo.taskRef !== undefined ? (
-                <span className="m-reply-task-pill">
-                  {basename(replyTo.taskRef.projectPath)} · {replyTo.taskRef.title}
-                </span>
-              ) : null}
-            </div>
-            <div className="m-reply-bar-excerpt">{replyTo.quotedExcerpt}</div>
-          </>
-        )
-        return (
-          <div className="m-reply-bar" data-testid={`${testIdPrefix}-reply-bar`}>
-            {canJump ? (
-              <button
-                type="button"
-                className="m-reply-bar-body m-reply-bar-jump"
-                data-testid={`${testIdPrefix}-reply-jump`}
-                title={`点击跳回并高亮消息 #${replyTo.replyToSeq}`}
-                onClick={() => onJumpToReplySeq(replyTo.replyToSeq!)}
-              >
-                {replyInner}
-              </button>
-            ) : (
-              <div className="m-reply-bar-body">{replyInner}</div>
-            )}
-            <div className="m-reply-bar-actions">
-              {canSwitchTask ? (
-                <button
-                  type="button"
-                  className="m-reply-task-btn"
-                  data-testid={`${testIdPrefix}-reply-task-btn`}
-                  aria-label="切换关联任务"
-                  onClick={() => setReplyTaskSheetOpen(true)}
-                >
-                  {replyTo.taskRef !== undefined ? '换任务' : '+ 任务'}
-                </button>
-              ) : null}
-              {onCancelReply !== undefined ? (
-                <button
-                  type="button"
-                  className="m-icon-btn"
-                  aria-label="取消引用回复"
-                  data-testid={`${testIdPrefix}-reply-cancel`}
-                  onClick={onCancelReply}
-                >
-                  ×
-                </button>
-              ) : null}
-            </div>
+        {visibleQueue.length > 0 ? (
+          <div className="m-queue-wrap" data-testid={`${testIdPrefix}-queue-bar`}>
+            <ComposerQueueBar
+              queue={visibleQueue}
+              busy={isRunning}
+              offline={!ready}
+              {...(onQueueEdit !== undefined ? { onQueueEdit } : {})}
+            />
           </div>
-        )
-      })() : null}
+        ) : null}
 
-      {images.length > 0 ? (
-        <div className="m-attach-strip" data-testid={`${testIdPrefix}-attach-strip`}>
-          {images.map(img =>
-            img.previewUrl !== undefined ? (
-              <div
-                key={img.id}
-                className={`m-attach-thumb-card${img.status === 'error' ? ' error' : ''}`}
-                data-testid={`${testIdPrefix}-attach-thumb`}
-                data-image-status={img.status}
-              >
-                <button
-                  type="button"
-                  className="m-attach-thumb-btn"
-                  aria-label={`预览附件 ${img.name}`}
-                  title={`预览附件：${img.name}`}
-                  data-testid={`${testIdPrefix}-attach-preview-${img.id}`}
-                  onClick={() => setPreviewLightbox({ url: img.previewUrl!, path: img.name })}
-                >
-                  <img src={img.previewUrl} alt={img.name} className="m-attach-thumb-img" />
-                  {img.status === 'uploading' ? (
-                    <span className="m-attach-thumb-status" aria-label="上传中">
-                      ⏳
-                    </span>
-                  ) : img.status === 'error' ? (
-                    <span className="m-attach-thumb-status err" aria-label="上传失败">
-                      ⚠️
+        <div
+          className={`m-composer-shell${canDynamicRunning ? ' is-running-split' : ''}${!ready ? ' is-disabled' : ''}`}
+          data-testid={`${testIdPrefix}-composer-shell`}
+        >
+          {replyTo !== undefined && replyTo !== null ? (() => {
+            const canJump = replyTo.replyToSeq !== undefined && onJumpToReplySeq !== undefined
+            const canSwitchTask =
+              onChangeReplyTask !== undefined &&
+              ((availableTasks?.length ?? 0) > 0 || replyTo.taskRef !== undefined)
+            const replyInner = (
+              <>
+                <div className="m-reply-bar-head">
+                  <span>{replyTo.replyToSeq !== undefined ? `↩ 回复 #${replyTo.replyToSeq}` : '↩ 引用任务'}</span>
+                  {replyTo.taskRef !== undefined ? (
+                    <span className="m-reply-task-pill">
+                      {basename(replyTo.taskRef.projectPath)} · {replyTo.taskRef.title}
                     </span>
                   ) : null}
-                </button>
+                </div>
+                <div className="m-reply-bar-excerpt">{replyTo.quotedExcerpt}</div>
+              </>
+            )
+            return (
+              <div className="m-reply-bar" data-testid={`${testIdPrefix}-reply-bar`}>
+                {canJump ? (
+                  <button
+                    type="button"
+                    className="m-reply-bar-body m-reply-bar-jump"
+                    data-testid={`${testIdPrefix}-reply-jump`}
+                    title={`点击跳回并高亮消息 #${replyTo.replyToSeq}`}
+                    onClick={() => onJumpToReplySeq(replyTo.replyToSeq!)}
+                  >
+                    {replyInner}
+                  </button>
+                ) : (
+                  <div className="m-reply-bar-body">{replyInner}</div>
+                )}
+                <div className="m-reply-bar-actions">
+                  {canSwitchTask ? (
+                    <button
+                      type="button"
+                      className="m-reply-task-btn"
+                      data-testid={`${testIdPrefix}-reply-task-btn`}
+                      aria-label="切换关联任务"
+                      onClick={() => setReplyTaskSheetOpen(true)}
+                    >
+                      {replyTo.taskRef !== undefined ? '换任务' : '+ 任务'}
+                    </button>
+                  ) : null}
+                  {onCancelReply !== undefined ? (
+                    <button
+                      type="button"
+                      className="m-reply-cancel-btn"
+                      aria-label="取消引用回复"
+                      data-testid={`${testIdPrefix}-reply-cancel`}
+                      onClick={onCancelReply}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )
+          })() : null}
+
+          {images.length > 0 ? (
+            <div className="m-attach-strip" data-testid={`${testIdPrefix}-attach-strip`}>
+              {images.map(img =>
+                img.previewUrl !== undefined ? (
+                  <div
+                    key={img.id}
+                    className={`m-attach-thumb-card${img.status === 'error' ? ' error' : ''}`}
+                    data-testid={`${testIdPrefix}-attach-thumb`}
+                    data-image-status={img.status}
+                  >
+                    <button
+                      type="button"
+                      className="m-attach-thumb-btn"
+                      aria-label={`预览附件 ${img.name}`}
+                      title={`预览附件：${img.name}`}
+                      data-testid={`${testIdPrefix}-attach-preview-${img.id}`}
+                      onClick={() => setPreviewLightbox({ url: img.previewUrl!, path: img.name })}
+                    >
+                      <img src={img.previewUrl} alt={img.name} className="m-attach-thumb-img" />
+                      {img.status === 'uploading' ? (
+                        <span className="m-attach-thumb-status" aria-label="上传中">
+                          <span className="m-attach-spinner" aria-hidden="true" />
+                        </span>
+                      ) : img.status === 'error' ? (
+                        <span className="m-attach-thumb-status err" aria-label="上传失败">
+                          <Icon name="warn" />
+                        </span>
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
+                      className="m-attach-thumb-remove"
+                      aria-label="移除附件"
+                      onClick={() => onRemoveImage(img.id)}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  </div>
+                ) : (
+                  <div key={img.id} className={`m-attach-chip${img.status === 'error' ? ' error' : ''}`}>
+                    <span className="m-attach-chip-icon" aria-hidden="true">
+                      {img.status === 'uploading' ? (
+                        <span className="m-attach-spinner small" />
+                      ) : img.status === 'error' ? (
+                        <Icon name="warn" />
+                      ) : (
+                        <Icon name="image" />
+                      )}
+                    </span>
+                    <span className="m-attach-name">{img.name}</span>
+                    <button type="button" className="m-attach-chip-remove" aria-label="移除附件" onClick={() => onRemoveImage(img.id)}>
+                      <Icon name="x" />
+                    </button>
+                  </div>
+                ),
+              )}
+            </div>
+          ) : null}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={IMAGE_ACCEPT}
+            multiple
+            style={{ display: 'none' }}
+            data-testid={`${testIdPrefix}-image-input`}
+            onChange={event => {
+              const files = Array.from(event.target.files ?? [])
+              if (files.length > 0) onAddImages(files)
+              event.target.value = ''
+            }}
+          />
+
+          <div className={`m-composer-body${canDynamicRunning ? ' is-split' : ''}`}>
+            {attachButton}
+            {textareaEl}
+            {!isRunning ? (
+              <button
+                type="button"
+                className={`m-composer-circle-btn m-composer-send-btn${canSend ? ' is-ready' : ''}`}
+                aria-label="发送"
+                title="发送"
+                data-testid={`${testIdPrefix}-send-btn`}
+                disabled={!canSend}
+                onClick={() => void submit()}
+              >
+                {sending ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="arrowUp" />}
+              </button>
+            ) : canDynamicRunning ? (
+              <div className="m-composer-running-actions" data-testid={`${testIdPrefix}-running-actions`}>
                 <button
                   type="button"
-                  className="m-attach-thumb-remove"
-                  aria-label="移除附件"
-                  onClick={() => onRemoveImage(img.id)}
+                  className="m-composer-circle-btn m-composer-stop-icon"
+                  aria-label="停止"
+                  title="停止"
+                  data-testid={`${testIdPrefix}-stop-icon-btn`}
+                  disabled={!ready || aborting}
+                  onClick={onAbort}
                 >
-                  ×
+                  {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
                 </button>
+                {canQueue ? (
+                  <button
+                    type="button"
+                    className="m-composer-pill-btn"
+                    data-testid={`${testIdPrefix}-queue-btn`}
+                    disabled={!ready || sending || uploading}
+                    onClick={() => void submit('queue')}
+                  >
+                    {CHAT_UI.sendQueue}
+                  </button>
+                ) : null}
+                {canSteer ? (
+                  <button
+                    type="button"
+                    className="m-composer-pill-btn is-primary"
+                    data-testid={`${testIdPrefix}-steer-btn`}
+                    disabled={!ready || sending || uploading}
+                    onClick={() => void submit('steer')}
+                  >
+                    {CHAT_UI.sendSteer}
+                  </button>
+                ) : null}
               </div>
             ) : (
-              <div key={img.id} className="m-attach-chip">
-                <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
-                <span className="m-attach-name">{img.name}</span>
-                <button type="button" aria-label="移除附件" onClick={() => onRemoveImage(img.id)}>
-                  ×
-                </button>
-              </div>
-            ),
-          )}
-        </div>
-      ) : null}
-
-      <div className="m-composer">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={IMAGE_ACCEPT}
-          multiple
-          style={{ display: 'none' }}
-          data-testid={`${testIdPrefix}-image-input`}
-          onChange={event => {
-            const files = Array.from(event.target.files ?? [])
-            if (files.length > 0) onAddImages(files)
-            event.target.value = ''
-          }}
-        />
-        <button
-          type="button"
-          className="m-icon-btn"
-          aria-label="添加图片附件"
-          data-testid={`${testIdPrefix}-attach-btn`}
-          disabled={!ready}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          📷
-        </button>
-        <textarea
-          ref={setTextareaNode}
-          rows={1}
-          aria-label={textareaAriaLabel}
-          data-testid={`${testIdPrefix}-composer-input`}
-          placeholder={effectivePlaceholder}
-          value={draft}
-          disabled={disableInputWhenOffline && !online}
-          onChange={event => {
-            pendingSendRef.current = null
-            onDraftChange(event.target.value)
-          }}
-          onKeyDown={handleKeyDown}
-        />
-        {!isRunning ? (
-          <Button
-            size="sm"
-            variant="primary"
-            data-testid={`${testIdPrefix}-send-btn`}
-            loading={sending}
-            disabled={!ready || sending || uploading || !hasContent}
-            onClick={() => void submit()}
-          >
-            发送
-          </Button>
-        ) : canDynamicRunning ? (
-          <div className="m-composer-running-actions" data-testid={`${testIdPrefix}-running-actions`}>
-            {canSteer ? (
-              <Button
-                size="sm"
-                variant="primary"
-                data-testid={`${testIdPrefix}-steer-btn`}
-                disabled={!ready || sending || uploading}
-                onClick={() => void submit('steer')}
+              <button
+                type="button"
+                className="m-composer-stop-pill"
+                aria-label="停止"
+                title="停止"
+                data-testid={`${testIdPrefix}-stop-btn`}
+                disabled={!ready || aborting}
+                onClick={onAbort}
               >
-                {CHAT_UI.sendSteer}
-              </Button>
-            ) : null}
-            {canQueue ? (
-              <Button
-                size="sm"
-                data-testid={`${testIdPrefix}-queue-btn`}
-                disabled={!ready || sending || uploading}
-                onClick={() => void submit('queue')}
-              >
-                {CHAT_UI.sendQueue}
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="danger"
-              className="m-composer-stop-icon"
-              aria-label="停止"
-              title="停止"
-              data-testid={`${testIdPrefix}-stop-icon-btn`}
-              loading={aborting}
-              disabled={!ready || aborting}
-              onClick={onAbort}
-            >
-              ⏹
-            </Button>
+                {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
+                <span>停止</span>
+              </button>
+            )}
           </div>
-        ) : (
-          <Button
-            size="sm"
-            variant="danger"
-            data-testid={`${testIdPrefix}-stop-btn`}
-            loading={aborting}
-            disabled={!ready || aborting}
-            onClick={onAbort}
-          >
-            停止
-          </Button>
-        )}
-      </div>
+        </div>
       </div>
 
       {replyTo !== undefined && replyTo !== null && onChangeReplyTask !== undefined ? (
