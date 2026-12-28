@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,7 +29,7 @@ import { dispatchMeshRequest } from '../rpc/meshHandlers.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { enqueueTelemetryOutbox } from './botRouter.js'
 import { BotTelemetryRpcHandler } from './botTelemetryRpc.js'
-import { TelemetryClusterAggregator } from './clusterAggregator.js'
+import { TelemetryClusterAggregator, telemetryPullCursorsPath } from './clusterAggregator.js'
 import type { TelemetrySignalCluster } from './clusterGate.js'
 import { FindingDedupeStore } from './findingDedupeStore.js'
 import {
@@ -812,5 +812,89 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(requestCount).toBe(2)
 
     aggregator.stop()
+  })
+
+  it('并发 pullFromPeer 写回 pull-cursors.json 前同步重读最新文件，消除 Lost Update', async () => {
+    const root = makeTempRoot('starhive-telemetry-cursor-race-')
+    const inboxStore = new TelemetryFindingInboxStore(root)
+    const dedupeStore = new FindingDedupeStore(root)
+    const memoryStore = new HierarchicalMemoryStore(root)
+
+    let releaseA!: () => void
+    let releaseB!: () => void
+    let bothStartedResolve!: () => void
+    let startedCount = 0
+    const bothStarted = new Promise<void>(resolve => {
+      bothStartedResolve = resolve
+    })
+    const gateA = new Promise<void>(resolve => {
+      releaseA = resolve
+    })
+    const gateB = new Promise<void>(resolve => {
+      releaseB = resolve
+    })
+
+    const summaries: DeviceSummary[] = ['peer-a', 'peer-b'].map(deviceId => ({
+      deviceId,
+      hostname: deviceId,
+      os: 'linux',
+      arch: 'x64',
+      version: '0.133.1',
+      status: 'online',
+      lastSeenAt: '2026-12-17T03:00:00.000Z',
+      linkMode: 'direct',
+      features: ['mesh.v1', 'telemetry.pull.v1'],
+    }))
+
+    const pool: HostRemotePeerPool = {
+      listSummaries: () => summaries,
+      getSummary: id => summaries.find(s => s.deviceId === id),
+      isOnline: () => true,
+      hasFeature: (_id, f) => f === 'mesh.v1' || f === 'telemetry.pull.v1',
+      ensureConnected: async () => true,
+      request: async deviceId => {
+        startedCount += 1
+        if (startedCount === 2) bothStartedResolve()
+        await (deviceId === 'peer-a' ? gateA : gateB)
+        return {
+          sourceDeviceId: deviceId,
+          clusters: [],
+          hasMore: false,
+          nextCursor: deviceId === 'peer-a' ? 'cursor-a-1' : 'cursor-b-1',
+        } satisfies TelemetryPullClustersResponse as never
+      },
+    }
+
+    const aggregator = new TelemetryClusterAggregator({
+      brokerRoot: root,
+      selfDeviceId: 'dev-root',
+      isTrustedNode: () => true,
+      getPeerRole: () => 'member',
+      getPeerPool: () => pool,
+      listBots: () => [],
+      resolveLocalBotTarget: () => null,
+      inboxStore,
+      dedupeStore,
+      memoryStore,
+      pollIntervalMs: 0,
+    })
+
+    const pullA = aggregator.pullFromPeer('peer-a')
+    const pullB = aggregator.pullFromPeer('peer-b')
+    await bothStarted
+
+    releaseA()
+    await pullA
+    releaseB()
+    await pullB
+
+    const saved = JSON.parse(readFileSync(telemetryPullCursorsPath(root), 'utf8')) as {
+      version: number
+      cursors: Record<string, string>
+    }
+    expect(saved.cursors).toEqual({
+      'peer-a': 'cursor-a-1',
+      'peer-b': 'cursor-b-1',
+    })
   })
 })

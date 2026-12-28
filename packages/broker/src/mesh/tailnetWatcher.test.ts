@@ -215,9 +215,10 @@ describe('TailnetWatcher', () => {
     expect(watcher.currentTailnet).toEqual(nextInfo)
 
     // Transient detect() returning null on fingerprint change does not clear currentTailnet
+    // and schedules a short-backoff retry rather than committing the new fingerprint
     fingerprint = 'eth0=192.168.1.11,tailscale0=100.64.0.99'
     detected = null
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(50)
     expect(detect).toHaveBeenCalledTimes(4)
     expect(onTailnetChanged).toHaveBeenCalledTimes(2)
     expect(watcher.currentTailnet).toEqual(nextInfo)
@@ -256,6 +257,68 @@ describe('TailnetWatcher', () => {
     await vi.advanceTimersByTimeAsync(40)
     expect(onTailnetChanged).toHaveBeenCalledTimes(3)
     expect(watcher.currentTailnet).toEqual(detected)
+  })
+
+  it('keeps retrying with short backoff in steady state when rebind or detect fails on IP change', async () => {
+    vi.useFakeTimers()
+    const initial: TailnetInfo = { ip: '100.64.0.6', name: 'ivo-wsl' }
+    const nextInfo: TailnetInfo = { ip: '100.64.0.99', name: 'ivo-wsl' }
+    let fingerprint = 'eth0=192.168.1.10,tailscale0=100.64.0.6'
+    let detected: TailnetInfo | null = nextInfo
+    let rebindAttempt = 0
+    const detect = vi.fn(async () => detected)
+    const onTailnetChanged = vi.fn(async () => {
+      rebindAttempt += 1
+      if (rebindAttempt === 1) return false
+      if (rebindAttempt === 2) throw new Error('temporary bind error')
+      return true
+    })
+
+    const watcher = new TailnetWatcher({
+      initialTailnet: initial,
+      detect,
+      getNetworkFingerprint: () => fingerprint,
+      onTailnetChanged,
+      coldStartBackoffMs: [10, 20, 40],
+      steadyPollMs: 100,
+    })
+    cleanups.push(() => watcher.stop())
+    watcher.start()
+
+    // 稳态下网卡指纹变更，首次重绑返回 false，不得覆写 lastFingerprint，进入短退避 pendingRetry
+    fingerprint = 'eth0=192.168.1.10,tailscale0=100.64.0.99'
+    await vi.advanceTimersByTimeAsync(100)
+    expect(detect).toHaveBeenCalledTimes(1)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(1)
+    expect(watcher.currentTailnet).toEqual(initial)
+
+    // 10ms 短退避重试（指纹未再变），第 2 次抛错，继续短退避
+    await vi.advanceTimersByTimeAsync(10)
+    expect(detect).toHaveBeenCalledTimes(2)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(2)
+    expect(watcher.currentTailnet).toEqual(initial)
+
+    // 20ms 短退避重试，第 3 次成功，提交 lastFingerprint 并恢复稳态
+    await vi.advanceTimersByTimeAsync(20)
+    expect(detect).toHaveBeenCalledTimes(3)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(3)
+    expect(watcher.currentTailnet).toEqual(nextInfo)
+
+    // 恢复稳态且指纹未变 -> 零子进程探测
+    await vi.advanceTimersByTimeAsync(350)
+    expect(detect).toHaveBeenCalledTimes(3)
+
+    // 稳态下指纹变化但 detect() 暂时失败返回 null -> 同样走短退避直至探测确认未变后恢复稳态
+    fingerprint = 'eth0=192.168.1.11,tailscale0=100.64.0.99'
+    detected = null
+    await vi.advanceTimersByTimeAsync(50)
+    expect(detect).toHaveBeenCalledTimes(4)
+    detected = nextInfo
+    await vi.advanceTimersByTimeAsync(10)
+    expect(detect).toHaveBeenCalledTimes(5)
+    expect(onTailnetChanged).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(350)
+    expect(detect).toHaveBeenCalledTimes(5)
   })
 })
 

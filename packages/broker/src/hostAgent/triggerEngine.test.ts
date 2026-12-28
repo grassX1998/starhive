@@ -60,7 +60,15 @@ describe('TaskTriggerEngine', () => {
       expectWake: 0,
     },
     {
-      name: 'skip_and_notify 错过即跳过',
+      name: 'skip_and_notify 正常到点（含 tick 抖动）必触发',
+      misfirePolicy: 'skip_and_notify' as const,
+      advanceSec: 15,
+      expectStatus: 'fired',
+      expectDirect: 1,
+      expectWake: 0,
+    },
+    {
+      name: 'skip_and_notify 超出窗口真超期跳过',
       misfirePolicy: 'skip_and_notify' as const,
       advanceSec: 120,
       expectStatus: 'expired',

@@ -255,7 +255,7 @@ export async function triggerConflictResolution(params: {
   const remoteBaseSha =
     (await resolveRemoteBaseSha(deps.getGit, workRoot, incoming.baseBranch, remoteName)) ??
     'unknown'
-  const conflictKey = `${incoming.headSha ?? 'head'}:${remoteBaseSha}`
+  const conflictKey = `${incoming.headSha ?? 'head'}:${remoteBaseSha}${origin === 'merge_api' ? ':merge_api' : ''}`
   if (state.lastHandledConflictKey === conflictKey) {
     if (origin === 'merge_api') {
       const paused: TaskDeliveryState = {

@@ -217,15 +217,24 @@ export function isPrClosedOrDraftPauseReason(pr: TaskPrInfo | undefined): string
 export function shouldResetFixPhaseToWatching(
   state: TaskDeliveryState,
   headSha: string | undefined,
+  incoming?: Pick<TaskRemoteStatus, 'ci' | 'pr'>,
 ): boolean {
-  if (headSha === undefined) return false
   if (state.phase === 'fixing_ci') {
-    return headSha !== state.lastHandledCiSha
+    if (incoming?.ci.state === 'passed') return true
+    return headSha !== undefined && headSha !== state.lastHandledCiSha
   }
   if (state.phase === 'resolving_conflict') {
+    if (
+      incoming?.pr?.hasConflicts === false &&
+      incoming.pr.mergeable === true &&
+      state.lastHandledConflictKey?.endsWith(':merge_api') !== true
+    ) {
+      return true
+    }
     return (
-      state.lastHandledConflictKey === undefined ||
-      !state.lastHandledConflictKey.startsWith(`${headSha}:`)
+      headSha !== undefined &&
+      (state.lastHandledConflictKey === undefined ||
+        !state.lastHandledConflictKey.startsWith(`${headSha}:`))
     )
   }
   return false
