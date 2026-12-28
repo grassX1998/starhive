@@ -19,6 +19,10 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -52,8 +56,36 @@ class LocalProxyServer(
         private const val HTTP_HEADER_TIMEOUT_MS = 5_000
         private const val HTTP_BODY_TIMEOUT_MS = 30_000
         private const val TSNET_COLD_START_WAIT_MS = 8_000L
+        private const val MAX_CONCURRENT_HTTP = 16
         private const val MAX_CONCURRENT_WS = 16
+        internal const val WORKER_POOL_KEEP_ALIVE_SEC = 30L
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Creates a bounded elastic thread pool that spawns up to [maxThreads] workers on demand
+         * and reclaims all idle threads (including core threads) after [keepAliveSeconds].
+         */
+        internal fun createElasticBoundedPool(
+            maxThreads: Int,
+            threadPrefix: String,
+            keepAliveSeconds: Long = WORKER_POOL_KEEP_ALIVE_SEC,
+        ): ThreadPoolExecutor {
+            val safeMax = maxThreads.coerceAtLeast(1)
+            val safeKeepAlive = keepAliveSeconds.coerceAtLeast(1L)
+            val seq = AtomicInteger(0)
+            return ThreadPoolExecutor(
+                safeMax,
+                safeMax,
+                safeKeepAlive,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+                ThreadFactory { r ->
+                    Thread(r, "$threadPrefix-${seq.incrementAndGet()}").apply { isDaemon = true }
+                },
+            ).apply {
+                allowCoreThreadTimeOut(true)
+            }
+        }
 
         private val FORBIDDEN_ENCODED_PATH_SEQ = Regex("%(?:00|2e|2f|5c)", RegexOption.IGNORE_CASE)
 
@@ -157,8 +189,10 @@ class LocalProxyServer(
     private val bootToken = AtomicReference<String?>(CryptoUtils.randomTokenHex(24))
     private val running = AtomicBoolean(false)
     private val acceptExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val httpExecutor: ExecutorService = Executors.newFixedThreadPool(16)
-    private val wsExecutor: ExecutorService = Executors.newFixedThreadPool(MAX_CONCURRENT_WS)
+    private val httpExecutor: ThreadPoolExecutor =
+        createElasticBoundedPool(MAX_CONCURRENT_HTTP, "starhive-proxy-http")
+    private val wsExecutor: ThreadPoolExecutor =
+        createElasticBoundedPool(MAX_CONCURRENT_WS, "starhive-proxy-ws")
     private val activeWsCount = AtomicInteger(0)
     private val upstreamCookies = ConcurrentHashMap<String, String>()
     private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())

@@ -36,6 +36,7 @@ class StarhiveApplication : Application() {
         private set
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkChangeFilter = NetworkChangeFilter()
     private val foregroundActivities = AtomicInteger(0)
     private val lastNetworkChangeElapsedMs = AtomicLong(0L)
     private val networkAvailableListeners = CopyOnWriteArraySet<() -> Unit>()
@@ -107,32 +108,128 @@ class StarhiveApplication : Application() {
         )
     }
 
+    private fun extractSubstantiveTransports(caps: NetworkCapabilities?): Set<Int>? {
+        if (caps == null) return null
+        val transports = LinkedHashSet<Int>()
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            transports.add(NetworkChangeFilter.TRANSPORT_CELLULAR)
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            transports.add(NetworkChangeFilter.TRANSPORT_WIFI)
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+            transports.add(NetworkChangeFilter.TRANSPORT_ETHERNET)
+        }
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            transports.add(NetworkChangeFilter.TRANSPORT_VPN)
+        }
+        return transports
+    }
+
+    private fun isValidatedCapabilities(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    private fun notifyNetworkAvailableListeners() {
+        for (listener in networkAvailableListeners) {
+            runCatching { listener() }
+        }
+    }
+
     private fun registerNetworkRoamingCallback() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
-                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
-                for (listener in networkAvailableListeners) {
-                    runCatching { listener() }
+                val fg = isAppInForeground()
+                val tsnetRunning = tsnetController.isRunning()
+                val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                val linkSig = if (fg || tsnetRunning) {
+                    collectActiveNetworkInterfacesJson(cm, network = network)
+                } else {
+                    null
+                }
+                val decision = networkChangeFilter.onAvailable(
+                    networkId = network.toString(),
+                    transports = extractSubstantiveTransports(caps),
+                    linkSignature = linkSig,
+                    validated = isValidatedCapabilities(caps),
+                    isAppInForeground = fg,
+                    isTsnetRunning = tsnetRunning,
+                )
+                if (decision.recordNetworkChange) {
+                    lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+                if (decision.shouldNotifyTsnet) {
+                    tsnetController.notifyNetworkChanged(linkSig)
+                }
+                if (decision.wakeOfflineListeners) {
+                    notifyNetworkAvailableListeners()
                 }
             }
 
             override fun onLost(network: Network) {
-                lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
-                tsnetController.notifyNetworkChanged("[]")
+                val fg = isAppInForeground()
+                val tsnetRunning = tsnetController.isRunning()
+                val decision = networkChangeFilter.onLost(
+                    networkId = network.toString(),
+                    isAppInForeground = fg,
+                    isTsnetRunning = tsnetRunning,
+                )
+                if (decision.recordNetworkChange) {
+                    lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+                if (decision.shouldNotifyTsnet) {
+                    tsnetController.notifyNetworkChanged("[]")
+                }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
-                tsnetController.notifyNetworkChanged(
-                    collectActiveNetworkInterfacesJson(cm, network = network, linkProperties = linkProperties),
+                val fg = isAppInForeground()
+                val tsnetRunning = tsnetController.isRunning()
+                if (!fg && !tsnetRunning) return
+                val linkSig = collectActiveNetworkInterfacesJson(
+                    cm,
+                    network = network,
+                    linkProperties = linkProperties,
                 )
+                val decision = networkChangeFilter.onLinkPropertiesChanged(
+                    networkId = network.toString(),
+                    linkSignature = linkSig,
+                    isAppInForeground = fg,
+                    isTsnetRunning = tsnetRunning,
+                )
+                if (decision.recordNetworkChange) {
+                    lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+                if (decision.shouldNotifyTsnet) {
+                    tsnetController.notifyNetworkChanged(linkSig)
+                }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
+                val fg = isAppInForeground()
+                val tsnetRunning = tsnetController.isRunning()
+                val decision = networkChangeFilter.onCapabilitiesChanged(
+                    networkId = network.toString(),
+                    transports = extractSubstantiveTransports(networkCapabilities) ?: emptySet(),
+                    validated = isValidatedCapabilities(networkCapabilities),
+                    isAppInForeground = fg,
+                    isTsnetRunning = tsnetRunning,
+                )
+                if (decision.recordNetworkChange) {
+                    lastNetworkChangeElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+                if (decision.shouldNotifyTsnet) {
+                    tsnetController.notifyNetworkChanged(
+                        collectActiveNetworkInterfacesJson(cm, network = network),
+                    )
+                }
+                if (decision.wakeOfflineListeners) {
+                    notifyNetworkAvailableListeners()
+                }
             }
         }
         runCatching {

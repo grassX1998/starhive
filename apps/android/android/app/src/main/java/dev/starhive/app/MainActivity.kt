@@ -9,6 +9,8 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -109,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
     private lateinit var bridge: StarhiveBridgePlugin
+    private lateinit var freezeController: WebViewBackgroundFreezeController
 
     private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
@@ -607,6 +610,48 @@ class MainActivity : AppCompatActivity() {
         bridge.onWebViewUrlChanged(bootUrl)
         webView.loadUrl(bootUrl)
 
+        val mainHandler = Handler(Looper.getMainLooper())
+        freezeController = WebViewBackgroundFreezeController(
+            scheduleDelayed = { delayMs, task ->
+                mainHandler.postDelayed(task, delayMs)
+                Runnable { mainHandler.removeCallbacks(task) }
+            },
+            onNotifyBackground = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnBackground==='function')window.__starhiveAndroidOnBackground();}catch(_){}",
+                        null,
+                    )
+                }
+            },
+            onDisconnectWebSockets = {
+                if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
+            },
+            onFreezeWebView = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.onPause()
+                    webView.pauseTimers()
+                }
+            },
+            onUnfreezeWebView = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.resumeTimers()
+                    webView.onResume()
+                }
+            },
+            onNotifyTrimMemory = { level ->
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnTrimMemory==='function')window.__starhiveAndroidOnTrimMemory($level);}catch(_){}",
+                        null,
+                    )
+                }
+            },
+            onCloseIdleConnections = {
+                if (::tsnetController.isInitialized) tsnetController.closeIdleConnections()
+            },
+        )
+
         webView.postDelayed(
             {
                 if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
@@ -633,11 +678,18 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (::app.isInitialized) app.onActivityStarted()
+        if (::freezeController.isInitialized) freezeController.onForeground()
     }
 
     override fun onStop() {
+        if (::freezeController.isInitialized) freezeController.onBackground()
         if (::app.isInitialized) app.onActivityStopped()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::freezeController.isInitialized) freezeController.onTrimMemory(level)
     }
 
     override fun onPause() {
@@ -681,6 +733,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::freezeController.isInitialized) freezeController.onDestroy()
         cancelPendingFileChooser()
         pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null

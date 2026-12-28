@@ -42,11 +42,13 @@ import {
   type MeshUiHubOptions,
   type UiConnection,
   type UiConnectionAuthContext,
+  type UiConnectionMode,
 } from './types.js'
 
 export type { MeshUiHubOptions } from './types.js'
 
 const DEFAULT_PING_INTERVAL_MS = 25_000
+const BACKGROUND_PING_INTERVAL_MS = 180_000
 const CHATS_CHANGED_DEBOUNCE_MS = 80
 
 /**
@@ -71,6 +73,7 @@ export class MeshUiHub {
   private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
   private readonly chatsChangedTimers = new Map<string, NodeJS.Timeout>()
   private pingTimer: NodeJS.Timeout | null = null
+  private bgPingTimer: NodeJS.Timeout | null = null
   private closing = false
 
   constructor(options: MeshUiHubOptions) {
@@ -98,8 +101,15 @@ export class MeshUiHub {
     })
     const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS
     if (pingIntervalMs > 0) {
-      this.pingTimer = setInterval(() => this.heartbeat(), pingIntervalMs)
+      this.pingTimer = setInterval(() => this.heartbeat('fg'), pingIntervalMs)
       this.pingTimer.unref()
+    }
+    const bgPingIntervalMs =
+      options.backgroundPingIntervalMs ??
+      (pingIntervalMs > 0 ? BACKGROUND_PING_INTERVAL_MS : 0)
+    if (bgPingIntervalMs > 0) {
+      this.bgPingTimer = setInterval(() => this.heartbeat('bg'), bgPingIntervalMs)
+      this.bgPingTimer.unref()
     }
   }
 
@@ -124,6 +134,7 @@ export class MeshUiHub {
       ws,
       closed: false,
       alive: true,
+      mode: authContext?.mode ?? 'fg',
       subscribedAll: true,
       features: new Set(features),
       devices: new Set(),
@@ -362,6 +373,10 @@ export class MeshUiHub {
       clearInterval(this.pingTimer)
       this.pingTimer = null
     }
+    if (this.bgPingTimer !== null) {
+      clearInterval(this.bgPingTimer)
+      this.bgPingTimer = null
+    }
     for (const conn of this.connections) {
       conn.closed = true
       try {
@@ -410,9 +425,10 @@ export class MeshUiHub {
     return true
   }
 
-  private heartbeat(): void {
+  private heartbeat(mode: UiConnectionMode): void {
     if (this.closing) return
     for (const conn of [...this.connections]) {
+      if ((conn.mode ?? 'fg') !== mode) continue
       if (conn.closed || conn.ws.readyState !== WS_OPEN) continue
       if (!this.refreshConnectionAuth(conn)) continue
       if (!conn.alive) {
