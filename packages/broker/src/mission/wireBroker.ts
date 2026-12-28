@@ -15,6 +15,7 @@ import type { BotManager } from '../bot/manager.js'
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { DeviceRuntimeServices } from '../hostAgent/deviceRuntimeServices.js'
 import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
@@ -383,6 +384,15 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const delivery = await readTaskDeliveryState(input.brokerRoot, chatId).catch(() => null)
       const changedFiles = await collectTaskChangedFiles(meta, input.getGit(), input.brokerRoot)
       const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+      const chatMgr = input.getChat()
+      const hostAlive =
+        chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+      const bgCounts =
+        state !== null && hostAlive && meta.closedAt === undefined
+          ? countRunningTasks(state.runningTools, state.turnState)
+          : { runningSubagents: 0, runningBgTasks: 0 }
+      const hasPendingDecision =
+        state !== null && (state.questions.size > 0 || state.pending.size > 0)
       return {
         chatId: meta.chatId,
         title: meta.title ?? meta.chatId,
@@ -394,7 +404,10 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(state !== null ? { lastSeq: state.lastSeq } : {}),
         ...(changedFiles !== undefined ? { changedFiles } : {}),
         turnState: state?.turnState ?? 'idle',
-        lastAssistantText: lastAssistant?.text?.slice(-8000) ?? '',
+        runningSubagents: bgCounts.runningSubagents,
+        runningBgTasks: bgCounts.runningBgTasks,
+        hasPendingDecision,
+        lastAssistantText: lastAssistant?.text?.slice(-64_000) ?? '',
         remoteStatus,
         delivery,
         archived: meta.archived === true,

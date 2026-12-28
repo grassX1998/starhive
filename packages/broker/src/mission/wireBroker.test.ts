@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BotUiWatcher } from '../bot/uiWatcher.js'
 import { BotUiWorkspace } from '../bot/uiWorkspace.js'
-import { writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { appendChatEvent, ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { createChatOpDispatcher } from '../chat/managerParts/ops.js'
 import type { ChatManagerOpsContext } from '../chat/managerParts/types.js'
 import { readMissionLedger, writeMissionLedger } from '../chat/storage/missionStore.js'
@@ -462,5 +462,111 @@ describe('wireBroker 跨工作区派发与 bot_ui Fail-Closed 校验广播', () 
     } finally {
       watcher.dispose()
     }
+  })
+
+  it('verify 阶段 >12KB（30 项 RTM）裁决围栏不被截断，且 runningSubagents 受 isHostAlive 保护防误判与防卡死', async () => {
+    const root = await makeRoot()
+    const missionId = 'missverify64k'
+    const verifyChatId = 'stgverify64k1'
+    const criteria = Array.from({ length: 30 }, (_, i) => ({
+      id: `AC-${String(i + 1).padStart(2, '0')}`,
+      summary: `验收标准第 ${i + 1} 项：确保完整契约、边界条件与回归断言全部通过`,
+      ownerStageId: 's1',
+      verifyKind: 'unit' as const,
+      mandatory: true,
+    }))
+    const verdictObj = {
+      verdict: 'pass',
+      tier: 'L2',
+      summary: '30 项 RTM 全部通过',
+      checks: [{ name: 'pnpm verify', command: 'pnpm verify', status: 'pass', evidence: 'all green' }],
+      criteriaResults: criteria.map(ac => ({
+        id: ac.id,
+        status: 'met',
+        evidence: `实测命令与代码定位已验证 ${ac.id}（${'x'.repeat(320)}）`,
+      })),
+      findings: [],
+    }
+    const longReply = `验收说明前缀。\n\n\`\`\`starhive-verify-verdict\n${JSON.stringify(verdictObj, null, 2)}\n\`\`\`\n`
+    expect(longReply.length).toBeGreaterThan(12_000)
+
+    await writeChatMeta(root, makeMeta(missionId, { taskKind: 'orchestrator' }))
+    await writeMissionLedger(
+      root,
+      missionId,
+      makeLedger({
+        phase: 'running',
+        acceptanceCriteria: criteria,
+        stages: [
+          {
+            id: 's1',
+            title: '实施阶段',
+            prompt: 'done',
+            projectPath: '/repo/demo',
+            dependsOn: [],
+            status: 'merged',
+            advanceOn: 'pr_merged',
+            failureCount: 0,
+            updatedAt: NOW,
+          },
+          {
+            id: '__verify__',
+            kind: 'verify',
+            title: '自动测试与方案验收',
+            prompt: 'verify',
+            projectPath: '/repo/demo',
+            dependsOn: ['s1'],
+            status: 'running',
+            advanceOn: 'completed',
+            chatId: verifyChatId,
+            failureCount: 0,
+            updatedAt: NOW,
+          },
+        ],
+      }),
+    )
+    await ensureChatDir(root, verifyChatId)
+    await writeChatMeta(root, makeMeta(verifyChatId))
+    await appendChatEvent(root, verifyChatId, 1, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'running',
+      summary: '运行子代理',
+    })
+    await appendChatEvent(root, verifyChatId, 2, {
+      type: 'message',
+      message: { id: 'm1', role: 'assistant', text: longReply, at: NOW },
+    })
+    await appendChatEvent(root, verifyChatId, 3, { type: 'turn_state', state: 'idle' })
+
+    let hostAlive = true
+    const fakeChat = {
+      dispatch: vi.fn(async () => ({})),
+      invalidateChatSummary: vi.fn(),
+      isHostAlive: vi.fn(() => hostAlive),
+    }
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getHostAgent: () => null,
+      getBotManager: () => null,
+      logger: silentLogger,
+    })
+    await runner.recoverOnStart()
+
+    // 1) 宿主存活且仍有活跃 subagent：onChatEvent(idle) 暂缓终结，不误判 Fail-Closed
+    await runner.onChatEvent({ chatId: verifyChatId, seq: 3, event: { type: 'turn_state', state: 'idle' } })
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('running')
+    expect(ledger?.stages?.[1]?.status).toBe('running')
+
+    // 2) 宿主失活后 runningSubagents 归零防卡死，且 >12KB 30 项 RTM 裁决完整解析并 PASS
+    hostAlive = false
+    await runner.onTaskSignal({ chatId: verifyChatId, event: 'completed' })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('completed')
+    expect(ledger?.stages?.[1]?.status).toBe('completed')
   })
 })

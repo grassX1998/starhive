@@ -19,7 +19,7 @@ import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { findHostedBotIdsWithPendingRecycles } from '../hostAgent/taskAutoRecycle.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import type { TaskTriggerEngine } from '../hostAgent/triggerEngine.js'
-import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
+import { notifyTriggersFromRemoteStatus, resolveLocalTriggerEventFromChatEvent } from '../hostAgent/triggerWiring.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -316,10 +316,7 @@ export class BotManager {
     }
     const localTriggers = this.deps.getLocalTriggers?.() ?? null
     if (localTriggers !== null) {
-      const mapped =
-        evType === 'error' ? ('error' as const)
-          : evType === 'question_req' || evType === 'approval_req' ? ('decision_needed' as const)
-            : isTurnDone ? ('completed' as const) : null
+      const mapped = await resolveLocalTriggerEventFromChatEvent({ brokerRoot: this.deps.brokerRoot, body })
       if (mapped !== null) void localTriggers.onTaskSignal({ chatId: body.chatId, event: mapped }).catch(() => undefined)
     }
   }

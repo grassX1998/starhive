@@ -1,5 +1,6 @@
 import {
   isMissionStageSatisfied,
+  type MissionAcceptanceCriterion,
   type MissionLedger,
   type MissionStage,
   type TaskRemoteStatus,
@@ -71,6 +72,18 @@ export interface StageReconcileOutcome {
   unbindChatId?: string
 }
 
+/** 判断任务快照是否存在活跃后台任务/子代理或待处理决策（有效空闲门控）。 */
+export function hasActiveBackgroundWorkOrDecision(detail: Record<string, unknown> | null): boolean {
+  if (detail === null) return false
+  const runningSubagents = typeof detail.runningSubagents === 'number' ? detail.runningSubagents : 0
+  const runningBgTasks = typeof detail.runningBgTasks === 'number' ? detail.runningBgTasks : 0
+  if (runningSubagents > 0 || runningBgTasks > 0) return true
+  if (detail.hasPendingDecision === true) return true
+  if (Array.isArray(detail.pendingQuestions) && detail.pendingQuestions.length > 0) return true
+  if (Array.isArray(detail.pendingApprovals) && detail.pendingApprovals.length > 0) return true
+  return false
+}
+
 /**
  * 确定性单阶段对账决策（用于 `resumeMission` 先对账再决策）：
  * - 远端已合并 -> 直接落账 `merged`，绝不重复派发；
@@ -83,6 +96,7 @@ export function decideStageAfterReconcile(args: {
   detail: Record<string, unknown> | null
   retryFailed: boolean
   targetStageId?: string
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   nowIso: string
 }): StageReconcileOutcome {
   const { stage, detail, retryFailed, targetStageId, nowIso } = args
@@ -110,7 +124,9 @@ export function decideStageAfterReconcile(args: {
   const prDraft = extracted.artifacts?.prDraft === true
   const prNumber = extracted.artifacts?.prNumber
   const isArchived = detail?.archived === true
-  const isTaskActive = detail !== null && !isArchived && detail.turnState === 'running'
+  const hasBgOrDecision = hasActiveBackgroundWorkOrDecision(detail)
+  const isTaskActive =
+    detail !== null && !isArchived && (detail.turnState === 'running' || hasBgOrDecision)
 
   // 1) 远端已合并 -> 直接收口 merged，解绑监听，严禁重派
   if (prState === 'merged') {
@@ -133,6 +149,7 @@ export function decideStageAfterReconcile(args: {
     stage.advanceOn === 'completed' &&
     detail !== null &&
     detail.turnState === 'idle' &&
+    !hasBgOrDecision &&
     copySatisfied &&
     stage.status !== 'failed' &&
     !alert.paused &&
@@ -140,7 +157,13 @@ export function decideStageAfterReconcile(args: {
   ) {
     if (stage.kind === 'verify') {
       const assistantText = typeof detail.lastAssistantText === 'string' ? detail.lastAssistantText : ''
-      const evaluation = evaluateVerifyStageOutcome({ text: assistantText, stageTitle: stage.title })
+      const evaluation = evaluateVerifyStageOutcome({
+        text: assistantText,
+        stageTitle: stage.title,
+        ...(args.acceptanceCriteria !== undefined
+          ? { acceptanceCriteria: args.acceptanceCriteria }
+          : {}),
+      })
       const mergedVerify = mergeVerifyOutcomeIntoArtifacts(extracted.artifacts, evaluation)
       if (!evaluation.passed) {
         const failedVerify: MissionStage = {
@@ -290,6 +313,7 @@ export async function reconcileStagesForResume(args: {
   stages: readonly MissionStage[]
   retryFailed: boolean
   targetStageId?: string
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[]
   nowIso: string
   fetchDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
 }): Promise<{ nextStages: MissionStage[]; blockingReasons: string[]; unbindChatIds: string[] }> {
@@ -307,6 +331,9 @@ export async function reconcileStagesForResume(args: {
       detail,
       retryFailed: args.retryFailed,
       ...(args.targetStageId !== undefined ? { targetStageId: args.targetStageId } : {}),
+      ...(args.acceptanceCriteria !== undefined
+        ? { acceptanceCriteria: args.acceptanceCriteria }
+        : {}),
       nowIso: args.nowIso,
     })
     nextStages.push(outcome.stage)
@@ -369,7 +396,11 @@ export function extractReconcileSignal(
   if (isDetailCopyWorkspace(detail, stage) && isDetailCopyApplied(detail)) {
     return { chatId: stage.chatId, event: 'copy_applied' }
   }
-  if (stage.advanceOn === 'completed' && detail.turnState === 'idle') {
+  if (
+    stage.advanceOn === 'completed' &&
+    detail.turnState === 'idle' &&
+    !hasActiveBackgroundWorkOrDecision(detail)
+  ) {
     return { chatId: stage.chatId, event: 'completed' }
   }
   if (extracted.artifacts?.prState === 'open' && stage.status === 'running') {

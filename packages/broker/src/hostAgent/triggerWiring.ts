@@ -1,12 +1,15 @@
 import { join } from 'node:path'
 
 import type {
+  BrokerEvtBody,
   TaskRemoteStatus,
   TaskTriggerAction,
   TaskTriggerEvent,
   TaskTriggerRecord,
 } from '@starhive/protocol'
 
+import { loadChatState, readChatMeta } from '../chat/log.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { SubtaskTriggerBackend } from '../chat/subtaskTriggers.js'
 import type { Logger } from '../log.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -104,6 +107,40 @@ export function notifyTriggersFromControlEvent(
       at: event.at,
     })
     .catch(() => undefined)
+}
+
+/**
+ * 将本地 `chat.event` 映射为设备级 `TaskTriggerEvent`（统一执行有效空闲门控与 interrupted 纠偏）：
+ * - `error` / `turn_state(interrupted)` -> `'error'`（不再将中断误判为 `'completed'`）；
+ * - `question_req` / `approval_req` -> `'decision_needed'`；
+ * - `turn_state(idle)` / 终态 `tool_call` -> 仅当主 Turn 为 `idle` 且无活跃后台任务/待决策时发 `'completed'`。
+ */
+export async function resolveLocalTriggerEventFromChatEvent(input: {
+  brokerRoot: string
+  body: BrokerEvtBody<'chat.event'>
+  isHostAlive?: (chatId: string) => boolean
+}): Promise<TaskTriggerEvent | null> {
+  const ev = input.body.event
+  if (ev.type === 'error' || (ev.type === 'turn_state' && ev.state === 'interrupted')) return 'error'
+  if (ev.type === 'question_req' || ev.type === 'approval_req') return 'decision_needed'
+  const isIdle = ev.type === 'turn_state' && ev.state === 'idle'
+  const isTerminalTool =
+    ev.type === 'tool_call' &&
+    (ev.status === 'succeeded' || ev.status === 'failed' || ev.status === 'cancelled')
+  if (!isIdle && !isTerminalTool) return null
+  const meta = await readChatMeta(input.brokerRoot, input.body.chatId).catch(() => null)
+  if (meta === null) return isIdle ? 'completed' : null
+  const loaded = await loadChatState(input.brokerRoot, meta).catch(() => null)
+  if (loaded === null) return isIdle ? 'completed' : null
+  const state = loaded.state
+  if (state.turnState !== 'idle') return null
+  if (state.questions.size > 0 || state.pending.size > 0) return null
+  const hostAlive = input.isHostAlive?.(input.body.chatId) ?? true
+  if (hostAlive && meta.closedAt === undefined) {
+    const bg = countRunningTasks(state.runningTools, state.turnState)
+    if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return null
+  }
+  return 'completed'
 }
 
 export function notifyTriggersFromRemoteStatus(
