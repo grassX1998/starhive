@@ -17,8 +17,8 @@ export interface MobileNodesDrawerProps {
 
 function osBadge(os: string): string {
   const lower = os.toLowerCase()
-  if (lower.includes('win')) return 'Windows'
   if (lower.includes('darwin') || lower.includes('mac')) return 'macOS'
+  if (lower.includes('win')) return 'Windows'
   return 'Linux'
 }
 

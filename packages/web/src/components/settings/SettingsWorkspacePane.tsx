@@ -7,12 +7,14 @@ import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { buildQrSvgData } from '../../lib/qrSvg'
-import { Button, StatusDot } from '../../ui'
+import { Button } from '../../ui'
+import { WorkspaceMemberList } from './WorkspaceMemberList'
 
 export interface SettingsWorkspacePaneProps {
   api?: ApiClient
   canWrite: boolean
   now: number
+  compact?: boolean
   onToast?: (message: string) => void
 }
 
@@ -27,10 +29,6 @@ function roleLabel(role: WorkspaceStatusResponse['role']): string {
     default:
       return '未知角色'
   }
-}
-
-function memberRoleTag(role: 'root' | 'member'): string {
-  return role === 'root' ? '集群根（Root）' : '入域成员（Member）'
 }
 
 function memberKindTag(deviceKind?: 'node' | 'client'): string {
@@ -226,7 +224,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
       {status !== null ? (
         <>
           <div className="grp">
-            <div className="gi">
+            <div className="gi" style={props.compact ? { flexWrap: 'wrap', gap: 10 } : undefined}>
               <Icon name="shield" />
               <div className="l">
                 工作区 ID · {status.workspaceId}
@@ -238,6 +236,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
               <Button
                 variant="primary"
                 size="sm"
+                style={props.compact ? { minHeight: 40 } : undefined}
                 loading={busyKey === 'invite'}
                 disabled={!canManage}
                 onClick={() => void handleGenerateInvite()}
@@ -452,64 +451,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', marginTop: 18 }}>
-            <b style={{ flex: 1 }}>
-              工作区成员（活跃 {status.members.filter(m => !m.revoked).length} / 已吊销{' '}
-              {status.revokedCount}）
-            </b>
-          </div>
-          <div className="grp">
-            {status.members.map(member => {
-              const isSelf = member.deviceId === status.deviceId
-              const isPrivilegedTarget = member.role === 'root'
-              const canRevoke =
-                !member.revoked &&
-                !isSelf &&
-                (isPrivilegedTarget ? isRoot : canManage)
-              return (
-                <div className="gi" key={member.deviceId}>
-                  <StatusDot tone={member.revoked ? 'off' : 'ok'} />
-                  <div className="l">
-                    {member.label}
-                    {isSelf ? '（本机）' : ''} · {memberRoleTag(member.role)} ·{' '}
-                    <span
-                      data-testid={`member-kind-${member.deviceId}`}
-                      style={{
-                        fontSize: 11,
-                        padding: '1px 6px',
-                        borderRadius: 999,
-                        border: '1px solid var(--border, rgba(128,128,128,0.3))',
-                      }}
-                    >
-                      {memberKindTag(member.deviceKind)}
-                    </span>
-                    {member.revoked ? ' · 已吊销' : ''}
-                    <small>
-                      {member.deviceId} · 审批者 {member.approvedBy} ·{' '}
-                      {relativeTime(member.approvedAt, props.now)}入域
-                    </small>
-                  </div>
-                  {!member.revoked && !isSelf ? (
-                    <Button
-                      size="sm"
-                      loading={busyKey === `revoke:${member.deviceId}`}
-                      disabled={!canRevoke || busyKey !== null}
-                      title={
-                        !canRevoke
-                          ? isPrivilegedTarget
-                            ? '仅集群根（Root）可吊销 Root 节点'
-                            : '当前无法吊销此成员'
-                          : '吊销设备凭据并自动轮换受影响密钥'
-                      }
-                      onClick={() => void handleRevoke(member.deviceId, member.label)}
-                    >
-                      吊销
-                    </Button>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
+          <WorkspaceMemberList
+            status={status}
+            compact={props.compact === true}
+            canManage={canManage}
+            isRoot={isRoot}
+            busyKey={busyKey}
+            now={props.now}
+            onRevoke={(deviceId, label) => void handleRevoke(deviceId, label)}
+          />
         </>
       ) : null}
     </>
