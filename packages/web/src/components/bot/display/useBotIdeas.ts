@@ -243,7 +243,13 @@ export function useBotIdeas(
         const res = await connection.bot.ideas.promoteToTask(botId, ideaId)
         setError(null)
         setIdeas(prev => {
-          const next = prev.map(item => (item.id === res.idea.id ? res.idea : item))
+          const next = prev.map(item => {
+            if (item.id !== res.idea.id) return item
+            if (item.status === 'promoted' && res.idea.status !== 'promoted') {
+              return item
+            }
+            return res.idea
+          })
           prevByIdRef.current = new Map(next.map(i => [i.id, i]))
           return next
         })
