@@ -144,8 +144,10 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(manifest).toContain('android:name=".StarhiveApplication"')
     expect(manifest).toContain('android.permission.FOREGROUND_SERVICE')
     expect(manifest).toContain('android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING')
+    expect(manifest).toContain('android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION')
     expect(manifest).toContain('android:name=".NotificationSyncService"')
     expect(manifest).toContain('android:foregroundServiceType="remoteMessaging"')
+    expect(manifest).toContain('android:name=".ApkInstallResultReceiver"')
     expect(manifest).not.toContain('com.google.firebase')
 
     const portraitKt = readFileSync(join(kotlinDir, 'PortraitCaptureActivity.kt'), 'utf8')
@@ -363,8 +365,12 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'openExternal',
       'syncStatusBarTheme',
       'haptic',
+      'getUpdateState',
       'checkForUpdates',
       'installUpdate',
+      'setAutoUpdatePolicy',
+      'dismissUpdateVersion',
+      'onUpdateState',
       'notifyAttention',
       'cancelAttentionNotification',
       'getNotificationSettings',
@@ -401,8 +407,11 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const dedupeKt = readFileSync(join(kotlinDir, 'ConfirmationDedupeStore.kt'), 'utf8')
     expect(dedupeKt).toContain('fun <T> reconcileActiveSet')
     expect(dedupeKt).toContain('fun computeCancelledIds')
-    expect(bridgeKt).toContain('AndroidApkUpdater()')
-    expect(bridgeKt).toContain('canRequestPackageInstalls()')
+    expect(bridgeKt).toContain('AndroidApkUpdater(')
+    expect(bridgeKt).toContain('ApkPackageInstaller.hasInstallPermission(')
+    expect(bridgeKt).toContain('ApkPackageInstaller.installApk(')
+    expect(bridgeKt).toContain('triggerSilentUpdateCheckIfDue()')
+    expect(bridgeKt).toContain('resumePendingInstallIfAuthorized()')
     expect(bridgeKt).toContain('_StarhiveNativePort')
     expect(bridgeKt).toContain('isValidLegacyBridgeToken(')
 
@@ -414,10 +423,26 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(updaterKt).toContain('followRedirects(false)')
     expect(updaterKt).toContain('If-None-Match')
     expect(updaterKt).toContain('X-RateLimit-Reset')
+    expect(updaterKt).toContain('NET_CAPABILITY_NOT_METERED')
+    expect(updaterKt).toContain('DEFAULT_CHECK_COOLDOWN_MS')
+    expect(updaterKt).toContain('verifyCachedApk(')
+    expect(updaterKt).toContain('cleanupUpdatesDir(')
     expect(updaterKt).toContain('APK SHA-256 verification failed')
     expect(updaterKt).toContain('isNewerSemver(')
     expect(updaterKt).toContain('installInProgress.compareAndSet(false, true)')
     expect(updaterKt).toContain('AtomicReference<PendingUpdate?>')
+
+    const installerKt = readFileSync(join(kotlinDir, 'ApkPackageInstaller.kt'), 'utf8')
+    expect(installerKt).toContain('USER_ACTION_NOT_REQUIRED')
+    expect(installerKt).toContain('STATUS_PENDING_USER_ACTION')
+    expect(installerKt).toContain('STATUS_FAILURE_STORAGE')
+    expect(installerKt).toContain('canRequestPackageInstalls()')
+    expect(installerKt).toContain('class ApkInstallResultReceiver : BroadcastReceiver()')
+
+    const mainKtUpdate = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
+    expect(mainKtUpdate).toContain('SILENT_UPDATE_COLD_START_DELAY_MS')
+    expect(mainKtUpdate).toContain('bridge.triggerSilentUpdateCheckIfDue()')
+    expect(mainKtUpdate).toContain('bridge.resumePendingInstallIfAuthorized()')
 
     const proxyKt = readFileSync(join(kotlinDir, 'LocalProxyServer.kt'), 'utf8')
     const wsKt = readFileSync(join(kotlinDir, 'LoopbackWsBridge.kt'), 'utf8')

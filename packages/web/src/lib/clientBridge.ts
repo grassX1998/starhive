@@ -5,13 +5,19 @@
 
 export type ClientHostKind = 'desktop' | 'android' | 'browser'
 
+export type AutoUpdatePolicy = 'wifi_only' | 'always' | 'manual'
+
 export interface DesktopUpdateState {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'error'
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
   version?: string
   progress?: number
   error?: string
   /** 更新方式：`hot` 为免重装纯 JS 热更新，`shell` 为整包客户端安装更新。 */
   mode?: 'hot' | 'shell'
+  /** Android 自动预下载策略（默认 `wifi_only`）。 */
+  policy?: AutoUpdatePolicy
+  /** 用户已忽略提示的版本号。 */
+  dismissedVersion?: string
 }
 
 export type DesktopNotificationTarget =
@@ -123,8 +129,12 @@ interface RawAndroidBridge {
   openExternal(url: string): Promise<boolean>
   syncStatusBarTheme?(theme: 'light' | 'dark'): Promise<void>
   haptic?(kind: 'light' | 'medium' | 'success' | 'warning'): Promise<void>
+  getUpdateState?(): Promise<DesktopUpdateState>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
+  setAutoUpdatePolicy?(policy: AutoUpdatePolicy): Promise<DesktopUpdateState>
+  dismissUpdateVersion?(version: string): Promise<DesktopUpdateState>
+  onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void
   notifyAttention?(
     payload: DesktopAttentionNotificationPayload,
   ): Promise<{ notified: boolean; badgeCount?: number }>
@@ -167,6 +177,8 @@ export interface ClientBridge {
   getUpdateState(): Promise<DesktopUpdateState>
   checkForUpdates(): Promise<DesktopUpdateState>
   installUpdate(): Promise<void>
+  setAutoUpdatePolicy(policy: AutoUpdatePolicy): Promise<DesktopUpdateState>
+  dismissUpdateVersion(version: string): Promise<DesktopUpdateState>
   onUpdateState(listener: (state: DesktopUpdateState) => void): () => void
   syncStatusBarTheme(theme: 'light' | 'dark'): void
   haptic(kind: 'light' | 'medium' | 'success' | 'warning'): void
@@ -398,6 +410,13 @@ export function getClientBridge(): ClientBridge {
           return { status: 'idle' }
         }
       }
+      if (android?.getUpdateState !== undefined) {
+        try {
+          return await android.getUpdateState()
+        } catch {
+          return { status: 'idle' }
+        }
+      }
       return { status: 'idle' }
     },
 
@@ -412,8 +431,23 @@ export function getClientBridge(): ClientBridge {
       else if (android !== undefined) await android.installUpdate()
     },
 
+    async setAutoUpdatePolicy(policy: AutoUpdatePolicy): Promise<DesktopUpdateState> {
+      if (android?.setAutoUpdatePolicy !== undefined) {
+        return android.setAutoUpdatePolicy(policy)
+      }
+      return { status: 'idle', policy }
+    },
+
+    async dismissUpdateVersion(version: string): Promise<DesktopUpdateState> {
+      if (android?.dismissUpdateVersion !== undefined) {
+        return android.dismissUpdateVersion(version)
+      }
+      return { status: 'idle', dismissedVersion: version }
+    },
+
     onUpdateState(listener: (state: DesktopUpdateState) => void): () => void {
       if (desktop?.onUpdateState !== undefined) return desktop.onUpdateState(listener)
+      if (android?.onUpdateState !== undefined) return android.onUpdateState(listener)
       return () => undefined
     },
 

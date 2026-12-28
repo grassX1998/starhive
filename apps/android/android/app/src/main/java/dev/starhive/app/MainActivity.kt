@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
         internal const val IMAGE_MIME_TYPE = "image/*"
         internal const val CAMERA_CACHE_DIR = "camera_uploads"
         internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS = 15_000L
+        internal const val SILENT_UPDATE_COLD_START_DELAY_MS = 4_000L
 
         internal fun shouldHardResetOnResume(
             pausedAtElapsedMs: Long?,
@@ -575,6 +576,15 @@ class MainActivity : AppCompatActivity() {
         val bootUrl = proxyServer.bootstrapUrl()
         bridge.onWebViewUrlChanged(bootUrl)
         webView.loadUrl(bootUrl)
+
+        webView.postDelayed(
+            {
+                if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
+                    bridge.triggerSilentUpdateCheckIfDue()
+                }
+            },
+            SILENT_UPDATE_COLD_START_DELAY_MS,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -607,6 +617,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::bridge.isInitialized) {
+            bridge.resumePendingInstallIfAuthorized()
+            bridge.triggerSilentUpdateCheckIfDue()
+        }
         val pausedAt = pausedAtElapsedMs
         pausedAtElapsedMs = null
         val netChanged = pausedAt != null && ::app.isInitialized && app.hasNetworkChangedSince(pausedAt)

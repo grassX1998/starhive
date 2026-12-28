@@ -1,16 +1,111 @@
 package dev.starhive.app
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
+
+enum class AutoUpdatePolicy(val wireValue: String) {
+    WIFI_ONLY("wifi_only"),
+    ALWAYS("always"),
+    MANUAL("manual"),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): AutoUpdatePolicy {
+            return when (raw?.trim()?.lowercase()) {
+                "always" -> ALWAYS
+                "manual" -> MANUAL
+                else -> WIFI_ONLY
+            }
+        }
+    }
+}
+
+interface ApkUpdatePrefsStore {
+    fun getLastCheckAtMs(): Long
+    fun setLastCheckAtMs(value: Long)
+    fun getAutoUpdatePolicy(): String?
+    fun setAutoUpdatePolicy(value: String)
+    fun getDismissedVersion(): String?
+    fun setDismissedVersion(version: String?)
+}
+
+class InMemoryApkUpdatePrefsStore(
+    initialLastCheckAtMs: Long = 0L,
+    initialPolicy: String? = AutoUpdatePolicy.WIFI_ONLY.wireValue,
+    initialDismissedVersion: String? = null,
+) : ApkUpdatePrefsStore {
+    @Volatile
+    private var lastCheckAtMs: Long = initialLastCheckAtMs
+
+    @Volatile
+    private var policy: String? = initialPolicy
+
+    @Volatile
+    private var dismissedVersion: String? = initialDismissedVersion
+
+    override fun getLastCheckAtMs(): Long = lastCheckAtMs
+
+    override fun setLastCheckAtMs(value: Long) {
+        lastCheckAtMs = value
+    }
+
+    override fun getAutoUpdatePolicy(): String? = policy
+
+    override fun setAutoUpdatePolicy(value: String) {
+        policy = value
+    }
+
+    override fun getDismissedVersion(): String? = dismissedVersion
+
+    override fun setDismissedVersion(version: String?) {
+        dismissedVersion = version
+    }
+}
+
+class SharedPrefsApkUpdatePrefsStore(context: Context) : ApkUpdatePrefsStore {
+    companion object {
+        private const val PREFS_NAME = "starhive_apk_updater"
+        private const val KEY_LAST_CHECK_AT_MS = "last_check_at_ms"
+        private const val KEY_AUTO_UPDATE_POLICY = "auto_update_policy"
+        private const val KEY_DISMISSED_VERSION = "dismissed_version"
+    }
+
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override fun getLastCheckAtMs(): Long = prefs.getLong(KEY_LAST_CHECK_AT_MS, 0L)
+
+    override fun setLastCheckAtMs(value: Long) {
+        prefs.edit().putLong(KEY_LAST_CHECK_AT_MS, value).apply()
+    }
+
+    override fun getAutoUpdatePolicy(): String? = prefs.getString(KEY_AUTO_UPDATE_POLICY, null)
+
+    override fun setAutoUpdatePolicy(value: String) {
+        prefs.edit().putString(KEY_AUTO_UPDATE_POLICY, value).apply()
+    }
+
+    override fun getDismissedVersion(): String? = prefs.getString(KEY_DISMISSED_VERSION, null)
+
+    override fun setDismissedVersion(version: String?) {
+        val editor = prefs.edit()
+        if (version.isNullOrBlank()) editor.remove(KEY_DISMISSED_VERSION)
+        else editor.putString(KEY_DISMISSED_VERSION, version)
+        editor.apply()
+    }
+}
 
 /**
  * Zero-API-quota in-app APK updater pinned to `grassX1998/starhive`.
@@ -24,7 +119,10 @@ import kotlin.math.ceil
  * 2. Fallback path: Only if the primary redirect check fails, falls back to `api.github.com`
  *    with `If-None-Match` (ETag) caching so 304 responses reuse the cached release without
  *    consuming quota.
- * 3. Security invariants: Strict SemVer anti-downgrade, HTTPS + GitHub host allowlist on every
+ * 3. Background pre-download & lifecycle: Persistent cooldown throttling, unmetered Wi-Fi policy
+ *    gating (`wifi_only` / `always` / `manual`), SHA-256 verified cache reuse, stale APK/`.tmp`
+ *    cleanup, streaming download progress callbacks, and version dismissal persistence.
+ * 4. Security invariants: Strict SemVer anti-downgrade, HTTPS + GitHub host allowlist on every
  *    redirect hop, streaming APK download with size cap, and constant-time SHA-256 verification.
  */
 class AndroidApkUpdater(
@@ -32,6 +130,10 @@ class AndroidApkUpdater(
     private val userAgent: String = "starhive-android/$currentVersion",
     private val httpClient: OkHttpClient = defaultHttpClient(),
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private val prefsStore: ApkUpdatePrefsStore = InMemoryApkUpdatePrefsStore(),
+    private val isUnmeteredNetwork: () -> Boolean = { true },
+    private val updatesDirProvider: (() -> File)? = null,
+    private val onStateChanged: ((JSONObject) -> Unit)? = null,
 ) {
     companion object {
         internal const val GITHUB_OWNER = "grassX1998"
@@ -40,6 +142,9 @@ class AndroidApkUpdater(
             "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         internal const val GITHUB_RELEASES_API =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+
+        internal const val DEFAULT_CHECK_COOLDOWN_MS = 2L * 60 * 60 * 1000 // 2 hours
+        internal const val MAX_APK_BYTES = 250L * 1024 * 1024
 
         private val SEMVER_STRICT = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)$")
         private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
@@ -54,7 +159,6 @@ class AndroidApkUpdater(
             "release-assets.githubusercontent.com",
             "github-releases.githubusercontent.com",
         )
-        internal const val MAX_APK_BYTES = 250L * 1024 * 1024
 
         internal data class PendingUpdate(
             val version: String,
@@ -68,6 +172,27 @@ class AndroidApkUpdater(
             val apkUrl: String,
             val shaUrl: String,
         )
+
+        internal data class UpdateStateSnapshot(
+            val status: String = "idle",
+            val version: String? = null,
+            val progress: Int? = null,
+            val error: String? = null,
+            val policy: AutoUpdatePolicy = AutoUpdatePolicy.WIFI_ONLY,
+            val dismissedVersion: String? = null,
+        ) {
+            fun toJson(): JSONObject {
+                return JSONObject().apply {
+                    put("status", status)
+                    put("mode", "shell")
+                    put("policy", policy.wireValue)
+                    version?.takeIf { it.isNotBlank() }?.let { put("version", it) }
+                    progress?.let { put("progress", it.coerceIn(0, 100)) }
+                    error?.takeIf { it.isNotBlank() }?.let { put("error", it) }
+                    dismissedVersion?.takeIf { it.isNotBlank() }?.let { put("dismissedVersion", it) }
+                }
+            }
+        }
 
         private data class CachedApiRelease(
             val etag: String,
@@ -90,6 +215,23 @@ class AndroidApkUpdater(
                     chain.proceed(req)
                 }
                 .build()
+        }
+
+        fun isUnmeteredNetwork(context: Context): Boolean {
+            return runCatching {
+                val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+                    ?: return@runCatching false
+                val active = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }.getOrDefault(false)
+        }
+
+        internal fun apkFileNameForVersion(version: String): String {
+            val cleanVer = version.trim().removePrefix("v")
+            require(SEMVER_STRICT.matches(cleanVer)) { "invalid release version format: $version" }
+            return "Starhive-$cleanVer-android-arm64.apk"
         }
 
         internal fun isAllowedGithubAssetUrl(rawUrl: String): Boolean {
@@ -128,7 +270,7 @@ class AndroidApkUpdater(
             val cleanVer = version.trim().removePrefix("v")
             require(SEMVER_STRICT.matches(cleanVer)) { "invalid release version format: $version" }
             val base = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/v$cleanVer"
-            val fileName = "Starhive-$cleanVer-android-arm64.apk"
+            val fileName = apkFileNameForVersion(cleanVer)
             return ReleaseAssetUrls(
                 version = cleanVer,
                 apkUrl = "$base/$fileName",
@@ -143,6 +285,55 @@ class AndroidApkUpdater(
                 .firstOrNull()
                 ?.lowercase()
                 ?.takeIf { SHA256_HEX.matches(it) }
+        }
+
+        internal fun computeFileSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(32 * 1024)
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun verifyCachedApk(updatesDir: File, version: String, expectedSha256: String): File? {
+            val cleanVer = version.trim().removePrefix("v")
+            if (!SEMVER_STRICT.matches(cleanVer) || !SHA256_HEX.matches(expectedSha256)) return null
+            val candidate = File(updatesDir, apkFileNameForVersion(cleanVer))
+            if (!candidate.exists() || !candidate.isFile) return null
+            val len = candidate.length()
+            if (len <= 0L || len > MAX_APK_BYTES) {
+                candidate.delete()
+                return null
+            }
+            val actualSha = runCatching { computeFileSha256(candidate) }.getOrNull()
+            if (actualSha != null && CryptoUtils.constantTimeEquals(actualSha, expectedSha256)) {
+                return candidate
+            }
+            candidate.delete()
+            return null
+        }
+
+        internal fun cleanupUpdatesDir(updatesDir: File, keepApkName: String? = null): Int {
+            if (!updatesDir.exists() || !updatesDir.isDirectory) return 0
+            val files = updatesDir.listFiles() ?: return 0
+            var removed = 0
+            for (file in files) {
+                if (!file.isFile) continue
+                val name = file.name
+                val isTemp = name.endsWith(".tmp")
+                val isStaleApk = name.startsWith("Starhive-") &&
+                    name.endsWith("-android-arm64.apk") &&
+                    name != keepApkName
+                if (isTemp || isStaleApk) {
+                    if (file.delete()) removed += 1
+                }
+            }
+            return removed
         }
 
         internal fun formatGithubHttpError(
@@ -191,17 +382,428 @@ class AndroidApkUpdater(
 
     private val pendingUpdate = AtomicReference<PendingUpdate?>(null)
     private val cachedApiRelease = AtomicReference<CachedApiRelease?>(null)
+    private val checkInProgress = AtomicBoolean(false)
+    private val downloadInProgress = AtomicBoolean(false)
     private val installInProgress = AtomicBoolean(false)
+    private val stateRef = AtomicReference(
+        UpdateStateSnapshot(
+            status = "idle",
+            version = currentVersion,
+            policy = AutoUpdatePolicy.fromWireValue(prefsStore.getAutoUpdatePolicy()),
+            dismissedVersion = prefsStore.getDismissedVersion()?.takeIf { it.isNotBlank() },
+        ),
+    )
 
     internal fun currentPendingUpdate(): PendingUpdate? = pendingUpdate.get()
 
-    fun checkForUpdates(): JSONObject {
-        val primaryResult = runCatching { checkViaWebRedirect() }
-        if (primaryResult.isSuccess) {
-            val payload = primaryResult.getOrNull()
-            if (payload != null) return payload
+    fun getAutoUpdatePolicy(): AutoUpdatePolicy {
+        return AutoUpdatePolicy.fromWireValue(prefsStore.getAutoUpdatePolicy())
+    }
+
+    fun getDismissedVersion(): String? {
+        return prefsStore.getDismissedVersion()?.takeIf { it.isNotBlank() }
+    }
+
+    fun getUpdateState(): JSONObject {
+        val cur = stateRef.get()
+        val synced = cur.copy(
+            policy = getAutoUpdatePolicy(),
+            dismissedVersion = getDismissedVersion(),
+        )
+        stateRef.set(synced)
+        return synced.toJson()
+    }
+
+    fun setAutoUpdatePolicy(rawPolicy: String): JSONObject {
+        val nextPolicy = AutoUpdatePolicy.fromWireValue(rawPolicy)
+        prefsStore.setAutoUpdatePolicy(nextPolicy.wireValue)
+        return updateState { it.copy(policy = nextPolicy) }
+    }
+
+    fun dismissUpdateVersion(version: String?): JSONObject {
+        val clean = version?.trim()?.removePrefix("v")?.takeIf { SEMVER_STRICT.matches(it) }
+        prefsStore.setDismissedVersion(clean)
+        return updateState { it.copy(dismissedVersion = clean) }
+    }
+
+    fun shouldRunAutoCheck(
+        nowMs: Long = nowMillis(),
+        cooldownMs: Long = DEFAULT_CHECK_COOLDOWN_MS,
+    ): Boolean {
+        val last = prefsStore.getLastCheckAtMs()
+        if (last <= 0L) return true
+        if (nowMs < last) return true
+        return (nowMs - last) >= cooldownMs
+    }
+
+    fun shouldAutoDownload(
+        policy: AutoUpdatePolicy = getAutoUpdatePolicy(),
+        unmetered: Boolean = isUnmeteredNetwork(),
+    ): Boolean {
+        return when (policy) {
+            AutoUpdatePolicy.ALWAYS -> true
+            AutoUpdatePolicy.WIFI_ONLY -> unmetered
+            AutoUpdatePolicy.MANUAL -> false
         }
-        return checkViaGithubApi(primaryFailure = primaryResult.exceptionOrNull())
+    }
+
+    fun checkForUpdates(): JSONObject {
+        return checkForUpdates(
+            force = true,
+            autoDownload = false,
+            updatesDir = updatesDirProvider?.invoke(),
+        )
+    }
+
+    fun checkForUpdates(
+        force: Boolean,
+        autoDownload: Boolean,
+        updatesDir: File? = updatesDirProvider?.invoke(),
+        cooldownMs: Long = DEFAULT_CHECK_COOLDOWN_MS,
+    ): JSONObject {
+        val currentState = stateRef.get()
+        if (!force) {
+            if (currentState.status == "downloading" ||
+                currentState.status == "installing" ||
+                currentState.status == "checking"
+            ) {
+                return getUpdateState()
+            }
+            if (!shouldRunAutoCheck(nowMillis(), cooldownMs)) {
+                // Cooldown active; if a pending update is already available and policy now permits auto-download,
+                // opportunistically pre-download without hitting GitHub check endpoints again.
+                if (autoDownload &&
+                    currentState.status == "available" &&
+                    updatesDir != null &&
+                    shouldAutoDownload()
+                ) {
+                    return runCatching {
+                        downloadPendingApk(updatesDir)
+                        getUpdateState()
+                    }.getOrElse { getUpdateState() }
+                }
+                return getUpdateState()
+            }
+        }
+
+        if (!checkInProgress.compareAndSet(false, true)) {
+            return getUpdateState()
+        }
+        try {
+            updateState {
+                it.copy(
+                    status = "checking",
+                    progress = null,
+                    error = null,
+                )
+            }
+            val primaryResult = runCatching { checkViaWebRedirect() }
+            val rawPayload = if (primaryResult.isSuccess && primaryResult.getOrNull() != null) {
+                primaryResult.getOrNull()!!
+            } else {
+                checkViaGithubApi(primaryFailure = primaryResult.exceptionOrNull())
+            }
+
+            val status = rawPayload.optString("status", "idle")
+            if (status == "error") {
+                val err = rawPayload.optString("error", "update check failed")
+                return updateState {
+                    it.copy(
+                        status = "error",
+                        progress = null,
+                        error = err,
+                    )
+                }
+            }
+
+            prefsStore.setLastCheckAtMs(nowMillis())
+
+            if (status != "available") {
+                if (updatesDir != null) {
+                    cleanupUpdatesDir(updatesDir, keepApkName = null)
+                }
+                return updateState {
+                    it.copy(
+                        status = "idle",
+                        version = currentVersion,
+                        progress = null,
+                        error = null,
+                    )
+                }
+            }
+
+            val pending = pendingUpdate.get()
+            if (pending == null) {
+                return updateState {
+                    it.copy(
+                        status = "idle",
+                        version = currentVersion,
+                        progress = null,
+                        error = null,
+                    )
+                }
+            }
+
+            // Check if verified APK already exists in cacheDir/updates/
+            if (updatesDir != null) {
+                val expectedSha = pending.prefetchedSha256?.takeIf { SHA256_HEX.matches(it) }
+                    ?: runCatching { fetchSha256OrThrow(pending.shaUrl) }.getOrNull()?.also { sha ->
+                        pendingUpdate.set(pending.copy(prefetchedSha256 = sha))
+                    }
+                if (expectedSha != null) {
+                    val cachedFile = verifyCachedApk(updatesDir, pending.version, expectedSha)
+                    if (cachedFile != null) {
+                        cleanupUpdatesDir(updatesDir, keepApkName = cachedFile.name)
+                        return updateState {
+                            it.copy(
+                                status = "downloaded",
+                                version = pending.version,
+                                progress = 100,
+                                error = null,
+                            )
+                        }
+                    }
+                }
+            }
+
+            val availableState = updateState {
+                it.copy(
+                    status = "available",
+                    version = pending.version,
+                    progress = null,
+                    error = null,
+                )
+            }
+
+            if (autoDownload && updatesDir != null && shouldAutoDownload()) {
+                return runCatching {
+                    downloadPendingApk(updatesDir)
+                    getUpdateState()
+                }.getOrElse { e ->
+                    updateState {
+                        it.copy(
+                            status = "error",
+                            version = pending.version,
+                            progress = null,
+                            error = e.message ?: "APK 下载失败",
+                        )
+                    }
+                }
+            }
+
+            return availableState
+        } finally {
+            checkInProgress.set(false)
+        }
+    }
+
+    fun triggerAutoDownloadIfEligible(updatesDir: File? = updatesDirProvider?.invoke()): JSONObject {
+        if (updatesDir == null) return getUpdateState()
+        val cur = stateRef.get()
+        if (cur.status != "available" || pendingUpdate.get() == null) return getUpdateState()
+        if (!shouldAutoDownload()) return getUpdateState()
+        return runCatching {
+            downloadPendingApk(updatesDir)
+            getUpdateState()
+        }.getOrElse { e ->
+            updateState {
+                it.copy(
+                    status = "error",
+                    progress = null,
+                    error = e.message ?: "APK 下载失败",
+                )
+            }
+        }
+    }
+
+    fun downloadPendingApk(
+        updatesDir: File,
+        onProgress: ((Int) -> Unit)? = null,
+    ): File {
+        if (!downloadInProgress.compareAndSet(false, true)) {
+            throw IllegalStateException("APK download already in progress")
+        }
+        try {
+            val pending = pendingUpdate.get() ?: throw IllegalStateException("no pending APK update")
+            val apkUrl = pending.apkUrl
+            val shaUrl = pending.shaUrl
+            val ver = pending.version.takeIf { SEMVER_STRICT.matches(it) }
+                ?: throw IllegalStateException("invalid release version format")
+            require(isAllowedGithubAssetUrl(apkUrl) && isAllowedGithubAssetUrl(shaUrl)) {
+                "untrusted APK download URL"
+            }
+
+            val expectedSha = pending.prefetchedSha256?.takeIf { SHA256_HEX.matches(it) }
+                ?: fetchSha256OrThrow(shaUrl).also { fetched ->
+                    pendingUpdate.set(pending.copy(prefetchedSha256 = fetched))
+                }
+
+            updatesDir.mkdirs()
+            val cachedApk = verifyCachedApk(updatesDir, ver, expectedSha)
+            if (cachedApk != null) {
+                cleanupUpdatesDir(updatesDir, keepApkName = cachedApk.name)
+                onProgress?.invoke(100)
+                updateState {
+                    it.copy(
+                        status = "downloaded",
+                        version = ver,
+                        progress = 100,
+                        error = null,
+                    )
+                }
+                return cachedApk
+            }
+
+            val finalName = apkFileNameForVersion(ver)
+            val tmpApk = File(updatesDir, ".$finalName.tmp")
+            val finalApk = File(updatesDir, finalName)
+            if (tmpApk.exists()) tmpApk.delete()
+
+            updateState {
+                it.copy(
+                    status = "downloading",
+                    version = ver,
+                    progress = 0,
+                    error = null,
+                )
+            }
+            onProgress?.invoke(0)
+
+            val apkReq = Request.Builder()
+                .url(apkUrl)
+                .get()
+                .header("User-Agent", userAgent)
+                .build()
+            // Stream APK directly to disk while hashing (prevents OOM on large APKs)
+            httpClient.newCall(apkReq).execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IllegalStateException("failed to download APK (HTTP ${res.code})")
+                }
+                val body = res.body ?: throw IllegalStateException("empty APK body")
+                val contentLength = body.contentLength()
+                val bodyStream = body.byteStream()
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(32 * 1024)
+                var total = 0L
+                var lastReportedProgress = 0
+                try {
+                    FileOutputStream(tmpApk).use { fos ->
+                        while (true) {
+                            val n = bodyStream.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
+                            digest.update(buf, 0, n)
+                            fos.write(buf, 0, n)
+                            if (contentLength > 0L) {
+                                val pct = ((total * 100L) / contentLength).toInt().coerceIn(0, 99)
+                                if (pct - lastReportedProgress >= 2) {
+                                    lastReportedProgress = pct
+                                    onProgress?.invoke(pct)
+                                    updateState {
+                                        it.copy(
+                                            status = "downloading",
+                                            version = ver,
+                                            progress = pct,
+                                            error = null,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        fos.fd.sync()
+                    }
+                } catch (e: Exception) {
+                    tmpApk.delete()
+                    throw e
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
+                    tmpApk.delete()
+                    throw SecurityException("APK SHA-256 verification failed")
+                }
+                if (finalApk.exists()) finalApk.delete()
+                if (!tmpApk.renameTo(finalApk)) {
+                    tmpApk.delete()
+                    throw IllegalStateException("failed to finalize downloaded APK")
+                }
+            }
+
+            cleanupUpdatesDir(updatesDir, keepApkName = finalApk.name)
+            onProgress?.invoke(100)
+            updateState {
+                it.copy(
+                    status = "downloaded",
+                    version = ver,
+                    progress = 100,
+                    error = null,
+                )
+            }
+            return finalApk
+        } catch (e: Exception) {
+            updateState {
+                it.copy(
+                    status = "error",
+                    progress = null,
+                    error = e.message ?: "APK 下载失败",
+                )
+            }
+            throw e
+        } finally {
+            downloadInProgress.set(false)
+        }
+    }
+
+    fun markInstalling(version: String? = pendingUpdate.get()?.version): JSONObject {
+        return updateState {
+            it.copy(
+                status = "installing",
+                version = version ?: it.version,
+                progress = 100,
+                error = null,
+            )
+        }
+    }
+
+    fun markInstallSucceeded(): JSONObject {
+        val ver = pendingUpdate.get()?.version ?: stateRef.get().version ?: currentVersion
+        pendingUpdate.set(null)
+        return updateState {
+            it.copy(
+                status = "idle",
+                version = ver,
+                progress = null,
+                error = null,
+            )
+        }
+    }
+
+    fun markInstallAborted(updatesDir: File? = updatesDirProvider?.invoke()): JSONObject {
+        val pending = pendingUpdate.get()
+        val hasCached = if (pending != null && updatesDir != null) {
+            val file = File(updatesDir, apkFileNameForVersion(pending.version))
+            file.exists() && file.isFile && file.length() > 0L
+        } else {
+            false
+        }
+        return updateState {
+            it.copy(
+                status = if (hasCached) "downloaded" else if (pending != null) "available" else "idle",
+                version = pending?.version ?: currentVersion,
+                progress = if (hasCached) 100 else null,
+                error = null,
+            )
+        }
+    }
+
+    fun markInstallError(message: String): JSONObject {
+        return updateState {
+            it.copy(
+                status = "error",
+                progress = null,
+                error = message.ifBlank { "APK 安装失败" },
+            )
+        }
     }
 
     /**
@@ -377,6 +979,7 @@ class AndroidApkUpdater(
         updatesDir: File,
         ensureInstallPermission: () -> Unit,
         launchInstaller: (File) -> Unit,
+        onProgress: ((Int) -> Unit)? = null,
     ) {
         if (!installInProgress.compareAndSet(false, true)) {
             throw IllegalStateException("APK update already in progress")
@@ -393,59 +996,26 @@ class AndroidApkUpdater(
 
             ensureInstallPermission()
 
-            val expectedSha = pending.prefetchedSha256?.takeIf { SHA256_HEX.matches(it) }
-                ?: fetchSha256OrThrow(shaUrl)
-
-            updatesDir.mkdirs()
-            val tmpApk = File(updatesDir, ".Starhive-$ver-android-arm64.apk.tmp")
-            val finalApk = File(updatesDir, "Starhive-$ver-android-arm64.apk")
-
-            val apkReq = Request.Builder()
-                .url(apkUrl)
-                .get()
-                .header("User-Agent", userAgent)
-                .build()
-            // Stream APK directly to disk while hashing (prevents OOM on large APKs)
-            httpClient.newCall(apkReq).execute().use { res ->
-                if (!res.isSuccessful) {
-                    throw IllegalStateException("failed to download APK (HTTP ${res.code})")
-                }
-                val bodyStream = res.body?.byteStream() ?: throw IllegalStateException("empty APK body")
-                val digest = MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(32 * 1024)
-                var total = 0L
-                try {
-                    FileOutputStream(tmpApk).use { fos ->
-                        while (true) {
-                            val n = bodyStream.read(buf)
-                            if (n <= 0) break
-                            total += n
-                            if (total > MAX_APK_BYTES) throw SecurityException("APK exceeds maximum size limit")
-                            digest.update(buf, 0, n)
-                            fos.write(buf, 0, n)
-                        }
-                        fos.fd.sync()
-                    }
-                } catch (e: Exception) {
-                    tmpApk.delete()
-                    throw e
-                }
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!CryptoUtils.constantTimeEquals(actualSha, expectedSha)) {
-                    tmpApk.delete()
-                    throw SecurityException("APK SHA-256 verification failed")
-                }
-                if (finalApk.exists()) finalApk.delete()
-                if (!tmpApk.renameTo(finalApk)) {
-                    tmpApk.delete()
-                    throw IllegalStateException("failed to finalize downloaded APK")
-                }
-            }
-
+            val finalApk = downloadPendingApk(updatesDir, onProgress)
+            markInstalling(ver)
             launchInstaller(finalApk)
         } finally {
             installInProgress.set(false)
         }
+    }
+
+    private fun updateState(transform: (UpdateStateSnapshot) -> UpdateStateSnapshot): JSONObject {
+        val next = stateRef.updateAndGet { prev ->
+            transform(
+                prev.copy(
+                    policy = getAutoUpdatePolicy(),
+                    dismissedVersion = getDismissedVersion(),
+                ),
+            )
+        }
+        val json = next.toJson()
+        onStateChanged?.invoke(json)
+        return json
     }
 
     private fun fetchSha256OrThrow(shaUrl: String): String {
