@@ -194,6 +194,65 @@ function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean 
   return true
 }
 
+/**
+ * 远程 sudo.exec 未配置 `allowedCommands` 白名单时默认禁止的 Shell、脚本解释器与命令包装器/子进程执行器。
+ * 防止远程调用方借助解释器或包装器绕过静态敏感目录护栏（如变量拼接读取 `<root>/state`）。
+ */
+const REMOTE_DISALLOWED_EXECUTORS = new Set([
+  // Shells & multi-call binaries
+  'sh', 'bash', 'rbash', 'dash', 'ash', 'zsh', 'ksh', 'mksh', 'pdksh', 'csh', 'tcsh', 'fish',
+  'cmd', 'busybox', 'toybox',
+  // Script / language interpreters
+  'python', 'python2', 'python3', 'pypy', 'pypy3', 'node', 'nodejs', 'deno', 'bun', 'tsx',
+  'ts-node', 'perl', 'ruby', 'irb', 'php', 'lua', 'luajit', 'pwsh', 'powershell', 'tclsh',
+  'wish', 'expect', 'osascript', 'rscript', 'julia', 'guile', 'gosh',
+  // Command wrappers & subprocess / subcommand executors
+  'env', 'timeout', 'nice', 'nohup', 'stdbuf', 'setsid', 'ionice', 'chrt', 'taskset', 'sudo',
+  'su', 'doas', 'runuser', 'chroot', 'nsenter', 'unshare', 'awk', 'gawk', 'mawk', 'nawk',
+  'find', 'xargs', 'script', 'flock', 'watch', 'time', 'strace', 'ltrace', 'gdb', 'lldb',
+  'systemd-run', 'setpriv', 'capsh', 'prlimit', 'numactl', 'schedtool', 'eatmydata', 'fakeroot',
+  'fakechroot', 'bwrap', 'firejail', 'rlwrap', 'parallel',
+])
+
+const REMOTE_DISALLOWED_VERSIONED_EXECUTOR_RE =
+  /^(?:python|pypy|perl|ruby|php|lua|luajit|node|bash|zsh|ksh|gawk|tclsh|wish|guile)-?\d+(?:\.\d+)*$/
+
+function normalizeExecutableBaseName(bin: string): string {
+  const segments = bin.trim().split(/[\\/]+/).filter(Boolean)
+  const last = (segments[segments.length - 1] ?? '').toLowerCase()
+  return last.endsWith('.exe') ? last.slice(0, -4) : last
+}
+
+function isDisallowedRemoteExecutorName(baseName: string): boolean {
+  if (baseName.length === 0) return true
+  return (
+    REMOTE_DISALLOWED_EXECUTORS.has(baseName) ||
+    REMOTE_DISALLOWED_VERSIONED_EXECUTOR_RE.test(baseName)
+  )
+}
+
+/**
+ * 解析远程无白名单调用中命中的受限解释器或命令包装器名称；合法非解释器命令返回 `null`。
+ */
+function resolveRemoteDisallowedExecutor(argv: readonly string[]): string | null {
+  const bin = argv[0]?.trim() ?? ''
+  const baseName = normalizeExecutableBaseName(bin)
+  if (isDisallowedRemoteExecutorName(baseName)) {
+    return baseName.length > 0 ? baseName : '(empty)'
+  }
+  if (hasPathSeparator(bin)) {
+    try {
+      const realBase = normalizeExecutableBaseName(realpathSync(bin))
+      if (isDisallowedRemoteExecutorName(realBase)) {
+        return realBase
+      }
+    } catch {
+      // 目标路径尚不存在时回退词法名判定。
+    }
+  }
+  return null
+}
+
 function matchesAllowedCommand(bin: string, allowed: readonly string[]): boolean {
   if (bin.length === 0) return false
   for (const item of allowed) {
@@ -363,104 +422,11 @@ function referencesSensitiveDir(
   return false
 }
 
-const REMOTE_DISALLOWED_INTERPRETER_EXACT = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'dash',
-  'ksh',
-  'fish',
-  'ash',
-  'csh',
-  'tcsh',
-  'mksh',
-  'node',
-  'nodejs',
-  'deno',
-  'bun',
-  'pwsh',
-  'powershell',
-  'cmd',
-])
-
-const REMOTE_DISALLOWED_INTERPRETER_RE = /^(?:python|perl|ruby|php)(?:\d+(?:\.\d+)*)?$/
-
-function extractExecutableBasename(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return ''
-  const parts = trimmed.split(/[/\\]/)
-  const base = (parts[parts.length - 1] ?? '').toLowerCase()
-  return base.endsWith('.exe') ? base.slice(0, -4) : base
-}
-
-function isDisallowedRemoteInterpreter(rawCmd: string): boolean {
-  const name = extractExecutableBasename(rawCmd)
-  if (name.length === 0) return false
-  return REMOTE_DISALLOWED_INTERPRETER_EXACT.has(name) || REMOTE_DISALLOWED_INTERPRETER_RE.test(name)
-}
-
-/**
- * 解析远程 `sudo.exec` 实际启动的可执行命令名（穿透 `env` 包装器及 `-S` / `KEY=VAL` / 选项参数）。
- * 命中常见 shell / 脚本解释器时返回匹配到的命令名，否则返回 `null`。
- */
-function resolveRemoteDisallowedInterpreter(argv: readonly string[]): string | null {
-  let tokens = [...argv]
-  let depth = 0
-  while (tokens.length > 0 && depth < 8) {
-    depth += 1
-    const head = tokens[0]!
-    const base = extractExecutableBasename(head)
-    if (base !== 'env') {
-      return isDisallowedRemoteInterpreter(head) ? head : null
-    }
-    // 解析 env 参数，找到实际执行的子命令
-    let idx = 1
-    let resolvedNext: string[] | null = null
-    while (idx < tokens.length) {
-      const tok = tokens[idx]!
-      if (tok === '--') {
-        resolvedNext = tokens.slice(idx + 1)
-        break
-      }
-      if (tok === '-S' || tok === '--split-string') {
-        const splitArg = tokens[idx + 1] ?? ''
-        resolvedNext = [...tokenizeShellCommand(splitArg), ...tokens.slice(idx + 2)]
-        break
-      }
-      if (tok.startsWith('-S') && tok.length > 2) {
-        resolvedNext = [...tokenizeShellCommand(tok.slice(2)), ...tokens.slice(idx + 1)]
-        break
-      }
-      if (tok.startsWith('--split-string=')) {
-        resolvedNext = [...tokenizeShellCommand(tok.slice('--split-string='.length)), ...tokens.slice(idx + 1)]
-        break
-      }
-      if (tok === '-u' || tok === '--unset' || tok === '-C' || tok === '--chdir') {
-        idx += 2
-        continue
-      }
-      if (tok.startsWith('-')) {
-        idx += 1
-        continue
-      }
-      if (tok.includes('=')) {
-        idx += 1
-        continue
-      }
-      resolvedNext = tokens.slice(idx)
-      break
-    }
-    if (resolvedNext === null || resolvedNext.length === 0) return null
-    tokens = resolvedNext
-  }
-  return null
-}
-
 /**
  * 在目标节点评估本地策略：
  * 1. 必须已显式开启 `enabled: true`；
  * 2. 远端调用必须满足 `allowRemote: true`，且禁止 `--shell` 脚本模式（防止通配符/变量拼接绕过静态路径检查）；
- * 3. 未配置 `allowedCommands` 白名单时，远端调用拒绝直接或经 `env` 间接启动常见 shell / 脚本解释器；
+ * 3. 未配置 `allowedCommands` 白名单时，远端调用拒绝启动 Shell/脚本解释器及命令包装器/子进程执行器（含符号链接伪装）；
  * 4. 禁止借 sudo 访问 `<brokerRoot>/state`、`/etc/starhive-sudod`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录及其祖先目录（排除文件系统根 `/`）；
  * 5. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
  * 6. 若命中 `deniedPatterns`，直接拒绝。
@@ -494,11 +460,11 @@ export function evaluateSudoPolicy(
   }
   const hasAllowedWhitelist = policy.allowedCommands !== undefined && policy.allowedCommands.length > 0
   if (isRemote && !hasAllowedWhitelist && req.argv !== undefined) {
-    const blockedInterpreter = resolveRemoteDisallowedInterpreter(req.argv)
-    if (blockedInterpreter !== null) {
+    const blockedExecutor = resolveRemoteDisallowedExecutor(req.argv)
+    if (blockedExecutor !== null) {
       return {
         allowed: false,
-        reason: `安全护栏拒绝：未配置 allowedCommands 白名单时，远程 sudo 调用禁止启动 shell/脚本解释器 "${blockedInterpreter}"`,
+        reason: `安全护栏拒绝：未配置 allowedCommands 白名单时，远程 sudo 调用禁止启动 shell/脚本解释器或命令包装器 "${blockedExecutor}"`,
       }
     }
   }
