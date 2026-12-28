@@ -98,6 +98,8 @@ export interface MobileBotWorkspaceProps {
   ideaRefreshNonce?: number
   /** 由 `MobileShell` 传入：在无全屏二级页时响应 Android 返回键将展示区退回对话（pane 1 → 0）。 */
   paneBackHandlerRef?: MutableRefObject<(() => boolean) | null>
+  /** 切 Bot 方向，用于触发 120ms 纯合成层方向微过渡。 */
+  switchDirection?: 'up' | 'down' | null
   showBack?: boolean
   onBack?: () => void
   onSwitchBot?: (botId: string) => void
@@ -125,6 +127,9 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [sending, setSending] = useState(false)
+  const [enterAnim, setEnterAnim] = useState('')
+  const enterFlipRef = useRef(false)
+  const botIdRef = useRef(botId); botIdRef.current = botId
   const viewportRef = useRef<HTMLDivElement | null>(null)
 
   const hostDeviceId = bot?.hostDeviceId ?? ''
@@ -257,17 +262,18 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const loadImage = useMemo(() => createMobileBotImageLoader(connection, hostDeviceId), [connection, hostDeviceId])
 
-  // 切换 Bot 时按 `bot:${botId}` 严格隔离草稿，不串线
+  // 切换 Bot 时按 `bot:${botId}` 严格就地重置所有局部状态（无卸载重建），并触发 120ms 方向微过渡
   useEffect(() => {
     if (prevDraftKeyRef.current !== draftKey) {
       prevDraftKeyRef.current = draftKey
-      setDraft(readChatDraft(draftKey))
-      setPane('chat')
-      setDisplayMounted(false)
+      setDraft(readChatDraft(draftKey)); setPane('chat'); setDisplayMounted(false)
       customPane.resetForBotSwitch(botId)
-      setMenuOpen(false)
-      setClearConfirmOpen(false)
-      images.clear()
+      setMenuOpen(false); setClearConfirmOpen(false); setLightbox(null); setSending(false)
+      filePreview.close(); images.clear()
+      if (props.switchDirection === 'up' || props.switchDirection === 'down') {
+        enterFlipRef.current = !enterFlipRef.current
+        setEnterAnim(`m-ws-enter-${props.switchDirection}-${enterFlipRef.current ? 'a' : 'b'}`)
+      }
       return
     }
     writeChatDraft(draftKey, draft)
@@ -429,24 +435,13 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onToast('已清空会话上下文')
   }
 
-  const handleSend = async (
-    delivery?: HostAgentDelivery,
-    clientMessageId?: string,
-  ): Promise<boolean> => {
+  const handleSend = async (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> => {
     const text = draft.trim()
-    if (images.attachments.length === 0 && isClearCommand(text)) {
-      handleRequestClear()
-      return false
-    }
-    if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) {
-      return false
-    }
-    if (images.uploading) {
-      onToast('图片正在上传，请稍候…')
-      return false
-    }
-    setSending(true)
-    scroll.pinToBottom()
+    if (images.attachments.length === 0 && isClearCommand(text)) { handleRequestClear(); return false }
+    if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) return false
+    if (images.uploading) { onToast('图片正在上传，请稍候…'); return false }
+    const originBotId = botId
+    setSending(true); scroll.pinToBottom()
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
       const replyContext = reply.replyTo ?? undefined
@@ -456,17 +451,15 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         if (res.outcome === 'queued') onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
         else if (res.outcome === 'steered') onToast(CHAT_UI.sendSteerQueued)
       }
-      setDraft('')
       writeChatDraft(draftKey, '')
-      images.clear()
-      reply.clearReply()
+      if (botIdRef.current === originBotId) { setDraft(''); images.clear(); reply.clearReply() }
       bridge.haptic('light')
       return true
     } catch (err) {
       onToast(err instanceof Error ? err.message : '发送失败')
       return false
     } finally {
-      setSending(false)
+      if (botIdRef.current === originBotId) setSending(false)
     }
   }
 
@@ -509,7 +502,11 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   })
 
   return (
-    <div className="m-workspace" data-testid="mobile-bot-workspace">
+    <div
+      className={`m-workspace${enterAnim ? ` ${enterAnim}` : ''}`}
+      data-testid="mobile-bot-workspace"
+      data-switch-dir={props.switchDirection ?? undefined}
+    >
       <MobileBotWorkspaceHeader
         bot={bot} botId={botId} offline={offline} isRunning={isRunning} online={online}
         canWrite={props.canWrite} pane={pane} pendingConfirmCount={decisions.totalPendingCount}
