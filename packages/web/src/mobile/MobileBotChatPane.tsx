@@ -3,10 +3,12 @@ import type {
   HostAgentQueueItem,
   HostAgentReplyContext,
   HostAgentStopKind,
+  HostAgentTaskConfirmation,
   HostAgentTaskDigest,
   HostAgentTaskRef,
+  HostAgentTranscriptEntry,
 } from '@starhive/protocol'
-import type { MutableRefObject, ReactNode, RefObject } from 'react'
+import { useEffect, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 
 import { loadChatImagePreview, type PendingChatImage } from '../components/chat/chatImages'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
@@ -17,11 +19,76 @@ import {
 } from '../components/hostAgent/HostAgentMessageList'
 import type { HostAgentTriggerContext } from '../components/hostAgent/HostAgentToolCalls'
 import { buildTriggerTaskTitleMap } from '../components/hostAgent/taskTriggerFormat'
+import { resolveLatestTaskReportSeq } from '../components/hostAgent/useHostAgentReply'
 import type { HostAgentSessionState } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../lib/filePreviewUtils'
 import { MobileBotDecisionDock, type MobileBotDecisionDockProps } from './MobileBotDecisionDock'
 import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
+
+/**
+ * 移动端通知点击进入/恢复 Bot 工作区时的 3-Tab 定位控制器：
+ * - 立刻切回 `chat` 对话分栏（覆盖当前在 `tasks`/`display` 分栏的热恢复场景）；
+ * - 等待冷启动历史消息加载就绪后调用 `jumpToSeq(reportSeq)` 平滑滚动并高亮对应汇报。
+ */
+export function useMobileBotNotificationFocus(params: {
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusNonce?: number
+  loading: boolean
+  entries: readonly HostAgentTranscriptEntry[]
+  confirmations: readonly HostAgentTaskConfirmation[]
+  onOpenChatPane: () => void
+  onJumpToSeq: (seq: number) => Promise<void>
+}): void {
+  const {
+    focusReportSeq,
+    focusConfirmationId,
+    focusNonce,
+    loading,
+    entries,
+    confirmations,
+    onOpenChatPane,
+    onJumpToSeq,
+  } = params
+  const handledNonceRef = useRef<number>(0)
+
+  useEffect(() => {
+    if (focusNonce === undefined || focusNonce === handledNonceRef.current) return
+    onOpenChatPane()
+
+    let targetSeq = focusReportSeq
+    if (targetSeq === undefined && focusConfirmationId !== undefined) {
+      const matched = confirmations.find(c => c.id === focusConfirmationId)
+      if (matched !== undefined) {
+        targetSeq = matched.reportSeq ?? resolveLatestTaskReportSeq(entries, matched.taskRef.chatId)
+      }
+    }
+
+    if (focusReportSeq === undefined && focusConfirmationId === undefined) {
+      handledNonceRef.current = focusNonce
+      return
+    }
+    if (loading || targetSeq === undefined || entries.length === 0) return
+
+    const seqToJump = targetSeq
+    const nonceToMark = focusNonce
+    const timer = window.setTimeout(() => {
+      handledNonceRef.current = nonceToMark
+      void onJumpToSeq(seqToJump)
+    }, 20)
+    return () => window.clearTimeout(timer)
+  }, [
+    confirmations,
+    entries,
+    focusConfirmationId,
+    focusNonce,
+    focusReportSeq,
+    loading,
+    onJumpToSeq,
+    onOpenChatPane,
+  ])
+}
 
 export function buildMobileBotTriggerContext(params: {
   session: HostAgentSessionState

@@ -828,4 +828,48 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(merged[0]?.summary).toContain('已重置密码，PR#88')
     expect(merged[0]?.fallbackReason).not.toContain('TopSecret99')
   })
+
+  it('recomputes estimatedTokens after every turn without compression and advances activeSpanStartSeq on compressNow while preserving history recall', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
+    const longReply = '本轮详尽回复内容：' + '关键架构分析与执行结论'.repeat(160)
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-a'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async () => ({
+        text: longReply,
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 300, outputTokens: 200 },
+      }),
+    })
+
+    // 1. 未触发压缩的普通轮次结束后，estimatedTokens 立即包含本轮刚落盘的 assistant 回复
+    await manager.sendUserMessageAndWait(scope, '简短提问')
+    const afterTurn1 = manager.store.readMeta(DEVICE_HOST_ID)!.compression.estimatedTokens
+    expect(afterTurn1).toBeGreaterThan(estimateTokens(longReply))
+
+    // 2. 预置 18 段压缩摘要后调用 compressNow，原子推进 activeSpanStartSeq 且保留 transcript 供检索
+    const meta = manager.store.readMeta(DEVICE_HOST_ID)!
+    const manySpans = Array.from({ length: 18 }, (_, i) => ({
+      startSeq: i * 4 + 1,
+      endSeq: i * 4 + 4,
+      summary: `历史阶段 ${i + 1}：已完成子系统 ${i + 1} 回归测试。`,
+      createdAt: '2026-12-28T01:00:00.000Z',
+    }))
+    manager.store.writeCompressions(meta.hostId, manySpans)
+    await manager.compressNow(scope)
+    const metaAfter = manager.store.readMeta(DEVICE_HOST_ID)!
+    expect(metaAfter.activeSpanStartSeq).toBeGreaterThan(1)
+    expect(manager.store.readAllTranscript(DEVICE_HOST_ID).length).toBeGreaterThanOrEqual(2)
+    expect(
+      searchTranscriptHistory(manager.store.readAllTranscript(DEVICE_HOST_ID), '简短提问'),
+    ).toHaveLength(1)
+    manager.stop()
+  })
 })

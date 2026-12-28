@@ -41,6 +41,7 @@ import {
   buildMobileBotTriggerContext,
   createMobileBotImageLoader,
   MobileBotChatPane,
+  useMobileBotNotificationFocus,
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import {
@@ -71,6 +72,9 @@ export interface MobileBotWorkspaceProps {
   now?: number
   fallbackConfirmations?: readonly HostAgentTaskConfirmation[]
   initialPrefillPrompt?: string
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusNonce?: number
   pendingForwardPrefill?: PendingBotForward | null
   onConsumeForwardPrefill?: (seq: number) => void
   ideaRefreshNonce?: number
@@ -243,8 +247,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const isRunning = online && session.summary?.turnState === 'running'
   const ready = online && props.canWrite
   const actionDisabled = !ready || session.loading || session.busyAction || session.unsupported
-  const hasContextToClear =
-    session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+  const hasContextToClear = session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
 
   const focusComposer = useCallback(() => {
     window.setTimeout(() => composerRef.current?.focus(), 10)
@@ -272,20 +275,23 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onToast,
   })
 
+  useMobileBotNotificationFocus({
+    ...(props.focusReportSeq !== undefined ? { focusReportSeq: props.focusReportSeq } : {}),
+    ...(props.focusConfirmationId !== undefined ? { focusConfirmationId: props.focusConfirmationId } : {}),
+    ...(props.focusNonce !== undefined ? { focusNonce: props.focusNonce } : {}),
+    loading: session.loading,
+    entries: session.entries,
+    confirmations: decisions.effectiveConfirmations,
+    onOpenChatPane: openChatPane,
+    onJumpToSeq: reply.jumpToSeq,
+  })
+
   const activeTaskIds = useMemo<ReadonlySet<string> | undefined>(
     () => (session.board != null ? new Set(session.board.activeTasks.map(t => t.chatId)) : undefined),
     [session.board],
   )
-
   const triggerContext = useMemo(
-    () =>
-      buildMobileBotTriggerContext({
-        session,
-        hostDeviceId,
-        actionDisabled,
-        onOpenTask: props.onOpenTask,
-        onToast,
-      }),
+    () => buildMobileBotTriggerContext({ session, hostDeviceId, actionDisabled, onOpenTask: props.onOpenTask, onToast }),
     [actionDisabled, hostDeviceId, onToast, props.onOpenTask, session],
   )
 

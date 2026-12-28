@@ -10,8 +10,18 @@ import {
 } from '@starhive/protocol'
 
 import {
+  IMAGE_TOKENS_ESTIMATE,
+  MAX_ACTIVE_COMPRESSED_SPANS,
+  MAX_ACTIVE_COMPRESSED_TOKENS,
+  TARGET_ACTIVE_COMPRESSED_SPANS,
+  TARGET_ACTIVE_COMPRESSED_TOKENS,
   buildDeterministicSpanSummary,
   buildPrunedLlmMessages,
+  computeContextBudgets,
+  computeNextActiveSpanStartSeq,
+  estimateLlmMessageTokens,
+  estimateTokens,
+  formatColdArchiveAnchor,
   mergeCompressionSpan,
   searchTranscriptHistory,
 } from './contextPruner.js'
@@ -565,5 +575,178 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(serialized).toContain('list_missions 历史快照已过期裁剪')
     expect(serialized).toContain('list_flows 历史快照已过期裁剪')
     expect(serialized).toContain('list_bots 历史快照已过期裁剪')
+  })
+
+  it('caps active compressed spans with sawtooth batch archiving and keeps messages[0] byte-identical between archives', () => {
+    // 1. 超过 16 段触发一次性批次归档，回落至 <=8 段；区间内不触发
+    const smallSpans = Array.from({ length: 17 }, (_, i) => ({
+      startSeq: i * 4 + 1,
+      endSeq: i * 4 + 4,
+      summary: `阶段 ${i + 1}：已完成模块 ${i + 1} 校验并合入 PR#${i + 1}。`,
+      createdAt: '2026-12-28T01:00:00.000Z',
+    }))
+    const withinLimit = computeNextActiveSpanStartSeq(smallSpans.slice(0, MAX_ACTIVE_COMPRESSED_SPANS), 0)
+    expect(withinLimit.advanced).toBe(false)
+
+    const byCount = computeNextActiveSpanStartSeq(smallSpans, 0)
+    expect(byCount.advanced).toBe(true)
+    expect(byCount.activeSpanCount).toBeLessThanOrEqual(TARGET_ACTIVE_COMPRESSED_SPANS)
+    expect(byCount.activeTokens).toBeLessThanOrEqual(TARGET_ACTIVE_COMPRESSED_TOKENS)
+    expect(byCount.nextActiveSpanStartSeq).toBe(smallSpans[17 - byCount.activeSpanCount]!.startSeq)
+
+    // 2. 段数 <=16 但总 Token >10k 时同样触发批次归档回落至 <=5k tok
+    const heavySpans = Array.from({ length: 12 }, (_, i) => ({
+      startSeq: i * 6 + 1,
+      endSeq: i * 6 + 6,
+      summary: `重型阶段 ${i + 1}：` + '中文高密度架构结论与回归验证记录'.repeat(38),
+      createdAt: '2026-12-28T01:00:00.000Z',
+    }))
+    const byTokens = computeNextActiveSpanStartSeq(heavySpans, 0)
+    expect(byTokens.advanced).toBe(true)
+    expect(byTokens.activeTokens).toBeLessThanOrEqual(TARGET_ACTIVE_COMPRESSED_TOKENS)
+    expect(byTokens.activeTokens).toBeLessThan(MAX_ACTIVE_COMPRESSED_TOKENS)
+
+    // 3. 头部固定 1 行冷归档锚点，两次批次归档之间追加新段与新轮次时 messages[0] 字节级 100% 恒定
+    const transcript: HostAgentTranscriptEntry[] = Array.from({ length: 80 }, (_, idx) => {
+      const seq = idx + 1
+      const at = '2026-12-28T01:00:00.000Z'
+      return seq % 2 === 1
+        ? { seq, at, kind: 'user', text: `历史消息关键字-SEQ-${seq}` }
+        : { seq, at, kind: 'assistant', text: `助手回复-SEQ-${seq}`, origin: 'user' }
+    })
+    const activeStart = byCount.nextActiveSpanStartSeq
+    const expectedAnchor = formatColdArchiveAnchor(1, activeStart - 1)
+    const runA = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript,
+      compressions: smallSpans,
+      activeSpanStartSeq: activeStart,
+      liveTailMessage: '本轮 A',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const runB = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: [
+        ...transcript,
+        { seq: 81, at: '2026-12-28T01:10:00.000Z', kind: 'user', text: '新增轮次用户消息' },
+        { seq: 82, at: '2026-12-28T01:10:05.000Z', kind: 'assistant', text: '新增轮次回复', origin: 'user' },
+      ],
+      compressions: [
+        ...smallSpans,
+        { startSeq: 69, endSeq: 72, summary: '新增活跃压缩段 18', createdAt: '2026-12-28T01:09:00.000Z' },
+      ],
+      activeSpanStartSeq: activeStart,
+      liveTailMessage: '本轮 B',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(runA.messages[0]).toEqual({ role: 'user', content: expectedAnchor })
+    expect(JSON.stringify(runB.messages[0])).toBe(JSON.stringify(runA.messages[0]))
+    expect(JSON.stringify(runA.messages)).not.toContain('阶段 1：')
+    expect(JSON.stringify(runA.messages)).toContain('阶段 17：')
+    // transcript 完整保留，searchTranscriptHistory 仍可回溯早期冷归档记录
+    expect(searchTranscriptHistory(transcript, '关键字-SEQ-1')[0]?.seq).toBe(1)
+  })
+
+  it('calibrates CJK/mixed estimateTokens, caps steady-state budgets, folds high-frequency event floods, and limits archive digests', () => {
+    // 1. CJK 估算校准：消除 1.5x-1.8x 低估并保持单调稳定
+    const zh100 = '中'.repeat(100)
+    const en100 = 'a'.repeat(100)
+    const mixed = '中文架构排查：PR#516（已合并）🚀 status=ok'
+    expect(estimateTokens('')).toBe(0)
+    expect(estimateTokens(zh100)).toBeGreaterThanOrEqual(150)
+    expect(estimateTokens(zh100)).toBeLessThanOrEqual(185)
+    expect(estimateTokens(en100)).toBe(34)
+    expect(estimateTokens(mixed)).toBeGreaterThan(estimateTokens('中文架构排查'))
+    expect(estimateTokens(mixed + '，补充说明。')).toBeGreaterThan(estimateTokens(mixed))
+
+    // 2. 控制面稳态水位封顶（<=48k / <=80k，未知窗口 28k / 48k）与 IMAGE_TOKENS_ESTIMATE=1200
+    expect(computeContextBudgets(undefined)).toEqual({
+      softBudgetTokens: 28_000,
+      hardBudgetTokens: 48_000,
+    })
+    expect(computeContextBudgets(200_000)).toEqual({
+      softBudgetTokens: 48_000,
+      hardBudgetTokens: 80_000,
+    })
+    expect(computeContextBudgets(1_000_000)).toEqual({
+      softBudgetTokens: 48_000,
+      hardBudgetTokens: 80_000,
+    })
+    expect(IMAGE_TOKENS_ESTIMATE).toBe(1_200)
+    expect(
+      estimateLlmMessageTokens({
+        role: 'user',
+        content: '看图',
+        images: [
+          { mimeType: 'image/png', base64Data: 'a' },
+          { mimeType: 'image/png', base64Data: 'b' },
+        ],
+      }),
+    ).toBe(estimateTokens('看图') + 2_400)
+
+    // 3. 高频后台 event Turn 折叠护栏：同一 userTurn 下未压缩条目 >32 时保留尾部 8 条并原地折叠
+    const eventFlood: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-28T01:00:00.000Z', kind: 'user', text: '盯一下流水线' },
+    ]
+    for (let i = 0; i < 20; i += 1) {
+      eventFlood.push({
+        seq: eventFlood.length + 1,
+        at: '2026-12-28T01:01:00.000Z',
+        kind: 'system_event',
+        source: 'task.status',
+        summary: `后台事件批次 #${i + 1} ` + '状态推进详情'.repeat(18),
+      })
+      eventFlood.push({
+        seq: eventFlood.length + 1,
+        at: '2026-12-28T01:01:05.000Z',
+        kind: 'assistant',
+        text: `事件响应 #${i + 1}：继续观察。`,
+        origin: 'event',
+      })
+    }
+    const floodPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: eventFlood,
+      compressions: [],
+      liveTailMessage: '最新事件',
+      softBudgetTokens: 2_000,
+      hardBudgetTokens: 48_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(floodPruned.shouldAutoCompress).toBe(true)
+    expect(floodPruned.suggestedCompressRange).toBeDefined()
+    const floodStr = JSON.stringify(floodPruned.messages)
+    expect(floodStr).toContain('早期对话确定性摘要')
+    expect(floodStr).toContain('事件响应 #20')
+
+    // 4. 实时状态板 archiveDigests 降至 10 条且单条截断 <=140 chars
+    const manyDigests = Array.from({ length: 15 }, (_, idx) => ({
+      at: `2026-12-28T01:${String(idx).padStart(2, '0')}:00.000Z`,
+      kind: 'task' as const,
+      refId: `task-${idx + 1}`,
+      line: `归档里程碑-${idx + 1}-` + '超长摘要正文内容'.repeat(30),
+    }))
+    const boardText = renderLayer2LiveStateBoard({
+      board: {
+        generatedAt: '2026-12-28T02:00:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        enabledCronsCount: 0,
+      },
+      crons: [],
+      archiveDigests: manyDigests,
+    })
+    expect(boardText).toContain('### 已归档里程碑 (最近 10 条')
+    const digestLines = boardText.split('\n').filter(l => l.startsWith('- [2026-12-28][task:'))
+    expect(digestLines).toHaveLength(10)
+    expect(digestLines[0]).toContain('task-6')
+    for (const line of digestLines) {
+      const body = line.split('] ').slice(1).join('] ')
+      expect(body.length).toBeLessThanOrEqual(140)
+    }
   })
 })

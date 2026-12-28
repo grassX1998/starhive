@@ -338,10 +338,17 @@ export function App(props: AppProps): ReactNode {
     pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
+  const botLabelsById = useMemo(
+    () => Object.fromEntries(botShell.bots.map(b => [b.id, b.name])),
+    [botShell.bots],
+  )
   const { jumpToNextAttention } = useAttentionNotifications({
-    items: unifiedAttention, activeAttentionId, onOpenProjectChat: chatActions.openProjectChat,
-    onOpenProject: openProject, onOpenDevice: handleActivateDevice,
-    onOpenBot: botShell.activateBot,
+    items: unifiedAttention, activeAttentionId,
+    taskConfirmationsByBotId: botShell.confirmationsByBotId, botLabelsById,
+    offlineBotIds: botShell.offlineBotIds, confirmationsReady: botShell.confirmationsReady,
+    handleNotificationClicks: viewportMode !== 'mobile',
+    onOpenProjectChat: chatActions.openProjectChat, onOpenProject: openProject,
+    onOpenDevice: handleActivateDevice, onOpenBot: botShell.activateBot,
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
   })
   const { deviceMenu, projectMenu, shellMenu } = useAppHotkeysAndMenus({

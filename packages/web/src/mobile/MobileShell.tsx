@@ -17,7 +17,7 @@ import { BotForwardContext, useBotForwardController } from '../components/chat/B
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
-import { getClientBridge } from '../lib/clientBridge'
+import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { chatOwnerProject, projectForCwd } from '../state/projects'
 import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
@@ -44,7 +44,14 @@ export type MobileTab = 'inbox' | 'bots' | 'nodes'
 type MobileRoute =
   | { kind: 'tabs' }
   | { kind: 'settings' }
-  | { kind: 'bot-detail'; botId: string; prefillPrompt?: string }
+  | {
+      kind: 'bot-detail'
+      botId: string
+      prefillPrompt?: string
+      focusReportSeq?: number
+      focusConfirmationId?: string
+      focusNonce?: number
+    }
   | { kind: 'project'; project: Project }
   | { kind: 'chat'; deviceId: string; chat: ChatSummary }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
@@ -81,7 +88,7 @@ export interface MobileShellProps {
  * - 底部 3-Tab（待办 / 助手 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由（任务已整合进助手详情页 3-Tab）；
  * - 严格按优先级消费 Android 返回键：
  *   `关闭 Bottom Sheet / 弹窗 → 收起软键盘 → 全屏二级详情页退栈 → 切回待办首页 → 2 秒内双击退出`；
- * - 顶部 2px 细条重连指示器，前后台切回仅在 `idle` 态安全唤醒重连。
+ * - 顶部 2px 细条重连指示器，前后台切回通过 `handleForegroundResume()` 探活或立刻重连。
  */
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
@@ -92,6 +99,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   const [quickIdeaBotId, setQuickIdeaBotId] = useState<string | undefined>(undefined)
   const [ideaRefreshNonce, setIdeaRefreshNonce] = useState(0)
   const lastBackAtRef = useRef(0)
+  const notifFocusNonceRef = useRef(0)
   const backStackApiRef = useRef<{
     register: (h: () => boolean) => () => void
     dispatch: () => boolean
@@ -134,15 +142,12 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     })
   }, [bridge, popRoute])
 
-  // 前后台切回静默重连（仅在 idle 状态触发，避免并发孤儿 socket）
+  // 前后台切回：reconnecting 清退避立刻重连，open 态轻量探活并在半开僵尸态踢断重连
   const connRef = useRef(props.connection)
   connRef.current = props.connection
   useEffect(() => {
     return bridge.onAppResume(() => {
-      const conn = connRef.current
-      if (conn && conn.state === 'idle') {
-        conn.connect()
-      }
+      connRef.current?.handleForegroundResume()
     })
   }, [bridge])
 
@@ -250,19 +255,42 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [props, pushRoute],
   )
 
+  const handleOpenBotFromNotification = useCallback(
+    (target: Extract<DesktopNotificationTarget, { kind: 'bot' }>): void => {
+      const focusNonce = ++notifFocusNonceRef.current
+      const nextBotRoute: MobileRoute = {
+        kind: 'bot-detail',
+        botId: target.botId,
+        ...(target.reportSeq !== undefined ? { focusReportSeq: target.reportSeq } : {}),
+        ...(target.confirmationId !== undefined
+          ? { focusConfirmationId: target.confirmationId }
+          : {}),
+        focusNonce,
+      }
+      setStack(prev => {
+        const top = prev[prev.length - 1]
+        if (top?.kind === 'bot-detail' && top.botId === target.botId) {
+          return [...prev.slice(0, -1), { ...top, ...nextBotRoute }]
+        }
+        return [...prev, nextBotRoute]
+      })
+    },
+    [],
+  )
+
   // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / 设置
   useEffect(() => {
     return bridge.onNotificationClick(target => {
       if (target === undefined) return
       if (target.kind === 'bot') {
-        handleOpenBot(target.botId)
+        handleOpenBotFromNotification(target)
       } else if (target.kind === 'chat') {
         handleOpenTaskById(target.chatId)
       } else if (target.kind === 'workspace-settings') {
         handleOpenSettings()
       }
     })
-  }, [bridge, handleOpenBot, handleOpenSettings, handleOpenTaskById])
+  }, [bridge, handleOpenBotFromNotification, handleOpenSettings, handleOpenTaskById])
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
@@ -390,6 +418,15 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
                   {...(currentRoute.prefillPrompt !== undefined
                     ? { initialPrefillPrompt: currentRoute.prefillPrompt }
+                    : {})}
+                  {...(currentRoute.focusReportSeq !== undefined
+                    ? { focusReportSeq: currentRoute.focusReportSeq }
+                    : {})}
+                  {...(currentRoute.focusConfirmationId !== undefined
+                    ? { focusConfirmationId: currentRoute.focusConfirmationId }
+                    : {})}
+                  {...(currentRoute.focusNonce !== undefined
+                    ? { focusNonce: currentRoute.focusNonce }
                     : {})}
                   pendingForwardPrefill={pendingForward}
                   onConsumeForwardPrefill={consumePendingForward}

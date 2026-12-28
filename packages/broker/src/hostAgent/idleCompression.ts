@@ -4,6 +4,7 @@ import { silentLogger, type Logger } from '../log.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
+  computeNextActiveSpanStartSeq,
   estimateTokens,
 } from './contextPruner.js'
 import {
@@ -433,24 +434,15 @@ export class HostIdleCompressor {
     }
     const snapshotMaxSeq = meta.lastSeq
     const contextStartSeq = meta.contextStartSeq ?? 0
+    const currentActiveSpanStartSeq = meta.activeSpanStartSeq ?? 0
     const entries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
     const existingSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-    const selection = selectIdleCompressionRanges(entries, existingSpans, {
-      minEntries: this.minEntries,
-      minTokens: this.minTokens,
-      keepTailEntries: this.keepTailEntries,
-      keepTailUserTurns: this.keepTailUserTurns,
-    })
-    const microGroups = selectAdjacentMicroSpanGroups(existingSpans, entries, {
-      microSpanMaxSeq: this.microSpanMaxSeq,
-      microSpanMinMergeCount: this.microSpanMinMergeCount,
-      microSpanMaxMergedSeq: this.microSpanMaxMergedSeq,
-    })
-    const upgradeSpans = selectDeterministicUpgradeSpans(existingSpans, entries, {
-      maxCount: this.maxDeterministicUpgradesPerIdle,
-      excludeRanges: microGroups,
-    })
-    if (!selection.eligible && microGroups.length === 0 && upgradeSpans.length === 0) {
+    const activeSpansForMaintenance = currentActiveSpanStartSeq > 0 ? existingSpans.filter(s => s.startSeq >= currentActiveSpanStartSeq) : existingSpans
+    const selection = selectIdleCompressionRanges(entries, existingSpans, { minEntries: this.minEntries, minTokens: this.minTokens, keepTailEntries: this.keepTailEntries, keepTailUserTurns: this.keepTailUserTurns })
+    const microGroups = selectAdjacentMicroSpanGroups(activeSpansForMaintenance, entries, { microSpanMaxSeq: this.microSpanMaxSeq, microSpanMinMergeCount: this.microSpanMinMergeCount, microSpanMaxMergedSeq: this.microSpanMaxMergedSeq })
+    const upgradeSpans = selectDeterministicUpgradeSpans(activeSpansForMaintenance, entries, { maxCount: this.maxDeterministicUpgradesPerIdle, excludeRanges: microGroups })
+    const preWindow = computeNextActiveSpanStartSeq(existingSpans, currentActiveSpanStartSeq)
+    if (!selection.eligible && microGroups.length === 0 && upgradeSpans.length === 0 && !preWindow.advanced) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
       return false
     }
@@ -564,7 +556,7 @@ export class HostIdleCompressor {
       }
 
       if (
-        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) ||
+        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0 && !preWindow.advanced) ||
         this.isInterrupted(abortCtrl.signal)
       ) {
         this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
@@ -572,17 +564,13 @@ export class HostIdleCompressor {
       }
 
       if ((this.deps.store.readMeta(DEVICE_HOST_ID)?.contextStartSeq ?? 0) !== contextStartSeq) return false
-      let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
-      for (const span of mergedMicroSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
+      if (generated.length > 0 || mergedMicroSpans.length > 0 || upgradedSpans.length > 0) {
+        let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+        for (const span of mergedMicroSpans) merged = replaceMergedSpanGroup(merged, span)
+        for (const span of upgradedSpans) merged = replaceMergedSpanGroup(merged, span)
+        for (const span of generated) merged = mergeCompressionSpan(merged, span)
+        this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
       }
-      for (const span of upgradedSpans) {
-        merged = replaceMergedSpanGroup(merged, span)
-      }
-      for (const span of generated) {
-        merged = mergeCompressionSpan(merged, span)
-      }
-      this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
 
       const board = await (this.deps.buildStateBoard
@@ -590,7 +578,10 @@ export class HostIdleCompressor {
         : this.deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
       if (this.isInterrupted(abortCtrl.signal)) return true
 
-      const latestEntries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq); const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+      const latestEntries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
+      const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+      const windowDecision = computeNextActiveSpanStartSeq(latestSpans, currentActiveSpanStartSeq)
+      const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
       const actor = buildMemoryActor({
         ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         listManagedProjects: this.deps.listManagedProjects,
@@ -613,6 +604,7 @@ export class HostIdleCompressor {
         }),
         transcript: latestEntries,
         compressions: latestSpans,
+        ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
         liveTailMessage: renderLayer2LiveStateBoard({
           board,
           crons: this.deps.listCrons(),
@@ -628,7 +620,11 @@ export class HostIdleCompressor {
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,
         this.deps.now().toISOString(),
-        cur => ({ ...cur, compression: pruned.stats }),
+        cur => ({
+          ...cur,
+          ...(windowDecision.advanced ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
+          compression: pruned.stats,
+        }),
       )
       this.deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
         type: 'summary_updated',

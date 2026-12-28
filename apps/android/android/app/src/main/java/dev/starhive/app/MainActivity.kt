@@ -13,6 +13,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -49,6 +50,18 @@ class MainActivity : AppCompatActivity() {
     companion object {
         internal const val IMAGE_MIME_TYPE = "image/*"
         internal const val CAMERA_CACHE_DIR = "camera_uploads"
+        internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS = 15_000L
+
+        internal fun shouldHardResetOnResume(
+            pausedAtElapsedMs: Long?,
+            nowElapsedMs: Long,
+            networkChangedWhilePaused: Boolean,
+            thresholdMs: Long = HARD_RESUME_BACKGROUND_THRESHOLD_MS,
+        ): Boolean {
+            if (networkChangedWhilePaused) return true
+            if (pausedAtElapsedMs == null) return false
+            return (nowElapsedMs - pausedAtElapsedMs) >= thresholdMs
+        }
 
         internal fun computeInsetsCssScript(
             systemBarTopPx: Int,
@@ -104,6 +117,12 @@ class MainActivity : AppCompatActivity() {
     private var pendingCameraPhotoFile: File? = null
     private var lastInsetsScript: String? = null
     private var pageFinished = false
+
+    @Volatile
+    private var pausedAtElapsedMs: Long? = null
+
+    @Volatile
+    private var networkChangedWhilePaused = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -544,14 +563,17 @@ class MainActivity : AppCompatActivity() {
         collectActiveNetworkInterfacesJson(cm)?.let { tsnetController.updateNetworkInterfaces(it) }
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
                 tsnetController.notifyNetworkChanged(collectActiveNetworkInterfacesJson(cm, network = network))
             }
 
             override fun onLost(network: Network) {
+                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
                 tsnetController.notifyNetworkChanged("[]")
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (pausedAtElapsedMs != null) networkChangedWhilePaused = true
                 tsnetController.notifyNetworkChanged(
                     collectActiveNetworkInterfacesJson(cm, network = network, linkProperties = linkProperties),
                 )
@@ -575,10 +597,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        pausedAtElapsedMs = SystemClock.elapsedRealtime()
+        networkChangedWhilePaused = false
+    }
+
     override fun onResume() {
         super.onResume()
-        if (::tsnetController.isInitialized) tsnetController.rebind()
-        if (::bridge.isInitialized) bridge.dispatchResumeToJs()
+        val pausedAt = pausedAtElapsedMs
+        val netChanged = networkChangedWhilePaused
+        pausedAtElapsedMs = null
+        networkChangedWhilePaused = false
+
+        val needHardReset = shouldHardResetOnResume(
+            pausedAtElapsedMs = pausedAt,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            networkChangedWhilePaused = netChanged,
+        )
+        if (!needHardReset) {
+            if (::bridge.isInitialized) bridge.dispatchResumeToJs()
+            return
+        }
+
+        val finishResume = {
+            if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
+                    bridge.dispatchResumeToJs()
+                }
+            }
+        }
+        if (::tsnetController.isInitialized) {
+            tsnetController.rebind(onComplete = finishResume)
+        } else {
+            finishResume()
+        }
     }
 
     override fun onDestroy() {

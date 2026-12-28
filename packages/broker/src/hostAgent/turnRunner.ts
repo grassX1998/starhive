@@ -351,6 +351,7 @@ export async function executeHostTurn(
       systemPrefix,
       transcript,
       compressions,
+      ...(meta.activeSpanStartSeq !== undefined && meta.activeSpanStartSeq > 0 ? { activeSpanStartSeq: meta.activeSpanStartSeq } : {}),
       excludeSeqs,
       liveTailMessage,
       ...(liveTailImages.length > 0 ? { liveTailImages } : {}),

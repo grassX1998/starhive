@@ -264,16 +264,37 @@ class CryptoAndContractTest {
 
     @Test
     fun localNotificationHelperValidatesPayloadsAndSanitizesTargets() {
-        val parsedBot = LocalNotificationHelper.parsePayload(
-            """{"id":"att-1","title":"待确认","body":"Bot A 需要确认","target":{"kind":"bot","botId":"bot-alpha","extra":"ignored"}}""",
+        val parsedConfirm = LocalNotificationHelper.parsePayload(
+            """{"id":"confirm:bot-alpha:chat-1:42","title":"待确认 · 发布管家","body":"请确认是否合并 PR","channel":"confirmations","target":{"kind":"bot","botId":"bot-alpha","reportSeq":42,"confirmationId":"conf-1","chatId":"chat-1","extra":"ignored"}}""",
         )
-        assertNotNull(parsedBot)
-        assertEquals("att-1", parsedBot?.id)
-        assertEquals("待确认", parsedBot?.title)
-        val targetObj = JSONObject(parsedBot?.targetJson!!)
-        assertEquals("bot", targetObj.getString("kind"))
-        assertEquals("bot-alpha", targetObj.getString("botId"))
-        assertFalse(targetObj.has("extra"))
+        assertNotNull(parsedConfirm)
+        assertEquals("confirm:bot-alpha:chat-1:42", parsedConfirm?.id)
+        assertEquals("待确认 · 发布管家", parsedConfirm?.title)
+        assertEquals(LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID, parsedConfirm?.channelId)
+        val confirmTarget = JSONObject(parsedConfirm?.targetJson!!)
+        assertEquals("bot", confirmTarget.getString("kind"))
+        assertEquals("bot-alpha", confirmTarget.getString("botId"))
+        assertEquals(42, confirmTarget.getInt("reportSeq"))
+        assertEquals("conf-1", confirmTarget.getString("confirmationId"))
+        assertEquals("chat-1", confirmTarget.getString("chatId"))
+        assertFalse(confirmTarget.has("extra"))
+
+        // Invalid reportSeq (negative/zero/string/float) is stripped while valid botId remains
+        val parsedBadSeq = LocalNotificationHelper.parsePayload(
+            """{"id":"att-seq","title":"待确认","body":"desc","channel":"decisions","target":{"kind":"bot","botId":"bot-beta","reportSeq":-5,"confirmationId":"   ","chatId":""}}""",
+        )
+        assertNotNull(parsedBadSeq)
+        assertEquals(LocalNotificationHelper.CHANNEL_DECISIONS_ID, parsedBadSeq?.channelId)
+        val badSeqTarget = JSONObject(parsedBadSeq?.targetJson!!)
+        assertEquals("bot-beta", badSeqTarget.getString("botId"))
+        assertFalse(badSeqTarget.has("reportSeq"))
+        assertFalse(badSeqTarget.has("confirmationId"))
+        assertFalse(badSeqTarget.has("chatId"))
+
+        // Missing or unknown channel defaults to starhive_decisions
+        assertEquals(LocalNotificationHelper.CHANNEL_DECISIONS_ID, LocalNotificationHelper.resolveChannelId(null))
+        assertEquals(LocalNotificationHelper.CHANNEL_DECISIONS_ID, LocalNotificationHelper.resolveChannelId("unknown"))
+        assertEquals(LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID, LocalNotificationHelper.resolveChannelId("confirmations"))
 
         val parsedBadTarget = LocalNotificationHelper.parsePayload(
             """{"id":"att-2","title":"提醒","body":"desc","target":{"kind":"javascript","url":"evil"}}""",
@@ -290,6 +311,22 @@ class CryptoAndContractTest {
         assertNull(LocalNotificationHelper.parsePayload("""{"id":"att-3","title":"   "}"""))
         assertNull(LocalNotificationHelper.parsePayload("not-json"))
         assertTrue(LocalNotificationHelper.notificationIdFor("att-1") > 0)
+        assertEquals(
+            LocalNotificationHelper.notificationIdFor("confirm:bot-alpha:chat-1:42"),
+            LocalNotificationHelper.notificationIdFor("confirm:bot-alpha:chat-1:42"),
+        )
+
+        // Cancel ID parsing & bridge message parsing
+        assertEquals("confirm:bot-alpha:chat-1:42", LocalNotificationHelper.parseCancelId("""{"id":"confirm:bot-alpha:chat-1:42"}"""))
+        assertNull(LocalNotificationHelper.parseCancelId("""{"id":"   "}"""))
+        assertNull(LocalNotificationHelper.parseCancelId("not-json"))
+
+        val parsedCancelMsg = StarhiveBridgePlugin.parseWebMessage(
+            """{"type":"invokeAsync","id":9,"method":"cancelAttentionNotification","argJson":"{\"id\":\"confirm:bot-alpha:chat-1:42\"}"}""",
+        )
+        assertNotNull(parsedCancelMsg)
+        assertEquals("cancelAttentionNotification", parsedCancelMsg?.method)
+        assertEquals("confirm:bot-alpha:chat-1:42", LocalNotificationHelper.parseCancelId(parsedCancelMsg?.argJson))
     }
 
     @Test
@@ -645,6 +682,57 @@ class CryptoAndContractTest {
         assertTrue(CryptoUtils.verifyCaCertSha256(pemBytes, pemShaB64Url))
         assertFalse(CryptoUtils.verifyCaCertSha256(pemBytes, "A".repeat(43)))
         assertFalse(CryptoUtils.verifyCaCertSha256("not-a-cert".toByteArray(), derShaB64Url))
+    }
+
+    @Test
+    fun wsModeOkHttpClientsConfigurePingIntervalAndHardResumePolicyWorks() {
+        CryptoUtils.clearClientCache()
+        val pin = "sha256//${"C".repeat(43)}="
+        val wsClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = true)
+        val httpClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = false)
+        assertEquals(20_000, wsClient.pingIntervalMillis)
+        assertEquals(0, httpClient.pingIntervalMillis)
+
+        val tlsProxyInfo = GoTlsProxyInfo(host = "127.0.0.1", port = 49188, token = "tok-1")
+        val goWsClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = true,
+        )
+        val goHttpClient = CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = false,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = true,
+        )
+        assertEquals(20_000, goWsClient.pingIntervalMillis)
+        assertEquals(0, goHttpClient.pingIntervalMillis)
+
+        // Hard resume policy: >= 15s background or network change while paused
+        assertFalse(MainActivity.shouldHardResetOnResume(null, 20_000L, false))
+        assertFalse(MainActivity.shouldHardResetOnResume(10_000L, 24_999L, false))
+        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 25_000L, false))
+        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 10_500L, true))
+        assertTrue(MainActivity.shouldHardResetOnResume(null, 10_500L, true))
+
+        // LocalProxyServer.cancelWebSockets cancels all tracked WebSockets and clears the set
+        val cancelledIds = ArrayList<Int>()
+        fun fakeWs(id: Int): okhttp3.WebSocket = object : okhttp3.WebSocket {
+            override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("https://127.0.0.1").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = false
+            override fun send(bytes: okio.ByteString): Boolean = false
+            override fun close(code: Int, reason: String?): Boolean = false
+            override fun cancel() { cancelledIds.add(id) }
+        }
+        val active = LinkedHashSet<okhttp3.WebSocket>().apply {
+            add(fakeWs(1))
+            add(fakeWs(2))
+        }
+        assertEquals(2, LocalProxyServer.cancelWebSockets(active))
+        assertTrue(active.isEmpty())
+        assertEquals(listOf(1, 2), cancelledIds)
     }
 
     companion object {
