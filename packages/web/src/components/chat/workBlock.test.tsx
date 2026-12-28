@@ -337,4 +337,50 @@ describe('工作段聚合（思考上栏 + 工具下栏）', () => {
     expect(mobileDeleg?.hasAttribute('open')).toBe(false)
     expect(mobileDeleg?.textContent).toContain('已结束')
   })
+
+  it('单条工具手动展开后流式升组为 ToolGroup 时保持展开态，手动收起后后续追加不再弹开', () => {
+    const t1 = tool({
+      id: 't1',
+      toolId: 't1',
+      name: 'run_command',
+      toolKind: 'shell',
+      summary: '运行命令 ls -la',
+      input: '{"command":"ls -la"}',
+      output: 'README.md',
+    })
+    const t2 = tool({
+      id: 't2',
+      toolId: 't2',
+      name: 'run_command',
+      toolKind: 'shell',
+      summary: '运行命令 git status',
+      input: '{"command":"git status"}',
+      output: 'clean',
+    })
+    const t3 = tool({
+      id: 't3',
+      toolId: 't3',
+      name: 'run_command',
+      toolKind: 'shell',
+      summary: '运行命令 pwd',
+      input: '{"command":"pwd"}',
+      output: '/repo',
+    })
+
+    const { container, rerender } = render(<MessageList items={[t1]} v3 features={FEATURES_V3} />)
+    // 初始为单条 ToolCard，手动展开查看输出
+    fireEvent.click(container.querySelector('.ctool-head')!)
+    expect(screen.getByText(/README\.md/)).toBeInTheDocument()
+
+    // 流式到达第 2 条工具，升组为 ToolGroup：组与 t1 明细均保持展开
+    rerender(<MessageList items={[t1, t2]} v3 features={FEATURES_V3} />)
+    expect(container.querySelectorAll('.ctool-group.open')).toHaveLength(1)
+    expect(screen.getByText(/README\.md/)).toBeInTheDocument()
+
+    // 手动收起 ToolGroup，再追加第 3 条工具时保持收起
+    fireEvent.click(container.querySelector('.ctool-group > .ctool-head')!)
+    expect(container.querySelector('.ctool-group.open')).toBeNull()
+    rerender(<MessageList items={[t1, t2, t3]} v3 features={FEATURES_V3} />)
+    expect(container.querySelector('.ctool-group.open')).toBeNull()
+  })
 })

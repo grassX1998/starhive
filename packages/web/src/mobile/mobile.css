@@ -1881,3 +1881,113 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   background: var(--panel, var(--card, #151820));
   flex-shrink: 0;
 }
+
+/* 移动端任务对话页工作块（思考 + 工具分组）窄屏与触控适配 */
+.m-chat-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.m-scroll .m-chat-list > .cwork,
+.m-scroll .m-chat-list > .creason,
+.m-scroll .m-chat-list > .ctool,
+.m-scroll .m-chat-list > .cdiff,
+.m-scroll .m-chat-list > .csteps {
+  margin-bottom: 10px;
+}
+
+.m-scroll .cwork,
+.m-scroll .creason,
+.m-scroll .ctool {
+  border-radius: 10px;
+  border-color: var(--work-bd, var(--line));
+  background: var(--work-bg, var(--card));
+}
+
+.m-scroll .cwork > .creason,
+.m-scroll .cwork > .ctool,
+.m-scroll .cwork > .cdiff {
+  border-radius: 0;
+  background: transparent;
+}
+
+.m-scroll .creason-h,
+.m-scroll .ctool-head {
+  min-height: 40px;
+  padding: 6px 10px;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.m-scroll .creason-label,
+.m-scroll .ctool-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-scroll .ctool-status {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.m-scroll .ctool-status.err {
+  color: var(--err, #ef4444);
+  font-weight: 600;
+}
+
+.m-scroll .ctool.has-err,
+.m-scroll .cwork:has(> .ctool.has-err) {
+  border-left: 3px solid var(--err, #ef4444);
+}
+
+.m-scroll .cwork > .ctool.has-err {
+  border-left: 0;
+}
+
+.m-scroll .ctool-body {
+  padding: 6px 8px 8px;
+}
+
+.m-scroll .ctool-li,
+.m-scroll .ctool-li-btn {
+  min-height: 36px;
+  padding: 4px 6px;
+  gap: 6px;
+}
+
+.m-scroll .ctool-li-detail {
+  padding: 4px 0 6px 8px;
+}
+
+.m-scroll .creason-body,
+.m-scroll .ctool .cterm,
+.m-scroll .ctool-body .cterm,
+.m-scroll .ctool-sec pre {
+  -webkit-overflow-scrolling: touch;
+  font-size: 12px;
+}
+
+.m-scroll .creason-body {
+  padding: 8px 10px;
+}
+
+html[data-scheme='dark'] .m-scroll .cwork,
+html[data-scheme='dark'] .m-scroll .m-chat-list > .creason,
+html[data-scheme='dark'] .m-scroll .m-chat-list > .ctool {
+  background: var(--work-bg, var(--card, #151820));
+  border-color: var(--work-bd, var(--line, rgba(255, 255, 255, 0.1)));
+}
+
+html[data-scheme='dark'] .m-scroll .ctool-status.err {
+  color: var(--err, #f87171);
+}
+
+html[data-scheme='dark'] .m-scroll .ctool.has-err,
+html[data-scheme='dark'] .m-scroll .cwork:has(> .ctool.has-err) {
+  border-left-color: var(--err, #f87171);
+}

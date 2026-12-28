@@ -93,14 +93,18 @@ export function ReasoningBlock({
   draft,
   durationMs,
   loadBlob,
+  defaultOpen = false,
+  onOpenChange,
 }: {
   text: string
   textRef?: ChatBlobRef
   draft: boolean
   durationMs?: number
   loadBlob?: BlobLoader
+  defaultOpen?: boolean
+  onOpenChange?: (open: boolean) => void
 }): ReactNode {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const hasInlineText = text.trim() !== ''
   const hasContent = hasInlineText || textRef !== undefined
 
@@ -132,7 +136,13 @@ export function ReasoningBlock({
         type="button"
         className="creason-h"
         aria-expanded={open}
-        onClick={() => setOpen(value => !value)}
+        onClick={() =>
+          setOpen(value => {
+            const next = !value
+            onOpenChange?.(next)
+            return next
+          })
+        }
       >
         <Icon name="info" />
         <span className="creason-label">{label}</span>
@@ -169,11 +179,15 @@ export interface ReasoningRoundEntry {
 export function ReasoningGroup({
   entries,
   loadBlob,
+  defaultOpen = false,
+  onOpenChange,
 }: {
   entries: readonly ReasoningRoundEntry[]
   loadBlob?: BlobLoader
+  defaultOpen?: boolean
+  onOpenChange?: (open: boolean) => void
 }): ReactNode {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   if (entries.length === 0) return null
   if (entries.length === 1) {
     const only = entries[0]!
@@ -184,6 +198,11 @@ export function ReasoningGroup({
         draft={only.draft}
         {...(only.durationMs === undefined ? {} : { durationMs: only.durationMs })}
         {...(loadBlob === undefined ? {} : { loadBlob })}
+        defaultOpen={open}
+        onOpenChange={next => {
+          setOpen(next)
+          onOpenChange?.(next)
+        }}
       />
     )
   }
@@ -220,7 +239,13 @@ export function ReasoningGroup({
         type="button"
         className="creason-h"
         aria-expanded={open}
-        onClick={() => setOpen(value => !value)}
+        onClick={() =>
+          setOpen(value => {
+            const next = !value
+            onOpenChange?.(next)
+            return next
+          })
+        }
       >
         {isDraft ? <span className="spin" aria-hidden="true" /> : <Icon name="info" />}
         <span className="creason-label">{label}</span>
