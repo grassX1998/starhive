@@ -31,6 +31,7 @@ export interface MobileChatPageProps {
   onBack: () => void
   onOpenTerminal: () => void
   onArchived?: () => void
+  onReopened?: () => void
   onToast: (message: string) => void
 }
 
@@ -46,6 +47,8 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [archiving, setArchiving] = useState(false)
+  const [reopening, setReopening] = useState(false)
+  const [reopenedLocally, setReopenedLocally] = useState(false)
   const [locallyMuted, setLocallyMuted] = useState(false)
   const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
   const [keyboardOffset, setKeyboardOffset] = useState(0)
@@ -96,6 +99,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const planTasks = state.plan?.tasks ?? []
   const isRunning = state.turnState === 'running'
   const readOnlySubtask = isSubtaskSummary(props.summary)
+  const isArchived = props.summary.archived === true && !reopenedLocally
   const online = props.connection !== null && props.connectionOpen && props.deviceOnline
 
   const stallSummary = useMemo(
@@ -296,6 +300,30 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }
 
+  const handleReopen = async (): Promise<void> => {
+    if (props.connection === null || reopening) return
+    setReopening(true)
+    try {
+      if (props.summary.kind !== 'session' && typeof props.connection.reopenTask === 'function') {
+        await props.connection.reopenTask(props.deviceId, { chatId: props.summary.chatId, recyclePolicy: 'manual' })
+      } else if (typeof props.connection.chatArchive === 'function') {
+        await props.connection.chatArchive(props.deviceId, props.summary.chatId, false)
+      } else {
+        props.onToast('当前连接暂不支持恢复操作')
+        return
+      }
+      bridge.haptic('success')
+      setReopenedLocally(true)
+      setSheet('none')
+      props.onToast('已恢复任务，可继续对话')
+      props.onReopened?.()
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '恢复任务失败')
+    } finally {
+      setReopening(false)
+    }
+  }
+
   const handleApprove = async (
     requestId: string,
     decision: 'once' | 'session' | 'reject',
@@ -478,6 +506,20 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         >
           跨项目只读子任务（由父任务托管），不支持直接输入或审批操作
         </div>
+      ) : isArchived ? (
+        <div className="m-archived-banner" role="status" data-testid="mobile-chat-archived-banner">
+          <span className="small muted">📦 该任务已归档（只读模式），恢复后可继续对话</span>
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="mobile-chat-reopen-btn"
+            loading={reopening}
+            disabled={!online || reopening}
+            onClick={() => void handleReopen()}
+          >
+            {reopening ? '恢复中…' : '恢复继续'}
+          </Button>
+        </div>
       ) : (
         <>
           <MobileInteractionDock
@@ -561,47 +603,29 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             />
           </div>
 
-          {!readOnlySubtask ? (
-            <Button
-              style={{ minHeight: 44 }}
-              data-testid="mobile-chat-more-unstuck"
-              loading={restarting}
-              disabled={!online || restarting}
-              onClick={() => void handleQuickUnstuck()}
-            >
+          {!readOnlySubtask && !isArchived ? (
+            <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-unstuck" loading={restarting} disabled={!online || restarting} onClick={() => void handleQuickUnstuck()}>
               ⚡ 快捷解卡（重启引擎续跑）
             </Button>
           ) : null}
 
-          <Button
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-plan"
-            onClick={() => setSheet('plan')}
-          >
+          <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-plan" onClick={() => setSheet('plan')}>
             📋 查看计划进度 (Plan){planTasks.length > 0 ? ` · ${planTasks.length}` : ''}
           </Button>
 
-          <Button
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-terminal"
-            onClick={() => {
-              setSheet('none')
-              props.onOpenTerminal()
-            }}
-          >
+          <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-terminal" onClick={() => { setSheet('none'); props.onOpenTerminal() }}>
             ⌨️ 打开关联项目终端
           </Button>
 
-          <Button
-            variant="danger"
-            style={{ minHeight: 44 }}
-            data-testid="mobile-chat-more-archive"
-            loading={archiving}
-            disabled={!online || archiving}
-            onClick={() => void handleArchive()}
-          >
-            📦 归档任务
-          </Button>
+          {isArchived ? (
+            <Button variant="primary" style={{ minHeight: 44 }} data-testid="mobile-chat-more-reopen" loading={reopening} disabled={!online || reopening} onClick={() => void handleReopen()}>
+              ♻️ 恢复任务继续对话
+            </Button>
+          ) : (
+            <Button variant="danger" style={{ minHeight: 44 }} data-testid="mobile-chat-more-archive" loading={archiving} disabled={!online || archiving} onClick={() => void handleArchive()}>
+              📦 归档任务
+            </Button>
+          )}
         </div>
       </MobileBottomSheet>
 

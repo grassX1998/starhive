@@ -256,15 +256,15 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     const stallBadge = screen.getByTestId('mobile-task-stall-badge-chat-stage-2')
     expect(stallBadge.textContent).toContain('已静默 10m')
 
-    // 筛选「已完成」仅保留 DONE_CHAT
-    fireEvent.click(screen.getByTestId('mobile-tasks-filter-done'))
-    expect(screen.getByTestId('mobile-task-card-chat-stage-1')).toBeTruthy()
-    expect(screen.queryByTestId('mobile-task-card-chat-stage-2')).toBeNull()
-
-    // 筛选「活跃」仅保留 running 任务
-    fireEvent.click(screen.getByTestId('mobile-tasks-filter-active'))
+    // 筛选「运行中」仅保留 running 任务（STALLED_CHAT 与运行中的 MISSION_CHAT）
+    fireEvent.click(screen.getByTestId('mobile-tasks-filter-running'))
     expect(screen.getByTestId('mobile-task-card-chat-stage-2')).toBeTruthy()
     expect(screen.queryByTestId('mobile-task-card-chat-stage-1')).toBeNull()
+
+    // 切回「全部」可看到分组与已完成空闲任务
+    fireEvent.click(screen.getByTestId('mobile-tasks-filter-all'))
+    expect(screen.getByTestId('mobile-task-card-chat-stage-1')).toBeTruthy()
+    expect(screen.getByTestId('mobile-task-card-chat-stage-2')).toBeTruthy()
   })
 
   it('MobileChatPage 展示 Stall 告警横幅、一键快捷解卡、收敛顶栏与更多菜单（复制 ID / 归档 / 终端）', async () => {

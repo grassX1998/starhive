@@ -95,6 +95,7 @@ export interface MobileBotWorkspaceProps {
     decision: 'once' | 'reject',
   ) => Promise<void>
   onOpenQuickIdea: (botId: string) => void
+  onRefreshChats?: (deviceId: string) => void
   onToast: (message: string) => void
 }
 
@@ -605,6 +606,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                 : {})}
               onOpenQuickIdea={props.onOpenQuickIdea}
               onRunFlowNow={handleRunFlowNow}
+              onReloadBoard={() => session.reloadAll()}
+              {...(props.onRefreshChats !== undefined ? { onRefreshChats: props.onRefreshChats } : {})}
               onToast={onToast}
             />
           ) : (
