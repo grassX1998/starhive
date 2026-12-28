@@ -1,7 +1,10 @@
 import type { ChatApprovalDecision, ChatQuestion } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
+import { MarkdownView } from '../components/chat/MarkdownView'
+import type { PlanDecision } from '../components/chat/PlanCard'
+import type { BlobLoader } from '../components/chat/ToolBlobOutput'
 import type { ChatApprovalState, ChatQuestionState } from '../state/chat/types'
 import { Button } from '../ui'
 
@@ -9,7 +12,10 @@ export interface MobileInteractionDockProps {
   approvals: readonly ChatApprovalState[]
   questions?: readonly ChatQuestionState[]
   busy: boolean
+  loadBlob?: BlobLoader
   onApprove: (requestId: string, decision: ChatApprovalDecision) => void
+  onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  onPreviewPlanText?: (title: string, content: string) => void
   onAnswer: (
     requestId: string,
     answer: { answers: Record<string, string[]> } | { cancel: true },
@@ -39,6 +45,178 @@ function collectQuestionValues(item: ChatQuestion, draft: ReqQuestionDraft): str
 
 function isQuestionAnswered(item: ChatQuestion, draft: ReqQuestionDraft): boolean {
   return collectQuestionValues(item, draft).length > 0
+}
+
+function MobilePlanApprovalCard(props: {
+  approval: ChatApprovalState
+  busy: boolean
+  loadBlob?: BlobLoader
+  onApprove: (requestId: string, decision: ChatApprovalDecision) => void
+  onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  onPreviewPlanText?: (title: string, content: string) => void
+}): ReactNode {
+  const { approval, busy, loadBlob, onApprove, onDecidePlan, onPreviewPlanText } = props
+  const req = approval.request
+  const plan = req.kind === 'plan' ? req.plan : undefined
+  const [fullText, setFullText] = useState<string | null>(null)
+  const [loadingFull, setLoadingFull] = useState(false)
+  const [nextMode, setNextMode] = useState<'acceptEdits' | 'default'>('acceptEdits')
+  const [revising, setRevising] = useState(false)
+  const [reviseNote, setReviseNote] = useState('')
+  const controllerRef = useRef<AbortController | null>(null)
+
+  const planRef = plan?.ref
+  useEffect(() => {
+    setFullText(null)
+    if (planRef === undefined || loadBlob === undefined) return
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    setLoadingFull(true)
+    void loadBlob(planRef, () => undefined, controller.signal).then(
+      loaded => {
+        if (!controller.signal.aborted) {
+          setFullText(loaded)
+          setLoadingFull(false)
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) setLoadingFull(false)
+      },
+    )
+    return () => {
+      controller.abort()
+      controllerRef.current = null
+    }
+  }, [loadBlob, planRef])
+
+  if (plan === undefined) return null
+  const displayText = fullText ?? plan.text
+
+  const submitApprove = (): void => {
+    if (onDecidePlan !== undefined) {
+      onDecidePlan(req.requestId, { decision: 'once', nextMode })
+    } else {
+      onApprove(req.requestId, 'once')
+    }
+  }
+
+  const submitRevise = (): void => {
+    const trimmed = reviseNote.trim()
+    if (onDecidePlan !== undefined) {
+      onDecidePlan(req.requestId, {
+        decision: 'reject',
+        ...(trimmed !== '' ? { message: trimmed } : {}),
+      })
+    } else {
+      onApprove(req.requestId, 'reject')
+    }
+    setRevising(false)
+    setReviseNote('')
+  }
+
+  return (
+    <div
+      data-testid={`mobile-plan-approval-${req.requestId}`}
+      style={{ marginBottom: 10 }}
+    >
+      <div className="m-card-row" style={{ marginBottom: 6 }}>
+        <span style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0 }}>
+          📋 审阅执行计划
+        </span>
+        {onPreviewPlanText !== undefined ? (
+          <button
+            type="button"
+            className="m-preview-pill"
+            data-testid={`mobile-plan-approval-fullscreen-${req.requestId}`}
+            onClick={() => onPreviewPlanText('待审阅计划', displayText)}
+          >
+            全屏阅读
+          </button>
+        ) : null}
+      </div>
+
+      <div
+        className="m-plan-approval-preview m-md"
+        data-testid={`mobile-plan-approval-body-${req.requestId}`}
+      >
+        <MarkdownView text={displayText} />
+        {loadingFull ? <div className="muted small">正在加载完整计划…</div> : null}
+      </div>
+
+      {revising ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+          <textarea
+            rows={2}
+            value={reviseNote}
+            disabled={busy}
+            placeholder="告诉 Agent 需要调整哪些部分…"
+            data-testid={`mobile-plan-revise-input-${req.requestId}`}
+            style={{ width: '100%', padding: 8, borderRadius: 8, fontSize: 13 }}
+            onChange={e => setReviseNote(e.target.value)}
+          />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => setRevising(false)}>
+              返回
+            </Button>
+            <Button
+              variant="primary"
+              style={{ minHeight: 44, flex: 1 }}
+              disabled={busy}
+              data-testid={`mobile-plan-revise-submit-${req.requestId}`}
+              onClick={submitRevise}
+            >
+              退回修改
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="m-chips" style={{ padding: '6px 0' }}>
+            <button
+              type="button"
+              className={`m-chip${nextMode === 'acceptEdits' ? ' active' : ''}`}
+              style={{ minHeight: 30, fontSize: 12 }}
+              disabled={busy}
+              data-testid={`mobile-plan-mode-accept-${req.requestId}`}
+              onClick={() => setNextMode('acceptEdits')}
+            >
+              自动编辑（推荐）
+            </button>
+            <button
+              type="button"
+              className={`m-chip${nextMode === 'default' ? ' active' : ''}`}
+              style={{ minHeight: 30, fontSize: 12 }}
+              disabled={busy}
+              data-testid={`mobile-plan-mode-default-${req.requestId}`}
+              onClick={() => setNextMode('default')}
+            >
+              逐步确认
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button
+              variant="primary"
+              style={{ minHeight: 44, flex: 1 }}
+              disabled={busy}
+              data-testid={`mobile-plan-approve-${req.requestId}`}
+              onClick={submitApprove}
+            >
+              批准进入编辑模式
+            </Button>
+            <Button
+              style={{ minHeight: 44 }}
+              disabled={busy}
+              data-testid={`mobile-plan-revise-${req.requestId}`}
+              onClick={() => setRevising(true)}
+            >
+              退回修改
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 /**
@@ -73,6 +251,21 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
     >
       {pendingApprovals.map(item => {
         const req = item.request
+        if (req.kind === 'plan' && req.plan !== undefined) {
+          return (
+            <MobilePlanApprovalCard
+              key={req.requestId}
+              approval={item}
+              busy={props.busy}
+              {...(props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
+              onApprove={props.onApprove}
+              {...(props.onDecidePlan !== undefined ? { onDecidePlan: props.onDecidePlan } : {})}
+              {...(props.onPreviewPlanText !== undefined
+                ? { onPreviewPlanText: props.onPreviewPlanText }
+                : {})}
+            />
+          )
+        }
         const risk = classifyApprovalRisk({
           kind: req.kind,
           command: req.command,

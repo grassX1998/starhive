@@ -27,7 +27,10 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onCloseRef.current()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('[data-overlay-layer="true"]') !== null) return
+      event.preventDefault()
+      onCloseRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

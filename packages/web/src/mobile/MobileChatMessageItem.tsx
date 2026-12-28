@@ -21,6 +21,7 @@ import { CHAT_UI, DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
 import { Icon } from '../icons'
 import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../layout'
 import type { ChatItem } from '../state/chatStore'
+import { useMobileBackHandler } from './mobileBackStack'
 
 /** 移动端 Task 图片全屏预览 Lightbox（支持点击背景、按钮与 Esc 关闭）。 */
 export function MobileChatLightbox({
@@ -32,6 +33,8 @@ export function MobileChatLightbox({
 }): ReactNode {
   const lightboxRef = useRef<HTMLDivElement>(null)
   const scopedOverlayContainer = usePreviewOverlayContainer()
+
+  useMobileBackHandler(lightbox !== null, onClose)
 
   useEffect(() => {
     if (lightbox === null) return
@@ -183,6 +186,7 @@ export interface MobileChatMessageItemProps {
   baseDir?: string
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onPreviewImage?: (url: string, path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
 }
 
 /**
@@ -194,6 +198,7 @@ export function MobileChatMessageItem({
   baseDir,
   loadImage,
   onPreviewImage,
+  onOpenFile,
 }: MobileChatMessageItemProps): ReactNode {
   if (item.kind === 'user') {
     const imgs = (item.attachments ?? []).filter(a => a.kind === 'image')
@@ -236,10 +241,12 @@ export function MobileChatMessageItem({
       >
         <MarkdownView
           text={item.text}
+          preferPreviewImage
           {...(baseDir !== undefined ? { baseDir } : {})}
           {...(deviceId !== undefined ? { imageCacheScope: deviceId } : {})}
           {...(loadImage !== undefined ? { loadImage } : {})}
           {...(onPreviewImage !== undefined ? { onPreviewImage } : {})}
+          {...(onOpenFile !== undefined ? { onOpenFile } : {})}
         />
       </div>
     )
