@@ -381,17 +381,13 @@ class StarhiveBridgePlugin(
             }
             "openExternal" -> {
                 val rawUrl = runCatching { JSONObject(argJson).optString("url") }.getOrDefault("")
-                val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
-                val scheme = parsed?.scheme?.lowercase()
-                if (parsed == null || (scheme != "https" && scheme != "http")) {
+                val safeUrl = ExternalUrlLauncher.normalizeExternalUrl(rawUrl, proxyServer.port)
+                if (safeUrl == null) {
                     resolveJs(callId, true, "false")
                     return
                 }
                 activity.runOnUiThread {
-                    val ok = runCatching {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW, parsed))
-                        true
-                    }.getOrDefault(false)
+                    val ok = ExternalUrlLauncher.openExternal(activity, safeUrl, proxyServer.port)
                     resolveJs(callId, true, ok.toString())
                 }
             }
