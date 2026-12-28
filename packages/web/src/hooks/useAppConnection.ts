@@ -29,10 +29,15 @@ import {
   DESKTOP_BOOTSTRAP_RETRY_MAX_MS,
   INITIAL_BOOTSTRAP_RETRY,
   RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS,
+  clearAllClientCaches,
   hasActiveGatewayUpdate,
+  hydrateBootstrapMetaFromCache,
   isManagedShell,
   isTerminalUpdateStatus,
   isTransientDesktopBootstrapError,
+  persistDevicesSnapshot,
+  persistProjectsSnapshot,
+  syncCacheWorkspaceFromGateway,
   updateNotifyKey,
   type BootstrapRetryState,
 } from './connectionHelpers'
@@ -120,6 +125,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
               pushSeq,
               projects: result.projects,
             })
+            persistProjectsSnapshot(result.projects)
           } else {
             wsDispatch({ type: 'projects-unsupported', connectionGen: gen, pushSeq })
           }
@@ -161,21 +167,15 @@ export function useAppConnection(params: UseAppConnectionParams) {
   )
 
   const refreshMeta = useCallback((): void => {
-    void api.getGatewayInfo().then(info => dispatch({ type: 'gateway-info', info })).catch(() => undefined)
-    void api
-      .listUpdates({ limit: 100 })
-      .then(result => {
-        // 首次拉取的历史终态记录记入已通知基线，避免重连 resume 时把历史更新全部重新弹成 toast。
-        for (const update of result.updates) {
-          if (isTerminalUpdateStatus(update.status)) {
-            notifiedRef.current.add(updateNotifyKey(update))
-          }
-        }
-        updatesBootstrappedRef.current = true
-        dispatch({ type: 'updates', updates: result.updates })
-        dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(result.updates) })
-      })
-      .catch(() => undefined)
+    void api.getGatewayInfo().then(info => { syncCacheWorkspaceFromGateway(info); dispatch({ type: 'gateway-info', info }) }).catch(() => undefined)
+    void api.listUpdates({ limit: 100 }).then(result => {
+      for (const update of result.updates) {
+        if (isTerminalUpdateStatus(update.status)) notifiedRef.current.add(updateNotifyKey(update))
+      }
+      updatesBootstrappedRef.current = true
+      dispatch({ type: 'updates', updates: result.updates })
+      dispatch({ type: 'gateway-updating', value: hasActiveGatewayUpdate(result.updates) })
+    }).catch(() => undefined)
     void api.listArtifacts().then(result => dispatch({ type: 'artifacts', artifacts: result.artifacts })).catch(() => undefined)
   }, [api, dispatch])
 
@@ -221,10 +221,12 @@ export function useAppConnection(params: UseAppConnectionParams) {
       succeeded = true
       setBootstrapRetry(INITIAL_BOOTSTRAP_RETRY)
       // 先写入 gatewayInfo（含 clientMode）再切换 authed，彻底杜绝未配对客户端闪现工作台。
+      syncCacheWorkspaceFromGateway(gwInfo)
       dispatch({ type: 'gateway-info', info: gwInfo })
       dispatch({ type: 'auth', auth: 'authed' })
       dispatch({ type: 'devices', devices: result.devices })
       wsDispatch({ type: 'devices', devices: result.devices })
+      persistDevicesSnapshot(result.devices)
       if (gwInfo?.clientMode !== 'unpaired') {
         refreshMeta()
         refreshOnline(result.devices, true)
@@ -270,7 +272,17 @@ export function useAppConnection(params: UseAppConnectionParams) {
         clearTimeout(retryTimer)
         retryTimer = undefined
       }
-      runBootstrap()
+      hydrateBootstrapMetaFromCache({
+      isDisposed: () => disposed,
+      hasDevices: () => wsRef.current.devices.length > 0,
+      hasProjects: () => wsRef.current.projects.length > 0,
+      onDevices: devices => {
+        dispatch({ type: 'devices', devices })
+        wsDispatch({ type: 'devices', devices })
+      },
+      onProjects: projects => wsDispatch({ type: 'projects-push', projects }),
+    })
+    runBootstrap()
     }
     retryBootstrapRef.current = triggerImmediateRetry
 
@@ -280,6 +292,16 @@ export function useAppConnection(params: UseAppConnectionParams) {
         })
       : undefined
 
+    hydrateBootstrapMetaFromCache({
+      isDisposed: () => disposed,
+      hasDevices: () => wsRef.current.devices.length > 0,
+      hasProjects: () => wsRef.current.projects.length > 0,
+      onDevices: devices => {
+        dispatch({ type: 'devices', devices })
+        wsDispatch({ type: 'devices', devices })
+      },
+      onProjects: projects => wsDispatch({ type: 'projects-push', projects }),
+    })
     runBootstrap()
     return () => {
       disposed = true
@@ -295,37 +317,26 @@ export function useAppConnection(params: UseAppConnectionParams) {
 
   const login = useCallback(
     (token: string): void => {
-      if (token === '') {
-        setLoginError('请输入访问令牌。')
-        return
-      }
-      setLoginBusy(true)
-      setLoginError('')
-      void api
-        .login(token)
-        .then(async () => {
-          const result = await api.getDevices()
-          dispatch({ type: 'auth', auth: 'authed', expired: false })
-          dispatch({ type: 'devices', devices: result.devices })
-          wsDispatch({ type: 'devices', devices: result.devices })
-          refreshMeta()
-          refreshOnline(result.devices, true)
-        })
-        .catch((error: unknown) => {
-          dispatch({ type: 'auth', auth: 'login', expired: false })
-          setLoginError(
-            isApiError(error) && error.status === 401
-              ? '令牌不正确，请检查后重试。'
-              : networkErrorText(),
-          )
-        })
-        .finally(() => setLoginBusy(false))
+      if (token === '') { setLoginError('请输入访问令牌。'); return }
+      setLoginBusy(true); setLoginError('')
+      void api.login(token).then(async () => {
+        const result = await api.getDevices()
+        dispatch({ type: 'auth', auth: 'authed', expired: false })
+        dispatch({ type: 'devices', devices: result.devices })
+        wsDispatch({ type: 'devices', devices: result.devices })
+        persistDevicesSnapshot(result.devices)
+        refreshMeta(); refreshOnline(result.devices, true)
+      }).catch((error: unknown) => {
+        dispatch({ type: 'auth', auth: 'login', expired: false })
+        setLoginError(isApiError(error) && error.status === 401 ? '令牌不正确，请检查后重试。' : networkErrorText())
+      }).finally(() => setLoginBusy(false))
     },
     [api, dispatch, refreshMeta, refreshOnline, wsDispatch],
   )
 
   const logout = useCallback((): void => {
     void api.logout().catch(() => undefined)
+    clearAllClientCaches()
     connectionRef.current?.dispose()
     connectionRef.current = null
     setConnection(null)
@@ -405,6 +416,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
         case 'devices': {
           dispatch({ type: 'devices', devices: event.devices })
           wsDispatch({ type: 'devices', devices: event.devices })
+          persistDevicesSnapshot(event.devices)
           refreshOnline(event.devices, true)
           break
         }
@@ -433,6 +445,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
         }
         case 'projects': {
           wsDispatch({ type: 'projects-push', projects: event.projects })
+          persistProjectsSnapshot(event.projects)
           break
         }
         case 'updates': {
@@ -557,7 +570,8 @@ export function useAppConnection(params: UseAppConnectionParams) {
   useEffect(() => {
     const bridge = getClientBridge()
     return bridge.onHostRevoked(() => {
-      // 吊销后立刻断开当前 WS 并清空旧工作区缓存，防止重新配对后残留脏设备/项目/终端。
+      // 吊销后立刻断开当前 WS 并原子清空旧工作区内存与 IDB 缓存，防止重新配对后残留脏数据。
+      clearAllClientCaches()
       connectionRef.current?.dispose()
       connectionRef.current = null
       setConnection(null)

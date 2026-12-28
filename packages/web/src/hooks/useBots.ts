@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { ApiClient } from '../api/client'
+import { getPersistentCache } from '../cache'
 import type { UiConnection } from '../conn/UiConnection'
 import type { AuthState } from '../state/appState'
 
@@ -49,6 +50,7 @@ export function useBots(
   const [loaded, setLoaded] = useState(false)
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshSeqRef = useRef(0)
+  const liveLoadedRef = useRef(false)
 
   const refreshSummaries = useCallback(async (conn: UiConnection | null) => {
     if (conn === null) return
@@ -59,6 +61,10 @@ export function useBots(
       const offlineSet = new Set(res.offlineBotIds)
       setSummaries(res.summaries)
       setOfflineBotIds(offlineSet)
+      getPersistentCache().schedulePatchMeta({
+        botSummariesSnapshot: res.summaries,
+        offlineBotIdsSnapshot: [...offlineSet],
+      })
 
       const idsToFetch: string[] = []
       const clearedIds: string[] = []
@@ -130,7 +136,9 @@ export function useBots(
     setLoading(true)
     try {
       const res = await api.bots.listBots()
+      liveLoadedRef.current = true
       setBots(res.bots)
+      getPersistentCache().schedulePatchMeta({ botsSnapshot: res.bots })
     } catch {
       // 非 Zero-Hub 节点或旧版 web-server 降级为空列表
     } finally {
@@ -144,6 +152,7 @@ export function useBots(
 
   useEffect(() => {
     if (auth !== 'authed') {
+      liveLoadedRef.current = false
       setBots([])
       setSummaries({})
       setOfflineBotIds(new Set())
@@ -152,7 +161,26 @@ export function useBots(
       setLoaded(false)
       return
     }
+    let cancelled = false
+    if (getPersistentCache().isAvailable()) {
+      void getPersistentCache().readMeta().then(meta => {
+        if (cancelled || liveLoadedRef.current || meta === null) return
+        if (meta.botsSnapshot !== undefined && meta.botsSnapshot.length > 0) {
+          setBots(prev => (prev.length === 0 ? meta.botsSnapshot! : prev))
+          setLoaded(true)
+        }
+        if (meta.botSummariesSnapshot !== undefined) {
+          setSummaries(prev => (Object.keys(prev).length === 0 ? meta.botSummariesSnapshot! : prev))
+        }
+        if (meta.offlineBotIdsSnapshot !== undefined) {
+          setOfflineBotIds(prev => (prev.size === 0 ? new Set(meta.offlineBotIdsSnapshot!) : prev))
+        }
+      })
+    }
     void refresh()
+    return () => {
+      cancelled = true
+    }
   }, [auth, refresh])
 
   useEffect(() => {
@@ -160,7 +188,9 @@ export function useBots(
     void refreshSummaries(connection)
     const unsubscribe = connection.subscribe(event => {
       if (event.type === 'bots-changed') {
+        liveLoadedRef.current = true
         setBots(event.bots)
+        getPersistentCache().schedulePatchMeta({ botsSnapshot: event.bots })
         void refreshSummaries(connection)
         return
       }

@@ -4,6 +4,7 @@ import type {
   ChatSummary,
 } from '@starhive/protocol'
 
+import { getPersistentCache } from '../cache'
 import { ConnectionError } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI } from '../copy'
@@ -92,6 +93,8 @@ export class SharedChatChannel {
   private fastTailTimer: ReturnType<typeof setTimeout> | null = null
   private subscribeWatchdogTimer: ReturnType<typeof setTimeout> | null = null
   private fastTailFetched = false
+  private idbHydrated = false
+  private idbHydratePromise: Promise<void> | null = null
   private subscribeGen = 0
   private snapshotCache: SharedChatSnapshot
 
@@ -104,6 +107,7 @@ export class SharedChatChannel {
     private readonly onReleaseEmpty: () => void,
   ) {
     const cached = readCachedStandardChat(connection, deviceId, chatId, engine)
+    if (cached !== undefined) this.idbHydrated = true
     this.state =
       cached ??
       createChatState({
@@ -113,6 +117,39 @@ export class SharedChatChannel {
         summary: initialSummary,
       })
     this.snapshotCache = this.computeSnapshot()
+    if (!this.idbHydrated && getPersistentCache().isAvailable()) {
+      this.idbHydratePromise = this.hydrateFromIdb()
+    }
+  }
+
+  private async hydrateFromIdb(): Promise<void> {
+    try {
+      const persisted = await getPersistentCache().readChatSnapshot(
+        this.deviceId,
+        this.chatId,
+        this.engine,
+      )
+      this.idbHydrated = true
+      if (persisted === null) return
+      if (this.synced || this.state.items.length > 0 || this.state.lastSeq >= persisted.lastSeq) {
+        return
+      }
+      this.state = {
+        ...this.state,
+        ...(persisted.summary !== undefined ? { summary: persisted.summary } : {}),
+        items: persisted.items,
+        lastSeq: persisted.lastSeq,
+        ...(persisted.historyBeforeSeq !== undefined
+          ? { historyBeforeSeq: persisted.historyBeforeSeq }
+          : {}),
+        turnState: persisted.turnState,
+      }
+      this.emitUpdate()
+    } catch {
+      this.idbHydrated = true
+    } finally {
+      this.idbHydratePromise = null
+    }
   }
 
   getSnapshot(): SharedChatSnapshot {
@@ -395,18 +432,27 @@ export class SharedChatChannel {
     this.subscribedOnWire = true
     this.emitUpdate()
 
-    void this.connection.subscribeChat(this.deviceId, this.chatId, this.state.lastSeq).catch(err => {
-      if (this.subscribeGen !== gen) return
-      this.subscribedOnWire = false
-      this.clearAsyncTimers()
-      this.subscribeError = describeSubscribeError(err)
-      // 订阅失败时若尚无内容，仍尝试读取一次尾页历史做只读兜底。
-      if (this.state.items.length === 0 && this.previewState === null) {
-        void this.fetchFastTail(gen, false)
-      }
-      this.emitUpdate()
-      this.notify(CHAT_UI.listFailed)
-    })
+    const sendSubscribe = (): void => {
+      if (this.subscribeGen !== gen || !this.subscribedOnWire) return
+      void this.connection.subscribeChat(this.deviceId, this.chatId, this.state.lastSeq).catch(err => {
+        if (this.subscribeGen !== gen) return
+        this.subscribedOnWire = false
+        this.clearAsyncTimers()
+        this.subscribeError = describeSubscribeError(err)
+        // 订阅失败时若尚无内容，仍尝试读取一次尾页历史做只读兜底。
+        if (this.state.items.length === 0 && this.previewState === null) {
+          void this.fetchFastTail(gen, false)
+        }
+        this.emitUpdate()
+        this.notify(CHAT_UI.listFailed)
+      })
+    }
+
+    if (this.idbHydratePromise !== null) {
+      void this.idbHydratePromise.then(sendSubscribe)
+    } else {
+      sendSubscribe()
+    }
 
     // 若首次冷拉（无缓存内容），短延迟后并发拉取最近若干轮尾页实现秒开预览。
     if (

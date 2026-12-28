@@ -149,6 +149,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     connection: adaptedConn,
     deviceId: bot.hostDeviceId,
     scope: BOT_DEVICE_SCOPE,
+    botId: bot.id,
     onToast,
   })
   useVisibilityRefresh(ready, () => { void reloadFlows(); void session.reloadAll() })
