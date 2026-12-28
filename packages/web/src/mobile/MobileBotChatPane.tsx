@@ -4,6 +4,8 @@ import type {
   HostAgentReplyContext,
   HostAgentStopKind,
   HostAgentTaskConfirmation,
+  HostAgentTaskDigest,
+  HostAgentTaskRef,
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 import { useEffect, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
@@ -273,6 +275,7 @@ export interface MobileBotChatPaneProps {
   onJumpToBottom: () => void
   draft: string
   replyTo: HostAgentReplyContext | null
+  availableTasks?: readonly HostAgentTaskDigest[]
   images: readonly PendingChatImage[]
   hasAttachments: boolean
   queue: readonly HostAgentQueueItem[]
@@ -280,6 +283,8 @@ export interface MobileBotChatPaneProps {
   fileInputRef: MutableRefObject<HTMLInputElement | null>
   composerRef: MutableRefObject<HTMLTextAreaElement | null>
   onCancelReply: () => void
+  onJumpToReplySeq?: (seq: number) => void
+  onChangeReplyTask?: (taskRef: HostAgentTaskRef | undefined) => void
   onAddImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
   onDraftChange: (value: string) => void
@@ -379,6 +384,9 @@ export function MobileBotChatPane(props: MobileBotChatPaneProps): ReactNode {
         onQueueEdit={props.onQueueEdit}
         replyTo={replyTo}
         onCancelReply={props.onCancelReply}
+        {...(props.onJumpToReplySeq !== undefined ? { onJumpToReplySeq: props.onJumpToReplySeq } : {})}
+        {...(props.availableTasks !== undefined ? { availableTasks: props.availableTasks } : {})}
+        {...(props.onChangeReplyTask !== undefined ? { onChangeReplyTask: props.onChangeReplyTask } : {})}
         images={images}
         onAddImages={props.onAddImages}
         onRemoveImage={props.onRemoveImage}

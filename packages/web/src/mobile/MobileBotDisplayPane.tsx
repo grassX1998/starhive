@@ -14,6 +14,11 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { filterBotDispatchedSubtasks } from '../components/bot/BotWorkspaceRightPane'
+import {
+  BotIdeaImageLightbox,
+  BotIdeaImageStrip,
+  type IdeaLightboxItem,
+} from '../components/bot/display/BotIdeaImageLightbox'
 import { useBotIdeas } from '../components/bot/display/useBotIdeas'
 import {
   BotPageErrorBoundary,
@@ -25,6 +30,7 @@ import type { UiConnection } from '../conn/UiConnection'
 import { basename } from '../copy'
 import { useActiveTheme, useResolvedScheme } from '../hooks/useScheme'
 import { Button, StatusDot } from '../ui'
+import { createMobileBotImageLoader } from './MobileBotChatPane'
 
 export type MobileBotDisplaySection = 'overview' | 'ideas' | 'flows' | `page:${string}`
 
@@ -76,11 +82,21 @@ function ideaStatusLabel(status: BotIdeaItem['status']): string {
 export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNode {
   const { bot, allBots, devices, projects, connection, online, canWrite } = props
   const [section, setSection] = useState<MobileBotDisplaySection>('overview')
+  const [ideaLightbox, setIdeaLightbox] = useState<{
+    items: readonly IdeaLightboxItem[]
+    index: number
+  } | null>(null)
   const activeTheme = useActiveTheme()
   const resolvedScheme = useResolvedScheme()
 
+  const loadIdeaImage = useMemo(
+    () => (connection !== null ? createMobileBotImageLoader(connection, bot.hostDeviceId) : undefined),
+    [bot.hostDeviceId, connection],
+  )
+
   useEffect(() => {
     setSection('overview')
+    setIdeaLightbox(null)
   }, [bot.id])
 
   const subtasks = useMemo(
@@ -449,12 +465,18 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
                         {idea.notes}
                       </div>
                     ) : null}
-                    <div className="m-card-meta">
-                      {idea.projectPath ? <span>📁 {basename(idea.projectPath)}</span> : null}
-                      {(idea.images?.length ?? 0) > 0 ? (
-                        <span>🖼️ {idea.images!.length} 张附图</span>
-                      ) : null}
-                    </div>
+                    {idea.projectPath ? (
+                      <div className="m-card-meta">
+                        <span>📁 {basename(idea.projectPath)}</span>
+                      </div>
+                    ) : null}
+                    {(idea.images?.length ?? 0) > 0 ? (
+                      <BotIdeaImageStrip
+                        images={idea.images!}
+                        {...(loadIdeaImage !== undefined ? { loadImage: loadIdeaImage } : {})}
+                        onOpenLightbox={(items, index) => setIdeaLightbox({ items, index })}
+                      />
+                    ) : null}
                     <div className="m-inline-actions">
                       {idea.status === 'backlog' ? (
                         <Button
@@ -538,6 +560,18 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
         ) : null}
         </div>
       )}
+
+      {ideaLightbox !== null ? (
+        <BotIdeaImageLightbox
+          items={ideaLightbox.items}
+          index={ideaLightbox.index}
+          {...(loadIdeaImage !== undefined ? { loadImage: loadIdeaImage } : {})}
+          onChangeIndex={nextIndex =>
+            setIdeaLightbox(prev => (prev ? { ...prev, index: nextIndex } : null))
+          }
+          onClose={() => setIdeaLightbox(null)}
+        />
+      ) : null}
     </div>
   )
 }

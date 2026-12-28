@@ -443,6 +443,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
               key={item.id}
               item={item}
               deviceId={props.deviceId}
+              baseDir={props.projectPath}
               loadImage={loadImage}
               onPreviewImage={(url, path) => setLightbox({ url, path })}
             />

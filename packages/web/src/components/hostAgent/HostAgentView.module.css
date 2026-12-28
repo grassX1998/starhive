@@ -599,7 +599,7 @@
   .lightboxOverlay {
     position: fixed;
     inset: 0;
-    z-index: var(--z-modal, 60);
+    z-index: var(--z-lightbox, 120);
     background: var(--scrim, rgba(0, 0, 0, 0.55));
     backdrop-filter: blur(2px);
     display: flex;
@@ -611,7 +611,7 @@
   .lightboxOverlay[data-scoped='true'] {
     position: absolute;
     inset: 0;
-    z-index: calc(var(--z-modal, 50) + 4);
+    z-index: var(--z-lightbox, 120);
     pointer-events: auto;
     padding: 14px;
     overscroll-behavior: contain;
