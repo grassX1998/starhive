@@ -206,25 +206,30 @@ function sanitizeDelegatedCreatedTasks(raw: unknown): DelegatedCreatedTask[] {
 function formatDelegatedPrompt(
   payload: IncomingBotDelegationPayload,
   isRemote: boolean,
+  trust?: { sourceTrust?: SourceTrust; taintSources?: readonly string[] },
 ): string {
-  const safeName = isRemote
+  const mustFence =
+    isRemote ||
+    trust?.sourceTrust === 'untrusted' ||
+    (trust?.taintSources?.length ?? 0) > 0
+  const safeName = mustFence
     ? sanitizeUntrustedText(payload.callerBotName, { singleLine: true, maxChars: 80 })
     : payload.callerBotName
-  const safeBotId = isRemote
+  const safeBotId = mustFence
     ? sanitizeUntrustedText(payload.callerBotId, { singleLine: true, maxChars: 128 })
     : payload.callerBotId
-  const safeDelegationId = isRemote
+  const safeDelegationId = mustFence
     ? sanitizeUntrustedText(payload.delegationId, { singleLine: true, maxChars: 64 })
     : payload.delegationId
   const header = `【跨 Bot 委托 · 来自「${safeName}」(${safeBotId}) | 委托编号: ${safeDelegationId}】`
-  if (!isRemote) {
+  if (!mustFence) {
     const parts = [header, payload.instruction.trim()]
     if (payload.context !== undefined && payload.context.trim().length > 0) {
       parts.push(`### 补充上下文\n${payload.context.trim()}`)
     }
     return parts.join('\n\n')
   }
-  const label = `${safeBotId}@${payload.callerDeviceId ?? 'remote'}`
+  const label = `${safeBotId}@${payload.callerDeviceId ?? (isRemote ? 'remote' : 'local')}`
   const fencedInstruction = fenceUntrustedContent(payload.instruction.trim(), {
     source: 'bot_delegation',
     label,
@@ -419,14 +424,26 @@ export async function handleIncomingBotDelegation(
     rawPayload.sourceTrust !== undefined
       ? sourceTrustSchema.safeParse(rawPayload.sourceTrust)
       : undefined
-  const sourceTrust: SourceTrust | undefined =
-    parsedSourceTrust?.success === true ? parsedSourceTrust.data : undefined
   const taintSources = Array.isArray(rawPayload.taintSources)
-    ? rawPayload.taintSources
-        .filter((s): s is string => typeof s === 'string')
-        .map(s => s.trim())
-        .filter(s => s.length > 0)
+    ? [
+        ...new Set(
+          rawPayload.taintSources
+            .filter((s): s is string => typeof s === 'string')
+            .map(s => s.trim())
+            .filter(s => s.length > 0),
+        ),
+      ]
     : undefined
+  const rawSourceTrust: SourceTrust | undefined =
+    parsedSourceTrust !== undefined
+      ? parsedSourceTrust.success
+        ? parsedSourceTrust.data
+        : 'untrusted'
+      : undefined
+  const sourceTrust: SourceTrust | undefined =
+    rawSourceTrust === 'untrusted' || (taintSources !== undefined && taintSources.length > 0)
+      ? 'untrusted'
+      : rawSourceTrust
 
   const context =
     typeof rawPayload.context === 'string' && rawPayload.context.trim().length > 0
@@ -458,6 +475,10 @@ export async function handleIncomingBotDelegation(
       callerDeviceId,
     },
     isRemote,
+    {
+      ...(sourceTrust !== undefined ? { sourceTrust } : {}),
+      ...(taintSources !== undefined && taintSources.length > 0 ? { taintSources } : {}),
+    },
   )
   deps.touchInteraction(targetBot.id, deps.now().getTime())
 

@@ -29,7 +29,7 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, normalizeApprovalDecision, pauseTaskDeliveryImpl, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  isTaskOwnedByBot, mergeTaskSourceTrust, normalizeApprovalDecision, pauseTaskDeliveryImpl, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostPauseTaskDeliveryInput, type HostPauseTaskDeliveryResult, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
 import { promoteTaskWorkspaceImpl, sendToTaskImpl, type HostPromoteTaskWorkspaceInput, type HostPromoteTaskWorkspaceResult, type HostSendToTaskInput } from './taskPromoteBridge.js'
@@ -432,8 +432,7 @@ export class HostTaskBridge {
       taskIntent: resolved.taskIntent, ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
       ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
       ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
-      ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
-      ...(input.taintSources !== undefined && input.taintSources.length > 0 ? { taintSources: input.taintSources } : {}),
+      ...mergeTaskSourceTrust(input),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
       clientProto: 3 as const,
     }

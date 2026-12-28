@@ -222,14 +222,38 @@ export async function handleTaskPromoteWorkspaceOp(
     let capturedInplaceBaseline = false
     let carriedUncommitted = false
 
-    const rollbackCreatedWorkspace = async (): Promise<void> => {
+    const rollbackCreatedWorkspace = async (): Promise<{ preservedWorktreePath?: string }> => {
+      let preservedWorktreePath: string | undefined
       if (createdWorktree !== null && ctx.git !== undefined) {
-        await ctx.git
-          .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
-          .catch(() => undefined)
-        await ctx.git
-          .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
-          .catch(() => undefined)
+        let canRemoveWorktree = true
+        if (carriedUncommitted) {
+          canRemoveWorktree = false
+          if (ctx.git.migrateUncommittedToWorktree !== undefined) {
+            try {
+              await ctx.git.migrateUncommittedToWorktree({
+                sourceRoot: createdWorktree.path,
+                targetWorktreePath: projectPath,
+              })
+              carriedUncommitted = false
+              canRemoveWorktree = true
+            } catch (reverseErr) {
+              ctx.logger.warn(
+                `failed to reverse-migrate uncommitted changes from ${createdWorktree.path} to ${projectPath}: ${(reverseErr as Error).message}`,
+              )
+            }
+          }
+          if (!canRemoveWorktree) {
+            preservedWorktreePath = createdWorktree.path
+          }
+        }
+        if (canRemoveWorktree) {
+          await ctx.git
+            .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
+            .catch(() => undefined)
+          await ctx.git
+            .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
+            .catch(() => undefined)
+        }
       }
       if (createdCopyPath !== null) {
         await removeCopyWorkspace(ctx.root, input.chatId, worktreesDir, createdCopyPath).catch(
@@ -246,6 +270,7 @@ export async function handleTaskPromoteWorkspaceOp(
           ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
         }).catch(() => undefined)
       }
+      return preservedWorktreePath !== undefined ? { preservedWorktreePath } : {}
     }
 
     let nextCwd: string
@@ -289,15 +314,12 @@ export async function handleTaskPromoteWorkspaceOp(
           }
         }
 
-        if (input.carryUncommitted === 'patch' && dirtyInfo.dirty) {
-          if (ctx.git!.migrateUncommittedToWorktree === undefined) {
-            throw new ChatOpError('SERVICE_UNAVAILABLE', '当前 Git 服务不支持 patch 迁移未提交改动')
-          }
-          const migrated = await ctx.git!.migrateUncommittedToWorktree({
-            sourceRoot: projectPath,
-            targetWorktreePath: wt.path,
-          })
-          carriedUncommitted = migrated.migratedFiles > 0
+        if (
+          input.carryUncommitted === 'patch' &&
+          dirtyInfo.dirty &&
+          ctx.git!.migrateUncommittedToWorktree === undefined
+        ) {
+          throw new ChatOpError('SERVICE_UNAVAILABLE', '当前 Git 服务不支持 patch 迁移未提交改动')
         }
       } else if (input.targetMode === 'copy') {
         const created = await createCopyWorkspace(worktreesDir, projectPath, {
@@ -380,6 +402,31 @@ export async function handleTaskPromoteWorkspaceOp(
       runtime.stopping = false
     } else {
       runtime.runtime = null
+    }
+
+    // Step 3b: 旧 host 锁已确认释放后再执行 patch 迁移，避免 Step 3 失败回滚销毁未提交改动
+    if (
+      input.targetMode === 'worktree' &&
+      input.carryUncommitted === 'patch' &&
+      dirtyInfo.dirty &&
+      createdWorktree !== null
+    ) {
+      if (ctx.git!.migrateUncommittedToWorktree === undefined) {
+        await rollbackCreatedWorkspace()
+        throw new ChatOpError('SERVICE_UNAVAILABLE', '当前 Git 服务不支持 patch 迁移未提交改动')
+      }
+      try {
+        const migrated = await ctx.git!.migrateUncommittedToWorktree({
+          sourceRoot: projectPath,
+          targetWorktreePath: createdWorktree.path,
+        })
+        carriedUncommitted = migrated.migratedFiles > 0
+      } catch (error) {
+        await rollbackCreatedWorkspace()
+        if (error instanceof ChatOpError) throw error
+        if (error instanceof GitError) throw new ChatOpError(error.code, error.message)
+        throw new ChatOpError('INTERNAL', `迁移未提交改动失败：${(error as Error).message}`)
+      }
     }
 
     // Step 4: 计算四层交付策略并构建交接上下文包（Handoff Context）
@@ -489,16 +536,20 @@ export async function handleTaskPromoteWorkspaceOp(
           throw new Error('chat meta missing during promote commit')
         }
       } catch (error) {
-        await rollbackCreatedWorkspace()
+        const rb = await rollbackCreatedWorkspace()
         if (leaseReleased) {
           await acquireInplaceLease(ctx.root, projectPath, input.chatId, {
             ...(isReadonly ? { readonly: true } : {}),
             ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
           }).catch(() => undefined)
         }
+        const preserveHint =
+          rb.preservedWorktreePath !== undefined
+            ? `；未提交改动反向迁回失败，已保留新 Worktree 供取回：${rb.preservedWorktreePath}`
+            : ''
         throw new ChatOpError(
           'INTERNAL',
-          `更新任务元数据失败并已回滚工作区：${(error as Error).message}`,
+          `更新任务元数据失败并已回滚工作区${preserveHint}：${(error as Error).message}`,
         )
       }
       await appendChatEvent(ctx.root, input.chatId, nextSeq, promotedEvent)

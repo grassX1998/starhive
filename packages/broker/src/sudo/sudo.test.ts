@@ -263,6 +263,52 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     }
   })
 
+  it.each([
+    ['bare sh', ['sh', '-c', 'cat /etc/hosts']],
+    ['bare bash', ['bash', '-c', 'id']],
+    ['abs /bin/zsh', ['/bin/zsh', '-c', 'id']],
+    ['bare dash', ['dash', '-c', 'id']],
+    ['bare ksh', ['ksh', '-c', 'id']],
+    ['bare fish', ['fish', '-c', 'id']],
+    ['bare python', ['python', '-c', 'print(1)']],
+    ['abs python3', ['/usr/bin/python3', '-c', 'print(1)']],
+    ['versioned python3.12', ['/usr/local/bin/python3.12', '-c', 'print(1)']],
+    ['bare node', ['node', '-e', 'console.log(1)']],
+    ['bare perl', ['perl', '-e', 'print 1']],
+    ['bare ruby', ['ruby', '-e', 'puts 1']],
+    ['bare php', ['php', '-r', 'echo 1;']],
+    ['bare pwsh', ['pwsh', '-Command', 'Get-Date']],
+    ['windows powershell.exe', ['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', '-c', 'dir']],
+    ['windows cmd.exe', ['cmd.exe', '/c', 'dir']],
+    ['env indirect bash', ['env', 'bash', '-c', 'id']],
+    ['env with flags & vars', ['/usr/bin/env', '-i', 'FOO=bar', '-u', 'HOME', '--', '/usr/bin/python3', '-c', 'print(1)']],
+    ['env -S split string', ['env', '-S', 'python3 -c "print(1)"']],
+  ])('rejects remote sudo.exec interpreter bypass without allowedCommands: %s', (_label, argv) => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'broker')
+    const policy = { enabled: true, allowRemote: true }
+    const remoteRes = evaluateSudoPolicy(policy, { argv }, true, brokerRoot, fakeHome)
+    expect(remoteRes.allowed).toBe(false)
+    expect(remoteRes.reason).toContain('解释器')
+
+    // 本机调用不触发远程解释器拦截
+    const localRes = evaluateSudoPolicy(policy, { argv }, false, brokerRoot, fakeHome)
+    expect(localRes.allowed).toBe(true)
+  })
+
+  it('allows explicitly whitelisted interpreter in remote sudo.exec when allowedCommands is configured', () => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'broker')
+    const res = evaluateSudoPolicy(
+      { enabled: true, allowRemote: true, allowedCommands: ['python3'] },
+      { argv: ['python3', '-c', 'print(1)'] },
+      true,
+      brokerRoot,
+      fakeHome,
+    )
+    expect(res.allowed).toBe(true)
+  })
+
   it('hardens sudod socket permissions, enforces fail-closed peer UID & SO_PEERCRED, and drops >1MiB lines', async () => {
     const root = makeTempRoot()
     const sockDir = join(root, 'sudod-run')
@@ -375,11 +421,7 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
 
     const result = await service.exec(
       {
-        argv: [
-          process.execPath,
-          '-e',
-          'process.stdout.write("ok token=supersecret123 https://u:p@example.com")',
-        ],
+        argv: ['echo', 'ok token=supersecret123 https://u:p@example.com'],
         reason: 'unit-test',
       },
       { deviceId: 'dev-trusted', role: 'trusted', isRemote: true },
@@ -625,6 +667,38 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
     expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
     expect(readonlyPatch?.extraPathDirs).toBeUndefined()
+
+    const untrustedPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-untrusted',
+      kind: 'task',
+      sourceTrust: 'untrusted',
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: false,
+      },
+    })
+    expect(untrustedPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(untrustedPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(untrustedPatch?.extraPathDirs).toBeUndefined()
+
+    const taintedPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-tainted',
+      kind: 'task',
+      taintSources: ['webhook:github'],
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: false,
+      },
+    })
+    expect(taintedPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(taintedPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(taintedPatch?.extraPathDirs).toBeUndefined()
     expect(issueForChat).toHaveBeenCalledTimes(1)
   })
 

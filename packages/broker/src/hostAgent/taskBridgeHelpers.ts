@@ -98,6 +98,39 @@ export interface HostCreateTaskInput {
 }
 
 /**
+ * 合并任务直接参数与跨 Bot 委托上下文中的 `sourceTrust` / `taintSources`：
+ * 任一来源为 `'untrusted'` 或合并去重后的 `taintSources` 非空时，强制降级为 `sourceTrust: 'untrusted'`。
+ */
+export function mergeTaskSourceTrust(input: {
+  sourceTrust?: SourceTrust
+  taintSources?: readonly string[]
+  delegation?: DelegatedTurnContext
+}): { sourceTrust?: SourceTrust; taintSources?: string[] } {
+  const mergedTaints: string[] = []
+  const seen = new Set<string>()
+  for (const list of [input.taintSources, input.delegation?.taintSources]) {
+    if (list === undefined) continue
+    for (const raw of list) {
+      const trimmed = raw.trim()
+      if (trimmed.length === 0 || seen.has(trimmed)) continue
+      seen.add(trimmed)
+      mergedTaints.push(trimmed)
+    }
+  }
+  const hasUntrusted =
+    input.sourceTrust === 'untrusted' ||
+    input.delegation?.sourceTrust === 'untrusted' ||
+    mergedTaints.length > 0
+  const sourceTrust: SourceTrust | undefined = hasUntrusted
+    ? 'untrusted'
+    : (input.sourceTrust ?? input.delegation?.sourceTrust)
+  return {
+    ...(sourceTrust !== undefined ? { sourceTrust } : {}),
+    ...(mergedTaints.length > 0 ? { taintSources: mergedTaints } : {}),
+  }
+}
+
+/**
  * 解析 Host Agent 派发 Task 的默认语义与工作区策略：
  * - `device-workspace`：默认 `taskIntent: 'ops'` + `workspaceMode: 'inplace'` + `allowSharedInplace: true`，不再建 Worktree/分支；
  * - `explore` / `plan` 且未显式指定 `workspaceMode`（或显式为 `'auto'`）：在 Git 仓库下保持透传 `workspaceMode: 'auto'` + `readonly: true`，

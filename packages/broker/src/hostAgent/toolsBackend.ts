@@ -38,6 +38,7 @@ import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import { dedupeTaskDetailDelivery, projectTaskDetailSlicePayload } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
+import { mergeTaskSourceTrust } from './taskBridgeHelpers.js'
 import type { HostToolsBackend } from './tools.js'
 import {
   applyRemoteTaskCopyBackend, createRemoteDeviceTaskBackend, getRemoteTaskDiffBackend,
@@ -248,8 +249,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       const safeInput = { ...input }
       delete (safeInput as { delegation?: unknown }).delegation
+      const mergedTrust = mergeTaskSourceTrust({
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       const localRes = await deps.taskBridge.createTask({
         ...safeInput,
+        ...mergedTrust,
         engine: resolvedEngine,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
@@ -579,11 +584,15 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, input)
       }
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
+      const mergedTrust = mergeTaskSourceTrust({
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       const created = await deps.taskBridge.createTask({
         projectPath: workspacePath, title: input.title, prompt: input.prompt,
         taskIntent: input.taskIntent ?? 'ops', workspaceMode: input.workspaceMode ?? 'inplace', allowSharedInplace: input.allowSharedInplace ?? true,
         ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        ...mergedTrust,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
       deps.onTaskCreated?.({ chatId: created.chatId, projectPath: created.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
