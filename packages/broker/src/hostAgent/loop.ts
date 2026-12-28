@@ -251,6 +251,7 @@ export async function runHostAgentLoop(
   let breakReason: LoopBreakReason | undefined
   let stopKind: HostAgentStopKind = 'normal'
   let stopDetail: string | undefined
+  let pendingStallBreakDetail: string | undefined
   let budgetExceeded = false
   let pendingBudgetDetail: string | undefined
   let maxTokensContinued = false
@@ -469,6 +470,7 @@ export async function runHostAgentLoop(
         : loopGuard.finishStep({
             stepFingerprints: batch.stepFingerprints,
             stepToolNames: batch.stepToolNames,
+            stepCalls: batch.stepCallSummaries,
             allErrored: batch.allErrored,
             anyIntercepted: batch.anyIntercepted,
             allEmptyResults: batch.allEmptyResults,
@@ -513,8 +515,12 @@ export async function runHostAgentLoop(
 
     if (guardOutcome.breakReason !== null) {
       breakReason = guardOutcome.breakReason
-      stopKind = 'loop_broken'
-      stopDetail = guardOutcome.breakDetail
+      if (guardOutcome.breakReason === 'same_tool_stall') {
+        pendingStallBreakDetail = guardOutcome.breakDetail
+      } else {
+        stopKind = 'loop_broken'
+        stopDetail = guardOutcome.breakDetail
+      }
       protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
       break
     }
@@ -561,7 +567,10 @@ export async function runHostAgentLoop(
       } else {
         accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
         lastStopReason = response.stopReason
-        if (budgetExceeded) {
+        if (pendingStallBreakDetail !== undefined) {
+          stopKind = 'loop_broken'
+          stopDetail = pendingStallBreakDetail
+        } else if (budgetExceeded) {
           stopKind = 'budget_exceeded'
           stopDetail = pendingBudgetDetail
         } else {
@@ -617,6 +626,7 @@ export async function runHostAgentLoop(
     lastStopReason,
     usage: totalUsage,
     ...(breakReason !== undefined ? { breakReason } : {}),
+    progressSteps: loopGuard.getProgressSteps(),
     hasTailText: tailText.length > 0,
   })
 
