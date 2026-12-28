@@ -59,17 +59,33 @@ export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): 
         >
           <span>{botIcon(props.bot)}</span>
           <span className="m-bot-switcher-name">{props.bot?.name ?? props.botId}</span>
+          {!props.offline && !props.isRunning ? (
+            <span
+              className="m-bot-switcher-status"
+              data-testid="mobile-bot-status"
+              aria-label="在线"
+              title="在线"
+            >
+              <StatusDot tone="ok" />
+            </span>
+          ) : null}
           <span className="muted" style={{ fontSize: 11 }}>
             ▾
           </span>
         </button>
 
-        <span className="m-appbar-status m-bot-status" data-testid="mobile-bot-status">
-          <StatusDot tone={props.offline ? 'off' : props.isRunning ? 'warn' : 'ok'} />
-          <span className="muted small">
-            {props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+        {props.offline || props.isRunning ? (
+          <span
+            className={`m-bot-status ${props.isRunning ? 'running' : 'offline'}`}
+            data-testid="mobile-bot-status"
+          >
+            <StatusDot
+              tone={props.offline ? 'off' : 'warn'}
+              pulse={props.isRunning}
+            />
+            <span>{props.offline ? '离线' : '运行中'}</span>
           </span>
-        </span>
+        ) : null}
         <button
           type="button"
           className="m-icon-btn"
