@@ -448,4 +448,133 @@ describe('useHorizontalTabSwipe trackMode 跟手与性能契约', () => {
 
     rafStub.mockRestore()
   })
+
+  it('方向感知 shouldYieldHorizontalSwipe：横滚容器 scrollLeft > 1 时右滑让步，scrollLeft === 0 时右滑允许切回', () => {
+    function ScrollableTrackHarness({ initialScrollLeft }: { initialScrollLeft: number }): ReactNode {
+      const [tab, setTab] = useState<TabId>('display')
+      const viewportRef = useRef<HTMLDivElement | null>(null)
+      const trackRef = useRef<HTMLDivElement | null>(null)
+      const swipe = useHorizontalTabSwipe({
+        tabs: TABS,
+        activeTab: tab,
+        onChangeTab: setTab,
+        trackMode: true,
+        viewportRef,
+        trackRef,
+        edgeGuardPx: 0,
+        rightEdgeGuardPx: 24,
+      })
+      return (
+        <div
+          ref={el => {
+            viewportRef.current = el
+            if (el) Object.defineProperty(el, 'clientWidth', { configurable: true, value: 338 })
+          }}
+          data-testid="scroll-viewport"
+          {...swipe.bind}
+        >
+          <div ref={trackRef} style={{ transform: swipe.trackTransform }} />
+          <div
+            data-testid="scroll-strip"
+            style={{ overflowX: 'auto' }}
+            ref={el => {
+              if (!el) return
+              Object.defineProperty(el, 'clientWidth', { configurable: true, value: 200 })
+              Object.defineProperty(el, 'scrollWidth', { configurable: true, value: 500 })
+              Object.defineProperty(el, 'scrollLeft', { configurable: true, writable: true, value: initialScrollLeft })
+            }}
+          >
+            <span data-testid="scroll-child">chip</span>
+          </div>
+          <div data-testid="scroll-active-tab">{tab}</div>
+        </div>
+      )
+    }
+
+    const { rerender } = render(<ScrollableTrackHarness initialScrollLeft={40} />)
+    performSwipe(screen.getByTestId('scroll-child'), 100, 260, { durationMs: 120, steps: 4 })
+    expect(screen.getByTestId('scroll-active-tab')).toHaveTextContent('display')
+
+    rerender(<ScrollableTrackHarness initialScrollLeft={0} />)
+    performSwipe(screen.getByTestId('scroll-child'), 100, 260, { durationMs: 120, steps: 4 })
+    expect(screen.getByTestId('scroll-active-tab')).toHaveTextContent('chat')
+  })
+
+  it('externalSwipe 驱动器：1:1 跟手位移、data-swipe-source="iframe" 生命周期、反向拉回取消与快滑切页', () => {
+    const rafStub = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation(cb => {
+        cb(performance.now())
+        return 1
+      })
+    let driverRef: ReturnType<typeof useHorizontalTabSwipe>['externalSwipe'] | null = null
+
+    function ExternalHarness(): ReactNode {
+      const [tab, setTab] = useState<TabId>('display')
+      const viewportRef = useRef<HTMLDivElement | null>(null)
+      const trackRef = useRef<HTMLDivElement | null>(null)
+      const swipe = useHorizontalTabSwipe({
+        tabs: TABS,
+        activeTab: tab,
+        onChangeTab: setTab,
+        trackMode: true,
+        viewportRef,
+        trackRef,
+        edgeGuardPx: 0,
+      })
+      driverRef = swipe.externalSwipe
+      return (
+        <div
+          ref={el => {
+            viewportRef.current = el
+            if (el) Object.defineProperty(el, 'clientWidth', { configurable: true, value: 338 })
+          }}
+          data-testid="ext-viewport"
+        >
+          <div ref={trackRef} data-testid="ext-track" style={{ transform: swipe.trackTransform }} />
+          <div data-testid="ext-tab">{tab}</div>
+        </div>
+      )
+    }
+
+    render(<ExternalHarness />)
+    const viewport = screen.getByTestId('ext-viewport')
+    const track = screen.getByTestId('ext-track')
+
+    // 1. start -> move(80) -> cancel：标记 data-swipe-source="iframe" 并在 cancel 后清理
+    act(() => {
+      driverRef!.start()
+      driverRef!.move(80)
+    })
+    expect(viewport).toHaveAttribute('data-swipe-source', 'iframe')
+    expect(track.style.transform).toMatch(/^translate3d\(-258px, 0(?:px)?, 0(?:px)?\)$/)
+    act(() => {
+      driverRef!.cancel()
+    })
+    expect(viewport).not.toHaveAttribute('data-swipe-source')
+    expect(screen.getByTestId('ext-tab')).toHaveTextContent('display')
+
+    // 2. 拖过阈值后末段反向拉回 -> 取消切换
+    act(() => {
+      driverRef!.start()
+      vi.advanceTimersByTime(60)
+      driverRef!.move(130)
+      vi.advanceTimersByTime(30)
+      driverRef!.move(100)
+      driverRef!.end(100)
+    })
+    expect(screen.getByTestId('ext-tab')).toHaveTextContent('display')
+
+    // 3. 快滑右滑 40px / 50ms -> 切回 chat
+    act(() => {
+      driverRef!.start()
+      vi.advanceTimersByTime(50)
+      driverRef!.move(40)
+      driverRef!.end(40)
+    })
+    expect(screen.getByTestId('ext-tab')).toHaveTextContent('chat')
+    expect(viewport).not.toHaveAttribute('data-swipe-source')
+
+    rafStub.mockRestore()
+  })
 })

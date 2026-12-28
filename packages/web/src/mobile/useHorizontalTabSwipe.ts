@@ -9,6 +9,41 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from 'react'
 
+import {
+  applyRubberBand,
+  blurFocusedEditableElement,
+  clamp,
+  collectSwipeScrollableAncestors,
+  computeEndVelocity,
+  computeSettleTransition,
+  DEFAULT_AXIS_RATIO,
+  DEFAULT_DAMPING_FACTOR,
+  DEFAULT_DISTANCE_RATIO,
+  DEFAULT_DISTANCE_THRESHOLD_PX,
+  DEFAULT_EDGE_GUARD_PX,
+  DEFAULT_FLICK_MIN_DISTANCE_PX,
+  DEFAULT_FLICK_MIN_VELOCITY,
+  DEFAULT_MAX_OFFSET_PX,
+  DEFAULT_SLOP_PX,
+  DEFAULT_TRACK_AXIS_RATIO,
+  DEFAULT_TRACK_FLICK_MIN_DISTANCE_PX,
+  DEFAULT_TRACK_FLICK_MIN_VELOCITY,
+  DEFAULT_TRACK_SLOP_PX,
+  DEFAULT_VIEWPORT_WIDTH_PX,
+  ENTER_ANIMATION_MS,
+  hasActiveModalDialog,
+  hasNonEmptySelection,
+  prefersReducedMotion,
+  pushSample,
+  REVERSE_CANCEL_MIN_VELOCITY,
+  shouldYieldForScrollableAncestors,
+  shouldYieldHorizontalSwipe,
+  TRACK_VERTICAL_LOCK_RATIO,
+  type TouchSample,
+} from './horizontalSwipeHelpers'
+
+export { shouldYieldHorizontalSwipe }
+
 export interface UseHorizontalTabSwipeOptions<T extends string> {
   readonly tabs: readonly T[]
   activeTab: T
@@ -48,6 +83,13 @@ export interface HorizontalSwipeEdgeBind extends HorizontalSwipeTouchBind {
   onMouseDown: (event: ReactMouseEvent<HTMLElement>) => void
 }
 
+export interface HorizontalSwipeExternalDriver {
+  start: () => void
+  move: (dx: number) => void
+  end: (dx?: number) => void
+  cancel: () => void
+}
+
 export interface UseHorizontalTabSwipeResult {
   offsetX: number
   dragging: boolean
@@ -59,136 +101,24 @@ export interface UseHorizontalTabSwipeResult {
   edgeBackBind: HorizontalSwipeEdgeBind
   /** 绑定到槽 2 左侧边缘返回把手的回调 ref（注册原生非 passive `touchmove`）。 */
   edgeHandleRef: (el: HTMLElement | null) => void
+  /** 供沙箱 iframe 内部右滑桥接直接驱动宿主轨道的受控驱动器。 */
+  externalSwipe: HorizontalSwipeExternalDriver
 }
 
 type LockAxis = 'undecided' | 'horizontal' | 'vertical'
-interface TouchSample { x: number; t: number }
 interface GestureState {
   active: boolean; axis: LockAxis; forceHorizontal: boolean
   startX: number; startY: number; lockX: number; lastX: number; startTime: number
-  viewportW: number; lastOffsetPx: number; notifiedDragStart: boolean; samples: TouchSample[]
+  viewportW: number; lastOffsetPx: number; notifiedDragStart: boolean
+  samples: TouchSample[]; scrollableAncestors: HTMLElement[]
 }
-
-const DEFAULT_EDGE_GUARD_PX = 28
-const DEFAULT_SLOP_PX = 10
-const DEFAULT_TRACK_SLOP_PX = 6
-const DEFAULT_AXIS_RATIO = 1.35
-const DEFAULT_TRACK_AXIS_RATIO = 1.0
-const TRACK_VERTICAL_LOCK_RATIO = 1.15
-const DEFAULT_DISTANCE_THRESHOLD_PX = 64
-const DEFAULT_DISTANCE_RATIO = 0.3
-const DEFAULT_FLICK_MIN_DISTANCE_PX = 32
-const DEFAULT_TRACK_FLICK_MIN_DISTANCE_PX = 24
-const DEFAULT_FLICK_MIN_VELOCITY = 0.35
-const DEFAULT_TRACK_FLICK_MIN_VELOCITY = 0.32
-const REVERSE_CANCEL_MIN_VELOCITY = 0.25
-const DEFAULT_DAMPING_FACTOR = 0.22
-const DEFAULT_MAX_OFFSET_PX = 36
-const DEFAULT_VIEWPORT_WIDTH_PX = 338
-const ENTER_ANIMATION_MS = 220
-const RECENT_VELOCITY_WINDOW_MS = 80
-const MIN_VELOCITY_SPAN_MS = 12
-const SAMPLE_RETENTION_MS = 160
-const STILL_PAUSE_MS = 120
-const MIN_SETTLE_MS = 130
-const MAX_SETTLE_MS = 280
-const HIGH_VELOCITY_EASING_THRESHOLD = 0.6
 
 const createInitialGesture = (): GestureState => ({
   active: false, axis: 'undecided', forceHorizontal: false,
   startX: 0, startY: 0, lockX: 0, lastX: 0, startTime: 0,
-  viewportW: DEFAULT_VIEWPORT_WIDTH_PX, lastOffsetPx: 0, notifiedDragStart: false, samples: [],
+  viewportW: DEFAULT_VIEWPORT_WIDTH_PX, lastOffsetPx: 0, notifiedDragStart: false,
+  samples: [], scrollableAncestors: [],
 })
-
-const hasActiveModalDialog = (): boolean =>
-  typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]') !== null
-
-const hasNonEmptySelection = (): boolean => {
-  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false
-  const text = window.getSelection()?.toString()
-  return typeof text === 'string' && text.trim().length > 0
-}
-
-const prefersReducedMotion = (): boolean =>
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches
-
-function isHorizontallyScrollable(el: HTMLElement): boolean {
-  if (el.scrollWidth <= el.clientWidth + 1) return false
-  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return false
-  const overflowX = window.getComputedStyle(el).overflowX
-  return overflowX === 'auto' || overflowX === 'scroll' || overflowX === 'overlay'
-}
-
-/**
- * 沿事件目标祖先链向上检查至容器根（不含容器本身）：
- * - 命中 `data-swipe-ignore="true"` 直接让步；
- * - 命中自身可横向滚动元素（`overflow-x: auto|scroll|overlay` 且 `scrollWidth > clientWidth + 1`）直接让步。
- */
-export function shouldYieldHorizontalSwipe(target: EventTarget | null, boundary: HTMLElement | null): boolean {
-  let node: HTMLElement | null =
-    target instanceof HTMLElement ? target : target instanceof Node ? target.parentElement : null
-  while (node !== null && node !== boundary) {
-    if (node.getAttribute('data-swipe-ignore') === 'true' || isHorizontallyScrollable(node)) return true
-    node = node.parentElement
-  }
-  return false
-}
-
-function blurFocusedEditableElement(): void {
-  if (typeof document === 'undefined') return
-  const active = document.activeElement
-  if (!(active instanceof HTMLElement)) return
-  if (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable) {
-    active.blur()
-  }
-}
-
-const clamp = (value: number, min: number, max: number): number =>
-  value < min ? min : value > max ? max : value
-
-/** 非线性橡皮筋越界阻尼：初段跟手柔和，越拉阻力越大且有自然上限（`0.28 * viewportW`）。 */
-function applyRubberBand(dx: number, viewportW: number): number {
-  if (dx === 0) return 0
-  const abs = Math.abs(dx)
-  const maxPull = viewportW * 0.28
-  return Math.round((dx < 0 ? -1 : 1) * ((abs * maxPull) / (abs + maxPull * 1.8)) * 10) / 10
-}
-
-function pushSample(samples: TouchSample[], x: number, t: number): void {
-  samples.push({ x, t })
-  const cutoff = t - SAMPLE_RETENTION_MS
-  while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift()
-}
-
-/** 计算松手前最近 80ms 滑动窗口内的有符号瞬时速度（px/ms）；停顿超过 120ms 返回 0。 */
-function computeEndVelocity(samples: readonly TouchSample[], endX: number, endTime: number): number {
-  if (samples.length === 0 || endTime - samples[samples.length - 1]!.t > STILL_PAUSE_MS) return 0
-  const windowStart = endTime - RECENT_VELOCITY_WINDOW_MS
-  let ref: TouchSample | null = null
-  for (let i = samples.length - 1; i >= 0; i -= 1) {
-    const s = samples[i]!
-    if (s.t < windowStart) {
-      if (ref === null || endTime - ref.t < MIN_VELOCITY_SPAN_MS) ref = s
-      break
-    }
-    ref = s
-  }
-  const dt = ref ? endTime - ref.t : 0
-  return ref && dt >= 1 ? (endX - ref.x) / dt : 0
-}
-
-function computeSettleTransition(remainingPx: number, absVelocity: number, viewportW: number) {
-  const distMs = (remainingPx / Math.max(1, viewportW)) * 260
-  const velMs = absVelocity > 0.25 ? remainingPx / Math.max(0.35, absVelocity * 1.15) : MAX_SETTLE_MS
-  return {
-    durationMs: Math.round(clamp(Math.min(distMs, velMs), MIN_SETTLE_MS, MAX_SETTLE_MS)),
-    easing: absVelocity > HIGH_VELOCITY_EASING_THRESHOLD
-      ? 'cubic-bezier(0.16, 1, 0.3, 1)'
-      : 'cubic-bezier(0.22, 1, 0.36, 1)',
-  }
-}
 
 /**
  * 移动端多栏左右手势滑动切换纯 Hook：
@@ -271,6 +201,7 @@ export function useHorizontalTabSwipe<T extends string>(
       }
     }
     opts.viewportRef?.current?.removeAttribute('data-swipe-dragging')
+    opts.viewportRef?.current?.removeAttribute('data-swipe-source')
     if (!(opts.trackMode === true && trackEl)) setOffsetX(0)
     setDragging(false)
     updateDragDirection(null)
@@ -317,7 +248,12 @@ export function useHorizontalTabSwipe<T extends string>(
       setDragging(true)
     }
 
-    const beginPointer = (x: number, y: number, forceHorizontal: boolean): void => {
+    const beginPointer = (
+      x: number,
+      y: number,
+      forceHorizontal: boolean,
+      scrollableAncestors: HTMLElement[] = [],
+    ): void => {
       const t = Date.now()
       gestureRef.current = {
         active: true,
@@ -332,6 +268,7 @@ export function useHorizontalTabSwipe<T extends string>(
         lastOffsetPx: 0,
         notifiedDragStart: false,
         samples: [{ x, t }],
+        scrollableAncestors,
       }
       if (forceHorizontal) enterHorizontalDrag()
     }
@@ -357,6 +294,16 @@ export function useHorizontalTabSwipe<T extends string>(
         const axisRatio = opts.axisRatio ?? (isTrack ? DEFAULT_TRACK_AXIS_RATIO : DEFAULT_AXIS_RATIO)
         if (isTrack) {
           if (absX >= slopPx && absX >= absY * axisRatio) {
+            const dir: 'left' | 'right' = rawDx < 0 ? 'left' : 'right'
+            if (
+              !state.forceHorizontal &&
+              state.scrollableAncestors.length > 0 &&
+              shouldYieldForScrollableAncestors(state.scrollableAncestors, dir)
+            ) {
+              state.axis = 'vertical'
+              state.active = false
+              return false
+            }
             state.axis = 'horizontal'
             // 锁轴重锚：真实触控下（含 Chromium/Android WebView 合成层 slop）lockX = x 消除起手突跳；兼容单步大幅跳跃的合成测试
             state.lockX = state.startX + Math.sign(rawDx) * Math.min(absX, slopPx * 5)
@@ -369,6 +316,16 @@ export function useHorizontalTabSwipe<T extends string>(
             return false
           }
         } else if (absX > absY * axisRatio) {
+          const dir: 'left' | 'right' = rawDx < 0 ? 'left' : 'right'
+          if (
+            !state.forceHorizontal &&
+            state.scrollableAncestors.length > 0 &&
+            shouldYieldForScrollableAncestors(state.scrollableAncestors, dir)
+          ) {
+            state.axis = 'vertical'
+            state.active = false
+            return false
+          }
           state.axis = 'horizontal'
           enterHorizontalDrag()
         } else {
@@ -524,8 +481,9 @@ export function useHorizontalTabSwipe<T extends string>(
       const rightGuard = opts.rightEdgeGuardPx ?? leftGuard
       const winW = typeof window !== 'undefined' ? window.innerWidth : 0
       if (winW > 0 && ((leftGuard > 0 && touch.clientX < leftGuard) || (rightGuard > 0 && touch.clientX > winW - rightGuard))) return
-      if (shouldYieldHorizontalSwipe(event.target, event.currentTarget)) return
-      beginPointer(touch.clientX, touch.clientY, false)
+      const scrollableAncestors = collectSwipeScrollableAncestors(event.target, event.currentTarget)
+      if (scrollableAncestors === null) return
+      beginPointer(touch.clientX, touch.clientY, false, scrollableAncestors)
     }
 
     const createReactMove = (nativeRef: RefObject<boolean>, stopProp: boolean) =>
@@ -588,6 +546,24 @@ export function useHorizontalTabSwipe<T extends string>(
         onTouchCancel: cancel,
         onMouseDown: onEdgeMouseDown,
       },
+      externalSwipe: {
+        start: () => {
+          const opts = optionsRef.current
+          if (opts.disabled === true || opts.tabs.length <= 1 || hasActiveModalDialog()) return
+          opts.viewportRef?.current?.setAttribute('data-swipe-source', 'iframe')
+          beginPointer(0, 0, true)
+        },
+        move: (dx: number) => {
+          if (!gestureRef.current.active || !Number.isFinite(dx)) return
+          movePointer(dx, 0)
+        },
+        end: (dx?: number) => {
+          if (!gestureRef.current.active) { cancel(); return }
+          const finalX = typeof dx === 'number' && Number.isFinite(dx) ? dx : gestureRef.current.lastX
+          endPointer(finalX)
+        },
+        cancel,
+      },
     }
   }, [])
 
@@ -636,5 +612,6 @@ export function useHorizontalTabSwipe<T extends string>(
     bind: handlers.bind,
     edgeBackBind: handlers.edgeBackBind,
     edgeHandleRef,
+    externalSwipe: handlers.externalSwipe,
   }
 }

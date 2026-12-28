@@ -416,4 +416,49 @@ describe('MobileBotWorkspace 方案 D 三段固定主轨与自定义页容器', 
     expect(screen.getByTestId('bot-page-sandbox-p1')).toHaveAttribute('data-recycled', 'false')
     expect(screen.getByTestId('bot-page-sandbox-p1').querySelector('iframe')).not.toBeNull()
   })
+
+  it('iframe 桥接 starhive:swipe 右滑切回概览后紧接右滑切回对话，iframe 保活且草稿不丢失', async () => {
+    const { conn } = createWorkspaceConn({ pages: [makePage('p1', '行情页')] })
+    renderWorkspace(conn)
+
+    // 先在对话页写入草稿
+    const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(composer, { target: { value: '保留这条未发送草稿' } })
+    expect(composer.value).toBe('保留这条未发送草稿')
+
+    // 进入槽 2 自定义页
+    fireEvent.click(await screen.findByTestId('mobile-bot-custom-pane-btn'))
+    const sandbox = await screen.findByTestId('bot-page-sandbox-p1')
+    const iframe = sandbox.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).not.toBeNull()
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals')
+
+    // 从编译后的 srcDoc 中提取随机 channelToken，验证已注入移动端手势桥接脚本
+    const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+    expect(srcDoc).toContain('installSwipeBackBridge')
+    const tokenMatch = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)
+    expect(tokenMatch).not.toBeNull()
+    const token = tokenMatch![1]!
+
+    // 模拟 iframe 内部发送 starhive:swipe（start -> move(130) -> end(130)）切回概览
+    const fakeWin = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'start' } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'move', dx: 130 } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'end', dx: 130 } }))
+    })
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'display')
+    // iframe 仍在 30s 保活期内不卸载
+    expect(sandbox.querySelector('iframe')).toBe(iframe)
+
+    // 紧接着在概览页再次右滑切回对话页，且草稿保持完整
+    const stage = screen.getByTestId('mobile-bot-pane-stage')
+    fireEvent.touchStart(stage, { touches: [{ clientX: 80, clientY: 300 }] })
+    fireEvent.touchMove(stage, { touches: [{ clientX: 90, clientY: 300 }] })
+    fireEvent.touchMove(stage, { touches: [{ clientX: 240, clientY: 300 }] })
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 240, clientY: 300 }] })
+    expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('保留这条未发送草稿')
+  })
 })

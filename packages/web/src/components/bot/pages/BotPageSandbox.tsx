@@ -32,6 +32,7 @@ import {
   createChannelToken,
   type BotPageBridge,
   type BotPageConfirmRequest,
+  type BotPageSwipeEvent,
   type HostBridgeSnapshot,
   type PageRuntimeError,
 } from './pageBridge'
@@ -61,6 +62,8 @@ export interface BotPageSandboxProps {
   onOpenExternal?: (url: string) => void
   onRollback?: () => Promise<void> | void
   onBackToOverview?: () => void
+  /** 移动端沙箱内右滑返回宿主轨道驱动回调；仅传入时注入轻量桥接脚本，桌面端零开销。 */
+  onSwipeBack?: (event: BotPageSwipeEvent) => void
   subscribeDataPush?: (listener: (key: string, data: BotUiReadDataResponse) => void) => () => void
   hidden?: boolean
   hiddenRecycleMs?: number
@@ -149,6 +152,8 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
 
   const channelToken = useMemo(() => createChannelToken(), [bundle.page.id, bundle.rev, reloadNonce])
 
+  const enableSwipeBack = props.onSwipeBack !== undefined
+
   const compiled = useMemo(() => {
     try {
       return {
@@ -157,6 +162,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
           theme: initialThemeRef.current,
           scheme: initialSchemeRef.current,
           channelToken,
+          enableSwipeBack,
         }),
         error: null as SandboxErrorState | null,
       }
@@ -170,7 +176,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         },
       }
     }
-  }, [bundle, channelToken])
+  }, [bundle, channelToken, enableSwipeBack])
 
   const enqueueConfirm = useCallback((request: BotPageConfirmRequest): Promise<boolean> => {
     return new Promise<boolean>(resolve => {
@@ -242,6 +248,14 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
             ...(err.stack !== undefined ? { stack: err.stack } : {}),
           })
         },
+        ...(enableSwipeBack
+          ? {
+              onSwipe: (ev: BotPageSwipeEvent) => {
+                if (hiddenRef.current && ev.phase !== 'cancel') return
+                propsRef.current.onSwipeBack?.(ev)
+              },
+            }
+          : {}),
       },
     })
 
@@ -260,7 +274,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       }
       setConfirmQueue([])
     }
-  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enqueueConfirm, readyTimeoutMs, recycled, subscribeDataPush])
+  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enableSwipeBack, enqueueConfirm, readyTimeoutMs, recycled, subscribeDataPush])
 
   useEffect(() => {
     bridgeRef.current?.pushTheme(activeTheme, resolvedScheme)

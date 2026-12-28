@@ -14,6 +14,8 @@ export {
   validateExternalHttpsUrl,
   type BotPageBridge,
   type BotPageConfirmRequest,
+  type BotPageSwipeEvent,
+  type BotPageSwipePhase,
   type CreateBotPageBridgeOptions,
   type HostBridgeSnapshot,
   type PageBridgeHandlers,
