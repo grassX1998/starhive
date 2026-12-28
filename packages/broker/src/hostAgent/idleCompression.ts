@@ -8,35 +8,23 @@ import {
   estimateTokens,
 } from './contextPruner.js'
 import {
-  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-  findUncoveredSeqRanges,
-  mergeCompressionSpan,
-  replaceMergedSpanGroup,
-  selectDeterministicUpgradeSpans,
-  summarizeSpanWithLlm,
-  type SeqRange,
+  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, findUncoveredSeqRanges, mergeCompressionSpan,
+  replaceMergedSpanGroup, selectDeterministicUpgradeSpans, summarizeSpanWithLlm, type SeqRange,
 } from './spanSummarizer.js'
-export {
-  DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-  replaceMergedSpanGroup,
-  selectDeterministicUpgradeSpans,
-}
+export { DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT, replaceMergedSpanGroup, selectDeterministicUpgradeSpans }
 import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, renderCompactLiveBoardBaseline } from './stateDelta.js'
 import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
-import {
-  DEVICE_HOST_ID,
-  DEVICE_HOST_SCOPE,
-  resolveAdaptiveSoftBudgetTokens,
-} from './storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
 import type { CompressDeviceHostDeps } from './turnCompression.js'
+import { estimateStoredWireTurnTokens, materializeWireTurns, type HostWireTurnRecord } from './wireJournal.js'
 
 /** 主流模型 Prompt Cache TTL 多为 5 分钟；空闲 6 分钟后压缩留出 1 分钟安全余量，避免破坏热缓存。 */
 export const DEFAULT_IDLE_COMPRESS_AFTER_MS = 6 * 60_000
 export const DEFAULT_IDLE_COMPRESS_MIN_ENTRIES = 6
-export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 12_000
+export const DEFAULT_IDLE_COMPRESS_MIN_TOKENS = 6_000
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES = 4
 export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS = 2
 export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
@@ -50,7 +38,7 @@ export interface HostIdleCompressionOptions {
   idleAfterMs?: number
   /** 未压缩区间最小条目数门槛（默认 6），防止短对话无效触发。 */
   minEntries?: number
-  /** 未压缩区间最小估算 Token 门槛（默认 12000），减少长会话期间的受控 rebase 次数。 */
+  /** 未压缩区间最小估算 Token 门槛（默认 6000），控制活跃窗口稳态并避免微碎片触发。 */
   minTokens?: number
   /** 尾部至少保留的未压缩记录条数（默认 4）。 */
   keepTailEntries?: number
@@ -104,7 +92,7 @@ export function selectIdleCompressionRanges(
   options?: Pick<
     HostIdleCompressionOptions,
     'minEntries' | 'minTokens' | 'keepTailEntries' | 'keepTailUserTurns'
-  >,
+  > & { wireTurns?: readonly HostWireTurnRecord[] },
 ): IdleCompressionSelection {
   const minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
   const minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
@@ -142,18 +130,31 @@ export function selectIdleCompressionRanges(
     return { eligible: false, ranges: [], uncoveredEntries: 0, estimatedTokens: 0 }
   }
 
+  const sortedWireTurns =
+    options?.wireTurns !== undefined && options.wireTurns.length > 0
+      ? [...options.wireTurns].sort((a, b) => a.turnSeq - b.turnSeq)
+      : []
+  const countedWireTurns = new Set<number>()
+  let wireIdx = 0
   let uncoveredEntries = 0
   let estimatedTokens = 0
   let rangeIdx = 0
   for (const entry of entries) {
-    while (rangeIdx < ranges.length && ranges[rangeIdx]!.endSeq < entry.seq) {
-      rangeIdx += 1
-    }
+    while (rangeIdx < ranges.length && ranges[rangeIdx]!.endSeq < entry.seq) rangeIdx += 1
     const range = ranges[rangeIdx]
     if (range === undefined) break
     if (entry.seq >= range.startSeq && entry.seq <= range.endSeq) {
       uncoveredEntries += 1
-      estimatedTokens += estimateEntryHistoryTokens(entry)
+      while (wireIdx < sortedWireTurns.length && sortedWireTurns[wireIdx]!.endSeq < entry.seq) wireIdx += 1
+      const wt = sortedWireTurns[wireIdx]
+      if (wt !== undefined && entry.seq >= wt.turnSeq && entry.seq <= wt.endSeq) {
+        if (!countedWireTurns.has(wt.turnSeq)) {
+          countedWireTurns.add(wt.turnSeq)
+          estimatedTokens += estimateStoredWireTurnTokens(wt)
+        }
+      } else {
+        estimatedTokens += estimateEntryHistoryTokens(entry)
+      }
     }
   }
 
@@ -439,7 +440,8 @@ export class HostIdleCompressor {
     const entries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
     const existingSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
     const activeSpansForMaintenance = currentActiveSpanStartSeq > 0 ? existingSpans.filter(s => s.startSeq >= currentActiveSpanStartSeq) : existingSpans
-    const selection = selectIdleCompressionRanges(entries, existingSpans, { minEntries: this.minEntries, minTokens: this.minTokens, keepTailEntries: this.keepTailEntries, keepTailUserTurns: this.keepTailUserTurns })
+    const wireRecords = this.deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > contextStartSeq)
+    const selection = selectIdleCompressionRanges(entries, existingSpans, { minEntries: this.minEntries, minTokens: this.minTokens, keepTailEntries: this.keepTailEntries, keepTailUserTurns: this.keepTailUserTurns, wireTurns: wireRecords })
     const microGroups = selectAdjacentMicroSpanGroups(activeSpansForMaintenance, entries, { microSpanMaxSeq: this.microSpanMaxSeq, microSpanMinMergeCount: this.microSpanMinMergeCount, microSpanMaxMergedSeq: this.microSpanMaxMergedSeq })
     const upgradeSpans = selectDeterministicUpgradeSpans(activeSpansForMaintenance, entries, { maxCount: this.maxDeterministicUpgradesPerIdle, excludeRanges: microGroups })
     const preWindow = computeNextActiveSpanStartSeq(existingSpans, currentActiveSpanStartSeq)
@@ -584,37 +586,24 @@ export class HostIdleCompressor {
       const windowDecision = computeNextActiveSpanStartSeq(latestSpans, currentActiveSpanStartSeq)
       const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
       this.deps.store.pruneWireJournalForCompressions(DEVICE_HOST_ID, latestSpans, effectiveActiveSpanStartSeq)
-      const actor = buildMemoryActor({
-        ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
-        listManagedProjects: this.deps.listManagedProjects,
-      })
+      const latestSkipSeq = computeContiguousCompressedEndSeq(latestSpans, contextStartSeq)
+      const latestWireTurns = (await materializeWireTurns(this.deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > latestSkipSeq && t.turnSeq > contextStartSeq))).turns
+      const actor = buildMemoryActor({ ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}), listManagedProjects: this.deps.listManagedProjects })
       const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
       const toolSchemas = this.deps.listToolSchemas?.()
       const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
       const hardBudgetTokens = baseBudgets.hardBudgetTokens
-      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
-        baseBudgets.softBudgetTokens,
-        hardBudgetTokens,
-        this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
-      )
+      const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID))
       const pruned = buildPrunedLlmMessages({
-        systemPrefix: buildLayer0SystemPrefix({
-          scope: DEVICE_HOST_SCOPE,
-          memoryProjection,
-          staticTopology: extractStaticTopologyFromBoard(board),
-          ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
-        }),
-        transcript: latestEntries,
-        compressions: latestSpans,
+        systemPrefix: buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE, memoryProjection, staticTopology: extractStaticTopologyFromBoard(board), ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}) }),
+        transcript: latestEntries, compressions: latestSpans,
+        ...(latestWireTurns.length > 0 ? { wireTurns: latestWireTurns } : {}),
         ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
-        liveTailMessage: renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)),
+        liveTailMessage: latestWireTurns.length === 0 ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)) : '',
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
-        softBudgetTokens,
-        hardBudgetTokens,
-        archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
-        lastCompressedAt: nowIso,
+        softBudgetTokens, hardBudgetTokens,
+        archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'), lastCompressedAt: nowIso,
       })
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,

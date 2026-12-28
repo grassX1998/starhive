@@ -65,7 +65,7 @@ export function buildWorkspaceControlTools(
           ...(input.autoArchive === true ? { autoArchive: true } : {}),
         })
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(res.merged === false && res.reason === 'policy_denied' ? { isError: true } : {}),
         }
       },
@@ -102,7 +102,7 @@ export function buildWorkspaceControlTools(
           ...(baseRef !== undefined ? { baseRef } : {}),
           ...(maxChars !== undefined ? { maxChars } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     })
   }
@@ -145,7 +145,7 @@ export function buildWorkspaceControlTools(
           res.applied === false &&
           (res.blockedReason === 'policy_denied' || res.blockedReason === 'high_risk_paths')
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(blocked ? { isError: true } : {}),
         }
       },
@@ -184,7 +184,7 @@ export function buildWorkspaceControlTools(
         })
         const isDenied = 'reason' in res && res.reason === 'policy_denied'
         return {
-          text: JSON.stringify(res, null, 2),
+          text: JSON.stringify(res),
           ...(isDenied ? { isError: true } : {}),
         }
       },

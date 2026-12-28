@@ -44,7 +44,7 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
           if (entries.length === 0) {
             return { text: '当前作用域下暂无分层记忆主题。' }
           }
-          return { text: JSON.stringify(entries, null, 2) }
+          return { text: JSON.stringify(entries) }
         } catch (err) {
           return { text: err instanceof Error ? err.message : String(err), isError: true }
         }

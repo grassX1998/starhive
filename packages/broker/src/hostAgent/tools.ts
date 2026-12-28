@@ -1,8 +1,11 @@
 import {
   TASK_REOPEN_RECYCLE_POLICIES,
+  type HostAgentDeviceOverview,
   type HostAgentScope,
   type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
+
+import { safeSliceHead, safeSliceTail } from '../shared/textSlice.js'
 
 import {
   readTranscriptHistory,
@@ -29,6 +32,129 @@ import { asEngine, asNumber, asString, type HostToolsBackend } from './toolsShar
 import type { HostToolDefinition } from './types.js'
 
 export type { HostToolsBackend } from './toolsShared.js'
+
+export const DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS = 1_800
+export const MAX_STATE_SNAPSHOT_CHARS = 6_000
+
+/** 将 get_task_detail 返回值投影为无损紧凑视图（默认头尾摘要 ≤ 1,800 字、省略空数组与冗余重复路径）。 */
+export function compactTaskDetailForTool(
+  raw: Record<string, unknown>,
+  options?: { includeFullOutput?: boolean; isExplicitSlice?: boolean },
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw }
+  if (Array.isArray(out.pendingQuestions) && out.pendingQuestions.length === 0) {
+    delete out.pendingQuestions
+  }
+  if (Array.isArray(out.pendingApprovals) && out.pendingApprovals.length === 0) {
+    delete out.pendingApprovals
+  }
+
+  const projectPath = typeof out.projectPath === 'string' ? out.projectPath : undefined
+  const branch = typeof out.branch === 'string' ? out.branch : undefined
+  const baseRef = typeof out.baseRef === 'string' ? out.baseRef : undefined
+
+  const workspaceObj =
+    out.workspace !== null && typeof out.workspace === 'object' && !Array.isArray(out.workspace)
+      ? { ...(out.workspace as Record<string, unknown>) }
+      : null
+  const worktreeObj =
+    out.worktree !== null && typeof out.worktree === 'object' && !Array.isArray(out.worktree)
+      ? { ...(out.worktree as Record<string, unknown>) }
+      : null
+
+  if (workspaceObj !== null) {
+    if (projectPath !== undefined && workspaceObj.path === projectPath) delete workspaceObj.path
+    if (branch !== undefined && workspaceObj.branch === branch) delete workspaceObj.branch
+    if (baseRef !== undefined && workspaceObj.baseBranch === baseRef) delete workspaceObj.baseBranch
+    if (Object.keys(workspaceObj).length === 0) delete out.workspace
+    else out.workspace = workspaceObj
+  }
+  if (worktreeObj !== null) {
+    if (projectPath !== undefined && (worktreeObj.repoPath === projectPath || worktreeObj.path === projectPath)) {
+      delete worktreeObj.repoPath
+      if (worktreeObj.path === projectPath) delete worktreeObj.path
+    }
+    if (workspaceObj !== null && worktreeObj.path !== undefined && worktreeObj.path === workspaceObj.path) {
+      delete worktreeObj.path
+    }
+    if (branch !== undefined && worktreeObj.branch === branch) delete worktreeObj.branch
+    if (baseRef !== undefined && worktreeObj.baseBranch === baseRef) delete worktreeObj.baseBranch
+    if (Object.keys(worktreeObj).length === 0) delete out.worktree
+    else out.worktree = worktreeObj
+  }
+
+  const includeFullOutput = options?.includeFullOutput === true
+  const isExplicitSlice = options?.isExplicitSlice === true
+  if (
+    !includeFullOutput &&
+    !isExplicitSlice &&
+    typeof out.lastAssistantText === 'string' &&
+    out.lastAssistantText.length > DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS
+  ) {
+    const rawText = out.lastAssistantText
+    const prevMeta =
+      out.lastAssistantTextMeta !== null &&
+      typeof out.lastAssistantTextMeta === 'object' &&
+      !Array.isArray(out.lastAssistantTextMeta)
+        ? (out.lastAssistantTextMeta as Record<string, unknown>)
+        : undefined
+    const totalChars =
+      typeof prevMeta?.totalChars === 'number' && prevMeta.totalChars >= rawText.length
+        ? prevMeta.totalChars
+        : rawText.length
+    const makeMarker = (omitted: number): string =>
+      `\n…[省略 ${omitted} 字，共 ${totalChars} 字；传 includeFullOutput=true 或 textOffset 取全量]…\n`
+    const budget = Math.max(200, DEFAULT_TOOL_TASK_DETAIL_TEXT_MAX_CHARS - makeMarker(totalChars).length)
+    const headPart = safeSliceHead(rawText, Math.floor(budget * 0.5))
+    const tailPart = safeSliceTail(rawText, budget - headPart.length)
+    const omitted = Math.max(0, totalChars - headPart.length - tailPart.length)
+    const compactText = `${headPart}${makeMarker(omitted)}${tailPart}`
+    out.lastAssistantText = compactText
+    out.lastAssistantTextMeta = {
+      ...(prevMeta ?? {}),
+      totalChars,
+      returnedChars: compactText.length,
+      truncated: true,
+      mode: 'head_tail',
+      omittedChars: omitted,
+      nextOffset: headPart.length,
+    }
+  }
+
+  return out
+}
+
+/** 将集群节点概览投影为紧凑视图（默认省略嵌套 metrics 明细，保留精简负载标量摘要）。 */
+export function compactDeviceOverviewForTool(
+  device: HostAgentDeviceOverview,
+  includeMetrics = false,
+): Record<string, unknown> {
+  if (includeMetrics || device.metrics === undefined) {
+    return device as unknown as Record<string, unknown>
+  }
+  const { metrics, ...rest } = device
+  const memPct =
+    metrics.mem.totalBytes > 0 ? Math.round((metrics.mem.usedBytes / metrics.mem.totalBytes) * 100) : 0
+  const diskPct =
+    metrics.disk.totalBytes > 0 ? Math.round((metrics.disk.usedBytes / metrics.disk.totalBytes) * 100) : 0
+  return {
+    ...rest,
+    metricsSummary: {
+      ...(metrics.cpuPercent !== undefined ? { cpuPct: Math.round(metrics.cpuPercent) } : {}),
+      load1: Number(metrics.cpuLoad.load1.toFixed(2)),
+      memPct,
+      diskPct,
+    },
+  }
+}
+
+/** 将 get_state_snapshot 载荷序列化为紧凑 JSON 并收敛至 <= 6,000 字符。 */
+export function serializeStateSnapshotCompact(payload: unknown): string {
+  const full = JSON.stringify(payload)
+  if (full.length <= MAX_STATE_SNAPSHOT_CHARS) return full
+  const kept = safeSliceHead(full, MAX_STATE_SNAPSHOT_CHARS - 64)
+  return `${kept}\n…[快照已截断，总长度 ${full.length} 字符]`
+}
 
 /**
  * 构建物理隔离的单机 Host Agent 控制面工具集（零文件读写、零 Shell）。
@@ -69,25 +195,21 @@ export function buildHostControlTools(
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
           if (includeRecentArchived) {
             return {
-              text: JSON.stringify(
-                {
-                  activeTasks: board.activeTasks,
-                  recentAutoArchived: board.recentAutoArchived ?? [],
-                },
-                null,
-                2,
-              ),
+              text: serializeStateSnapshotCompact({
+                activeTasks: board.activeTasks,
+                recentAutoArchived: board.recentAutoArchived ?? [],
+              }),
             }
           }
-          return { text: JSON.stringify(board.activeTasks, null, 2) }
+          return { text: serializeStateSnapshotCompact(board.activeTasks) }
         }
         if (section === 'pending_decisions') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
-          return { text: JSON.stringify(board.pendingDecisions, null, 2) }
+          return { text: serializeStateSnapshotCompact(board.pendingDecisions) }
         }
         if (section === 'crons') {
           const res = backend.listCrons(scope, projectPath)
-          return { text: JSON.stringify(res, null, 2) }
+          return { text: serializeStateSnapshotCompact(res) }
         }
         if (section === 'overview') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
@@ -95,22 +217,18 @@ export function buildHostControlTools(
           const pendingTriggers = backend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
           const deviceWorkspace = backend.getDeviceWorkspaceView?.()
           return {
-            text: JSON.stringify(
-              {
-                generatedAt: board.generatedAt,
-                projectOverviews: board.projectOverviews ?? [],
-                clusterDevices: board.clusterDevices ?? [],
-                activeTasksCount: board.activeTasks.length,
-                pendingDecisionsCount: board.pendingDecisions.length,
-                pendingTaskConfirmations: board.pendingTaskConfirmations ?? [],
-                recentAutoArchived: board.recentAutoArchived ?? [],
-                archiveDigests,
-                ...(pendingTriggers !== undefined ? { pendingTriggers } : {}),
-                ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
-              },
-              null,
-              2,
-            ),
+            text: serializeStateSnapshotCompact({
+              generatedAt: board.generatedAt,
+              projectOverviews: board.projectOverviews ?? [],
+              clusterDevices: board.clusterDevices ?? [],
+              activeTasksCount: board.activeTasks.length,
+              pendingDecisionsCount: board.pendingDecisions.length,
+              pendingTaskConfirmations: board.pendingTaskConfirmations ?? [],
+              recentAutoArchived: board.recentAutoArchived ?? [],
+              archiveDigests,
+              ...(pendingTriggers !== undefined ? { pendingTriggers } : {}),
+              ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
+            }),
           }
         }
         return {
@@ -121,13 +239,14 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '获取任务详情（结论/Plan/变更/CI）；超长正文用 textOffset 续页（可同轮并行≤4个偏移）。',
+      description: '获取任务详情（结论/Plan/变更/CI）；默认紧凑摘要，全量用 includeFullOutput 或 textOffset 续页。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           deviceId: { type: 'string' },
           chatId: { type: 'string' },
+          includeFullOutput: { type: 'boolean', description: '默认 false(≤1800字)；true 取全量' },
           textOffset: { type: 'number', description: '正文偏移（>0仅返回续页正文与元数据）' },
           textMaxChars: { type: 'number', description: '单页上限（续页默认10000，上限11000）' },
         },
@@ -139,6 +258,7 @@ export function buildHostControlTools(
         const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
+        const includeFullOutput = input.includeFullOutput === true
         const textOffset = asNumber(input.textOffset)
         const textMaxChars = asNumber(input.textMaxChars)
         const textOptions =
@@ -149,7 +269,11 @@ export function buildHostControlTools(
               }
             : undefined
         const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
-        return { text: JSON.stringify(detail, null, 2) }
+        const compacted = compactTaskDetailForTool(detail, {
+          includeFullOutput,
+          isExplicitSlice: textOptions !== undefined,
+        })
+        return { text: JSON.stringify(compacted) }
       },
     },
     ...(options.includeFlowTools === true && backend.executeFlowTool !== undefined
@@ -257,7 +381,7 @@ export function buildHostControlTools(
         }
         const rangeEntries = store.readTranscriptRange(ctx.hostId, start, end)
         const result = readTranscriptHistory(rangeEntries, start, end)
-        return { text: JSON.stringify(result, null, 2) }
+        return { text: JSON.stringify(result) }
       },
     },
     {
@@ -282,7 +406,7 @@ export function buildHostControlTools(
         const all = store.readAllTranscript(ctx.hostId)
         const hits = searchTranscriptHistorySnippets(all, query, limit, projectPath)
         if (hits.length >= limit || ctx.hostId !== DEVICE_HOST_ID) {
-          return { text: JSON.stringify(hits, null, 2) }
+          return { text: JSON.stringify(hits) }
         }
         const remaining = Math.max(0, limit - hits.length)
         const legacyHits: Array<{ legacyProject?: string; hit: HistorySearchHit }> = []
@@ -300,8 +424,8 @@ export function buildHostControlTools(
             })
           }
         }
-        if (legacyHits.length === 0) return { text: JSON.stringify(hits, null, 2) }
-        return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }, null, 2) }
+        if (legacyHits.length === 0) return { text: JSON.stringify(hits) }
+        return { text: JSON.stringify({ hits, legacyArchiveHits: legacyHits }) }
       },
     },
   ]
@@ -313,11 +437,12 @@ export function buildHostControlTools(
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description: '列出集群节点状态、角色、引擎、资源与任务统计。',
+      description: '列出集群节点状态、角色、引擎、资源摘要与任务统计。',
       inputSchema: {
         type: 'object',
         properties: {
           includeOffline: { type: 'boolean', description: '默认 true' },
+          includeMetrics: { type: 'boolean', description: '默认 false' },
         },
         additionalProperties: false,
       },
@@ -325,8 +450,13 @@ export function buildHostControlTools(
       allowInEventTurn: true,
       execute: async input => {
         const includeOffline = input.includeOffline !== false
+        const includeMetrics = input.includeMetrics === true
         const devices = await backend.listDevices!(includeOffline)
-        return { text: JSON.stringify(devices, null, 2) }
+        return {
+          text: JSON.stringify(
+            devices.map(d => compactDeviceOverviewForTool(d, includeMetrics)),
+          ),
+        }
       },
     })
   }

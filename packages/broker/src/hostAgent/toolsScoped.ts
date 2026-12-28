@@ -206,7 +206,7 @@ export function buildScopedControlTools(
           const link = { chatId: res.chatId, ...(res.deviceId !== undefined ? { deviceId: res.deviceId } : {}) }
           await (backend.ideas?.markPromoted(ideaId, link) ?? backend.markIdeaPromoted?.(ideaId, link))?.catch(() => undefined)
         }
-        return { text: JSON.stringify(res, null, 2), ...(isL0Auto ? { autoHandled: true } : {}) }
+        return { text: JSON.stringify(res), ...(isL0Auto ? { autoHandled: true } : {}) }
       },
     },
     {
@@ -247,7 +247,7 @@ export function buildScopedControlTools(
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
           taskIntent: 'ops', workspaceMode: 'inplace', allowSharedInplace: true,
         })
-        return { text: JSON.stringify(res, null, 2) }
+        return { text: JSON.stringify(res) }
       },
     },
     {
@@ -375,7 +375,7 @@ export function buildScopedControlTools(
                 ...(asString(input.message) !== undefined ? { message: asString(input.message) } : {}),
                 origin: ctx.origin,
               })
-              return { text: JSON.stringify(res, null, 2) }
+              return { text: JSON.stringify(res) }
             },
           },
         ] satisfies HostToolDefinition[])

@@ -396,7 +396,7 @@ export function buildIdeaControlTools(
             turnEventCreates += 1
             bridge.recordEventCreate()
             return {
-              text: JSON.stringify({ created: true, idea: projectIdea(idea) }, null, 2),
+              text: JSON.stringify({ created: true, idea: projectIdea(idea) }),
               autoHandled: true,
             }
           } catch (err) {
@@ -430,7 +430,7 @@ export function buildIdeaControlTools(
             ...(projectPath !== undefined ? { projectPath } : {}),
             ...(deviceId !== undefined ? { deviceId } : {}),
           })
-          return { text: JSON.stringify({ created: true, idea: projectIdea(idea) }, null, 2) }
+          return { text: JSON.stringify({ created: true, idea: projectIdea(idea) }) }
         } catch (err) {
           return formatError(err)
         }
@@ -543,7 +543,7 @@ export function buildIdeaControlTools(
 
         try {
           const { idea } = await bridge.upsert(payload)
-          return { text: JSON.stringify({ updated: true, idea: projectIdea(idea) }, null, 2) }
+          return { text: JSON.stringify({ updated: true, idea: projectIdea(idea) }) }
         } catch (err) {
           return formatError(err)
         }
@@ -574,7 +574,7 @@ export function buildIdeaControlTools(
           if (!res.deleted) {
             return { text: `未找到 Idea "${ideaId}"`, isError: true }
           }
-          return { text: JSON.stringify({ deleted: true, ideaId }, null, 2) }
+          return { text: JSON.stringify({ deleted: true, ideaId }) }
         } catch (err) {
           return formatError(err)
         }

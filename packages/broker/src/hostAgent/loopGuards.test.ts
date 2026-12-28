@@ -956,7 +956,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(res.toolCalls).toHaveLength(7)
   })
 
-  it('单实体累计读取字符数护栏：event 45,000 软提醒、90,000 触发 Grace Step 受控收尾，且单次 15,000 字符不被截断', async () => {
+  it('单实体累计读取字符数护栏：MAX_TOOL_OUTPUT_CHARS=8_000 截断超长输出，且 event 45,000 软提醒、90,000 触发 Grace Step 受控收尾', async () => {
     let step = 0
     const requests: LlmStreamRequest[] = []
     const res = await runHostAgentLoop({
@@ -976,13 +976,13 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       streamImpl: async (_route, req) => {
         requests.push({ ...req, messages: [...req.messages] })
         step += 1
-        if (step <= 6) {
+        if (step <= 12) {
           return toolUseResponse(`b${step}`, 'get_task_detail', {
             chatId: 'chat-giant',
             textOffset: (step - 1) * 10_000,
           })
         }
-        // 第 6 步累计超 90,000 字符 -> 触发 Grace Step，模型自然收尾
+        // 第 12 步累计超 90,000 字符 -> 触发 Grace Step，模型自然收尾
         expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
         return {
           text: '已基于前 90k 字符总结核心结论。',
@@ -994,15 +994,16 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     })
 
     expect(res.stopKind).toBe('normal')
-    expect(res.toolCalls).toHaveLength(6)
-    // 验证 MAX_TOOL_OUTPUT_CHARS=16_000 未截断 15,000+ 字符返回
-    expect(res.toolCalls[0]?.outputText).not.toContain('…[已截断')
-    // 第 3 步累计 >= 45,000 字符应注入单实体字符软提醒
-    const step4Msgs = requests[3]!.messages.filter(m => m.role === 'user_tool_results')
-    const step3Res = step4Msgs[step4Msgs.length - 1]
+    expect(res.toolCalls).toHaveLength(12)
+    // 验证 MAX_TOOL_OUTPUT_CHARS=8_000 截断 15,000+ 字符返回并附带总长度提示
+    expect(res.toolCalls[0]?.outputText?.length).toBeLessThanOrEqual(8_000)
+    expect(res.toolCalls[0]?.outputText).toContain('…[已截断，总长度 15003 字符]')
+    // 第 6 步累计 >= 45,000 字符应注入单实体字符软提醒
+    const step7Msgs = requests[6]!.messages.filter(m => m.role === 'user_tool_results')
+    const step6Res = step7Msgs[step7Msgs.length - 1]
     expect(
-      step3Res?.role === 'user_tool_results' &&
-        step3Res.results[0]?.content.includes('累计读取约'),
+      step6Res?.role === 'user_tool_results' &&
+        step6Res.results[0]?.content.includes('累计读取约'),
     ).toBe(true)
   })
 

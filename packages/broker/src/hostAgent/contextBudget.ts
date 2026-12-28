@@ -7,16 +7,16 @@ import {
 import type { LlmMessage, LlmToolDefinition } from './types.js'
 
 export const IMAGE_TOKENS_ESTIMATE = 1_200
-export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 80_000
-export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 48_000
+export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 48_000
+export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 28_000
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
 const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
 
 /** 活跃压缩摘要双水位常量（锯齿式批次归档，兼顾稳态控制与 Prompt Cache 命中率）。 */
-export const MAX_ACTIVE_COMPRESSED_TOKENS = 10_000
-export const MAX_ACTIVE_COMPRESSED_SPANS = 16
-export const TARGET_ACTIVE_COMPRESSED_TOKENS = 5_000
-export const TARGET_ACTIVE_COMPRESSED_SPANS = 8
+export const MAX_ACTIVE_COMPRESSED_TOKENS = 5_000
+export const MAX_ACTIVE_COMPRESSED_SPANS = 10
+export const TARGET_ACTIVE_COMPRESSED_TOKENS = 2_500
+export const TARGET_ACTIVE_COMPRESSED_SPANS = 5
 
 export interface ActiveSpanWindowDecision {
   advanced: boolean
@@ -26,7 +26,7 @@ export interface ActiveSpanWindowDecision {
   archivedCount: number
 }
 
-/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 48k / 80k；未知窗口回退 28k / 48k）。 */
+/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 28k / 48k；未知窗口回退 28k / 48k）。 */
 export function computeContextBudgets(contextWindow?: number): {
   softBudgetTokens: number
   hardBudgetTokens: number
@@ -125,8 +125,8 @@ export function estimateCompressedSpanTokens(span: CompressionSpan): number {
 
 /**
  * 锯齿式批次归档决策：
- * - 当活跃摘要（startSeq >= currentActiveSpanStartSeq）未超 10k tok 且段数 <= 16 时保持不动，确保 Prompt Cache 前缀恒定；
- * - 一旦超限，一次性推进 activeSpanStartSeq 使保留尾部回落至低水位（<= 5k tok 且 <= 8 段，至少保留最新 1 段）。
+ * - 当活跃摘要（startSeq >= currentActiveSpanStartSeq）未超 5k tok 且段数 <= 10 时保持不动，确保 Prompt Cache 前缀恒定；
+ * - 一旦超限，一次性推进 activeSpanStartSeq 使保留尾部回落至低水位（<= 2.5k tok 且 <= 5 段，至少保留最新 1 段）。
  */
 export function computeNextActiveSpanStartSeq(
   spans: readonly CompressionSpan[],
