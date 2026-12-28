@@ -5,46 +5,146 @@ import { clearContextConfirmCopy } from '../components/hostAgent/ClearContextCon
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
-export function botIcon(bot: BotDefinition | undefined): string {
+export type BotWorkspacePane = 'chat' | 'tasks' | 'display'
+
+export interface MobileBotWorkspaceHeaderProps {
+  bot: BotDefinition | undefined
+  botId: string
+  offline: boolean
+  isRunning: boolean
+  online: boolean
+  canWrite: boolean
+  pane: BotWorkspacePane
+  pendingConfirmCount: number
+  taskPendingApprovalCount: number
+  taskActiveCount: number
+  onBack: () => void
+  onOpenSwitcher: () => void
+  onOpenMenu: () => void
+  onOpenPane: (pane: BotWorkspacePane) => void
+}
+
+function botIcon(bot: BotDefinition | undefined): string {
   if (bot?.avatar?.trim()) return bot.avatar.trim()
   return bot?.kind === 'starhive' ? '✦' : '🤖'
+}
+
+/** 移动端 Bot 工作区顶栏与同维度 3-Tab（对话 / 任务 / 展示区）分段导航。 */
+export function MobileBotWorkspaceHeader(props: MobileBotWorkspaceHeaderProps): ReactNode {
+  return (
+    <>
+      <header className="m-appbar">
+        <button
+          type="button"
+          className="m-icon-btn"
+          aria-label="返回"
+          data-testid="mobile-bot-workspace-back"
+          onClick={props.onBack}
+        >
+          ←
+        </button>
+
+        <button
+          type="button"
+          className="m-bot-switcher"
+          data-testid="mobile-bot-switcher-btn"
+          onClick={props.onOpenSwitcher}
+        >
+          <span>{botIcon(props.bot)}</span>
+          <span className="m-bot-switcher-name">{props.bot?.name ?? props.botId}</span>
+          <span className="muted" style={{ fontSize: 11 }}>
+            ▾
+          </span>
+        </button>
+
+        <div style={{ flex: 1 }} />
+        <StatusDot tone={props.offline ? 'off' : props.isRunning ? 'warn' : 'ok'} />
+        <span className="muted small">
+          {props.offline ? '离线' : props.isRunning ? '运行中' : '在线'}
+        </span>
+        <button
+          type="button"
+          className="m-icon-btn"
+          aria-label="更多操作"
+          data-testid="mobile-bot-menu-btn"
+          disabled={!props.online || !props.canWrite}
+          onClick={props.onOpenMenu}
+        >
+          ⋯
+        </button>
+      </header>
+
+      <div className="m-segmented" role="tablist" aria-label="Bot 工作区视图">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.pane === 'chat'}
+          className={props.pane === 'chat' ? 'active' : undefined}
+          data-testid="mobile-bot-seg-chat"
+          onClick={() => props.onOpenPane('chat')}
+        >
+          <span>💬 对话</span>
+          {props.pendingConfirmCount > 0 ? (
+            <span className="m-badge" data-testid="mobile-bot-seg-chat-badge">
+              {props.pendingConfirmCount}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.pane === 'tasks'}
+          className={props.pane === 'tasks' ? 'active' : undefined}
+          data-testid="mobile-bot-seg-tasks"
+          onClick={() => props.onOpenPane('tasks')}
+        >
+          <span>📋 任务</span>
+          {props.taskPendingApprovalCount > 0 ? (
+            <span className="m-badge" data-testid="mobile-bot-seg-tasks-badge">
+              {props.taskPendingApprovalCount}
+            </span>
+          ) : props.taskActiveCount > 0 ? (
+            <span className="m-badge subtle" data-testid="mobile-bot-seg-tasks-badge">
+              {props.taskActiveCount}
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={props.pane === 'display'}
+          className={props.pane === 'display' ? 'active' : undefined}
+          data-testid="mobile-bot-seg-display"
+          onClick={() => props.onOpenPane('display')}
+        >
+          <span>🧩 展示区</span>
+        </button>
+      </div>
+    </>
+  )
 }
 
 export interface MobileBotActionSheetsProps {
   menuOpen: boolean
   clearConfirmOpen: boolean
-  switcherOpen: boolean
-  botId: string
-  switchableBots: readonly BotDefinition[]
-  botSummaries: Readonly<Record<string, HostAgentSummary>>
-  offlineBotIds: ReadonlySet<string>
   isRunning: boolean
   clearing: boolean
   onCloseMenu: () => void
   onRequestClear: () => void
   onCloseClearConfirm: () => void
   onConfirmClear: () => void
-  onCloseSwitcher: () => void
-  onSwitchBot: (botId: string) => void
 }
 
-/** 移动端 Bot 顶栏操作菜单、清空上下文二次确认与快速切换抽屉。 */
+/** 移动端 Bot 顶栏操作菜单与清空上下文二次确认抽屉。 */
 export function MobileBotActionSheets({
   menuOpen,
   clearConfirmOpen,
-  switcherOpen,
-  botId,
-  switchableBots,
-  botSummaries,
-  offlineBotIds,
   isRunning,
   clearing,
   onCloseMenu,
   onRequestClear,
   onCloseClearConfirm,
   onConfirmClear,
-  onCloseSwitcher,
-  onSwitchBot,
 }: MobileBotActionSheetsProps): ReactNode {
   const clearCopy = clearContextConfirmCopy(isRunning)
   return (
@@ -100,46 +200,71 @@ export function MobileBotActionSheets({
           </div>
         </div>
       </MobileBottomSheet>
-      <MobileBottomSheet
-        open={switcherOpen}
-        title="快速切换 Bot"
-        onClose={onCloseSwitcher}
-      >
-        <div data-testid="mobile-bot-switcher-sheet">
-          {switchableBots.map(item => {
-            const itemOffline = offlineBotIds.has(item.id)
-            const summary = botSummaries[item.id]
-            const pending =
-              (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
-            const active = item.id === botId
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`m-card${active ? ' active-outline' : ''}`}
-                data-testid={`mobile-bot-switch-item-${item.id}`}
-                onClick={() => {
-                  onCloseSwitcher()
-                  if (!active) onSwitchBot(item.id)
-                }}
-              >
-                <div className="m-card-row">
-                  <span>{botIcon(item)}</span>
-                  <StatusDot tone={itemOffline ? 'off' : pending > 0 ? 'warn' : 'ok'} />
-                  <span className="m-card-title">{item.name}</span>
-                  {pending > 0 ? <span className="m-badge">{pending}</span> : null}
-                  {active ? <span className="muted small">当前</span> : null}
-                </div>
-                <div className="m-card-meta">
-                  <span>{item.kind === 'starhive' ? 'Starhive 主助手' : '场景助手'}</span>
-                  <span>·</span>
-                  <span>{itemOffline ? '离线' : '在线'}</span>
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      </MobileBottomSheet>
     </>
+  )
+}
+
+export interface MobileBotSwitcherSheetProps {
+  open: boolean
+  activeBotId: string
+  bots: readonly BotDefinition[]
+  botSummaries: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds: ReadonlySet<string>
+  onClose: () => void
+  onSelectBot: (botId: string) => void
+}
+
+function switcherBotIcon(bot: BotDefinition): string {
+  if (bot.avatar?.trim()) return bot.avatar.trim()
+  return bot.kind === 'starhive' ? '✦' : '🤖'
+}
+
+/** 移动端 Bot 顶栏快速切换抽屉（从 `MobileBotWorkspace` 抽离以控制单文件体量）。 */
+export function MobileBotSwitcherSheet({
+  open,
+  activeBotId,
+  bots,
+  botSummaries,
+  offlineBotIds,
+  onClose,
+  onSelectBot,
+}: MobileBotSwitcherSheetProps): ReactNode {
+  return (
+    <MobileBottomSheet open={open} title="快速切换 Bot" onClose={onClose}>
+      <div data-testid="mobile-bot-switcher-sheet">
+        {bots.map(item => {
+          const itemOffline = offlineBotIds.has(item.id)
+          const summary = botSummaries[item.id]
+          const pending =
+            (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
+          const active = item.id === activeBotId
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`m-card${active ? ' active-outline' : ''}`}
+              data-testid={`mobile-bot-switch-item-${item.id}`}
+              onClick={() => {
+                onClose()
+                if (!active) onSelectBot(item.id)
+              }}
+            >
+              <div className="m-card-row">
+                <span>{switcherBotIcon(item)}</span>
+                <StatusDot tone={itemOffline ? 'off' : pending > 0 ? 'warn' : 'ok'} />
+                <span className="m-card-title">{item.name}</span>
+                {pending > 0 ? <span className="m-badge">{pending}</span> : null}
+                {active ? <span className="muted small">当前</span> : null}
+              </div>
+              <div className="m-card-meta">
+                <span>{item.kind === 'starhive' ? 'Starhive 主助手' : '场景助手'}</span>
+                <span>·</span>
+                <span>{itemOffline ? '离线' : '在线'}</span>
+              </div>
+            </button>
+          )
+        })}
+      </div>
+    </MobileBottomSheet>
   )
 }

@@ -1,14 +1,16 @@
-import type { BotDefinition, DeviceSummary, HostAgentSummary } from '@starhive/protocol'
+import type { BotDefinition, ChatSummary, DeviceSummary, HostAgentSummary } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../conn/UiConnection'
 import { StatusDot } from '../ui'
+import { filterMobileChatsForBot, summarizeMobileBotTasks } from './mobileShellHelpers'
 
 export interface MobileBotsViewProps {
   bots: readonly BotDefinition[]
   botSummaries: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds: ReadonlySet<string>
   devices: readonly DeviceSummary[]
+  chatsByDevice?: Record<string, readonly ChatSummary[]>
   connection?: UiConnection | null
   connectionOpen?: boolean
   onOpenBot: (botId: string) => void
@@ -116,22 +118,30 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
             const summary = props.botSummaries[bot.id]
             const pendingCount =
               (summary?.pendingDecisionsCount ?? 0) + (summary?.unconfirmedTasksCount ?? 0)
-            const activeTasks = summary?.activeTasksCount ?? 0
+            const botTaskStats =
+              props.chatsByDevice !== undefined
+                ? summarizeMobileBotTasks(filterMobileChatsForBot(props.chatsByDevice, bot, props.bots))
+                : { total: 0, activeCount: 0, runningCount: 0, pendingApprovalCount: 0 }
+            const urgentCount = pendingCount + botTaskStats.pendingApprovalCount
+            const activeTasks = Math.max(summary?.activeTasksCount ?? 0, botTaskStats.activeCount)
+            const isRunning = summary?.turnState === 'running' || botTaskStats.runningCount > 0
             const meta = metaByBotId[bot.id]
             const hostName = devMap.get(bot.hostDeviceId)?.hostname ?? bot.hostDeviceId
             const preview =
               summary?.previewText?.trim() ||
               (offline
                 ? '宿主节点当前离线'
-                : summary?.turnState === 'running'
-                  ? '正在执行中…'
-                  : '空闲待命')
+                : botTaskStats.pendingApprovalCount > 0
+                  ? `${botTaskStats.pendingApprovalCount} 项归属任务待审批`
+                  : isRunning
+                    ? '正在执行中…'
+                    : '空闲待命')
 
             return (
               <button
                 key={bot.id}
                 type="button"
-                className={`m-card${pendingCount > 0 ? ' urgent' : ''}`}
+                className={`m-card${urgentCount > 0 ? ' urgent' : ''}`}
                 data-testid={`mobile-bot-card-${bot.id}`}
                 onClick={() => props.onOpenBot(bot.id)}
               >
@@ -139,16 +149,31 @@ export function MobileBotsView(props: MobileBotsViewProps): ReactNode {
                   <span className="m-bot-avatar" aria-hidden="true">
                     {botIcon(bot)}
                   </span>
-                  <StatusDot tone={offline ? 'off' : pendingCount > 0 ? 'warn' : 'ok'} />
+                  <StatusDot tone={offline ? 'off' : urgentCount > 0 ? 'warn' : 'ok'} />
                   <span className="m-card-title">{bot.name}</span>
-                  {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
+                  {urgentCount > 0 ? (
+                    <span className="m-badge" data-testid={`mobile-bot-card-badge-${bot.id}`}>
+                      {urgentCount}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="m-card-meta">
                   <span>{bot.kind === 'starhive' ? 'Starhive 主助手' : '场景助手'}</span>
                   <span>·</span>
                   <span>{hostName}</span>
                   <span>·</span>
-                  <span>{offline ? '离线' : summary?.turnState === 'running' ? '运行中' : '在线'}</span>
+                  <span>{offline ? '离线' : isRunning ? '运行中' : '在线'}</span>
+                  {botTaskStats.pendingApprovalCount > 0 ? (
+                    <>
+                      <span>·</span>
+                      <span
+                        className="m-urgent-banner"
+                        data-testid={`mobile-bot-card-pending-approvals-${bot.id}`}
+                      >
+                        {botTaskStats.pendingApprovalCount} 待审批
+                      </span>
+                    </>
+                  ) : null}
                   {activeTasks > 0 ? (
                     <>
                       <span>·</span>

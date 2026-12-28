@@ -1,6 +1,11 @@
 import {
   DEFAULT_ENGINE,
+  STARHIVE_BOT_ID,
+  isStandaloneMissionOrchestrator,
+  isTaskOwnedByBot,
+  listActiveScenarioBotIdsFromBots,
   type BotDefinition,
+  type BotKind,
   type ChatSummary,
   type DeviceSummary,
   type HostAgentSummary,
@@ -100,6 +105,77 @@ export function blurFocusedInput(): boolean {
     return true
   }
   return false
+}
+
+export interface MobileBotTaskStats {
+  total: number
+  activeCount: number
+  runningCount: number
+  pendingApprovalCount: number
+}
+
+/**
+ * 移动端 Bot 任务归属判定：
+ * - 复用 `@starhive/protocol` 的 `isTaskOwnedByBot` 与活跃 Scenario Bot 集合；
+ * - 由于移动端底栏已移除独立「任务」Tab，无主手动任务与独立 Mission 兜底归属 `bot:starhive`（`kind === 'starhive'`）。
+ */
+export function isMobileChatOwnedByBot(
+  chat: Pick<ChatSummary, 'orchestrator'>,
+  botId: string,
+  botKind: BotKind,
+  activeScenarioBotIds: ReadonlySet<string>,
+): boolean {
+  const isStarhive = botKind === 'starhive' || botId === STARHIVE_BOT_ID
+  if (isStarhive && isStandaloneMissionOrchestrator(chat.orchestrator)) {
+    return true
+  }
+  return isTaskOwnedByBot(chat.orchestrator, {
+    botId,
+    botKind,
+    listActiveScenarioBotIds: () => activeScenarioBotIds,
+  })
+}
+
+/** 按指定 Bot 过滤移动端各设备未归档任务列表。 */
+export function filterMobileChatsForBot(
+  chatsByDevice: Record<string, readonly ChatSummary[]>,
+  bot: Pick<BotDefinition, 'id' | 'kind'> | undefined,
+  allBots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
+): Record<string, readonly ChatSummary[]> {
+  if (bot === undefined) return {}
+  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(allBots)
+  const filtered: Record<string, ChatSummary[]> = {}
+  for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
+    const matched = chats.filter(
+      chat => !chat.archived && isMobileChatOwnedByBot(chat, bot.id, bot.kind, activeScenarioBotIds),
+    )
+    if (matched.length > 0) {
+      filtered[deviceId] = matched
+    }
+  }
+  return filtered
+}
+
+/** 汇总移动端归属某 Bot 的任务统计（用于「任务」Tab 角标与 Bot 列表卡片联动）。 */
+export function summarizeMobileBotTasks(
+  chatsByDevice: Record<string, readonly ChatSummary[]>,
+): MobileBotTaskStats {
+  let total = 0
+  let activeCount = 0
+  let runningCount = 0
+  let pendingApprovalCount = 0
+  for (const chats of Object.values(chatsByDevice)) {
+    for (const chat of chats) {
+      if (chat.archived) continue
+      total += 1
+      const hasPending = (chat.pendingApprovals ?? 0) > 0
+      const isRunning = chat.turnState === 'running'
+      if (hasPending) pendingApprovalCount += 1
+      if (isRunning) runningCount += 1
+      if (hasPending || isRunning) activeCount += 1
+    }
+  }
+  return { total, activeCount, runningCount, pendingApprovalCount }
 }
 
 export function resolveMobileTaskRoute(params: {

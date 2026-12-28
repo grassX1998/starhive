@@ -98,6 +98,11 @@
   color: #111;
 }
 
+.m-badge.subtle {
+  background: rgba(59, 130, 246, 0.2);
+  color: var(--accent, #60a5fa);
+}
+
 .m-scroll {
   flex: 1;
   min-height: 0;
@@ -192,7 +197,7 @@
 .m-tabbar {
   flex-shrink: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   border-top: 1px solid var(--line, rgba(255, 255, 255, 0.08));
   background: var(--panel, var(--card, #151820));
   padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));
@@ -404,7 +409,18 @@
   color: var(--muted, #94a3b8);
   font-size: 13px;
   font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   cursor: pointer;
+}
+
+.m-tasks-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .m-segmented button.active {

@@ -690,6 +690,39 @@ dd {
   color: var(--toast-tx);
   border-color: var(--toast-btn-bd);
 }
+.toast .toast-close {
+  width: 22px;
+  height: 22px;
+  margin-left: 4px;
+  background: transparent;
+  border: 0;
+  color: var(--toast-tx);
+  opacity: 0.72;
+  font-size: 16px;
+  line-height: 1;
+}
+.toast .toast-close:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--toast-tx);
+  opacity: 1;
+}
+
+@media (max-width: 767px) {
+  .toasts {
+    top: calc(12px + var(--safe-area-top, env(safe-area-inset-top, 0px)));
+    bottom: auto;
+    left: 12px;
+    right: 12px;
+    align-items: center;
+    pointer-events: none;
+  }
+  .toasts .toast {
+    width: 100%;
+    min-width: 0;
+    max-width: 420px;
+    pointer-events: auto;
+  }
+}
 
 .sr-only {
   position: absolute;

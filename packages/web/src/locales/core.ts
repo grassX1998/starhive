@@ -408,13 +408,13 @@ export function updateHeadline(update: UpdateRecord, hostname?: string): string 
     case 'succeeded':
       return `${target} 已更新到 ${update.to}`
     case 'rolled_back':
-      return `更新失败，已自动恢复到 ${update.from}`
+      return `${target} 更新失败，已自动恢复到 ${update.from}`
     case 'failed':
-      return `更新没有成功，设备仍在 ${update.from}`
+      return `${target} 更新没有成功，仍在 ${update.from}`
     case 'halted':
-      return '需要处理：更新没有完成'
+      return `${target} 需要处理：更新没有完成`
     case 'unknown':
-      return '更新结果暂时无法确认'
+      return `${target} 更新结果暂时无法确认`
   }
 }
 

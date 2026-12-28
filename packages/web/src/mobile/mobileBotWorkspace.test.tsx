@@ -1,7 +1,9 @@
 import {
   DEFAULT_BOT_ATTENTION_POLICY,
+  STARHIVE_BOT_ID,
   type BotDefinition,
   type BotIdeaItem,
+  type ChatSummary,
   type DeviceSummary,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
@@ -18,6 +20,7 @@ import { resetChatImagePreviews } from '../components/chat/chatImages'
 import type { UiConnection } from '../conn/UiConnection'
 import { botDraftKey, writeChatDraft } from '../state/persistence'
 import { MobileShell } from './MobileShell'
+import { filterMobileChatsForBot } from './mobileShellHelpers'
 
 const DEV: DeviceSummary = {
   deviceId: 'dev-1',
@@ -398,9 +401,10 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
       />,
     )
 
-    // 验证底部仅有 4 个 Tab，无独立「项目」Tab
+    // 验证底部仅有 3 个 Tab（待办 / 助手 / 节点），无独立「任务」与「项目」Tab
     const navButtons = screen.getByLabelText('主导航').querySelectorAll('button')
-    expect(navButtons).toHaveLength(4)
+    expect(navButtons).toHaveLength(3)
+    expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
 
     // 从节点卡片项目胶囊直达项目详情页
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
@@ -743,5 +747,145 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     const continueBtn = await screen.findByRole('button', { name: /继续/ })
     fireEvent.click(continueBtn)
     await waitFor(() => expect(stopConn.sendBot).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
+    {
+      label: '场景 Bot 仅归属匹配自身 botId 的任务',
+      bot: BOT_B,
+      expectedIds: ['chat-beta-1'],
+    },
+    {
+      label: 'Starhive 主助手兜底归属无主手动任务与独立 Mission，且不串入活跃场景 Bot 任务',
+      bot: { ...BOT_A, id: STARHIVE_BOT_ID, kind: 'starhive' as const },
+      expectedIds: ['chat-manual-1', 'chat-mission-standalone', 'chat-archived-bot-1'],
+    },
+  ])('filterMobileChatsForBot 归属过滤：$label', ({ bot, expectedIds }) => {
+    const baseChat: ChatSummary = {
+      chatId: 'base',
+      engine: 'agy',
+      cwd: '/Users/dev/starhive',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    }
+    const archivedBot: BotDefinition = { ...BOT_B, id: 'bot-archived', archived: true }
+    const allBots: BotDefinition[] = [
+      { ...BOT_A, id: STARHIVE_BOT_ID, kind: 'starhive' },
+      BOT_B,
+      archivedBot,
+    ]
+    const chats: ChatSummary[] = [
+      { ...baseChat, chatId: 'chat-beta-1', orchestrator: { deviceId: 'dev-1', hostId: 'bot-beta', botId: 'bot-beta', boundAt: '2026-12-18T00:00:00Z' } },
+      { ...baseChat, chatId: 'chat-manual-1' },
+      {
+        ...baseChat,
+        chatId: 'chat-mission-standalone',
+        taskKind: 'orchestrator',
+        orchestrator: { deviceId: 'dev-1', hostId: 'mission:chat-mission-standalone', boundAt: '2026-12-18T00:00:00Z' },
+      },
+      { ...baseChat, chatId: 'chat-archived-bot-1', orchestrator: { deviceId: 'dev-1', hostId: 'bot-archived', botId: 'bot-archived', boundAt: '2026-12-18T00:00:00Z' } },
+      { ...baseChat, chatId: 'chat-archived-done', archived: true },
+    ]
+    const filtered = filterMobileChatsForBot({ 'dev-1': chats }, bot, allBots)
+    expect((filtered['dev-1'] ?? []).map(c => c.chatId)).toEqual(expectedIds)
+  })
+
+  it('助手 3-Tab（对话 / 任务 / 展示区）保活切换、角标优先级、概览跳转与 Bot 列表待审批联动', async () => {
+    const dev2: DeviceSummary = { ...DEV, deviceId: 'dev-2', hostname: 'linux-gpu' }
+    const botBetaOnDev2: BotDefinition = { ...BOT_B, hostDeviceId: 'dev-2' }
+    const betaPendingChat: ChatSummary = {
+      chatId: 'chat-beta-pending',
+      engine: 'agy',
+      cwd: '/Users/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'running',
+      pendingApprovals: 2,
+      lastSeq: 3,
+      title: 'Beta 待审批巡检任务',
+      orchestrator: { deviceId: 'dev-2', hostId: 'bot-beta', botId: 'bot-beta', boundAt: '2026-12-18T00:00:00Z' },
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:05:00Z',
+    }
+    const alphaManualChat: ChatSummary = {
+      chatId: 'chat-alpha-manual',
+      engine: 'agy',
+      cwd: '/Users/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'running',
+      pendingApprovals: 0,
+      lastSeq: 2,
+      title: '无主手动任务',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:04:00Z',
+    }
+    const { conn } = createMockConnection()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV, dev2]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [alphaManualChat], 'dev-2': [betaPendingChat] }}
+        sessionsByDevice={{}}
+        bots={[BOT_A, botBetaOnDev2]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha'), 'bot-beta': makeSummary('bot-beta') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 助手列表页：Beta 卡片应联动展示归属任务待审批提示与角标
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    expect(screen.getByTestId('mobile-bot-card-pending-approvals-bot-beta')).toHaveTextContent('1 待审批')
+    expect(screen.getByTestId('mobile-bot-card-badge-bot-beta')).toHaveTextContent('1')
+
+    // 进入 Beta 详情页：默认「对话」Tab，且「任务」Tab 懒挂载未渲染，带待审批告警角标
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-beta'))
+    expect(screen.getByTestId('mobile-bot-seg-tasks-badge')).toHaveTextContent('1')
+    expect(screen.queryByTestId('mobile-bot-pane-tasks')).toBeNull()
+    expect(screen.queryByTestId('mobile-bot-pane-display')).toBeNull()
+
+    // 在对话输入草稿，切换到「任务」再切到「展示区」再切回「对话」，验证草稿保留且各分栏 CSS 保活不卸载
+    const composer = screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement
+    fireEvent.change(composer, { target: { value: '切 Tab 不丢草稿' } })
+
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-tasks'))
+    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'flex' })
+    expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'none' })
+    expect(screen.getByTestId('mobile-task-card-chat-beta-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-task-card-chat-alpha-manual')).toBeNull()
+
+    // 任务分栏内 `+ 新建` 应预选当前 Bot 宿主节点 dev-2
+    fireEvent.click(screen.getByTestId('mobile-tasks-new-btn'))
+    expect((screen.getByLabelText('选择设备') as HTMLSelectElement).value).toBe('dev-2')
+    fireEvent.keyDown(window, { key: 'Escape' })
+
+    // 切到「展示区」→ 概览页点击「查看任务 →」跳回「任务」分栏
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'flex' })
+    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'none' })
+    fireEvent.click(screen.getByTestId('mobile-bot-overview-open-tasks'))
+    expect(screen.getByTestId('mobile-bot-pane-tasks')).toHaveStyle({ display: 'flex' })
+    expect(screen.getByTestId('mobile-bot-pane-display')).toHaveStyle({ display: 'none' })
+
+    // 切回「对话」，草稿完好无损
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-chat'))
+    expect(screen.getByTestId('mobile-bot-pane-chat')).toHaveStyle({ display: 'flex' })
+    expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
+      '切 Tab 不丢草稿',
+    )
   })
 })
