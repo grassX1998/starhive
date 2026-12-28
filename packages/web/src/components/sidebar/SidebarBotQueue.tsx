@@ -202,7 +202,7 @@ export function SidebarBotQueue({
   return (
     <section
       className="tq-pane hq-pane"
-      aria-label="Scenario Bot 列表"
+      aria-label="场景助手列表"
       data-testid="sidebar-bot-queue"
     >
       {queue.pinnedStarhive !== null ? (

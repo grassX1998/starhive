@@ -644,6 +644,38 @@
     color: var(--warn);
   }
 
+  /* 同屏 DecisionDeck 可见时，HostControlPanel 内橙色阻塞告警降噪为中性态 */
+  .alertsMuted .taskFilterDotWarn,
+  .alertsMuted .taskGroupDotAttention {
+    background: var(--muted);
+  }
+
+  .alertsMuted .taskFilterNumWarn {
+    color: var(--text);
+  }
+
+  .alertsMuted .taskRowUrgent {
+    border-left-color: var(--line-strong);
+  }
+
+  .alertsMuted .pillWarn {
+    border-color: var(--line);
+    background: var(--sub);
+    color: var(--muted);
+  }
+
+  .alertsMuted .btnWarn {
+    border-color: var(--line-strong);
+    background: var(--card);
+    color: var(--text);
+  }
+
+  .alertsMuted .blockedBox {
+    color: var(--muted);
+    background: var(--sub);
+    border-color: var(--line);
+  }
+
   .btnOk {
     background: var(--okbg);
     border-color: var(--okbd);

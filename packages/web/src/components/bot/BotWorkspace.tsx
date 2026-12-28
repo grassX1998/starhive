@@ -397,7 +397,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   )
   const handleUpsertFlow = useCallback(
     (flow: ScenarioFlowUpsertInput) =>
-      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存 Scenario Flow') : Promise.resolve(false),
+      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存自动化规则') : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
   const handleToggleFlow = useCallback(
@@ -407,7 +407,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   )
   const handleDeleteFlow = useCallback(
     (flowId: string) =>
-      connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除 Scenario Flow') : Promise.resolve(false),
+      connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除自动化规则') : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
   const handleRunFlowNow = useCallback(
@@ -418,8 +418,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         await reloadFlows()
         onToast(
           res.accepted === false || res.run.status === 'skipped'
-            ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
-            : '已在后台启动 Flow，完成后将自动汇报',
+            ? res.run.preflightReason ?? '自动化规则正在运行中，已跳过本次触发'
+            : '已在后台启动自动化规则，完成后将自动汇报',
         )
       })
     },
@@ -431,6 +431,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   }, [])
 
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
+  const chatVisible = (!narrow && !chatCollapsed) || (narrow && mobilePane === 'chat')
+  const decisionDeckVisible =
+    chatVisible && !hostOffline && !session.unsupported && (session.board?.pendingDecisions.length ?? subtasks.decisions.length) > 0
 
   return (
     <PreviewOverlayScopeProvider container={previewOverlayHost}>
@@ -532,6 +535,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onRequestNewPage={handleRequestNewPage}
               onRequestMemoryInspect={handleRequestMemoryInspect}
               subtasks={subtasks}
+              deemphasizeAlerts={decisionDeckVisible}
               {...(session.board?.recentAutoArchived !== undefined
                 ? { recentAutoArchived: session.board.recentAutoArchived }
                 : {})}

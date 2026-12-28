@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import {
-  countBadgeAttentionItems,
   isAutoFixingCi,
+  isBadgeAttentionItem,
   type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
 import { KIND_LABEL } from '../copy'
@@ -249,8 +249,9 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     [onOpenBot, onOpenDevice, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
-  // 同步 Web document.title 与桌面端 Dock/Tray 角标（低危巡检提案不计入红点与 Dock 角标）
-  const badgeCount = useMemo(() => countBadgeAttentionItems(items), [items])
+  // 同步 Web document.title 与桌面端 Dock/Tray 角标（低危巡检提案、fixing_ci 与无待拍板提醒不计入角标）
+  const badgeItems = useMemo(() => items.filter(isBadgeAttentionItem), [items])
+  const badgeCount = badgeItems.length
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.title = formatAttentionDocumentTitle(badgeCount)
@@ -307,17 +308,21 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   useEffect(() => bridge.onNotificationClick(navigateTarget), [bridge, navigateTarget])
 
   const jumpToNextAttention = useCallback((): void => {
-    if (items.length === 0) {
+    if (badgeItems.length === 0) {
       lastVisitedIdRef.current = null
-      onToast('当前没有待处理事项')
+      onToast(
+        items.length > 0
+          ? '当前没有阻塞待处理事项（可在收件箱底部查看静默项）'
+          : '当前没有待处理事项',
+      )
       return
     }
-    const target = pickNextAttentionItem(items, lastVisitedIdRef.current, activeAttentionId)
+    const target = pickNextAttentionItem(badgeItems, lastVisitedIdRef.current, activeAttentionId)
     if (target !== undefined) {
       lastVisitedIdRef.current = target.id
       navigateItem(target)
     }
-  }, [activeAttentionId, items, navigateItem, onToast])
+  }, [activeAttentionId, badgeItems, items.length, navigateItem, onToast])
 
   return { jumpToNextAttention }
 }

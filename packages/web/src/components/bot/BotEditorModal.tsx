@@ -82,7 +82,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const handleSubmit = async (): Promise<void> => {
     const trimmedName = name.trim()
     if (!trimmedName) {
-      setError('请填写 Scenario Bot 名称')
+      setError('请填写场景助手名称')
       return
     }
     if (!hostDeviceId) {
@@ -132,7 +132,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
 
   return (
     <Modal
-      label={editing !== undefined ? `编辑 Scenario Bot · ${editing.name}` : '新建 Scenario Bot'}
+      label={editing !== undefined ? `编辑场景助手 · ${editing.name}` : '新建场景助手'}
       onClose={onClose}
     >
       <div
@@ -143,7 +143,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         }}
       >
         <h3 style={{ margin: 0, fontSize: 15 }}>
-          {editing !== undefined ? `编辑 Scenario Bot · ${editing.name}` : '新建 Scenario Bot'}
+          {editing !== undefined ? `编辑场景助手 · ${editing.name}` : '新建场景助手'}
         </h3>
       </div>
       <div
