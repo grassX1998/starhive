@@ -291,7 +291,20 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   // 订阅实时事件 + WS 重连增量补拉
   useEffect(() => {
     if (!enabled || !connection?.hostAgent || !deviceId) return
-    return connection.subscribe(ev => {
+    let triggerMetaTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleRefreshTriggerMeta = (): void => {
+      if (triggerMetaTimer !== null) clearTimeout(triggerMetaTimer)
+      triggerMetaTimer = setTimeout(() => {
+        triggerMetaTimer = null
+        const reqScope = scopeRef.current; const reqKey = scopeKeyOf(deviceId, reqScope)
+        void connection.hostAgent.listTriggers?.(deviceId, { scope: reqScope, status: 'all' }).then(res => {
+          if (activeKeyRef.current !== reqKey || res === undefined || !Array.isArray(res.triggers)) return
+          setTriggers(res.triggers); setTriggerRecentRuns(Array.isArray(res.recentRuns) ? res.recentRuns : []); setTriggerTaskMeta(res.taskMeta ?? {}); setTriggersLoaded(true)
+          setBoard(prev => (prev ? { ...prev, activeTriggersCount: countActiveTriggers(res.triggers) } : prev))
+        }).catch(() => undefined)
+      }, 250)
+    }
+    const unsub = connection.subscribe(ev => {
       if (ev.type === 'state' && ev.state === 'open') {
         void reloadAll({ clearStream: true })
         return
@@ -376,10 +389,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           break
         case 'triggers_changed': {
           const nextTriggers = Array.isArray(payload.triggers) ? payload.triggers : []
-          setTriggers(nextTriggers)
-          setTriggersLoaded(true)
-          const nextActiveCount = countActiveTriggers(nextTriggers)
-          setBoard(prev => (prev ? { ...prev, activeTriggersCount: nextActiveCount } : prev))
+          setTriggers(nextTriggers); setTriggersLoaded(true)
+          setBoard(prev => (prev ? { ...prev, activeTriggersCount: countActiveTriggers(nextTriggers) } : prev))
+          scheduleRefreshTriggerMeta()
           break
         }
         case 'queue':
@@ -396,21 +408,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setRetryStatus(null)
           break
         case 'turn_retrying':
-          setRetryStatus({
-            attempt: payload.attempt,
-            maxRetries: payload.maxRetries,
-            message: payload.message,
-          })
+          setRetryStatus({ attempt: payload.attempt, maxRetries: payload.maxRetries, message: payload.message })
           setStreamingReasoning('')
-          // 失败尝试已推送的半截流式文本需从尾部丢弃，避免重试后内容重复。
-          setStreamingText(prev =>
-            payload.discardChars > 0
-              ? prev.slice(0, Math.max(0, prev.length - payload.discardChars))
-              : prev,
-          )
+          setStreamingText(prev => (payload.discardChars > 0 ? prev.slice(0, Math.max(0, prev.length - payload.discardChars)) : prev))
           break
       }
     })
+    return () => { if (triggerMetaTimer !== null) clearTimeout(triggerMetaTimer); unsub() }
   }, [enabled, connection, deviceId, scopeKey, reloadAll])
 
   const runAction = useCallback(
@@ -623,15 +627,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [connection, deviceId, runAction],
   )
 
-  const cancelTrigger = useCallback(
-    (triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason),
-    [cancelTriggersBatch],
-  )
-
-  const activeTriggersCount = useMemo(
-    () => (triggersLoaded ? countActiveTriggers(triggers) : (board?.activeTriggersCount ?? 0)),
-    [triggersLoaded, triggers, board?.activeTriggersCount],
-  )
+  const cancelTrigger = useCallback((triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason), [cancelTriggersBatch])
+  const activeTriggersCount = useMemo(() => (triggersLoaded ? countActiveTriggers(triggers) : (board?.activeTriggersCount ?? 0)), [triggersLoaded, triggers, board?.activeTriggersCount])
 
   return {
     scopeKey, summary, setSummary, board, models, entries, hasMore, loadingOlder,

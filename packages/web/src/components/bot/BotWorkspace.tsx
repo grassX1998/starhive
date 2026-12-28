@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
+import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
 import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { botDraftKey } from '../../state/persistence'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
@@ -123,12 +124,20 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   useEffect(() => {
     if (connection === null || !ready) return
-    return connection.subscribe(ev => {
+    let flowReloadTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleReloadFlows = (): void => {
+      if (flowReloadTimer !== null) clearTimeout(flowReloadTimer)
+      flowReloadTimer = setTimeout(() => { flowReloadTimer = null; void reloadFlows() }, 250)
+    }
+    const unsub = connection.subscribe(ev => {
+      if (ev.type === 'state' && ev.state === 'open') { void reloadFlows(); return }
       if (ev.type === 'bot-event' && ev.botId === bot.id && ev.event.type === 'flows_changed') {
         setFlows(ev.event.flows)
+        scheduleReloadFlows()
       }
     })
-  }, [bot.id, connection, ready])
+    return () => { if (flowReloadTimer !== null) clearTimeout(flowReloadTimer); unsub() }
+  }, [bot.id, connection, ready, reloadFlows])
 
   const adaptedConn = useMemo(
     () => createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId),
@@ -142,6 +151,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     scope: BOT_DEVICE_SCOPE,
     onToast,
   })
+  useVisibilityRefresh(ready, () => { void reloadFlows(); void session.reloadAll() })
 
   const subtasks = useMemo(
     () => filterBotDispatchedSubtasks(session.board, bot, props.allBots),
@@ -427,10 +437,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [bot.id, connection, onToast, ready, reloadFlows, session],
   )
 
-  const handleOnboardingDismissChange = useCallback((next: boolean) => {
-    writeOnboardingDismissed(next); setOnboardingDismissed(next)
-  }, [])
-
+  const handleOnboardingDismissChange = useCallback((next: boolean) => { writeOnboardingDismissed(next); setOnboardingDismissed(next) }, [])
   const handleSelectDefaultEngine = useCallback(async (nextEngine: EngineName | null): Promise<void> => {
     if (connection === null) { onToast('当前未连接到节点，无法更新默认引擎'); return }
     try {
@@ -438,7 +445,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       onToast(nextEngine === null ? `已恢复跟随全局默认引擎 (${DEFAULT_ENGINE})` : `已将默认执行引擎切换为 ${nextEngine}`)
     } catch (err) { onToast(err instanceof Error ? err.message : '更新默认引擎失败') }
   }, [bot.id, connection, onToast])
-
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
 
   return (

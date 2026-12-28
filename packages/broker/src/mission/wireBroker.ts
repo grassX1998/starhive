@@ -355,6 +355,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       }).catch(() => undefined)
       chat.invalidateChatSummary?.(res.chatId)
       resolveTaskBridge()?.invalidateStateBoardCache()
+      input.getBotManager()?.notifyBoardMutated?.(res.chatId)
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -509,6 +510,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     },
     onMissionUpdated: missionChatId => {
       input.getChat()?.invalidateChatSummary?.(missionChatId)
+      input.getBotManager()?.notifyBoardMutated?.(missionChatId)
     },
     onOwnerPlanRecycleReleased: (planChatId, policy) => {
       input.onPlanRecyclePolicyChanged?.(planChatId, policy)
