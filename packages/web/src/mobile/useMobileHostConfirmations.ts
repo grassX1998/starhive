@@ -10,7 +10,7 @@ import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components
 import type { UiConnection } from '../conn/UiConnection'
 import type { ClientBridge } from '../lib/clientBridge'
 import { parseProjectKey } from '../state/projects'
-import type { HostAttentionExplicitItem } from './MobileInboxView'
+import type { HostAttentionExplicitItem } from './mobileShellHelpers'
 
 /**
  * 为移动端「待办」与「助手」按需拉取 `host_attention` 对应的 `pendingTaskConfirmations`，

@@ -17,14 +17,16 @@ import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspaceP
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import { MobileChatPage } from './MobileChatPage'
-import {
-  MobileInboxView,
-  classifyHostAttentionBatchAction,
-  type HostAttentionExplicitItem,
-} from './MobileInboxView'
 import { MobileShell } from './MobileShell'
-import { countMobilePendingApprovals } from './mobileShellHelpers'
+import {
+  classifyHostAttentionBatchAction,
+  countMobilePendingApprovals,
+  sortMobileBots,
+  type HostAttentionExplicitItem,
+} from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
+import { buildMobileUrgentInbox } from './mobileUrgentInbox'
+import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat } from './useMobileHostConfirmations'
 
 afterEach(() => {
@@ -252,11 +254,11 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     expect(scroller.scrollTop).toBe(200)
   })
 
-  it('MobileInboxView 支持卡片内联审批入域请求、提案与待审批对话', async () => {
+  it('MobileUrgentInboxSheet 支持卡片内联审批入域请求、方案待审与待审批对话，且跳转前自动关闭抽屉', async () => {
     const onApproveJoinRequest = vi.fn(async () => undefined)
-    const onApproveProposal = vi.fn(async () => undefined)
     const onQuickApproveChat = vi.fn(async () => undefined)
     const onOpenChat = vi.fn()
+    const onClose = vi.fn()
 
     const urgentChat: ChatSummary = {
       chatId: 'c-urgent',
@@ -329,9 +331,9 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     ]
 
     render(
-      <MobileInboxView
+      <MobileUrgentInboxSheet
+        open={true}
         devices={[DEV]}
-        projects={[]}
         chatsByDevice={{ 'dev-1': [urgentChat] }}
         attentionItems={attentionItems}
         chatApprovalPreviews={{
@@ -345,9 +347,8 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         }}
         canWrite
         now={Date.now()}
-        connectionPhase="open"
+        onClose={onClose}
         onOpenChat={onOpenChat}
-        onCreateChat={vi.fn(async () => undefined)}
         onApproveJoinRequest={onApproveJoinRequest}
         onQuickApproveChat={onQuickApproveChat}
       />,
@@ -357,17 +358,18 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     fireEvent.click(screen.getByTestId('mobile-inline-approve-join-req-m1'))
     await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-m1', 'Phone-X'))
 
-    // 4A 防盲批：plan_approval 卡片严禁原地批准/升维按钮，点击直接进入 Plan Task 详情审阅
+    // 4A 防盲批：plan_approval 卡片严禁原地批准/升维按钮，点击先关抽屉再进 Plan Task 详情审阅
     const planCard = screen.getByTestId('mobile-attention-plan-plan-high-1')
     expect(planCard.querySelectorAll('button')).toHaveLength(0)
     fireEvent.click(planCard)
+    expect(onClose).toHaveBeenCalledTimes(1)
     expect(onOpenChat).toHaveBeenCalledWith('dev-1', expect.objectContaining({ chatId: 'plan-high-1' }))
 
     fireEvent.click(screen.getByTestId('mobile-inline-approve-chat-c-urgent'))
     await waitFor(() => expect(onQuickApproveChat).toHaveBeenCalledWith('dev-1', urgentChat, 'once'))
   })
 
-  it('MobileInboxView host_attention 卡片可点击且严格遵守 tainted/高危 Fail-Closed 门禁', async () => {
+  it('MobileUrgentInboxSheet host_attention 卡片可点击且严格遵守 tainted/高危 Fail-Closed 门禁', async () => {
     const baseConfirm = (
       id: string,
       overrides: Partial<HostAgentTaskConfirmation>,
@@ -467,9 +469,9 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     ]
 
     render(
-      <MobileInboxView
+      <MobileUrgentInboxSheet
+        open={true}
         devices={[DEV]}
-        projects={[]}
         chatsByDevice={{}}
         attentionItems={attentionItems}
         confirmationsByAttentionId={{
@@ -479,11 +481,10 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         }}
         canWrite
         now={Date.now()}
-        connectionPhase="open"
+        onClose={vi.fn()}
         onOpenChat={vi.fn()}
         onOpenBot={onOpenBot}
         onConfirmHostRecommended={onConfirmHostRecommended}
-        onCreateChat={vi.fn(async () => undefined)}
       />,
     )
 
@@ -639,16 +640,15 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     }
 
     render(
-      <MobileInboxView
+      <MobileUrgentInboxSheet
+        open={true}
         devices={[DEV]}
-        projects={[]}
         chatsByDevice={{ 'dev-1': [highRiskChat, noPreviewChat] }}
         chatApprovalPreviews={previews}
         canWrite
         now={Date.now()}
-        connectionPhase="open"
+        onClose={vi.fn()}
         onOpenChat={onOpenChat}
-        onCreateChat={vi.fn(async () => undefined)}
         onQuickApproveChat={onQuickApproveChat}
       />,
     )
@@ -826,9 +826,154 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         onLogout={vi.fn()}
       />,
     )
-    // 无匹配项目时点击 host_attention 降级切换至「节点」Tab
+    // 点击顶栏 🔔 打开全局急件抽屉，无匹配项目时点击 host_attention 降级切换至「节点」Tab 并关闭抽屉
+    fireEvent.click(screen.getByTestId('mobile-open-urgent-inbox-btn'))
+    expect(screen.getByTestId('mobile-urgent-inbox-sheet')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('mobile-attention-host-host:dev-1'))
     expect(screen.getByTestId('mobile-devices-view')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-urgent-inbox-sheet')).toBeNull()
+  })
+
+  it('sortMobileBots 待处理置顶（含离线宿主跨节点待审批）与常规态对齐桌面端；buildMobileUrgentInbox 补齐 ci_failed/mission/stalled 与 4A 降噪', () => {
+    const mkBot = (id: string, kind: 'starhive' | 'scenario', name: string, updatedAt: number): BotDefinition => ({
+      id,
+      kind,
+      name,
+      description: '',
+      personaPrompt: '',
+      attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+      hostDeviceId: 'dev-1',
+      createdAt: 1000,
+      updatedAt,
+    })
+    const starBot = mkBot('bot:starhive', 'starhive', 'Starhive', 1000)
+    const idleRecent = mkBot('bot-recent', 'scenario', 'Recent', 5000)
+    const offlineWithCrossNodeApproval = mkBot('bot-offline-urgent', 'scenario', 'OfflineUrgent', 2000)
+    const onlinePending = mkBot('bot-pending', 'scenario', 'Pending', 3000)
+
+    const crossNodeChat: ChatSummary = {
+      chatId: 'c-cross',
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 2,
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'bot-offline-urgent',
+        botId: 'bot-offline-urgent',
+        boundAt: '2026-12-10T00:00:00Z',
+      },
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    }
+    const baseSummary = (pendingDecisionsCount: number, updatedAt: string): HostAgentSummary => ({
+      hostId: 'h',
+      scope: { kind: 'device' },
+      title: 't',
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount,
+      unconfirmedTasksCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 100_000,
+        hardBudgetTokens: 160_000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt,
+    })
+
+    // 1. 有待处理时：bot-pending(2) > bot-offline-urgent(1，宿主离线但跨节点任务待审批) > starhive > idleRecent
+    const ordered = sortMobileBots({
+      bots: [idleRecent, starBot, offlineWithCrossNodeApproval, onlinePending],
+      botSummaries: {
+        'bot-pending': baseSummary(2, '2026-12-10T01:00:00Z'),
+        'bot-offline-urgent': baseSummary(5, '2026-12-10T02:00:00Z'),
+      },
+      offlineBotIds: new Set(['bot-offline-urgent']),
+      chatsByDevice: { 'dev-2': [crossNodeChat] },
+    })
+    expect(ordered.map(e => e.bot.id)).toEqual([
+      'bot-pending',
+      'bot-offline-urgent',
+      'bot:starhive',
+      'bot-recent',
+    ])
+    expect(ordered[1]?.urgentCount).toBe(1)
+
+    // 2. 无待处理时：bot:starhive 置顶，其余按在线优先 + 最近交互时间倒序
+    const calmOrdered = sortMobileBots({
+      bots: [idleRecent, starBot, offlineWithCrossNodeApproval],
+      botSummaries: {},
+      offlineBotIds: new Set(['bot-offline-urgent']),
+    })
+    expect(calmOrdered.map(e => e.bot.id)).toEqual(['bot:starhive', 'bot-recent', 'bot-offline-urgent'])
+
+    // 3. buildMobileUrgentInbox：ci_failed 计红点，fixing_ci & stalled_task 归柔和提醒，orphan_approval 补漏计红点
+    const stalledChat: ChatSummary = {
+      chatId: 'c-stalled',
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      turnState: 'running',
+      stallLevel: 'warn',
+      stalledSince: '2026-12-10T00:00:00Z',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:05:00Z',
+    }
+    const ciFailChat: ChatSummary = {
+      chatId: 'c-ci',
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:06:00Z',
+    }
+    const fixingCiChat: ChatSummary = {
+      ...ciFailChat,
+      chatId: 'c-fixing',
+      remoteStatus: { ci: { state: 'failed' }, delivery: { phase: 'fixing_ci' } } as ChatSummary['remoteStatus'],
+    }
+    const mkTaskItem = (chat: ChatSummary, attentionKind: 'ci_failed' | 'mission_attention') => ({
+      hotkeyId: chat.chatId,
+      projectKey: 'dev-1:/repo',
+      projectName: 'repo',
+      projectPath: '/repo',
+      duplicateProject: false,
+      device: DEV,
+      offline: false,
+      chat,
+      bucket: 'attention' as const,
+      attentionKind,
+      merged: false,
+      unread: false,
+      promotedSession: false,
+    })
+    const urgent = buildMobileUrgentInbox({
+      devices: [DEV],
+      chatsByDevice: { 'dev-1': [stalledChat, crossNodeChat] },
+      unifiedAttention: [
+        { kind: 'chat', id: 'chat:ci', priority: 4, updatedAtMs: 2000, item: mkTaskItem(ciFailChat, 'ci_failed') },
+        { kind: 'chat', id: 'chat:fix', priority: 4, updatedAtMs: 1500, item: mkTaskItem(fixingCiChat, 'ci_failed') },
+      ],
+    })
+    // badgeCount = ci_failed(1) + orphan_approval(crossNodeChat, 1) = 2；fixing_ci + stalled_task 归入 softCount(2)
+    expect(urgent.badgeCount).toBe(2)
+    expect(urgent.softCount).toBe(2)
+    expect(urgent.items.map(i => i.kind)).toEqual(['orphan_approval', 'chat', 'chat', 'stalled_task'])
   })
 
   it('AC-3: MobileChatPage 渲染用户带图/纯图缩略图、点击弹出并关闭全屏 Lightbox，且 MarkdownView 传入 loadImage', async () => {

@@ -3,11 +3,15 @@ import { useState, type ReactNode } from 'react'
 
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileUrgentInboxButton } from './MobileUrgentInboxSheet'
 
 export interface MobileDevicesViewProps {
   devices: readonly DeviceSummary[]
   projects?: readonly Project[]
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  urgentBadgeCount?: number
+  hasSoftUrgent?: boolean
+  onOpenUrgentInbox?: () => void
   onOpenTerminal: (deviceId: string) => void
   onCreateShell: (deviceId: string) => void
   onOpenProject?: (project: Project) => void
@@ -46,6 +50,13 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
             在线 {onlineCount} / 总计 {props.devices.length}
           </small>
         </div>
+        {props.onOpenUrgentInbox !== undefined ? (
+          <MobileUrgentInboxButton
+            badgeCount={props.urgentBadgeCount ?? 0}
+            hasSoftNotice={props.hasSoftUrgent ?? false}
+            onClick={props.onOpenUrgentInbox}
+          />
+        ) : null}
         {props.onOpenSettings !== undefined ? (
           <button
             type="button"

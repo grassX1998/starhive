@@ -14,7 +14,7 @@ import { initDesktopPlatformAttr } from '../lib/clientBridge'
 import { buildQrSvgData, encodeQrMatrix } from '../lib/qrSvg'
 import { MobileChatPage } from './MobileChatPage'
 import { computeSimpleUnifiedDiff } from './MobileDiffSheet'
-import { MobileInboxView } from './MobileInboxView'
+import { MobileNewChatSheet } from './MobileNewChatSheet'
 import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
 import { applyTerminalModifiers, MobileTerminalKeybar } from './MobileTerminalKeybar'
@@ -531,29 +531,25 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       />,
     )
 
-    expect(screen.getByTestId('mobile-inbox-view')).toBeTruthy()
-    const cards = screen.getAllByRole('button').filter(b => b.className.includes('m-card'))
-    expect(cards[0]?.textContent).toContain('待审批部署任务')
+    // 冷启动默认落「助手」首页，底栏收敛为 2-Tab（无 mobile-tab-inbox）
+    expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+    expect(screen.queryByTestId('mobile-tab-inbox')).toBeNull()
+    expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
+    expect(screen.getByTestId('mobile-tab-bots')).toBeTruthy()
+    expect(screen.getByTestId('mobile-tab-nodes')).toBeTruthy()
 
-    // Open FAB Bottom Sheet -> default engine is agy, filtered by device.engines; switching device falls back to its ready engine
-    fireEvent.click(screen.getByTestId('mobile-fab-new'))
-    expect(screen.getByRole('dialog', { name: '新建任务 / 对话' })).toBeTruthy()
-    const engineSelect = screen.getByLabelText('选择引擎') as HTMLSelectElement
-    expect(engineSelect.value).toBe('agy')
-    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['agy'])
-    fireEvent.change(screen.getByLabelText('选择设备'), { target: { value: 'dev-win' } })
-    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['codex'])
-    expect(engineSelect.value).toBe('codex')
+    // 顶栏 🔔 (N) 弹出全高急件抽屉，展示待审批任务；Android 返回键优先关闭抽屉
+    expect(screen.getByTestId('mobile-urgent-inbox-badge')).toHaveTextContent('1')
+    fireEvent.click(screen.getByTestId('mobile-open-urgent-inbox-btn'))
+    expect(screen.getByTestId('mobile-urgent-inbox-sheet')).toBeTruthy()
+    expect(screen.getByTestId('mobile-urgent-chat-c-urgent')).toHaveTextContent('待审批部署任务')
     expect(registeredBack).not.toBeNull()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: '新建任务 / 对话' })).toBeNull()
+      expect(screen.queryByTestId('mobile-urgent-inbox-sheet')).toBeNull()
     })
 
-    // Switch through 3-Tab bar (待办 / 助手 / 节点) & full-screen 设置 route -> Android back pops route then returns to Inbox
-    expect(screen.queryByTestId('mobile-tab-tasks')).toBeNull()
-    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
-    expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+    // 全屏设置页与「节点」Tab 切换 -> Android 返回键依次退栈并回到「助手」首页
     fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
     expect(screen.getByTestId('mobile-settings-view')).toBeTruthy()
     expect(registeredBack!()).toBe(true)
@@ -562,10 +558,30 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     })
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
     expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
+    // 节点页顶栏同样常驻 🔔 急件按钮
+    expect(screen.getByTestId('mobile-open-urgent-inbox-btn')).toBeTruthy()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
-      expect(screen.getByTestId('mobile-inbox-view')).toBeTruthy()
+      expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
     })
+
+    // MobileNewChatSheet 按设备过滤引擎：默认 agy，切换设备回落 codex
+    const newSheet = render(
+      <MobileNewChatSheet
+        open={true}
+        devices={devices}
+        projects={projects}
+        onClose={vi.fn()}
+        onCreateChat={vi.fn(async () => undefined)}
+      />,
+    )
+    const engineSelect = newSheet.getByLabelText('选择引擎') as HTMLSelectElement
+    expect(engineSelect.value).toBe('agy')
+    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['agy'])
+    fireEvent.change(newSheet.getByLabelText('选择设备'), { target: { value: 'dev-win' } })
+    expect(Array.from(engineSelect.options).map(o => o.value)).toEqual(['codex'])
+    expect(engineSelect.value).toBe('codex')
+    newSheet.unmount()
 
     // LCS Unified Diff handles top-line insertion without misaligning untouched tail lines
     const diff = computeSimpleUnifiedDiff('line1\nline2\nline3\nline4', 'inserted\nline1\nline2\nline3\nline4')
@@ -687,7 +703,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(screen.getByLabelText('配对令牌')).toBeInTheDocument()
   })
 
-  it('SubtaskViewer 忽略过期文件 Diff 响应；MobileChatPage 禁用只读 Subtask 编辑与离线输入；MobileInboxView 选中设备离线后回退', async () => {
+  it('SubtaskViewer 忽略过期文件 Diff 响应；MobileChatPage 禁用只读 Subtask 编辑与离线输入；MobileNewChatSheet 选中设备离线后回退', async () => {
     let resolveSlowDiff!: (val: string) => void
     const slowDiff = new Promise<string>(resolve => {
       resolveSlowDiff = resolve
@@ -792,31 +808,26 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       version: '0.45.0',
       lastSeenAt: '2026-01-01T00:00:00.000Z',
     }
-    const inbox = render(
-      <MobileInboxView
+    const sheet = render(
+      <MobileNewChatSheet
+        open={true}
         devices={[onlineDev]}
         projects={[]}
-        chatsByDevice={{}}
-        now={Date.now()}
-        connectionPhase="open"
-        onOpenChat={vi.fn()}
+        onClose={vi.fn()}
         onCreateChat={vi.fn(async () => undefined)}
       />,
     )
-    fireEvent.click(inbox.getByTestId('mobile-fab-new'))
-    fireEvent.change(inbox.getByLabelText('选择设备'), { target: { value: 'dev-1' } })
-    inbox.rerender(
-      <MobileInboxView
+    fireEvent.change(sheet.getByLabelText('选择设备'), { target: { value: 'dev-1' } })
+    sheet.rerender(
+      <MobileNewChatSheet
+        open={true}
         devices={[{ ...onlineDev, status: 'offline' }]}
         projects={[]}
-        chatsByDevice={{}}
-        now={Date.now()}
-        connectionPhase="open"
-        onOpenChat={vi.fn()}
+        onClose={vi.fn()}
         onCreateChat={vi.fn(async () => undefined)}
       />,
     )
-    expect((inbox.getByRole('button', { name: '创建并进入对话' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((sheet.getByRole('button', { name: '创建并进入对话' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('Android ClientOnboarding skips external Tailscale gate, renders 2-step QR flow, and accepts starhive-pair-v2', async () => {

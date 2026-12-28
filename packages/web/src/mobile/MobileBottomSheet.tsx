@@ -5,17 +5,19 @@ import { useMobileBackHandler } from './mobileBackStack'
 export interface MobileBottomSheetProps {
   open: boolean
   title: string
+  size?: 'default' | 'full'
+  dataTestId?: string
   onClose: () => void
   children: ReactNode
 }
 
 /**
- * 移动端统一 75% 高度底部抽屉：
+ * 移动端统一底部抽屉（默认 ~82vh，`size="full"` 铺满 ~88vh）：
  * - 自动向 `MobileBackStackProvider` 注册 Android 返回键关闭回调；
  * - 下拉关闭手势仅绑定在顶部手柄/标题区，避免内部滚动内容时误关抽屉。
  */
 export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
-  const { open, title, onClose, children } = props
+  const { open, title, size = 'default', dataTestId, onClose, children } = props
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const startYRef = useRef<number | null>(null)
@@ -39,9 +41,13 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      data-testid={dataTestId}
       onClick={() => onCloseRef.current()}
     >
-      <div className="m-sheet" onClick={e => e.stopPropagation()}>
+      <div
+        className={`m-sheet${size === 'full' ? ' m-sheet-full' : ''}`}
+        onClick={e => e.stopPropagation()}
+      >
         <div
           onTouchStart={e => {
             startYRef.current = e.touches[0]?.clientY ?? null
