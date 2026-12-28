@@ -306,7 +306,25 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
           className="m-sandbox-wrap"
           data-testid={`mobile-bot-custom-page-${activeCustomPage.id}`}
         >
-          {bundleLoading[activeCustomPage.id] && bundles[activeCustomPage.id] === undefined ? (
+          {activeCustomPage.kind === 'proxy-embed' ? (
+            <div
+              className="m-card"
+              style={{ cursor: 'default', margin: 12, width: 'auto' }}
+              data-testid={`mobile-bot-proxy-embed-unsupported-${activeCustomPage.id}`}
+            >
+              <strong style={{ fontSize: 14, display: 'block', marginBottom: 6 }}>
+                暂不支持在移动端内嵌反代页面
+              </strong>
+              <div className="muted small" style={{ lineHeight: 1.5 }}>
+                「{activeCustomPage.title}」为服务端白名单反代嵌入页（proxy-embed），当前移动端暂未开放本地反代透传，请在桌面端查看。
+              </div>
+              <div className="m-inline-actions" style={{ marginTop: 10 }}>
+                <Button size="sm" onClick={() => setSection('overview')}>
+                  返回概览
+                </Button>
+              </div>
+            </div>
+          ) : bundleLoading[activeCustomPage.id] && bundles[activeCustomPage.id] === undefined ? (
             <div className="muted small" style={{ textAlign: 'center', marginTop: 32, padding: '0 12px' }}>
               正在加载自定义页面「{activeCustomPage.title}」…
             </div>

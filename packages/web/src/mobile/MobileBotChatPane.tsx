@@ -191,6 +191,8 @@ export function buildMobileBotMessageListProps(params: {
   onStopTask: (chatId: string, targetDeviceId?: string) => Promise<void>
   onContinueTurn: (stopKind: HostAgentStopKind, entrySeq?: number) => Promise<void>
   loadImage: (path: string, mimeType: string) => Promise<string>
+  onOpenFile?: (path: string, line?: number) => void
+  onPreviewImage?: (url: string, path: string) => void
 }): HostAgentMessageListProps {
   const {
     title,
@@ -214,6 +216,8 @@ export function buildMobileBotMessageListProps(params: {
     onStopTask,
     onContinueTurn,
     loadImage,
+    onOpenFile,
+    onPreviewImage,
   } = params
   const canContinueTurn = ready && (!isRunning || session.queueSupported)
   return {
@@ -240,6 +244,8 @@ export function buildMobileBotMessageListProps(params: {
     olderSentinelRef,
     onTriggerLoadOlder,
     loadImage,
+    ...(onOpenFile !== undefined ? { onOpenFile } : {}),
+    ...(onPreviewImage !== undefined ? { onPreviewImage } : {}),
     onRetryFailedTurn: () => {
       if (ready) void session.retryFailedTurn()
     },

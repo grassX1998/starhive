@@ -27,6 +27,7 @@ export interface MobileChatMessageListProps {
   loadImage?: (path: string, mimeType: string) => Promise<string>
   loadBlob?: BlobLoader
   onPreviewImage?: (url: string, path: string) => void
+  onOpenFile?: (path: string, line?: number) => void
   onOpenDiff?: (path: string) => void
 }
 
@@ -46,6 +47,7 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
   loadImage,
   loadBlob,
   onPreviewImage,
+  onOpenFile,
   onOpenDiff,
 }: MobileChatMessageListProps): ReactNode {
   const durations = useReasoningDurations(items)
@@ -138,6 +140,7 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
           {...(cwd === undefined ? {} : { baseDir: cwd })}
           {...(loadImage === undefined ? {} : { loadImage })}
           {...(onPreviewImage === undefined ? {} : { onPreviewImage })}
+          {...(onOpenFile === undefined ? {} : { onOpenFile })}
         />
       )
     }
@@ -207,6 +210,7 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
             {...(cwd === undefined ? {} : { baseDir: cwd })}
             {...(loadImage === undefined ? {} : { loadImage })}
             {...(onPreviewImage === undefined ? {} : { onPreviewImage })}
+            {...(onOpenFile === undefined ? {} : { onOpenFile })}
           />
         )
     }

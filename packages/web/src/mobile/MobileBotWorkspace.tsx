@@ -22,6 +22,7 @@ import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
 import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
+import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
 import { buildQuickQueueSendOptions, continueQueueKey } from '../components/hostAgent/hostAgentQuickSend'
 import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
 import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
@@ -46,6 +47,8 @@ import {
   useMobileBotNotificationFocus,
 } from './MobileBotChatPane'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
+import { MobileChatLightbox } from './MobileChatMessageItem'
+import { MobileFilePreviewLayer } from './MobileFilePreviewLayer'
 import {
   filterMobileChatsForBot,
   mergeBotBoardTasksIntoMobileChats,
@@ -109,9 +112,17 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [sending, setSending] = useState(false)
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+
+  const hostDeviceId = bot?.hostDeviceId ?? ''
+  const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
+  const filePreview = useHostAgentFilePreview({
+    resetKey: `bot:${botId}`,
+    resolveBaseDir: () => hostDevice?.home,
+  })
 
   const openPane = useCallback((next: BotWorkspacePane): void => {
     setPane(next)
@@ -122,7 +133,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     tabs: BOT_WORKSPACE_PANES,
     activeTab: pane,
     onChangeTab: openPane,
-    disabled: switcherOpen || menuOpen || clearConfirmOpen,
+    disabled: switcherOpen || menuOpen || clearConfirmOpen || filePreview.active !== undefined || lightbox !== null,
     onSwitch: () => bridge.haptic('light'),
   })
   const paneEnterClass =
@@ -139,8 +150,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const hostDeviceId = bot?.hostDeviceId ?? ''
-  const hostDevice = useMemo(() => props.devices.find(d => d.deviceId === hostDeviceId), [hostDeviceId, props.devices])
   const offline = offlineBotIds.has(botId) || (hostDevice !== undefined && hostDevice.status !== 'online')
   const online = connection !== null && connectionOpen && !offline && bot !== undefined
 
@@ -465,6 +474,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onStopTask: handleStopTask,
     onContinueTurn: handleContinueTurn,
     loadImage,
+    onOpenFile: filePreview.openFile,
+    onPreviewImage: (url, path) => setLightbox({ url, path }),
   })
 
   return (
@@ -618,14 +629,18 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       />
 
       <MobileBotSwitcherSheet
-        open={switcherOpen}
-        activeBotId={botId}
-        bots={switchableBots}
-        botSummaries={botSummaries}
-        offlineBotIds={offlineBotIds}
-        onClose={() => setSwitcherOpen(false)}
-        onSelectBot={props.onSwitchBot}
+        open={switcherOpen} activeBotId={botId} bots={switchableBots}
+        botSummaries={botSummaries} offlineBotIds={offlineBotIds}
+        onClose={() => setSwitcherOpen(false)} onSelectBot={props.onSwitchBot}
       />
+
+      <MobileFilePreviewLayer
+        connection={connection} connectionOpen={online} deviceId={hostDeviceId}
+        target={filePreview.active ?? null} canGoBack={filePreview.canGoBack}
+        loadImage={loadImage} onOpenFile={filePreview.openFile}
+        onGoBack={filePreview.goBack} onClose={filePreview.close} onToast={onToast}
+      />
+      <MobileChatLightbox lightbox={lightbox} onClose={() => setLightbox(null)} />
     </div>
   )
 }

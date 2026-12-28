@@ -125,11 +125,13 @@ function RemoteMarkdownImage({
   alt,
   onOpenFileRef,
   onPreviewImageRef,
+  preferPreviewImage,
 }: {
   path: string
   alt: string
   onOpenFileRef: MutableRefObject<((path: string, line?: number) => void) | undefined>
   onPreviewImageRef: MutableRefObject<((url: string, path: string) => void) | undefined>
+  preferPreviewImage: boolean
 }): ReactNode {
   const { loadImage, imageCacheScope } = useContext(MarkdownImageRuntimeContext)
   const cacheKey = markdownImageCacheKey(imageCacheScope, path)
@@ -215,7 +217,9 @@ function RemoteMarkdownImage({
               if (event.currentTarget.closest('a.md-file-link') !== null) return
               event.preventDefault()
               event.stopPropagation()
-              if (onOpenFileRef.current !== undefined) {
+              if (preferPreviewImage && onPreviewImageRef.current !== undefined) {
+                onPreviewImageRef.current(effectiveUrl, path)
+              } else if (onOpenFileRef.current !== undefined) {
                 onOpenFileRef.current(path)
               } else {
                 onPreviewImageRef.current?.(effectiveUrl, path)
@@ -251,6 +255,7 @@ export const MarkdownView = memo(function MarkdownView({
   baseDir,
   onOpenFile,
   onPreviewImage,
+  preferPreviewImage = false,
   loadImage,
   imageCacheScope,
   disableCarousel = false,
@@ -259,6 +264,7 @@ export const MarkdownView = memo(function MarkdownView({
   baseDir?: string
   onOpenFile?: (path: string, line?: number) => void
   onPreviewImage?: (url: string, path: string) => void
+  preferPreviewImage?: boolean
   loadImage?: (path: string, mimeType: string) => Promise<string>
   /** 图片缓存隔离作用域（通常传 deviceId），防止多设备同路径图片串图。 */
   imageCacheScope?: string
@@ -370,6 +376,7 @@ export const MarkdownView = memo(function MarkdownView({
               alt={alt ?? ''}
               onOpenFileRef={onOpenFileRef}
               onPreviewImageRef={onPreviewImageRef}
+              preferPreviewImage={preferPreviewImage}
             />
           )
         }

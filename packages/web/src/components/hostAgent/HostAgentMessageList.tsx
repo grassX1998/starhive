@@ -145,6 +145,7 @@ export interface HostAgentMessageListProps {
   onDismissError?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onPreviewImage?: (url: string, path: string) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onStopTask?: (chatId: string, targetDeviceId?: string) => Promise<void> | void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
@@ -191,10 +192,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
   }
 
   const handlePreviewImage = (url: string, path: string): void => {
-    if (props.onOpenFile !== undefined) {
-      props.onOpenFile(path)
-      return
-    }
+    if (props.onPreviewImage !== undefined) { props.onPreviewImage(url, path); return }
+    if (props.onOpenFile !== undefined) { props.onOpenFile(path); return }
     setLightbox({ url, path })
   }
 
@@ -478,6 +477,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             ) : null}
             <MarkdownView
               text={entry.text} imageCacheScope={props.deviceId} onPreviewImage={handlePreviewImage}
+              preferPreviewImage={props.onPreviewImage !== undefined}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
@@ -608,6 +608,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           {props.streamingText ? (
             <MarkdownView
               text={props.streamingText} imageCacheScope={props.deviceId} onPreviewImage={handlePreviewImage}
+              preferPreviewImage={props.onPreviewImage !== undefined}
               {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
