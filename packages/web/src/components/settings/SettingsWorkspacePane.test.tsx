@@ -196,4 +196,105 @@ describe('SettingsWorkspacePane', () => {
       expect(btn).toBeDisabled()
     }
   })
+
+  it('compact mode collapses >5 members by default, keeps pending requests open, filters >8, and nests revoked', async () => {
+    const members: WorkspaceStatusResponse['members'] = [
+      {
+        deviceId: 'dev-root',
+        label: 'macbook-root',
+        role: 'root',
+        deviceKind: 'node',
+        revoked: false,
+        approvedAt: '2026-11-27T01:00:00.000Z',
+        approvedBy: 'dev-root',
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        deviceId: `dev-node-${i + 1}`,
+        label: `gpu-node-${i + 1}`,
+        role: 'member' as const,
+        deviceKind: 'node' as const,
+        revoked: false,
+        approvedAt: '2026-11-27T02:00:00.000Z',
+        approvedBy: 'dev-root',
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        deviceId: `dev-client-${i + 1}`,
+        label: `phone-client-${i + 1}`,
+        role: 'member' as const,
+        deviceKind: 'client' as const,
+        revoked: false,
+        approvedAt: '2026-11-27T02:30:00.000Z',
+        approvedBy: 'dev-root',
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        deviceId: `dev-revoked-${i + 1}`,
+        label: `old-box-${i + 1}`,
+        role: 'member' as const,
+        deviceKind: 'node' as const,
+        revoked: true,
+        approvedAt: '2026-11-26T01:00:00.000Z',
+        approvedBy: 'dev-root',
+      })),
+    ]
+    const status = makeStatus({
+      memberCount: members.length,
+      revokedCount: 3,
+      members,
+    })
+    const api = makeMockApi(status)
+
+    render(
+      <SettingsWorkspacePane
+        api={api}
+        canWrite={true}
+        compact
+        now={Date.parse('2026-11-27T04:10:00.000Z')}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-members-toggle')).toBeInTheDocument()
+    })
+
+    // 待审批申请永不折叠
+    expect(screen.getByText('482910')).toBeInTheDocument()
+    // 13 成员默认折叠
+    expect(screen.getByTestId('workspace-members-toggle').getAttribute('aria-expanded')).toBe(
+      'false',
+    )
+    expect(screen.getByTestId('workspace-members-toggle').textContent).toContain(
+      '活跃 10（节点 7 · 客户端 3） · 已吊销 3',
+    )
+    expect(screen.queryByTestId('workspace-member-row-dev-node-1')).toBeNull()
+
+    // 点击展开紧凑成员列表
+    fireEvent.click(screen.getByTestId('workspace-members-toggle'))
+    expect(screen.getByTestId('workspace-members-expanded')).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-member-row-dev-root')).toBeInTheDocument()
+    expect(screen.getByTestId('workspace-member-row-dev-node-1')).toBeInTheDocument()
+    // 已吊销成员仍处于二级折叠态
+    expect(screen.getByTestId('workspace-revoked-toggle').getAttribute('aria-expanded')).toBe(
+      'false',
+    )
+    expect(screen.queryByTestId('workspace-member-row-dev-revoked-1')).toBeNull()
+
+    // >8 自动显示类型筛选条，切换到客户端仅显示客户端成员
+    expect(screen.getByTestId('workspace-members-filter')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('workspace-members-filter-client'))
+    expect(screen.getByTestId('workspace-member-row-dev-client-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('workspace-member-row-dev-node-1')).toBeNull()
+
+    // 点击成员行展开次要元数据
+    const clientRowMain = screen
+      .getByTestId('workspace-member-row-dev-client-1')
+      .querySelector('[role="button"]')!
+    fireEvent.click(clientRowMain)
+    expect(screen.getByTestId('workspace-member-detail-dev-client-1').textContent).toContain(
+      'dev-client-1',
+    )
+
+    // 展开已吊销二级分组
+    fireEvent.click(screen.getByTestId('workspace-revoked-toggle'))
+    expect(screen.getByTestId('workspace-member-row-dev-revoked-1')).toBeInTheDocument()
+  })
 })

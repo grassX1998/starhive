@@ -140,7 +140,7 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
 
   return (
     <section style={{ marginBottom: 18 }}>
-      <h4 style={{ margin: '0 0 8px' }}>客户端自动更新</h4>
+      <h4 style={{ margin: '0 0 8px' }}>版本与更新</h4>
       <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-app-update-card">
         <div className="m-card-row">
           <StatusDot tone={statusTone} />
@@ -204,7 +204,7 @@ export function MobileAppUpdateCard(props: MobileAppUpdateCardProps): ReactNode 
                 ? 'primary'
                 : 'default'
             }
-            style={{ minHeight: 40, flex: 1 }}
+            style={{ minHeight: 44, flex: 1 }}
             data-testid="mobile-update-action-btn"
             loading={busy}
             disabled={busy}

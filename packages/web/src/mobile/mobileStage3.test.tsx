@@ -350,12 +350,12 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
     expect(screen.queryByTestId('mobile-device-host-agent-dev-1')).toBeNull()
     expect(screen.getByTestId('mobile-device-terminal-dev-1')).toBeTruthy()
-    expect(screen.getByTestId('mobile-device-project-dev-1-starhive')).toBeTruthy()
 
-    // 点击节点卡片打开底部操作抽屉：无 Host Agent 入口，保留自由终端/新建 Shell/托管项目
+    // 点击节点紧凑行打开底部操作抽屉：无 Host Agent 入口，保留自由终端/新建 Shell/托管项目
     fireEvent.click(screen.getByTestId('mobile-device-card-dev-1'))
     expect(screen.queryByTestId('mobile-device-sheet-host-agent')).toBeNull()
     expect(screen.getByTestId('mobile-device-sheet-terminal')).toBeTruthy()
+    expect(screen.getByTestId('mobile-device-project-dev-1-starhive')).toBeTruthy()
   })
 
   it('clientBridge Android 分支打通 notifyAttention 与 onNotificationClick 并由 MobileShell 路由到对应 Bot/Task', async () => {

@@ -129,6 +129,8 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
       </header>
 
       <div className="m-scroll">
+        <MobileAppUpdateCard onToast={props.onToast} />
+
         <section style={{ marginBottom: 18 }}>
           <h4 style={{ margin: '0 0 8px' }}>网络连接诊断</h4>
           <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-tailnet-card">
@@ -211,11 +213,10 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
             api={props.api}
             canWrite={props.canWrite}
             now={props.now}
+            compact
             onToast={props.onToast}
           />
         </section>
-
-        <MobileAppUpdateCard onToast={props.onToast} />
 
         <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {props.gatewayInfo?.principal?.authMethod !== 'desktop-ipc' ? (
