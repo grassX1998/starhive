@@ -121,15 +121,15 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '获取任务详情（结论/Plan/变更/CI）；超长正文可用 textOffset/textMaxChars 分页拉取。',
+      description: '获取任务详情（结论/Plan/变更/CI）；超长正文用 textOffset 续页（可同轮并行≤4个偏移）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          textOffset: { type: 'number', description: '正文字符偏移（从 0 起）' },
-          textMaxChars: { type: 'number', description: '单次最大字符数（上限 11000）' },
+          textOffset: { type: 'number', description: '正文偏移（>0仅返回续页正文与元数据）' },
+          textMaxChars: { type: 'number', description: '单页上限（续页默认10000，上限11000）' },
         },
         additionalProperties: false,
       },
