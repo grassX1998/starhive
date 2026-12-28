@@ -10,7 +10,7 @@ import {
  * 构建工具 Schema 中 `engine` 参数的动态描述，避免硬编码默认引擎诱导 LLM 显式传参覆盖 Bot 默认值。
  */
 export function formatEngineParamDescription(effectiveDefaultEngine: EngineName = DEFAULT_ENGINE): string {
-  return `可选执行引擎；省略时自动使用当前 Bot 默认引擎（当前为 ${effectiveDefaultEngine}），仅当用户明确要求更换引擎时才传入。`
+  return `省略时自动使用当前 Bot 默认引擎(${effectiveDefaultEngine})`
 }
 
 /**

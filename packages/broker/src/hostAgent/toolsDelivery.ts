@@ -26,7 +26,7 @@ export function buildDeliveryControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'resume_task_delivery',
-      description: '恢复已暂停任务的 PR 自动交付托管。',
+      description: 'Resume PR auto-delivery.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -35,7 +35,6 @@ export function buildDeliveryControlTools(
           chatId: { type: 'string' },
           reason: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -60,7 +59,7 @@ export function buildDeliveryControlTools(
   if (backend.pauseTaskDelivery !== undefined) {
     tools.push({
       name: 'pause_task_delivery',
-      description: '可逆暂停指定任务的 PR 自动交付托管。',
+      description: 'Pause PR auto-delivery.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -69,7 +68,6 @@ export function buildDeliveryControlTools(
           chatId: { type: 'string' },
           reason: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: 'l0_guarded',

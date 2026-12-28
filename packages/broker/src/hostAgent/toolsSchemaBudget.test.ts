@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { estimateToolsTokens } from './contextBudget.js'
+import { estimateTokens, estimateToolsTokens } from './contextBudget.js'
+import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { HostAgentStore } from './store.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 
@@ -87,7 +88,7 @@ function serializeSchemas(tools: ReturnType<typeof buildHostControlTools>): stri
 }
 
 describe('control plane tool schemas slimming & steady-state pruning', () => {
-  it('keeps all 58 control plane tools intact while cutting total schema tokens below 10.5k (down from 15.2k baseline)', () => {
+  it('keeps all 58 control plane tools intact while cutting total schema tokens <= 7.2k and Layer 0 core rules <= 1.7k', () => {
     const tools = buildHostControlTools(
       { kind: 'device' },
       {} as HostAgentStore,
@@ -102,7 +103,13 @@ describe('control plane tool schemas slimming & steady-state pruning', () => {
       expect(tool.inputSchema.type).toBe('object')
     }
     const totalTokens = estimateToolsTokens(tools)
-    expect(totalTokens).toBeLessThanOrEqual(10_500)
+    expect(totalTokens).toBeLessThanOrEqual(7_200)
+
+    const layer0Core = buildLayer0SystemPrefix({ scope: { kind: 'device' } })
+    expect(estimateTokens(layer0Core)).toBeLessThanOrEqual(1_750)
+    const coreRulesStart = layer0Core.indexOf('核心准则：')
+    expect(coreRulesStart).toBeGreaterThanOrEqual(0)
+    expect(estimateTokens(layer0Core.slice(coreRulesStart))).toBeLessThanOrEqual(1_700)
   })
 
   it('prunes unavailable steady-state capabilities cleanly without leaking dead tool schemas', () => {

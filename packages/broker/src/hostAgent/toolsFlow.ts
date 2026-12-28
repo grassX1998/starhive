@@ -13,12 +13,10 @@ export function buildFlowControlTools(
 ): HostToolDefinition[] {
   const allowCrossBot = backend.canManageCrossBotFlows?.() === true
   const allowCrossBotWrite = allowCrossBot && options.isRemoteDelegatedTurn !== true
-  const crossBotProp = allowCrossBot
-    ? { targetBotId: { type: 'string', description: '可选目标 Bot ID（跨 Bot 治理）' } }
-    : {}
+  const crossBotProp = allowCrossBot ? { targetBotId: { type: 'string' } } : {}
   const crossBotWriteProp = allowCrossBotWrite ? crossBotProp : {}
   const crossBotListProp = allowCrossBot
-    ? { targetBotId: { type: 'string', description: '目标 Bot ID（"*" 全集群）' } }
+    ? { targetBotId: { type: 'string', description: '"*" for all' } }
     : {}
 
   const runFlowTool = async (
@@ -51,12 +49,11 @@ export function buildFlowControlTools(
     {
       name: 'list_flows',
       description: allowCrossBot
-        ? '查看本 Bot、指定 Bot 或全集群（targetBotId="*"）的 Unified Flow。'
-        : '查看本 Bot 的 Unified Flow 与运行统计。',
+        ? 'List Flows (targetBotId="*" cluster).'
+        : 'List bot Flows.',
       inputSchema: {
         type: 'object',
         properties: { ...crossBotListProp },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -64,12 +61,11 @@ export function buildFlowControlTools(
     },
     {
       name: 'get_flow',
-      description: '读取单个 Unified Flow 完整定义与统计。',
+      description: 'Get Flow definition & stats.',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: { flowId: { type: 'string' }, ...crossBotProp },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -77,15 +73,14 @@ export function buildFlowControlTools(
     },
     {
       name: 'list_flow_runs',
-      description: '查看本 Bot 或指定 Flow 的最近运行记录。',
+      description: 'List Flow runs (limit 1-100, def 20).',
       inputSchema: {
         type: 'object',
         properties: {
           flowId: { type: 'string' },
-          limit: { type: 'number', description: '1-100，默认 20' },
+          limit: { type: 'number' },
           ...crossBotProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -93,7 +88,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'draft_flow',
-      description: '起草 Flow 预览卡供用户一键确认启用（零副作用；含 Shell 须经确认）。',
+      description: 'Draft Flow card for approval (no side effects).',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -111,7 +106,6 @@ export function buildFlowControlTools(
           guardrails: { type: 'object' },
           ...crossBotProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -119,7 +113,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'upsert_flow',
-      description: '新增或更新 Unified Flow（schedule/event/metric_threshold/github_issue）。',
+      description: 'Upsert Unified Flow.',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -137,7 +131,6 @@ export function buildFlowControlTools(
           guardrails: { type: 'object' },
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -145,7 +138,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'toggle_flow',
-      description: '启用或暂停指定 Unified Flow。',
+      description: 'Enable/pause Flow.',
       inputSchema: {
         type: 'object',
         required: ['flowId', 'enabled'],
@@ -154,7 +147,6 @@ export function buildFlowControlTools(
           enabled: { type: 'boolean' },
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -162,14 +154,11 @@ export function buildFlowControlTools(
     },
     {
       name: 'delete_flow',
-      description: allowCrossBotWrite
-        ? '删除指定 Unified Flow（支持 targetBotId 跨 Bot 清理）。'
-        : '删除指定 Unified Flow。',
+      description: 'Delete Flow.',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: { flowId: { type: 'string' }, ...crossBotWriteProp },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -177,16 +166,15 @@ export function buildFlowControlTools(
     },
     {
       name: 'run_flow_now',
-      description: '异步触发指定 Flow 并返回 runId（完成后自动唤醒，禁止轮询 list_flow_runs）。',
+      description: 'Run Flow async (auto-wakes; 禁止轮询; wait=true for quick).',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: {
           flowId: { type: 'string' },
-          wait: { type: 'boolean', description: '默认 false（异步）；仅短检查可 true' },
+          wait: { type: 'boolean' },
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

@@ -20,14 +20,13 @@ export function buildMissionControlTools(
   return [
     {
       name: 'get_mission',
-      description: '查询指定 Mission 阶段拓扑、进度与触发器。',
+      description: 'Get Mission stages & triggers.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           chatId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -41,16 +40,15 @@ export function buildMissionControlTools(
     },
     {
       name: 'list_missions',
-      description: '列出多阶段编排 Mission 进度摘要。',
+      description: 'List Missions.',
       inputSchema: {
         type: 'object',
         properties: {
-          phase: { type: 'string', enum: [...MISSION_PHASES, 'active', 'all'], description: '默认 all' },
+          phase: { type: 'string', enum: [...MISSION_PHASES, 'active', 'all'] },
           projectPath: { type: 'string' },
           ownerPlanChatId: { type: 'string' },
-          limit: { type: 'number', description: '默认 30' },
+          limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -76,7 +74,7 @@ export function buildMissionControlTools(
     },
     {
       name: 'control_mission',
-      description: '控制 Mission 生命周期（resume/skip_stage/rerun_verify/pause/cancel）。',
+      description: 'Control Mission (skip_stage needs stageId).',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'action'],
@@ -84,10 +82,9 @@ export function buildMissionControlTools(
           chatId: { type: 'string' },
           action: { type: 'string', enum: [...MISSION_CONTROL_ACTIONS] },
           reason: { type: 'string' },
-          stageId: { type: 'string', description: 'skip_stage 必填' },
-          retryFailedStages: { type: 'boolean', description: 'resume 默认 true' },
+          stageId: { type: 'string' },
+          retryFailedStages: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: 'l0_guarded',

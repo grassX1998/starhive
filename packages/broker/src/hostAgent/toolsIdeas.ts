@@ -219,18 +219,17 @@ export function buildIdeaControlTools(
   return [
     {
       name: 'list_ideas',
-      description: '查询当前 Bot 的 Idea List（按视图/状态/优先级/项目/关键词过滤）。',
+      description: 'List bot Ideas.',
       inputSchema: {
         type: 'object',
         properties: {
-          view: { type: 'string', enum: ['inbox', 'history', 'all'], description: '默认 all' },
+          view: { type: 'string', enum: ['inbox', 'history', 'all'] },
           status: { type: 'string', enum: [...BOT_IDEA_STATUSES] },
           priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES] },
           projectPath: { type: 'string' },
           query: { type: 'string' },
-          limit: { type: 'number', description: `默认 ${DEFAULT_LIST_LIMIT}，上限 ${MAX_LIST_LIMIT}` },
+          limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -308,19 +307,18 @@ export function buildIdeaControlTools(
     },
     {
       name: 'create_idea',
-      description: '新增静态 backlog Idea（默认按 inbox 标题去重；带自动触发依赖的动作须改用 upsert_task_trigger）。',
+      description: 'Add backlog Idea (dedupes inbox; auto-trigger: upsert_task_trigger).',
       inputSchema: {
         type: 'object',
         required: ['title'],
         properties: {
-          title: { type: 'string', description: `≤${BOT_IDEA_TITLE_MAX_CHARS}字` },
-          notes: { type: 'string', description: `≤${BOT_IDEA_NOTES_MAX_CHARS}字` },
-          priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES], description: '默认 p1' },
+          title: { type: 'string' },
+          notes: { type: 'string' },
+          priority: { type: 'string', enum: [...BOT_IDEA_PRIORITIES] },
           projectPath: { type: 'string' },
           deviceId: { type: 'string' },
-          allowDuplicate: { type: 'boolean', description: '跳过去重' },
+          allowDuplicate: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -438,7 +436,7 @@ export function buildIdeaControlTools(
     },
     {
       name: 'update_idea',
-      description: '更新单条 Idea（传空串可清空 notes/projectPath/deviceId）。',
+      description: 'Update Idea ("" clears notes/projectPath/deviceId).',
       inputSchema: {
         type: 'object',
         required: ['ideaId'],
@@ -451,7 +449,6 @@ export function buildIdeaControlTools(
           projectPath: { type: 'string' },
           deviceId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -551,14 +548,13 @@ export function buildIdeaControlTools(
     },
     {
       name: 'delete_idea',
-      description: '删除当前 Bot 的单条 Idea。',
+      description: 'Delete Idea.',
       inputSchema: {
         type: 'object',
         required: ['ideaId'],
         properties: {
           ideaId: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

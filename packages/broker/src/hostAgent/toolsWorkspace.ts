@@ -32,7 +32,7 @@ export function buildWorkspaceControlTools(
   if (backend.mergeTaskLocal !== undefined) {
     tools.push({
       name: 'merge_task_local',
-      description: '将纯本地 Git Task 分支合并回基准分支（默认 ff-only）。',
+      description: 'Merge local Git task branch (default ff-only).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -42,7 +42,6 @@ export function buildWorkspaceControlTools(
           strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
           autoArchive: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -75,7 +74,7 @@ export function buildWorkspaceControlTools(
   if (backend.getTaskDiff !== undefined) {
     tools.push({
       name: 'get_task_diff',
-      description: '获取任务相对基线的变更文件与 Diff。',
+      description: 'Get task diff vs base.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -85,7 +84,6 @@ export function buildWorkspaceControlTools(
           baseRef: { type: 'string' },
           maxChars: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -110,7 +108,7 @@ export function buildWorkspaceControlTools(
   if (backend.applyTaskCopy !== undefined) {
     tools.push({
       name: 'apply_task_copy',
-      description: '将非 Git copy Task 变更三方比对后回写主目录。',
+      description: 'Apply copy task changes to main dir.',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -121,7 +119,6 @@ export function buildWorkspaceControlTools(
           paths: { type: 'array', items: { type: 'string' } },
           autoArchive: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -155,7 +152,7 @@ export function buildWorkspaceControlTools(
   if (backend.rollbackTaskChanges !== undefined) {
     tools.push({
       name: 'rollback_task_changes',
-      description: '按基线快照回滚非 Git inplace Task 的文件改动（含 24h 备份）。',
+      description: 'Rollback inplace task changes (24h backup).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -164,7 +161,6 @@ export function buildWorkspaceControlTools(
           chatId: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' } },
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

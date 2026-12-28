@@ -19,14 +19,13 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
   return [
     {
       name: 'memory_list',
-      description: '列出可见长期记忆主题目录。',
+      description: 'List memory topics.',
       inputSchema: {
         type: 'object',
         properties: {
           scope: { type: 'string', enum: ['global', 'bot', 'project'] },
           projectPath: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -52,14 +51,13 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_read',
-      description: '按 URI 读取长期记忆主题正文（global/<slug> | bot/<slug> | project:<path>/<slug>）。',
+      description: 'Read memory (global|bot/<slug> or project:<path>/<slug>).',
       inputSchema: {
         type: 'object',
         required: ['uri'],
         properties: {
           uri: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -93,18 +91,17 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_note',
-      description: '记录长期偏好/约定/经验至 L2 暂存（空闲期自动整理）。',
+      description: 'Note to L2 inbox (10..1000 chars; project needs projectPath).',
       inputSchema: {
         type: 'object',
         required: ['content', 'scope'],
         properties: {
-          content: { type: 'string', description: '10..1000字' },
+          content: { type: 'string' },
           scope: { type: 'string', enum: ['global', 'bot', 'project'] },
-          projectPath: { type: 'string', description: 'scope=project 必填' },
+          projectPath: { type: 'string' },
           topicHint: { type: 'string' },
-          explicit: { type: 'boolean', description: '用户显式要求记住' },
+          explicit: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -139,7 +136,7 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
     },
     {
       name: 'memory_forget',
-      description: '按 URI 或关键词遗忘 L1 主题或 L2 暂存并重建索引。',
+      description: 'Forget memory by uri/keyword.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -148,7 +145,6 @@ export function buildMemoryExploreTools(backend: HostToolsBackend): HostToolDefi
           scope: { type: 'string', enum: ['global', 'bot', 'project'] },
           projectPath: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: false,

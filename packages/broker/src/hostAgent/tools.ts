@@ -169,7 +169,7 @@ export function buildHostControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
-      description: '查询控制面实时快照（tasks / pending_decisions / crons / overview）。',
+      description: 'Query snapshot (tasks|pending_decisions|crons|overview).',
       inputSchema: {
         type: 'object',
         required: ['section'],
@@ -179,10 +179,9 @@ export function buildHostControlTools(
           projectPath: { type: 'string' },
           includeRecentArchived: {
             type: 'boolean',
-            description: '仅 tasks：含近 24h 自动回收任务',
+            description: 'tasks: +24h archived',
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -239,18 +238,17 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '获取任务详情（结论/Plan/变更/CI）；默认紧凑摘要，全量用 includeFullOutput 或 textOffset 续页。',
+      description: 'Get task detail/CI; compact by default (includeFullOutput or textOffset for more).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           deviceId: { type: 'string' },
           chatId: { type: 'string' },
-          includeFullOutput: { type: 'boolean', description: '默认 false(≤1800字)；true 取全量' },
-          textOffset: { type: 'number', description: '正文偏移（>0仅返回续页正文与元数据）' },
-          textMaxChars: { type: 'number', description: '单页上限（续页默认10000，上限11000）' },
+          includeFullOutput: { type: 'boolean' },
+          textOffset: { type: 'number', description: '>0 slice only' },
+          textMaxChars: { type: 'number', description: 'max 11000' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -282,16 +280,15 @@ export function buildHostControlTools(
     ...buildMemoryExploreTools(backend),
     {
       name: 'compress_history',
-      description: '折叠区间 [startSeq..endSeq] 为摘要（≥20字，endSeq<当前seq）。',
+      description: 'Fold [startSeq..endSeq] (>=20 chars, endSeq<current).',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
           startSeq: { type: 'number' },
           endSeq: { type: 'number' },
-          summary: { type: 'string', description: '结论、决策、ID与未决事项' },
+          summary: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -353,7 +350,7 @@ export function buildHostControlTools(
     },
     {
       name: 'read_history',
-      description: '按 [startSeq..endSeq] 读取原始对话明细。',
+      description: 'Read transcript [startSeq..endSeq].',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq'],
@@ -361,7 +358,6 @@ export function buildHostControlTools(
           startSeq: { type: 'number' },
           endSeq: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -386,7 +382,7 @@ export function buildHostControlTools(
     },
     {
       name: 'search_history',
-      description: '按关键词检索历史对话与归档片段。',
+      description: 'Search history/archive by keyword.',
       inputSchema: {
         type: 'object',
         required: ['query'],
@@ -395,7 +391,6 @@ export function buildHostControlTools(
           projectPath: { type: 'string' },
           limit: { type: 'number' },
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -437,14 +432,13 @@ export function buildHostControlTools(
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description: '列出集群节点状态、角色、引擎、资源摘要与任务统计。',
+      description: 'List cluster devices, status, engines & metrics.',
       inputSchema: {
         type: 'object',
         properties: {
-          includeOffline: { type: 'boolean', description: '默认 true' },
-          includeMetrics: { type: 'boolean', description: '默认 false' },
+          includeOffline: { type: 'boolean' },
+          includeMetrics: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -464,7 +458,7 @@ export function buildHostControlTools(
   if (backend.reopenTask !== undefined) {
     tools.push({
       name: 'reopen_task',
-      description: '恢复已归档原地任务（explore/plan/inplace），默认回收策略切 manual。',
+      description: 'Reopen archived explore/plan task (default manual).',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
@@ -474,10 +468,8 @@ export function buildHostControlTools(
           recyclePolicy: {
             type: 'string',
             enum: [...TASK_REOPEN_RECYCLE_POLICIES],
-            description: '默认 manual',
           },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: false,

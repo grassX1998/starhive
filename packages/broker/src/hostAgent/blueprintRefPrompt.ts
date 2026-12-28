@@ -23,13 +23,11 @@ const SAFE_ENGINE_PLAN_PATH_RE =
 /** `create_task` 工具的 `blueprintRef` 参数 JSON Schema。 */
 export const BLUEPRINT_REF_TOOL_SCHEMA = {
   type: 'object',
-  description: '关联原 Plan/Mission 蓝图，自动注入只读防忘提示',
   properties: {
     planChatId: { type: 'string' },
     missionChatId: { type: 'string' },
-    note: { type: 'string', description: '≤300字' },
+    note: { type: 'string' },
   },
-  additionalProperties: false,
 } as const
 
 /** 校验并规范化外部传入的 `blueprintRef`（空白字符串自动忽略，非法结构返回错误）。 */
