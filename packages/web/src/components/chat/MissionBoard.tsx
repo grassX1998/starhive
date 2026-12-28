@@ -612,6 +612,10 @@ export function MissionBoard({
           )}
         </div>
 
+        {!hideDrawer && overlayDrawer && drawerOpen && selectedStage !== null ? (
+          <div className={styles.drawerScrim} data-testid="mission-drawer-scrim" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+        ) : null}
+
         {!hideDrawer ? (
         <MissionStageDrawer
           open={drawerOpen}

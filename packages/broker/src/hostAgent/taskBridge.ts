@@ -18,7 +18,7 @@ import type { GitManager } from '../git/runner.js'; import type { Logger } from 
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
-import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, isTaskDetailContinuationSlice, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { buildBlueprintRefPromptBlock } from './blueprintRefPrompt.js'; import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'; import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
@@ -339,27 +339,30 @@ export class HostTaskBridge {
     }
     const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
     const state = loaded?.state ?? null
+    const assistantText = formatTaskDetailAssistantText(extractLatestAssistantText(state) ?? '', options)
+    const title = meta.title ?? deriveFallbackTitle(state?.messages ?? []) ?? meta.chatId
+    const turnState = state?.turnState ?? 'idle'
+    if (isTaskDetailContinuationSlice(options)) {
+      return { chatId: meta.chatId, title, turnState, lastAssistantTextMeta: assistantText.meta, lastAssistantText: assistantText.text }
+    }
     const remote = await readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null)
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
-    const assistantText = formatTaskDetailAssistantText(extractLatestAssistantText(state) ?? '', options)
     const chatMgr = this.deps.getChat()
     const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
-    const bgCounts = state !== null && hostAlive && meta.closedAt === undefined
-      ? countRunningTasks(state.runningTools, state.turnState)
-      : { runningSubagents: 0, runningBgTasks: 0 }
+    const bgCounts = state !== null && hostAlive && meta.closedAt === undefined ? countRunningTasks(state.runningTools, state.turnState) : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.(), this.deps.brokerRoot)
     return dedupeTaskDetailDelivery({
-      chatId: meta.chatId, title: meta.title ?? deriveFallbackTitle(state?.messages ?? []) ?? meta.chatId, engine: meta.engine,
+      chatId: meta.chatId, title, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree, ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
       ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
       ...(state !== null ? { lastSeq: state.lastSeq } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),
-      turnState: state?.turnState ?? 'idle',
+      turnState,
       ...(state?.turnState === 'running' ? pickTaskActivityFields(chatMgr, meta.chatId, true) : {}),
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
-      lastAssistantText: assistantText.text, lastAssistantTextMeta: assistantText.meta, plan: state?.plan,
+      lastAssistantTextMeta: assistantText.meta, lastAssistantText: assistantText.text, plan: state?.plan,
       remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],

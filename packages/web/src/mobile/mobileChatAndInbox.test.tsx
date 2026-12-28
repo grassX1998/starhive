@@ -16,6 +16,7 @@ import { ChatInteractionDock } from '../components/chat/ChatInteractionDock'
 import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspacePane'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
+import { isLongUserPrompt, MobileChatMessageItem } from './MobileChatMessageItem'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileShell } from './MobileShell'
 import {
@@ -1107,5 +1108,63 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreate })
       Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevoke })
     }
+  })
+
+  it.each([
+    ['短消息不触发折叠', '帮我看一下构建报错', false],
+    ['恰好 260 字不折叠', '字'.repeat(260), false],
+    ['超过 260 字触发折叠', '字'.repeat(261), true],
+    ['恰好 6 行不折叠', ['1', '2', '3', '4', '5', '6'].join('\n'), false],
+    ['超过 6 行触发折叠', ['1', '2', '3', '4', '5', '6', '7'].join('\n'), true],
+  ])('isLongUserPrompt 阈值判断：%s', (_label, text, expected) => {
+    expect(isLongUserPrompt(text)).toBe(expected)
+  })
+
+  it('MobileChatMessageItem 短消息不折叠、长 Prompt 默认折叠并可切换展开/收起、纯图片不渲染空气泡', () => {
+    const longPrompt = Array.from({ length: 10 }, (_, idx) => `第 ${idx + 1} 条任务要求：核对移动端气泡排版与主题对比度`).join('\n')
+
+    const { rerender } = render(
+      <MobileChatMessageItem
+        item={{ kind: 'user', id: 'u-short', text: '短消息测试' }}
+      />,
+    )
+    expect(screen.getByTestId('mobile-user-bubble')).not.toHaveClass('is-collapsed')
+    expect(screen.queryByTestId('mobile-user-bubble-toggle')).toBeNull()
+
+    rerender(
+      <MobileChatMessageItem
+        item={{ kind: 'user', id: 'u-long', text: longPrompt }}
+      />,
+    )
+    const bubble = screen.getByTestId('mobile-user-bubble')
+    const textEl = screen.getByTestId('mobile-user-bubble-text')
+    const toggleBtn = screen.getByTestId('mobile-user-bubble-toggle')
+    expect(bubble).toHaveClass('is-collapsed')
+    expect(textEl).toHaveClass('is-collapsed')
+    expect(toggleBtn).toHaveTextContent('展开全部')
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(toggleBtn)
+    expect(bubble).not.toHaveClass('is-collapsed')
+    expect(textEl).not.toHaveClass('is-collapsed')
+    expect(toggleBtn).toHaveTextContent('收起')
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.click(toggleBtn)
+    expect(bubble).toHaveClass('is-collapsed')
+    expect(toggleBtn).toHaveTextContent('展开全部')
+
+    rerender(
+      <MobileChatMessageItem
+        item={{
+          kind: 'user',
+          id: 'u-pure-img',
+          text: '   ',
+          attachments: [{ kind: 'image', path: '/repo/snap.png', mimeType: 'image/png' }],
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('mobile-user-bubble')).toBeNull()
+    expect(screen.getByTestId('mobile-user-msg').querySelector('.cimages')).not.toBeNull()
   })
 })

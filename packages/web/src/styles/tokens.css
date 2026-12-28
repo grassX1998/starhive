@@ -104,6 +104,9 @@
     --md-code-tx: inherit;
     --work-bg: var(--card);
     --work-bd: var(--line);
+    --m-chat-user-bg: color-mix(in srgb, var(--run) 8%, var(--card));
+    --m-chat-user-bd: color-mix(in srgb, var(--run) 20%, var(--line));
+    --m-chat-user-tx: var(--text);
   }
 
   /* 深色外观静态回落：对齐 VS Code Dark Modern，运行期同时由主题引擎注入完整变量。 */
@@ -195,6 +198,9 @@
     --md-code-tx: color-mix(in srgb, var(--text) 92%, #ffffff);
     --work-bg: var(--sub);
     --work-bd: var(--line);
+    --m-chat-user-bg: color-mix(in srgb, var(--run) 12%, var(--chat-user));
+    --m-chat-user-bd: color-mix(in srgb, var(--run) 26%, var(--line-strong));
+    --m-chat-user-tx: color-mix(in srgb, var(--text) 94%, #ffffff);
   }
 }
 

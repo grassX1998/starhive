@@ -1,7 +1,9 @@
 import { isSubtaskSummary, type ChatSendV3Input, type ChatSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { createSessionBlobLoader } from '../components/chat/chatBlobCache'
 import { loadChatImagePreview, useChatImages } from '../components/chat/chatImages'
+import { catalogFeatureSet } from '../components/chat/chatViewHelpers'
 import { newClientMessageId } from '../components/chat/composerUtils'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
@@ -15,7 +17,8 @@ import { chatTitle } from '../state/chatStore'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatComposer, type MobileComposerDelivery } from './MobileChatComposer'
-import { MobileChatLightbox, MobileChatMessageItem } from './MobileChatMessageItem'
+import { MobileChatLightbox } from './MobileChatMessageItem'
+import { MobileChatMessageList } from './MobileChatMessageList'
 import { MobileDiffSheet } from './MobileDiffSheet'
 import { MobileInteractionDock } from './MobileInteractionDock'
 
@@ -84,7 +87,11 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   })
 
   const v3Ready = catalogStatus === 'ready'
-  const features = useMemo(() => new Set<string>(catalog?.features ?? []), [catalog?.features])
+  const features = useMemo(() => catalogFeatureSet(catalog, v3Ready), [catalog, v3Ready])
+  const loadBlob = useMemo(
+    () => createSessionBlobLoader(props.connection, props.deviceId, props.summary.chatId),
+    [props.connection, props.deviceId, props.summary.chatId],
+  )
   const canSteer = v3Ready && features.has('steer')
   const canQueue = v3Ready && features.has('queue')
 
@@ -466,16 +473,18 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             暂无消息，在下方输入指令开始对话。
           </div>
         ) : (
-          state.items.map(item => (
-            <MobileChatMessageItem
-              key={item.id}
-              item={item}
-              deviceId={props.deviceId}
-              baseDir={props.projectPath}
-              loadImage={loadImage}
-              onPreviewImage={(url, path) => setLightbox({ url, path })}
-            />
-          ))
+          <MobileChatMessageList
+            items={state.items}
+            deviceId={props.deviceId}
+            cwd={props.projectPath}
+            {...(props.deviceHome === undefined ? {} : { deviceHome: props.deviceHome })}
+            v3={v3Ready}
+            features={features}
+            loadImage={loadImage}
+            loadBlob={loadBlob}
+            onPreviewImage={(url, path) => setLightbox({ url, path })}
+            onOpenDiff={() => setSheet('diff')}
+          />
         )}
         {state.error !== undefined ? (
           <div className="mark-err small" role="alert" style={{ padding: '8px 10px' }}>

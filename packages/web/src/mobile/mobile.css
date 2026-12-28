@@ -601,44 +601,6 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   border-color: var(--run, #2563eb);
 }
 
-.m-msg-user {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 10px;
-}
-
-.m-msg-assistant {
-  display: flex;
-  justify-content: flex-start;
-  margin-bottom: 10px;
-}
-
-.m-msg-bubble {
-  max-width: 88%;
-  padding: 10px 12px;
-  border-radius: 14px;
-  font-size: 14px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.m-msg-bubble.user {
-  background: var(--run, #2563eb);
-  color: #fff;
-  border-bottom-right-radius: 4px;
-  white-space: pre-wrap;
-}
-
-.m-msg-bubble.assistant {
-  background: var(--panel, var(--card, #151820));
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
-  color: inherit;
-  border-bottom-left-radius: 4px;
-  width: 100%;
-  max-width: 100%;
-}
-
 .m-priority-tag {
   display: inline-flex;
   align-items: center;
@@ -1052,17 +1014,71 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
 }
 
 .m-chat-user-bubble {
+  position: relative;
   padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--run, #2563eb);
-  color: #fff;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--m-chat-user-bg, var(--chat-user, #efeff1));
+  color: var(--m-chat-user-tx, var(--text, #1f1f24));
+  border: 1px solid var(--m-chat-user-bd, var(--line, #e2e2e6));
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.52;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
   max-width: 100%;
   box-sizing: border-box;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.m-chat-user-text {
+  position: relative;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.m-chat-user-text.is-collapsed {
+  max-height: 168px;
+  overflow: hidden;
+}
+
+.m-chat-user-text.is-collapsed::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--m-chat-user-bg, var(--chat-user, #efeff1)) 0%, transparent) 0%,
+    var(--m-chat-user-bg, var(--chat-user, #efeff1)) 92%
+  );
+}
+
+.m-chat-user-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 4px 10px;
+  min-height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--m-chat-user-bd, var(--line, #e2e2e6));
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  color: var(--run, #2563eb);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.m-chat-user-toggle:active {
+  opacity: 0.78;
 }
 
 .m-reply-bar {
@@ -2008,4 +2024,114 @@ html[data-scheme='light'] .m-segmented {
 .m-segmented-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* 移动端任务对话页工作块（思考 + 工具分组）窄屏与触控适配 */
+.m-chat-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.m-scroll .m-chat-list > .cwork,
+.m-scroll .m-chat-list > .creason,
+.m-scroll .m-chat-list > .ctool,
+.m-scroll .m-chat-list > .cdiff,
+.m-scroll .m-chat-list > .csteps {
+  margin-bottom: 10px;
+}
+
+.m-scroll .cwork,
+.m-scroll .creason,
+.m-scroll .ctool {
+  border-radius: 10px;
+  border-color: var(--work-bd, var(--line));
+  background: var(--work-bg, var(--card));
+}
+
+.m-scroll .cwork > .creason,
+.m-scroll .cwork > .ctool,
+.m-scroll .cwork > .cdiff {
+  border-radius: 0;
+  background: transparent;
+}
+
+.m-scroll .creason-h,
+.m-scroll .ctool-head {
+  min-height: 40px;
+  padding: 6px 10px;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.m-scroll .creason-label,
+.m-scroll .ctool-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-scroll .ctool-status {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+.m-scroll .ctool-status.err {
+  color: var(--err, #ef4444);
+  font-weight: 600;
+}
+
+.m-scroll .ctool.has-err,
+.m-scroll .cwork:has(> .ctool.has-err) {
+  border-left: 3px solid var(--err, #ef4444);
+}
+
+.m-scroll .cwork > .ctool.has-err {
+  border-left: 0;
+}
+
+.m-scroll .ctool-body {
+  padding: 6px 8px 8px;
+}
+
+.m-scroll .ctool-li,
+.m-scroll .ctool-li-btn {
+  min-height: 36px;
+  padding: 4px 6px;
+  gap: 6px;
+}
+
+.m-scroll .ctool-li-detail {
+  padding: 4px 0 6px 8px;
+}
+
+.m-scroll .creason-body,
+.m-scroll .ctool .cterm,
+.m-scroll .ctool-body .cterm,
+.m-scroll .ctool-sec pre {
+  -webkit-overflow-scrolling: touch;
+  font-size: 12px;
+}
+
+.m-scroll .creason-body {
+  padding: 8px 10px;
+}
+
+html[data-scheme='dark'] .m-scroll .cwork,
+html[data-scheme='dark'] .m-scroll .m-chat-list > .creason,
+html[data-scheme='dark'] .m-scroll .m-chat-list > .ctool {
+  background: var(--work-bg, var(--card, #151820));
+  border-color: var(--work-bd, var(--line, rgba(255, 255, 255, 0.1)));
+}
+
+html[data-scheme='dark'] .m-scroll .ctool-status.err {
+  color: var(--err, #f87171);
+}
+
+html[data-scheme='dark'] .m-scroll .ctool.has-err,
+html[data-scheme='dark'] .m-scroll .cwork:has(> .ctool.has-err) {
+  border-left-color: var(--err, #f87171);
 }

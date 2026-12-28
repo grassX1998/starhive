@@ -3,7 +3,16 @@ import type { HostAgentStopKind, HostAgentUsage, ModelProtocol } from '@starhive
 import type { Logger } from '../log.js'
 import { estimateLlmMessageTokens } from './contextPruner.js'
 import { computeEffectiveTokens } from './loopBudget.js'
+import {
+  buildSameToolSoftReminder,
+  createProgressTrackerState,
+  evaluateAndTrackStepProgress,
+  extractReadOnlyEntityKey,
+  type StepToolCallSummary,
+} from './loopProgress.js'
 import type { HostTurnOrigin, LlmMessage, LlmToolResultBlock } from './types.js'
+
+export { hashToolOutput, type StepToolCallSummary } from './loopProgress.js'
 
 export {
   computeEffectiveTokens,
@@ -44,12 +53,16 @@ export {
 
 const MAX_CONSECUTIVE_INTERCEPTS = 2
 const MAX_CONSECUTIVE_ALL_ERROR_STEPS = 3
-const MAX_TOOL_OUTPUT_CHARS = 12_000
+export const MAX_TOOL_OUTPUT_CHARS = 16_000
 const MAX_TOOL_CALL_ID_CHARS = 128
 const MAX_TOOL_NAME_CHARS = 64
 
 const SAME_TOOL_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 5, event: 4 }
 const SAME_TOOL_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 8, event: 6 }
+const SAME_TOOL_PROGRESS_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 10, event: 8 }
+const SAME_TOOL_PROGRESS_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 16, event: 12 }
+const ENTITY_CHARS_SOFT_LIMIT: Record<HostTurnOrigin, number> = { user: 80_000, event: 45_000 }
+const ENTITY_CHARS_HARD_LIMIT: Record<HostTurnOrigin, number> = { user: 160_000, event: 90_000 }
 const EMPTY_RESULT_SOFT_STEPS: Record<HostTurnOrigin, number> = { user: 3, event: 2 }
 const EMPTY_RESULT_BREAK_STEPS: Record<HostTurnOrigin, number> = { user: 5, event: 4 }
 
@@ -260,10 +273,19 @@ export class HostLoopGuard {
   private consecutiveAllErrorSteps = 0
   private consecutiveSameToolName: string | undefined
   private consecutiveSameToolSteps = 0
+  private consecutiveSameToolNoProgressSteps = 0
   private consecutiveEmptyResultSteps = 0
+  private totalProgressSteps = 0
+  private readonly progressState = createProgressTrackerState()
+  private readonly entityCharsRead = new Map<string, number>()
+  private readonly entityCharsSoftReminded = new Set<string>()
 
   constructor(origin: HostTurnOrigin = 'user') {
     this.origin = origin
+  }
+
+  getProgressSteps(): number {
+    return this.totalProgressSteps
   }
 
   checkAndRecord(name: string, input: Record<string, unknown>): RepeatCheckResult {
@@ -287,6 +309,7 @@ export class HostLoopGuard {
   finishStep(params: {
     stepFingerprints: ReadonlySet<string>
     stepToolNames?: ReadonlySet<string>
+    stepCalls?: readonly StepToolCallSummary[]
     allErrored: boolean
     anyIntercepted: boolean
     allEmptyResults?: boolean
@@ -313,34 +336,95 @@ export class HostLoopGuard {
     }
 
     const softReminders: string[] = []
+    const isProgressStep = evaluateAndTrackStepProgress(
+      this.progressState,
+      params.stepCalls,
+      params.anyIntercepted,
+      params.allErrored,
+    )
+    if (isProgressStep) this.totalProgressSteps += 1
 
-    // 换参高频同工具停滞检测
+    // 单实体累计读取字符数护栏（防止超长垃圾输出烧光上下文）
+    if (params.stepCalls !== undefined) {
+      const charSoft = ENTITY_CHARS_SOFT_LIMIT[this.origin]
+      const charHard = ENTITY_CHARS_HARD_LIMIT[this.origin]
+      for (const call of params.stepCalls) {
+        if (!call.isPureReadOnly || call.isError || call.isEmpty) continue
+        const entityKey = extractReadOnlyEntityKey(call.toolName, call.input)
+        if (entityKey === undefined) continue
+        const scopedKey = `${call.toolName}::${entityKey}`
+        const nextTotal = (this.entityCharsRead.get(scopedKey) ?? 0) + call.outputChars
+        this.entityCharsRead.set(scopedKey, nextTotal)
+        if (nextTotal >= charHard) {
+          const detail = `单实体 "${call.toolName}"(${entityKey}) 累计读取已达 ${nextTotal} 字符上限，已触发收敛收尾`
+          return {
+            breakReason: 'same_tool_stall',
+            breakDetail: detail,
+            softReminders: [
+              `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+            ],
+          }
+        }
+        if (nextTotal >= charSoft && !this.entityCharsSoftReminded.has(scopedKey)) {
+          this.entityCharsSoftReminded.add(scopedKey)
+          softReminders.push(
+            `[系统提醒：已从 "${call.toolName}"(${entityKey}) 累计读取约 ${nextTotal} 字符（上限 ${charHard} 字符），请评估是否已获取关键结论并尽快汇总答复，避免继续无界拉取超长正文。]`,
+          )
+        }
+      }
+    }
+
+    // 换参高频同工具停滞检测（Progress-Aware：有效只读进展步走独立上限，无进展/盲搜/写工具维持原严格上限）
     const names = params.stepToolNames
     if (names !== undefined && names.size === 1) {
       const onlyTool = [...names][0]!
       if (onlyTool === this.consecutiveSameToolName) {
         this.consecutiveSameToolSteps += 1
+        this.consecutiveSameToolNoProgressSteps = isProgressStep
+          ? 0
+          : this.consecutiveSameToolNoProgressSteps + 1
       } else {
         this.consecutiveSameToolName = onlyTool
         this.consecutiveSameToolSteps = 1
+        this.consecutiveSameToolNoProgressSteps = isProgressStep ? 0 : 1
       }
-      const breakThreshold = SAME_TOOL_BREAK_STEPS[this.origin]
-      const softThreshold = SAME_TOOL_SOFT_STEPS[this.origin]
-      if (this.consecutiveSameToolSteps >= breakThreshold) {
+      const noProgBreak = SAME_TOOL_BREAK_STEPS[this.origin]
+      const noProgSoft = SAME_TOOL_SOFT_STEPS[this.origin]
+      const progBreak = SAME_TOOL_PROGRESS_BREAK_STEPS[this.origin]
+      const progSoft = SAME_TOOL_PROGRESS_SOFT_STEPS[this.origin]
+      if (!isProgressStep && this.consecutiveSameToolNoProgressSteps >= noProgBreak) {
+        const detail = `连续 ${this.consecutiveSameToolNoProgressSteps} 步仅调用工具 "${onlyTool}" 未收敛，已提前停止`
         return {
           breakReason: 'same_tool_stall',
-          breakDetail: `连续 ${this.consecutiveSameToolSteps} 步仅调用工具 "${onlyTool}" 未收敛，已提前停止`,
-          softReminders: [],
+          breakDetail: detail,
+          softReminders: [
+            `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+          ],
         }
       }
-      if (this.consecutiveSameToolSteps === softThreshold) {
+      if (this.consecutiveSameToolSteps >= progBreak) {
+        const detail = `连续 ${this.consecutiveSameToolSteps} 步仅调用工具 "${onlyTool}" 已达分页/巡检上限，已提前停止`
+        return {
+          breakReason: 'same_tool_stall',
+          breakDetail: detail,
+          softReminders: [
+            `[系统提醒：${detail}。请直接基于已获取的全部信息汇总答复，不要再继续调用工具。]`,
+          ],
+        }
+      }
+      if (!isProgressStep && this.consecutiveSameToolNoProgressSteps === noProgSoft) {
         softReminders.push(
-          `[系统提醒：你已连续 ${this.consecutiveSameToolSteps} 步仅调用工具 "${onlyTool}"（累计 ${breakThreshold} 步将自动熔断），请评估是否可改用其他工具、在同一步并行批量查询，或基于已有结果直接汇总答复。]`,
+          buildSameToolSoftReminder(onlyTool, this.consecutiveSameToolNoProgressSteps, noProgBreak),
+        )
+      } else if (isProgressStep && this.consecutiveSameToolSteps === progSoft) {
+        softReminders.push(
+          buildSameToolSoftReminder(onlyTool, this.consecutiveSameToolSteps, progBreak),
         )
       }
     } else {
       this.consecutiveSameToolName = undefined
       this.consecutiveSameToolSteps = 0
+      this.consecutiveSameToolNoProgressSteps = 0
     }
 
     // 连续空结果停滞检测
@@ -471,6 +555,7 @@ export function logLoopStopDiagnostics(
     lastStopReason: string
     usage: HostAgentUsage
     breakReason?: LoopBreakReason
+    progressSteps?: number
     hasTailText: boolean
   },
 ): void {
@@ -495,6 +580,7 @@ export function logLoopStopDiagnostics(
       ? { lastInputTokens: params.usage.lastInputTokens }
       : {}),
     ...(params.breakReason !== undefined ? { breakReason: params.breakReason } : {}),
+    ...(params.progressSteps !== undefined ? { progressSteps: params.progressSteps } : {}),
     hasTailText: params.hasTailText,
   })
 }

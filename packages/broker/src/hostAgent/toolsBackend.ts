@@ -36,7 +36,7 @@ import {
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
-import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
+import { dedupeTaskDetailDelivery, projectTaskDetailSlicePayload } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import {
@@ -202,7 +202,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     getTaskDetail: async (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options))
+        ? projectTaskDetailSlicePayload(
+            dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options)),
+            options,
+          )
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       const resolvedEngine = input.engine ?? getDefaultEngine()

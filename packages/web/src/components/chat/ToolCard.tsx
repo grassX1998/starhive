@@ -80,6 +80,10 @@ export interface ToolCardProps {
   onOpenTask?: (target: DelegationTaskTarget) => void
   /** 委派卡片快捷跳转到目标托管项目。 */
   onOpenProject?: (projectPath: string, nodeId?: string) => void
+  /** 初始是否展开（用于单条工具在工作块重挂时保持展开态）。 */
+  defaultOpen?: boolean
+  /** 展开/收起时通知父级（用于单条工具升组为 ToolGroup 时保活展开态）。 */
+  onOpenChange?: (open: boolean) => void
 }
 
 function durationText(durationMs: number | undefined): string | undefined {
@@ -128,8 +132,10 @@ export function ToolCard({
   onOpenChildSession,
   onOpenTask,
   onOpenProject,
+  defaultOpen = false,
+  onOpenChange,
 }: ToolCardProps): ReactNode {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
   const resolvedKind = isSendMessageToolName(item.name)
     ? 'message'
     : isStepsToolName(item.name)
@@ -232,7 +238,7 @@ export function ToolCard({
 
   return (
     <div
-      className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}`}
+      className={`ctool${open ? ' open' : ''}${resolvedKind === 'other' ? ' unknown' : ''}${item.status === 'failed' ? ' has-err' : ''}`}
       data-tool-id={item.toolId}
     >
       <button
@@ -240,7 +246,13 @@ export function ToolCard({
         className="ctool-head"
         aria-expanded={open}
         disabled={!hasDetail}
-        onClick={() => setOpen(value => !value)}
+        onClick={() =>
+          setOpen(value => {
+            const next = !value
+            onOpenChange?.(next)
+            return next
+          })
+        }
       >
         <span className={`ctool-st spin-${tone}`} aria-hidden="true">
           <Icon name={TOOL_STATUS_ICON[item.status]} />
