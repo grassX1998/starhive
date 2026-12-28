@@ -10,7 +10,7 @@ import {
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { AGENT_UI } from '../../../copy'
+import { AGENT_UI, formatEngineVersionLabel } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
@@ -400,9 +400,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           <Icon name={plugin.icon} />
           {descriptor.label}
           <span className="pill ok">
-            {props.targetVersion === 'system'
-              ? 'Broker 托管 · 本机自管'
-              : `Broker 托管 · v${props.targetVersion.replace(/^v/i, '')}`}
+            {`Broker 托管 · ${formatEngineVersionLabel(props.targetVersion)}`}
           </span>
         </h2>
         <span className="grow" />
