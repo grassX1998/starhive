@@ -422,6 +422,7 @@ export function forwardRemoteStatusToDeviceHost(
             )
           : false
       if (res.boardChanged || clearedStalePrMerge) {
+        if (clearedStalePrMerge) deps.taskBridge.invalidateStateBoardCache()
         void deps.broadcastDeviceState().catch(() => undefined)
       }
       const ev = res.event
@@ -446,6 +447,7 @@ export function appendDeviceQueueUserEntry(
     ensureMeta: () => HostAgentMetaRecord
     store: HostAgentStore
     confirmations: TaskConfirmationStore
+    taskBridge: HostTaskBridge
     now: () => Date
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     broadcastDeviceState: () => Promise<void>
@@ -467,6 +469,7 @@ export function appendDeviceQueueUserEntry(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
   if (replyTo?.taskRef !== undefined) {
     deps.confirmations.markReplied(replyTo.taskRef.chatId, entry.seq, nowIso)
+    deps.taskBridge.invalidateStateBoardCache()
     if (broadcastReplied) void deps.broadcastDeviceState()
   }
   return entry.seq
