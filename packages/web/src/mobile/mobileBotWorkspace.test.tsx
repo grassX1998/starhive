@@ -21,7 +21,12 @@ import type { UiConnection } from '../conn/UiConnection'
 import { botDraftKey, writeChatDraft } from '../state/persistence'
 import { buildMobileBotTriggerContext } from './MobileBotChatPane'
 import { MobileShell } from './MobileShell'
-import { filterMobileChatsForBot, mergeBotBoardTasksIntoMobileChats } from './mobileShellHelpers'
+import {
+  filterMobileChatsForBot,
+  mergeBotBoardTasksIntoMobileChats,
+  resolveMobileTaskOwnerBotId,
+} from './mobileShellHelpers'
+import { LONG_PRESS_DELAY_MS } from './useLongPress'
 
 const DEV: DeviceSummary = {
   deviceId: 'dev-1',
@@ -1316,5 +1321,215 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     expect((screen.getByTestId('mobile-bot-composer-input') as HTMLTextAreaElement).value).toBe(
       '滑切保活草稿',
     )
+  })
+
+  it('助手展示区长按任务卡片自动切回「对话」Tab 挂载引用条并随发送透传 replyTo.taskRef', async () => {
+    const taskChat: ChatSummary = {
+      chatId: 'task-lp-1',
+      engine: 'codex',
+      cwd: '/Users/dev/starhive',
+      projectPath: '/Users/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 3,
+      title: '移动端长按引用联调',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:05:00Z',
+    }
+    const { conn, sendBot } = createMockConnection({
+      entriesByBot: {
+        'bot-alpha': [
+          {
+            seq: 12,
+            kind: 'assistant',
+            origin: 'user',
+            at: '2026-12-18T00:05:00Z',
+            text: '任务已完成自检。',
+            relatedTasks: [
+              {
+                chatId: 'task-lp-1',
+                title: '移动端长按引用联调',
+                projectPath: '/Users/dev/starhive',
+              },
+            ],
+          },
+        ],
+      },
+    })
+    const onToast = vi.fn()
+
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [taskChat] }}
+        sessionsByDevice={{}}
+        bots={[BOT_A]}
+        botSummaries={{ 'bot-alpha': makeSummary('bot-alpha') }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-alpha'))
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bot-seg-display')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByTestId('mobile-bot-seg-display'))
+    const taskCard = await screen.findByTestId('mobile-task-card-task-lp-1')
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.touchStart(taskCard, { touches: [{ clientX: 120, clientY: 200 }] })
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 20)
+      })
+      fireEvent.touchEnd(taskCard)
+      fireEvent.click(taskCard)
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // 应自动切回「对话」Tab，且未误跳转至任务详情页
+    expect(screen.getByTestId('mobile-bot-seg-chat')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByTestId('mobile-chat-page')).not.toBeInTheDocument()
+    const replyBar = screen.getByTestId('mobile-bot-reply-bar')
+    expect(replyBar).toHaveTextContent('移动端长按引用联调')
+    expect(onToast).toHaveBeenCalledWith('已引用任务「移动端长按引用联调」')
+
+    // 输入并发送，校验请求体携带 taskRef 且自动关联最近汇报 seq #12
+    const input = screen.getByTestId('mobile-bot-composer-input')
+    fireEvent.change(input, { target: { value: '请继续补充 E2E 用例' } })
+    fireEvent.click(screen.getByTestId('mobile-bot-send-btn'))
+
+    await waitFor(() => {
+      expect(sendBot).toHaveBeenCalled()
+    })
+    const sendCall = (sendBot.mock.calls[0] as unknown[] | undefined) ?? []
+    expect(sendCall[0]).toBe('bot-alpha')
+    expect(sendCall[1]).toBe('请继续补充 E2E 用例')
+    expect(sendCall[3]).toMatchObject({
+      replyToSeq: 12,
+      taskRef: {
+        chatId: 'task-lp-1',
+        title: '移动端长按引用联调',
+        projectPath: '/Users/dev/starhive',
+        deviceId: 'dev-1',
+        deviceHostname: 'mac-studio',
+      },
+    })
+  })
+
+  it('急件抽屉与项目详情跨入口长按任务卡片可自动路由归属 Bot（无归属兜底 Starhive）', async () => {
+    const betaChat: ChatSummary = {
+      chatId: 'task-beta-urgent',
+      engine: 'codex',
+      cwd: '/Users/dev/starhive',
+      projectPath: '/Users/dev/starhive',
+      mode: 'default',
+      kind: 'task',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 2,
+      title: '巡检告警待审批',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'bot-beta',
+        botId: 'bot-beta',
+        boundAt: '2026-12-18T00:00:00Z',
+      },
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:05:00Z',
+    }
+    const manualChat: ChatSummary = {
+      chatId: 'task-manual-proj',
+      engine: 'codex',
+      cwd: '/Users/dev/starhive',
+      projectPath: '/Users/dev/starhive',
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      title: '项目无主手工对话',
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:04:00Z',
+    }
+
+    expect(resolveMobileTaskOwnerBotId(betaChat, [BOT_A, BOT_B])).toBe('bot-beta')
+    expect(resolveMobileTaskOwnerBotId(manualChat, [BOT_A, BOT_B])).toBe('bot-alpha')
+    expect(resolveMobileTaskOwnerBotId(manualChat, [BOT_B])).toBe(STARHIVE_BOT_ID)
+
+    const { conn } = createMockConnection()
+    render(
+      <MobileShell
+        api={{} as ApiClient}
+        connection={conn}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [betaChat, manualChat] }}
+        sessionsByDevice={{}}
+        bots={[BOT_A, BOT_B]}
+        botSummaries={{
+          'bot-alpha': makeSummary('bot-alpha'),
+          'bot-beta': makeSummary('bot-beta'),
+        }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 1. 急件抽屉长按归属 Beta 的任务 → 关闭抽屉并跳 Beta 助手对话页挂载引用
+    fireEvent.click(screen.getByTestId('mobile-open-urgent-inbox-btn'))
+    const urgentCard = await screen.findByTestId('mobile-urgent-chat-task-beta-urgent')
+    vi.useFakeTimers()
+    try {
+      fireEvent.touchStart(urgentCard, { touches: [{ clientX: 100, clientY: 160 }] })
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 20)
+      })
+      fireEvent.touchEnd(urgentCard)
+      fireEvent.click(urgentCard)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('Beta 巡检')
+    expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('巡检告警待审批')
+
+    // 2. 返回首页进入「节点 → 项目详情」长按无归属对话 → 兜底跳 Alpha（starhive）挂载引用
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
+    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    fireEvent.click(screen.getByTestId('mobile-device-project-dev-1-starhive'))
+    const projChatCard = await screen.findByTestId('mobile-project-chat-task-manual-proj')
+    vi.useFakeTimers()
+    try {
+      fireEvent.touchStart(projChatCard, { touches: [{ clientX: 100, clientY: 160 }] })
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_DELAY_MS + 20)
+      })
+      fireEvent.touchEnd(projChatCard)
+      fireEvent.click(projChatCard)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('Alpha 助手')
+    expect(screen.getByTestId('mobile-bot-reply-bar')).toHaveTextContent('项目无主手工对话')
   })
 })

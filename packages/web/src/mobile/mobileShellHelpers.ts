@@ -8,12 +8,14 @@ import {
   type BotKind,
   type ChatSummary,
   type DeviceSummary,
+  type HostAgentReplyContext,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
 
 import {
+  buildTaskReplyContext,
   classifyConfirmationQuickAction,
   type ConfirmationQuickAction,
 } from '../components/hostAgent/HostAgentConfirmationActions'
@@ -404,4 +406,51 @@ export function resolveMobileTaskRoute(params: {
       updatedAt: nowIso,
     },
   }
+}
+
+/**
+ * 解析移动端任务卡片的归属 Bot（用于急件抽屉 / 项目详情跨入口长按引用跳转）：
+ * - 优先匹配活跃（未归档）Scenario Bot；
+ * - 无主手动任务或独立 Mission 兜底返回活跃 Starhive Bot ID（默认 `bot:starhive`）。
+ */
+export function resolveMobileTaskOwnerBotId(
+  chat: Pick<ChatSummary, 'orchestrator'>,
+  bots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
+): string {
+  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(bots)
+  for (const bot of bots) {
+    if (bot.archived === true || isStarhiveBot(bot)) continue
+    if (isMobileChatOwnedByBot(chat, bot.id, bot.kind, activeScenarioBotIds)) {
+      return bot.id
+    }
+  }
+  const starhive = bots.find(b => b.archived !== true && isStarhiveBot(b))
+  return starhive?.id ?? STARHIVE_BOT_ID
+}
+
+/** 从移动端任务卡片（ChatSummary / Digest）统一构造无伪造 seq 的引用回复上下文。 */
+export function buildMobileChatReplyContext(params: {
+  chat: Pick<ChatSummary, 'chatId' | 'title' | 'engine' | 'cwd' | 'projectPath'>
+  device?: Pick<DeviceSummary, 'deviceId' | 'hostname'>
+  deviceId?: string
+  confirmation?: HostAgentTaskConfirmation
+  blockedSummary?: string
+  branch?: string
+  titleOverride?: string
+}): HostAgentReplyContext {
+  const { chat, device, deviceId, confirmation, blockedSummary, branch, titleOverride } = params
+  const title = titleOverride?.trim() || chat.title?.trim() || `${chat.engine} 对话`
+  const resolvedDeviceId = device?.deviceId ?? deviceId
+  return buildTaskReplyContext(
+    {
+      chatId: chat.chatId,
+      title,
+      projectPath: chat.projectPath ?? chat.cwd,
+      ...(branch !== undefined ? { branch } : {}),
+      ...(resolvedDeviceId !== undefined ? { deviceId: resolvedDeviceId } : {}),
+      ...(device?.hostname !== undefined ? { deviceHostname: device.hostname } : {}),
+      ...(blockedSummary !== undefined ? { blockedSummary } : {}),
+    },
+    confirmation,
+  )
 }
