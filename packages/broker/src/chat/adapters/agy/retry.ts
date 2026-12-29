@@ -1,5 +1,3 @@
-import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
-
 import {
   errorMessageOf,
   isPermanentErrorMessage,
@@ -37,7 +35,7 @@ export function isAgyColdStartModelWarning(warning: string): boolean {
   return AGY_COLD_START_MODEL_WARNING_PATTERN.test(warning.trim())
 }
 
-/** 握手初始化阶段决定是否需要显式调用 `session/set_model` 及目标模型。 */
+/** 握手初始化阶段决定是否需要显式调用 `session/set_model` 及目标模型（零静态默认模型硬编码，默认沿用 agy 探活返回的 currentModelId）。 */
 export function selectInitialAgyModel(input: {
   requestedModel: string | undefined
   isNewSession: boolean
@@ -45,15 +43,12 @@ export function selectInitialAgyModel(input: {
   currentModel: string | undefined
 }): string | undefined {
   if (input.requestedModel !== undefined) return input.requestedModel
-  const hasDefault = input.models.some(entry => entry.id === DEFAULT_AGY_MODEL)
-  if (input.isNewSession && hasDefault) return DEFAULT_AGY_MODEL
-  if (input.currentModel === undefined && input.models.length > 0) {
-    return hasDefault ? DEFAULT_AGY_MODEL : input.models[0]!.id
-  }
+  if (input.currentModel !== undefined) return undefined
+  if (input.models.length > 0) return input.models[0]!.id
   return undefined
 }
 
-/** 计算冷启动重试 `beforeSend` 阶段需尝试绑定的候选模型列表（未指定模型时第 1 次保留本机默认，第 2 次起自愈绑定）。 */
+/** 计算冷启动重试 `beforeSend` 阶段需尝试绑定的候选模型列表（未指定模型时第 1 次保留本机默认，第 2 次起回退目录首个模型）。 */
 export function selectColdStartRetryModels(input: {
   requestedModel: string | undefined
   currentModel: string | undefined
@@ -64,12 +59,8 @@ export function selectColdStartRetryModels(input: {
     return input.requestedModel === input.currentModel ? [] : [input.requestedModel]
   }
   if (input.currentModel !== undefined || input.attempt < 2) return []
-  const candidates: string[] = [DEFAULT_AGY_MODEL]
   const firstCatalogModel = input.models[0]?.id
-  if (firstCatalogModel !== undefined && firstCatalogModel !== DEFAULT_AGY_MODEL) {
-    candidates.push(firstCatalogModel)
-  }
-  return candidates
+  return firstCatalogModel !== undefined ? [firstCatalogModel] : []
 }
 
 /** 在冷启动重试派发前尝试按候选顺序绑定模型（失败静默降级至下一候选或下一轮退避）。 */

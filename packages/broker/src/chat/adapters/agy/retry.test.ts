@@ -1,4 +1,3 @@
-import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -246,19 +245,19 @@ describe('agy 模型占位值过滤与冷启动绑定策略', () => {
     expect(
       selectInitialAgyModel({
         requestedModel: undefined,
-        isNewSession: false,
-        models: [{ id: 'm-high' }, { id: DEFAULT_AGY_MODEL }],
-        currentModel: undefined,
-      }),
-    ).toBe(DEFAULT_AGY_MODEL)
-    expect(
-      selectInitialAgyModel({
-        requestedModel: undefined,
-        isNewSession: false,
-        models: [{ id: 'm-high' }, { id: DEFAULT_AGY_MODEL }],
-        currentModel: 'm-high',
+        isNewSession: true,
+        models: [{ id: 'm-high' }, { id: 'm-low' }],
+        currentModel: 'm-low',
       }),
     ).toBeUndefined()
+    expect(
+      selectInitialAgyModel({
+        requestedModel: 'm-high',
+        isNewSession: false,
+        models: [{ id: 'm-high' }, { id: 'm-low' }],
+        currentModel: 'm-low',
+      }),
+    ).toBe('m-high')
 
     expect(
       selectColdStartRetryModels({
@@ -275,7 +274,7 @@ describe('agy 模型占位值过滤与冷启动绑定策略', () => {
         models: [],
         attempt: 2,
       }),
-    ).toEqual([DEFAULT_AGY_MODEL])
+    ).toEqual([])
     expect(
       selectColdStartRetryModels({
         requestedModel: undefined,
@@ -283,7 +282,7 @@ describe('agy 模型占位值过滤与冷启动绑定策略', () => {
         models: [{ id: 'm-high' }],
         attempt: 2,
       }),
-    ).toEqual([DEFAULT_AGY_MODEL, 'm-high'])
+    ).toEqual(['m-high'])
     expect(
       selectColdStartRetryModels({
         requestedModel: 'custom-model',
