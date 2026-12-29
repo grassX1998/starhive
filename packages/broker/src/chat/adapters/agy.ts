@@ -51,6 +51,7 @@ import {
   type AgySessionOpsHost,
 } from './agy/sessionOps.js'
 import { AgyToolTracker } from './agy/tools.js'
+import { AgyWakeupController } from './agy/wakeup.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
@@ -75,6 +76,7 @@ export interface AgyAdapterOptions {
   turnRetryDelaysMs?: readonly number[]
   turnRetryBudget?: TransientTurnRetryBudgetOptions
   coldStartRetryDelaysMs?: readonly number[]
+  wakeupIdleMs?: number
 }
 
 class AgyEngineAdapter implements EngineAdapter {
@@ -85,6 +87,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private readonly sessionInitTimeoutMs: number
   private readonly interruptTimeoutMs: number
   private readonly tools: AgyToolTracker
+  private readonly wakeup: AgyWakeupController
   private readonly interactions = new AgyInteractionStore({
     getMode: () => this.mode,
     getSessionId: () => this.sessionId,
@@ -150,6 +153,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
     this.tools = new AgyToolTracker(options.subagentPollMs)
+    this.wakeup = new AgyWakeupController(options.wakeupIdleMs)
     this.turnRetryBudget = new TransientTurnRetryBudget(options.turnRetryBudget)
   }
 
@@ -226,26 +230,18 @@ class AgyEngineAdapter implements EngineAdapter {
   }
 
   private async dispatchSend(payload: SendPayload): Promise<void> {
+    if (this.active !== null && this.active.syntheticWakeup && payload.delivery === undefined) {
+      this.finishTurn(this.active, this.active.promptGen, { stopReason: 'end_turn' }, undefined)
+    }
     if (this.active !== null) {
-      if (payload.delivery === undefined) {
-        throw new Error('agy adapter already has an active turn')
-      }
-      if (payload.delivery === 'steer') {
-        await this.steerActiveTurn(payload)
-        return
-      }
+      if (payload.delivery === undefined) throw new Error('agy adapter already has an active turn')
+      if (payload.delivery === 'steer') { await this.steerActiveTurn(payload); return }
       this.pendingQueue.enqueue(payload)
       this.autoDrainPaused = false
-      if (payload.delivery === 'interrupt') {
-        this.interruptingForSend = true
-        this.emitQueue()
-        this.cancelActiveTurn()
-        return
-      }
+      if (payload.delivery === 'interrupt') { this.interruptingForSend = true; this.emitQueue(); this.cancelActiveTurn(); return }
       this.emitQueue()
       return
     }
-
     this.autoDrainPaused = false
     await this.startTurn(payload)
   }
@@ -301,6 +297,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.closed = true
     this.closing = true
     this.clearInterruptTimer()
+    this.wakeup.clearTimer()
     this.active?.retryAbort?.abort()
     this.abortCleanup?.()
     this.abortCleanup = null
@@ -323,6 +320,12 @@ class AgyEngineAdapter implements EngineAdapter {
   private cancelActiveTurn(): void {
     if (this.sessionId === undefined || this.active === null) return
     this.interactions.cancelPermissions()
+    this.wakeup.clearTimer()
+    if (this.active.syntheticWakeup) {
+      this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })
+      this.finishTurn(this.active, this.active.promptGen, { stopReason: 'cancelled' }, undefined)
+      return
+    }
     if (this.active.retryAbort !== undefined) {
       this.active.retryAbort.abort()
       delete this.active.retryAbort
@@ -337,8 +340,7 @@ class AgyEngineAdapter implements EngineAdapter {
 
   private clearInterruptTimer(): void {
     if (this.interruptTimer === null) return
-    clearTimeout(this.interruptTimer)
-    this.interruptTimer = null
+    clearTimeout(this.interruptTimer); this.interruptTimer = null
   }
 
   private armInterruptTimer(turn: ActiveTurn, promptGen: number): void {
@@ -408,6 +410,8 @@ class AgyEngineAdapter implements EngineAdapter {
 
     const turn = this.active
     this.clearInterruptTimer()
+    this.wakeup.clearTimer()
+    delete turn.syntheticWakeup
     if (turn.retryAbort !== undefined) {
       turn.retryAbort.abort()
       delete turn.retryAbort
@@ -534,6 +538,7 @@ class AgyEngineAdapter implements EngineAdapter {
     if (this.exitEmitted) return
     this.exitEmitted = true
     this.clearInterruptTimer()
+    this.wakeup.clearTimer()
     this.active?.retryAbort?.abort()
     this.rpc.markClosed()
     this.rpc.rejectAll(new Error('agy engine exited'))
@@ -563,6 +568,8 @@ class AgyEngineAdapter implements EngineAdapter {
       tools: this.tools,
       interactions: this.interactions,
       pendingQueue: this.pendingQueue,
+      wakeup: this.wakeup,
+      nextTurnId: () => `turn-${++this.turnCounter}`,
       getSessionId: () => this.sessionId,
       setSessionId: sessionId => { this.sessionId = sessionId },
       getMode: () => this.mode,

@@ -222,6 +222,34 @@ rl.on('line', function (line) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
     }
+    if (text.indexOf('wakeup-stream') >= 0) {
+      chunk('agent_message_chunk', 'initial-done')
+      endTurn(message.id)
+      setTimeout(() => {
+        chunk('agent_thought_chunk', 'wake-think')
+        tool('tool_call', 'wake_cmd_1', {
+          name: 'run_command',
+          kind: 'execute',
+          status: 'in_progress',
+          title: 'Run wake check',
+          rawInput: { CommandLine: 'echo wake' },
+        })
+        setTimeout(() => {
+          tool('tool_call_update', 'wake_cmd_1', { status: 'completed', rawOutput: { output: 'wake', exit_code: 0 } })
+          chunk('agent_message_chunk', 'wakeup ')
+          chunk('agent_message_chunk', 'persisted')
+        }, 120)
+      }, 30)
+      return
+    }
+    if (text.indexOf('wakeup-slow') >= 0) {
+      chunk('agent_message_chunk', 'initial-slow')
+      endTurn(message.id)
+      setTimeout(() => {
+        chunk('agent_message_chunk', 'partial-wakeup')
+      }, 20)
+      return
+    }
     if (text.indexOf('leak-events') >= 0) {
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think ' + secret } })
       update({
@@ -2050,5 +2078,65 @@ describe('agy 引擎适配器', () => {
     const q = findEvent(events, 'question')
     expect(q?.questions[0]?.question).toBe('use [REDACTED]?')
     expect(q?.questions[0]?.options[0]?.label).toBe('opt [REDACTED]')
+  })
+
+  it('active===null 收到后台唤醒 session/update 自动开启合成 Wakeup Turn 并完整收尾，且支持 send/interrupt 平滑衔接', async () => {
+    // 1. 后台唤醒流式思考 + 顶层工具（耗时超过 wakeupIdleMs）+ 文本分片 → 完整发出 turn_started/text_delta/assistant_message/turn_finished
+    const ctx = await newFakeContext()
+    const adapter = await startAdapter(ctx, { adapterOptions: { wakeupIdleMs: 60 } })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'wakeup-stream' })
+    const firstTurn = await cursor.until('turn_finished')
+    expect(findEvent(firstTurn, 'assistant_message')?.text).toBe('initial-done')
+
+    const wakeTurn = await cursor.until('turn_finished')
+    expect(findEvent(wakeTurn, 'turn_started')?.turnId).toMatch(/^turn-\d+$/)
+    expect(findEvent(wakeTurn, 'reasoning_delta')?.text).toBe('wake-think')
+    expect(filterEvents(wakeTurn, 'tool_call').map(t => `${t.id}:${t.status}`)).toEqual([
+      'wake_cmd_1:running',
+      'wake_cmd_1:succeeded',
+    ])
+    expect(filterEvents(wakeTurn, 'text_delta').map(d => d.text).join('')).toBe('wakeup persisted')
+    expect(findEvent(wakeTurn, 'assistant_message')?.text).toBe('wakeup persisted')
+    expect(findEvent(wakeTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
+
+    // 2. 合成 Wakeup Turn 进行中收到普通 send：先结算已有唤醒文本再启动新 Turn，不报 already has an active turn
+    const sendCtx = await newFakeContext()
+    const sendAdapter = await startAdapter(sendCtx, { adapterOptions: { wakeupIdleMs: 2_000 } })
+    const sendCursor = eventCursor(sendAdapter)
+    await sendCursor.until('catalog')
+
+    await sendAdapter.send({ text: 'wakeup-slow' })
+    await sendCursor.until('turn_finished')
+    await sendCursor.until('text_delta')
+    await sendAdapter.send({ text: 'steer-done' })
+    const settledWake = await sendCursor.until('turn_finished')
+    expect(findEvent(settledWake, 'assistant_message')?.text).toBe('partial-wakeup')
+    expect(findEvent(settledWake, 'turn_finished')).toMatchObject({ state: 'completed' })
+    const nextTurn = await sendCursor.until('turn_finished')
+    expect(findEvent(nextTurn, 'assistant_message')?.text).toBe('steered-ok')
+    expect(findEvent(nextTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
+
+    // 3. 合成 Wakeup Turn 进行中收到 interrupt：立即发送 session/cancel 并收尾 interrupted，不超时杀进程
+    const intCtx = await newFakeContext()
+    const intAdapter = await startAdapter(intCtx, {
+      adapterOptions: { wakeupIdleMs: 2_000, interruptTimeoutMs: 500 },
+    })
+    const intCursor = eventCursor(intAdapter)
+    await intCursor.until('catalog')
+
+    await intAdapter.send({ text: 'wakeup-slow' })
+    await intCursor.until('turn_finished')
+    await intCursor.until('text_delta')
+    await intAdapter.interrupt()
+    const interrupted = await intCursor.until('turn_finished')
+    expect(findEvent(interrupted, 'assistant_message')?.text).toBe('partial-wakeup')
+    expect(findEvent(interrupted, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
   })
 })

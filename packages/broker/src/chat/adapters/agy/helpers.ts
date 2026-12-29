@@ -117,6 +117,8 @@ export interface ActiveTurn {
   promptGen: number
   /** 本轮已触发的自动重试/续跑次数。 */
   autoRetryCount: number
+  /** 是否为 agy 后台 Reactive Wakeup 触发的合成 Turn（无对应 session/prompt 请求）。 */
+  syntheticWakeup?: boolean
   /** 自动续跑退避等待中的取消控制器；interrupt / steer / close 时立即中止。 */
   retryAbort?: AbortController
   /** steer 写入窗口内，旧世代若抢先结算则暂存结果，写入失败回退时补发收尾。 */
