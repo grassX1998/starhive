@@ -6,6 +6,7 @@ import {
   TmuxSessionNotFoundError,
   type TmuxManager,
 } from '../tmux.js'
+import { buildAgentHostGuardrailEnv } from './host/helpers.js'
 
 /** broker 侧拉起 agent-host 的抽象；测试注入进程内实现。 */
 export interface AgentHostLaunchInput {
@@ -30,6 +31,8 @@ export interface TmuxAgentHostLauncherOptions {
   nodePath?: string
   /** 覆盖 main.mjs 路径（默认 `<root>/current/main.mjs`）。 */
   entryPath?: string
+  /** 覆盖宿主环境变量（默认 `process.env`），用于默认资源护栏合并。 */
+  env?: NodeJS.ProcessEnv
   logger?: Logger
 }
 
@@ -54,6 +57,7 @@ export function createTmuxAgentHostLauncher(
       name,
       cwd: input.cwd,
       kind: INTERNAL_SESSION_KIND,
+      env: buildAgentHostGuardrailEnv(options.env),
       command: [nodePath, entryFor(input.root), 'agent-host', input.chatId, '--root', input.root],
     })
     options.logger?.info(`agent-host started in tmux session ${name}`)
