@@ -84,6 +84,7 @@ export interface UnifiedChatController {
 
 /** 缓存的 Host Agent 会话快照（供 SWR 秒开与跨视图共享）。 */
 export interface CachedHostAgentSnapshot {
+  ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
   models: HostAgentModelOption[]

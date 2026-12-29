@@ -22,6 +22,7 @@ import type { HostAgentSessionState } from '../components/hostAgent/useHostAgent
 import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI } from '../copy'
 import type { ClientBridge } from '../lib/clientBridge'
+import { getAdaptedBotId } from '../chatCore'
 import type { BotAdaptedConnection } from '../components/bot/botConnectionAdapter'
 import { buildMobileBotConfirmationActions } from './MobileBotChatPane'
 import { classifyHostAttentionBatchAction } from './mobileShellHelpers'
@@ -30,6 +31,7 @@ export interface UseMobileBotDecisionsParams {
   connection: UiConnection | null
   adaptedConn: BotAdaptedConnection | null
   hostDeviceId: string
+  resolvedBotId?: string
   scope: HostAgentScope
   online: boolean
   canWrite: boolean
@@ -56,6 +58,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
     connection,
     adaptedConn,
     hostDeviceId,
+    resolvedBotId,
     scope,
     online,
     canWrite,
@@ -204,14 +207,16 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       const quick = classifyConfirmationQuickAction(item)
       if (quick.kind !== 'explicit') return
       const originScopeKey = activeScopeKeyRef.current
+      const originConn = adaptedConn
+      const originBotId = resolvedBotId ?? getAdaptedBotId(originConn)
       setConfirmBusy(true)
       setConfirmingItemId(item.id)
       pinToBottom()
       try {
         const opts = buildQuickQueueSendOptions(session.queueSupported)
         const replyTo = buildConfirmationReplyContext(item)
-        const res = await adaptedConn.hostAgent.send(hostDeviceId, scope, quick.prompt, undefined, replyTo, opts)
-        session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: quick.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
+        const res = await originConn.hostAgent.send(hostDeviceId, scope, quick.prompt, undefined, replyTo, opts)
+        session.recordSendReceipt?.({ connection: originConn, scopeKey: originScopeKey, ...(originBotId !== undefined ? { resolvedBotId: originBotId } : {}), text: quick.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
         if (activeScopeKeyRef.current !== originScopeKey) return
         const isQueued = res?.outcome === 'queued'
         if (isQueued && opts !== undefined) {
@@ -242,6 +247,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       onToast,
       pinToBottom,
       queuedConfirmations,
+      resolvedBotId,
       scope,
       session,
     ],
@@ -257,6 +263,8 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       return
     }
     const originScopeKey = activeScopeKeyRef.current
+    const originConn = adaptedConn
+    const originBotId = resolvedBotId ?? getAdaptedBotId(originConn)
     setConfirmBusy(true)
     try {
       const outcomes: (HostAgentSendOutcome | undefined)[] = []
@@ -264,8 +272,8 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         if (activeScopeKeyRef.current !== originScopeKey) return
         const opts = buildQuickQueueSendOptions(session.queueSupported)
         const replyTo = buildConfirmationReplyContext(item)
-        const res = await adaptedConn.hostAgent.send(hostDeviceId, scope, action.prompt, undefined, replyTo, opts)
-        session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: action.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
+        const res = await originConn.hostAgent.send(hostDeviceId, scope, action.prompt, undefined, replyTo, opts)
+        session.recordSendReceipt?.({ connection: originConn, scopeKey: originScopeKey, ...(originBotId !== undefined ? { resolvedBotId: originBotId } : {}), text: action.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
         outcomes.push(res?.outcome)
         if (activeScopeKeyRef.current === originScopeKey && res?.outcome === 'queued' && opts !== undefined) {
           queuedConfirmations.markQueued(item.id, opts.clientMessageId)
@@ -294,6 +302,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
     hostDeviceId,
     onToast,
     queuedConfirmations,
+    resolvedBotId,
     scope,
     session,
   ])
@@ -332,9 +341,11 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         onToast,
         sendConfirm: async (prompt, replyTo) => {
           const originScopeKey = activeScopeKeyRef.current
+          const originConn = adaptedConn!
+          const originBotId = resolvedBotId ?? getAdaptedBotId(originConn)
           const opts = buildQuickQueueSendOptions(session.queueSupported)
-          const res = await adaptedConn!.hostAgent.send(hostDeviceId, scope, prompt, undefined, replyTo, opts)
-          session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
+          const res = await originConn.hostAgent.send(hostDeviceId, scope, prompt, undefined, replyTo, opts)
+          session.recordSendReceipt?.({ connection: originConn, scopeKey: originScopeKey, ...(originBotId !== undefined ? { resolvedBotId: originBotId } : {}), text: prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
           if (res?.outcome === 'queued') {
             if (opts !== undefined && replyTo.confirmationId !== undefined) {
               queuedConfirmations.markQueued(replyTo.confirmationId, opts.clientMessageId)
@@ -360,9 +371,10 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       openChatPane,
       pinToBottom,
       queuedConfirmations,
+      resolvedBotId,
       scope,
       sending,
-      session.queueSupported,
+      session,
       setDraft,
       setSending,
       startReply,

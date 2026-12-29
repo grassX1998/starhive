@@ -345,6 +345,7 @@ export class PersistentCacheStore {
   }
 
   async writeHostAgentSnapshot(scopeKey: string, input: HostAgentSnapshotInput): Promise<void> {
+    this.cancelScheduledHostAgentWrite(scopeKey)
     if (input.summary === null && input.entries.length === 0) return
     const workspaceId = await this.resolveWorkspaceId()
     if (workspaceId === null) return
@@ -358,6 +359,7 @@ export class PersistentCacheStore {
       key: this.hostAgentKey(workspaceId, scopeKey),
       workspaceId,
       scopeKey,
+      ...(input.ownerBotId !== undefined && input.ownerBotId !== '' ? { ownerBotId: input.ownerBotId } : {}),
       summary: input.summary,
       board: input.board,
       ...(input.crons !== undefined ? { crons: [...input.crons] } : {}),
@@ -367,7 +369,6 @@ export class PersistentCacheStore {
       lastSeq,
       contextStartSeq,
       hasMore: input.hasMore || input.entries.length > MAX_HOST_AGENT_ENTRIES,
-      ...(input.queue !== undefined ? { queue: [...input.queue] } : {}),
       ...(input.queueSupported !== undefined ? { queueSupported: input.queueSupported } : {}),
       updatedAt: ts,
       accessedAt: ts,

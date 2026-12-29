@@ -17,6 +17,10 @@ import {
   writeCachedHostAgent,
 } from '../chatCore'
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
+import {
+  isHostAgentEntriesHealthy,
+  recordHostAgentSendReceipt,
+} from '../components/hostAgent/hostAgentSessionHelpers'
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
 import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
@@ -169,6 +173,7 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 10 })
     await store.setActiveWorkspaceId('ws-cold')
     await store.writeHostAgentSnapshot('bot:bot:starhive', {
+      ownerBotId: 'bot:starhive',
       summary: makeSummary('bot:starhive', 2, 0),
       board: null,
       crons: [],
@@ -315,7 +320,7 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
             await new Promise<void>(resolve => { releaseBetaFirst = resolve })
           }
           // 若前端被污染而传了 fromSeq=10，beta（lastSeq=3）将返回空增量
-          const entries = fromSeq !== undefined && fromSeq >= 3 ? [] : [makeEntry(1, 'beta-1'), makeEntry(3, 'beta-3')]
+          const entries = fromSeq !== undefined && fromSeq >= 3 ? [] : [makeEntry(2, 'beta-2'), makeEntry(3, 'beta-3')]
           return { summary: makeSummary(botId, 3), entries }
         }
         return { summary: makeSummary(botId, 1), entries: [makeEntry(1, 'gamma-1')] }
@@ -352,7 +357,7 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
 
     rerender({ botId: 'bot:beta' })
     releaseBetaFirst()
-    await waitFor(() => expect(result.current.entries.map(e => entryText(e))).toEqual(['beta-1', 'beta-3']))
+    await waitFor(() => expect(result.current.entries.map(e => entryText(e))).toEqual(['beta-2', 'beta-3']))
     // 断言对 bot:beta 的每次 subscribe 从未携带 alpha 的 lastSeq=10
     const betaSubCalls = subscribeSpy.mock.calls.filter(([id]) => id === 'bot:beta')
     expect(betaSubCalls.length).toBeGreaterThanOrEqual(2)
@@ -449,9 +454,17 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     })
     expect(flowsHook.result.current.flows.map(f => f.id)).toEqual(['flow-b'])
 
-    // 验证 useMobileBotDecisions 切 Bot 重置 busy 且旧回调不触发新 Bot reloadAll
+    // 验证 useMobileBotDecisions 切 Bot 重置 busy、旧回调不触发新 Bot reloadAll，且确认发送显式透传 origin resolvedBotId
     const reloadA = vi.fn(async () => undefined)
     const reloadB = vi.fn(async () => undefined)
+    const recordSendReceiptSpy = vi.fn()
+    let resolveConfirmSend: (v: { hostId: string; acceptedSeq: number }) => void = () => undefined
+    const adaptedConnA = {
+      ...conn,
+      hostAgent: {
+        send: vi.fn(() => new Promise<{ hostId: string; acceptedSeq: number }>(r => { resolveConfirmSend = r })),
+      },
+    } as unknown as import('../components/bot/botConnectionAdapter').BotAdaptedConnection
     const makeSession = (scopeKey: string, reloadAll: () => Promise<void>) =>
       ({
         scopeKey,
@@ -459,14 +472,16 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
         queue: [],
         queueSupported: true,
         reloadAll,
+        recordSendReceipt: recordSendReceiptSpy,
       }) as unknown as Parameters<typeof useMobileBotDecisions>[0]['session']
 
     const decHook = renderHook(
-      ({ scopeKey, reloadAll }) =>
+      ({ scopeKey, resolvedBotId, reloadAll }) =>
         useMobileBotDecisions({
           connection: conn,
-          adaptedConn: conn as unknown as import('../components/bot/botConnectionAdapter').BotAdaptedConnection,
+          adaptedConn: adaptedConnA,
           hostDeviceId: 'dev-1',
+          resolvedBotId,
           scope: DEVICE_SCOPE,
           online: true,
           canWrite: true,
@@ -482,10 +497,11 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
           focusComposer: vi.fn(),
           onToast: vi.fn(),
         }),
-      { initialProps: { scopeKey: 'bot:bot:a', reloadAll: reloadA } },
+      { initialProps: { scopeKey: 'bot:bot:a', resolvedBotId: 'bot:a', reloadAll: reloadA } },
     )
 
     let approvePromise: Promise<void> | undefined
+    let confirmPromise: Promise<void> | undefined
     act(() => {
       approvePromise = decHook.result.current.handleApproveDecision(
         {
@@ -499,17 +515,32 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
         },
         'once',
       )
+      confirmPromise = decHook.result.current.handleConfirmSingle({
+        id: 'conf-1',
+        taskRef: { chatId: 't1', title: '任务1', projectPath: '/p' },
+        category: 'plan_approval',
+        state: 'pending',
+        summary: '请确认',
+        recommendedAction: { label: '确认', prompt: '确认执行' },
+        createdAt: '2026-12-29T00:00:00.000Z',
+        updatedAt: '2026-12-29T00:00:00.000Z',
+      })
     })
     expect(decHook.result.current.busyDecisionKey).toBe('c1:r1')
 
-    decHook.rerender({ scopeKey: 'bot:bot:b', reloadAll: reloadB })
+    decHook.rerender({ scopeKey: 'bot:bot:b', resolvedBotId: 'bot:b', reloadAll: reloadB })
     expect(decHook.result.current.busyDecisionKey).toBeNull()
 
     await act(async () => {
       resolveApproveA()
+      resolveConfirmSend({ hostId: 'bot:a', acceptedSeq: 4 })
       await approvePromise
+      await confirmPromise
     })
     expect(reloadB).not.toHaveBeenCalled()
+    expect(recordSendReceiptSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ scopeKey: 'bot:bot:a', resolvedBotId: 'bot:a' }),
+    )
   })
 
   it('发送消息拿到 acceptedSeq/queued 回执时即便已切 Bot 卸载也直写原 Bot SWR+IDB，且冷启动水合恢复 queue 与卸载 flush', async () => {
@@ -567,19 +598,22 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
 
     // 内存 SWR 立即包含刚发的消息（seq=3）和排队消息
     const memSnap = readCachedHostAgent(conn, 'bot:bot:alpha')
+    expect(memSnap?.ownerBotId).toBe('bot:alpha')
     expect(memSnap?.entries.map(e => e.seq)).toEqual([1, 2, 3])
     expect(entryText(memSnap?.entries[2])).toBe('刚发的用户消息')
     expect(memSnap?.queue?.map(q => q.clientMessageId)).toEqual(['cm-queued-1'])
 
-    // 等待 IDB 写入完成，然后清空内存 SWR 模拟冷启动，验证 IDB 水合恢复用户消息与 queue
+    // 等待 IDB 写入完成，IDB 仅持久化连续消息与 queueSupported，不持久化瞬态 queue 防止僵尸队列卡底
     await waitFor(async () => {
       const idbSnap = await store.readHostAgentSnapshot('bot:bot:alpha')
+      expect(idbSnap?.ownerBotId).toBe('bot:alpha')
       expect(idbSnap?.entries.map(e => e.seq)).toEqual([1, 2, 3])
-      expect(idbSnap?.queue?.map(q => q.clientMessageId)).toEqual(['cm-queued-1'])
+      expect(idbSnap?.queueSupported).toBe(true)
+      expect((idbSnap as unknown as Record<string, unknown>)?.queue).toBeUndefined()
     })
 
     clearAllInMemoryChatCaches()
-    // 慢网络（subscribe 挂起），验证冷启动从 IDB 直接回显刚发的用户消息与排队条
+    // 慢网络（subscribe 挂起），验证冷启动从 IDB 直接回显刚发的用户消息且不恢复瞬态僵尸 queue
     const slowConn = {
       ...conn,
       bot: {
@@ -602,7 +636,7 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     await waitFor(() => expect(coldHook.result.current.entries.map(e => e.seq)).toEqual([1, 2, 3]))
     expect(entryText(coldHook.result.current.entries[2])).toBe('刚发的用户消息')
     expect(coldHook.result.current.queueSupported).toBe(true)
-    expect(coldHook.result.current.queue.map(q => q.preview)).toEqual(['排队中的补充消息'])
+    expect(coldHook.result.current.queue).toEqual([])
   })
 
   it('切 Bot 时在途 subscribe 尚未返回即刻触发 unsubscribe，且 WS 断线重连后携带 fromSeq 补齐不丢消息', async () => {
@@ -676,5 +710,237 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     })
     await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([1, 2]))
     expect(subscribeSpy).toHaveBeenLastCalledWith('bot:beta', 1)
+  })
+
+  it('复现同款脏缓存（summary.hostId 洗白为本 Bot、lastSeq=460 但 entries=[2601..2660]）与缺 ownerBotId 均自动清空并以权威尾页自愈', async () => {
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 10 })
+    await store.setActiveWorkspaceId('ws-wash-heal')
+    const dirtyGluttonous = Array.from({ length: 60 }, (_, i) => makeEntry(2601 + i, `gluttonous-${2601 + i}`))
+    // 场景 1：与截图完全一致的“summary 洗白”脏快照
+    await store.writeHostAgentSnapshot('bot:bot:scn_infra_ops', {
+      ownerBotId: 'bot:scn_infra_ops',
+      summary: makeSummary('bot:scn_infra_ops', 460),
+      board: null,
+      models: [],
+      entries: dirtyGluttonous,
+      hasMore: true,
+    })
+    // 场景 2：缺少 ownerBotId 的 v2 快照也必须拦截自愈
+    await store.writeHostAgentSnapshot('bot:bot:scn_no_owner', {
+      summary: makeSummary('bot:scn_no_owner', 2),
+      board: null,
+      models: [],
+      entries: [makeEntry(1, 'legacy-1'), makeEntry(2, 'legacy-2')],
+      hasMore: false,
+    })
+    setPersistentCacheForTest(store)
+
+    const { conn, subscribeSpy } = makeMockBotConnection({
+      onSubscribe: async (botId, fromSeq) => {
+        if (botId === 'bot:scn_infra_ops') {
+          return {
+            summary: makeSummary(botId, 460),
+            entries:
+              fromSeq === undefined
+                ? [makeEntry(459, 'infra-real-459'), makeEntry(460, 'infra-real-460')]
+                : [],
+            hasMore: true,
+          }
+        }
+        return {
+          summary: makeSummary(botId, 2),
+          entries: fromSeq === undefined ? [makeEntry(1, 'fresh-1'), makeEntry(2, 'fresh-2')] : [],
+        }
+      },
+    })
+    // SWR 内存也同时被写入同款洗白脏缓存
+    writeCachedHostAgent(conn, 'bot:bot:scn_infra_ops', {
+      ownerBotId: 'bot:scn_infra_ops',
+      summary: makeSummary('bot:scn_infra_ops', 460),
+      board: null,
+      models: [],
+      entries: dirtyGluttonous,
+      hasMore: true,
+      memoryDraft: '',
+      projectMemories: {},
+      queue: [],
+      queueSupported: false,
+    })
+
+    const adaptedInfra = createBotConnectionAdapter(conn, 'bot:scn_infra_ops', 'dev-1')
+    const infraHook = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adaptedInfra,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:scn_infra_ops',
+        onToast: vi.fn(),
+      }),
+    )
+
+    expect(infraHook.result.current.entries).toEqual([])
+    await waitFor(() =>
+      expect(infraHook.result.current.entries.map(e => `${e.seq}:${entryText(e)}`)).toEqual([
+        '459:infra-real-459',
+        '460:infra-real-460',
+      ]),
+    )
+    expect(subscribeSpy).toHaveBeenCalledWith('bot:scn_infra_ops', undefined)
+    await waitFor(async () => {
+      const healed = await store.readHostAgentSnapshot('bot:bot:scn_infra_ops')
+      expect(healed?.entries.map(e => e.seq)).toEqual([459, 460])
+      expect(healed?.ownerBotId).toBe('bot:scn_infra_ops')
+    })
+
+    const adaptedNoOwner = createBotConnectionAdapter(conn, 'bot:scn_no_owner', 'dev-1')
+    const noOwnerHook = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adaptedNoOwner,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:scn_no_owner',
+        onToast: vi.fn(),
+      }),
+    )
+    await waitFor(() =>
+      expect(noOwnerHook.result.current.entries.map(e => entryText(e))).toEqual(['fresh-1', 'fresh-2']),
+    )
+    expect(subscribeSpy).toHaveBeenCalledWith('bot:scn_no_owner', undefined)
+  })
+
+  it('增量同步返回 hasMore=true 或实时 entry_appended 跳号时拒绝写入断层并自动拉齐，且 recordHostAgentSendReceipt 禁止冷写与跳号落盘', async () => {
+    expect(isHostAgentEntriesHealthy([makeEntry(1, 'a'), makeEntry(3, 'c')], { maxSeq: 3 })).toBe(false)
+    expect(isHostAgentEntriesHealthy([makeEntry(2601, 'g')], { maxSeq: 460 })).toBe(false)
+    expect(isHostAgentEntriesHealthy([makeEntry(459, 'a'), makeEntry(460, 'b')], { maxSeq: 460 })).toBe(true)
+
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 10 })
+    await store.setActiveWorkspaceId('ws-gap-heal')
+    setPersistentCacheForTest(store)
+
+    const listeners = new Set<(ev: ConnectionEvent) => void>()
+    let phase: 'init' | 'truncated_delta' | 'gap_reconcile' = 'init'
+    const emptyBoard = {
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      enabledCronsCount: 0,
+    }
+    const subscribeSpy = vi.fn(async (botId: string, fromSeq?: number) => {
+      if (phase === 'init') {
+        return {
+          hostId: botId,
+          summary: makeSummary(botId, 2),
+          board: emptyBoard,
+          entries: [makeEntry(1, 'm1'), makeEntry(2, 'm2')],
+          hasMore: false,
+        }
+      }
+      if (phase === 'truncated_delta') {
+        if (fromSeq !== undefined) {
+          // 模拟离线太久增量截断（hasMore=true）：应自动触发单次 full 尾页替换
+          return {
+            hostId: botId,
+            summary: makeSummary(botId, 250),
+            board: emptyBoard,
+            entries: [makeEntry(3, 'm3')],
+            hasMore: true,
+          }
+        }
+        return {
+          hostId: botId,
+          summary: makeSummary(botId, 250),
+          board: emptyBoard,
+          entries: [makeEntry(249, 'm249'), makeEntry(250, 'm250')],
+          hasMore: true,
+        }
+      }
+      return {
+        hostId: botId,
+        summary: makeSummary(botId, 252),
+        board: emptyBoard,
+        entries:
+          fromSeq === 250
+            ? [makeEntry(251, 'm251'), makeEntry(252, 'm252')]
+            : [makeEntry(249, 'm249'), makeEntry(250, 'm250'), makeEntry(251, 'm251'), makeEntry(252, 'm252')],
+        hasMore: fromSeq === undefined,
+      }
+    })
+    const conn = {
+      subscribe: (fn: (ev: ConnectionEvent) => void) => {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+      bot: {
+        subscribe: subscribeSpy,
+        unsubscribe: vi.fn(async () => ({})),
+        get: vi.fn(async (botId: string) => ({ summary: makeSummary(botId, 2), board: emptyBoard, models: [], memory: '' })),
+        listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
+      },
+    } as unknown as UiConnection
+
+    // 1. owned === undefined 时禁止 recordHostAgentSendReceipt 冷写覆盖 SWR/IDB
+    const coldReceipt = recordHostAgentSendReceipt({
+      connection: conn,
+      scopeKey: 'bot:bot:cold',
+      resolvedBotId: 'bot:cold',
+      text: 'cold-msg',
+      res: { hostId: 'bot:cold', acceptedSeq: 1 },
+    })
+    expect(coldReceipt.entry).toBeUndefined()
+    expect(coldReceipt.needsReload).toBe(true)
+    expect(readCachedHostAgent(conn, 'bot:bot:cold')).toBeUndefined()
+    expect(await store.readHostAgentSnapshot('bot:bot:cold')).toBeNull()
+
+    const adapted = createBotConnectionAdapter(conn, 'bot:ops', 'dev-1')
+    const { result } = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adapted,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:ops',
+        onToast: vi.fn(),
+      }),
+    )
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([1, 2]))
+
+    // 2. 跳号 acceptedSeq=5 不落盘断层
+    const gapReceipt = recordHostAgentSendReceipt({
+      connection: adapted,
+      scopeKey: 'bot:bot:ops',
+      resolvedBotId: 'bot:ops',
+      text: 'gap-msg',
+      res: { hostId: 'bot:ops', acceptedSeq: 5 },
+    })
+    expect(gapReceipt.entry).toBeUndefined()
+    expect(gapReceipt.needsReload).toBe(true)
+    expect(readCachedHostAgent(conn, 'bot:bot:ops')?.entries.map(e => e.seq)).toEqual([1, 2])
+
+    // 3. 增量同步返回 hasMore=true 时，自动清旧缓存并用 full 尾页 [249, 250] 替换
+    phase = 'truncated_delta'
+    await act(async () => {
+      await result.current.reloadAll({ clearStream: false })
+    })
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([249, 250]))
+    expect(subscribeSpy).toHaveBeenLastCalledWith('bot:ops', undefined)
+
+    // 4. 实时推送跳号 entry_appended(seq=252) 时不写入 [249, 250, 252] 断层，而是节流 reloadAll 拉齐 [249..252]
+    phase = 'gap_reconcile'
+    act(() => {
+      for (const fn of listeners) {
+        fn({
+          type: 'bot-event',
+          botId: 'bot:ops',
+          hostDeviceId: 'dev-1',
+          event: { type: 'entry_appended', entry: makeEntry(252, 'm252') },
+        })
+      }
+    })
+    expect(result.current.entries.map(e => e.seq)).toEqual([249, 250])
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([249, 250, 251, 252]))
   })
 })
