@@ -189,3 +189,9 @@ export function writeCachedHostAgent(
     MAX_HOST_AGENT_CACHE,
   )
 }
+
+export function deleteCachedHostAgent(connection: UiConnection | null, scopeKey: string): void {
+  const realConn = unwrapUiConnection(connection)
+  if (realConn === null) return
+  hostAgentCaches.get(realConn)?.delete(scopeKey)
+}

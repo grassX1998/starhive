@@ -234,11 +234,14 @@ export function useMobileBotFlows(params: {
   const { botId, connection, online, runAction, onToast } = params
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+  const flowsGenRef = useRef(0)
 
   const reloadFlows = useCallback(async () => {
+    const reqGen = ++flowsGenRef.current
     if (!online || connection?.bot?.listFlows === undefined) return
     try {
       const res = await connection.bot.listFlows(botId)
+      if (flowsGenRef.current !== reqGen) return
       setFlows(res.flows)
       setFlowRuns(res.recentRuns)
     } catch {
@@ -247,15 +250,20 @@ export function useMobileBotFlows(params: {
   }, [botId, connection, online])
 
   useEffect(() => {
+    flowsGenRef.current += 1
+    setFlows([])
+    setFlowRuns([])
     void reloadFlows()
-  }, [reloadFlows])
+  }, [botId, reloadFlows])
 
   const runFlowNow = useCallback(
     async (flowId: string): Promise<void> => {
       if (!online || connection?.bot?.runFlowNow === undefined) return
-      await runAction(async () => {
+      await runAction(async isStillCurrent => {
         const res = await connection.bot.runFlowNow(botId, flowId)
+        if (!isStillCurrent()) return
         await reloadFlows()
+        if (!isStillCurrent()) return
         onToast(
           res.accepted === false || res.run.status === 'skipped'
             ? (res.run.preflightReason ?? '自动化规则正在运行中，已跳过本次触发')

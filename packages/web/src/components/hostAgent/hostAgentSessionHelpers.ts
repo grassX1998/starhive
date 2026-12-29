@@ -48,6 +48,61 @@ export function scopeKeyOf(deviceId: string, scope: HostAgentScope, botId?: stri
     : `host:${deviceId}:project:${normalizeHostPath(scope.projectPath)}`
 }
 
+/** 校验快照摘要归属是否与当前 Bot 一致，拦截并自愈跨 Bot 污染缓存。 */
+export function isHostAgentSummaryOwnedByBot(
+  summary: HostAgentSummary | null | undefined,
+  resolvedBotId: string | undefined,
+): boolean {
+  if (resolvedBotId === undefined || resolvedBotId === '' || summary == null) return true
+  return summary.hostId === resolvedBotId
+}
+
+export function pickOwnedCachedSnapshot<T extends { summary: HostAgentSummary | null }>(
+  snap: T | undefined,
+  resolvedBotId: string | undefined,
+): { snapshot: T | undefined; stale: boolean } {
+  if (snap === undefined) return { snapshot: undefined, stale: false }
+  if (isHostAgentSummaryOwnedByBot(snap.summary, resolvedBotId)) return { snapshot: snap, stale: false }
+  return { snapshot: undefined, stale: true }
+}
+
+export function pickHostAgentSessionView<
+  TSnap extends {
+    summary: HostAgentSummary | null
+    board: HostAgentStateBoard | null
+    models: readonly unknown[]
+    entries: readonly HostAgentTranscriptEntry[]
+    hasMore: boolean
+    crons: readonly unknown[]
+    recentRuns: readonly unknown[]
+    triggers?: readonly TaskTriggerRecord[]
+    triggerRecentRuns?: readonly unknown[]
+    triggerTaskMeta?: Readonly<Record<string, unknown>>
+    memoryDraft: string
+    projectMemories: Readonly<Record<string, string>>
+    queue?: readonly unknown[]
+    queueSupported?: boolean
+  },
+>(sw: boolean, swr: Partial<TSnap> | undefined, live: TSnap): TSnap {
+  if (!sw) return live
+  return {
+    summary: swr?.summary ?? null,
+    board: swr?.board ?? null,
+    models: swr?.models ?? [],
+    entries: swr?.entries ?? [],
+    hasMore: swr?.hasMore ?? false,
+    crons: swr?.crons ?? [],
+    recentRuns: swr?.recentRuns ?? [],
+    triggers: swr?.triggers ?? [],
+    triggerRecentRuns: swr?.triggerRecentRuns ?? [],
+    triggerTaskMeta: swr?.triggerTaskMeta ?? {},
+    memoryDraft: swr?.memoryDraft ?? '',
+    projectMemories: swr?.projectMemories ?? {},
+    queue: swr?.queue ?? [],
+    queueSupported: swr?.queueSupported ?? false,
+  } as TSnap
+}
+
 export function mergeEntriesBySeq(
   prev: readonly HostAgentTranscriptEntry[],
   incoming: readonly HostAgentTranscriptEntry[],
