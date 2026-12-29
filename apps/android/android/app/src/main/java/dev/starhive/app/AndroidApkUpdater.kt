@@ -958,8 +958,17 @@ class AndroidApkUpdater(
      * Evaluates Web OTA hot-update eligibility for [tag] before falling back to Stage 1 APK update.
      * Returns a terminal JSON payload when handled as `mode = "hot"` (or verification error),
      * or `null` to gracefully degrade to Stage 1 `mode = "shell"` APK update.
+     *
+     * When [requireExplicitShellGate] is `true` (remote [tag] is already equal to or older than
+     * [effectiveCurrentVersion] due to a previously applied Web OTA bundle, while still newer than
+     * [currentVersion]), only explicit shell-gate failures ([RequiresShellUpdate] / [Blacklisted])
+     * degrade to Stage 1 APK upgrade; transient [NotAvailable] stays `idle` to avoid false prompts.
      */
-    private fun tryEvaluateWebOtaForTag(tag: String, autoDownload: Boolean): JSONObject? {
+    private fun tryEvaluateWebOtaForTag(
+        tag: String,
+        autoDownload: Boolean,
+        requireExplicitShellGate: Boolean = false,
+    ): JSONObject? {
         val manager = webBundleManager ?: return null
         if (!manager.isConfigured()) return null
         return when (val outcome = manager.evaluateRelease(tag)) {
@@ -1011,10 +1020,21 @@ class AndroidApkUpdater(
             }
             is AndroidWebBundleManager.Companion.BundleCheckOutcome.RequiresShellUpdate,
             is AndroidWebBundleManager.Companion.BundleCheckOutcome.Blacklisted,
-            AndroidWebBundleManager.Companion.BundleCheckOutcome.NotAvailable,
             -> {
                 pendingHotUpdate.set(null)
                 null
+            }
+            AndroidWebBundleManager.Companion.BundleCheckOutcome.NotAvailable -> {
+                pendingHotUpdate.set(null)
+                if (requireExplicitShellGate) {
+                    pendingUpdate.set(null)
+                    JSONObject()
+                        .put("status", "idle")
+                        .put("mode", "hot")
+                        .put("version", effectiveCurrentVersion())
+                } else {
+                    null
+                }
             }
         }
     }
@@ -1025,14 +1045,20 @@ class AndroidApkUpdater(
      */
     private fun checkViaWebRedirect(autoDownload: Boolean): JSONObject? {
         val tag = fetchLatestTagViaRedirect() ?: return null
-        if (!isNewerSemver(tag, effectiveCurrentVersion())) {
+        val newerThanEffective = isNewerSemver(tag, effectiveCurrentVersion())
+        val newerThanShell = isNewerSemver(tag, currentVersion)
+        if (!newerThanEffective && !newerThanShell) {
             pendingUpdate.set(null)
             pendingHotUpdate.set(null)
             return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
         }
-        tryEvaluateWebOtaForTag(tag, autoDownload)?.let { return it }
+        tryEvaluateWebOtaForTag(
+            tag = tag,
+            autoDownload = autoDownload,
+            requireExplicitShellGate = !newerThanEffective,
+        )?.let { return it }
 
-        if (!isNewerSemver(tag, currentVersion)) {
+        if (!newerThanShell) {
             pendingUpdate.set(null)
             return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())
         }
@@ -1181,19 +1207,25 @@ class AndroidApkUpdater(
         shaUrl: String?,
         autoDownload: Boolean,
     ): JSONObject {
-        if (tag != null && SEMVER_STRICT.matches(tag) && isNewerSemver(tag, effectiveCurrentVersion())) {
-            tryEvaluateWebOtaForTag(tag, autoDownload)?.let { return it }
-        }
-        if (tag != null &&
-            SEMVER_STRICT.matches(tag) &&
-            isNewerSemver(tag, currentVersion) &&
-            apkUrl != null &&
-            shaUrl != null &&
-            isAllowedGithubAssetUrl(apkUrl) &&
-            isAllowedGithubAssetUrl(shaUrl)
-        ) {
-            pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
-            return JSONObject().put("status", "available").put("mode", "shell").put("version", tag)
+        if (tag != null && SEMVER_STRICT.matches(tag)) {
+            val newerThanEffective = isNewerSemver(tag, effectiveCurrentVersion())
+            val newerThanShell = isNewerSemver(tag, currentVersion)
+            if (newerThanEffective || newerThanShell) {
+                tryEvaluateWebOtaForTag(
+                    tag = tag,
+                    autoDownload = autoDownload,
+                    requireExplicitShellGate = !newerThanEffective,
+                )?.let { return it }
+            }
+            if (newerThanShell &&
+                apkUrl != null &&
+                shaUrl != null &&
+                isAllowedGithubAssetUrl(apkUrl) &&
+                isAllowedGithubAssetUrl(shaUrl)
+            ) {
+                pendingUpdate.set(PendingUpdate(version = tag, apkUrl = apkUrl, shaUrl = shaUrl))
+                return JSONObject().put("status", "available").put("mode", "shell").put("version", tag)
+            }
         }
         pendingUpdate.set(null)
         return JSONObject().put("status", "idle").put("mode", "shell").put("version", effectiveCurrentVersion())

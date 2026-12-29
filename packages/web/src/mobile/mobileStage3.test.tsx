@@ -663,4 +663,81 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       expect(screen.getByTestId('mobile-battery-opt-status').textContent).toContain('已忽略优化')
     })
   })
+
+  it('旧版 Android 原生壳缺少诊断与测试通知桥接时展示明确升级提示且不回退浏览器 Notification API', async () => {
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({
+        version: '0.187.0',
+        shellVersion: '0.183.0',
+        bundleSource: 'bundle',
+        wsBaseUrl: null,
+        mode: 'paired',
+      }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        batteryOptimizationIgnored: false,
+        serviceRunning: false,
+      }),
+      setNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        batteryOptimizationIgnored: false,
+        serviceRunning: false,
+      }),
+      getPowerMode: async () => ({
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }),
+    }
+
+    const fakeApi = {
+      workspace: {
+        getStatus: vi.fn(async () => ({
+          enabled: false,
+          members: [],
+          joinRequests: [],
+        })),
+      },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('mobile-notif-shell-outdated')).toBeTruthy()
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-notif-shell-outdated').textContent).toContain('v0.183.0')
+    })
+    expect(screen.queryByTestId('mobile-notif-diagnostics')).toBeNull()
+    expect(screen.queryByTestId('btn-send-test-notif')).toBeNull()
+
+    const { getClientBridge } = await import('../lib/clientBridge')
+    const bridge = getClientBridge()
+    expect(bridge.supportsNotificationDiagnostics).toBe(false)
+    await expect(bridge.sendTestNotification()).resolves.toEqual({
+      sent: false,
+      reason: 'shell_outdated',
+    })
+  })
 })

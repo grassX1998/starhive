@@ -95,19 +95,26 @@ export function MobileNotificationSettingsCard(
   const { bridge, onToast } = props
   const [settings, setSettings] = useState<NativeNotificationSettings>(DEFAULT_SETTINGS)
   const [powerState, setPowerState] = useState<NativePowerModeState>(DEFAULT_POWER_STATE)
+  const [shellVersion, setShellVersion] = useState<string | undefined>(undefined)
   const [loading, setLoading] = useState(true)
   const [savingKey, setSavingKey] = useState<string | null>(null)
 
   const refreshSettings = useCallback(async (): Promise<void> => {
     try {
-      const [next, nextPower] = await Promise.all([
+      const [next, nextPower, versionInfo] = await Promise.all([
         bridge.getNotificationSettings(),
         bridge.supportsBackgroundSync
           ? bridge.getPowerMode().catch(() => DEFAULT_POWER_STATE)
           : Promise.resolve(DEFAULT_POWER_STATE),
+        bridge.supportsBackgroundSync && !bridge.supportsNotificationDiagnostics
+          ? bridge.getVersionInfo().catch(() => ({}))
+          : Promise.resolve({}),
       ])
       setSettings(next)
       setPowerState(nextPower)
+      if ('shellVersion' in versionInfo || 'version' in versionInfo) {
+        setShellVersion(versionInfo.shellVersion ?? versionInfo.version)
+      }
     } catch (error) {
       onToast(error instanceof Error ? error.message : '读取通知设置失败')
     } finally {
@@ -180,6 +187,8 @@ export function MobileNotificationSettingsCard(
         onToast('测试通知已发出，但高优渠道被系统静音/降级，请检查系统通知渠道')
       } else if (res.sent) {
         onToast('测试通知已发送，请查看系统通知栏')
+      } else if (res.reason === 'shell_outdated') {
+        onToast('当前 Android 外壳版本过旧，请先更新安装包（APK）后再测试通知')
       } else if (res.reason === 'permission_denied') {
         onToast('未授予系统通知权限，请在系统设置中开启后重试')
       } else if (res.reason === 'notifications_disabled') {
@@ -425,59 +434,82 @@ export function MobileNotificationSettingsCard(
               </div>
             </div>
 
-            <div
-              data-testid="mobile-notif-diagnostics"
-              style={{
-                padding: '10px 12px',
-                borderRadius: 10,
-                background: 'var(--bg-subtle, rgba(128,128,128,0.08))',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                fontSize: 12,
-              }}
-            >
+            {bridge.supportsNotificationDiagnostics ? (
               <div
+                data-testid="mobile-notif-diagnostics"
                 style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--bg-subtle, rgba(128,128,128,0.08))',
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
+                  flexDirection: 'column',
+                  gap: 6,
+                  fontSize: 12,
                 }}
               >
-                <span style={{ fontWeight: 600 }}>通知链路诊断</span>
-                <Button
-                  size="sm"
-                  disabled={loading}
-                  data-testid="btn-refresh-notif-diag"
-                  onClick={() => void refreshSettings()}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
                 >
-                  刷新
-                </Button>
+                  <span style={{ fontWeight: 600 }}>通知链路诊断</span>
+                  <Button
+                    size="sm"
+                    disabled={loading}
+                    data-testid="btn-refresh-notif-diag"
+                    onClick={() => void refreshSettings()}
+                  >
+                    刷新
+                  </Button>
+                </div>
+                <div data-testid="diag-channel-status">
+                  高优渠道：
+                  {settings.notificationsEnabled === false
+                    ? '系统总通知开关已关闭（需开启）'
+                    : settings.urgentChannelMuted
+                      ? '已被系统静音/降级（请点下方恢复横幅）'
+                      : '正常（横幅 + 震动 + 锁屏可见）'}
+                </div>
+                <div data-testid="diag-ws-status">
+                  后台连接：{formatWsStateLabel(settings)}
+                  {settings.bgPingIntervalSec ? ` · ${settings.bgPingIntervalSec}s 心跳` : ''}
+                  {settings.wakeupChannelMode === 'fcm' ? ' · FCM 云唤醒' : ' · 本地防失联长连'}
+                </div>
+                <div data-testid="diag-last-sync">
+                  最近同步：{formatSyncTimeLabel(settings.lastSyncAtMs)}
+                </div>
+                <div
+                  data-testid="diag-last-error"
+                  style={{ color: settings.lastError ? 'var(--danger, #e5484d)' : undefined }}
+                >
+                  最近错误：{settings.lastError ?? '无异常'}
+                </div>
               </div>
-              <div data-testid="diag-channel-status">
-                高优渠道：
-                {settings.notificationsEnabled === false
-                  ? '系统总通知开关已关闭（需开启）'
-                  : settings.urgentChannelMuted
-                    ? '已被系统静音/降级（请点下方恢复横幅）'
-                    : '正常（横幅 + 震动 + 锁屏可见）'}
-              </div>
-              <div data-testid="diag-ws-status">
-                后台连接：{formatWsStateLabel(settings)}
-                {settings.bgPingIntervalSec ? ` · ${settings.bgPingIntervalSec}s 心跳` : ''}
-                {settings.wakeupChannelMode === 'fcm' ? ' · FCM 云唤醒' : ' · 本地防失联长连'}
-              </div>
-              <div data-testid="diag-last-sync">
-                最近同步：{formatSyncTimeLabel(settings.lastSyncAtMs)}
-              </div>
+            ) : (
               <div
-                data-testid="diag-last-error"
-                style={{ color: settings.lastError ? 'var(--danger, #e5484d)' : undefined }}
+                data-testid="mobile-notif-shell-outdated"
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--warn, #e5a000)',
+                  background: 'rgba(229, 160, 0, 0.08)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  fontSize: 12,
+                }}
               >
-                最近错误：{settings.lastError ?? '无异常'}
+                <div style={{ fontWeight: 600 }}>当前 Android 客户端外壳版本过旧</div>
+                <div className="muted">
+                  当前原生壳{shellVersion ? `（v${shellVersion}）` : ''}
+                  缺少高优横幅通知渠道、无云推送防休眠长连与通知链路诊断能力，后台通知可能无法送达。请升级至最新
+                  Android 安装包（APK）；若检查更新提示“已是最新”，请前往发布页手动下载并覆盖安装新版 APK。
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="m-card-meta">
               <span data-testid="mobile-battery-opt-status">
@@ -488,16 +520,18 @@ export function MobileNotificationSettingsCard(
               </span>
             </div>
             <div className="m-inline-actions" style={{ flexWrap: 'wrap' }}>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={loading}
-                loading={savingKey === 'test'}
-                data-testid="btn-send-test-notif"
-                onClick={() => void handleSendTestNotification()}
-              >
-                发送测试通知
-              </Button>
+              {bridge.supportsNotificationDiagnostics ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={loading}
+                  loading={savingKey === 'test'}
+                  data-testid="btn-send-test-notif"
+                  onClick={() => void handleSendTestNotification()}
+                >
+                  发送测试通知
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 data-testid="btn-open-notif-settings"

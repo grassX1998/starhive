@@ -531,4 +531,22 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(ws.closed).toBe(true)
     hub.close()
   })
+
+  it('delivers chats.changed to mode=bg clients only when chat.v2 feature is negotiated', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsBotOnly = new FakeWebSocket()
+    const wsBotAndChat = new FakeWebSocket()
+    hub.attach(wsBotOnly as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
+    hub.attach(wsBotAndChat as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
+
+    hub.chatsChanged('dev-1')
+
+    expect(wsBotOnly.sent).not.toContainEqual(
+      expect.objectContaining({ t: 'evt', op: 'chats.changed' }),
+    )
+    expect(wsBotAndChat.sent).toContainEqual(
+      expect.objectContaining({ t: 'evt', op: 'chats.changed', body: { deviceId: 'dev-1' } }),
+    )
+    hub.close()
+  })
 })

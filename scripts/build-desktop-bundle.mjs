@@ -38,10 +38,12 @@ export const DESKTOP_SHELL_API_VERSION = 1
 export const DEFAULT_MIN_SHELL_VERSION = '0.40.1'
 /**
  * 热更新包要求的最低 Android 原生壳版本：
- * - v0.170.0 具备 Ed25519 验签、Web OTA 槽位加载与双轨降级能力。
+ * - v0.170.0 具备 Ed25519 验签、Web OTA 槽位加载与双轨降级能力；
+ * - v0.185.0 引入无 FCM 防休眠兜底、`starhive_urgent_v2` 高优横幅渠道、通知链路诊断与测试通知桥接；
+ * - v0.189.2 修复同版本 Web OTA 锁死 APK 换壳问题并补齐后台轻量 WS `chat.v2` 订阅。
  * 低于此版本的旧 Android 壳检查更新时会自动平滑降级走 APK 整包升级。
  */
-export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.170.0'
+export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.189.2'
 export const DESKTOP_BUNDLE_MANIFEST_FILE = 'latest-desktop-bundle.json'
 export const DESKTOP_BUNDLE_SIG_FILE = 'latest-desktop-bundle.json.sig'
 

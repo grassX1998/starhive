@@ -450,7 +450,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const syncSvcKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
     expect(syncSvcKt).toContain('FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING')
-    expect(syncSvcKt).toContain('/ws/ui?features=bot.v1')
+    expect(syncSvcKt).toContain('/ws/ui?features=bot.v1,chat.v2&mode=bg')
     expect(syncSvcKt).toContain('bot.listSummaries')
     expect(syncSvcKt).toContain('state_board')
     expect(syncSvcKt).toContain('device.status')
@@ -873,11 +873,14 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('tsnetController.closeIdleConnections()')
 
     const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
-    expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1&mode=bg')
+    expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1,chat.v2&mode=bg')
     expect(syncSvcBgKt).toContain('resolveBgWsPingIntervalSec(')
     expect(syncSvcBgKt).toContain('shouldForceReconnectOnNetworkChange(')
     expect(syncSvcBgKt).toContain('NotificationDiagnostics.')
     expect(syncSvcBgKt).toContain('SUSPEND_OFFLINE')
+
+    const updaterKt = readFileSync(join(kotlinDir, 'AndroidApkUpdater.kt'), 'utf8')
+    expect(updaterKt).toContain('requireExplicitShellGate')
 
     const bridgeKt = readFileSync(join(kotlinDir, 'StarhiveBridgePlugin.kt'), 'utf8')
     expect(bridgeKt).toContain('mode = "embedded"')
