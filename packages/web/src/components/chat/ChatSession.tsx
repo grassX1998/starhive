@@ -22,7 +22,9 @@ import {
 import type { CatalogSheetKind, ChangesDiffData } from './CatalogSheet'
 import { createSessionBlobLoader } from './chatBlobCache'
 import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from './chatCache'
-import { loadChatImagePreview, useChatImages } from './chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from './chatAttachments'
+import { loadChatImagePreview } from './chatImages'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { ChatView } from './ChatView'
 import type { DelegationTaskTarget } from './DelegationToolCard'
 import type { PlanDecision } from './PlanCard'
@@ -122,7 +124,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     loading: boolean
     error?: string
   } | null>(null)
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: props.chatId,
@@ -326,6 +328,12 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     [props.connection, props.deviceId],
   )
 
+  const handleDownloadAttachment = useCallback(
+    (target: FileAttachmentCardTarget): Promise<void> =>
+      downloadRemoteAttachment(props.connection, props.deviceId, target, props.onNotice),
+    [props.connection, props.deviceId, props.onNotice],
+  )
+
   const [externalFocusTool, setExternalFocusTool] = useState<{ toolId: string; seq: number } | undefined>(
     undefined,
   )
@@ -460,6 +468,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       onPasteImages={images.add}
       onRemoveImage={images.remove}
       loadImage={loadImage}
+      onDownloadAttachment={handleDownloadAttachment}
       submittingApproval={actions.submittingApproval}
       submittingQuestion={actions.submittingQuestion}
       submittingProposal={actions.submittingProposal}

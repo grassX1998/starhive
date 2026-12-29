@@ -1,23 +1,21 @@
-import {
-  CHAT_IMAGE_MIME_TYPES,
-  type ChatQueueItem,
-  type HostAgentReplyContext,
-  type HostAgentTaskDigest,
-  type HostAgentTaskRef,
+import type {
+  ChatQueueItem,
+  HostAgentReplyContext,
+  HostAgentTaskDigest,
+  HostAgentTaskRef,
 } from '@starhive/protocol'
 import { useCallback, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
 
-import type { PendingChatImage } from '../components/chat/chatImages'
+import type { PendingChatAttachment } from '../components/chat/chatAttachments'
 import { ComposerQueueBar } from '../components/chat/ComposerQueueBar'
 import { newClientMessageId } from '../components/chat/composerUtils'
+import { FileAttachmentCard } from '../components/chat/FileAttachmentCard'
 import { useAutoResizeTextarea } from '../components/chat/useAutoResizeTextarea'
 import { basename, CHAT_UI } from '../copy'
 import { Icon } from '../icons'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatLightbox } from './MobileChatMessageItem'
 import { useMobileTextareaMaxHeight } from './useMobileViewportHeight'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export type MobileComposerDelivery = 'steer' | 'queue'
 
@@ -71,7 +69,7 @@ export interface MobileChatComposerProps {
   onJumpToReplySeq?: (seq: number) => void
   availableTasks?: readonly HostAgentTaskDigest[]
   onChangeReplyTask?: (taskRef: HostAgentTaskRef | undefined) => void
-  images: readonly PendingChatImage[]
+  images: readonly PendingChatAttachment[]
   onAddImages: (files: File[]) => void
   onRemoveImage: (id: string) => void
   onSend: (delivery?: MobileComposerDelivery, clientMessageId?: string) => Promise<boolean> | boolean
@@ -171,13 +169,13 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     <button
       type="button"
       className="m-composer-attach-btn"
-      aria-label="添加图片附件"
-      title="添加图片附件"
+      aria-label={CHAT_UI.uploadFileBtn}
+      title={CHAT_UI.uploadFileHint}
       data-testid={`${testIdPrefix}-attach-btn`}
       disabled={!ready}
       onClick={() => fileInputRef.current?.click()}
     >
-      <Icon name="image" className="m-composer-attach-icon" />
+      <Icon name="clip" className="m-composer-attach-icon" />
     </button>
   )
 
@@ -281,7 +279,20 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           {images.length > 0 ? (
             <div className="m-attach-strip" data-testid={`${testIdPrefix}-attach-strip`}>
               {images.map(img =>
-                img.previewUrl !== undefined ? (
+                img.kind === 'attachment' ? (
+                  <FileAttachmentCard
+                    key={img.id}
+                    name={img.name}
+                    {...(img.attachment?.path !== undefined ? { path: img.attachment.path } : {})}
+                    {...(img.sizeBytes !== undefined ? { sizeBytes: img.sizeBytes } : {})}
+                    {...(img.mimeType !== undefined ? { mimeType: img.mimeType } : {})}
+                    status={img.status}
+                    {...(img.progress !== undefined ? { progress: img.progress } : {})}
+                    {...(img.error !== undefined ? { error: img.error } : {})}
+                    compact
+                    onRemove={() => onRemoveImage(img.id)}
+                  />
+                ) : img.previewUrl !== undefined ? (
                   <div
                     key={img.id}
                     className={`m-attach-thumb-card${img.status === 'error' ? ' error' : ''}`}
@@ -340,7 +351,6 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           <input
             ref={fileInputRef}
             type="file"
-            accept={IMAGE_ACCEPT}
             multiple
             style={{ display: 'none' }}
             data-testid={`${testIdPrefix}-image-input`}

@@ -16,6 +16,7 @@ import type {
 import { DelegationToolCard, type DelegationTaskTarget } from './DelegationToolCard'
 import { isDelegationToolItem } from './delegationTool'
 import { DiffPreviewCard } from './DiffPreviewCard'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { formatTokenCount } from './formatTokens'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ReasoningGroup } from './ReasoningBlock'
@@ -226,6 +227,7 @@ export const MessageList = memo(function MessageList({
   initialDimmed = false,
   onOpenDiff,
   onOpenFile,
+  onDownloadAttachment,
   onUserAction,
   onOpenChildSession,
   onOpenTask,
@@ -250,6 +252,7 @@ export const MessageList = memo(function MessageList({
   initialDimmed?: boolean
   onOpenDiff?: (path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   onOpenChildSession?: (childRef: string, summary: string) => void
   onOpenTask?: (target: DelegationTaskTarget) => void
@@ -424,6 +427,7 @@ export const MessageList = memo(function MessageList({
             now={now}
             loadImage={loadImage}
             {...(onOpenFile === undefined ? {} : { onOpenFile })}
+            {...(onDownloadAttachment === undefined ? {} : { onDownloadAttachment })}
             {...(onUserAction === undefined ? {} : { onUserAction })}
           />
         )

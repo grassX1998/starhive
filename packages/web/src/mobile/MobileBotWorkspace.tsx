@@ -26,7 +26,7 @@ import {
 
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import type { PendingBotForward } from '../components/chat/BotForwardContext'
-import { useChatImages } from '../components/chat/chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from '../components/chat/chatAttachments'
 import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
 import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
@@ -225,7 +225,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onToast,
   })
 
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection,
     deviceId: hostDeviceId,
     chatId: `bot-${botId}`,
@@ -503,6 +503,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     onContinueTurn: handleContinueTurn,
     loadImage,
     onOpenFile: filePreview.openFile,
+    onDownloadAttachment: target => downloadRemoteAttachment(connection, hostDeviceId, target, onToast),
     onPreviewImage: (url, path) => setLightbox({ url, path }),
   })
 

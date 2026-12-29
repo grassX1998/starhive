@@ -36,7 +36,7 @@ const CatalogSheet = lazyWithRecovery(() =>
 import { UnifiedChatSurface } from '../chatSurface'
 import { ChatComposer, type ComposerSendOptions } from './ChatComposer'
 import { ChatInteractionDock } from './ChatInteractionDock'
-import type { PendingChatImage } from './chatImages'
+import type { PendingChatAttachment } from './chatAttachments'
 import { ChatViewBanners, chatErrorText, type ChatCatalogStatus, type ChatStallControl } from './ChatViewBanners'
 import {
   CLOSED_REPLAY_FEATURES,
@@ -47,6 +47,7 @@ import {
   resolveChatModes,
 } from './chatViewHelpers'
 import type { DelegationTaskTarget } from './DelegationToolCard'
+import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { MessageList } from './MessageList'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
@@ -75,12 +76,13 @@ export interface ChatViewProps {
   /** 曾经断线、现已重连但仍在对账。 */
   reconnected?: boolean
   attachments: readonly ChatAttachment[]
-  /** 待发送的粘贴图片；省略时输入区不接收图片粘贴。 */
-  images?: readonly PendingChatImage[]
+  /** 待发送的上传附件/图片；省略时输入区不接收文件上传。 */
+  images?: readonly PendingChatAttachment[]
   onPasteImages?: (files: File[]) => void
   onRemoveImage?: (id: string) => void
   /** 按设备路径加载历史消息里的图片（返回可用作 img src 的 URL）。 */
   loadImage?: (path: string, mimeType: string) => Promise<string>
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   submittingApproval: string | null
   /** chat.v3：正在提交的问题 / 提案 / 计划请求。 */
   submittingQuestion?: string | null
@@ -422,11 +424,9 @@ export function ChatView(props: ChatViewProps): ReactNode {
                   ? { onOpenProject: props.onOpenProject }
                   : {})}
                 loadImage={props.loadImage} imageCacheScope={state.deviceId}
+                {...(props.onDownloadAttachment !== undefined ? { onDownloadAttachment: props.onDownloadAttachment } : {})}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
-                {...(focusTarget === undefined ? {} : { focusTarget })}
-                v3={listV3}
-                features={listFeatures}
-              />
+                {...(focusTarget === undefined ? {} : { focusTarget })} v3={listV3} features={listFeatures} />
             </>
           )}
           {unsupportedPlan ? (

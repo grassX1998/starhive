@@ -792,6 +792,136 @@
   background: var(--card);
   opacity: 0.9;
 }
+.cfiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cmsg.user .cfiles {
+  justify-content: flex-end;
+}
+.cfile-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(260px, 100%);
+  min-width: 140px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--side);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.cfile-card.compact {
+  min-width: 120px;
+  max-width: 210px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+.cfile-card.clickable:hover {
+  border-color: var(--muted);
+}
+.cfile-card.error {
+  border-color: var(--errbd);
+}
+.cfile-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.cfile-main {
+  cursor: pointer;
+}
+.cfile-icon {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.cfile-card.error .cfile-icon {
+  color: var(--errbd);
+}
+.cfile-badge {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  margin-top: 1px;
+}
+.cfile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.cfile-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfile-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfile-err-text {
+  color: var(--errbd);
+}
+.cfile-progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.cfile-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--pri);
+  transition: width 120ms ease;
+}
+.cfile-act {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+.ccomposer-drop {
+  position: absolute;
+  inset: 4px;
+  z-index: 20;
+  border-radius: 9px;
+  border: 1.5px dashed var(--pri);
+  background: color-mix(in srgb, var(--card) 92%, var(--pri) 8%);
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  pointer-events: none;
+}
 .cinput {
   flex: 0 1 auto;
   min-width: 0;

@@ -2,7 +2,9 @@ import { isSubtaskSummary, type ChatSendV3Input, type ChatSummary } from '@starh
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { createSessionBlobLoader } from '../components/chat/chatBlobCache'
-import { loadChatImagePreview, useChatImages } from '../components/chat/chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from '../components/chat/chatAttachments'
+import { loadChatImagePreview } from '../components/chat/chatImages'
+import type { FileAttachmentCardTarget } from '../components/chat/FileAttachmentCard'
 import { catalogFeatureSet } from '../components/chat/chatViewHelpers'
 import { newClientMessageId } from '../components/chat/composerUtils'
 import type { PlanDecision } from '../components/chat/PlanCard'
@@ -106,13 +108,18 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const canSteer = v3Ready && features.has('steer')
   const canQueue = v3Ready && features.has('queue')
 
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: props.summary.chatId,
     home: props.deviceHome,
     onNotice: props.onToast,
   })
+  const handleDownloadAttachment = useCallback(
+    (target: FileAttachmentCardTarget): Promise<void> =>
+      downloadRemoteAttachment(props.connection, props.deviceId, target, props.onToast),
+    [props.connection, props.deviceId, props.onToast],
+  )
 
   const planTasks = state.plan?.tasks ?? []
   const extractedPlan = useMemo(
@@ -450,6 +457,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             v3={v3Ready} features={features} loadImage={loadImage} loadBlob={loadBlob}
             onPreviewImage={(url, path) => setLightbox({ url, path })}
             onOpenFile={(path, line) => { setInlinePreview(null); filePreview.openFile(path, line) }}
+            onDownloadAttachment={handleDownloadAttachment}
             onOpenDiff={() => setSheet('diff')}
           />
         )}

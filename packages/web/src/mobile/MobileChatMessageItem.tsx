@@ -8,6 +8,7 @@ import {
   isDelegationToolItem,
   parseDelegationPayload,
 } from '../components/chat/delegationTool'
+import { FileAttachmentCard, type FileAttachmentCardTarget } from '../components/chat/FileAttachmentCard'
 import { MarkdownView } from '../components/chat/MarkdownView'
 import {
   formatSendMessageRecipient,
@@ -187,10 +188,11 @@ export interface MobileChatMessageItemProps {
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onPreviewImage?: (url: string, path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
 }
 
 /**
- * 移动端 Task/Chat 单条消息渲染（支持用户图片缩略图与全屏预览、Markdown 图片与引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
+ * 移动端 Task/Chat 单条消息渲染（支持用户图片缩略图与全屏预览、通用文件卡片安全下载、Markdown 图片与引用块一键复制、跨 Agent 委托/消息卡片与工具折叠）。
  */
 export function MobileChatMessageItem({
   item,
@@ -199,9 +201,11 @@ export function MobileChatMessageItem({
   loadImage,
   onPreviewImage,
   onOpenFile,
+  onDownloadAttachment,
 }: MobileChatMessageItemProps): ReactNode {
   if (item.kind === 'user') {
     const imgs = (item.attachments ?? []).filter(a => a.kind === 'image')
+    const files = (item.attachments ?? []).filter(a => a.kind === 'attachment')
     const hasText = item.text.trim().length > 0
     return (
       <div className="cmsg user m-chat-user" data-testid="mobile-user-msg">
@@ -213,6 +217,22 @@ export function MobileChatMessageItem({
                 attachment={att}
                 {...(loadImage !== undefined ? { loadImage } : {})}
                 {...(onPreviewImage !== undefined ? { onPreview: onPreviewImage } : {})}
+              />
+            ))}
+          </div>
+        ) : null}
+        {files.length > 0 ? (
+          <div className="cfiles">
+            {files.map((att, idx) => (
+              <FileAttachmentCard
+                key={`${att.path}-${idx}`}
+                name={att.name ?? att.path.split('/').pop() ?? att.path}
+                path={att.path}
+                {...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {})}
+                {...(att.mimeType !== undefined ? { mimeType: att.mimeType } : {})}
+                compact
+                {...(onOpenFile !== undefined ? { onOpenFile: p => onOpenFile(p) } : {})}
+                {...(onDownloadAttachment !== undefined ? { onDownload: onDownloadAttachment } : {})}
               />
             ))}
           </div>
