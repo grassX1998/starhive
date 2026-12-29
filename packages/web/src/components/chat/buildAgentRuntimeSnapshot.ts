@@ -5,7 +5,12 @@ import { extractAgentPlan } from '../../state/chat/agentPlan'
 import type { AgentRuntimeSnapshot, SubagentActivityStats } from '../../state/chat/types'
 import { chatTitle, type ChatItem, type ChatState, type ChatToolItem } from '../../state/chatStore'
 import { isExplicitBackgroundTool, isSubagentTool } from './BackgroundTasksBar'
-import { EFFORT_LABEL, GROUPED_EFFORT_LABEL, groupModelCatalog } from './composerUtils'
+import {
+  EFFORT_LABEL,
+  GROUPED_EFFORT_LABEL,
+  groupModelCatalog,
+  isOrchestratorModelId,
+} from './composerUtils'
 import { summarizeSubagentChildren } from './toolKind'
 
 const QUESTION_TOOL_NAMES = new Set([
@@ -95,7 +100,9 @@ export function buildAgentRuntimeSnapshot({
     activeModelId === undefined ? undefined : models.find(m => m.id === activeModelId)
   const grouped = activeModelId === undefined ? undefined : byModelId.get(activeModelId)
   const modelLabel = grouped?.group.label ?? modelMeta?.label ?? activeModelId
-  const effortRaw = grouped?.effort ?? state.model?.effort ?? state.model?.variant
+  const effortRaw = isOrchestratorModelId(activeModelId)
+    ? undefined
+    : (grouped?.effort ?? state.model?.effort ?? state.model?.variant)
   const effortLabel =
     effortRaw === undefined
       ? undefined

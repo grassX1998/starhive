@@ -7,6 +7,7 @@ import {
   EFFORT_LABEL,
   GROUPED_EFFORT_LABEL,
   groupModelCatalog,
+  isOrchestratorModelId,
   resolveGroupedModelId,
   type GroupedModelOption,
 } from './composerUtils'
@@ -69,14 +70,15 @@ export function useComposerModel({
   const activeGroup = activeModelEntry?.group
   const modelTitle = activeGroup?.label ?? currentModel?.label ?? currentModel?.id ?? modelLabel
 
-  const allowedEfforts = currentModel?.efforts ?? []
+  const isOrchestrator = isOrchestratorModelId(activeModelId)
+  const allowedEfforts = isOrchestrator ? [] : (currentModel?.efforts ?? [])
   const modelSupportsThinking = currentModel?.thinking === true
   const activeEffort =
     effort ?? (allowedEfforts.includes(model?.effort ?? '') ? model?.effort : undefined)
   const activeThinking = thinking ?? model?.thinking
 
-  const groupedEfforts = activeGroup?.groupedEfforts ?? []
-  const groupedEffort = activeModelEntry?.effort
+  const groupedEfforts = isOrchestrator ? [] : (activeGroup?.groupedEfforts ?? [])
+  const groupedEffort = isOrchestrator ? undefined : activeModelEntry?.effort
   const hasGroupedEfforts = groupedEfforts.length > 0
   const effortIsVariant = false
 
@@ -129,8 +131,9 @@ export function useComposerModel({
   const pickModel = (id: string): void => {
     const next = modelCatalog.find(item => item.id === id)
     if (next === undefined) return
+    const nextIsOrchestrator = isOrchestratorModelId(next.id)
     const nextEffort =
-      next.efforts !== undefined && next.efforts.length > 0
+      !nextIsOrchestrator && next.efforts !== undefined && next.efforts.length > 0
         ? next.efforts.includes(activeEffort ?? '')
           ? activeEffort
           : next.efforts.includes('medium')
