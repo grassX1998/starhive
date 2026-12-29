@@ -21,9 +21,10 @@ import {
 import { addTrustKey } from './trust.js'
 import {
   buildArtifact,
+  cleanupRootProcesses,
   currentRef,
   ensureUpdateBuild,
-  killLingering,
+  findLingeringRootPids,
   makeRoot,
   normalReleaseMain,
   readReleases,
@@ -158,10 +159,15 @@ beforeEach(() => {
 afterEach(async () => {
   await launcher?.stop()
   launcher = null
-  if (root !== undefined) killLingering(root)
   if (tmuxSocket !== undefined) await disposeTmuxServer(tmuxSocket)
   if (gateway !== undefined) await gateway.stop()
-  if (root !== undefined) rmSync(root, { recursive: true, force: true })
+  let lingering: number[] = []
+  if (root !== undefined) {
+    await cleanupRootProcesses(root)
+    lingering = findLingeringRootPids(root)
+    rmSync(root, { recursive: true, force: true })
+  }
+  expect(lingering).toEqual([])
 })
 
 afterAll(() => {
@@ -479,6 +485,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
         launcher = null
         await disposeTmuxServer(tmuxSocket)
         await gateway.stop()
+        await cleanupRootProcesses(root)
+        expect(findLingeringRootPids(root)).toEqual([])
         rmSync(root, { recursive: true, force: true })
       }
     },

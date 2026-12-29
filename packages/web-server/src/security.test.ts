@@ -1,5 +1,5 @@
 import { randomBytes, scryptSync } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -7,7 +7,8 @@ import { encodeTerminalFrame, type AdminAuthVerifier } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { LocalWebAuth } from './auth/localAuth.js'
-import { isNoCompressPath, sendJson } from './http/helpers.js'
+import { isNoCompressPath, sendJson, WebHttpError } from './http/helpers.js'
+import { serveStaticAsset } from './http/static.js'
 import { createMeshWebServer } from './server.js'
 import type { PeerRouter, WebLogger, ZeroHubWebController } from './types.js'
 import { MeshUiHub } from './ui/hub.js'
@@ -81,6 +82,7 @@ function makeFakeConn(): UiConnection {
     watches: new Map(),
     chats: new Set(),
     chatSubscriptionIds: new Map(),
+    bots: new Set(),
     truncatedExecs: new Set(),
     principal: { kind: 'local-admin', id: 'local-admin', role: 'admin', authMethod: 'token' },
     verifyAuth: () => true,
@@ -366,5 +368,79 @@ describe('Web-Server Security Hardening (Batch 1: P1-1, P1-2, P1-3)', () => {
       )
       expect(headers.get('content-encoding'), `${url} must not be compressed`).toBeUndefined()
     }
+  })
+
+  it('blocks symlink escape outside webDir in serveStaticAsset via realpath check', async () => {
+    const baseDir = mkdtempSync(join(tmpdir(), 'starhive-ws-static-sym-'))
+    temps.push(baseDir)
+    const webDir = join(baseDir, 'web')
+    const outsideSecret = join(baseDir, 'secret.txt')
+    const outsideGz = join(baseDir, 'secret.gz')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(webDir, { recursive: true })
+    writeFileSync(outsideSecret, 'TOP_SECRET_DATA', 'utf8')
+    writeFileSync(outsideGz, 'TOP_SECRET_GZ', 'utf8')
+    writeFileSync(join(webDir, 'ok.txt'), 'hello static', 'utf8')
+    writeFileSync(join(webDir, 'big.js'), 'a'.repeat(2048), 'utf8')
+    symlinkSync(outsideSecret, join(webDir, 'escape.txt'))
+    symlinkSync(outsideSecret, join(webDir, 'index.html'))
+    symlinkSync(outsideGz, join(webDir, 'big.js.gz'))
+
+    const makeMockRes = () => {
+      const headers = new Map<string, string | number>()
+      let body: Buffer | undefined
+      const res = {
+        statusCode: 0,
+        setHeader(k: string, v: string | number) {
+          headers.set(k.toLowerCase(), v)
+        },
+        end(chunk?: Buffer | string) {
+          if (chunk !== undefined) body = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        },
+      }
+      return { res, headers, getBody: () => body }
+    }
+
+    // 1. 直接符号链接逃逸 -> 400
+    await expect(
+      serveStaticAsset(
+        { method: 'GET', headers: {} } as never,
+        makeMockRes().res as never,
+        webDir,
+        '/escape.txt',
+      ),
+    ).rejects.toMatchObject({ status: 400 } satisfies Partial<WebHttpError>)
+
+    // 2. SPA fallback index.html 为符号链接逃逸 -> 400
+    await expect(
+      serveStaticAsset(
+        { method: 'GET', headers: {} } as never,
+        makeMockRes().res as never,
+        webDir,
+        '/dashboard',
+      ),
+    ).rejects.toMatchObject({ status: 400 } satisfies Partial<WebHttpError>)
+
+    // 3. 预压缩 sidecar (.gz) 符号链接逃逸 -> 忽略 sidecar，不泄露外部文件内容
+    const bigRes = makeMockRes()
+    await serveStaticAsset(
+      { method: 'GET', headers: { 'accept-encoding': 'gzip' } } as never,
+      bigRes.res as never,
+      webDir,
+      '/big.js',
+    )
+    expect(bigRes.res.statusCode).toBe(200)
+    expect(bigRes.getBody()?.toString('utf8')).not.toContain('TOP_SECRET_GZ')
+
+    // 4. 目录内合法文件正常返回 200
+    const okRes = makeMockRes()
+    await serveStaticAsset(
+      { method: 'GET', headers: {} } as never,
+      okRes.res as never,
+      webDir,
+      '/ok.txt',
+    )
+    expect(okRes.res.statusCode).toBe(200)
+    expect(okRes.getBody()?.toString('utf8')).toBe('hello static')
   })
 })

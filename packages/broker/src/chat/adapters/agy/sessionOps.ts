@@ -1,62 +1,34 @@
-import {
-  DEFAULT_AGY_MODEL,
-  type ChatCatalogCommand,
-  type ChatCatalogModel,
-  type ChatMode,
-  type ChatToolDetail,
-} from '@starhive/protocol'
-
-import type {
-  AdapterCatalog,
-  AdapterEvent,
-  EngineStartOptions,
-  QueueEditRequest,
-  SendPayload,
-} from '../../contracts.js'
+import type { ChatCatalogCommand, ChatCatalogModel, ChatMode, ChatToolDetail } from '@starhive/protocol'
+import type { AdapterCatalog, AdapterEvent, EngineStartOptions, QueueEditRequest, SendPayload } from '../../contracts.js'
+import { resolveCachedAcpModels } from '../shared/acp/acpCatalog.js'
+import type { AcpInteractionStore } from '../shared/acp/acpInteractionStore.js'
 import { isRecord, nonNegativeInt, positiveInt } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
+import { formatTransientTurnRetryNotice, isRetryableTransientTurnError, selectTransientTurnRetryPrompt } from '../shared/transientTurnRetry.js'
+import { diagnoseAgyStartupLog, parseAgyAgentVersion, readAgyLogTail } from './diagnostics.js'
 import {
-  AgyStartError,
-  CLIENT_INFO,
-  PROTOCOL_VERSION,
-  SESSION_INIT_TIMEOUT_MS,
-  composeAgyInstructions,
-  formatAgyAuthRequiredError,
-  isAgyAuthRequiredError,
-  isAgyNativeMode,
-  modeOf,
-  supportsSystemPromptAppend,
-  type ActiveTurn,
+  AgyStartError, CLIENT_INFO, PROTOCOL_VERSION, SESSION_INIT_TIMEOUT_MS,
+  buildAgyAdditionalDirsParam, composeAgyInstructions, formatAgyAuthRequiredError,
+  isAgyAuthRequiredError, isAgyNativeMode, modeOf, supportsSystemPromptAppend, type ActiveTurn,
 } from './helpers.js'
-import type { AgyInteractionStore } from './interactions.js'
 import {
-  contentText,
-  currentModelFromOptions,
-  extractTrailingAgyWarning,
-  parseAgyPlanEntries,
-  parseAgySessionModels,
-  parseAvailableCommands,
-  resolveAgyTurnOutcome,
-  usageFromResult,
+  contentText, currentModelFromOptions, extractTrailingAgyWarning, parseAgyPlanEntries,
+  parseAgySessionModels, parseAvailableCommands, resolveAgyTurnOutcome, usageFromResult,
 } from './protocol.js'
 import {
-  AGY_AUTO_CONTINUE_PROMPT,
-  AGY_COLD_START_RETRY_DELAYS_MS,
-  AGY_TURN_RETRY_DELAYS_MS,
-  formatAgyColdStartRetryNotice,
-  formatAgyRetryNotice,
-  formatAgyTurnRetryNotice,
-  isAgyColdStartModelWarning,
-  isAgyTransientTurnWarning,
-  requestAgyWithRetry,
-  runAgyDelayedRetry,
+  AGY_COLD_START_RETRY_DELAYS_MS, AGY_TURN_RETRY_DELAYS_MS, bindAgyColdStartRetryModel,
+  formatAgyColdStartRetryNotice, formatAgyRetryNotice, isAgyColdStartModelWarning,
+  isAgyTransientTurnWarning, requestAgyWithRetry, runAgyDelayedRetry, selectInitialAgyModel,
 } from './retry.js'
 import type { AgyToolTracker } from './tools.js'
+import { isTopLevelWakeupToolUpdate, type AgyWakeupController, type AgyWakeupHost } from './wakeup.js'
 
 export interface AgySessionOpsHost {
   readonly tools: AgyToolTracker
-  readonly interactions: AgyInteractionStore
+  readonly interactions: AcpInteractionStore
   readonly pendingQueue: AdapterPendingQueue
+  readonly wakeup: AgyWakeupController
+  nextTurnId(): string
 
   getSessionId(): string | undefined
   setSessionId(sessionId: string): void
@@ -69,8 +41,6 @@ export interface AgySessionOpsHost {
   getCurrentModel(): string | undefined
   setCurrentModelValue(model: string): void
   updateCurrentModel(model: string, publish?: boolean): void
-  isModelReady(): boolean
-  setModelReady(ready: boolean): void
   getRequestedModel(): string | undefined
   setRequestedModel(model: string | undefined): void
   getCommands(): ChatCatalogCommand[]
@@ -79,12 +49,18 @@ export interface AgySessionOpsHost {
   setReady(ready: boolean): void
   isClosed(): boolean
   isExitEmitted(): boolean
+  isTainted(): boolean
+  consumeTurnRetryBudget(): boolean
   getActiveTurn(): ActiveTurn | null
   setActiveTurn(turn: ActiveTurn | null): void
   getAutoDrainPaused(): boolean
   setAutoDrainPaused(paused: boolean): void
   getInterruptingForSend(): boolean
   setInterruptingForSend(value: boolean): void
+  getLogFilePath?(): string | undefined
+  setAgentVersion?(version: string | undefined): void
+  getAgentVersion?(): string | undefined
+  isLazyMcpSupported?(): boolean
 
   request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
   getSessionInitTimeoutMs?(): number
@@ -114,11 +90,26 @@ export async function initializeAgySession(
   host: AgySessionOpsHost,
   options: EngineStartOptions,
 ): Promise<void> {
-  const init = await host.request('initialize', {
-    protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    clientInfo: CLIENT_INFO,
-  })
+  const enrichStartupError = async (error: unknown): Promise<Error> => {
+    const diag = diagnoseAgyStartupLog(await readAgyLogTail(host.getLogFilePath?.()))
+    if (diag !== null) {
+      host.emitEvent({ type: 'notice', level: 'warn', code: diag.code, message: diag.message })
+      const base = error instanceof Error ? error.message : String(error ?? '')
+      return new AgyStartError(diag.kind, `${diag.message}（原始错误：${host.redact(base)}）`)
+    }
+    return error instanceof Error ? error : new Error(String(error ?? 'unknown error'))
+  }
+  let init: unknown
+  try {
+    init = await host.request('initialize', {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: CLIENT_INFO,
+    })
+  } catch (error) {
+    throw await enrichStartupError(error)
+  }
+  host.setAgentVersion?.(parseAgyAgentVersion(init))
   const mcpServers = options.runtime.mcpServers ?? []
   const instructions = composeAgyInstructions(
     options.runtime.instructions,
@@ -128,8 +119,7 @@ export async function initializeAgySession(
     options.runtime.taskProjectMemoryIndex,
   )
   const appendSupported = supportsSystemPromptAppend(init)
-  const additionalDirs =
-    options.runtime.configDir.length > 0 ? { additionalDirectories: [options.runtime.configDir] } : {}
+  const additionalDirs = buildAgyAdditionalDirsParam(options.runtime.configDir, options.runtime.env)
 
   const sessionInitTimeoutMs = host.getSessionInitTimeoutMs?.() ?? SESSION_INIT_TIMEOUT_MS
   let result: unknown
@@ -139,12 +129,7 @@ export async function initializeAgySession(
     try {
       result = await host.request(
         'session/resume',
-        {
-          sessionId: options.resumeId,
-          cwd: options.cwd,
-          mcpServers,
-          ...additionalDirs,
-        },
+        { sessionId: options.resumeId, cwd: options.cwd, mcpServers, ...additionalDirs },
         sessionInitTimeoutMs,
       )
       sessionId = options.resumeId
@@ -156,9 +141,7 @@ export async function initializeAgySession(
         type: 'notice',
         level: 'warn',
         code: 'agy_resume_failed',
-        message: host
-          .redact(`无法恢复 Antigravity 会话，已新建会话：${(error as Error).message}`)
-          .slice(0, 2000),
+        message: host.redact(`无法恢复 Antigravity 会话，已新建会话：${(error as Error).message}`).slice(0, 2000),
       })
     }
   }
@@ -173,7 +156,7 @@ export async function initializeAgySession(
       if (isAgyAuthRequiredError(error)) {
         throw new AgyStartError('auth', formatAgyAuthRequiredError())
       }
-      throw error
+      throw await enrichStartupError(error)
     }
     const record = isRecord(result) ? result : {}
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) {
@@ -186,16 +169,18 @@ export async function initializeAgySession(
   host.tools.seedExistingSubagents(sessionId)
   host.setRequestedModel(options.model)
   const parsedModels = parseAgySessionModels(result)
-  host.setModels(parsedModels.models)
+  const resolvedModels = resolveCachedAcpModels(`agy:${options.runtime.binPath}`, parsedModels)
+  host.setModels(resolvedModels.models)
   if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
-  const emptyModelCatalog =
-    parsedModels.models.length === 0 && parsedModels.currentModel === undefined
+  const emptyModelCatalog = parsedModels.models.length === 0 && parsedModels.currentModel === undefined
   if (emptyModelCatalog) {
+    const diag = diagnoseAgyStartupLog(await readAgyLogTail(host.getLogFilePath?.()))
     host.emitEvent({
       type: 'notice',
       level: 'warn',
-      code: 'agy_model_catalog_empty',
+      code: diag?.code ?? 'agy_model_catalog_empty',
       message:
+        diag?.message ??
         'Antigravity 握手返回空模型目录且无当前模型（可能处于冷启动刷新期），不覆盖本机默认模型；若首轮报模型未就绪将自动重试',
     })
   }
@@ -219,12 +204,9 @@ export async function initializeAgySession(
       },
     )
   }
-  const targetModel =
-    options.model !== undefined
-      ? options.model
-      : isNewSession && parsedModels.models.some(entry => entry.id === DEFAULT_AGY_MODEL)
-        ? DEFAULT_AGY_MODEL
-        : undefined
+  const targetModel = selectInitialAgyModel({
+    requestedModel: options.model, isNewSession, models: parsedModels.models, currentModel: parsedModels.currentModel,
+  })
   if (targetModel !== undefined && targetModel !== host.getCurrentModel()) {
     try {
       await setAgyModelWithRetry(host, targetModel)
@@ -245,7 +227,6 @@ export async function initializeAgySession(
       })
     }
   }
-  host.setModelReady(host.getCurrentModel() !== undefined)
   host.setReady(true)
   host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
 }
@@ -344,45 +325,46 @@ export async function editAgyQueue(
 }
 
 /** 处理 agy ACP `session/update` 通知，将增量文本、思考、工具、用量与目录更新映射为 AdapterEvent。 */
-export function handleAgyNotification(
-  host: AgySessionOpsHost,
-  method: string,
-  params: unknown,
-): void {
+export function handleAgyNotification(host: AgySessionOpsHost, method: string, params: unknown): void {
   if (method !== 'session/update' || !isRecord(params)) return
   const sessionId = host.getSessionId()
   if (sessionId !== undefined && params.sessionId !== sessionId) return
   const update = isRecord(params.update) ? params.update : null
   if (update === null) return
+  const wakeupHost: AgyWakeupHost = {
+    tools: host.tools, isClosed: () => host.isClosed(), isExitEmitted: () => host.isExitEmitted(),
+    getActiveTurn: () => host.getActiveTurn(), setActiveTurn: turn => host.setActiveTurn(turn),
+    nextTurnId: () => host.nextTurnId(), emitTurnStarted: turnId => host.emitEvent({ type: 'turn_started', turnId }),
+    finishWakeupTurn: turn => finishAgyTurn(host, turn, turn.promptGen, { stopReason: 'end_turn' }, undefined),
+  }
 
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {
       host.flushReasoning()
       const text = contentText(update.content)
       if (text.length === 0) return
-      const active = host.getActiveTurn()
+      const active = host.wakeup.ensureTurn(wakeupHost)
       if (active !== null) active.text += text
       host.emitEvent({ type: 'text_delta', text })
       return
     }
     case 'agent_thought_chunk': {
       const text = contentText(update.content)
-      if (text.length > 0) host.pushReasoningDelta(text)
+      if (text.length > 0) { host.wakeup.ensureTurn(wakeupHost); host.pushReasoningDelta(text) }
       return
     }
     case 'tool_call':
     case 'tool_call_update': {
-      const active = host.getActiveTurn()
+      const active = isTopLevelWakeupToolUpdate(update, sessionId, host.tools)
+        ? host.wakeup.ensureTurn(wakeupHost)
+        : host.getActiveTurn()
       if (active !== null) active.hasToolActivity = true
       host.tools.handleUpdate(update, {
-        sessionId,
-        redact: text => host.redact(text),
-        redactDetail: detail => host.redactDetail(detail),
-        onFirstSeen: () => host.flushReasoning(),
-        onTodo: items => host.emitTodo(items),
-        onQuestion: (id, questions) => host.interactions.registerQuestion(id, questions),
-        emit: event => host.emitEvent(event),
+        sessionId, redact: text => host.redact(text), redactDetail: detail => host.redactDetail(detail),
+        onFirstSeen: () => host.flushReasoning(), onTodo: items => host.emitTodo(items),
+        onQuestion: (id, questions) => host.interactions.registerQuestion(id, questions), emit: event => host.emitEvent(event),
       })
+      host.wakeup.touch(wakeupHost)
       return
     }
     case 'usage_update': {
@@ -391,10 +373,10 @@ export function handleAgyNotification(
       const size = positiveInt(update.size)
       const currentModel = host.getCurrentModel()
       host.emitEvent({
-        type: 'usage',
-        context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
+        type: 'usage', context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
         ...(currentModel !== undefined ? { model: currentModel } : {}),
       })
+      host.wakeup.touch(wakeupHost)
       return
     }
     case 'session_info_update': {
@@ -428,6 +410,7 @@ export function handleAgyNotification(
     }
     case 'plan':
       if (Array.isArray(update.entries)) host.emitTodo(parseAgyPlanEntries(update.entries))
+      host.wakeup.touch(wakeupHost)
       return
     default:
       return
@@ -452,6 +435,7 @@ export function finishAgyTurn(
     return
   }
   if (host.isExitEmitted()) {
+    host.wakeup.clearTimer()
     host.setActiveTurn(null)
     host.flushReasoning()
     host.interactions.cancelPermissions()
@@ -462,67 +446,51 @@ export function finishAgyTurn(
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
 
-  if (
-    error === undefined &&
-    stopReason !== 'cancelled' &&
-    stopReason !== 'refusal' &&
-    !host.isClosed() &&
-    !host.getInterruptingForSend()
-  ) {
-    const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
-    if (trailing !== null) {
-      const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
-      const isZeroSideEffectStartup =
-        trailing.prefix.length === 0 &&
-        !turn.hasToolActivity &&
-        turn.hasEmittedAssistantMessage !== true &&
-        usage === undefined
-      if (
-        isZeroSideEffectStartup &&
-        isAgyColdStartModelWarning(trailing.warning) &&
-        turn.autoRetryCount < coldStartDelaysMs.length
-      ) {
-        scheduleAgyColdStartModelRetry(host, turn, trailing.warning, coldStartDelaysMs)
+  if (!turn.syntheticWakeup && !host.isClosed() && !host.getInterruptingForSend() && !host.isTainted()) {
+    const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
+    const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
+    const isZeroSideEffect = !turn.hasToolActivity && turn.hasEmittedAssistantMessage !== true && usage === undefined
+    if (error !== undefined) {
+      if (isZeroSideEffect && turn.text.trim().length === 0 && isAgyColdStartModelWarning(error.message) && turn.autoRetryCount < coldStartDelaysMs.length) {
+        scheduleAgyColdStartModelRetry(host, turn, error.message, coldStartDelaysMs)
         return
       }
-      const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
-      if (isAgyTransientTurnWarning(trailing.warning) && turn.autoRetryCount < delaysMs.length) {
-        scheduleAgyTurnAutoRetry(host, turn, trailing, usage, delaysMs)
+      if (isRetryableTransientTurnError(error) && turn.autoRetryCount < delaysMs.length && host.consumeTurnRetryBudget()) {
+        scheduleAgyTurnAutoRetry(host, turn, { reason: error.message, prefix: turn.text }, usage, delaysMs)
         return
+      }
+    } else if (stopReason !== 'cancelled' && stopReason !== 'refusal') {
+      const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
+      if (trailing !== null) {
+        if (isZeroSideEffect && trailing.prefix.length === 0 && isAgyColdStartModelWarning(trailing.warning) && turn.autoRetryCount < coldStartDelaysMs.length) {
+          scheduleAgyColdStartModelRetry(host, turn, trailing.warning, coldStartDelaysMs)
+          return
+        }
+        if (isAgyTransientTurnWarning(trailing.warning) && turn.autoRetryCount < delaysMs.length && host.consumeTurnRetryBudget()) {
+          scheduleAgyTurnAutoRetry(host, turn, { reason: trailing.warning, prefix: trailing.prefix }, usage, delaysMs)
+          return
+        }
       }
     }
   }
 
+  host.wakeup.clearTimer()
   host.setActiveTurn(null)
   host.flushReasoning()
   host.interactions.cancelPermissions()
   if (usage !== undefined) {
     const currentModel = host.getCurrentModel()
-    host.emitEvent({
-      type: 'usage',
-      ...usage,
-      ...(currentModel !== undefined ? { model: currentModel } : {}),
-    })
+    host.emitEvent({ type: 'usage', ...usage, ...(currentModel !== undefined ? { model: currentModel } : {}) })
   }
   const text = turn.text
   if (text.length > 0) host.emitEvent({ type: 'assistant_message', text })
-
   const outcome = resolveAgyTurnOutcome({
-    text,
-    stopReason,
-    hasUsage: usage !== undefined,
-    error,
-    interruptingForSend: host.getInterruptingForSend(),
-    redact: value => host.redact(value),
+    text, stopReason, hasUsage: usage !== undefined, error,
+    interruptingForSend: host.getInterruptingForSend(), redact: value => host.redact(value),
   })
   for (const event of outcome.events) host.emitEvent(event)
   const state = outcome.state
-  host.emitEvent({
-    type: 'turn_finished',
-    turnId: turn.turnId,
-    state,
-    ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
-  })
+  host.emitEvent({ type: 'turn_finished', turnId: turn.turnId, state, ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}) })
 
   if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {
     host.setInterruptingForSend(false)
@@ -553,7 +521,7 @@ function scheduleAgyRetryPrompt(
     noticeCode: 'agy_turn_retry' | 'agy_cold_start_model_retry'
     formatNotice: (info: { attempt: number; maxRetries: number; delayMs: number }) => string
     prompt: unknown[]
-    beforeSend?: (isStale: () => boolean) => Promise<void>
+    beforeSend?: (isStale: () => boolean, attempt: number) => Promise<void>
   },
 ): void {
   turn.text = ''
@@ -581,18 +549,18 @@ function scheduleAgyRetryPrompt(
     delayMs,
     signal: retryAbort.signal,
     isStale,
-    ...(options.beforeSend !== undefined ? { beforeSend: () => options.beforeSend!(isStale) } : {}),
+    ...(options.beforeSend !== undefined ? { beforeSend: () => options.beforeSend!(isStale, attempt) } : {}),
     onBeforeDispatch: () => { if (turn.retryAbort === retryAbort) delete turn.retryAbort },
     dispatch: () => host.continueActiveTurn(turn, retryGen, options.prompt),
     onError: error => finishAgyTurn(host, turn, retryGen, undefined, error),
   })
 }
 
-/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动续跑。 */
+/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动重试/续跑。 */
 function scheduleAgyTurnAutoRetry(
   host: AgySessionOpsHost,
   turn: ActiveTurn,
-  trailing: { warning: string; prefix: string },
+  failure: { reason: string; prefix: string },
   usage: ReturnType<typeof usageFromResult>,
   delaysMs: readonly number[],
 ): void {
@@ -602,21 +570,26 @@ function scheduleAgyTurnAutoRetry(
     const currentModel = host.getCurrentModel()
     host.emitEvent({ type: 'usage', ...usage, ...(currentModel !== undefined ? { model: currentModel } : {}) })
   }
-  if (trailing.prefix.length > 0) {
-    host.emitEvent({ type: 'assistant_message', text: trailing.prefix })
+  if (failure.prefix.length > 0) {
+    host.emitEvent({ type: 'assistant_message', text: failure.prefix })
     turn.hasEmittedAssistantMessage = true
   }
+  const { mode, prompt } = selectTransientTurnRetryPrompt({
+    hasToolActivity: turn.hasToolActivity,
+    hasEmittedAssistantMessage: turn.hasEmittedAssistantMessage === true,
+    originalPromptBlocks: turn.promptBlocks,
+  })
   scheduleAgyRetryPrompt(host, turn, {
     delaysMs,
     noticeCode: 'agy_turn_retry',
-    formatNotice: info => formatAgyTurnRetryNotice(trailing.warning, info),
-    prompt: [{ type: 'text', text: AGY_AUTO_CONTINUE_PROMPT }],
+    formatNotice: info => formatTransientTurnRetryNotice(failure.reason, { ...info, mode }),
+    prompt,
   })
 }
 
 /**
  * 零副作用启动期命中 `plan model not specified` 时，有界退避并原样重发原始用户 prompt；
- * 仅当显式指定了 `options.model` 且尚未生效时同步尝试恢复模型，绝不覆盖用户本机默认模型。
+ * 显式指定模型时同步补绑；未指定模型时第 1 次保留本机默认，第 2 次起自愈绑定默认/首个目录模型。
  */
 function scheduleAgyColdStartModelRetry(
   host: AgySessionOpsHost,
@@ -631,15 +604,16 @@ function scheduleAgyColdStartModelRetry(
     noticeCode: 'agy_cold_start_model_retry',
     formatNotice: info => formatAgyColdStartRetryNotice(warning, info),
     prompt: turn.promptBlocks,
-    beforeSend: async isStale => {
-      const requestedModel = host.getRequestedModel()
-      if (requestedModel === undefined || requestedModel === host.getCurrentModel()) return
-      try {
-        await host.request('session/set_model', { sessionId: host.getSessionId(), modelId: requestedModel })
-        if (!isStale()) host.updateCurrentModel(requestedModel, true)
-      } catch {
-        // 模型目录可能仍在后台刷新，由后续 prompt 或下一轮退避继续判定
-      }
-    },
+    beforeSend: (isStale, attempt) =>
+      bindAgyColdStartRetryModel({
+        sessionId: host.getSessionId(),
+        requestedModel: host.getRequestedModel(),
+        getCurrentModel: () => host.getCurrentModel(),
+        models: host.getModels(),
+        attempt,
+        isStale,
+        request: (method, params) => host.request(method, params),
+        updateCurrentModel: (model, publish) => host.updateCurrentModel(model, publish),
+      }),
   })
 }

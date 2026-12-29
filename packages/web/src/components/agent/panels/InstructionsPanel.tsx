@@ -6,10 +6,8 @@ import { Icon } from '../../../icons'
 import { FieldRow, MarkdownField, OverrideBar, SegControl } from '../AgentConfigFields'
 import {
   composeEffectiveInstructionsPreview,
-  ENGINE_LABEL,
   isGlobalScope,
   textValue,
-  withInstructionEngineAppend,
   withInstructions,
   withOverrideMode,
 } from '../../../state/agent'
@@ -18,7 +16,6 @@ import { overrideOf, type AgentPanelContext } from './shared'
 export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
   const override = overrideOf(ctx, 'instructions')
   const mode = override?.mode ?? 'global'
-  const [tab, setTab] = useState<'common' | EngineName>('common')
   const [previewEngine, setPreviewEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
   const [showGlobal, setShowGlobal] = useState(false)
   const [showPreview, setShowPreview] = useState(true)
@@ -124,67 +121,16 @@ export function InstructionsPanel(ctx: AgentPanelContext): ReactNode {
         </div>
       ) : (
         <div style={{ marginTop: 12 }}>
-          <div className="etabs">
-            <button
-              type="button"
-              className={`etab${tab === 'common' ? ' on' : ''}`}
-              aria-pressed={tab === 'common'}
-              onClick={() => setTab('common')}
-            >
-              统一正文（AGENTS.md）
-            </button>
-            {AGENT_PLUGINS.map(plugin => {
-              const append = ctx.config.instructions.byEngine?.[plugin.id]?.append
-              return (
-                <button
-                  key={plugin.id}
-                  type="button"
-                  className={`etab${tab === plugin.id ? ' on' : ''}`}
-                  aria-pressed={tab === plugin.id}
-                  onClick={() => {
-                    setTab(plugin.id)
-                    setPreviewEngine(plugin.id)
-                  }}
-                >
-                  <Icon name={plugin.id} />
-                  {AGENT_UI.instructions.engineAppend(plugin.label)}
-                  {textValue(append ?? '') !== '' ? <span className="d" title="有内容" /> : null}
-                </button>
-              )
-            })}
-          </div>
           <p className="muted small" style={{ margin: '8px 0' }}>
-            {tab === 'common'
-              ? AGENT_UI.instructions.commonHint
-              : `仅追加到 ${ENGINE_LABEL[tab]} 的统一指令末尾（投递目标：${
-                  AGENT_PLUGINS.find(p => p.id === tab)?.capabilities.instructions.targetDisplay ??
-                  ''
-                }）。`}
+            {AGENT_UI.instructions.commonHint}
           </p>
           <MarkdownField
-            key={tab}
-            label={
-              tab === 'common'
-                ? AGENT_UI.instructions.title
-                : AGENT_UI.instructions.engineAppend(ENGINE_LABEL[tab])
-            }
-            value={
-              tab === 'common'
-                ? textValue(ctx.config.instructions.text)
-                : textValue(ctx.config.instructions.byEngine?.[tab]?.append ?? '')
-            }
+            label={AGENT_UI.instructions.title}
+            value={textValue(ctx.config.instructions.text)}
             disabled={!editable}
-            placeholder={
-              tab === 'common'
-                ? AGENT_UI.instructions.commonPlaceholder
-                : AGENT_UI.instructions.enginePlaceholder(ENGINE_LABEL[tab])
-            }
+            placeholder={AGENT_UI.instructions.commonPlaceholder}
             onChange={value => {
-              if (tab === 'common') {
-                ctx.patch(draft => withInstructions(draft, 'global', { text: value }))
-              } else {
-                ctx.patch(draft => withInstructionEngineAppend(draft, tab, value))
-              }
+              ctx.patch(draft => withInstructions(draft, 'global', { text: value }))
             }}
           />
         </div>

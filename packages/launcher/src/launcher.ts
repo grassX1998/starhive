@@ -14,33 +14,15 @@ import { pathToFileURL } from 'node:url'
 
 import { parseArgs, USAGE, type LauncherOptions } from './cli'
 import {
-  installStdioErrorGuards,
-  killGroup,
-  openChildStdio,
-  safeWriteStderr,
-  sleep,
+  installStdioErrorGuards, killGroup, openChildStdio, safeWriteStderr, sleep,
 } from './processControl'
 import { runRollbackHook } from './rollbackHook'
 import {
-  allocateGen,
-  clearChildPid,
-  killStaleChild,
-  readPersistedGen,
-  writeChildPid,
+  allocateGen, clearChildPid, killStaleChild, readPersistedGen, writeChildPid,
 } from './staleChild'
 import {
-  currentLink,
-  currentReleasePath,
-  readTxn,
-  releasePath,
-  sameRelease,
-  setCurrentLink,
-  stateDir,
-  TxnCorruptError,
-  txnPath,
-  updateLogPath,
-  writeTxn,
-  type UpdateTxn,
+  currentLink, currentReleasePath, readTxn, releasePath, sameRelease, setCurrentLink,
+  stateDir, TxnCorruptError, txnPath, updateLogPath, writeTxn, type UpdateTxn,
 } from './txn'
 
 export { parseArgs, USAGE, type LauncherOptions }
@@ -71,9 +53,11 @@ export class Launcher {
   private mode: RunMode = 'normal'
   private confirmTxn: UpdateTxn | null = null
   private confirmTimer: NodeJS.Timeout | undefined
+  private postRollbackTimer: NodeJS.Timeout | undefined
   private restartTimer: NodeJS.Timeout | undefined
   private stableTimer: NodeJS.Timeout | undefined
   private shuttingDown = false
+  private rollbackPromise: Promise<void> | null = null
   private crashCount = 0
 
   constructor(options: LauncherOptions) {
@@ -147,10 +131,7 @@ export class Launcher {
 
     if (txn?.phase === 'halted') {
       this.warn(`refusing to start: transaction ${txn.txnId} is halted (${txn.reason ?? 'no reason'})`)
-      this.log('halt_resume', {
-        txnId: txn.txnId,
-        supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
-      })
+      this.log('halt_resume', { txnId: txn.txnId, supervisor: process.env.STARHIVE_SUPERVISOR ?? null })
       // launchd 用 KeepAlive={SuccessfulExit:false}：halted 必须以 0 退出才不会被反复拉起。
       // systemd 用 RestartPreventExitStatus=78 阻止无意义的重启循环。
       process.exit(this.haltExitCode())
@@ -243,12 +224,33 @@ export class Launcher {
     if (this.confirmTimer !== undefined) { clearTimeout(this.confirmTimer); this.confirmTimer = undefined }
   }
 
+  private armPostRollbackTimer(txn: UpdateTxn): void {
+    this.clearPostRollbackTimer()
+    this.postRollbackTimer = setTimeout(() => {
+      void this.onPostRollbackTimeout(txn).catch(error => this.fatal(error))
+    }, this.options.confirmMs)
+  }
+
+  private clearPostRollbackTimer(): void {
+    if (this.postRollbackTimer !== undefined) {
+      clearTimeout(this.postRollbackTimer)
+      this.postRollbackTimer = undefined
+    }
+  }
+
   private clearRestartTimer(): void {
     if (this.restartTimer !== undefined) { clearTimeout(this.restartTimer); this.restartTimer = undefined }
   }
 
   private clearStableTimer(): void {
     if (this.stableTimer !== undefined) { clearTimeout(this.stableTimer); this.stableTimer = undefined }
+  }
+
+  private clearAllTimers(): void {
+    this.clearConfirmTimer()
+    this.clearPostRollbackTimer()
+    this.clearRestartTimer()
+    this.clearStableTimer()
   }
 
   /**
@@ -298,15 +300,7 @@ export class Launcher {
     }
     const pid = child.pid ?? -1
     const state: ChildState = {
-      child,
-      pid,
-      gen,
-      entry,
-      ready: false,
-      exited: false,
-      suppressed: false,
-      exitCode: null,
-      signal: null,
+      child, pid, gen, entry, ready: false, exited: false, suppressed: false, exitCode: null, signal: null,
     }
     this.child = state
     this.mode = mode
@@ -384,6 +378,7 @@ export class Launcher {
       return
     }
     if (this.mode === 'post_rollback') {
+      this.clearPostRollbackTimer()
       this.mode = 'normal'
       this.crashCount = 0
       this.log('rollback_target_ready', { gen: state.gen })
@@ -400,6 +395,7 @@ export class Launcher {
     state.exited = true
     state.exitCode = code
     state.signal = signal
+    this.clearPostRollbackTimer()
     this.clearStableTimer()
     if (this.child === state) this.child = null
     if (state.pid > 0) clearChildPid(this.root, state.pid)
@@ -455,11 +451,7 @@ export class Launcher {
     const exponent = Math.min(this.crashCount - 1, 30)
     const delay = Math.min(this.options.backoffMaxMs, this.options.backoffMs * 2 ** exponent)
     this.log('restart_scheduled', {
-      pid: state.pid,
-      code: state.exitCode,
-      signal: state.signal,
-      crashCount: this.crashCount,
-      delay,
+      pid: state.pid, code: state.exitCode, signal: state.signal, crashCount: this.crashCount, delay,
     })
     this.clearRestartTimer()
     this.restartTimer = setTimeout(() => {
@@ -487,17 +479,41 @@ export class Launcher {
   }
 
   private async onConfirmTimeout(): Promise<void> {
-    if (this.mode !== 'confirming') return
+    if (this.shuttingDown || this.mode !== 'confirming') return
     const state = this.child
     if (state === null || state.ready) return
     this.log('confirm_timeout', { gen: state.gen, confirmMs: this.options.confirmMs })
     this.clearConfirmTimer()
     this.mode = 'rolling_back'
     await this.stopChild(state)
+    if (this.shuttingDown) return
     await this.rollback('confirm_timeout', null)
   }
 
-  private async rollback(reason: string, exitCode: number | null): Promise<void> {
+  private async onPostRollbackTimeout(txn: UpdateTxn): Promise<void> {
+    if (this.shuttingDown || this.mode !== 'post_rollback') return
+    const state = this.child
+    if (state === null || state.ready || state.exited) return
+    this.clearPostRollbackTimer()
+    this.log('post_rollback_timeout', {
+      pid: state.pid, gen: state.gen, txnId: txn.txnId, confirmMs: this.options.confirmMs,
+    })
+    await this.stopChild(state)
+    if (this.shuttingDown) return
+    this.halt('post_rollback_timeout', this.readTxnOrHalt('post_rollback_timeout') ?? txn)
+  }
+
+  private rollback(reason: string, exitCode: number | null): Promise<void> {
+    if (this.rollbackPromise !== null) return this.rollbackPromise
+    const promise = this.runRollback(reason, exitCode).finally(() => {
+      if (this.rollbackPromise === promise) this.rollbackPromise = null
+    })
+    this.rollbackPromise = promise
+    return promise
+  }
+
+  private async runRollback(reason: string, exitCode: number | null): Promise<void> {
+    if (this.shuttingDown) return
     this.clearConfirmTimer()
     this.mode = 'rolling_back'
     const confirmSnapshot = this.confirmTxn
@@ -529,8 +545,13 @@ export class Launcher {
     setCurrentLink(this.root, from)
     const rolled = writeTxn(this.root, { ...rolling, phase: 'rolled_back' })
     this.log('rolled_back', { txnId: rolled.txnId })
+    if (this.shuttingDown) {
+      this.log('rollback_spawn_skipped_shutdown', { txnId: rolled.txnId })
+      return
+    }
     this.mode = 'post_rollback'
     this.spawnCurrent('post_rollback', { txn: rolled })
+    this.armPostRollbackTimer(rolled)
   }
 
   /**
@@ -544,9 +565,7 @@ export class Launcher {
   private halt(reason: string, txn: UpdateTxn | null): never {
     this.mode = 'halted'
     this.confirmTxn = null
-    this.clearConfirmTimer()
-    this.clearRestartTimer()
-    this.clearStableTimer()
+    this.clearAllTimers()
     const record: UpdateTxn = txn ?? {
       txnId: `halt-${Date.now()}`,
       from: null,
@@ -561,19 +580,10 @@ export class Launcher {
     } catch (error) {
       this.log('halt_write_failed', { reason, error: String(error) })
     }
-    this.log('halt', {
-      reason,
-      txnId: halted.txnId,
-      from: halted.from,
-      to: halted.to,
-      supervisor: process.env.STARHIVE_SUPERVISOR ?? null,
-    })
+    this.log('halt', { reason, txnId: halted.txnId, from: halted.from, to: halted.to, supervisor: process.env.STARHIVE_SUPERVISOR ?? null })
     this.warn(`HALTED: ${reason}`)
     const state = this.child
-    if (state !== null && !state.exited) {
-      state.suppressed = true
-      killGroup(state.pid, 'SIGKILL')
-    }
+    if (state !== null && !state.exited) { state.suppressed = true; killGroup(state.pid, 'SIGKILL') }
     process.exit(this.haltExitCode())
   }
 
@@ -595,13 +605,12 @@ export class Launcher {
     if (this.shuttingDown) return
     this.shuttingDown = true
     this.log('shutdown_signal', { signal })
-    this.clearConfirmTimer()
-    this.clearRestartTimer()
-    this.clearStableTimer()
+    this.clearAllTimers()
     const state = this.child
-    if (state !== null && !state.exited) {
-      await this.stopChild(state)
-    }
+    if (state !== null && !state.exited) await this.stopChild(state)
+    if (this.rollbackPromise !== null) await this.rollbackPromise.catch(() => undefined)
+    const lingering = this.child
+    if (lingering !== null && !lingering.exited) await this.stopChild(lingering)
     this.log('shutdown_complete', { signal })
     process.exit(0)
   }

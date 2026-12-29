@@ -22,7 +22,7 @@ const CHAT_ID = 'abc123def456'
 function summary(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/r/project',
     mode: 'bypassPermissions',
     turnState: 'idle',

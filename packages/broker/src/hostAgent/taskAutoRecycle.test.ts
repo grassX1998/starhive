@@ -12,7 +12,7 @@ import { writeMissionLedger } from '../chat/storage/missionStore.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
-import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
+import { EVENT_TURN_RULES_PROMPT, buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import {
   TaskAutoRecycler,
@@ -632,12 +632,14 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     }
   })
 
-  it('CORE_RULES_PROMPT forbids event Turn auto-archiving interactive explore / plan tasks and review_result noise on auto-recycled missions', () => {
+  it('EVENT_TURN_RULES_PROMPT forbids event Turn auto-archiving interactive explore / plan tasks and review_result noise on auto-recycled missions while keeping Layer 0 lean', () => {
     const prompt = buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE })
-    expect(prompt).toContain('交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task')
-    expect(prompt).toContain('全阶段完成并进入自动安全回收的 Mission')
-    expect(prompt).toContain('awaiting_confirmation(review_result)')
     expect(prompt).not.toContain('提前收口')
+    expect(prompt).toContain('event Turn 专属归档与 L0 自主约束随事件轮次注入')
+    expect(EVENT_TURN_RULES_PROMPT).toContain('交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task')
+    expect(EVENT_TURN_RULES_PROMPT).toContain('全阶段完成并进入自动安全回收的 Mission')
+    expect(EVENT_TURN_RULES_PROMPT).toContain('awaiting_confirmation(review_result)')
+    expect(EVENT_TURN_RULES_PROMPT).not.toContain('提前收口')
   })
 
   it.each([

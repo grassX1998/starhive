@@ -2,48 +2,26 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
+  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor,
   taskArchiveBodySchema, taskCancelSetupBodySchema, taskCreateBodySchema,
   type BrokerEvtBody, type ChatEngine, type ChatMode, type ChatTaskWorkspace, type ProjectVcsKind,
   type TaskArchiveResponse, type TaskCreateResponse, type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
+import { prepareChatAttachments } from '../attachments.js'
 import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import {
-  ensureChatDir,
-  ensureOpencodeFamilyDir,
-  removeChatFiles,
-  writeChatMeta,
-  type ChatMeta,
-} from '../log.js'
-import {
-  createCopyWorkspace,
-  removeCopyWorkspace,
-  saveCopyBaseManifest,
-} from '../storage/copyWorkspace.js'
+import { ensureChatDir, removeChatFiles, writeChatMeta, type ChatMeta } from '../log.js'
+import { createCopyWorkspace, removeCopyWorkspace, saveCopyBaseManifest } from '../storage/copyWorkspace.js'
 import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
-import {
-  acquireInplaceLease,
-  DEFAULT_PENDING_META_GRACE_MS,
-  releaseInplaceLease,
-} from '../storage/workspaceLease.js'
-import {
-  buildTaskWorktreeCreateInput,
-  buildWorktreeTaskWorkspace,
-  shouldUseReadonlyDetachedWorktree,
-} from './readonlyWorktree.js'
+import { acquireInplaceLease, DEFAULT_PENDING_META_GRACE_MS, releaseInplaceLease } from '../storage/workspaceLease.js'
+import { buildTaskWorktreeCreateInput, buildWorktreeTaskWorkspace, shouldUseReadonlyDetachedWorktree } from './readonlyWorktree.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
 import { buildInplaceBranchHealth, resolveEffectiveSetupCommand, resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
-import {
-  killChildGroup,
-  makeInitialStages,
-  runSetupScript,
-  updateStageList,
-  type InFlightCreate,
-} from './taskSetupRunner.js'
+import { killChildGroup, makeInitialStages, runSetupScript, updateStageList, type InFlightCreate } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 
 export type { TaskArchiveInternalInput }
@@ -94,7 +72,7 @@ export function createTaskOpHandlers(
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.create engine')
     }
-    if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
+    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     const gov = resolveTaskCreateGovernance(input)
@@ -240,6 +218,12 @@ export function createTaskOpHandlers(
         })
       }
 
+      const assertNotCancelled = (aborted = false): void => {
+        if (aborted || controller.signal.aborted || entry.cancelRequested) {
+          throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
+        }
+      }
+
       pushProgress('running')
 
       try {
@@ -293,6 +277,9 @@ export function createTaskOpHandlers(
           stages = updateStageList(stages, 'files', 'running', { detail: '正在创建受控目录副本' })
           pushProgress('running')
           const created = await createCopyWorkspace(worktreesDir, projectPath, {
+            root,
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
             ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
           })
           createdCopyPath = created.copyPath
@@ -360,9 +347,7 @@ export function createTaskOpHandlers(
         }
 
         if (effectiveSetupCommand.length > 0) {
-          if (controller.signal.aborted) {
-            throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
-          }
+          assertNotCancelled()
           stages = updateStageList(stages, 'setup-script', 'running', { detail: effectiveSetupCommand })
           pushProgress('running')
           const scriptResult = await runSetupScript({
@@ -382,9 +367,7 @@ export function createTaskOpHandlers(
               pushProgress('running')
             },
           })
-          if (scriptResult.aborted || controller.signal.aborted) {
-            throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
-          }
+          assertNotCancelled(scriptResult.aborted)
           if (scriptResult.ok) {
             stages = updateStageList(stages, 'setup-script', 'done', {
               detail: effectiveSetupCommand,
@@ -402,9 +385,7 @@ export function createTaskOpHandlers(
           pushProgress('running')
         }
 
-        if (controller.signal.aborted) {
-          throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
-        }
+        assertNotCancelled()
 
         stages = updateStageList(stages, 'agent', 'running')
         pushProgress('running')
@@ -435,6 +416,7 @@ export function createTaskOpHandlers(
               }
             : {}),
           workspace,
+          ...(input.orchestrator !== undefined ? { orchestrator: input.orchestrator } : {}),
           createdAt: stamp,
           updatedAt: stamp,
           configRev: 0,
@@ -452,10 +434,8 @@ export function createTaskOpHandlers(
             (input.cronScout === true && input.cronActionMode !== 'task'
               ? 'on_idle_grace'
               : deriveDefaultRecyclePolicy(effectiveIntent)),
-          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
         if (resolvedMode === 'inplace' && !effectiveReadonly) {
           await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
             logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)
@@ -466,11 +446,17 @@ export function createTaskOpHandlers(
         await writeChatMeta(root, meta)
         await ctx.ensureHost(chatId)
 
-        if (controller.signal.aborted) {
-          throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
-        }
+        assertNotCancelled()
 
         if (input.initialInput !== undefined) {
+          const rawAttachments = input.initialInput.attachments
+          const preparedAttachments =
+            rawAttachments !== undefined && rawAttachments.length > 0
+              ? await prepareChatAttachments(rawAttachments, {
+                  ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+                  ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+                })
+              : undefined
           const runtime = ctx.runtimeFor(chatId)
           await ctx.requestHost(runtime, 'send', {
             chatId,
@@ -478,9 +464,8 @@ export function createTaskOpHandlers(
             input: {
               kind: 'prompt',
               text: input.initialInput.text,
-              ...(input.initialInput.attachments !== undefined &&
-              input.initialInput.attachments.length > 0
-                ? { attachments: input.initialInput.attachments }
+              ...(preparedAttachments !== undefined && preparedAttachments.length > 0
+                ? { attachments: preparedAttachments }
                 : {}),
               ...(input.initialInput.mentions !== undefined &&
               input.initialInput.mentions.length > 0
@@ -490,6 +475,8 @@ export function createTaskOpHandlers(
             clientProto: 3,
           })
         }
+
+        assertNotCancelled()
 
         stages = updateStageList(stages, 'agent', 'done')
         pushProgress('done')
@@ -518,6 +505,10 @@ export function createTaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
+          await cleanupScopeAttachments(createdChatId, {
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            logger,
+          }).catch(() => undefined)
           listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {
@@ -577,6 +568,10 @@ export function createTaskOpHandlers(
       ])
     } finally {
       if (timer !== undefined) clearTimeout(timer)
+    }
+    if (inFlightCreates.get(parsed.data.opId) === entry) {
+      logger.warn(`task.cancelSetup timed out waiting for rollback of opId=${parsed.data.opId}`)
+      return { cancelled: false }
     }
     return { cancelled: true }
   }

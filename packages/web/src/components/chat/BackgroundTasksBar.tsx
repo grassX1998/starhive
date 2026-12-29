@@ -1,7 +1,12 @@
-import { NON_SUBAGENT_TOOL_NAMES, type ChatTurnState } from '@starhive/protocol'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  EXPLICIT_BG_TOOL_NAMES,
+  NON_SUBAGENT_TOOL_NAMES,
+  type ChatTurnState,
+} from '@starhive/protocol'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import type { ChatItem, ChatToolItem } from '../../state/chatStore'
 import {
@@ -15,13 +20,31 @@ import {
   type SubagentActivityStats,
 } from './toolKind'
 
-const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
+const BG_OUTPUT_MARKER_RE =
+  /running as a background task|running in the background|已转入后台运行/i
 
-/** 判断工具输入或输出是否显式声明后台运行（Claude run_in_background / Agy IsDaemon 或异步转后台等）。 */
+function parseToolInput(raw: string | undefined): Record<string, unknown> | null {
+  if (raw === undefined || raw.length === 0) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/** 判断工具输入或输出是否显式声明后台运行（run_in_background / Agy IsDaemon / run_workflow / swarm / schedule 或异步转后台等）。 */
 export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
-  if (EXPLICIT_BG_TOOL_NAMES.has(item.name.toLowerCase())) return true
-  if (item.output !== undefined && item.output.includes('running as a background task')) return true
+  const lower = item.name.toLowerCase()
+  if (EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
+  if (lower === 'swarm') {
+    const record = parseToolInput(item.input)
+    const action = typeof record?.['action'] === 'string' ? record['action'].toLowerCase() : undefined
+    return action === undefined || action === 'add'
+  }
+  if (item.output !== undefined && BG_OUTPUT_MARKER_RE.test(item.output)) return true
   const raw = item.input
   if (raw === undefined || raw.length === 0) return false
   if (
@@ -31,18 +54,13 @@ export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   ) {
     return false
   }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
-    const record = parsed as Record<string, unknown>
-    return (
-      record['run_in_background'] === true ||
-      record['IsDaemon'] === true ||
-      record['background'] === true
-    )
-  } catch {
-    return false
-  }
+  const record = parseToolInput(raw)
+  if (record === null) return false
+  return (
+    record['run_in_background'] === true ||
+    record['IsDaemon'] === true ||
+    record['background'] === true
+  )
 }
 
 export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
@@ -57,7 +75,7 @@ export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {
  * 提取当前仍在运行中的子代理与后台任务：
  * - 运行中的子代理（含 childRef 或 task 类工具，同一 childRef 去重保留最新活跃项）
  * - 显式后台任务（run_in_background / IsDaemon / schedule / Monitor 等）
- * - 主对话已空闲但仍处于 running/started 的工具（如 Agy 异步后台命令、Claude 自动转后台的 Bash）
+ * - 主对话已空闲但仍处于 running/started 的工具（如 Agy 异步后台命令等）
  */
 export function activeBackgroundTasks(
   items: readonly ChatItem[],
@@ -130,26 +148,32 @@ export function BackgroundTasksBar({
   const totalCount = tasks.length + missingSubagents
 
   const hasTimedTask = tasks.some(task => task.startedAt !== undefined)
-  useEffect(() => {
-    if (!hasTimedTask) return
-    const timer = setInterval(() => setNowMs(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [hasTimedTask])
+  useVisibleInterval(() => setNowMs(Date.now()), hasTimedTask ? 1_000 : null)
 
   const statsByToolId = useMemo(() => {
     const map = new Map<string, SubagentActivityStats>()
-    if (allItems === undefined || tasks.length === 0) return map
+    if (tasks.length === 0) return map
     const parentIds = new Set(tasks.map(task => task.toolId))
     const childrenByParent = new Map<string, ChatToolItem[]>()
-    for (const item of allItems) {
-      if (item.kind !== 'tool' || item.parentId === undefined) continue
-      if (!parentIds.has(item.parentId)) continue
-      const list = childrenByParent.get(item.parentId)
-      if (list === undefined) childrenByParent.set(item.parentId, [item])
-      else list.push(item)
+    if (allItems !== undefined) {
+      for (const item of allItems) {
+        if (item.kind !== 'tool' || item.parentId === undefined) continue
+        if (!parentIds.has(item.parentId)) continue
+        const list = childrenByParent.get(item.parentId)
+        if (list === undefined) childrenByParent.set(item.parentId, [item])
+        else list.push(item)
+      }
     }
-    for (const [parentId, children] of childrenByParent) {
-      map.set(parentId, summarizeSubagentChildren(children))
+    for (const task of tasks) {
+      const children = childrenByParent.get(task.toolId) ?? []
+      const stats = summarizeSubagentChildren(children, task.detail)
+      if (
+        stats.stepCount > 0 ||
+        stats.activeToolSummary !== undefined ||
+        stats.lastToolSummary !== undefined
+      ) {
+        map.set(task.toolId, stats)
+      }
     }
     return map
   }, [allItems, tasks])

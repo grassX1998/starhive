@@ -4,9 +4,14 @@ import type {
   HostAgentSummary,
 } from '@starhive/protocol'
 
+import { BOT_ADAPTER_ID_SYMBOL, UNDERLYING_CONNECTION_SYMBOL } from '../../chatCore/cache'
 import type { UiConnection } from '../../conn/UiConnection'
-import type { HostAgentRpcClient } from '../../conn/hostAgentClient'
+import type { HostAgentSessionClient } from '../../conn/hostAgentClient'
 import type { ConnectionEvent } from '../../conn/types'
+
+export type BotAdaptedConnection = UiConnection & {
+  readonly hostAgent: HostAgentSessionClient
+}
 
 const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -31,11 +36,11 @@ export function createBotConnectionAdapter(
   connection: UiConnection | null,
   botId: string,
   hostDeviceId: string,
-): UiConnection | null {
+): BotAdaptedConnection | null {
   if (connection === null) return null
   const botClient = connection.bot
 
-  const hostAgentProxy: { [K in keyof HostAgentRpcClient]: HostAgentRpcClient[K] } = {
+  const hostAgentProxy: HostAgentSessionClient = {
     list: () =>
       botClient.listSummaries().then(res => ({
         agents:
@@ -65,7 +70,8 @@ export function createBotConnectionAdapter(
         hostId: botId,
         summary: normalizeBotSummary(res.summary, botId),
       })),
-    unsubscribe: () => botClient.unsubscribe(botId),
+    unsubscribe: () =>
+      typeof botClient?.unsubscribe === 'function' ? botClient.unsubscribe(botId) : Promise.resolve({}),
     history: (_deviceId, _scope, options) =>
       botClient.history(botId, options).then(res => ({
         ...res,
@@ -94,12 +100,6 @@ export function createBotConnectionAdapter(
       })),
     dismissConfirmation: (_deviceId, chatId, targetDeviceId) =>
       botClient.dismissConfirmation(botId, chatId, targetDeviceId),
-    listCrons: (_deviceId, scope) =>
-      botClient.listCrons(botId, scope?.kind === 'project' ? scope.projectPath : undefined),
-    upsertCron: (_deviceId, job) => botClient.upsertCron(botId, job),
-    toggleCron: (_deviceId, jobId, enabled) => botClient.toggleCron(botId, jobId, enabled),
-    deleteCron: (_deviceId, jobId) => botClient.deleteCron(botId, jobId),
-    runCronNow: (_deviceId, jobId) => botClient.runCronNow(botId, jobId),
     listTriggers: (_deviceId, options) =>
       typeof botClient.listTriggers === 'function'
         ? botClient.listTriggers(
@@ -135,6 +135,8 @@ export function createBotConnectionAdapter(
 
   return new Proxy(connection, {
     get(target, prop, receiver) {
+      if (prop === UNDERLYING_CONNECTION_SYMBOL) return target
+      if (prop === BOT_ADAPTER_ID_SYMBOL) return botId
       if (prop === 'hostAgent') return hostAgentProxy
       if (prop === 'subscribe') {
         return (listener: (event: ConnectionEvent) => void) =>
@@ -157,5 +159,5 @@ export function createBotConnectionAdapter(
       const value = Reflect.get(target, prop, receiver)
       return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
     },
-  })
+  }) as unknown as BotAdaptedConnection
 }

@@ -5,8 +5,19 @@ plugins {
 
 def appVersionName = project.findProperty("STARHIVE_VERSION") ?: System.getenv("STARHIVE_VERSION") ?: "0.1.0"
 def appVersionCode = (project.findProperty("STARHIVE_VERSION_CODE") ?: System.getenv("STARHIVE_VERSION_CODE") ?: "1").toString().toInteger()
+def androidAbisRaw = (project.findProperty("STARHIVE_ANDROID_ABIS") ?: System.getenv("STARHIVE_ANDROID_ABIS") ?: "arm64-v8a").toString()
+def androidAbis = androidAbisRaw.split(',').collect { it.trim() }.findAll { !it.isEmpty() }
+if (androidAbis.isEmpty()) {
+    androidAbis = ['arm64-v8a']
+}
 def keystorePath = System.getenv("ANDROID_KEYSTORE_PATH") ?: ""
 def hasReleaseSigning = keystorePath != "" && file(keystorePath).exists()
+def releaseSigningPubKeyPemRaw = (project.findProperty("STARHIVE_RELEASE_SIGNING_PUBKEY_PEM") ?: System.getenv("STARHIVE_RELEASE_SIGNING_PUBKEY_PEM") ?: "").toString()
+def releaseSigningPubKeyPemEscaped = releaseSigningPubKeyPemRaw
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+    .replace("\r", "")
+    .replace("\n", "\\n")
 
 android {
     namespace 'dev.starhive.app'
@@ -18,9 +29,10 @@ android {
         targetSdk 35
         versionCode appVersionCode
         versionName appVersionName.toString()
+        buildConfigField "String", "RELEASE_SIGNING_PUBKEY_PEM", "\"${releaseSigningPubKeyPemEscaped}\""
 
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters.addAll(androidAbis)
         }
     }
 
@@ -79,15 +91,33 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.activity:activity-ktx:1.9.3'
     implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.work:work-runtime-ktx:2.10.0'
 
     // OkHttp 4 for SPKI-pinned TLS pairing, device challenge login & WebSocket proxy
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     // BouncyCastle for universal Android API 26-35 Ed25519 & X25519 key generation & signing
     implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
-    // Native QR scanner for starhive-pair-v1 pairing tokens
+    // Native QR scanner for starhive-pair-v2 pairing tokens
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation 'com.google.zxing:core:3.5.3'
 
+    // Optional GMS / FCM zero-plaintext wakeup (runtime-probed; gracefully degrades when GMS or google-services.json is absent)
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-messaging-ktx'
+    implementation 'com.google.android.gms:play-services-base:18.5.0'
+
+    // Embedded userspace tsnet AAR (built by apps/android/scripts/build-tsnet-aar.mjs; optional for pure JVM tests)
+    def tsnetAarFile = file('libs/tsnet-go.aar')
+    if (tsnetAarFile.exists()) {
+        implementation files(tsnetAarFile)
+    }
+
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+}
+
+// Conditionally apply google-services plugin ONLY when google-services.json is present,
+// so open-source / local / CI builds without Firebase credentials never fail.
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
 }

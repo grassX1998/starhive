@@ -91,7 +91,7 @@ function questionRequest(): ChatQuestionRequestEvent {
 describe('chat.v3 问题卡', () => {
   it('多选 + allowOther + 必答校验，提交逐题答案', () => {
     const onAnswer = vi.fn()
-    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={onAnswer} onCancel={vi.fn()} />)
+    render(<QuestionCard request={questionRequest()} engineLabel="Codex" disabled={false} onAnswer={onAnswer} onCancel={vi.fn()} />)
     const submit = screen.getByRole('button', { name: CHAT_UI.questionSubmit })
     expect(submit).toBeDisabled()
 
@@ -111,7 +111,7 @@ describe('chat.v3 问题卡', () => {
 
   it('取消回答走独立回调', () => {
     const onCancel = vi.fn()
-    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={vi.fn()} onCancel={onCancel} />)
+    render(<QuestionCard request={questionRequest()} engineLabel="Codex" disabled={false} onAnswer={vi.fn()} onCancel={onCancel} />)
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.questionCancel }))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
@@ -141,7 +141,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview')}
         disabled={false}
         onDecide={onDecide}
@@ -158,7 +158,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview', 'proposalEdit')}
         disabled={false}
         onDecide={onDecide}
@@ -180,7 +180,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview')}
         disabled={false}
         onDecide={onDecide}
@@ -195,8 +195,44 @@ describe('chat.v3 提案审阅卡', () => {
     expect(onDecide).toHaveBeenCalledWith({ decision: 'reject', proposalId: 'p-1', message: '先补测试' })
   })
 
+  it('loadFull 在卸载时中断进行中的请求并忽略过期响应', async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveBlob: ((text: string) => void) | undefined
+    const loadBlob = vi.fn(
+      (_ref, _onProgress, signal?: AbortSignal) =>
+        new Promise<string>(resolve => {
+          capturedSignal = signal
+          resolveBlob = resolve
+        }),
+    )
+    const { unmount } = render(
+      <ProposalCard
+        request={{
+          ...editEvent,
+          proposal: {
+            ...editEvent.proposal!,
+            patchRef: { blobId: 'b-patch', bytes: 16, sha256: 'a'.repeat(64), mime: 'text/plain' },
+          },
+        }}
+        engineLabel="Codex"
+        features={features('proposalReview')}
+        disabled={false}
+        loadBlob={loadBlob}
+        onDecide={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getAllByRole('button', { name: CHAT_UI.proposalOpenDiff })[0]!)
+    expect(loadBlob).toHaveBeenCalledTimes(1)
+    expect(capturedSignal?.aborted).toBe(false)
+    unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+    resolveBlob?.('+stale')
+    await Promise.resolve()
+  })
+
   it('未声明 planReview 能力时 plan 请求仍不给出允许/拒绝按钮', () => {
-    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'claude', mode: 'plan' })
+    let state = createChatState({ deviceId: 'd-1', chatId: 'abc123def456', engine: 'agy', mode: 'plan' })
     state = chatReducer(state, {
       type: 'event',
       seq: 1,
@@ -286,7 +322,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     render(
       <ChatComposer
         {...composerProps({
-          engine: 'opencode',
+          engine: 'codex',
           features: features('shell'),
           onSendV3,
         })}
@@ -402,12 +438,12 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
-  it('不支持 steer 时（如 Claude）运行中自动回退为默认 Enter 排队、修饰键 Enter 立即发送', async () => {
+  it('不支持 steer 时（如 AGY）运行中自动回退为默认 Enter 排队、修饰键 Enter 立即发送', async () => {
     const onSendV3 = vi.fn(async () => true)
     render(
       <ChatComposer
         {...composerProps({
-          engine: 'claude',
+          engine: 'agy',
           busy: true,
           features: features('queue', 'interrupt'),
           onSendV3,
@@ -458,7 +494,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
-  it('Antigravity 的模型目录只有 id 与名称：走非 Claude 路径，无变体/力度也能切换', async () => {
+  it('Antigravity 的模型目录只有 id 与名称：无变体/力度也能切换', async () => {
     const agyCatalog: ChatCatalogResponse = {
       configRev: 0,
       features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
@@ -549,6 +585,67 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     fireEvent.click(effortPill)
     fireEvent.click(screen.getByRole('button', { name: 'Medium' }))
     expect(onSetModel).toHaveBeenCalledWith({ model: 'carbon-medium' })
+  })
+
+  it('Orchestrator 模型展示独立分组与说明，选中时隐藏 Effort 控件且切回普通模型恢复 (AC-8)', async () => {
+    const agyCatalog: ChatCatalogResponse = {
+      configRev: 0,
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      commands: [],
+      models: [
+        { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', default: true },
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+        { id: 'gemini-pro-orchestrator-carbon', label: 'Orchestrator (Carbon)' },
+      ],
+      current: { model: 'gemini-4-neon-medium' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    const onSetModel = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          mode: 'default',
+          modes: ['default', 'accept-edits', 'plan'],
+          features: features('usage', 'toolOutput', 'interrupt', 'setModel'),
+          catalog: agyCatalog,
+          model: { model: 'gemini-4-neon-medium' },
+          onSetModel,
+        })}
+      />,
+    )
+
+    const modelPill = screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })
+    expect(modelPill).toHaveTextContent('Gemini 4 Neon')
+    expect(screen.getByRole('button', { name: '思考力度' })).toHaveTextContent('Medium')
+
+    // 打开模型下拉框：应展示 Orchestrator 分组标题、角标与说明
+    fireEvent.click(modelPill)
+    expect(screen.getByTestId('model-group-orchestrator')).toHaveTextContent(
+      CHAT_UI.modelOrchestratorGroupTitle,
+    )
+    const orchNeonOption = screen.getByTestId('model-option-gemini-pro-orchestrator-neon')
+    expect(orchNeonOption).toHaveTextContent('Orchestrator (Neon)')
+    expect(orchNeonOption).toHaveTextContent(CHAT_UI.modelOrchestratorBadge)
+    expect(orchNeonOption).toHaveTextContent(CHAT_UI.modelOrchestratorNote)
+
+    // 切换到 Orchestrator (Neon)：模型回显更新、Effort 控件隐藏
+    fireEvent.click(orchNeonOption)
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-pro-orchestrator-neon' })
+    await waitFor(() => expect(modelPill).toHaveTextContent('Orchestrator (Neon)'))
+    expect(screen.queryByRole('button', { name: '思考力度' })).toBeNull()
+
+    // 再次打开菜单：不展示无意义的 modelNoVariant 提示，切回 Gemini 4 Neon 后恢复 Effort
+    fireEvent.click(modelPill)
+    expect(screen.queryByText(CHAT_UI.modelNoVariant)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gemini 4 Neon' }))
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-4-neon-medium' })
+    await waitFor(() => expect(modelPill).toHaveTextContent('Gemini 4 Neon'))
+    expect(screen.getByRole('button', { name: '思考力度' })).toHaveTextContent('Medium')
   })
 
   it('v3 运行中允许切模式；v2 运行中仍禁用', () => {
@@ -650,7 +747,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
       attachments: [{ kind: 'image', path: '/tmp/shot.png', mimeType: 'image/png' }],
     }
     const state: ChatState = {
-      ...createChatState({ deviceId: 'dev-1', chatId: 'chat-1', engine: 'claude', mode: 'default' }),
+      ...createChatState({ deviceId: 'dev-1', chatId: 'chat-1', engine: 'agy', mode: 'default' }),
       lastSeq: 1,
       nextItemId: 2,
       items: [imageOnlyUser],
@@ -686,7 +783,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
   it('sameAgentRuntimeSnapshot 在流式文本增量时保持等价，避免触发 ProjectWorkspace 重渲染风暴', () => {
     const summary: ChatSummary = {
       chatId: 'c1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo',
       mode: 'default',
       turnState: 'running',
@@ -696,7 +793,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
       updatedAt: '2026-01-01T00:00:00.000Z',
     }
     const baseState: ChatState = {
-      ...createChatState({ deviceId: 'd1', chatId: 'c1', engine: 'claude', mode: 'default' }),
+      ...createChatState({ deviceId: 'd1', chatId: 'c1', engine: 'agy', mode: 'default' }),
       turnState: 'running',
       lastSeq: 1,
       nextItemId: 2,
@@ -705,7 +802,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     const base = {
       deviceId: 'd1',
       chatId: 'c1',
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       summary,
       catalog: null,
       v3Ready: true,

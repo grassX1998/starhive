@@ -825,4 +825,32 @@ describe('chat.v3 第三批：会话操作、MCP、导出、diff 与子会话历
       }).success,
     ).toBe(true)
   })
+
+  it('accepts cancelled tool status and task detail stepCount while rejecting negative stepCount', () => {
+    const valid = parseEvent({
+      type: 'tool_call',
+      id: 'sub-cancel-1',
+      name: 'invoke_subagent',
+      status: 'cancelled',
+      summary: '委派子任务 Researcher',
+      kind: 'task',
+      detail: { description: 'Researcher', subagentType: 'research', stepCount: 12 },
+    })
+    expect(valid.type).toBe('tool_call')
+    if (valid.type === 'tool_call') {
+      expect(valid.status).toBe('cancelled')
+      expect(valid.detail).toEqual({ description: 'Researcher', subagentType: 'research', stepCount: 12 })
+    }
+    expect(() =>
+      parseEvent({
+        type: 'tool_call',
+        id: 'sub-bad-step',
+        name: 'invoke_subagent',
+        status: 'succeeded',
+        summary: '委派子任务 Researcher',
+        kind: 'task',
+        detail: { description: 'Researcher', stepCount: -1 },
+      }),
+    ).toThrow()
+  })
 })

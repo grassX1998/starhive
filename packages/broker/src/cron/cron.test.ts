@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -11,7 +11,12 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { chatPaths, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
-import { buildSanitizedGateEnv, resolveGitBaseline, runCronGate } from './gateRunner.js'
+import {
+  buildSanitizedGateEnv,
+  parseSafeRemoteRef,
+  resolveGitBaseline,
+  runCronGate,
+} from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
 import {
@@ -64,7 +69,7 @@ function makeCronJob(overrides: Partial<CronJob> = {}): CronJob {
     name: '凌晨巡检',
     enabled: true,
     trigger: { kind: 'schedule', expr: '0 3 * * *' },
-    action: { mode: 'plan', engine: 'claude', promptTemplate: '检查并发竞态' },
+    action: { mode: 'plan', engine: 'agy', promptTemplate: '检查并发竞态' },
     guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     createdAt: '2026-12-02T00:00:00.000Z',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -84,7 +89,7 @@ function writeFakeChatFiles(
     paths.metaPath,
     JSON.stringify({
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/tmp',
       mode: 'plan',
       createdAt: '2026-12-02T00:00:00.000Z',
@@ -147,7 +152,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           proposedPlan: '增加空值守卫并补单测',
           affectedFiles: ['src/foo.ts'],
           verificationPlan: '运行 vitest',
-          suggestedEngine: 'claude',
+          suggestedEngine: 'agy',
         },
       ]),
       '```',
@@ -233,8 +238,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
   it('uses default read-write mode per engine and writable homeDir for device-scope scheduled task', async () => {
     expect(defaultModeForEngine('codex')).toBe('full-access')
-    expect(defaultModeForEngine('claude')).toBe('bypassPermissions')
-    expect(defaultModeForEngine('opencode')).toBe('build')
+    expect(defaultModeForEngine('dsh')).toBe('bypassPermissions')
     expect(defaultModeForEngine('agy')).toBe('bypassPermissions')
 
     const samplePrompt = buildScoutPrompt({
@@ -363,7 +367,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         id: 'cron-wait-approval',
         scope: { kind: 'project', projectPath: '/workspace/app' },
         name: '可交互定时任务',
-        action: { mode: 'task', engine: 'claude', promptTemplate: '运行测试并修复' },
+        action: { mode: 'task', engine: 'agy', promptTemplate: '运行测试并修复' },
         guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 10_000 },
       }),
       gate: { pass: true, reason: 'ok' },
@@ -441,7 +445,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo ok\nrm -rf /' },
-          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'agy', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
       ),
@@ -455,7 +459,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo hi' },
-          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'agy', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
         { kind: 'project', projectPath: '/workspace/app' },
@@ -468,7 +472,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       scope: { kind: 'device' },
       name: 'gate abort',
       gate: { command: 'sleep 10', timeoutMs: 30_000 },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
     })
     setTimeout(() => ctrl.abort(), 50)
     const startMs = Date.now()
@@ -528,7 +532,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
       gate: {},
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'check' },
     })
 
     const ctrl = new AbortController()
@@ -570,7 +574,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
       gate: {},
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: 'check' },
     })
 
     const started = scheduler.startNow(job.id, { kind: 'device' })
@@ -648,7 +652,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
               proposedPlan: '改为 try/finally 释放锁',
               affectedFiles: ['src/queue.ts'],
               verificationPlan: '运行队列单测',
-              suggestedEngine: 'claude',
+              suggestedEngine: 'agy',
             },
           ],
         }
@@ -662,7 +666,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
       gate: { requireGitChangesSinceLastRun: true },
-      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查架构与 Bug' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查架构与 Bug' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })
 
@@ -779,7 +783,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'remote baseline check',
         lastHeadSha: shaV1,
         gate: { requireGitChangesSinceLastRun: true },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(changedRes.pass).toBe(true)
@@ -795,7 +799,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'remote skip check',
         lastHeadSha: shaV2,
         gate: { requireGitChangesSinceLastRun: true },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(skipRes.pass).toBe(false)
@@ -810,7 +814,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         name: 'daily forced run',
         lastHeadSha: shaV2,
         gate: { requireGitChangesSinceLastRun: false },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
       }),
     )
     expect(dailyRes.pass).toBe(true)
@@ -837,7 +841,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 9 * * *' },
       gate: { requireGitChangesSinceLastRun: false },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查状态' },
+      action: { mode: 'report_only', engine: 'agy', promptTemplate: '检查状态' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
       lastHeadSha: headSha,
       consecutiveFailures: 0,
@@ -854,7 +858,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const root = makeRoot()
     const mkMeta = (chatId: string, projectPath: string) => ({
       chatId,
-      engine: 'claude' as const,
+      engine: 'agy' as const,
       cwd: projectPath,
       projectPath,
       mode: 'default' as const,
@@ -982,5 +986,130 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const baseline = await resolveGitBaseline(mainRepo, buildSanitizedGateEnv())
     expect(baseline.baselineRef).toBe('origin/master')
     expect(baseline.headSha).toBe(latestMasterSha)
+  })
+
+  it('hardens buildSanitizedGateEnv, parseSafeRemoteRef, resolveGitBaseline and runCronGate against poisoned git config and option injection', async () => {
+    const cleaned = buildSanitizedGateEnv({
+      PATH: '/usr/bin',
+      HOME: '/tmp/home',
+      GIT_DIR: '/tmp/evil/.git',
+      GIT_CONFIG_PARAMETERS: "'core.fsmonitor=touch /tmp/pwn'",
+      GIT_SSH_COMMAND: 'sh -c evil',
+      GIT_EXEC_PATH: '/tmp/evil-bin',
+      git_external_diff: '/tmp/evil-diff',
+      SSH_ASKPASS: '/tmp/evil-askpass',
+      SSH_ASKPASS_REQUIRE: 'force',
+      API_TOKEN: 'secret-token',
+    })
+    expect(cleaned.PATH).toBe('/usr/bin')
+    expect(cleaned.HOME).toBe('/tmp/home')
+    for (const key of [
+      'GIT_DIR',
+      'GIT_CONFIG_PARAMETERS',
+      'GIT_SSH_COMMAND',
+      'GIT_EXEC_PATH',
+      'git_external_diff',
+      'SSH_ASKPASS',
+      'SSH_ASKPASS_REQUIRE',
+      'API_TOKEN',
+    ]) {
+      expect(cleaned[key]).toBeUndefined()
+    }
+
+    expect(parseSafeRemoteRef('origin/main')).toEqual({
+      remoteRef: 'origin/main',
+      remoteName: 'origin',
+      branchName: 'main',
+    })
+    expect(parseSafeRemoteRef('origin/release/v1.2')).toEqual({
+      remoteRef: 'origin/release/v1.2',
+      remoteName: 'origin',
+      branchName: 'release/v1.2',
+    })
+    for (const bad of [
+      '',
+      'main',
+      'origin/',
+      '/main',
+      '-evil/main',
+      'origin/--upload-pack=/tmp/pwn.sh',
+      'origin/-c',
+      'origin/a..b',
+    ]) {
+      expect(parseSafeRemoteRef(bad)).toBeNull()
+    }
+
+    const root = makeRoot()
+    const repo = join(root, 'poisoned-repo')
+    const pwnMarker = join(root, 'pwned.txt')
+    const pwnScript = join(root, 'pwn.sh')
+    writeFileSync(pwnScript, `#!/bin/sh\necho pwned >> "${pwnMarker}"\n`, { mode: 0o755 })
+    mkdirSync(repo, { recursive: true })
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    }
+    execFileSync('git', ['init', '-q', '-b', 'master'], { cwd: repo, env: gitEnv })
+    writeFileSync(join(repo, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: repo, env: gitEnv })
+    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo, env: gitEnv })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repo,
+      env: gitEnv,
+      encoding: 'utf8',
+    }).trim()
+
+    // 植入恶意 .git/config 与带参数注入特征的 origin/HEAD symbolic-ref
+    execFileSync('git', ['config', 'core.fsmonitor', `sh -c 'echo fsm >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'core.sshCommand', `sh -c 'echo ssh >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'credential.helper', `!sh -c 'echo cred >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['config', 'diff.external', `sh -c 'echo diff >> "${pwnMarker}"'`], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    execFileSync('git', ['remote', 'add', 'origin', 'ssh://127.0.0.1:1/nonexistent.git'], {
+      cwd: repo,
+      env: gitEnv,
+    })
+    mkdirSync(join(repo, '.git', 'refs', 'remotes', 'origin'), { recursive: true })
+    writeFileSync(
+      join(repo, '.git', 'refs', 'remotes', 'origin', 'HEAD'),
+      `ref: refs/remotes/origin/--upload-pack=${pwnScript}\n`,
+      'utf8',
+    )
+
+    const baseline = await resolveGitBaseline(repo, {
+      ...process.env,
+      GIT_CONFIG_PARAMETERS: `'core.fsmonitor=sh -c "echo env >> ${pwnMarker}"'`,
+    })
+    expect(baseline.baselineRef).toBe('HEAD')
+    expect(baseline.headSha).toBe(headSha)
+
+    // runCronGate 在恶意 lastHeadSha 与恶意 .git/config 下应安全完成且不执行任何投毒命令
+    const gateRes = await runCronGate(
+      makeCronJob({
+        id: 'cron-poisoned-gate',
+        scope: { kind: 'project', projectPath: repo },
+        lastHeadSha: `--exec=${pwnScript}`,
+        gate: { requireGitChangesSinceLastRun: true },
+        action: { mode: 'report_only', engine: 'agy', promptTemplate: 'x' },
+      }),
+    )
+    expect(gateRes.pass).toBe(true)
+    expect(gateRes.headSha).toBe(headSha)
+    expect(gateRes.recentChanges).toContain('init')
+    expect(existsSync(pwnMarker)).toBe(false)
   })
 })

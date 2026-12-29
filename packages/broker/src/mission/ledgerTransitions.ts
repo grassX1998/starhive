@@ -132,6 +132,8 @@ export function resetStageToPending(stage: MissionStage, nowIso: string): Missio
   const reset: MissionStage = { ...stage, status: 'pending', failureCount: 0, updatedAt: nowIso }
   delete reset.errorReason
   delete reset.chatId
+  delete reset.waitingUntil
+  delete reset.waitingHolderChatId
   delete reset.startedAt
   delete reset.completedAt
   delete reset.artifacts
@@ -163,15 +165,66 @@ export function applyMissionCancelled(
   reason: string,
   nowIso: string,
 ): MissionLedger {
-  const nextStages = (prev.stages ?? []).map(s =>
-    s.status === 'running' || s.status === 'pr_open' || s.status === 'paused'
-      ? { ...s, status: 'skipped' as const, errorReason: reason.slice(0, 1000), updatedAt: nowIso }
-      : s,
-  )
+  const nextStages = (prev.stages ?? []).map(s => {
+    if (s.status === 'running' || s.status === 'pr_open' || s.status === 'paused') {
+      const skipped: MissionStage = {
+        ...s,
+        status: 'skipped' as const,
+        errorReason: reason.slice(0, 1000),
+        updatedAt: nowIso,
+      }
+      delete skipped.waitingUntil
+      delete skipped.waitingHolderChatId
+      return skipped
+    }
+    if (s.waitingUntil !== undefined || s.waitingHolderChatId !== undefined) {
+      const cleaned: MissionStage = { ...s, updatedAt: nowIso }
+      delete cleaned.waitingUntil
+      delete cleaned.waitingHolderChatId
+      return cleaned
+    }
+    return s
+  })
   const draft: MissionLedger = { ...prev, phase: 'cancelled', stages: nextStages, updatedAt: nowIso }
   delete draft.waitingReason
   draft.finalSummary = buildMissionFinalSummary(draft, 'cancelled', nowIso, reason)
   return draft
+}
+
+/** 跳过指定阶段并清理等待态；若原为 waiting_trigger 且已无其他等待阶段则恢复 running。 */
+export function applyStageSkipped(
+  prev: MissionLedger,
+  stageId: string,
+  reason: string,
+  artifacts: MissionStage['artifacts'] | undefined,
+  nowIso: string,
+  stillWaiting: (ledger: MissionLedger) => boolean,
+): MissionLedger {
+  const mapped = mapMissionStage(
+    prev,
+    stageId,
+    s => {
+      const nextStage: MissionStage = {
+        ...s,
+        status: 'skipped' as const,
+        ...(artifacts !== undefined ? { artifacts } : {}),
+        summary: reason.slice(0, 2000),
+        errorReason: reason.slice(0, 1000),
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      }
+      delete nextStage.waitingUntil
+      delete nextStage.waitingHolderChatId
+      return nextStage
+    },
+    nowIso,
+  )
+  if (mapped.phase === 'waiting_trigger' && !stillWaiting(mapped)) {
+    const resumed: MissionLedger = { ...mapped, phase: 'running', updatedAt: nowIso }
+    delete resumed.waitingReason
+    return resumed
+  }
+  return mapped
 }
 
 /** 阶段任务创建成功后更新账本阶段绑定与子任务计数。 */

@@ -2,6 +2,8 @@ import { executeBotFlowTool, type BotFlowToolName } from '../flow/botFlowTools.j
 import type { HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
+const OPEN_OBJECT_SCHEMA = { type: 'object', additionalProperties: true } as const
+
 /**
  * 构建统一的 Unified Flow 控制面 LLM 工具集（替代旧版 5 个 `*_cron` 工具）：
  * - 只读 / 零副作用工具（事件轮次可用）：`list_flows`、`get_flow`、`list_flow_runs`、`draft_flow`；
@@ -13,23 +15,10 @@ export function buildFlowControlTools(
 ): HostToolDefinition[] {
   const allowCrossBot = backend.canManageCrossBotFlows?.() === true
   const allowCrossBotWrite = allowCrossBot && options.isRemoteDelegatedTurn !== true
-  const crossBotProp = allowCrossBot
-    ? {
-        targetBotId: {
-          type: 'string',
-          description:
-            '可选目标 Bot ID（仅 bot:starhive 在 root/trusted 管理节点可用，用于跨 Bot 核查/治理遗留 Host Bot 或 Scenario Bot 的 Flow）',
-        },
-      }
-    : {}
+  const crossBotProp = allowCrossBot ? { targetBotId: { type: 'string' } } : {}
   const crossBotWriteProp = allowCrossBotWrite ? crossBotProp : {}
   const crossBotListProp = allowCrossBot
-    ? {
-        targetBotId: {
-          type: 'string',
-          description: '可选目标 Bot ID（省略查自身；"*" 盘点全集群所有 Bot 与内置 Host Bot 的 Flow）',
-        },
-      }
+    ? { targetBotId: { type: 'string', description: '"*" for all' } }
     : {}
 
   const runFlowTool = async (
@@ -49,7 +38,7 @@ export function buildFlowControlTools(
         result !== null &&
         typeof result === 'object' &&
         (result as { ok?: unknown }).ok === false
-      return { text: JSON.stringify(result, null, 2), ...(isErr ? { isError: true } : {}) }
+      return { text: JSON.stringify(result), ...(isErr ? { isError: true } : {}) }
     } catch (error) {
       return {
         text: error instanceof Error ? error.message : String(error),
@@ -62,12 +51,11 @@ export function buildFlowControlTools(
     {
       name: 'list_flows',
       description: allowCrossBot
-        ? '查看当前 Bot、指定 Bot 或全集群（targetBotId="*"）的全部 Unified Flow 与遗留迁移标记。'
-        : '查看当前 Bot 归属的全部 Unified Flow（含定时/事件/指标/Issue 触发）与近期运行统计。',
+        ? 'List Flows (targetBotId="*" cluster).'
+        : 'List bot Flows.',
       inputSchema: {
         type: 'object',
         properties: { ...crossBotListProp },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -75,12 +63,11 @@ export function buildFlowControlTools(
     },
     {
       name: 'get_flow',
-      description: '读取单个 Unified Flow 的完整定义（触发器、预检、步骤链、审批策略与运行统计）。',
+      description: 'Get Flow definition & stats.',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: { flowId: { type: 'string' }, ...crossBotProp },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -88,15 +75,14 @@ export function buildFlowControlTools(
     },
     {
       name: 'list_flow_runs',
-      description: '查看当前 Bot 或指定 Flow 的最近执行历史记录。',
+      description: 'List Flow runs (limit 1-100, def 20).',
       inputSchema: {
         type: 'object',
         properties: {
-          flowId: { type: 'string', description: '可选：按单个 Flow 过滤' },
-          limit: { type: 'number', description: '返回条数上限（1-100，默认 20）' },
+          flowId: { type: 'string' },
+          limit: { type: 'number' },
           ...crossBotProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -104,8 +90,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'draft_flow',
-      description:
-        '零副作用起草 Unified Flow 预览卡供用户在对话中一键确认启用（后台事件轮次可用；含 Shell 命令的 Flow 必须经用户确认）。',
+      description: 'Draft Flow card for approval (no side effects).',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -114,16 +99,15 @@ export function buildFlowControlTools(
           name: { type: 'string' },
           description: { type: 'string' },
           enabled: { type: 'boolean' },
-          trigger: { type: 'object' },
-          preflight: { type: 'object' },
-          inputGuard: { type: 'object' },
-          steps: { type: 'array', items: { type: 'object' } },
-          approvalPolicy: { type: 'object' },
-          attentionGate: { type: 'object' },
-          guardrails: { type: 'object' },
+          trigger: OPEN_OBJECT_SCHEMA,
+          preflight: OPEN_OBJECT_SCHEMA,
+          inputGuard: OPEN_OBJECT_SCHEMA,
+          steps: { type: 'array', items: OPEN_OBJECT_SCHEMA },
+          approvalPolicy: OPEN_OBJECT_SCHEMA,
+          attentionGate: OPEN_OBJECT_SCHEMA,
+          guardrails: OPEN_OBJECT_SCHEMA,
           ...crossBotProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'detail',
       allowInEventTurn: true,
@@ -131,8 +115,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'upsert_flow',
-      description:
-        '新增或更新归属当前 Bot 的 Unified Flow（支持 schedule / event / metric_threshold / github_issue 触发；后台事件轮次禁止直接调用）。',
+      description: 'Upsert Unified Flow.',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -141,16 +124,15 @@ export function buildFlowControlTools(
           name: { type: 'string' },
           description: { type: 'string' },
           enabled: { type: 'boolean' },
-          trigger: { type: 'object' },
-          preflight: { type: 'object' },
-          inputGuard: { type: 'object' },
-          steps: { type: 'array', items: { type: 'object' } },
-          approvalPolicy: { type: 'object' },
-          attentionGate: { type: 'object' },
-          guardrails: { type: 'object' },
+          trigger: OPEN_OBJECT_SCHEMA,
+          preflight: OPEN_OBJECT_SCHEMA,
+          inputGuard: OPEN_OBJECT_SCHEMA,
+          steps: { type: 'array', items: OPEN_OBJECT_SCHEMA },
+          approvalPolicy: OPEN_OBJECT_SCHEMA,
+          attentionGate: OPEN_OBJECT_SCHEMA,
+          guardrails: OPEN_OBJECT_SCHEMA,
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -158,7 +140,7 @@ export function buildFlowControlTools(
     },
     {
       name: 'toggle_flow',
-      description: '启用或暂停指定 Unified Flow（后台事件轮次禁止调用）。',
+      description: 'Enable/pause Flow.',
       inputSchema: {
         type: 'object',
         required: ['flowId', 'enabled'],
@@ -167,7 +149,6 @@ export function buildFlowControlTools(
           enabled: { type: 'boolean' },
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -175,14 +156,11 @@ export function buildFlowControlTools(
     },
     {
       name: 'delete_flow',
-      description: allowCrossBotWrite
-        ? '删除指定 Unified Flow（支持 bot:starhive 传 targetBotId 跨 Bot 清理遗留 Host Bot 旧 Flow；后台事件轮次禁止调用）。'
-        : '删除指定 Unified Flow（后台事件轮次禁止调用）。',
+      description: 'Delete Flow.',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: { flowId: { type: 'string' }, ...crossBotWriteProp },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
@@ -190,21 +168,15 @@ export function buildFlowControlTools(
     },
     {
       name: 'run_flow_now',
-      description:
-        '异步触发指定 Unified Flow 在后台立即执行并立刻返回 runId；完成后系统会自动唤醒汇报。调用后请立即回复用户并结束本轮，禁止轮询 list_flow_runs（后台事件轮次禁止调用）。',
+      description: 'Run Flow async (auto-wakes; 禁止轮询; wait=true for quick).',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
         properties: {
-          flowId: { type: 'string', description: '待触发的 Flow ID' },
-          wait: {
-            type: 'boolean',
-            description:
-              '默认 false（后台异步启动）。仅纯短耗时检查可设为 true；含 awaitCompletion=true 子任务的 Flow 会强制降级为异步。',
-          },
+          flowId: { type: 'string' },
+          wait: { type: 'boolean' },
           ...crossBotWriteProp,
         },
-        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,

@@ -72,6 +72,7 @@ export async function createOrchestratorTask(
     taskKind: 'orchestrator',
     projectPath: input.projectPath,
     workspace,
+    ...(input.orchestrator !== undefined ? { orchestrator: input.orchestrator } : {}),
     createdAt: stamp,
     updatedAt: stamp,
     configRev: 0,

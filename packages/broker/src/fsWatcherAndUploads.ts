@@ -1,5 +1,5 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { createReadStream, watch, type FSWatcher, type Stats } from 'node:fs'
+import { constants as fsConstants, watch, type FSWatcher, type Stats } from 'node:fs'
 import {
   chmod,
   lstat,
@@ -15,11 +15,13 @@ import { basename, dirname, join } from 'node:path'
 
 import {
   FS_CHANGE_KINDS,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   type BrokerEvtBody,
   type BrokerReqBody,
   type BrokerResBody,
   type ErrorCode,
+  type FsWritePurpose,
 } from '@starhive/protocol'
 
 import type { Logger } from './log.js'
@@ -76,14 +78,25 @@ export function mapFsError(error: unknown, target?: string): FsError {
   }
 }
 
-export function hashFile(path: string): Promise<string> {
-  return new Promise((resolvePromise, reject) => {
+const HASH_OPEN_FLAGS: number | string =
+  typeof fsConstants.O_NOFOLLOW === 'number' && fsConstants.O_NOFOLLOW !== 0
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+    : 'r'
+
+export async function hashFile(path: string): Promise<string> {
+  const handle = await open(path, HASH_OPEN_FLAGS)
+  try {
     const hash = createHash('sha256')
-    const stream = createReadStream(path)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('error', reject)
-    stream.on('end', () => resolvePromise(hash.digest('hex')))
-  })
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+    return hash.digest('hex')
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
 }
 
 async function writeFully(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
@@ -103,8 +116,11 @@ async function writeFully(handle: FileHandle, buffer: Buffer, position: number):
 interface UploadRecord {
   id: string
   path: string
+  dirRealpath: string
   baseSha256: string | null
   size: number
+  purpose: FsWritePurpose
+  maxBytes: number
   written: number
   inFlight: boolean
   tempPath: string
@@ -118,12 +134,23 @@ interface UploadRecord {
 export function createFsUploadController(deps: {
   resolvePath: (input: string) => string
   assertPathAllowed: (target: string) => Promise<void>
+  assertAttachmentUploadPath?: (target: string) => Promise<void>
   uploadTtlMs: number
   maxUploads: number
   logger: Logger
 }) {
-  const { resolvePath, assertPathAllowed, uploadTtlMs, maxUploads, logger } = deps
+  const {
+    resolvePath,
+    assertPathAllowed,
+    assertAttachmentUploadPath = async () => {
+      throw new FsError('UNAUTHORIZED', '附件上传仅允许写入受控附件缓存目录')
+    },
+    uploadTtlMs,
+    maxUploads,
+    logger,
+  } = deps
   const uploads = new Map<string, UploadRecord>()
+  let reservedUploads = 0
   let resetEpoch = 0
 
   function clearUploadTimer(record: UploadRecord): void {
@@ -186,50 +213,83 @@ export function createFsUploadController(deps: {
     input: BrokerReqBody<'fs.writeBegin'>,
   ): Promise<BrokerResBody<'fs.writeBegin'>> {
     const epoch = resetEpoch
-    if (uploads.size >= maxUploads) {
+    if (uploads.size + reservedUploads >= maxUploads) {
       throw new FsError('SERVICE_UNAVAILABLE', '同时进行的保存过多，请稍后重试')
     }
-    const requested = resolvePath(input.path)
-    await assertPathAllowed(requested)
-    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    const target = await resolveWriteTarget(requested)
-    await assertPathAllowed(target.path)
-    if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    if (target.stats !== null && target.stats.isDirectory()) {
-      throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
-    }
-
-    const uploadId = `u-${randomUUID()}`
-    const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
-    let handle: FileHandle
+    reservedUploads += 1
+    let committed = false
     try {
-      handle = await open(tempPath, 'wx', 0o600)
-    } catch (error) {
-      throw mapFsError(error, dirname(target.path))
-    }
+      const purpose: FsWritePurpose = input.purpose ?? 'editor'
+      const maxBytes =
+        purpose === 'attachment' ? MAX_CHAT_ATTACHMENT_BYTES : MAX_EDITABLE_FILE_BYTES
+      if (input.size > maxBytes) {
+        throw new FsError('BAD_REQUEST', `文件过大（上限 ${maxBytes} 字节）`)
+      }
 
-    if (epoch !== resetEpoch) {
-      await handle.close().catch(() => undefined)
-      await unlink(tempPath).catch(() => undefined)
-      throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
-    }
+      const requested = resolvePath(input.path)
+      await assertPathAllowed(requested)
+      if (purpose === 'attachment') {
+        await assertAttachmentUploadPath(requested)
+      }
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      const target = await resolveWriteTarget(requested)
+      await assertPathAllowed(target.path)
+      if (purpose === 'attachment') {
+        await assertAttachmentUploadPath(target.path)
+      }
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      if (target.stats !== null && target.stats.isDirectory()) {
+        throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
+      }
+      let dirRealpath: string
+      try {
+        dirRealpath = await realpath(dirname(target.path))
+      } catch (error) {
+        throw mapFsError(error, dirname(target.path))
+      }
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
 
-    const record: UploadRecord = {
-      id: uploadId,
-      path: target.path,
-      baseSha256: input.baseSha256,
-      size: input.size,
-      written: 0,
-      inFlight: false,
-      tempPath,
-      handle,
-      handleClosed: false,
-      hash: createHash('sha256'),
-      timer: null,
+      const uploadId = `u-${randomUUID()}`
+      const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
+      let handle: FileHandle
+      try {
+        handle = await open(tempPath, 'wx', 0o600)
+      } catch (error) {
+        throw mapFsError(error, dirname(target.path))
+      }
+
+      if (epoch !== resetEpoch) {
+        await handle.close().catch(() => undefined)
+        await unlink(tempPath).catch(() => undefined)
+        throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      }
+
+      const record: UploadRecord = {
+        id: uploadId,
+        path: target.path,
+        dirRealpath,
+        baseSha256: input.baseSha256,
+        size: input.size,
+        purpose,
+        maxBytes,
+        written: 0,
+        inFlight: false,
+        tempPath,
+        handle,
+        handleClosed: false,
+        hash: createHash('sha256'),
+        timer: null,
+      }
+      uploads.set(uploadId, record)
+      reservedUploads = Math.max(0, reservedUploads - 1)
+      committed = true
+      touchUpload(record)
+      return { uploadId }
+    } finally {
+      if (!committed && epoch === resetEpoch) {
+        reservedUploads = Math.max(0, reservedUploads - 1)
+      }
     }
-    uploads.set(uploadId, record)
-    touchUpload(record)
-    return { uploadId }
   }
 
   async function writeChunk(input: BrokerReqBody<'fs.writeChunk'>): Promise<void> {
@@ -264,6 +324,32 @@ export function createFsUploadController(deps: {
     }
   }
 
+  async function lstatNonSymlink(target: string): Promise<Stats | null> {
+    let stats: Stats
+    try {
+      stats = await lstat(target)
+    } catch (error) {
+      if (isMissing(error)) return null
+      throw mapFsError(error, target)
+    }
+    if (stats.isSymbolicLink()) {
+      throw new FsError('CONFLICT', '目标路径已变为符号链接，请刷新后重试')
+    }
+    return stats
+  }
+
+  async function assertDirRealpathUnchanged(record: UploadRecord): Promise<void> {
+    let currentDirRealpath: string
+    try {
+      currentDirRealpath = await realpath(dirname(record.path))
+    } catch (error) {
+      throw mapFsError(error, dirname(record.path))
+    }
+    if (currentDirRealpath !== record.dirRealpath) {
+      throw new FsError('CONFLICT', '目标目录已变更，请刷新后重试')
+    }
+  }
+
   async function writeCommit(
     input: BrokerReqBody<'fs.writeCommit'>,
   ): Promise<BrokerResBody<'fs.writeCommit'>> {
@@ -282,13 +368,12 @@ export function createFsUploadController(deps: {
     try {
       let existing: Stats | null
       try {
-        existing = await stat(record.path)
+        existing = await lstatNonSymlink(record.path)
+        await assertPathAllowed(record.path)
+        await assertDirRealpathUnchanged(record)
       } catch (error) {
-        if (isMissing(error)) existing = null
-        else {
-          await discardUpload(record)
-          throw mapFsError(error, record.path)
-        }
+        await discardUpload(record)
+        throw mapFsError(error, record.path)
       }
 
       if (record.baseSha256 === null) {
@@ -297,7 +382,7 @@ export function createFsUploadController(deps: {
           throw new FsError('CONFLICT', '目标文件已存在，请刷新后重试')
         }
       } else {
-        if (existing === null || !existing.isFile() || existing.size > MAX_EDITABLE_FILE_BYTES) {
+        if (existing === null || !existing.isFile() || existing.size > record.maxBytes) {
           await discardUpload(record)
           throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
         }
@@ -306,6 +391,9 @@ export function createFsUploadController(deps: {
           currentSha = await hashFile(record.path)
         } catch (error) {
           await discardUpload(record)
+          if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+            throw new FsError('CONFLICT', '目标路径已变为符号链接，请刷新后重试')
+          }
           throw mapFsError(error, record.path)
         }
         if (currentSha !== record.baseSha256) {
@@ -321,6 +409,8 @@ export function createFsUploadController(deps: {
         await record.handle.sync()
         await record.handle.close()
         record.handleClosed = true
+        await lstatNonSymlink(record.path)
+        await assertDirRealpathUnchanged(record)
         await rename(record.tempPath, record.path)
       } catch (error) {
         await discardUpload(record)
@@ -347,6 +437,7 @@ export function createFsUploadController(deps: {
 
   async function reset(): Promise<void> {
     resetEpoch += 1
+    reservedUploads = 0
     await Promise.all(
       [...uploads.values()].map(record =>
         discardUpload(record).catch(error => {

@@ -68,14 +68,14 @@ export function AddDeviceWizardModal(props: AddDeviceWizardModalProps): ReactNod
             style={{ flex: 1, justifyContent: 'center' }}
             onClick={() => setTab('pairing')}
           >
-            配对码与成员包接入
+            配对码与离线接入
           </Button>
         </div>
 
         {tab === 'ssh' ? (
           <div data-testid="add-device-ssh-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <p className="muted small" style={{ margin: 0 }}>
-              输入目标机器 SSH 地址即可自动只读探测硬件与网络环境，确认后签发一次性 Member Bundle 完成入域并拉起服务；临时密码/私钥仅存 Root 内存态，绝不落盘。
+              输入目标机器 SSH 地址即可自动只读探测硬件与网络环境，确认后签发一次性离线接入文件完成入域并拉起服务；临时密码/私钥仅存 Root 内存态，绝不落盘。
             </p>
             <SshOnboardingPanel
               botsApi={props.api.bots}
@@ -97,9 +97,9 @@ export function AddDeviceWizardModal(props: AddDeviceWizardModalProps): ReactNod
             <div className="grp">
               <div className="gi" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 6 }}>
                 <div className="l">
-                  离线 / 手动成员包接入（Member Bundle）
+                  离线接入文件（手动导入）
                   <small>
-                    如目标机器无法由本机直连 SSH，可在 Root 节点导出一次性成员包后拷贝至目标节点导入：
+                    如目标机器无法由本机直连 SSH，可在 Root 节点导出一次性离线接入文件后拷贝至目标节点导入：
                   </small>
                 </div>
                 <div className="codebox" style={{ width: '100%', overflowX: 'auto' }}>

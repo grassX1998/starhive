@@ -366,7 +366,7 @@ describe('HostAgent remote overview & overlay resilience', () => {
                     {
                       chatId: 'rem-task-1',
                       title: '远端任务 1',
-                      engine: 'claude',
+                      engine: 'agy',
                       projectPath: '/srv/app',
                       turnState: 'running',
                       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -449,16 +449,14 @@ describe('HostAgent remote overview & overlay resilience', () => {
     }
   })
 
-  it('gives aggregate hostAgent read ops higher mesh timeout than inner per-peer probe timeouts', () => {
-    expect(defaultTimeoutForMeshOp('hostAgent.subscribe')).toBeGreaterThanOrEqual(20_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.get')).toBeGreaterThanOrEqual(20_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.list')).toBeGreaterThanOrEqual(20_000)
+  it('gives aggregate bot/remote read ops higher mesh timeout than inner per-peer probe timeouts', () => {
+    expect(defaultTimeoutForMeshOp('bot.summaries')).toBeGreaterThanOrEqual(20_000)
     expect(defaultTimeoutForMeshOp('hostAgent.remote.board')).toBeGreaterThanOrEqual(20_000)
   })
 
-  it('gives hostAgent.compress a long mesh timeout to cover LLM summarization and turn lock queueing', () => {
-    expect(defaultTimeoutForMeshOp('hostAgent.compress')).toBe(180_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.compress', 240_000)).toBe(240_000)
-    expect(defaultTimeoutForMeshOp('hostAgent.compress', 2_000)).toBe(2_000)
+  it('gives bot.rpc a long mesh timeout to cover LLM summarization and turn lock queueing', () => {
+    expect(defaultTimeoutForMeshOp('bot.rpc')).toBe(180_000)
+    expect(defaultTimeoutForMeshOp('bot.rpc', 240_000)).toBe(240_000)
+    expect(defaultTimeoutForMeshOp('bot.rpc', 2_000)).toBe(2_000)
   })
 })

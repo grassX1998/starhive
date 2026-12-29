@@ -6,10 +6,13 @@ import {
   formatHlc,
   hasWorkspaceV1,
   isZeroHlc,
+  memberRecordRoleSchema,
+  normalizeWorkspaceRole,
   ns2BucketOfKey,
   parseBrokerFrame,
   peerDirectoryEntrySchema,
   peerPresenceDataSchema,
+  workspaceRoleSchema,
   workspaceSyncMessageSchema,
 } from './index.js'
 
@@ -32,7 +35,7 @@ describe('workspace.v1 protocol primitives', () => {
   it('ns2BucketOfKey 准确映射 9 个一级分桶', () => {
     expect(ns2BucketOfKey('model.provider')).toBe('model')
     expect(ns2BucketOfKey('instructions.text')).toBe('instructions')
-    expect(ns2BucketOfKey('engines.claude')).toBe('engines')
+    expect(ns2BucketOfKey('engines.codex')).toBe('engines')
     expect(ns2BucketOfKey('skill:code-review')).toBe('skill')
     expect(ns2BucketOfKey('mcp:github')).toBe('mcp')
     expect(ns2BucketOfKey('agent:explorer')).toBe('agent')
@@ -193,5 +196,57 @@ describe('workspace.v1 protocol primitives', () => {
         features: ['mesh.v1', 'bad feature!'],
       }).success,
     ).toBe(false)
+  })
+
+  it('memberRecordRoleSchema 前向兼容未知角色并归一为 member，同时拒绝非法格式且保持 workspaceRoleSchema 严格', () => {
+    for (const validRole of ['root', 'member', 'trusted', 'untrusted', 'observer', 'auditor.v2', 'tier_1-a']) {
+      expect(memberRecordRoleSchema.parse(validRole)).toBe(validRole)
+      expect(normalizeWorkspaceRole(validRole)).toBe(validRole === 'root' ? 'root' : 'member')
+    }
+
+    for (const invalidRole of ['', 'bad role', 'Root', 'role!', 'a'.repeat(33)]) {
+      expect(memberRecordRoleSchema.safeParse(invalidRole).success).toBe(false)
+    }
+
+    // 写入侧 workspaceRoleSchema 仍严格限定为 root / member
+    expect(workspaceRoleSchema.safeParse('root').success).toBe(true)
+    expect(workspaceRoleSchema.safeParse('member').success).toBe(true)
+    expect(workspaceRoleSchema.safeParse('trusted').success).toBe(false)
+    expect(workspaceRoleSchema.safeParse('observer').success).toBe(false)
+
+    // workspace.sync NS1 delta 携带未来未知 role 可通过帧校验，不触发 1002 BAD_REQUEST
+    const wsId = `ws_${'d'.repeat(26)}`
+    const frame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'evt',
+        op: 'workspace.sync',
+        body: {
+          type: 'sync.delta',
+          workspaceId: wsId,
+          delta: {
+            ns1: {
+              members: [
+                {
+                  data: {
+                    workspaceId: wsId,
+                    deviceId: 'dev_future_role',
+                    signPubKey: 'pub-sign',
+                    boxPubKey: 'pub-box',
+                    role: 'observer.v2',
+                    label: 'future-node',
+                    approvedAt: '2026-12-29T00:00:00.000Z',
+                    approvedBy: 'dev_root',
+                    hlc: { pt: 1000, lc: 1, nodeId: 'dev_root' },
+                  },
+                  signerDeviceId: 'dev_root',
+                  signature: 'sig-placeholder',
+                },
+              ],
+            },
+          },
+        },
+      }),
+    )
+    expect(frame.ok).toBe(true)
   })
 })

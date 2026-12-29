@@ -2332,3 +2332,138 @@
 }
 }
 
+
+/* Phase 4: 极简 4 分栏（引擎 / 模型服务与 Bot 路由 / 能力 / 用量） */
+.acv .eng-v2 {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.acv .eng-adv-fold {
+  border-top: 1px solid var(--line);
+  padding: 8px 14px 4px;
+}
+.acv .eng-adv-fold summary {
+  cursor: pointer;
+  user-select: none;
+}
+.acv .eng-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.acv .eng-card.is-off {
+  opacity: 0.72;
+}
+.acv .eng-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.acv .eng-auth-row {
+  background: var(--sub);
+}
+.acv .eng-nodes {
+  border-top: 1px solid var(--line);
+}
+.acv .eng-node-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+}
+.acv .eng-node-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 150px;
+}
+.acv .eng-node-name {
+  font-weight: 550;
+  font-size: 12.5px;
+}
+.acv .eng-node-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 180px;
+  flex-wrap: wrap;
+}
+.acv .eng-node-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.acv .prov-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.acv .prov-top-routing {
+  flex: none;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.acv .prov-split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.acv .cap-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.acv .cap-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 16px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  flex: none;
+}
+.acv .cap-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.acv .cap-subtab:hover {
+  color: var(--text);
+}
+.acv .cap-subtab.on {
+  color: var(--text);
+  border-bottom-color: var(--pri);
+}
+.acv .cap-subtab .cnt {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--sub);
+  color: var(--muted);
+}
+.acv .cap-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}

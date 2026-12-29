@@ -1,6 +1,5 @@
 import {
-  BOT_IDEA_MAX_IMAGES,
-  CHAT_IMAGE_MIME_TYPES,
+  BOT_IDEA_MAX_ATTACHMENTS,
   type BotDefinition,
   type BotIdeaItem,
   type BotIdeaPriority,
@@ -15,13 +14,12 @@ import {
   defaultTitleForIdeaImages,
   useIdeaImageDraft,
 } from '../components/bot/display/useIdeaImages'
+import { FileAttachmentCard } from '../components/chat/FileAttachmentCard'
 import type { UiConnection } from '../conn/UiConnection'
 import { basename } from '../copy'
 import { getClientBridge } from '../lib/clientBridge'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface MobileQuickIdeaSheetProps {
   open: boolean
@@ -88,9 +86,10 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
             hostDeviceId: activeBot.hostDeviceId,
             botId: activeBot.id,
             ...(hostDevice?.home !== undefined ? { hostHome: hostDevice.home } : {}),
+            onNotice: props.onToast,
           })
         : undefined,
-    [activeBot, hostDevice?.home, props.connection],
+    [activeBot, hostDevice?.home, props.connection, props.onToast],
   )
 
   const draftImages = useIdeaImageDraft(imageBridge !== undefined ? { imageBridge } : {})
@@ -110,13 +109,18 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
       return
     }
     if (draftImages.uploading) {
-      props.onToast('图片正在上传，请稍候…')
+      props.onToast('附件正在上传，请稍候…')
       return
     }
     const readyImages = draftImages.readyImages
-    const cleanTitle = title.trim() || (readyImages.length > 0 ? defaultTitleForIdeaImages(readyImages) : '')
+    const readyAttachments = draftImages.readyAttachments
+    const cleanTitle =
+      title.trim() ||
+      (readyImages.length > 0 || readyAttachments.length > 0
+        ? defaultTitleForIdeaImages(readyImages, readyAttachments)
+        : '')
     if (!cleanTitle) {
-      props.onToast('请输入 Idea 标题或添加图片')
+      props.onToast('请输入 Idea 标题或添加附件')
       return
     }
     const cleanNotes = notes.trim()
@@ -132,6 +136,7 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
           ? { deviceId: matchedProject.deviceId, projectPath: matchedProject.path }
           : {}),
         ...(readyImages.length > 0 ? { images: readyImages } : {}),
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
       })
       bridge.haptic('success')
       props.onSaved?.(activeBotId, res.idea)
@@ -160,7 +165,9 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
     !botOffline &&
     !submitting &&
     !draftImages.uploading &&
-    (title.trim() !== '' || draftImages.readyImages.length > 0)
+    (title.trim() !== '' ||
+      draftImages.readyImages.length > 0 ||
+      draftImages.readyAttachments.length > 0)
 
   return (
     <MobileBottomSheet open={props.open} title="💡 随手记 Idea" onClose={props.onClose}>
@@ -263,12 +270,11 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
         <div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <span className="small muted">
-              图片附件 ({draftImages.items.length}/{BOT_IDEA_MAX_IMAGES})
+              文件 / 图片附件 ({draftImages.items.length}/{BOT_IDEA_MAX_ATTACHMENTS})
             </span>
             <input
               ref={fileInputRef}
               type="file"
-              accept={IMAGE_ACCEPT}
               multiple
               style={{ display: 'none' }}
               data-testid="mobile-idea-image-input"
@@ -284,7 +290,7 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
               disabled={!props.canWrite || botOffline || imageBridge === undefined}
               onClick={() => fileInputRef.current?.click()}
             >
-              📷 拍照 / 选图
+              📎 添加文件 / 图片
             </Button>
           </div>
           {draftImages.notice ? (
@@ -294,19 +300,34 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
           ) : null}
           {draftImages.items.length > 0 ? (
             <div className="m-attach-strip" data-testid="mobile-idea-attach-strip">
-              {draftImages.items.map(img => (
-                <div key={img.id} className="m-attach-chip">
-                  <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
-                  <span className="m-attach-name">{img.name}</span>
-                  <button
-                    type="button"
-                    aria-label="移除图片"
-                    onClick={() => draftImages.remove(img.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
+              {draftImages.items.map(img =>
+                img.kind === 'attachment' ? (
+                  <FileAttachmentCard
+                    key={img.id}
+                    name={img.name}
+                    {...(img.attachment?.path !== undefined ? { path: img.attachment.path } : {})}
+                    {...(img.sizeBytes !== undefined ? { sizeBytes: img.sizeBytes } : {})}
+                    {...(img.mimeType !== undefined ? { mimeType: img.mimeType } : {})}
+                    status={img.status}
+                    {...(img.progress !== undefined ? { progress: img.progress } : {})}
+                    {...(img.error !== undefined ? { error: img.error } : {})}
+                    compact
+                    onRemove={() => draftImages.remove(img.id)}
+                  />
+                ) : (
+                  <div key={img.id} className="m-attach-chip">
+                    <span>{img.status === 'uploading' ? '⏳' : img.status === 'error' ? '⚠️' : '🖼️'}</span>
+                    <span className="m-attach-name">{img.name}</span>
+                    <button
+                      type="button"
+                      aria-label="移除图片"
+                      onClick={() => draftImages.remove(img.id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ),
+              )}
             </div>
           ) : null}
         </div>

@@ -22,6 +22,7 @@ import {
   parseFileLinkHref,
 } from '../../lib/filePreviewUtils'
 import { Button, SegmentedControl, Spinner } from '../../ui'
+import { isUploadedAttachmentStoragePath } from '../chat/chatAttachments'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { MarkdownView } from '../chat/MarkdownView'
 import { MermaidBlock } from '../chat/MermaidBlock'
@@ -136,7 +137,8 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
   const isMd = isMarkdownPath(path)
   const isHtml = isHtmlPath(path)
   const isMermaid = isMermaidPath(path)
-  const isPreviewableDoc = isPreviewableDocPath(path)
+  const isUploadedAttachment = isUploadedAttachmentStoragePath(path)
+  const isPreviewableDoc = isPreviewableDocPath(path) && !(isHtml && isUploadedAttachment)
 
   const [state, setState] = useState<PreviewState>({ kind: 'loading' })
   const [reloadToken, setReloadToken] = useState(0)

@@ -2,7 +2,9 @@ import {
   isExplicitBgToolCall,
   isInteractiveQuestionToolName,
   isSubagentToolCall,
+  isTaskOwnedByBot,
   projectDisplayName,
+  type BotTaskOwnershipFilter,
   type BrokerEvtBody,
   type ChatSummaryChangeTracker,
   type HostAgentScope,
@@ -44,6 +46,7 @@ async function inspectSubtaskSyncEvent(
   body: BrokerEvtBody<'chat.event'>,
   isIgnoredChat?: (chatId: string) => boolean,
   summaryTracker?: ChatSummaryChangeTracker,
+  botOwnership?: BotTaskOwnershipFilter,
 ): Promise<SubtaskDecisionSyncResult | null> {
   if (body.subscriptionId !== undefined) return null
   if (isIgnoredChat?.(body.chatId) === true) return null
@@ -73,7 +76,8 @@ async function inspectSubtaskSyncEvent(
   if (!isBoardAffecting) return null
 
   const meta = await readChatMeta(brokerRoot, body.chatId).catch(() => null)
-  if (meta === null || meta.archived === true) return null
+  if (meta === null || meta.archived === true || meta.parentTask !== undefined) return null
+  if (botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, botOwnership)) return null
   const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
 
   if (isUserDirectMsg) {
@@ -133,6 +137,7 @@ export async function syncSubtaskEventToHosts(
   deps: {
     isIgnoredChat?: (chatId: string) => boolean
     summaryTracker?: ChatSummaryChangeTracker
+    botOwnership?: BotTaskOwnershipFilter
     isManagedProject: (projectPath: string) => boolean
     recordResolution: (info: {
       projectPath: string
@@ -151,6 +156,7 @@ export async function syncSubtaskEventToHosts(
     body,
     deps.isIgnoredChat,
     deps.summaryTracker,
+    deps.botOwnership,
   )
   if (sync === null || !deps.isManagedProject(sync.projectPath)) return
   if (sync.userHandledInSubtask) {

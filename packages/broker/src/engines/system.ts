@@ -48,7 +48,7 @@ export {
 
 /**
  * 统一系统引擎探测与自更新（四引擎统一为本机系统 CLI）：
- * claude / codex / opencode / agy 均由设备自行安装并通过各自原生命令自更新，broker 只探测、不下载 npm 锁表。
+ * codex / opencode / agy / dsh / omo 均由设备自行安装并通过各自原生命令自更新，broker 只探测、不下载 npm 锁表。
  *
  * - 路径：POSIX 经登录 shell 执行 `command -v <binary>`；Windows 先经 `where.exe` 与当前 `PATH` 查找，
  *   未命中时动态读取注册表最新 Machine/User `PATH`（不缓存失败结果）并透传 `extraPathDirs` 供子进程启动。

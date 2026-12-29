@@ -7,9 +7,8 @@ import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
   collectSecretRefs,
+  effectiveAgentConfigSchema,
   getAgentPlugin,
-  isSystemEngine,
-  isSystemEngineEnabled,
   resolveAgyMcpServers,
   systemSkillsFingerprintData,
   type AgentConfigAppliedBody,
@@ -23,19 +22,18 @@ import {
   type HostAgentModelOption,
   type HostAgentModelSelection,
   type ImportScan,
+  type McpServer,
   type ModelProtocol,
-  type SystemEngine,
 } from '@starhive/protocol'
 
 import { getBrokerAgentPlugin } from '../agentPlugins/index.js'
-import { resolveProviderBaseUrl } from '../agentPlugins/shared/helpers.js'
+import { mergeBuiltinMcpServers, resolveProviderBaseUrl } from '../agentPlugins/shared/helpers.js'
 import type { AgentRuntimeProvider, EngineRuntime, EngineRuntimePin, EngineRuntimeUnavailable } from '../chat/contracts.js'
 import type { EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
-import { isAgyGlobalSkillsOptInEnabled, syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
@@ -79,8 +77,6 @@ export interface AgentConfigManagerOptions {
   /** 扫描结果与 scan blob 的有效期，默认 10 分钟。 */
   scanTtlMs?: number
   now?: () => number
-  /** 测试注入：是否显式开启 `agy` 全局 Skills 同步（默认读取 `STARHIVE_SYNC_AGY_GLOBAL_SKILLS`）。 */
-  syncAgyGlobalSkills?: boolean
   /** 测试注入：模型连通测试的 fetch。 */
   modelTestFetch?: typeof fetch
   modelTestTimeoutMs?: number
@@ -144,6 +140,14 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   const revDir = (rev: number): string => join(stateDir, String(rev))
   const engineDir = (rev: number, engine: EngineName): string => join(revDir(rev), engine)
 
+  function parseDiskEffectiveConfig(raw: unknown, rev: number): EffectiveAgentConfig | null {
+    const parsed = effectiveAgentConfigSchema.safeParse(raw)
+    if (parsed.success) return parsed.data
+    const summary = parsed.error.issues.slice(0, 3).map(i => `${i.path.join('.') || '<root>'}: ${i.message}`).join('; ')
+    logger.warn(`ignoring invalid cached agent config rev ${rev}: ${summary}`)
+    return null
+  }
+
   async function load(): Promise<void> {
     if (loaded) return
     loaded = true
@@ -152,11 +156,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       if (!REV_PATTERN.test(pointer)) return
       const rev = Number.parseInt(pointer, 10)
       if (!Number.isSafeInteger(rev) || rev < 0) return
-      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
-        config?: EffectiveAgentConfig
-      }
+      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as { config?: unknown } | null
+      const config = parseDiskEffectiveConfig(meta?.config, rev)
+      if (config === null) return
       currentRev = rev
-      currentConfig = meta.config ?? null
+      currentConfig = config
       currentFingerprint = await readFingerprint(rev)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -228,6 +232,25 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
+  function createBuiltinTaskMcp(): McpServer[] {
+    return [
+      {
+        id: 'builtin-starhive-tasks',
+        name: 'starhive-tasks',
+        transport: {
+          type: 'stdio',
+          command: process.execPath,
+          args: [join(root, 'current', 'main.mjs'), 'task-mcp'],
+        },
+        engines: {
+          agy: { enabled: true },
+          codex: { enabled: true },
+          dsh: { enabled: true },
+        },
+      },
+    ]
+  }
+
   async function doApply(body: AgentConfigApplyBody): Promise<AgentConfigAppliedBody> {
     await load()
     const config = body.config
@@ -248,41 +271,18 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         }
       }
 
-      const syncAgyGlobal = () =>
-        syncAgyGlobalSkills({
-          stateDir, rev, ...(home !== undefined ? { home } : {}),
-          agyEnabled: isSystemEngineEnabled(config, 'agy'),
-          optIn: options.syncAgyGlobalSkills ?? isAgyGlobalSkillsOptInEnabled(),
-          logger,
-        }).catch(error => { logger.warn(`sync agy global skills failed: ${describeError(error)}`) })
       const fingerprint = fingerprintOf(config)
       if (currentRev === rev && currentConfig !== null && currentFingerprint === fingerprint) {
         secrets = incoming
         secretsSynced = true
         currentConfig = config
-        await syncAgyGlobal()
         options.onApplied?.()
         return { deliveryId: body.deliveryId, rev, ok: true }
       }
 
       const blobs = await fetchBlobs(collectBlobRefs(config), options.requestBlob)
       await mkdir(tmpDir, { recursive: true, mode: 0o700 })
-      const builtinTaskMcp = [
-        {
-          id: 'builtin-starhive-tasks',
-          name: 'starhive-tasks',
-          transport: {
-            type: 'stdio' as const,
-            command: process.execPath,
-            args: [join(root, 'current', 'main.mjs'), 'task-mcp'],
-          },
-          engines: {
-            claude: { enabled: true },
-            codex: { enabled: true },
-            opencode: { enabled: true },
-          },
-        },
-      ]
+      const builtinTaskMcp = createBuiltinTaskMcp()
       for (const engine of ENGINE_NAMES) {
         const result = renderEngine(
           {
@@ -290,16 +290,14 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
             blobs,
             secrets: secretValue,
             configDir: engineDir(rev, engine),
-            ...(isSystemEngine(engine) ? {} : { builtinMcpServers: builtinTaskMcp }),
+            builtinMcpServers: builtinTaskMcp,
           },
           engine,
         )
         const targetDir = join(tmpDir, engine)
         await writeRenderedFiles(targetDir, result)
-        if (!isSystemEngine(engine)) {
-          const resolved = resolveEngineProvider(config, engine)
-          await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
-        }
+        const resolved = resolveEngineProvider(config, engine)
+        await getBrokerAgentPlugin(engine).syncSubscriptionSymlinks?.(resolved.mode, targetDir, home)
       }
       const systemInstructions = renderSystemInstructions(config, blobs, engineDir(rev, 'agy'))
       if (systemInstructions.length > 0) {
@@ -318,7 +316,6 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       currentFingerprint = fingerprint
       secrets = incoming
       secretsSynced = true
-      await syncAgyGlobal()
       await gcRevs().catch(error => { logger.warn(`agent config gc failed: ${describeError(error)}`) })
       options.onApplied?.()
       return { deliveryId: body.deliveryId, rev, ok: true }
@@ -354,10 +351,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   async function readRevConfig(rev: number): Promise<EffectiveAgentConfig | null> {
     try {
-      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
-        config?: EffectiveAgentConfig
-      }
-      return meta.config ?? null
+      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as { config?: unknown } | null
+      return parseDiskEffectiveConfig(meta?.config, rev)
     } catch {
       return null
     }
@@ -417,42 +412,38 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const pinned = pin?.configRev
     if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
       const pinnedConfig = await readRevConfig(pinned)
+      const hasEngineConfig = pinnedConfig?.engines?.[engine] !== undefined
       const dirOk =
         !requireEngineDir ||
-        (pinnedConfig !== null &&
-          (await stat(engineDir(pinned, engine)).then(
-            stats => stats.isDirectory(),
-            () => false,
-          )))
-      if (pinnedConfig !== null && dirOk) {
+        (hasEngineConfig &&
+          (await stat(engineDir(pinned, engine)).then(stats => stats.isDirectory(), () => false)))
+      if (pinnedConfig !== null && hasEngineConfig && dirOk) {
         return { rev: pinned, config: pinnedConfig }
       }
+      const reason = pinnedConfig !== null && !hasEngineConfig ? `missing engines.${engine}` : 'missing'
       if (currentRev !== null && currentConfig !== null) {
-        logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
-        )
+        logger.warn(`pinned agent config rev ${pinned} ${reason} for ${engine}; falling back to current rev ${currentRev}`)
         return { rev: currentRev, config: currentConfig }
       }
       if (!requireEngineDir) {
-        logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to empty config`,
-        )
+        logger.warn(`pinned agent config rev ${pinned} ${reason} for ${engine}; falling back to empty config`)
       }
       return { rev: null, config: null }
     }
     return { rev: currentRev, config: currentConfig }
   }
 
-  async function resolveSystemRuntime(
-    engine: SystemEngine,
+  async function resolveAgyRuntime(
     installed: { version: string; binPath: string },
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
+    const engine = 'agy' as const
     const label = getAgentPlugin(engine).label
     const resolved = await resolvePinnedConfig(engine, pin, false)
     const rev = resolved.rev ?? 0
     const config = resolved.config
-    if (config !== null && !isSystemEngineEnabled(config, engine)) {
+    const engineConfig = config?.engines?.agy
+    if (engineConfig?.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
     pinRevAndEngine(rev, engine, installed.version)
@@ -474,8 +465,9 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(extraPathDirs !== undefined && extraPathDirs.length > 0 ? { extraPathDirs } : {}),
       authMode: 'subscription',
       mcpServers,
+      ...(engineConfig?.defaultModel !== undefined ? { model: engineConfig.defaultModel } : {}),
       ...(instructions.length > 0 ? { instructions } : {}),
-      ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config) } : {}),
+      ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine) } : {}),
     }
   }
 
@@ -490,14 +482,15 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       installed = resolveInstalledEngine(engine)
     }
     if ('unavailable' in installed) return installed
-    if (isSystemEngine(engine)) return resolveSystemRuntime(engine, installed, pin)
+    if (engine === 'agy') return resolveAgyRuntime(installed, pin)
 
     const label = getAgentPlugin(engine).label
     const { rev: resolvedRev, config } = await resolvePinnedConfig(engine, pin, true)
-    if (resolvedRev === null || config === null) {
+    const engineConfig = config?.engines?.[engine]
+    if (resolvedRev === null || config === null || engineConfig === undefined) {
       return { unavailable: { reason: 'no-config', message: '尚未下发 Agent 配置' } }
     }
-    if (config.engines[engine]?.enabled === false) {
+    if (engineConfig.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
     const resolvedProvider = resolveEngineProvider(config, engine)
@@ -516,7 +509,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const base = buildEngineEnv(config, engine, secretValue)
     const models =
       resolvedProvider.mode === 'provider'
-        ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
+        ? resolvedProvider.provider?.models
         : undefined
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
     const mergedPathDirs = [...(extraRuntime.extraPathDirs ?? []), ...(options.system?.current?.(engine).extraPathDirs ?? [])]
@@ -525,7 +518,13 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const liveProxy = provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
     const mcpServers =
       plugin.descriptor.capabilities.mcp.delivery === 'acp-runtime'
-        ? buildAcpMcpServers(config.mcp.filter(server => server.engines[engine]?.enabled === true), secretValue)
+        ? buildAcpMcpServers(
+            mergeBuiltinMcpServers(
+              config.mcp.filter(server => server.engines[engine]?.enabled === true),
+              createBuiltinTaskMcp(),
+            ),
+            secretValue,
+          )
         : undefined
     return {
       engine,
@@ -545,7 +544,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(mergedPathDirs.length > 0 ? { extraPathDirs: mergedPathDirs } : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
-      taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config),
+      taskDeliveryBrief: renderTaskScopedSkillBriefs(engine),
     }
   }
 

@@ -48,6 +48,7 @@ export interface RemoteTaskTrackerDeps {
   onControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated?: () => void
   onRemoteArchived?: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
+  getDefaultEngine?: () => EngineName
   overlayRpcTimeoutMs?: number
   overlayFailureCooldownMs?: number
   now?: () => Date
@@ -241,31 +242,34 @@ export class RemoteTaskTracker {
   untrack(deviceId: string, chatId: string): boolean {
     const key = trackKey(deviceId, chatId)
     const existed = this.tracked.delete(key)
-    if (existed) {
-      this.saveToDisk()
-      this.syncKeepAlive()
-    }
+    if (existed) { this.saveToDisk(); this.syncKeepAlive(); this.deps.onBoardInvalidated?.() }
     return existed
+  }
+
+  untrackWatched(deviceId: string, chatId: string): boolean {
+    const entry = this.tracked.get(trackKey(deviceId, chatId))
+    if (entry === undefined || entry.relation !== 'watched') return false
+    return this.untrack(deviceId, chatId)
   }
 
   list(): TrackedRemoteTask[] { return [...this.tracked.values()] }
   isOwner(deviceId: string, chatId: string): boolean { return this.tracked.get(trackKey(deviceId, chatId))?.relation === 'owner' }
+
+  private emitEntryControlEvent(entry: TrackedRemoteTask, event: HostControlEvent): void {
+    this.deps.onControlEvent(entry.relation === 'watched' ? { ...event, triggerOnly: true } : event)
+  }
 
   private handleRemoteChatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
     if (this.stopped || body.subscriptionId !== undefined) return
     const entry = this.tracked.get(trackKey(deviceId, body.chatId))
     if (entry === undefined) return
     const ev = body.event
-    if (
-      ev.type !== 'turn_state' &&
-      ev.type !== 'error' &&
-      ev.type !== 'question_req' &&
-      ev.type !== 'approval_req'
-    ) {
-      return
-    }
+    if (ev.type !== 'turn_state' && ev.type !== 'error' && ev.type !== 'question_req' && ev.type !== 'approval_req') return
     if (ev.type === 'turn_state' && ev.state !== 'idle' && ev.state !== 'interrupted') {
-      entry.lastTurnState = ev.state
+      if (entry.lastTurnState !== ev.state) {
+        entry.lastTurnState = ev.state
+        if (entry.relation === 'owner') this.deps.onBoardInvalidated?.()
+      }
       return
     }
 
@@ -274,17 +278,11 @@ export class RemoteTaskTracker {
     entry.updatedAt = this.now().toISOString()
     const at = entry.updatedAt
     const scope = { kind: 'device' as const }
-    const metaFields = {
-      projectPath: entry.projectPath,
-      chatId: entry.chatId,
-      taskTitle: entry.title,
-      deviceId,
-      deviceHostname: hostLabel,
-    }
+    const metaFields = { projectPath: entry.projectPath, chatId: entry.chatId, taskTitle: entry.title, deviceId, deviceHostname: hostLabel }
 
     if (ev.type === 'question_req') {
       const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.decision_needed', requestId: ev.requestId,
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 220)}`,
         dedupeKey: `rem-q:${deviceId}:${entry.chatId}:${ev.requestId}`, at,
@@ -292,7 +290,7 @@ export class RemoteTaskTracker {
       return
     }
     if (ev.type === 'approval_req') {
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.decision_needed', requestId: ev.requestId,
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
         dedupeKey: `rem-ap:${deviceId}:${entry.chatId}:${ev.requestId}`, at,
@@ -302,7 +300,7 @@ export class RemoteTaskTracker {
     if (ev.type === 'error') {
       entry.lastError = ev.message.slice(0, 220)
       this.saveToDisk()
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.error',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 发生错误：${ev.message.slice(0, 220)}`,
         dedupeKey: `rem-err:${deviceId}:${entry.chatId}:${body.seq}`, at,
@@ -312,20 +310,14 @@ export class RemoteTaskTracker {
     entry.lastTurnState = ev.state
     if (ev.state === 'idle') delete entry.lastError
     this.saveToDisk()
-    this.deps.onControlEvent({
-      scope,
-      ...metaFields,
-      source: 'task.completed',
+    this.emitEntryControlEvent(entry, {
+      scope, ...metaFields, source: 'task.completed',
       summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${ev.state}（reason=${ev.reason ?? 'done'}）`,
-      dedupeKey: `rem-end:${deviceId}:${entry.chatId}:${body.seq}`,
-      at,
+      dedupeKey: `rem-end:${deviceId}:${entry.chatId}:${body.seq}`, at,
     })
   }
 
-  private handleRemoteStatus(
-    deviceId: string,
-    body: { chatId: string; status: TaskRemoteStatus },
-  ): void {
+  private handleRemoteStatus(deviceId: string, body: { chatId: string; status: TaskRemoteStatus }): void {
     if (this.stopped) return
     const entry = this.tracked.get(trackKey(deviceId, body.chatId))
     if (entry === undefined) return
@@ -338,32 +330,27 @@ export class RemoteTaskTracker {
     entry.lastRemoteSignature = signature
     entry.updatedAt = this.now().toISOString()
     this.saveToDisk()
+    if (entry.relation === 'owner') this.deps.onBoardInvalidated?.()
 
     const hostLabel = this.deps.cluster.resolveHostname(deviceId)
     const scope = { kind: 'device' as const }
     const at = entry.updatedAt
-    const metaFields = {
-      projectPath: entry.projectPath,
-      chatId: entry.chatId,
-      taskTitle: entry.title,
-      deviceId,
-      deviceHostname: hostLabel,
-    }
+    const metaFields = { projectPath: entry.projectPath, chatId: entry.chatId, taskTitle: entry.title, deviceId, deviceHostname: hostLabel }
     if (prState === 'merged') {
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.pr_merged',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
         dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`, at,
       })
     } else if (deliveryPhase === 'paused') {
       const reason = status.delivery?.pausedReason ?? '需要人工介入'
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.delivery_paused',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 自动交付已暂停：${reason}`,
         dedupeKey: `rem-paused:${deviceId}:${entry.chatId}:${reason}`, at,
       })
     } else if (ciState === 'failed') {
-      this.deps.onControlEvent({
+      this.emitEntryControlEvent(entry, {
         scope, ...metaFields, source: 'task.ci_failed',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
         dedupeKey: `rem-ci:${deviceId}:${entry.chatId}:${status.headSha ?? status.syncedAt}`, at,
@@ -403,73 +390,52 @@ export class RemoteTaskTracker {
         if (remoteDigest.prState === 'merged' && entry.lastRemoteSignature !== sig) {
           entry.lastRemoteSignature = sig
           dirty = true
-          this.deps.onControlEvent({
-            scope: { kind: 'device' },
-            projectPath: entry.projectPath,
-            chatId: entry.chatId,
-            taskTitle: entry.title,
-            deviceId,
-            deviceHostname: hostLabel,
-            source: 'task.pr_merged',
+          this.emitEntryControlEvent(entry, {
+            scope: { kind: 'device' }, projectPath: entry.projectPath, chatId: entry.chatId, taskTitle: entry.title,
+            deviceId, deviceHostname: hostLabel, source: 'task.pr_merged',
             summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${remoteDigest.prNumber ?? '?'} 已合并（重连对账发现）`,
-            dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
-            at: nowIso,
+            dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`, at: nowIso,
           })
         } else if (entry.lastTurnState !== remoteDigest.turnState) {
           const prevTurnState = entry.lastTurnState
           entry.lastTurnState = remoteDigest.turnState
           dirty = true
           if (
-            entry.relation === 'owner' &&
             prevTurnState === 'running' &&
             (remoteDigest.turnState === 'idle' || remoteDigest.turnState === 'interrupted') &&
             remoteDigest.blockedKind === undefined
           ) {
-            this.deps.onControlEvent({
-              scope: { kind: 'device' },
-              projectPath: entry.projectPath,
-              chatId: entry.chatId,
-              taskTitle: entry.title,
-              deviceId,
-              deviceHostname: hostLabel,
-              source: 'task.completed',
+            this.emitEntryControlEvent(entry, {
+              scope: { kind: 'device' }, projectPath: entry.projectPath, chatId: entry.chatId, taskTitle: entry.title,
+              deviceId, deviceHostname: hostLabel, source: 'task.completed',
               summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${remoteDigest.turnState}（重连对账发现）`,
-              dedupeKey: `rem-reconcile-end:${deviceId}:${entry.chatId}:${remoteDigest.updatedAt}`,
-              at: nowIso,
+              dedupeKey: `rem-reconcile-end:${deviceId}:${entry.chatId}:${remoteDigest.updatedAt}`, at: nowIso,
             })
           }
         }
       }
 
       for (const dec of res.board.pendingDecisions) {
-        if (!this.tracked.has(trackKey(deviceId, dec.chatId))) continue
-        this.deps.onControlEvent({
-          scope: { kind: 'device' },
-          projectPath: dec.projectPath,
-          chatId: dec.chatId,
-          taskTitle: dec.taskTitle,
-          ...(dec.branch !== undefined ? { branch: dec.branch } : {}),
-          deviceId,
-          deviceHostname: hostLabel,
-          source: 'task.decision_needed',
-          requestId: dec.requestId,
+        const entry = this.tracked.get(trackKey(deviceId, dec.chatId))
+        if (entry === undefined) continue
+        this.emitEntryControlEvent(entry, {
+          scope: { kind: 'device' }, projectPath: dec.projectPath, chatId: dec.chatId, taskTitle: dec.taskTitle,
+          ...(dec.branch !== undefined ? { branch: dec.branch } : {}), deviceId, deviceHostname: hostLabel,
+          source: 'task.decision_needed', requestId: dec.requestId,
           summary: `[${hostLabel}|${deviceId}] 任务「${dec.taskTitle}」(${dec.chatId}) 等待决策（${dec.kind}:${dec.requestId}）：${dec.summary.slice(0, 200)}`,
-          dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`,
-          at: nowIso,
+          dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`, at: nowIso,
         })
       }
 
-      if (dirty) {
-        this.saveToDisk()
-        this.syncKeepAlive()
-      }
-      this.deps.onBoardInvalidated?.()
+      if (dirty) { this.saveToDisk(); this.syncKeepAlive() }
+      if (peerEntries.some(e => e.relation === 'owner')) this.deps.onBoardInvalidated?.()
     } catch (error) {
       this.logger.debug(`reconcile remote tasks for ${deviceId} failed: ${String(error)}`)
     }
   }
 
   private maybeEmitRemoteStall(deviceId: string, hostname: string, entry: TrackedRemoteTask, task: HostAgentTaskDigest, nowIso: string): void {
+    if (entry.relation !== 'owner') return
     const key = trackKey(deviceId, entry.chatId)
     if (task.stallLevel !== 'critical' || task.turnState !== 'running' || task.blockedKind !== undefined) { this.lastStalledSig.delete(key); return }
     const sig = task.stalledSince ?? task.runningSince ?? task.updatedAt
@@ -479,6 +445,7 @@ export class RemoteTaskTracker {
   }
 
   private notifyRemoteArchived(entry: TrackedRemoteTask): void {
+    if (entry.relation !== 'owner') return
     const abnormal = entry.lastTurnState === 'interrupted' || entry.lastError !== undefined
     const reason = entry.lastError ?? (entry.lastTurnState === 'interrupted' ? '任务被中断' : undefined)
     this.deps.onRemoteArchived?.(entry, { abnormal, ...(reason !== undefined ? { reason } : {}) })
@@ -520,7 +487,7 @@ export class RemoteTaskTracker {
       activeTasks.push({
         chatId: item.chatId,
         title: item.title,
-        engine: item.engine ?? DEFAULT_ENGINE,
+        engine: item.engine ?? this.deps.getDefaultEngine?.() ?? DEFAULT_ENGINE,
         projectPath: item.projectPath,
         turnState: 'offline',
         deviceId,
@@ -531,20 +498,20 @@ export class RemoteTaskTracker {
     }
   }
 
-  /** 为 Device Host 状态板拉取所有已追踪远端任务的最新摘要与待决策（带短超时、冷却退避与离线兜底）。 */
+  /** 为 Device Host 状态板拉取所有由当前 Bot 主控（relation='owner'）的远端任务摘要与待决策；严禁混入 watched 旁观条目。 */
   async collectBoardOverlay(): Promise<{
     activeTasks: HostAgentTaskDigest[]
     pendingDecisions: HostAgentPendingDecision[]
   }> {
     this.ensureAttached()
-    if (this.tracked.size === 0) return { activeTasks: [], pendingDecisions: [] }
-
     const byDevice = new Map<string, TrackedRemoteTask[]>()
     for (const item of this.tracked.values()) {
+      if (item.relation !== 'owner') continue
       const list = byDevice.get(item.deviceId) ?? []
       list.push(item)
       byDevice.set(item.deviceId, list)
     }
+    if (byDevice.size === 0) return { activeTasks: [], pendingDecisions: [] }
 
     const activeTasks: HostAgentTaskDigest[] = []
     const pendingDecisions: HostAgentPendingDecision[] = []
@@ -571,39 +538,37 @@ export class RemoteTaskTracker {
           const hostname = res.hostname || fallbackHost
           const activeIds = new Set<string>()
           for (const task of res.board.activeTasks) {
-            activeIds.add(task.chatId)
             const entry = this.tracked.get(trackKey(deviceId, task.chatId))
-            if (entry !== undefined) {
-              entry.title = task.title
-              if (task.projectPath) entry.projectPath = task.projectPath
-              entry.deviceHostname = hostname
-              entry.engine = task.engine
-              entry.updatedAt = task.updatedAt
-              this.maybeEmitRemoteStall(deviceId, hostname, entry, task, this.now().toISOString())
-              if (
-                entry.relation === 'owner' &&
-                entry.lastTurnState === 'running' &&
-                (task.turnState === 'idle' || task.turnState === 'interrupted') &&
-                task.blockedKind === undefined
-              ) {
-                entry.lastTurnState = task.turnState
-                removedAny = true
-                this.deps.onControlEvent({
-                  scope: { kind: 'device' },
-                  projectPath: entry.projectPath,
-                  chatId: entry.chatId,
-                  taskTitle: entry.title,
-                  deviceId,
-                  deviceHostname: hostname,
-                  source: 'task.completed',
-                  summary: `[${hostname}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${task.turnState}（状态板对账发现）`,
-                  dedupeKey: `rem-board-end:${deviceId}:${entry.chatId}:${task.updatedAt}`,
-                  at: this.now().toISOString(),
-                })
-              } else if (task.turnState === 'running' && entry.lastTurnState !== 'running') {
-                entry.lastTurnState = 'running'
-                removedAny = true
-              }
+            if (entry === undefined || entry.relation !== 'owner') continue
+            activeIds.add(task.chatId)
+            entry.title = task.title
+            if (task.projectPath) entry.projectPath = task.projectPath
+            entry.deviceHostname = hostname
+            entry.engine = task.engine
+            entry.updatedAt = task.updatedAt
+            this.maybeEmitRemoteStall(deviceId, hostname, entry, task, this.now().toISOString())
+            if (
+              entry.lastTurnState === 'running' &&
+              (task.turnState === 'idle' || task.turnState === 'interrupted') &&
+              task.blockedKind === undefined
+            ) {
+              entry.lastTurnState = task.turnState
+              removedAny = true
+              this.deps.onControlEvent({
+                scope: { kind: 'device' },
+                projectPath: entry.projectPath,
+                chatId: entry.chatId,
+                taskTitle: entry.title,
+                deviceId,
+                deviceHostname: hostname,
+                source: 'task.completed',
+                summary: `[${hostname}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${task.turnState}（状态板对账发现）`,
+                dedupeKey: `rem-board-end:${deviceId}:${entry.chatId}:${task.updatedAt}`,
+                at: this.now().toISOString(),
+              })
+            } else if (task.turnState === 'running' && entry.lastTurnState !== 'running') {
+              entry.lastTurnState = 'running'
+              removedAny = true
             }
             activeTasks.push({
               ...task,
@@ -613,6 +578,8 @@ export class RemoteTaskTracker {
             })
           }
           for (const dec of res.board.pendingDecisions) {
+            const entry = this.tracked.get(trackKey(deviceId, dec.chatId))
+            if (entry === undefined || entry.relation !== 'owner') continue
             pendingDecisions.push({
               ...dec,
               deviceId,

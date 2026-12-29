@@ -5,13 +5,11 @@ import {
   type BrokerEvtBody,
   type BrokerFeature,
   type HostAgentScope,
-  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
-import { CronScheduler } from '../cron/scheduler.js'
 import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -21,9 +19,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
-import type { HostCronBridge } from './rpcDispatch.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
-import { normalizeProjectPath } from './store.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 
 export interface CreateBrokerHostAgentInput {
@@ -52,11 +48,9 @@ export interface CreateBrokerHostAgentInput {
   hostBotId?: string
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   getMissionService?: () => MissionService | null
-  /** 3 天兼容窗口：优先将 `hostAgent.cron.*` 薄转发至 Unified Flow。 */
-  getFlowCronBridge?: () => HostCronBridge | null
   /** 为单机内置 Host Bot（`bot:host:<deviceId>`）注入自管理 Unified Flow 工具上下文（严格限定自身 Flow）。 */
   getFlowToolsContext?: () => BotFlowToolContext | null
-  /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
+  /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   getIdeaStore?: () => import('../bot/ideaStore.js').BotIdeaStore | null
   getTelemetryRoutingContext?: () => import('../telemetry/phase2Runner.js').TelemetryPhase2RoutingContext | null
@@ -65,14 +59,8 @@ export interface CreateBrokerHostAgentInput {
 
 export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput): {
   hostAgent: HostAgentManager
-  cron: CronScheduler
 } {
-  let cronRef: CronScheduler | null = null
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
-  const isManagedProject = (projectPath: string): boolean => {
-    const managed = listManaged().map(normalizeProjectPath)
-    return managed.includes(normalizeProjectPath(projectPath))
-  }
 
   const hostAgent = new HostAgentManager({
     brokerRoot: input.root,
@@ -134,7 +122,6 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.getBotCollaboration !== undefined ? { getBotCollaboration: input.getBotCollaboration } : {}),
     ...(input.hostBotId !== undefined ? { hostBotId: input.hostBotId } : {}),
     ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
-    getCronBridge: () => input.getFlowCronBridge?.() ?? cronRef,
     ...(input.getFlowToolsContext !== undefined
       ? { getFlowToolsContext: input.getFlowToolsContext }
       : {}),
@@ -142,28 +129,12 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.getTelemetryRoutingContext !== undefined
       ? { getTelemetryRoutingContext: input.getTelemetryRoutingContext }
       : {}),
-    isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
-    onCronEventTrigger: (event, scope) => {
-      if (input.onFlowEventTrigger !== undefined) {
-        input.onFlowEventTrigger(event, scope)
-        return
-      }
-      void cronRef?.triggerByEvent(event, scope)
-    },
+    ...(input.onFlowEventTrigger !== undefined
+      ? { onCronEventTrigger: input.onFlowEventTrigger }
+      : {}),
     logger: input.logger,
   })
 
-  const cron = new CronScheduler({
-    brokerRoot: input.root,
-    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
-    getChat: input.getChat,
-    getGit: () => input.git,
-    getHostAgent: () => hostAgent,
-    isManagedProject,
-    onCronsChanged: (scope, jobs) => hostAgent.broadcastCronsChanged(scope, jobs),
-    logger: input.logger,
-  })
-  cronRef = cron
   scheduleDeviceWorkspaceWarmup(input.root, input.git, input.logger)
-  return { hostAgent, cron }
+  return { hostAgent }
 }

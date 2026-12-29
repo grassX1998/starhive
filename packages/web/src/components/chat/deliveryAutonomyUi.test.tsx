@@ -24,7 +24,11 @@ function makeDevice(): DeviceSummary {
     status: 'online',
     lastSeenAt: '2026-12-14T00:00:00.000Z',
     caps: ['fs', 'git', 'chat'],
-    tools: { claude: true, codex: false },
+    tools: { codex: false, agy: true },
+    engines: {
+      codex: { status: 'missing' },
+      agy: { status: 'ready', activeVersion: '1.5.18' },
+    },
   }
 }
 
@@ -422,6 +426,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
       expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
         chatId: 'task-auto-1',
         taskIntent: 'execute',
+        humanConfirmed: true,
       }),
     )
     expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'execute')
@@ -579,7 +584,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-stalled',
             title: '滞留只读调研',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             taskIntent: 'explore',
@@ -590,7 +595,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-closed-pr',
             title: '已关闭PR任务',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             prNumber: 42,
@@ -651,7 +656,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
 
     const activePlanChat: ChatSummary = {
       chatId: 't-plan-1',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/demo',
       projectPath: '/repo/demo',
       mode: 'default',
@@ -714,7 +719,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-run-1',
             title: '正在执行的开发任务',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'running',
             taskIntent: 'execute',
@@ -723,7 +728,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-plan-1',
             title: '重构方案设计',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             taskIntent: 'plan',
@@ -733,7 +738,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-explore-1',
             title: '日志链路调研',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             taskIntent: 'explore',
@@ -799,7 +804,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-att-ci',
             title: '开放 PR CI 失败',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             prNumber: 48,
@@ -810,7 +815,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-run',
             title: '运行中方案',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'running',
             taskIntent: 'plan',
@@ -819,7 +824,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-review',
             title: '调研完成待看',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             taskIntent: 'explore',
@@ -828,7 +833,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-idle-pr',
             title: '开放 PR 待合并',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             prNumber: 49,
@@ -838,7 +843,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-idle-offline',
             title: '远端离线任务',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'offline',
             isRemote: true,
@@ -848,7 +853,7 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           {
             chatId: 't-done-merged',
             title: '已合并终态任务',
-            engine: 'claude',
+            engine: 'agy',
             projectPath: '/repo/demo',
             turnState: 'idle',
             prNumber: 50,

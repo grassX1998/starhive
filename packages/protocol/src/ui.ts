@@ -111,8 +111,15 @@ export interface UiOpDef {
   response?: z.ZodTypeAny
 }
 
+export type UiOpsMap = typeof uiCoreOps &
+  typeof uiFsGitOps &
+  typeof uiTasksScmOps &
+  typeof uiChatOps &
+  typeof uiHostAgentOps &
+  typeof uiBotOps
+
 /** /ws/ui op 全集。req 由浏览器发起；evt 由 gateway 推送。 */
-export const uiOps = {
+export const uiOps: UiOpsMap = {
   ...uiCoreOps,
   ...uiFsGitOps,
   ...uiTasksScmOps,
@@ -166,7 +173,7 @@ export type UiFrame = UiRequestFrame | UiResponseFrame | UiEventFrame
  * req/evt 严格按 op 校验 body，res 只能校验信封（body 用 parseUiResponse 校验）。
  */
 export function parseUiFrame(text: string): ParseResult<UiFrame> {
-  return parseChannelFrame<UiFrame>('ui', uiOps, text)
+  return parseChannelFrame<UiFrame>('ui', uiOps as unknown as Record<string, UiOpDef>, text)
 }
 
 /** 调用方按 id 关联出请求 op 后，用它校验 res body。 */

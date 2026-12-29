@@ -101,22 +101,101 @@ function runCandidate(
   })
 }
 
+function normalizeIpHost(ip: string): string {
+  return ip
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+}
+
+function parseIpv4Octets(normalized: string): [number, number, number, number] | null {
+  const ipv4 = normalized.replace(/^(?:::ffff:|0:0:0:0:0:ffff:)/, '')
+  const parts = ipv4.split('.')
+  if (parts.length !== 4) return null
+  const nums: number[] = []
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null
+    const n = Number(part)
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null
+    nums.push(n)
+  }
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!]
+}
+
 /**
  * 判断 IP 字符串是否为回环地址（127.0.0.0/8、::1、0:0:0:0:0:0:0:1 及 ::ffff:127.*）。
  * 用于防止冷启动仅监听回环口时把 127.0.0.1 写入 NS4 lanIps 或被目录回退选为跨机拨号地址。
  */
 export function isLoopbackIp(ip: string): boolean {
-  const trimmed = ip.trim().toLowerCase()
+  const trimmed = normalizeIpHost(ip)
   if (trimmed === '') return false
   if (trimmed === '::1' || trimmed === '0:0:0:0:0:0:0:1') return true
-  if (/^127(?:\.\d{1,3}){3}$/.test(trimmed)) return true
-  if (/^(?:::ffff:|0:0:0:0:0:ffff:)127(?:\.\d{1,3}){3}$/.test(trimmed)) return true
+  const octets = parseIpv4Octets(trimmed)
+  if (octets !== null) return octets[0] === 127
   return false
+}
+
+/**
+ * 判断 IP 是否属于 Tailnet 地址段：
+ * - IPv4 CGNAT `100.64.0.0/10`（含 IPv4-mapped IPv6 `::ffff:100.64.x.x`）；
+ * - Tailscale IPv6 ULA `fd7a:115c:a1e0::/48`。
+ */
+export function isTailnetIp(ip: string): boolean {
+  const normalized = normalizeIpHost(ip)
+  if (normalized === '') return false
+  const octets = parseIpv4Octets(normalized)
+  if (octets !== null) {
+    return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127
+  }
+  return normalized.startsWith('fd7a:115c:a1e0:')
+}
+
+/** 判断 IP 是否为链路本地地址（IPv4 `169.254.0.0/16` 或 IPv6 `fe80::/10`）。 */
+export function isLinkLocalIp(ip: string): boolean {
+  const normalized = normalizeIpHost(ip)
+  if (normalized === '') return false
+  const octets = parseIpv4Octets(normalized)
+  if (octets !== null) {
+    return octets[0] === 169 && octets[1] === 254
+  }
+  return /^fe[89ab][0-9a-f]:/.test(normalized)
+}
+
+/** 判断 IP 是否为通配符绑定地址（`0.0.0.0`、`::`、`0:0:0:0:0:0:0:0`）。 */
+export function isWildcardBindIp(ip: string): boolean {
+  const normalized = normalizeIpHost(ip)
+  return normalized === '0.0.0.0' || normalized === '::' || normalized === '0:0:0:0:0:0:0:0'
 }
 
 /** 过滤列表中的回环地址，仅保留可跨机路由的地址。 */
 export function filterNonLoopbackIps(ips: readonly string[]): string[] {
   return ips.filter(ip => !isLoopbackIp(ip))
+}
+
+/**
+ * 过滤并去重可用于 NS4 `lanIps` 的真实局域网地址：
+ * 排除空串、回环、Tailnet（100.64.0.0/10 与 fd7a:115c:a1e0::/48）、链路本地与通配符地址。
+ */
+export function filterLanIps(ips: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ips) {
+    const ip = raw.trim()
+    if (
+      ip === '' ||
+      isLoopbackIp(ip) ||
+      isTailnetIp(ip) ||
+      isLinkLocalIp(ip) ||
+      isWildcardBindIp(ip) ||
+      seen.has(ip)
+    ) {
+      continue
+    }
+    seen.add(ip)
+    out.push(ip)
+  }
+  return out
 }
 
 /**

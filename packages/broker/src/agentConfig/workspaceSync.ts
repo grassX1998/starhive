@@ -9,7 +9,6 @@ import {
   mergeSkillRepoSyncResult,
   recordSkillRepoSyncError,
   resolveAgentConfig,
-  syncLegacyModelFromProviders,
   validateAgentConfig,
   type AgentConfig,
   type AgentConfigDeviceStatus,
@@ -175,7 +174,7 @@ export class WorkspaceAgentConfigService {
       }
       result[member.deviceId] = {
         ...(isSelf && localRev !== null && localRev > 0 ? { appliedRev: localRev } : {}),
-        ...(supportsV8 !== undefined ? { supportsV6: supportsV8, supportsV8 } : {}),
+        ...(supportsV8 !== undefined ? { supportsV8 } : {}),
       }
     }
     return result
@@ -204,11 +203,10 @@ export class WorkspaceAgentConfigService {
     if (req.rev !== current.rev) {
       return { ok: false, conflict: true, rev: current.rev }
     }
-    const normalized = syncLegacyModelFromProviders(req.config)
     const nextRev = current.rev + 1
     const updatedAt = this.now().toISOString()
     const nextConfig: AgentConfig = {
-      ...normalized,
+      ...req.config,
       rev: nextRev,
       updatedAt,
     }
@@ -442,13 +440,12 @@ export class WorkspaceAgentConfigService {
     if (state.kind === 'incompatible') {
       throw this.incompatibleConfigError(state.error)
     }
-    const normalized = syncLegacyModelFromProviders(nextConfig)
-    const validation = validateAgentConfig(normalized)
+    const validation = validateAgentConfig(nextConfig)
     if (!validation.ok) {
       const msg = validation.errors.map(e => `${e.path}: ${e.message}`).join('；')
       throw new BrokerRequestError('BAD_REQUEST', msg || 'invalid agent config')
     }
-    const blobSha256s = collectConfigBlobSha256s(normalized)
+    const blobSha256s = collectConfigBlobSha256s(nextConfig)
     const blobs: Buffer[] = []
     for (const sha of blobSha256s) {
       const buf = this.workspace.store.blobs.get(sha)
@@ -457,13 +454,13 @@ export class WorkspaceAgentConfigService {
       }
       blobs.push(buf)
     }
-    const persistedValue = preparePersistedWorkspaceAgentConfig(normalized, state)
+    const persistedValue = preparePersistedWorkspaceAgentConfig(nextConfig, state)
     const { delta } = this.workspace.store.putConfig(WORKSPACE_AGENT_CONFIG_KEY, persistedValue, blobs)
     await this.workspace.syncEngine.broadcastLocalDelta(delta)
     await this.applyLocal().catch(error => {
       this.logger.warn(`workspace agentConfig local apply failed: ${String(error)}`)
     })
-    return { rev: normalized.rev, updatedAt: normalized.updatedAt }
+    return { rev: nextConfig.rev, updatedAt: nextConfig.updatedAt }
   }
 
   private isStaleSkillSync(sourceId: string, startGen: number, latest: AgentConfig): boolean {
@@ -578,11 +575,11 @@ export class WorkspaceAgentConfigService {
         })
       }
       const nextRev = latest.rev + 1
-      const candidate = syncLegacyModelFromProviders({
+      const candidate: AgentConfig = {
         ...merged.nextConfig,
         rev: nextRev,
         updatedAt: syncedAt,
-      })
+      }
       const validation = validateAgentConfig(candidate)
       if (!validation.ok) {
         const msg = validation.errors.map(e => `${e.path}: ${e.message}`).join('；')

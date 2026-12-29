@@ -12,7 +12,7 @@ type Listener = (ev: ConnectionEvent) => void
 function makeSummary(chatId: string): ChatSummary {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/workspace/demo',
     projectPath: '/workspace/demo',
     mode: 'bypassPermissions',
@@ -29,7 +29,7 @@ function makeTaskDigest(chatId: string): HostAgentTaskDigest {
   return {
     chatId,
     title: `Task ${chatId}`,
-    engine: 'claude',
+    engine: 'agy',
     projectPath: '/workspace/demo',
     turnState: 'running',
     updatedAt: '2026-12-04T07:10:00.000Z',
@@ -98,7 +98,7 @@ function ConsumerHarness({
     connection,
     deviceId: 'dev-1',
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     summary: makeSummary(chatId),
     connectionOpen: true,
     deviceOnline: true,

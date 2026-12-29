@@ -3,20 +3,11 @@ import {
   ENGINE_COMPAT_REASONS,
   type AgentCompatItemView,
   type AgentConfigItemKind,
+  type AgentPluginDescriptor,
   type EngineCompatResult,
-  type SystemAgentPluginDescriptor,
 } from './types.js'
 
-/** Antigravity 默认基础模型（Neon）。 */
-export const DEFAULT_AGY_BASE_MODEL = 'gemini-4-neon'
-/** Antigravity 默认思考档位（Medium）。 */
-export const DEFAULT_AGY_EFFORT = 'medium'
-/** Antigravity 默认 ACP/CLI 组合模型 ID（Neon + Medium）。 */
-export const DEFAULT_AGY_MODEL = `${DEFAULT_AGY_BASE_MODEL}-${DEFAULT_AGY_EFFORT}` as const
-/** Antigravity 默认模型展示名（与本机 settings.json 的 model 字段一致）。 */
-export const DEFAULT_AGY_MODEL_LABEL = 'Gemini 4 Neon (Medium)'
-
-export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
+export const AGY_AGENT_PLUGIN: AgentPluginDescriptor<'agy'> = {
   id: 'agy',
   label: 'Antigravity',
   shortLabel: 'Antigravity',
@@ -52,6 +43,7 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
         },
       },
     },
+    autoUpdateDefault: true,
     defaultLock: ENGINE_LOCK.agy,
     supportsArbitraryVersion: false,
   },

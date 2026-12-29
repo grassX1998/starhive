@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 
 import {
+  BOT_IDEA_MAX_ATTACHMENTS,
   BOT_IDEA_MAX_IMAGES,
   BOT_IDEA_NOTES_MAX_CHARS,
   BOT_IDEA_TITLE_MAX_CHARS,
@@ -15,19 +16,20 @@ import {
   type BotIdeasUpsertResponse,
   type BotRpcAction,
   type ChatAttachment,
+  type ChatImageMimeType,
   type HostAgentSendResponse,
 } from '@starhive/protocol'
 
-import { prepareImageAttachments, resolveImagePath } from '../chat/images.js'
+import { prepareChatAttachments, resolveAttachmentPath } from '../chat/attachments.js'
+import type { HostSendQueueInput } from '../hostAgent/queueOrchestrator.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { BotIdeaStore } from './ideaStore.js'
 
 export interface BotIdeaRpcRuntime {
-  sendUserMessage: (
+  sendUserMessageWithDelivery: (
     scope: typeof DEVICE_HOST_SCOPE,
-    text: string,
-    attachments?: readonly ChatAttachment[],
+    input: HostSendQueueInput,
   ) => Promise<HostAgentSendResponse>
 }
 
@@ -76,6 +78,9 @@ function formatIdeaZodError(error: IdeaZodError): string {
   if (field === 'images' && first.code === 'too_big') {
     return `单条 Idea 最多支持 ${BOT_IDEA_MAX_IMAGES} 张图片，请删减后重试`
   }
+  if (field === 'attachments' && first.code === 'too_big') {
+    return `单条 Idea 最多支持 ${BOT_IDEA_MAX_ATTACHMENTS} 个附件，请删减后重试`
+  }
   const pathText = first.path.length > 0 ? first.path.map(String).join('.') : ''
   const cleanMsg = first.message.replace(/\s+/g, ' ').trim()
   return pathText.length > 0
@@ -106,6 +111,8 @@ function appendPromptField(lines: string[], label: string, raw: string): void {
 export interface PromoteIdeaPromptImageContext {
   availableImagePaths?: readonly string[]
   missingImagePaths?: readonly string[]
+  availableAttachmentPaths?: readonly string[]
+  missingAttachmentPaths?: readonly string[]
 }
 
 /** 构造一步直发转调研的结构化用户指令（严格以 origin='user' 发送唤醒 Bot）。 */
@@ -125,6 +132,10 @@ export function buildPromoteIdeaPrompt(
   const availableImagePaths =
     imageCtx?.availableImagePaths ?? (idea.images?.map(img => img.path) ?? [])
   const missingImagePaths = imageCtx?.missingImagePaths ?? []
+  const availableAttachmentPaths =
+    imageCtx?.availableAttachmentPaths ??
+    (idea.attachments?.filter(att => att.kind === 'attachment').map(att => att.path) ?? [])
+  const missingAttachmentPaths = imageCtx?.missingAttachmentPaths ?? []
   if (availableImagePaths.length > 0) {
     lines.push(
       `- **附图（共 ${availableImagePaths.length} 张，已随本条消息多模态附带，宿主机绝对路径如下）**：`,
@@ -133,16 +144,32 @@ export function buildPromoteIdeaPrompt(
       lines.push(`  - \`${imgPath}\``)
     }
   }
-  if (missingImagePaths.length > 0) {
-    lines.push(`- **缺失附图（缓存文件已不存在，已自动跳过，不阻断调研）**：`)
-    for (const imgPath of missingImagePaths) {
-      lines.push(`  - \`${imgPath}\``)
+  if (availableAttachmentPaths.length > 0) {
+    lines.push(
+      `- **附加文件（共 ${availableAttachmentPaths.length} 个，已随本条消息附带，宿主机绝对路径如下）**：`,
+    )
+    for (const attPath of availableAttachmentPaths) {
+      lines.push(`  - \`${attPath}\``)
     }
   }
-  const imageInstruction =
-    availableImagePaths.length > 0
-      ? '请结合你直接看到的截图视觉内容提炼关键信息写入子 Task 的 `prompt`，同时把上述本机图片绝对路径附在 `prompt` 中供子 Task 引擎按需直读原图复核。'
-      : ''
+  if (missingImagePaths.length > 0 || missingAttachmentPaths.length > 0) {
+    lines.push(`- **缺失附件（缓存文件已不存在，已自动跳过，不阻断调研）**：`)
+    for (const missingPath of [...missingImagePaths, ...missingAttachmentPaths]) {
+      lines.push(`  - \`${missingPath}\``)
+    }
+  }
+  const mediaHints: string[] = []
+  if (availableImagePaths.length > 0) {
+    mediaHints.push(
+      '请结合你直接看到的截图视觉内容提炼关键信息写入子 Task 的 `prompt`，同时把上述本机图片绝对路径附在 `prompt` 或 `attachments` 参数中供子 Task 引擎按需直读原图复核。',
+    )
+  }
+  if (availableAttachmentPaths.length > 0) {
+    mediaHints.push(
+      '调用 `create_task` 时请将上述附加文件路径通过 `attachments` 参数透传给子 Task 供其完整读取分析。',
+    )
+  }
+  const imageInstruction = mediaHints.join('')
   if (idea.projectPath !== undefined && idea.projectPath.trim().length > 0) {
     lines.push(`- **目标项目**：\`${idea.projectPath}\`${idea.deviceId ? `（设备 \`${idea.deviceId}\`）` : ''}`)
     lines.push(
@@ -190,37 +217,92 @@ export class BotIdeaRpcHandler {
     }
   }
 
-  private async resolvePromoteImages(idea: BotIdeaItem): Promise<{
+  private async resolvePromoteAttachments(idea: BotIdeaItem): Promise<{
     attachments: ChatAttachment[]
     availableImagePaths: string[]
     missingImagePaths: string[]
+    availableAttachmentPaths: string[]
+    missingAttachmentPaths: string[]
   }> {
-    const rawImages = idea.images ?? []
-    if (rawImages.length === 0) {
-      return { attachments: [], availableImagePaths: [], missingImagePaths: [] }
+    const rawItems: Array<{
+      kind: 'image' | 'attachment'
+      path: string
+      mimeType?: string
+      name?: string
+    }> = []
+    for (const img of idea.images ?? []) {
+      rawItems.push({
+        kind: 'image',
+        path: img.path,
+        mimeType: img.mimeType,
+        ...(img.name !== undefined ? { name: img.name } : {}),
+      })
     }
+    for (const att of idea.attachments ?? []) {
+      rawItems.push({
+        kind: att.kind,
+        path: att.path,
+        ...(att.mimeType !== undefined ? { mimeType: att.mimeType } : {}),
+        ...(att.name !== undefined ? { name: att.name } : {}),
+      })
+    }
+    if (rawItems.length === 0) {
+      return {
+        attachments: [],
+        availableImagePaths: [],
+        missingImagePaths: [],
+        availableAttachmentPaths: [],
+        missingAttachmentPaths: [],
+      }
+    }
+
     const home = this.deps.homeDir ?? homedir()
     const attachments: ChatAttachment[] = []
     const availableImagePaths: string[] = []
     const missingImagePaths: string[] = []
+    const availableAttachmentPaths: string[] = []
+    const missingAttachmentPaths: string[] = []
+    const seenPaths = new Set<string>()
 
-    for (const img of rawImages) {
-      let resolvedPath = img.path
+    for (const item of rawItems) {
+      if (attachments.length >= BOT_IDEA_MAX_ATTACHMENTS) break
+      let resolvedPath = item.path
       try {
-        resolvedPath = resolveImagePath(img.path, home)
-        const [prepared] = await prepareImageAttachments(
-          [{ kind: 'image', path: resolvedPath, mimeType: img.mimeType }],
-          home,
-        )
+        resolvedPath = resolveAttachmentPath(item.path, home)
+        if (seenPaths.has(resolvedPath)) continue
+        seenPaths.add(resolvedPath)
+        const candidate: ChatAttachment =
+          item.kind === 'image'
+            ? {
+                kind: 'image',
+                path: resolvedPath,
+                mimeType: (item.mimeType ?? 'image/png') as ChatImageMimeType,
+                ...(item.name !== undefined ? { name: item.name } : {}),
+              }
+            : {
+                kind: 'attachment',
+                path: resolvedPath,
+                ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+                ...(item.name !== undefined ? { name: item.name } : {}),
+              }
+        const [prepared] = await prepareChatAttachments([candidate], home)
         if (prepared !== undefined) {
           attachments.push(prepared)
-          availableImagePaths.push(prepared.path)
+          if (prepared.kind === 'image') availableImagePaths.push(prepared.path)
+          else availableAttachmentPaths.push(prepared.path)
         }
       } catch {
-        missingImagePaths.push(resolvedPath)
+        if (item.kind === 'image') missingImagePaths.push(resolvedPath)
+        else missingAttachmentPaths.push(resolvedPath)
       }
     }
-    return { attachments, availableImagePaths, missingImagePaths }
+    return {
+      attachments,
+      availableImagePaths,
+      missingImagePaths,
+      availableAttachmentPaths,
+      missingAttachmentPaths,
+    }
   }
 
   private async promoteToTask(
@@ -236,25 +318,32 @@ export class BotIdeaRpcHandler {
       return { idea: begun.idea, accepted: false, alreadyPromoting: true }
     }
 
-    const { attachments, availableImagePaths, missingImagePaths } = await this.resolvePromoteImages(
-      begun.idea,
-    )
+    const {
+      attachments,
+      availableImagePaths,
+      missingImagePaths,
+      availableAttachmentPaths,
+      missingAttachmentPaths,
+    } = await this.resolvePromoteAttachments(begun.idea)
     const prompt = buildPromoteIdeaPrompt(begun.idea, {
       availableImagePaths,
       missingImagePaths,
+      availableAttachmentPaths,
+      missingAttachmentPaths,
     })
     try {
       const runtime = this.deps.getRuntime(bot.id)
-      const sent = await runtime.sendUserMessage(
-        DEVICE_HOST_SCOPE,
-        prompt,
-        attachments.length > 0 ? attachments : undefined,
-      )
+      const sent = await runtime.sendUserMessageWithDelivery(DEVICE_HOST_SCOPE, {
+        text: prompt,
+        delivery: 'queue',
+        ...(attachments.length > 0 ? { attachments } : {}),
+      })
       this.deps.touchInteraction?.(bot.id)
       return {
         idea: begun.idea,
         accepted: true,
         ...(sent.acceptedSeq !== undefined ? { seq: sent.acceptedSeq } : {}),
+        ...(sent.outcome !== undefined ? { outcome: sent.outcome } : {}),
       }
     } catch (error) {
       await this.deps.store

@@ -342,7 +342,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subA.reused).toBe(false)
@@ -357,7 +357,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub B',
       goal: 'Goal B',
       prompt: 'Prompt B',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subB.reused).toBe(false)
@@ -373,7 +373,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       title: 'Sub A',
       goal: 'Goal A',
       prompt: 'Prompt A',
-      engine: 'claude',
+      engine: 'agy',
       idempotencyKey: 'shared-key',
     })
     expect(subARetry.reused).toBe(true)
@@ -442,7 +442,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: laggingId.deviceId,
       signPubKey: laggingId.sign.pubKey,
       boxPubKey: laggingId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Lagging',
     })
     const laggingWs = WorkspaceRuntime.importSnapshot({
@@ -459,7 +459,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: clientId.deviceId,
       signPubKey: clientId.sign.pubKey,
       boxPubKey: clientId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       deviceKind: 'client',
       label: 'Client',
     })

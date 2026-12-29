@@ -97,9 +97,7 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
       subdir: 'skills',
       auth: { type: 'ssh' },
       defaultEngines: {
-        claude: { enabled: true },
         codex: { enabled: true },
-        opencode: { enabled: true },
         agy: { enabled: true },
       },
     }
@@ -168,9 +166,7 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
             body: 'keep me',
             files: [],
             engines: {
-              claude: { enabled: true },
               codex: { enabled: true },
-              opencode: { enabled: true },
             },
           },
         ],

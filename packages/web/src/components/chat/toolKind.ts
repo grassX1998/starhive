@@ -4,6 +4,7 @@ import { CHAT_UI } from '../../copy'
 import type { ChatToolItem, SubagentActivityStats } from '../../state/chat/types'
 import { isExplicitTaskDelegationToolName } from './delegationTool'
 import { isSendMessageToolName } from './sendMessageTool'
+import { isStepsToolName } from './stepsTool'
 
 export type { SubagentActivityStats }
 
@@ -20,6 +21,7 @@ export type ToolCardKind =
   | 'web'
   | 'write'
   | 'message'
+  | 'steps'
   | 'other'
 
 const SHELL_NAMES = ['bash', 'shell', 'sh', 'zsh', 'command', 'exec', 'terminal', 'run', 'powershell', 'cmd']
@@ -70,6 +72,8 @@ export function protocolToolKind(kind: string | undefined): ToolCardKind | undef
       return 'agent'
     case 'message':
       return 'message'
+    case 'steps':
+      return 'steps'
     default:
       return undefined
   }
@@ -134,6 +138,7 @@ export function toolDetailLines(
 /** 按工具名推断展示类型；summary 只用于兜底识别命令。 */
 export function inferToolKind(name: string, summary = ''): ToolCardKind {
   if (isSendMessageToolName(name)) return 'message'
+  if (isStepsToolName(name)) return 'steps'
   if (isExplicitTaskDelegationToolName(name)) return 'delegation'
   const normalized = normalize(name)
   if (normalized !== '') {
@@ -280,8 +285,11 @@ export function effectiveToolDurationMs(
   return item.durationMs
 }
 
-/** 从嵌套子工具调用中汇总子代理执行步数与当前/最近动作。 */
-export function summarizeSubagentChildren(children: readonly ChatToolItem[]): SubagentActivityStats {
+/** 从嵌套子工具调用与父工具 detail.stepCount 中汇总子代理执行步数与当前/最近动作。 */
+export function summarizeSubagentChildren(
+  children: readonly ChatToolItem[],
+  parentDetail?: ChatToolDetail,
+): SubagentActivityStats {
   let activeToolSummary: string | undefined
   let lastToolSummary: string | undefined
   for (const child of children) {
@@ -293,8 +301,12 @@ export function summarizeSubagentChildren(children: readonly ChatToolItem[]): Su
       }
     }
   }
+  const detailStepCount =
+    parentDetail !== undefined && 'stepCount' in parentDetail && typeof parentDetail.stepCount === 'number'
+      ? parentDetail.stepCount
+      : 0
   return {
-    stepCount: children.length,
+    stepCount: Math.max(detailStepCount, children.length),
     ...(activeToolSummary !== undefined ? { activeToolSummary } : {}),
     ...(lastToolSummary !== undefined ? { lastToolSummary } : {}),
   }

@@ -8,17 +8,21 @@ import {
   gatewayInfoResponseSchema,
   joinRequestDataSchema,
   memberRecordSchema,
+  workspaceApproveJoinRequestSchema,
+  workspaceInviteRequestSchema,
+  workspaceInviteResponseSchema,
   workspacePairStatusResponseSchema,
   workspacePairingTokenPayloadSchema,
+  workspaceStatusResponseSchema,
 } from './index.js'
 
 const VALID_WS_ID = 'ws_abcdefghijklmnopqrstuvwxyz'
 const VALID_PIN = `sha256//${'A'.repeat(43)}=`
 
 describe('workspaceRest & Phase 0 auth schemas', () => {
-  it('validates pairing token payload and rejects malformed serverPin', () => {
+  it('validates pairing token v2 payload and rejects legacy v1 and malformed serverPin', () => {
     const parsed = workspacePairingTokenPayloadSchema.parse({
-      v: 1,
+      v: 2,
       workspaceId: VALID_WS_ID,
       endpoints: [{ host: '100.64.0.10', port: 8445, webPort: 8443 }],
       serverPin: VALID_PIN,
@@ -27,10 +31,22 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
     })
     expect(parsed.endpoints[0]?.port).toBe(8445)
 
-    // All '=' must be rejected by strict spkiPinSchema
+    // Legacy v1 payload must be rejected
     expect(
       workspacePairingTokenPayloadSchema.safeParse({
         v: 1,
+        workspaceId: VALID_WS_ID,
+        endpoints: [{ host: '100.64.0.10', port: 8445, webPort: 8443 }],
+        serverPin: VALID_PIN,
+        inviteCode: 'invite-secret-1234',
+        expiresAt: '2026-12-02T12:00:00.000Z',
+      }).success,
+    ).toBe(false)
+
+    // All '=' must be rejected by strict spkiPinSchema
+    expect(
+      workspacePairingTokenPayloadSchema.safeParse({
+        v: 2,
         workspaceId: VALID_WS_ID,
         endpoints: [{ host: '100.64.0.10', port: 8445 }],
         serverPin: `sha256//${'='.repeat(44)}`,
@@ -38,6 +54,16 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
         expiresAt: '2026-12-02T12:00:00.000Z',
       }).success,
     ).toBe(false)
+  })
+
+  it('restricts approve join request role to member and rejects legacy trusted/untrusted', () => {
+    expect(workspaceApproveJoinRequestSchema.parse({})).toEqual({ role: 'member' })
+    expect(workspaceApproveJoinRequestSchema.parse({ role: 'member', label: 'Node' })).toEqual({
+      role: 'member',
+      label: 'Node',
+    })
+    expect(workspaceApproveJoinRequestSchema.safeParse({ role: 'trusted' }).success).toBe(false)
+    expect(workspaceApproveJoinRequestSchema.safeParse({ role: 'untrusted' }).success).toBe(false)
   })
 
   it('supports optional deviceKind on memberRecord and joinRequestData while rejecting invalid values', () => {
@@ -150,5 +176,68 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
         reason: 'sas mismatch',
       }).status,
     ).toBe('rejected')
+  })
+
+  it('strips unknown future fields on REST response schemas while keeping request schemas strict', () => {
+    const invite = workspaceInviteResponseSchema.parse({
+      workspaceId: VALID_WS_ID,
+      inviteCode: 'invite-secret-1234',
+      inviteHash: 'a'.repeat(64),
+      expiresAt: '2026-12-02T12:00:00.000Z',
+      lanEndpoints: [{ host: '192.168.1.10', port: 8445, webPort: 8443 }],
+      futureRelayHint: { region: 'ap-east' },
+    })
+    expect(invite.inviteCode).toBe('invite-secret-1234')
+    expect('futureRelayHint' in invite).toBe(false)
+
+    const status = workspaceStatusResponseSchema.parse({
+      workspaceId: VALID_WS_ID,
+      deviceId: 'dev-1',
+      role: 'member',
+      canWrite: true,
+      isRoot: false,
+      configEpoch: 2,
+      memberCount: 1,
+      revokedCount: 0,
+      pendingJoinCount: 0,
+      members: [
+        {
+          deviceId: 'dev-1',
+          label: 'MacBook',
+          role: 'member',
+          revoked: false,
+          approvedAt: '2026-12-02T10:00:00.000Z',
+          approvedBy: 'dev-root',
+          futureMemberFlag: true,
+        },
+      ],
+      pendingRequests: [],
+      futureWorkspaceField: 'v2',
+    })
+    expect(status.members).toHaveLength(1)
+    expect('futureWorkspaceField' in status).toBe(false)
+
+    const gw = gatewayInfoResponseSchema.parse({
+      version: '0.162.0',
+      protocol: 1,
+      startedAt: '2026-12-02T10:00:00.000Z',
+      futureCapabilityBanner: 'enabled',
+    })
+    expect(gw.version).toBe('0.162.0')
+    expect('futureCapabilityBanner' in gw).toBe(false)
+
+    const desktop = desktopStatusResponseSchema.parse({
+      mode: 'paired',
+      localBrokerAvailable: true,
+      pairing: { phase: 'idle', futurePhaseMeta: 1 },
+      futureDesktopField: 'ok',
+    })
+    expect(desktop.mode).toBe('paired')
+    expect('futureDesktopField' in desktop).toBe(false)
+
+    // 请求入参 schema 仍保持 strict，拒绝未知字段注入
+    expect(workspaceInviteRequestSchema.safeParse({ ttlMs: 60_000, injected: true }).success).toBe(
+      false,
+    )
   })
 })

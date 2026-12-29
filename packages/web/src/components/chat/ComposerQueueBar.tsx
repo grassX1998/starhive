@@ -57,99 +57,124 @@ export function ComposerQueueBar({
             : CHAT_UI.queueStopped(queue.length)}
         </span>
       </div>
-      {queue.map(item => (
-        <div className="cqi" key={item.clientMessageId}>
-          <span className="ckind">
-            {item.delivery === 'steer'
-              ? CHAT_UI.queueSteer
-              : item.delivery === 'interrupt'
-                ? CHAT_UI.sendNow
-                : CHAT_UI.sendQueue}
-          </span>
-          {editingQueueId === item.clientMessageId ? (
-            <>
-              <input
-                type="text"
-                className="cqi-input"
-                aria-label={CHAT_UI.queueEdit}
-                value={editingQueueText}
-                onChange={event => setEditingQueueText(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    commitEdit(item)
-                  } else if (event.key === 'Escape') {
-                    event.preventDefault()
-                    setEditingQueueId(null)
-                    setEditingQueueBaseVersion(null)
-                  }
-                }}
-              />
-              {editingQueueBaseVersion !== null && item.version !== editingQueueBaseVersion ? (
-                <span className="faint small">{CHAT_UI.queueStaleHint}</span>
-              ) : null}
-              <button
-                type="button"
-                className="btn sm pri"
-                disabled={editingQueueText.trim() === ''}
-                onClick={() => commitEdit(item)}
-              >
-                {CHAT_UI.queueEditSave}
-              </button>
-              <button
-                type="button"
-                className="btn sm ghost"
-                onClick={() => {
-                  setEditingQueueId(null)
-                  setEditingQueueBaseVersion(null)
-                }}
-              >
-                {CHAT_UI.queueEditCancel}
-              </button>
-            </>
-          ) : (
-            <>
-              <span className="t" title={item.preview}>
-                {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
-              </span>
-              <span className="faint small">
-                {busy ? CHAT_UI.queueState[item.state] : CHAT_UI.queueStatePaused}
-              </span>
-              {!offline && item.actions.includes('replace') && onQueueEdit !== undefined ? (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => {
-                    setEditingQueueId(item.clientMessageId)
-                    setEditingQueueText(item.preview)
-                    setEditingQueueBaseVersion(item.version)
-                  }}
-                >
-                  {CHAT_UI.queueEdit}
-                </button>
-              ) : null}
-              {!offline && item.actions.includes('steer') && onQueueEdit !== undefined ? (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => void onQueueEdit(item.clientMessageId, item.version, 'steer')}
-                >
-                  {CHAT_UI.queueSteer}
-                </button>
-              ) : null}
-              {!offline && item.actions.includes('cancel') && onQueueEdit !== undefined ? (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => void onQueueEdit(item.clientMessageId, item.version, 'cancel')}
-                >
-                  {CHAT_UI.queueCancel}
-                </button>
-              ) : null}
-            </>
-          )}
-        </div>
-      ))}
+      <div className="cqueue-list">
+        {queue.map(item => {
+          const isEditing = editingQueueId === item.clientMessageId
+          const isStale =
+            isEditing && editingQueueBaseVersion !== null && item.version !== editingQueueBaseVersion
+          return (
+            <div className="cqi" key={item.clientMessageId}>
+              <div className="cqi-head" data-testid="queue-item-head">
+                <div className="cqi-badges">
+                  <span className="ckind">
+                    {item.delivery === 'steer'
+                      ? CHAT_UI.queueSteer
+                      : item.delivery === 'interrupt'
+                        ? CHAT_UI.sendNow
+                        : CHAT_UI.sendQueue}
+                  </span>
+                  {isEditing ? (
+                    isStale ? (
+                      <span className="faint small cqi-stale">{CHAT_UI.queueStaleHint}</span>
+                    ) : null
+                  ) : (
+                    <span className="faint small cqi-state">
+                      {busy ? CHAT_UI.queueState[item.state] : CHAT_UI.queueStatePaused}
+                    </span>
+                  )}
+                </div>
+                <div className="cqi-actions">
+                  {isEditing ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn sm pri"
+                        disabled={editingQueueText.trim() === ''}
+                        onClick={() => commitEdit(item)}
+                      >
+                        {CHAT_UI.queueEditSave}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        onClick={() => {
+                          setEditingQueueId(null)
+                          setEditingQueueBaseVersion(null)
+                        }}
+                      >
+                        {CHAT_UI.queueEditCancel}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      {!offline && item.actions.includes('replace') && onQueueEdit !== undefined ? (
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          onClick={() => {
+                            setEditingQueueId(item.clientMessageId)
+                            setEditingQueueText(item.preview)
+                            setEditingQueueBaseVersion(item.version)
+                          }}
+                        >
+                          {CHAT_UI.queueEdit}
+                        </button>
+                      ) : null}
+                      {!offline && item.actions.includes('steer') && onQueueEdit !== undefined ? (
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          onClick={() =>
+                            void onQueueEdit(item.clientMessageId, item.version, 'steer')
+                          }
+                        >
+                          {CHAT_UI.queueSteer}
+                        </button>
+                      ) : null}
+                      {!offline && item.actions.includes('cancel') && onQueueEdit !== undefined ? (
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          onClick={() =>
+                            void onQueueEdit(item.clientMessageId, item.version, 'cancel')
+                          }
+                        >
+                          {CHAT_UI.queueCancel}
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="cqi-body" data-testid="queue-item-body">
+                {isEditing ? (
+                  <input
+                    type="text"
+                    className="cqi-input"
+                    aria-label={CHAT_UI.queueEdit}
+                    value={editingQueueText}
+                    onChange={event => setEditingQueueText(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        commitEdit(item)
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        setEditingQueueId(null)
+                        setEditingQueueBaseVersion(null)
+                      }
+                    }}
+                  />
+                ) : (
+                  <div className="cqi-text" title={item.preview} data-testid="queue-item-text">
+                    {item.preview === '' ? CHAT_UI.queueEmptyPreview : item.preview}
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

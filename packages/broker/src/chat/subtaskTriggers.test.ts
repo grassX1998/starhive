@@ -40,7 +40,7 @@ describe('P0/P1 Subtask 自动唤醒、受信任自愈通道与受控自唤醒�
     await ensureChatDir(root, childId)
     await writeChatMeta(root, {
       chatId: childId,
-      engine: 'claude',
+      engine: 'agy',
       cwd,
       mode: 'default',
       title: '托管修复子任务',
@@ -132,7 +132,7 @@ describe('P0/P1 Subtask 自动唤醒、受信任自愈通道与受控自唤醒�
     await ensureChatDir(root, parentId)
     await writeChatMeta(root, {
       chatId: parentId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/parent',
       projectPath: '/repo/parent',
       mode: 'default',
@@ -273,7 +273,7 @@ describe('P0/P1 Subtask 自动唤醒、受信任自愈通道与受控自唤醒�
     await ensureChatDir(root, childId)
     await writeChatMeta(root, {
       chatId: parentId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/parent',
       mode: 'default',
       title: '验证父任务',
@@ -287,7 +287,7 @@ describe('P0/P1 Subtask 自动唤醒、受信任自愈通道与受控自唤醒�
     })
     await writeChatMeta(root, {
       chatId: childId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/child',
       mode: 'default',
       title: '只读子任务',

@@ -86,24 +86,23 @@ export function writeIconTheme(theme: IconThemeId): void {
 }
 
 const AGENT_SECTIONS = [
-  'providers',
   'engines',
-  'instructions',
-  'skills',
-  'mcp',
+  'providers',
+  'capabilities',
   'usage',
 ] as const
 
 export type PersistedAgentSection = (typeof AGENT_SECTIONS)[number]
 
-/** Agent 配置视图的当前分区；刷新后恢复，兼容旧值 'model'→'providers'、'agents'→'engines'。 */
+/** Agent 配置视图的当前分区；刷新后恢复，兼容旧值映射到新 4 分栏。 */
 export function readAgentConfigSection(): PersistedAgentSection {
   const value = storage('local')?.getItem(AGENT_SECTION_KEY)
   if (value === 'model') return 'providers'
   if (value === 'agents') return 'engines'
+  if (value === 'instructions' || value === 'skills' || value === 'mcp') return 'capabilities'
   return (AGENT_SECTIONS as readonly string[]).includes(value ?? '')
     ? (value as PersistedAgentSection)
-    : 'providers'
+    : 'engines'
 }
 
 export function writeAgentConfigSection(section: PersistedAgentSection): void {

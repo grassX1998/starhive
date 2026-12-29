@@ -146,13 +146,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     }
   }
 
-  const deliveryDeps: HostRuntimeDeliveryDeps = {
-    options,
-    logger,
-    now,
-    sendHostMessage,
-    emit,
-  }
+  const deliveryDeps: HostRuntimeDeliveryDeps = { options, logger, now, sendHostMessage, emit, knownTurnStates }
 
   function runtimeFor(chatId: string): ChatRuntime {
     let runtime = runtimes.get(chatId)
@@ -441,6 +435,12 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
 
   async function ensureHost(chatId: string): Promise<ChatMeta> {
     const meta = await requireMeta(chatId)
+    if (meta.retiredEngine !== undefined) {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        `该引擎（${meta.retiredEngine}）已下线，历史对话仅支持只读查看，请新建对话继续`,
+      )
+    }
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
     const runtime = runtimeFor(chatId)
     if (runtime.connected) {

@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { chatErrorKindSchema } from '../chat.js'
 import { chunkedDataResponseSchema, emptyObjectSchema, filePathSchema, nonEmptyStringSchema, sha256HexSchema } from '../common.js'
 import { MAX_AGENT_BLOB_CHUNK_BYTES, MAX_CHAT_TEXT_CHARS, MAX_TEXT_FRAME_BYTES } from '../constants.js'
-import { ENGINE_NAMES, engineModelMapSchema } from '../engines.js'
 import { type ProtocolError } from '../errors.js'
 import { encodedFrameBytes, encodedJsonBytes, type FrameId } from '../frames.js'
 import {
@@ -14,7 +13,7 @@ import {
   type AgentConfig,
   type AgentTextBlob,
   type McpTransport,
-  type SkillEnvOverrideValue,
+  type SkillEnvValue,
 } from './model.js'
 import {
   effectiveAgentConfigSchema,
@@ -46,7 +45,13 @@ export const importModelSchema = z
     name: z.string().min(1).max(128).optional(),
     baseUrl: z.string().url().optional(),
     needsSecret: z.boolean(),
-    defaultModels: engineModelMapSchema.optional(),
+    defaultModels: z
+      .object({
+        codex: z.string().min(1).max(128).optional(),
+        dsh: z.string().min(1).max(128).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
 
@@ -71,7 +76,6 @@ export const importSubagentSchema = z
     description: z.string().max(2000),
     prompt: agentTextSchema,
     model: z.string().min(1).max(128).optional(),
-    modelByEngine: engineModelMapSchema.optional(),
     tools: z.union([z.literal('all'), z.array(z.string().min(1).max(128)).max(64)]),
   })
   .strict()
@@ -221,42 +225,37 @@ export const agentConfigModelTestBodySchema = z
   .strict()
 
 /** 单协议连通测试明细（区分 Anthropic Messages / OpenAI Responses / OpenAI Chat）。 */
-export const agentConfigModelTestCheckSchema = z
-  .object({
-    protocol: modelProtocolSchema,
-    model: nonEmptyStringSchema.max(200),
-    ok: z.boolean(),
-    status: z.number().int().nonnegative().optional(),
-    latencyMs: z.number().int().nonnegative().optional(),
-    kind: chatErrorKindSchema.optional(),
-    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-  })
-  .strict()
+export const agentConfigModelTestCheckSchema = z.object({
+  protocol: modelProtocolSchema,
+  model: nonEmptyStringSchema.max(200),
+  ok: z.boolean(),
+  status: z.number().int().nonnegative().optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  kind: chatErrorKindSchema.optional(),
+  message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+})
 
 export type AgentConfigModelTestCheck = z.infer<typeof agentConfigModelTestCheckSchema>
 
 /** 脱敏的连通测试结果；不借用通用 exec 通道。 */
-export const agentConfigModelTestResponseSchema = z
-  .object({
-    ok: z.boolean(),
-    kind: chatErrorKindSchema.optional(),
-    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    latencyMs: z.number().int().nonnegative().optional(),
-    checks: z.array(agentConfigModelTestCheckSchema).max(8).optional(),
-  })
-  .strict()
+export const agentConfigModelTestResponseSchema = z.object({
+  ok: z.boolean(),
+  kind: chatErrorKindSchema.optional(),
+  message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  checks: z.array(agentConfigModelTestCheckSchema).max(8).optional(),
+})
 
 export type AgentConfigModelTestResponse = z.infer<typeof agentConfigModelTestResponseSchema>
 
 export const agentConfigScanBodySchema = emptyObjectSchema
 
 /**
- * 有效配置引用的全部 secretId（model.keySecret、providers[*].keySecret、MCP env/header 与 Skill env 的 secret 值）。
+ * 有效配置引用的全部 secretId（providers[*].keySecret、MCP env/header 与 Skill env 的 secret 值）。
  * apply 的 secrets 必须是它的子集；缺失引用允许（由 host 报 auth）。
  */
 export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
   const refs = new Set<string>()
-  if (config.model !== null) refs.add(config.model.keySecret.secretId)
   for (const provider of config.providers ?? []) {
     refs.add(provider.keySecret.secretId)
   }
@@ -283,7 +282,6 @@ export function collectSecretRefs(config: EffectiveAgentConfig): string[] {
  */
 export function collectAllAgentConfigSecretRefs(config: AgentConfig): string[] {
   const refs = new Set<string>()
-  refs.add(config.model.keySecret.secretId)
   for (const provider of config.providers ?? []) {
     refs.add(provider.keySecret.secretId)
   }
@@ -309,10 +307,7 @@ export function collectAllAgentConfigSecretRefs(config: AgentConfig): string[] {
   for (const overrides of Object.values(config.deviceOverrides)) {
     for (const [key, override] of Object.entries(overrides)) {
       if (override.mode !== 'custom' || override.fields === undefined) continue
-      if (key === 'model') {
-        const keySecret = override.fields.keySecret as { secretId?: unknown } | undefined
-        if (typeof keySecret?.secretId === 'string') refs.add(keySecret.secretId)
-      } else if (key.startsWith('mcp:')) {
+      if (key.startsWith('mcp:')) {
         const transport = override.fields.transport as McpTransport | undefined
         if (transport !== undefined) {
           const values = transport.type === 'stdio' ? transport.env : transport.headers
@@ -323,10 +318,10 @@ export function collectAllAgentConfigSecretRefs(config: AgentConfig): string[] {
           }
         }
       } else if (key.startsWith('skill:')) {
-        const env = override.fields.env as Record<string, SkillEnvOverrideValue> | undefined
+        const env = override.fields.env as Record<string, SkillEnvValue> | undefined
         if (env !== undefined) {
           for (const value of Object.values(env)) {
-            if (value !== null && 'secret' in value) refs.add(value.secret.secretId)
+            if ('secret' in value) refs.add(value.secret.secretId)
           }
         }
       }
@@ -447,40 +442,12 @@ function effectiveTextSlots(config: EffectiveAgentConfig): InlineTextSlot[] {
       },
     })
   }
-  for (const engine of ENGINE_NAMES) {
-    const append = config.instructions.byEngine?.[engine]
-    if (append === undefined || typeof append.append !== 'string') continue
-    slots.push({
-      read: () => append.append as string,
-      write: blob => {
-        append.append = blob
-      },
-    })
-  }
   for (const skill of config.skills) {
     if (typeof skill.body !== 'string') continue
     slots.push({
       read: () => skill.body as string,
       write: blob => {
         skill.body = blob
-      },
-    })
-  }
-  for (const agent of config.agents) {
-    if (typeof agent.prompt !== 'string') continue
-    slots.push({
-      read: () => agent.prompt as string,
-      write: blob => {
-        agent.prompt = blob
-      },
-    })
-  }
-  const omoSlim = config.opencode?.omoSlim
-  if (omoSlim !== undefined && typeof omoSlim.orchestratorAppend === 'string') {
-    slots.push({
-      read: () => omoSlim.orchestratorAppend as string,
-      write: blob => {
-        omoSlim.orchestratorAppend = blob
       },
     })
   }
@@ -496,18 +463,6 @@ function scanTextSlots(scan: ImportScan): InlineTextSlot[] {
         scan.instructions!.text = blob
       },
     })
-  }
-  if (scan.instructions !== undefined) {
-    for (const engine of ENGINE_NAMES) {
-      const append = scan.instructions.byEngine?.[engine]
-      if (append === undefined || typeof append.append !== 'string') continue
-      slots.push({
-        read: () => append.append as string,
-        write: blob => {
-          append.append = blob
-        },
-      })
-    }
   }
   for (const skill of scan.skills) {
     if (typeof skill.body !== 'string') continue

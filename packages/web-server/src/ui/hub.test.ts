@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 
-import type { DeviceSummary } from '@starhive/protocol'
+import { MAX_WS_PAYLOAD_BYTES, type DeviceSummary } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { WebSocket } from 'ws'
 
@@ -11,6 +11,7 @@ class FakeWebSocket extends EventEmitter {
   readyState = 1
   bufferedAmount = 0
   sent: unknown[] = []
+  pingCount = 0
   closed = false
 
   send(data: string | Buffer | Uint8Array): void {
@@ -21,7 +22,9 @@ class FakeWebSocket extends EventEmitter {
     }
   }
 
-  ping(): void {}
+  ping(): void {
+    this.pingCount += 1
+  }
 
   close(): void {
     this.closed = true
@@ -50,7 +53,7 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     version: '0.24.0',
     lastSeenAt: null,
     caps: ['fs', 'git', 'chat'],
-    tools: { codex: true, claude: true, opencode: true, agy: true },
+    tools: { codex: true, agy: true },
   }
   return {
     selfDeviceId: 'dev-1',
@@ -136,6 +139,104 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
+  it('enforces chat.attachments.v1 gate on chat.send (v2/v3) and task.create', async () => {
+    const attachment = {
+      kind: 'attachment' as const,
+      path: '/home/u/.cache/starhive/chat-attachments/s1/doc.pdf',
+      mimeType: 'application/pdf',
+    }
+    const routerWithout = makeRouter({
+      hasFeature: (_id, feature) => feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.images.v1',
+    })
+    const hub = new MeshUiHub({ router: routerWithout, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.images.v1', 'chat.attachments.v1'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-v2',
+        op: 'chat.send',
+        body: { deviceId: 'dev-1', chatId: 'chat12345678', text: '', attachments: [attachment] },
+      }),
+      false,
+    )
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-v3',
+        op: 'chat.send',
+        body: {
+          deviceId: 'dev-1',
+          chatId: 'chat12345678',
+          clientMessageId: 'cm-1',
+          input: { kind: 'prompt', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-task',
+        op: 'task.create',
+        body: {
+          deviceId: 'dev-1',
+          opId: 'op-1',
+          projectPath: '/tmp/proj',
+          engine: 'codex',
+          initialInput: { clientMessageId: 'cm-2', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    for (const id of ['att-v2', 'att-v3', 'att-task']) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === id) as {
+        ok: boolean
+        error?: { code: string }
+      }
+      expect(res?.ok).toBe(false)
+      expect(res?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    }
+    expect(routerWithout.request).not.toHaveBeenCalled()
+    hub.close()
+
+    // 已协商 chat.attachments.v1 时放行转发
+    const routerWith = makeRouter({
+      hasFeature: (_id, feature) =>
+        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.attachments.v1',
+      request: vi.fn(async () => ({}) as never),
+    })
+    const hubOk = new MeshUiHub({ router: routerWith, logger: silentLogger, pingIntervalMs: 0 })
+    const wsOk = new FakeWebSocket()
+    hubOk.attach(wsOk as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.attachments.v1'])
+    wsOk.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-ok',
+        op: 'chat.send',
+        body: {
+          deviceId: 'dev-1',
+          chatId: 'chat12345678',
+          clientMessageId: 'cm-ok',
+          input: { kind: 'prompt', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const okRes = wsOk.sent.find(m => (m as { id?: string }).id === 'att-ok') as { ok: boolean }
+    expect(okRes?.ok).toBe(true)
+    expect(routerWith.request).toHaveBeenCalledTimes(1)
+    hubOk.close()
+  })
+
   it('broadcasts agentConfig.changed only to clients negotiating agentConfig.v1', () => {
     const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
     const wsNew = new FakeWebSocket()
@@ -150,7 +251,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('rejects retired hostAgent chat RPCs while allowing hostAgent.memory.* device diagnostics', async () => {
+  it('rejects retired hostAgent.* RPCs with PROTOCOL_UNSUPPORTED while allowing hostAgent.memory.* device diagnostics', async () => {
     const router = makeRouter({
       request: vi.fn(async (_deviceId: string, op: string) => {
         if (op === 'hostAgent.memory.inspect') {
@@ -163,16 +264,14 @@ describe('MeshUiHub protocol feature gates & events', () => {
     const ws = new FakeWebSocket()
     hub.attach(ws as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
 
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'retired-1',
-        op: 'hostAgent.send',
-        body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' },
-      }),
-      false,
-    )
+    const retiredReqs = [
+      { id: 'retired-send', op: 'hostAgent.send', body: { deviceId: 'dev-1', scope: { kind: 'device' }, text: 'hi' } },
+      { id: 'retired-trg-list', op: 'hostAgent.triggers.list', body: { deviceId: 'dev-1' } },
+      { id: 'retired-trg-cancel', op: 'hostAgent.triggers.cancel', body: { deviceId: 'dev-1', triggerId: 'trg-1' } },
+    ]
+    for (const req of retiredReqs) {
+      ws.emit('message', JSON.stringify({ t: 'req', ...req }), false)
+    }
     ws.emit(
       'message',
       JSON.stringify({
@@ -185,14 +284,18 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const retired = ws.sent.find(m => (m as { id?: string }).id === 'retired-1') as {
-      ok: boolean
-      error?: { code: string }
+    for (const req of retiredReqs) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === req.id) as {
+        ok: boolean
+        error?: { code: string; message: string }
+      }
+      expect(res?.ok).toBe(false)
+      expect(res?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
     }
     const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
     }
-    expect(retired?.error?.code).toBe('BAD_REQUEST')
+    expect(ws.closed).toBe(false)
     expect(mem?.ok).toBe(true)
     expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()
@@ -216,7 +319,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
             replayTo: 1,
             summary: {
               chatId: body.chatId,
-              engine: 'claude',
+              engine: 'agy',
               cwd: '/repo',
               mode: 'bypassPermissions',
               turnState: 'idle',
@@ -357,6 +460,245 @@ describe('MeshUiHub protocol feature gates & events', () => {
 
     ws.emit('message', Buffer.from([0, 0, 0, 1, 0x61]), true)
     expect(sendTerminalMock).not.toHaveBeenCalled()
+    hub.close()
+  })
+
+  it('blocks oversized UI WS response (> MAX_WS_PAYLOAD_BYTES) with BAD_REQUEST without closing socket', async () => {
+    const warnings: string[] = []
+    const router = makeRouter({
+      isOnline: () => true,
+      request: vi.fn(async () => ({
+        entries: [{ name: 'x'.repeat(MAX_WS_PAYLOAD_BYTES + 64 * 1024), type: 'file', size: 1, mtimeMs: 1 }],
+      }) as never),
+    })
+    const hub = new MeshUiHub({
+      router,
+      logger: { info() {}, warn: msg => warnings.push(msg), error() {} },
+      pingIntervalMs: 0,
+    })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'req-oversize',
+        op: 'fs.list',
+        body: { deviceId: 'dev-1', path: '/tmp' },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+    expect(ws.closed).toBe(false)
+    expect(warnings.some(m => m.includes('blocked oversized ui ws response'))).toBe(true)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'req-oversize',
+        ok: false,
+        error: expect.objectContaining({ code: 'BAD_REQUEST' }),
+      }),
+    )
+    hub.close()
+  })
+
+  it('rejects chat.subscribe with PROTOCOL_UNSUPPORTED when chat.v2 is not negotiated', async () => {
+    const requestMock = vi.fn(async () => ({}) as never)
+    const router = makeRouter({ request: requestMock })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, [])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'r-sub',
+        op: 'chat.subscribe',
+        body: { deviceId: 'dev-1', chatId: 'chat12345678', fromSeq: 0 },
+      }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'r-sub',
+        ok: false,
+        error: expect.objectContaining({ code: 'PROTOCOL_UNSUPPORTED' }),
+      }),
+    )
+    hub.close()
+  })
+
+  it('uses 25s heartbeat for foreground clients and 180s heartbeat for mode=bg clients', () => {
+    vi.useFakeTimers()
+    try {
+      const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger })
+      const wsFg = new FakeWebSocket()
+      const wsBg = new FakeWebSocket()
+      hub.attach(wsFg as unknown as WebSocket, ['bot.v1'])
+      hub.attach(wsBg as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
+
+      // At 25s: foreground gets pinged; background is untouched
+      vi.advanceTimersByTime(25_000)
+      expect(wsFg.pingCount).toBe(1)
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsFg.closed).toBe(false)
+      expect(wsBg.closed).toBe(false)
+
+      // Foreground replies with pong; background stays untouched through 55s
+      wsFg.emit('pong')
+      vi.advanceTimersByTime(30_000)
+      expect(wsFg.pingCount).toBe(2) // pinged at 50s
+      expect(wsBg.pingCount).toBe(0)
+      expect(wsBg.closed).toBe(false)
+
+      // At 60s: background receives its first ping (5s later)
+      vi.advanceTimersByTime(5_000)
+      expect(wsBg.pingCount).toBe(1)
+      expect(wsBg.closed).toBe(false)
+
+      // At 75s: foreground terminated without pong
+      vi.advanceTimersByTime(15_000)
+      expect(wsFg.closed).toBe(true)
+
+      // Background replies with pong -> survives next 60s cycle and gets ping #2 at 120s
+      wsBg.emit('pong')
+      vi.advanceTimersByTime(45_000)
+      expect(wsBg.pingCount).toBe(2)
+      expect(wsBg.closed).toBe(false)
+
+      // Without pong -> background connection terminated at 180s
+      vi.advanceTimersByTime(60_000)
+      expect(wsBg.closed).toBe(true)
+
+      hub.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replies UNSUPPORTED_BY_DEVICE to unknown req op without closing ws and ignores unknown evt op', async () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['bot.v1'])
+
+    // 1. Unknown req op -> UNSUPPORTED_BY_DEVICE, ws stays open
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'future-1', op: 'future.feature.ping', body: { foo: 1 } }),
+      false,
+    )
+    // 2. Unknown evt op -> ignored without closing ws
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'evt', op: 'future.client.signal', body: { bar: 2 } }),
+      false,
+    )
+    // 3. Subsequent known req on the same ws still succeeds
+    ws.emit(
+      'message',
+      JSON.stringify({ t: 'req', id: 'known-1', op: 'devices.subscribe', body: {} }),
+      false,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    expect(ws.closed).toBe(false)
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'future-1',
+        ok: false,
+        error: expect.objectContaining({ code: 'UNSUPPORTED_BY_DEVICE' }),
+      }),
+    )
+    expect(ws.sent).toContainEqual(
+      expect.objectContaining({
+        t: 'res',
+        id: 'known-1',
+        ok: true,
+      }),
+    )
+
+    // 4. Truly malformed JSON still closes with 1002
+    ws.emit('message', '{not-json', false)
+    expect(ws.closed).toBe(true)
+    hub.close()
+  })
+
+  it('delivers chats.changed to mode=bg clients only when chat.v2 feature is negotiated', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsBotOnly = new FakeWebSocket()
+    const wsBotAndChat = new FakeWebSocket()
+    hub.attach(wsBotOnly as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
+    hub.attach(wsBotAndChat as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
+
+    hub.chatsChanged('dev-1')
+
+    expect(wsBotOnly.sent).not.toContainEqual(
+      expect.objectContaining({ t: 'evt', op: 'chats.changed' }),
+    )
+    expect(wsBotAndChat.sent).toContainEqual(
+      expect.objectContaining({ t: 'evt', op: 'chats.changed', body: { deviceId: 'dev-1' } }),
+    )
+    hub.close()
+  })
+
+  it('pushes authoritative active bots.changed on devices.subscribe and resume only for bot.v1 clients', async () => {
+    const activeBot = {
+      id: 'bot:scn_mind_journal',
+      kind: 'scenario' as const,
+      name: '灵感随记',
+      avatar: '📓',
+      description: '',
+      personaPrompt: '',
+      hostDeviceId: 'dev-1',
+      attentionPolicy: { notifyMinSeverity: 'high' as const, autoHandleRoutine: true },
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+    const archivedBot = {
+      ...activeBot,
+      id: 'bot:scn_archived',
+      name: '已归档',
+      archived: true,
+    }
+    const hub = new MeshUiHub({
+      router: makeRouter(),
+      listBots: () => [activeBot, archivedBot],
+      logger: silentLogger,
+      pingIntervalMs: 0,
+    })
+
+    const wsBot = new FakeWebSocket()
+    const wsLegacy = new FakeWebSocket()
+    hub.attach(wsBot as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'])
+    hub.attach(wsLegacy as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    for (const [id, op] of [
+      ['sub-1', 'devices.subscribe'],
+      ['res-1', 'resume'],
+    ] as const) {
+      wsBot.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
+      wsLegacy.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
+    }
+    await new Promise(resolve => setImmediate(resolve))
+
+    const botEvents = wsBot.sent.filter(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'bots.changed',
+    ) as Array<{ body: { bots: Array<{ id: string }> } }>
+    expect(botEvents).toHaveLength(2)
+    expect(botEvents[0]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
+    expect(botEvents[1]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
+
+    const legacyBotEvents = wsLegacy.sent.filter(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'bots.changed',
+    )
+    expect(legacyBotEvents).toHaveLength(0)
     hub.close()
   })
 })

@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 
 import {
-  ENGINE_NAMES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   isStandardBase64,
   type AgentTextBlob,
@@ -49,14 +48,11 @@ function addTextRef(refs: Map<string, BlobRef>, value: unknown): void {
   }
 }
 
-/** 有效配置引用的全部 blob（正文、附件、子代理 prompt、全局指令）。 */
+/** 有效配置引用的全部 blob（正文、附件、全局指令）。 */
 export function collectBlobRefs(config: EffectiveAgentConfig): BlobRef[] {
   const refs = new Map<string, BlobRef>()
   addTextRef(refs, config.instructions.text)
   addTextRef(refs, config.instructions.deviceAppend)
-  for (const engine of ENGINE_NAMES) {
-    addTextRef(refs, config.instructions.byEngine?.[engine]?.append)
-  }
   for (const skill of config.skills) {
     addTextRef(refs, skill.body)
     for (const file of skill.files) {
@@ -66,8 +62,6 @@ export function collectBlobRefs(config: EffectiveAgentConfig): BlobRef[] {
       }
     }
   }
-  for (const agent of config.agents) addTextRef(refs, agent.prompt)
-  addTextRef(refs, config.opencode?.omoSlim?.orchestratorAppend)
   return [...refs.values()].sort((left, right) => left.sha256.localeCompare(right.sha256))
 }
 

@@ -109,7 +109,7 @@ export function QuestionCard(props: QuestionCardProps): ReactNode {
   }
 
   return (
-    <div className="ccard" role="region" aria-label={CHAT_UI.questionTitle(props.engineLabel, questions.length)}>
+    <div className="ccard ccard-question" role="region" aria-label={CHAT_UI.questionTitle(props.engineLabel, questions.length)}>
       <div className="ccard-h">
         <Icon name="q" />
         <b>{CHAT_UI.questionTitle(props.engineLabel, questions.length)}</b>
@@ -132,87 +132,91 @@ export function QuestionCard(props: QuestionCardProps): ReactNode {
           )
         })}
       </div>
-      <div>
-        <div className="cq">{current.question}</div>
-        <div className="ccard-note">{multi ? CHAT_UI.questionMulti : CHAT_UI.questionSingle}</div>
-      </div>
-      <div className="copts">
-        {current.options.map(option => {
-          const on = selected.includes(option.value)
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={`copt${on ? ' on' : ''}`}
-              disabled={props.disabled}
-              aria-pressed={on}
-              onClick={() => pick(option.value)}
-            >
-              <span className={`bx ${multi ? 'c' : 'r'}`} aria-hidden="true">
-                {on ? <Icon name="check" /> : null}
-              </span>
-              <span className="grow">
-                <b>{option.label}</b>
-                {option.description === undefined ? null : <small>{option.description}</small>}
-              </span>
-            </button>
-          )
-        })}
-        {current.allowOther ? (
-          <div className={`copt${otherOn ? ' on' : ''}`}>
-            <button
-              type="button"
-              className="copt-other"
-              disabled={props.disabled}
-              aria-pressed={otherOn}
-              onClick={toggleOther}
-            >
-              <span className={`bx ${multi ? 'c' : 'r'}`} aria-hidden="true">
-                {otherOn ? <Icon name="check" /> : null}
-              </span>
-              <span className="grow">
-                <b>{CHAT_UI.questionOther}</b>
-                <small>{CHAT_UI.questionOtherHint}</small>
-              </span>
-            </button>
-            {otherOn ? (
-              <input
-                ref={otherInput}
-                value={draft.otherText[current.key] ?? ''}
-                placeholder={CHAT_UI.questionOtherPlaceholder}
+      <div className="cqbody" data-testid="question-card-body">
+        <div>
+          <div className="cq">{current.question}</div>
+          <div className="ccard-note">{multi ? CHAT_UI.questionMulti : CHAT_UI.questionSingle}</div>
+        </div>
+        <div className="copts">
+          {current.options.map(option => {
+            const on = selected.includes(option.value)
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={`copt${on ? ' on' : ''}`}
                 disabled={props.disabled}
-                onChange={event =>
-                  setDraft(state => ({
-                    ...state,
-                    otherText: { ...state.otherText, [current.key]: event.target.value },
-                  }))
-                }
-              />
-            ) : null}
-          </div>
-        ) : null}
+                aria-pressed={on}
+                onClick={() => pick(option.value)}
+              >
+                <span className={`bx ${multi ? 'c' : 'r'}`} aria-hidden="true">
+                  {on ? <Icon name="check" /> : null}
+                </span>
+                <span className="grow">
+                  <b>{option.label}</b>
+                  {option.description === undefined ? null : <small>{option.description}</small>}
+                </span>
+              </button>
+            )
+          })}
+          {current.allowOther ? (
+            <div className={`copt${otherOn ? ' on' : ''}`}>
+              <button
+                type="button"
+                className="copt-other"
+                disabled={props.disabled}
+                aria-pressed={otherOn}
+                onClick={toggleOther}
+              >
+                <span className={`bx ${multi ? 'c' : 'r'}`} aria-hidden="true">
+                  {otherOn ? <Icon name="check" /> : null}
+                </span>
+                <span className="grow">
+                  <b>{CHAT_UI.questionOther}</b>
+                  <small>{CHAT_UI.questionOtherHint}</small>
+                </span>
+              </button>
+              {otherOn ? (
+                <input
+                  ref={otherInput}
+                  value={draft.otherText[current.key] ?? ''}
+                  placeholder={CHAT_UI.questionOtherPlaceholder}
+                  disabled={props.disabled}
+                  onChange={event =>
+                    setDraft(state => ({
+                      ...state,
+                      otherText: { ...state.otherText, [current.key]: event.target.value },
+                    }))
+                  }
+                />
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </div>
-      <div className="ccard-acts">
-        <button type="button" className="btn sm ghost" disabled={props.disabled || props.submitting} onClick={props.onCancel}>
-          {CHAT_UI.questionCancel}
-        </button>
-        <span className="grow" />
-        {index > 0 ? (
-          <button type="button" className="btn sm" disabled={props.disabled} onClick={() => setIndex(value => value - 1)}>
-            上一题
+      <div className="ccard-foot">
+        <div className="ccard-acts">
+          <button type="button" className="btn sm ghost" disabled={props.disabled || props.submitting} onClick={props.onCancel}>
+            {CHAT_UI.questionCancel}
           </button>
-        ) : null}
-        {last ? null : (
-          <button type="button" className="btn sm" disabled={props.disabled} onClick={() => setIndex(value => value + 1)}>
-            下一题
+          <span className="grow" />
+          {index > 0 ? (
+            <button type="button" className="btn sm" disabled={props.disabled} onClick={() => setIndex(value => value - 1)}>
+              上一题
+            </button>
+          ) : null}
+          {last ? null : (
+            <button type="button" className="btn sm" disabled={props.disabled} onClick={() => setIndex(value => value + 1)}>
+              下一题
+            </button>
+          )}
+          <button type="button" className="btn sm pri" disabled={!canSubmit} onClick={submit}>
+            {props.submitting === true ? CHAT_UI.approvalSubmitting : CHAT_UI.questionSubmit}
           </button>
-        )}
-        <button type="button" className="btn sm pri" disabled={!canSubmit} onClick={submit}>
-          {props.submitting === true ? CHAT_UI.approvalSubmitting : CHAT_UI.questionSubmit}
-        </button>
-      </div>
-      <div className="ccard-note">
-        {requiredLeft > 0 ? CHAT_UI.questionLeft(requiredLeft) : CHAT_UI.questionReady}
+        </div>
+        <div className="ccard-note">
+          {requiredLeft > 0 ? CHAT_UI.questionLeft(requiredLeft) : CHAT_UI.questionReady}
+        </div>
       </div>
     </div>
   )

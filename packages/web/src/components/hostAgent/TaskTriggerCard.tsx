@@ -9,6 +9,7 @@ import type {
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
+import { useVisibleInterval } from '../../hooks/useVisibleInterval'
 import { Icon } from '../../icons'
 import {
   TRIGGER_CONDITION_KIND_LABELS,
@@ -122,11 +123,7 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
       effectiveDelayedUntil !== undefined ||
       effectiveExpiresAt !== undefined)
 
-  useEffect(() => {
-    if (!needsLiveTicker) return
-    const timer = setInterval(() => setTickNowMs(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [needsLiveTicker])
+  useVisibleInterval(() => setTickNowMs(Date.now()), needsLiveTicker ? 1_000 : null)
 
   // 状态离开可取消态时自动复位二次确认
   useEffect(() => {

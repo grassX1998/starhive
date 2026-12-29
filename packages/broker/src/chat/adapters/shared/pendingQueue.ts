@@ -53,6 +53,10 @@ export class AdapterPendingQueue {
     return this.items[0]
   }
 
+  peekQueued(): AdapterQueuedItem | undefined {
+    return this.items.find(entry => entry.state === 'queued')
+  }
+
   hasInterrupt(): boolean {
     return this.items.some(entry => entry.delivery === 'interrupt')
   }

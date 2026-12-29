@@ -70,7 +70,7 @@ export function SkillScopeSection(props: {
   if (!isGlobalScope(ctx.scope)) return null
 
   const targets = skillTargetDevices(skill)
-  const [explicitSelected, setExplicitSelected] = useState(targets !== undefined)
+  const [explicitSelected, setExplicitSelected] = useState(false)
   const selectedMode: 'all' | 'selected' =
     targets !== undefined || explicitSelected ? 'selected' : 'all'
   const repoManaged = skill.source !== undefined

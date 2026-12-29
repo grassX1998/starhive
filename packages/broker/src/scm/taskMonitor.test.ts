@@ -368,7 +368,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     const chatId = 'tasksq551234'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wt.path,
       mode: 'bypassPermissions',
       kind: 'task',
@@ -675,7 +675,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     const chatId = 'taskfresh001'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: wt.path,
       mode: 'bypassPermissions',
       kind: 'task',
@@ -750,7 +750,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
     const chatId = 'task-upgrade-local'
     await writeChatMeta(brokerRoot, {
       chatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: repoDir,
       mode: 'default',
       kind: 'task',
@@ -810,7 +810,7 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
 
     await writeChatMeta(brokerRoot, {
       chatId: 'task-stop-guard',
-      engine: 'claude',
+      engine: 'agy',
       cwd: repoDir,
       mode: 'default',
       kind: 'task',

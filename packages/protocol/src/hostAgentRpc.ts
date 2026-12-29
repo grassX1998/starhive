@@ -1,13 +1,8 @@
 import { z } from 'zod'
 
 import { chatAttachmentSchema, type ChatAttachment } from './chatSchemas/primitives.js'
-import { filePathSchema, nonEmptyStringSchema } from './common.js'
-import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
-import {
-  cronJobSchema,
-  cronJobUpsertInputSchema,
-  cronRunRecordSchema,
-} from './cron.js'
+import { nonEmptyStringSchema } from './common.js'
+import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE } from './constants.js'
 import {
   hostAgentCompressionStatsSchema,
   hostAgentIdSchema,
@@ -137,7 +132,7 @@ export const hostAgentSendBodyObjectSchema = z
   .object({
     scope: hostAgentScopeSchema,
     text: z.string().max(32_000),
-    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
     /** 可选：引用/回复指定历史消息并显式关联目标 Task。 */
     replyTo: hostAgentReplyContextSchema.optional(),
     /** hostAgent.queue.v1：运行中发送策略；缺省保持旧语义（立即落 transcript 并串行排在当前轮之后）。 */
@@ -151,15 +146,20 @@ export function validateHostAgentSendBody(
   body: { text: string; attachments?: readonly ChatAttachment[] | undefined },
   ctx: z.RefinementCtx,
 ): void {
-  const images = body.attachments?.filter(a => a.kind === 'image').length ?? 0
-  if (body.text.trim().length === 0 && images === 0) {
-    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  const uploaded =
+    body.attachments?.filter(a => a.kind === 'image' || a.kind === 'attachment').length ?? 0
+  if (body.text.trim().length === 0 && uploaded === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['text'],
+      message: 'text must not be empty without uploaded attachments',
+    })
   }
-  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+  if (uploaded > MAX_CHAT_ATTACHMENTS_PER_MESSAGE) {
     ctx.addIssue({
       code: 'custom',
       path: ['attachments'],
-      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+      message: `at most ${MAX_CHAT_ATTACHMENTS_PER_MESSAGE} uploaded attachments per message`,
     })
   }
 }
@@ -203,7 +203,11 @@ export type HostAgentRetryResponse = z.infer<typeof hostAgentRetryResponseSchema
 
 export const hostAgentCompressBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 export const hostAgentCompressResponseSchema = z
-  .object({ hostId: hostAgentIdSchema, compression: hostAgentCompressionStatsSchema })
+  .object({
+    hostId: hostAgentIdSchema,
+    compression: hostAgentCompressionStatsSchema,
+    compressedCount: z.number().int().nonnegative().optional(),
+  })
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 
@@ -216,63 +220,6 @@ export const hostAgentClearResponseSchema = z
   })
   .strict()
 export type HostAgentClearResponse = z.infer<typeof hostAgentClearResponseSchema>
-
-export const hostAgentCronListBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema.optional(),
-    projectPath: filePathSchema.optional(),
-  })
-  .strict()
-export const hostAgentCronListResponseSchema = z
-  .object({
-    jobs: z.array(cronJobSchema).max(200),
-    recentRuns: z.array(cronRunRecordSchema).max(200),
-  })
-  .strict()
-export type HostAgentCronListResponse = z.infer<typeof hostAgentCronListResponseSchema>
-
-export const hostAgentCronUpsertBodySchema = z
-  .object({
-    job: cronJobUpsertInputSchema,
-  })
-  .strict()
-export const hostAgentCronUpsertResponseSchema = z
-  .object({
-    job: cronJobSchema,
-  })
-  .strict()
-export type HostAgentCronUpsertResponse = z.infer<typeof hostAgentCronUpsertResponseSchema>
-
-export const hostAgentCronToggleBodySchema = z
-  .object({
-    jobId: nonEmptyStringSchema.max(64),
-    enabled: z.boolean(),
-  })
-  .strict()
-export const hostAgentCronToggleResponseSchema = z
-  .object({
-    job: cronJobSchema,
-  })
-  .strict()
-export type HostAgentCronToggleResponse = z.infer<typeof hostAgentCronToggleResponseSchema>
-
-export const hostAgentCronDeleteBodySchema = z
-  .object({
-    jobId: nonEmptyStringSchema.max(64),
-  })
-  .strict()
-
-export const hostAgentCronRunNowBodySchema = z
-  .object({
-    jobId: nonEmptyStringSchema.max(64),
-  })
-  .strict()
-export const hostAgentCronRunNowResponseSchema = z
-  .object({
-    run: cronRunRecordSchema,
-  })
-  .strict()
-export type HostAgentCronRunNowResponse = z.infer<typeof hostAgentCronRunNowResponseSchema>
 
 export const hostAgentTriggersListBodySchema = z
   .object({
@@ -331,25 +278,6 @@ export const hostAgentEventBodySchema = z
 export type HostAgentEventBody = z.infer<typeof hostAgentEventBodySchema>
 
 export const HOST_AGENT_V1_OPS = [
-  'hostAgent.list',
-  'hostAgent.get',
-  'hostAgent.configure',
-  'hostAgent.subscribe',
-  'hostAgent.unsubscribe',
-  'hostAgent.history',
-  'hostAgent.send',
-  'hostAgent.abort',
-  'hostAgent.retry',
-  'hostAgent.compress',
-  'hostAgent.clear',
-  'hostAgent.confirmations.dismiss',
-  'hostAgent.cron.list',
-  'hostAgent.cron.upsert',
-  'hostAgent.cron.toggle',
-  'hostAgent.cron.delete',
-  'hostAgent.cron.runNow',
-  'hostAgent.triggers.list',
-  'hostAgent.triggers.cancel',
   'hostAgent.memory.inspect',
   'hostAgent.memory.readTopic',
   'hostAgent.memory.deleteTopic',
@@ -357,9 +285,5 @@ export const HOST_AGENT_V1_OPS = [
 ] as const
 
 export function isHostAgentV1OnlyOp(op: string): boolean {
-  return (
-    (HOST_AGENT_V1_OPS as readonly string[]).includes(op) ||
-    op === 'hostAgent.event' ||
-    op === 'hostAgent.queueEdit'
-  )
+  return (HOST_AGENT_V1_OPS as readonly string[]).includes(op) || op === 'hostAgent.event'
 }

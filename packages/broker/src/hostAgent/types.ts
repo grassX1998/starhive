@@ -51,16 +51,33 @@ export interface HostSteerSegment {
   toolCalls: readonly HostAgentToolCallInfo[]
 }
 
-/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片块 + 是否已落分段 assistant 条目。 */
+/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片/文档块与轻量引用 + 是否已落分段 assistant 条目。 */
 export interface HostSteerDrainResult {
   texts: string[]
   imagesByIndex?: ReadonlyMap<number, readonly LlmImageBlock[]>
+  documentsByIndex?: ReadonlyMap<number, readonly LlmDocumentBlock[]>
+  attachmentRefsByIndex?: ReadonlyMap<number, readonly WireAttachmentRef[]>
   segmented: boolean
 }
 
 export interface LlmImageBlock {
   mimeType: ChatImageMimeType
   base64Data: string
+}
+
+export interface LlmDocumentBlock {
+  mimeType: 'application/pdf'
+  base64Data: string
+  name?: string
+}
+
+/** Wire Journal 轻量附件引用（仅存路径与元信息，避免将图片/PDF base64 写入 jsonl）。 */
+export interface WireAttachmentRef {
+  kind: 'image' | 'attachment'
+  path: string
+  mimeType: string
+  name?: string
+  sizeBytes?: number
 }
 
 export interface LlmToolDefinition {
@@ -88,6 +105,9 @@ export type LlmMessage =
       role: 'user'
       content: string
       images?: readonly LlmImageBlock[]
+      documents?: readonly LlmDocumentBlock[]
+      /** 仅用于 Broker 内部 Wire Journal 轻量化落盘，发往上游 LLM 时自动忽略。 */
+      wireAttachmentRefs?: readonly WireAttachmentRef[]
       /** 标记压缩段末尾等稳定前缀边界，供 Anthropic 协议注入 cache_control 断点。 */
       cacheBreakpoint?: boolean
     }
@@ -154,9 +174,10 @@ interface HostToolBase extends LlmToolDefinition {
 /**
  * 编译期 + 运行期双保险：
  * - `mutation` 写操作默认强制 `allowInEventTurn: false`；
- * - 仅白名单工具（`create_task` / `send_to_task`）可声明 `allowInEventTurn: 'l0_guarded'`，
- *   并在其执行层通过单一集中鉴权函数 `evaluateEventTurnL0Action` 执行 L0 只读、污点、节点角色、深度与预算硬校验；
- * - `snapshot` / `detail` / `safe_mutation`（如记忆更新、历史折叠、安全归档）可显式配置是否允许后台 event Turn。
+ * - 仅白名单工具（`create_task` / `send_to_task` / `pause_task_delivery`）可声明 `allowInEventTurn: 'l0_guarded'`，
+ *   并在其执行层通过单一集中鉴权函数 `evaluateEventTurnL0Action` 执行 L0 污点、归属、深度与预算硬校验；
+ * - `safe_mutation` 支持 `boolean | 'l0_guarded'`（如 `control_mission` 在 `event` Turn 仅放行无污点可逆 `action="pause"`）；
+ * - `snapshot` / `detail` 可显式配置是否允许后台 event Turn。
  */
 export type HostToolDefinition =
   | (HostToolBase & {
@@ -164,7 +185,11 @@ export type HostToolDefinition =
       allowInEventTurn: false | 'l0_guarded'
     })
   | (HostToolBase & {
-      resultKind: 'snapshot' | 'detail' | 'safe_mutation'
+      resultKind: 'safe_mutation'
+      allowInEventTurn: boolean | 'l0_guarded'
+    })
+  | (HostToolBase & {
+      resultKind: 'snapshot' | 'detail'
       allowInEventTurn: boolean
     })
 
@@ -204,8 +229,10 @@ export interface HostAgentLoopResult {
   usage: HostAgentUsage
   steps: number
   aborted: boolean
-  /** 本轮收尾状态（用于精确区分正常结束、步数上限、循环熔断、输出截断与空正文兜底）。 */
+  /** 本轮收尾状态（用于精确区分正常结束、步数上限、预算超限、循环熔断、输出截断与空正文兜底）。 */
   stopKind: HostAgentStopKind
+  /** 可选：非 normal 收尾细分原因（透传至落盘与前端 Banner 展示）。 */
+  stopDetail?: string
   hasExecutedMutation: boolean
   newMessages: LlmMessage[]
 }

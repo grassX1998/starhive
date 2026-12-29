@@ -1,6 +1,6 @@
 import {
-  areProjectPathsEqual, hasHostAgentRemoteV1, isBotUiWorkspacePath,
-  TASK_CONFIRMATION_CATEGORIES,
+  areProjectPathsEqual, hasHostAgentRemoteV1, hostAgentConfirmationRecommendedActionSchema,
+  isBotUiWorkspacePath, NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES, TASK_CONFIRMATION_CATEGORIES,
   type EngineName, type HostAgentRemoteBoardResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse, type HostAgentRemoteTaskOkResponse,
@@ -9,9 +9,11 @@ import {
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
+import { parseBlueprintRef } from './blueprintRefPrompt.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import {
   canAccessRemoteDeviceWorkspace,
@@ -28,6 +30,7 @@ import {
 
 export { canAccessRemoteDeviceWorkspace, type RemoteDeviceWorkspaceAuthInput }
 import { normalizeProjectPath } from './store.js'
+import { parseRemoteRpcAttachments } from './taskAttachments.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
@@ -254,10 +257,30 @@ export class HostRemoteRpcHandler {
         body.workspaceMode === 'copy'
           ? body.workspaceMode
           : undefined
+      const attachments = parseRemoteRpcAttachments(body.attachments)
+      const orchestrator = {
+        deviceId: peerDeviceId,
+        hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
+        ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+          ? { botId: body.callerBotId.trim() }
+          : {}),
+        ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
+          ? { botName: body.callerBotName.trim() }
+          : {}),
+        ...(typeof body.flowRunId === 'string' && body.flowRunId.trim().length > 0
+          ? { flowRunId: body.flowRunId.trim() }
+          : {}),
+        ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
+          ? { hostname: body.callerHostname.trim() }
+          : {}),
+        boundAt: this.now().toISOString(),
+      }
       const created = await this.deps.taskBridge.createTask({
         projectPath,
         title,
         prompt,
+        orchestrator,
+        ...(attachments !== undefined ? { attachments } : {}),
         ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
         ...(typeof body.model === 'string' ? { model: body.model } : {}),
         ...(typeof body.branch === 'string' ? { branch: body.branch } : {}),
@@ -282,26 +305,14 @@ export class HostRemoteRpcHandler {
         body.recyclePolicy === 'manual'
           ? { recyclePolicy: body.recyclePolicy }
           : {}),
+        ...(() => {
+          const bp = parseBlueprintRef(body.blueprintRef)
+          return bp.ok && bp.value !== undefined ? { blueprintRef: bp.value } : {}
+        })(),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-        orchestrator: {
-          deviceId: peerDeviceId,
-          hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
-          ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
-            ? { botId: body.callerBotId.trim() }
-            : {}),
-          ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
-            ? { botName: body.callerBotName.trim() }
-            : {}),
-          ...(typeof body.flowRunId === 'string' && body.flowRunId.trim().length > 0
-            ? { flowRunId: body.flowRunId.trim() }
-            : {}),
-          ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
-            ? { hostname: body.callerHostname.trim() }
-            : {}),
-          boundAt: this.now().toISOString(),
-        },
+        orchestrator,
         ...(idempotencyKey !== undefined ? { remoteIdempotencyKey: idempotencyKey } : {}),
       })
       this.deps.onBoardMutated?.(projectPath)
@@ -334,6 +345,7 @@ export class HostRemoteRpcHandler {
         : undefined
     const origin: 'user' | 'event' | undefined =
       body.origin === 'user' || body.origin === 'event' ? body.origin : undefined
+    const attachments = parseRemoteRpcAttachments(body.attachments)
     const res = await this.deps.taskBridge.sendToTask({
       chatId,
       scope: { kind: 'device' },
@@ -342,6 +354,7 @@ export class HostRemoteRpcHandler {
       ...(taskIntent !== undefined ? { taskIntent } : {}),
       ...(notifyOn !== undefined ? { notifyOn } : {}),
       ...(origin !== undefined ? { origin } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
     return res
@@ -356,7 +369,11 @@ export class HostRemoteRpcHandler {
       body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
         ? body.carryUncommitted
         : undefined
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const notifyOn =
+      body.notifyOn === 'terminal' || body.notifyOn === 'every_turn' || body.notifyOn === 'silent'
+        ? body.notifyOn
+        : undefined
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     const res = await this.deps.taskBridge.promoteTaskWorkspace({
       chatId,
       scope: { kind: 'device' },
@@ -367,6 +384,7 @@ export class HostRemoteRpcHandler {
       ...(body.deliveryOverride !== undefined && typeof body.deliveryOverride === 'object' && body.deliveryOverride !== null
         ? { deliveryOverride: body.deliveryOverride as TaskDeliveryOverride }
         : {}),
+      ...(notifyOn !== undefined ? { notifyOn } : {}),
       ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
       ...(typeof body.handoffNotes === 'string' && body.handoffNotes.trim().length > 0 ? { handoffNotes: body.handoffNotes.trim() } : {}),
       ...(typeof body.message === 'string' && body.message.trim().length > 0 ? { message: body.message.trim() } : {}),
@@ -388,7 +406,7 @@ export class HostRemoteRpcHandler {
     const chatId = String(body.chatId ?? '')
     const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const force = body.force === true
-    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const origin: 'user' | 'event' = body.origin === 'user' ? 'user' : 'event'
     if (force && origin === 'event') {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
@@ -435,6 +453,7 @@ export class HostRemoteRpcHandler {
     const nowIso = this.now().toISOString()
     if (state === 'resolved') {
       this.deps.confirmations.resolve(chatId, nowIso)
+      this.deps.taskBridge.invalidateStateBoardCache()
       this.deps.onBoardMutated?.(projectPath)
       return { ok: true, chatId, state: 'resolved' }
     }
@@ -451,9 +470,26 @@ export class HostRemoteRpcHandler {
       typeof body.summary === 'string' && body.summary.trim().length > 0
         ? body.summary.trim()
         : `任务「${ref.title}」等待你确认`
-    this.deps.confirmations.upsertPending({ taskRef: ref, category, summary }, nowIso)
+    const parsedRec =
+      body.recommendedAction !== undefined
+        ? hostAgentConfirmationRecommendedActionSchema.safeParse(body.recommendedAction)
+        : null
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    const tainted = isTaintedTaskSource(meta)
+    const stripRecommended = tainted || NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES.has(category)
+    this.deps.confirmations.upsertPending(
+      {
+        taskRef: ref,
+        category,
+        summary,
+        ...(tainted ? { tainted: true } : {}),
+        ...(!stripRecommended && parsedRec?.success ? { recommendedAction: parsedRec.data } : {}),
+      },
+      nowIso,
+    )
+    this.deps.taskBridge.invalidateStateBoardCache()
     this.deps.onBoardMutated?.(projectPath)
-    return { ok: true, chatId, state: 'pending' }
+    return { ok: true, chatId, state: 'pending', ...(tainted ? { tainted: true } : {}) }
   }
 
   private async handleTaskResumeDelivery(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {

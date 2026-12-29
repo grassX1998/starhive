@@ -21,6 +21,7 @@ import {
   type BotUiRollbackResponse,
   type EngineName,
   type HostAgentStreamEvent,
+  type SourceTrust,
   type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
@@ -32,6 +33,7 @@ import {
   resolveWithNearestExistingRealpath,
 } from '../shared/sensitivePaths.js'
 import { isBotUiWorkspaceDir } from './storeHelpers.js'
+import { mergeTaskSourceTrust } from './taskBridgeHelpers.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
 
 export { isBotUiWorkspaceDir }
@@ -143,6 +145,8 @@ export interface CreateHostBotUiBridgeDeps {
       recyclePolicy?: TaskRecyclePolicy
       engine?: EngineName
       model?: string
+      sourceTrust?: SourceTrust
+      taintSources?: string[]
       delegation?: DelegatedTurnContext
     }): Promise<BotUiCreateTaskResult>
   }
@@ -425,6 +429,9 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
 
     async createUiTask(input: BotUiCreateTaskInput): Promise<BotUiCreateTaskResult> {
       const ensuredDir = await workspace.ensureWorkspace(deps.botId)
+      const mergedTrust = mergeTaskSourceTrust({
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       const created = await deps.taskBridge.createTask({
         projectPath: ensuredDir,
         title: input.title,
@@ -435,6 +442,7 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
         recyclePolicy: 'on_idle_grace',
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
+        ...mergedTrust,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
       deps.onTaskCreated?.({
