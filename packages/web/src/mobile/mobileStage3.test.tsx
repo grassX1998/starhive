@@ -622,7 +622,7 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       expect(setNotificationSettings).toHaveBeenCalledWith({ repliesEnabled: false })
     })
 
-    // 校验通知链路诊断卡内容与一键发送测试通知
+    // 校验通知链路诊断卡内容与一键发送测试通知（含延迟 3 秒测试）
     expect(screen.getByTestId('mobile-notif-diagnostics')).toBeTruthy()
     expect(screen.getByTestId('diag-ws-status').textContent).toContain('MacBook-Pro')
     expect(screen.getByTestId('diag-ws-status').textContent).toContain('50s 心跳')
@@ -631,6 +631,11 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     await waitFor(() => {
       expect(sendTestNotification).toHaveBeenCalledTimes(1)
       expect(onToast).toHaveBeenCalledWith('测试通知已发送，请查看系统通知栏')
+    })
+    fireEvent.click(screen.getByTestId('btn-send-delayed-test-notif'))
+    await waitFor(() => {
+      expect(sendTestNotification).toHaveBeenCalledWith({ delayMs: 3000 })
+      expect(onToast).toHaveBeenCalledWith('已预约 3 秒后发送测试通知，请立即切回桌面或锁屏查看横幅与震动')
     })
 
     // 后台省电模式三档切换与 LAN 直连标识
@@ -648,11 +653,13 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       expect(screen.getByTestId('mobile-power-mode-hint').textContent).toContain('始终维持低功耗长连')
     })
 
-    // 系统通知渠道 & 电池优化跳转
+    // 系统通知渠道（高优渠道 + 应用总设置双入口） & 电池优化跳转
     fireEvent.click(screen.getByTestId('btn-open-notif-settings'))
+    fireEvent.click(screen.getByTestId('btn-open-app-notif-settings'))
     fireEvent.click(screen.getByTestId('btn-open-battery-settings'))
     await waitFor(() => {
-      expect(openNotificationChannelSettings).toHaveBeenCalledTimes(1)
+      expect(openNotificationChannelSettings).toHaveBeenCalledWith('urgent')
+      expect(openNotificationChannelSettings).toHaveBeenCalledWith(undefined)
       expect(openBatteryOptimizationSettings).toHaveBeenCalledTimes(1)
     })
 
@@ -738,6 +745,88 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     await expect(bridge.sendTestNotification()).resolves.toEqual({
       sent: false,
       reason: 'shell_outdated',
+    })
+  })
+
+  it('小米 HyperOS 实时诊断卡准确展示无横幅/无震动/勿扰状态与专属引导', async () => {
+    const sendTestNotification = vi.fn(async () => ({ sent: true, reason: 'heads_up_disabled' }))
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.189.3', shellVersion: '0.189.3', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        repliesEnabled: true,
+        permissionGranted: true,
+        notificationsEnabled: true,
+        urgentChannelId: 'starhive_urgent_v3',
+        urgentChannelImportance: 3,
+        urgentChannelCanHeadsUp: false,
+        urgentChannelMuted: false,
+        urgentChannelVibrationEnabled: false,
+        urgentChannelSoundEnabled: false,
+        deviceRingerMode: 'silent',
+        dndActive: true,
+        oemRomFamily: 'hyperos',
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+        wsState: 'connected',
+      }),
+      setNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+      }),
+      sendTestNotification,
+      getPowerMode: async () => ({
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }),
+      openNotificationChannelSettings: async () => true,
+      openBatteryOptimizationSettings: async () => true,
+    }
+    const onToast = vi.fn()
+    const fakeApi = {
+      workspace: { getStatus: vi.fn(async () => ({ enabled: false, members: [], joinRequests: [] })) },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      const text = screen.getByTestId('diag-channel-status').textContent ?? ''
+      expect(text).toContain('无横幅(importance=3)')
+      expect(text).toContain('震动已关')
+      expect(text).toContain('提示音静音')
+      expect(text).toContain('手机勿扰模式开启')
+      expect(text).toContain('手机处于静音')
+    })
+    expect(screen.getByTestId('diag-oem-guidance').textContent).toContain('小米 HyperOS')
+    fireEvent.click(screen.getByTestId('btn-send-test-notif'))
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        '测试通知已发出，但高优渠道重要性不足（无横幅），请在「高优渠道设置」调为紧急/允许悬浮',
+      )
     })
   })
 })

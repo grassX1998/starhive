@@ -88,6 +88,63 @@ function formatSyncTimeLabel(ts?: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
+function formatUrgentChannelSummary(settings: NativeNotificationSettings): {
+  text: string
+  warn: boolean
+} {
+  if (settings.notificationsEnabled === false) {
+    return { text: '系统总通知开关已关闭（请点「应用通知总设置」开启）', warn: true }
+  }
+  const imp = settings.urgentChannelImportance
+  const canHeadsUp = settings.urgentChannelCanHeadsUp ?? (imp === undefined ? !settings.urgentChannelMuted : imp >= 4)
+  if (settings.urgentChannelMuted || (imp !== undefined && imp < 3)) {
+    return { text: `已被系统静音/降级（importance=${imp ?? '?'}，请点「高优渠道设置」恢复）`, warn: true }
+  }
+  const impTag = imp !== undefined ? `importance=${imp}` : ''
+  const headsUpLabel = canHeadsUp
+    ? `允许横幅${impTag ? `(${impTag})` : ''}`
+    : `无横幅(${impTag || '仅通知栏'})`
+  const vibLabel =
+    settings.urgentChannelVibrationEnabled === false
+      ? '震动已关'
+      : settings.urgentChannelVibrationEnabled === true
+        ? '震动已开'
+        : '震动未知'
+  const soundLabel =
+    settings.urgentChannelSoundEnabled === false
+      ? '提示音静音'
+      : settings.urgentChannelSoundEnabled === true
+        ? '提示音已开'
+        : '提示音未知'
+  const deviceFlags: string[] = []
+  if (settings.dndActive) deviceFlags.push('手机勿扰模式开启')
+  if (settings.deviceRingerMode === 'silent') deviceFlags.push('手机处于静音')
+  else if (settings.deviceRingerMode === 'vibrate') deviceFlags.push('手机仅震动')
+  const suffix = deviceFlags.length > 0 ? ` · ${deviceFlags.join(' / ')}` : ''
+  const warn =
+    !canHeadsUp ||
+    settings.urgentChannelVibrationEnabled === false ||
+    settings.urgentChannelSoundEnabled === false ||
+    settings.dndActive === true
+  return {
+    text: `${headsUpLabel} · ${vibLabel} · ${soundLabel}${suffix}`,
+    warn,
+  }
+}
+
+function formatOemGuidance(settings: NativeNotificationSettings): string | null {
+  switch (settings.oemRomFamily) {
+    case 'hyperos':
+      return '小米 HyperOS 提示：侧载应用默认限制悬浮通知与部分振动，且前台可能抑制横幅。请依次检查「应用通知总设置」与「高优渠道设置」，或点「延迟 3 秒测试」后切回桌面验证。'
+    case 'coloros':
+    case 'originos':
+    case 'harmonyos':
+      return '系统提示：若通知仅出现在下拉栏而无顶部横幅或震动，请分别打开「应用通知总设置」与「高优渠道设置」确认横幅/悬浮通知与振动已开启，并可用「延迟 3 秒测试」切回桌面验证。'
+    default:
+      return null
+  }
+}
+
 /** 移动端设置页「系统通知与后台提醒」卡片：双向同步原生 FGS 保活、双渠道开关与系统权限/电池优化引导。 */
 export function MobileNotificationSettingsCard(
   props: MobileNotificationSettingsCardProps,
@@ -179,12 +236,19 @@ export function MobileNotificationSettingsCard(
     }
   }
 
-  const handleSendTestNotification = async (): Promise<void> => {
-    setSavingKey('test')
+  const handleSendTestNotification = async (delayMs?: number): Promise<void> => {
+    const isDelayed = typeof delayMs === 'number' && delayMs > 0
+    setSavingKey(isDelayed ? 'test-delayed' : 'test')
     try {
-      const res = await bridge.sendTestNotification()
+      const res = await bridge.sendTestNotification(isDelayed ? { delayMs } : undefined)
       if (res.sent && res.reason === 'channel_muted') {
-        onToast('测试通知已发出，但高优渠道被系统静音/降级，请检查系统通知渠道')
+        onToast('测试通知已发出，但高优渠道被系统静音/降级，请检查「高优渠道设置」')
+      } else if (res.sent && res.reason === 'heads_up_disabled') {
+        onToast('测试通知已发出，但高优渠道重要性不足（无横幅），请在「高优渠道设置」调为紧急/允许悬浮')
+      } else if (res.sent && res.reason === 'vibration_disabled') {
+        onToast('测试通知已发出，但高优渠道震动已关闭，请在「高优渠道设置」开启震动')
+      } else if (res.sent && isDelayed) {
+        onToast(`已预约 ${Math.round(delayMs / 1000)} 秒后发送测试通知，请立即切回桌面或锁屏查看横幅与震动`)
       } else if (res.sent) {
         onToast('测试通知已发送，请查看系统通知栏')
       } else if (res.reason === 'shell_outdated') {
@@ -192,7 +256,7 @@ export function MobileNotificationSettingsCard(
       } else if (res.reason === 'permission_denied') {
         onToast('未授予系统通知权限，请在系统设置中开启后重试')
       } else if (res.reason === 'notifications_disabled') {
-        onToast('系统已关闭应用总通知开关，请先在系统通知设置中开启')
+        onToast('系统已关闭应用总通知开关，请先在「应用通知总设置」中开启')
       } else {
         onToast('发送测试通知失败，请检查系统通知权限与渠道设置')
       }
@@ -205,6 +269,8 @@ export function MobileNotificationSettingsCard(
   }
 
   const repliesEnabled = settings.repliesEnabled ?? true
+  const urgentDiag = formatUrgentChannelSummary(settings)
+  const oemGuidance = formatOemGuidance(settings)
 
   const statusTone = loading
     ? 'off'
@@ -465,14 +531,21 @@ export function MobileNotificationSettingsCard(
                     刷新
                   </Button>
                 </div>
-                <div data-testid="diag-channel-status">
-                  高优渠道：
-                  {settings.notificationsEnabled === false
-                    ? '系统总通知开关已关闭（需开启）'
-                    : settings.urgentChannelMuted
-                      ? '已被系统静音/降级（请点下方恢复横幅）'
-                      : '正常（横幅 + 震动 + 锁屏可见）'}
+                <div
+                  data-testid="diag-channel-status"
+                  style={{ color: urgentDiag.warn ? 'var(--warn, #e5a000)' : undefined }}
+                >
+                  高优渠道：{urgentDiag.text}
                 </div>
+                {oemGuidance ? (
+                  <div
+                    data-testid="diag-oem-guidance"
+                    className="muted"
+                    style={{ fontSize: 11, lineHeight: 1.45 }}
+                  >
+                    {oemGuidance}
+                  </div>
+                ) : null}
                 <div data-testid="diag-ws-status">
                   后台连接：{formatWsStateLabel(settings)}
                   {settings.bgPingIntervalSec ? ` · ${settings.bgPingIntervalSec}s 心跳` : ''}
@@ -521,23 +594,42 @@ export function MobileNotificationSettingsCard(
             </div>
             <div className="m-inline-actions" style={{ flexWrap: 'wrap' }}>
               {bridge.supportsNotificationDiagnostics ? (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={loading}
-                  loading={savingKey === 'test'}
-                  data-testid="btn-send-test-notif"
-                  onClick={() => void handleSendTestNotification()}
-                >
-                  发送测试通知
-                </Button>
+                <>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={loading}
+                    loading={savingKey === 'test'}
+                    data-testid="btn-send-test-notif"
+                    onClick={() => void handleSendTestNotification()}
+                  >
+                    发送测试通知
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={loading}
+                    loading={savingKey === 'test-delayed'}
+                    data-testid="btn-send-delayed-test-notif"
+                    onClick={() => void handleSendTestNotification(3000)}
+                  >
+                    延迟 3 秒测试
+                  </Button>
+                </>
               ) : null}
               <Button
                 size="sm"
+                variant={urgentDiag.warn ? 'primary' : 'default'}
                 data-testid="btn-open-notif-settings"
                 onClick={() => void handleOpenChannelSettings('urgent')}
               >
-                系统通知渠道
+                高优渠道设置
+              </Button>
+              <Button
+                size="sm"
+                data-testid="btn-open-app-notif-settings"
+                onClick={() => void handleOpenChannelSettings()}
+              >
+                应用通知总设置
               </Button>
               <Button
                 size="sm"

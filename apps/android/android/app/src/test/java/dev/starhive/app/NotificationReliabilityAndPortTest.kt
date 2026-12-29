@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -225,6 +226,53 @@ class NotificationReliabilityAndPortTest {
             LocalNotificationHelper.CHANNEL_BG_SYNC_ID,
             LocalNotificationHelper.effectivePostChannelId(LocalNotificationHelper.CHANNEL_BG_SYNC_ID),
         )
+    }
+
+    @Test
+    fun urgentV3ChannelMigrationDiagnosticsAndHyperOsHelpers() {
+        assertEquals("starhive_urgent_v3", LocalNotificationHelper.CHANNEL_URGENT_ID)
+        assertTrue(LocalNotificationHelper.LEGACY_CHANNEL_IDS.contains("starhive_urgent_v2"))
+        assertTrue(LocalNotificationHelper.LEGACY_CHANNEL_IDS.contains(LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID))
+        assertTrue(LocalNotificationHelper.LEGACY_CHANNEL_IDS.contains(LocalNotificationHelper.CHANNEL_DECISIONS_ID))
+        assertTrue(LocalNotificationHelper.LEGACY_CHANNEL_IDS.contains(LocalNotificationHelper.CHANNEL_REPLIES_ID))
+        assertTrue(LocalNotificationHelper.URGENT_VIBRATION_PATTERN.size >= 4)
+
+        // IMPORTANCE_DEFAULT (3) is NOT heads-up capable even though not muted
+        assertFalse(LocalNotificationHelper.isUrgentImportanceMuted(true, 3))
+        assertFalse(LocalNotificationHelper.isUrgentImportanceHeadsUpCapable(true, 3))
+        assertTrue(LocalNotificationHelper.isUrgentImportanceHeadsUpCapable(true, 4))
+        assertTrue(LocalNotificationHelper.isUrgentImportanceMuted(true, 2))
+        assertTrue(LocalNotificationHelper.isUrgentImportanceMuted(false, 4))
+
+        // Test notification reason classification
+        assertEquals("channel_muted", LocalNotificationHelper.evaluateTestNotificationReason(true, 2, true))
+        assertEquals("heads_up_disabled", LocalNotificationHelper.evaluateTestNotificationReason(true, 3, true))
+        assertEquals("vibration_disabled", LocalNotificationHelper.evaluateTestNotificationReason(true, 4, false))
+        assertNull(LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true))
+
+        // OEM ROM family classification
+        assertEquals("hyperos", LocalNotificationHelper.classifyOemRomFamily("Xiaomi", "Xiaomi"))
+        assertEquals("hyperos", LocalNotificationHelper.classifyOemRomFamily("Xiaomi", "Redmi"))
+        assertEquals("coloros", LocalNotificationHelper.classifyOemRomFamily("OPPO", "OnePlus"))
+        assertEquals("originos", LocalNotificationHelper.classifyOemRomFamily("vivo", "iQOO"))
+        assertEquals("harmonyos", LocalNotificationHelper.classifyOemRomFamily("HUAWEI", "HUAWEI"))
+        assertEquals("other", LocalNotificationHelper.classifyOemRomFamily("Google", "google"))
+
+        // Channel settings arg converges logical channels onto starhive_urgent_v3; empty opens app-level settings
+        assertEquals(
+            LocalNotificationHelper.CHANNEL_URGENT_ID,
+            NotificationSettingsController.parseChannelArg("""{"channel":"urgent"}"""),
+        )
+        assertEquals(
+            LocalNotificationHelper.CHANNEL_URGENT_ID,
+            NotificationSettingsController.parseChannelArg("""{"channel":"confirmations"}"""),
+        )
+        assertEquals(
+            LocalNotificationHelper.CHANNEL_BG_SYNC_ID,
+            NotificationSettingsController.parseChannelArg("""{"channel":"bg_sync"}"""),
+        )
+        assertNull(NotificationSettingsController.parseChannelArg("{}"))
+        assertNull(NotificationSettingsController.parseChannelArg(null))
     }
 
     @Test

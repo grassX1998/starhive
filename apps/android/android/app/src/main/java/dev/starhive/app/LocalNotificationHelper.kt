@@ -8,7 +8,12 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.RingtoneManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -28,10 +33,18 @@ object LocalNotificationHelper {
     const val CHANNEL_DECISIONS_NAME = "待审批与异常"
     const val CHANNEL_REPLIES_ID = "starhive_replies"
     const val CHANNEL_REPLIES_NAME = "Bot 回复与汇报"
-    const val CHANNEL_URGENT_ID = "starhive_urgent_v2"
-    const val CHANNEL_URGENT_NAME = "高优待办提醒"
+    const val CHANNEL_URGENT_ID = "starhive_urgent_v3"
+    const val CHANNEL_URGENT_NAME = "高优待办与消息提醒"
     const val CHANNEL_BG_SYNC_ID = "starhive_bg_sync"
     const val CHANNEL_BG_SYNC_NAME = "后台连接状态"
+    val LEGACY_CHANNEL_IDS = listOf(
+        "starhive_urgent_v2",
+        CHANNEL_CONFIRMATIONS_ID,
+        CHANNEL_DECISIONS_ID,
+        CHANNEL_REPLIES_ID,
+    )
+    val URGENT_VIBRATION_PATTERN = longArrayOf(0L, 250L, 150L, 250L)
+    const val MAX_TEST_NOTIFICATION_DELAY_MS = 10_000L
     const val FOREGROUND_SERVICE_NOTIFICATION_ID = 10_001
     const val EXTRA_NOTIFICATION_TARGET_JSON = "dev.starhive.app.EXTRA_NOTIFICATION_TARGET_JSON"
 
@@ -177,6 +190,47 @@ object LocalNotificationHelper {
         runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
             .getOrDefault(true)
 
+    data class UrgentChannelDiagnostics(
+        val notificationsEnabled: Boolean,
+        val channelId: String,
+        val importance: Int,
+        val canHeadsUp: Boolean,
+        val muted: Boolean,
+        val vibrationEnabled: Boolean,
+        val soundEnabled: Boolean,
+        val deviceRingerMode: String,
+        val dndActive: Boolean,
+        val oemRomFamily: String,
+    )
+
+    internal fun classifyOemRomFamily(manufacturer: String?, brand: String?): String {
+        val combined = "${manufacturer.orEmpty()} ${brand.orEmpty()}".lowercase()
+        return when {
+            combined.contains("xiaomi") || combined.contains("redmi") || combined.contains("poco") -> "hyperos"
+            combined.contains("oppo") || combined.contains("oneplus") || combined.contains("realme") -> "coloros"
+            combined.contains("vivo") || combined.contains("iqoo") -> "originos"
+            combined.contains("huawei") || combined.contains("honor") -> "harmonyos"
+            else -> "other"
+        }
+    }
+
+    internal fun isUrgentImportanceMuted(notificationsEnabled: Boolean, importance: Int): Boolean =
+        !notificationsEnabled || importance < NotificationManager.IMPORTANCE_DEFAULT
+
+    internal fun isUrgentImportanceHeadsUpCapable(notificationsEnabled: Boolean, importance: Int): Boolean =
+        notificationsEnabled && importance >= NotificationManager.IMPORTANCE_HIGH
+
+    internal fun evaluateTestNotificationReason(
+        notificationsEnabled: Boolean,
+        importance: Int,
+        vibrationEnabled: Boolean,
+    ): String? = when {
+        isUrgentImportanceMuted(notificationsEnabled, importance) -> "channel_muted"
+        !isUrgentImportanceHeadsUpCapable(notificationsEnabled, importance) -> "heads_up_disabled"
+        !vibrationEnabled -> "vibration_disabled"
+        else -> null
+    }
+
     fun getUrgentChannelImportance(context: Context): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return NotificationManager.IMPORTANCE_HIGH
         ensureChannels(context)
@@ -189,51 +243,116 @@ object LocalNotificationHelper {
     }
 
     fun isUrgentChannelMuted(context: Context): Boolean {
-        if (!areNotificationsEnabled(context)) return true
-        return getUrgentChannelImportance(context) < NotificationManager.IMPORTANCE_DEFAULT
+        return isUrgentImportanceMuted(areNotificationsEnabled(context), getUrgentChannelImportance(context))
     }
 
-    fun sendTestNotification(context: Context): Pair<Boolean, String?> {
+    fun getUrgentChannelDiagnostics(context: Context): UrgentChannelDiagnostics {
+        val enabled = areNotificationsEnabled(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val ringerMode = runCatching {
+            when (audioManager?.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "silent"
+                AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+                else -> "normal"
+            }
+        }.getOrDefault("normal")
+        val dndActive = runCatching {
+            val filter = manager?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL
+            filter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        }.getOrDefault(false)
+        val oemRomFamily = classifyOemRomFamily(Build.MANUFACTURER, Build.BRAND)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || manager == null) {
+            return UrgentChannelDiagnostics(
+                notificationsEnabled = enabled,
+                channelId = CHANNEL_URGENT_ID,
+                importance = NotificationManager.IMPORTANCE_HIGH,
+                canHeadsUp = enabled,
+                muted = !enabled,
+                vibrationEnabled = true,
+                soundEnabled = true,
+                deviceRingerMode = ringerMode,
+                dndActive = dndActive,
+                oemRomFamily = oemRomFamily,
+            )
+        }
+        ensureChannels(context)
+        val channel = runCatching { manager.getNotificationChannel(CHANNEL_URGENT_ID) }.getOrNull()
+        val importance = channel?.importance ?: NotificationManager.IMPORTANCE_HIGH
+        val vibrationEnabled = channel?.shouldVibrate() ?: true
+        val soundEnabled = channel == null || channel.sound != null
+        return UrgentChannelDiagnostics(
+            notificationsEnabled = enabled,
+            channelId = CHANNEL_URGENT_ID,
+            importance = importance,
+            canHeadsUp = isUrgentImportanceHeadsUpCapable(enabled, importance),
+            muted = isUrgentImportanceMuted(enabled, importance),
+            vibrationEnabled = vibrationEnabled,
+            soundEnabled = soundEnabled,
+            deviceRingerMode = ringerMode,
+            dndActive = dndActive,
+            oemRomFamily = oemRomFamily,
+        )
+    }
+
+    fun sendTestNotification(context: Context, delayMs: Long = 0L): Pair<Boolean, String?> {
         if (!canPostNotifications(context)) return false to "permission_denied"
         if (!areNotificationsEnabled(context)) return false to "notifications_disabled"
-        val muted = isUrgentChannelMuted(context)
+        val diag = getUrgentChannelDiagnostics(context)
+        val reason = evaluateTestNotificationReason(
+            notificationsEnabled = diag.notificationsEnabled,
+            importance = diag.importance,
+            vibrationEnabled = diag.vibrationEnabled,
+        )
+        val clampedDelayMs = delayMs.coerceIn(0L, MAX_TEST_NOTIFICATION_DELAY_MS)
         val payload = AttentionPayload(
             id = "test:${System.currentTimeMillis()}",
             title = "Starhive 测试通知",
-            body = "通知链路正常，手机可及时接收待办决策与 Bot 回复提醒",
+            body = if (clampedDelayMs > 0L) {
+                "后台延迟测试通知已送达，请确认顶部横幅弹出与震动反馈正常"
+            } else {
+                "通知链路正常，手机可及时接收待办决策与 Bot 回复提醒"
+            },
             channelId = CHANNEL_URGENT_ID,
             targetJson = null,
         )
+        if (clampedDelayMs > 0L) {
+            val appCtx = context.applicationContext
+            Handler(Looper.getMainLooper()).postDelayed(
+                { postAttentionNotification(appCtx, payload) },
+                clampedDelayMs,
+            )
+            return true to reason
+        }
         val posted = postAttentionNotification(context, payload)
         if (!posted) return false to "post_failed"
-        return true to if (muted) "channel_muted" else null
+        return true to reason
     }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
-        val confirmationsChannel = NotificationChannel(
-            CHANNEL_CONFIRMATIONS_ID,
-            CHANNEL_CONFIRMATIONS_NAME,
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = "Starhive Bot 待确认任务汇报本地提醒"
+        for (legacyId in LEGACY_CHANNEL_IDS) {
+            runCatching { manager.deleteNotificationChannel(legacyId) }
         }
-        val decisionsChannel = NotificationChannel(
-            CHANNEL_DECISIONS_ID,
-            CHANNEL_DECISIONS_NAME,
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = "Starhive 待审批、Mission 决策与任务异常本地提醒"
-        }
+        val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val soundAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         val urgentChannel = NotificationChannel(
             CHANNEL_URGENT_ID,
             CHANNEL_URGENT_NAME,
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "Starhive 高优待确认、待审批、Mission 阻塞与新设备入域申请横幅提醒"
+            description = "Starhive 高优待确认、待审批、Mission 阻塞、Bot 回复与新设备入域申请横幅提醒"
             enableVibration(true)
+            vibrationPattern = URGENT_VIBRATION_PATTERN
+            setSound(defaultSoundUri, soundAttrs)
+            enableLights(true)
             setShowBadge(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
@@ -248,8 +367,6 @@ object LocalNotificationHelper {
             enableVibration(false)
             setSound(null, null)
         }
-        manager.createNotificationChannel(confirmationsChannel)
-        manager.createNotificationChannel(decisionsChannel)
         manager.createNotificationChannel(urgentChannel)
         manager.createNotificationChannel(bgSyncChannel)
     }
@@ -295,7 +412,11 @@ object LocalNotificationHelper {
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
             if (isUrgent) {
-                builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+                val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                builder
+                    .setVibrate(URGENT_VIBRATION_PATTERN)
+                    .setSound(defaultSoundUri)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
             }
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
             true
