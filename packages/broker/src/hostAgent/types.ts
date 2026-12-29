@@ -51,16 +51,33 @@ export interface HostSteerSegment {
   toolCalls: readonly HostAgentToolCallInfo[]
 }
 
-/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片块 + 是否已落分段 assistant 条目。 */
+/** 单次插话排水的返回：注入文本 + 可选按索引附加的图片/文档块与轻量引用 + 是否已落分段 assistant 条目。 */
 export interface HostSteerDrainResult {
   texts: string[]
   imagesByIndex?: ReadonlyMap<number, readonly LlmImageBlock[]>
+  documentsByIndex?: ReadonlyMap<number, readonly LlmDocumentBlock[]>
+  attachmentRefsByIndex?: ReadonlyMap<number, readonly WireAttachmentRef[]>
   segmented: boolean
 }
 
 export interface LlmImageBlock {
   mimeType: ChatImageMimeType
   base64Data: string
+}
+
+export interface LlmDocumentBlock {
+  mimeType: 'application/pdf'
+  base64Data: string
+  name?: string
+}
+
+/** Wire Journal 轻量附件引用（仅存路径与元信息，避免将图片/PDF base64 写入 jsonl）。 */
+export interface WireAttachmentRef {
+  kind: 'image' | 'attachment'
+  path: string
+  mimeType: string
+  name?: string
+  sizeBytes?: number
 }
 
 export interface LlmToolDefinition {
@@ -88,6 +105,9 @@ export type LlmMessage =
       role: 'user'
       content: string
       images?: readonly LlmImageBlock[]
+      documents?: readonly LlmDocumentBlock[]
+      /** 仅用于 Broker 内部 Wire Journal 轻量化落盘，发往上游 LLM 时自动忽略。 */
+      wireAttachmentRefs?: readonly WireAttachmentRef[]
       /** 标记压缩段末尾等稳定前缀边界，供 Anthropic 协议注入 cache_control 断点。 */
       cacheBreakpoint?: boolean
     }

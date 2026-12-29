@@ -1,6 +1,7 @@
 import {
   normalizeCrossPlatformPath,
   type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
+  type ChatAttachment,
   type DeviceSummary, type EngineName, type HostAgentConfirmationRecommendedAction,
   type HostAgentDeviceOverview,
   type HostAgentRemoteBoardResponse,
@@ -23,6 +24,7 @@ import {
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
 } from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
+import { forwardAttachmentsToRemoteDevice } from './taskAttachments.js'
 import type { PeerEffectiveRole } from './types.js'
 
 export type { ClusterProjectItem, HostRemoteClusterDeps, HostRemotePeerPool }
@@ -422,6 +424,17 @@ export class HostRemoteCluster {
     return pool.request(deviceId, op, body, timeoutMs)
   }
 
+  async forwardAttachmentsToRemote(
+    deviceId: string,
+    attachments: readonly ChatAttachment[],
+    options?: { home?: string },
+  ): Promise<ChatAttachment[]> {
+    if (attachments.length === 0) return []
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    return forwardAttachmentsToRemoteDevice(pool, deviceId, attachments, options)
+  }
+
   async createRemoteTask(
     deviceId: string,
     input: {
@@ -429,7 +442,7 @@ export class HostRemoteCluster {
       branch?: string; baseRef?: string; workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; taskIntent?: TaskIntent
       recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; blueprintRef?: import('@starhive/protocol').TaskBlueprintRef; callerHostId?: string
-      callerBotId?: string; callerBotName?: string
+      callerBotId?: string; callerBotName?: string; attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
     if (input.engine !== undefined) {
@@ -447,6 +460,7 @@ export class HostRemoteCluster {
       title: string; prompt: string; engine?: EngineName; model?: string; branch?: string; baseRef?: string
       workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'; allowSharedInplace?: boolean
       taskIntent?: TaskIntent; idempotencyKey?: string; callerHostId?: string; callerBotId?: string; callerBotName?: string
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
     if (input.engine !== undefined) {
@@ -531,6 +545,7 @@ export class HostRemoteCluster {
     input: {
       chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
       taskIntent?: TaskIntent; notifyOn?: 'terminal' | 'every_turn' | 'silent'; origin?: 'user' | 'event'
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS, false)

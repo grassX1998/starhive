@@ -107,6 +107,7 @@ export interface ProjectedIdeaItem {
   linkedTaskChatId?: string
   linkedTaskDeviceId?: string
   imageCount: number
+  attachmentCount: number
   promotingAt?: number
   promotedAt?: number
   createdAt: number
@@ -122,6 +123,16 @@ function isInboxStatus(status: BotIdeaStatus): boolean {
 }
 
 function projectIdea(item: BotIdeaItem): ProjectedIdeaItem {
+  const seenImagePaths = new Set<string>()
+  const seenAllPaths = new Set<string>()
+  for (const img of item.images ?? []) {
+    seenImagePaths.add(img.path)
+    seenAllPaths.add(img.path)
+  }
+  for (const att of item.attachments ?? []) {
+    seenAllPaths.add(att.path)
+    if (att.kind === 'image') seenImagePaths.add(att.path)
+  }
   return {
     id: item.id,
     title: item.title,
@@ -134,7 +145,8 @@ function projectIdea(item: BotIdeaItem): ProjectedIdeaItem {
     ...(item.linkedTaskDeviceId !== undefined
       ? { linkedTaskDeviceId: item.linkedTaskDeviceId }
       : {}),
-    imageCount: item.images?.length ?? 0,
+    imageCount: seenImagePaths.size,
+    attachmentCount: seenAllPaths.size,
     ...(item.promotingAt !== undefined ? { promotingAt: item.promotingAt } : {}),
     ...(item.promotedAt !== undefined ? { promotedAt: item.promotedAt } : {}),
     createdAt: item.createdAt,

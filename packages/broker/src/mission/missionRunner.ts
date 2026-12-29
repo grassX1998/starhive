@@ -144,7 +144,7 @@ export class MissionRunner {
     }
     if (!this.taskToStage.has(body.chatId)) return
     if (ev.type === 'turn_state' && ev.state === 'idle') {
-      await this.onTaskSignal({ chatId: body.chatId, event: 'completed' })
+      if (!hasActiveBackgroundWorkOrDecision(await getDetailOnce())) await this.onTaskSignal({ chatId: body.chatId, event: 'completed' })
     } else if (isTerminalToolCall) {
       const detail = await getDetailOnce()
       if (detail !== null && detail.turnState === 'idle' && !hasActiveBackgroundWorkOrDecision(detail)) {

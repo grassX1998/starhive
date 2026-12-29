@@ -1,8 +1,8 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 
-import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
+import { CHAT_ATTACHMENT_DIR, DEFAULT_AGY_MODEL } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
@@ -14,7 +14,11 @@ import {
   createAgyAdapter,
   escapeLeadingSlash,
 } from './agy.js'
-import { formatAgyAuthRequiredError } from './agy/helpers.js'
+import {
+  buildAgyLaunchArgs,
+  formatAgyAuthRequiredError,
+  resolveAgyAdditionalDirs,
+} from './agy/helpers.js'
 
 /**
  * 用 fake node 脚本模拟 agy 1.5.14 `agy acp`（ACP，按行 JSON-RPC 2.0）：
@@ -221,6 +225,34 @@ rl.on('line', function (line) {
     if (text.indexOf('crash') >= 0) {
       process.stderr.write('crash ' + secret + '\n')
       process.exit(3)
+    }
+    if (text.indexOf('wakeup-stream') >= 0) {
+      chunk('agent_message_chunk', 'initial-done')
+      endTurn(message.id)
+      setTimeout(() => {
+        chunk('agent_thought_chunk', 'wake-think')
+        tool('tool_call', 'wake_cmd_1', {
+          name: 'run_command',
+          kind: 'execute',
+          status: 'in_progress',
+          title: 'Run wake check',
+          rawInput: { CommandLine: 'echo wake' },
+        })
+        setTimeout(() => {
+          tool('tool_call_update', 'wake_cmd_1', { status: 'completed', rawOutput: { output: 'wake', exit_code: 0 } })
+          chunk('agent_message_chunk', 'wakeup ')
+          chunk('agent_message_chunk', 'persisted')
+        }, 120)
+      }, 30)
+      return
+    }
+    if (text.indexOf('wakeup-slow') >= 0) {
+      chunk('agent_message_chunk', 'initial-slow')
+      endTurn(message.id)
+      setTimeout(() => {
+        chunk('agent_message_chunk', 'partial-wakeup')
+      }, 20)
+      return
     }
     if (text.indexOf('leak-events') >= 0) {
       update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'think ' + secret } })
@@ -594,6 +626,7 @@ describe('agy 引擎适配器', () => {
     expect(paramsOf(messages, 'session/new')[0]).toEqual({
       cwd: context.cwd,
       mcpServers: [{ name: 'files', command: 'mcp-files', args: ['--ro'], env: [{ name: 'TOKEN', value: SECRET }] }],
+      additionalDirectories: [resolve(process.env.HOME ?? homedir(), CHAT_ATTACHMENT_DIR)],
       _meta: { antigravity: { systemPrompt: { append: '全局指令' } } },
     })
     // 默认模式与当前模型一致时不发 set_mode / set_model。
@@ -688,7 +721,7 @@ describe('agy 引擎适配器', () => {
     expect(events.at(-1)).toEqual({ type: 'turn_finished', turnId: 'turn-1', state: 'completed' })
   })
 
-  it('图片附件以 base64 image 块发送，非图片附件拼进正文', async () => {
+  it('图片附件以 base64 image 块发送，通用附件与非图片上下文拼进正文且不内联大文件', async () => {
     const context = await newFakeContext()
     const imagePath = join(context.dir, 'shot.png')
     await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]))
@@ -700,14 +733,44 @@ describe('agy 引擎适配器', () => {
       attachments: [
         { kind: 'image', path: imagePath, mimeType: 'image/png' },
         { kind: 'selection', path: '/w/a.ts', startLine: 2, endLine: 3, text: 'const a = 1' },
+        {
+          kind: 'attachment',
+          path: '/home/u/.cache/starhive/chat-attachments/s1/spec.pdf',
+          name: 'spec.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 2048,
+        },
       ],
     })
     await cursor.until('turn_finished')
     const prompt = paramsOf(await readMessages(context), 'session/prompt')[0]?.prompt as unknown[]
     expect(prompt).toEqual([
-      { type: 'text', text: '看图\n\n附加的上下文：\n- /w/a.ts:2-3\n```\nconst a = 1\n```' },
+      {
+        type: 'text',
+        text:
+          '看图\n\n附加的上下文：\n- /w/a.ts:2-3\n```\nconst a = 1\n```\n\n' +
+          '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+          '- spec.pdf | application/pdf | 2 KiB | /home/u/.cache/starhive/chat-attachments/s1/spec.pdf',
+      },
       { type: 'image', mimeType: 'image/png', data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]).toString('base64') },
     ])
+  })
+
+  it('沙箱放行参数自动纳入 ~/.cache/starhive/chat-attachments 且绝不包含 state 目录', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-agy-sandbox-'))
+    try {
+      const cfgDir = join(dir, 'cfg')
+      const fakeHome = join(dir, 'home')
+      const expectedAttachDir = resolve(fakeHome, CHAT_ATTACHMENT_DIR)
+
+      const args = await buildAgyLaunchArgs(cfgDir, fakeHome)
+      expect(args).toEqual(['acp', '--add-dir', resolve(cfgDir), '--add-dir', expectedAttachDir])
+      expect((await stat(expectedAttachDir)).isDirectory()).toBe(true)
+      expect(resolveAgyAdditionalDirs('', fakeHome)).toEqual([expectedAttachDir])
+      expect(args.join(' ')).not.toContain('/state')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('审批：字符串 id 原样回传，once → allow、reject → deny，只公布 once|reject', async () => {
@@ -1354,7 +1417,10 @@ describe('agy 引擎适配器', () => {
 
       const messages = await readMessages(context)
       const sessionNew = paramsOf(messages, 'session/new')[0] as Record<string, unknown>
-      expect(sessionNew.additionalDirectories).toEqual([cfgDir])
+      expect(sessionNew.additionalDirectories).toEqual([
+        resolve(cfgDir),
+        resolve(process.env.HOME ?? homedir(), CHAT_ATTACHMENT_DIR),
+      ])
       const prompts = paramsOf(messages, 'session/prompt') as Array<{ prompt: Array<{ text?: string }> }>
       expect(prompts[0]?.prompt[0]?.text).toContain('@src/app.ts:10-20')
       expect(prompts[1]?.prompt[0]?.text).toBe('/compact')
@@ -2050,5 +2116,65 @@ describe('agy 引擎适配器', () => {
     const q = findEvent(events, 'question')
     expect(q?.questions[0]?.question).toBe('use [REDACTED]?')
     expect(q?.questions[0]?.options[0]?.label).toBe('opt [REDACTED]')
+  })
+
+  it('active===null 收到后台唤醒 session/update 自动开启合成 Wakeup Turn 并完整收尾，且支持 send/interrupt 平滑衔接', async () => {
+    // 1. 后台唤醒流式思考 + 顶层工具（耗时超过 wakeupIdleMs）+ 文本分片 → 完整发出 turn_started/text_delta/assistant_message/turn_finished
+    const ctx = await newFakeContext()
+    const adapter = await startAdapter(ctx, { adapterOptions: { wakeupIdleMs: 60 } })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'wakeup-stream' })
+    const firstTurn = await cursor.until('turn_finished')
+    expect(findEvent(firstTurn, 'assistant_message')?.text).toBe('initial-done')
+
+    const wakeTurn = await cursor.until('turn_finished')
+    expect(findEvent(wakeTurn, 'turn_started')?.turnId).toMatch(/^turn-\d+$/)
+    expect(findEvent(wakeTurn, 'reasoning_delta')?.text).toBe('wake-think')
+    expect(filterEvents(wakeTurn, 'tool_call').map(t => `${t.id}:${t.status}`)).toEqual([
+      'wake_cmd_1:running',
+      'wake_cmd_1:succeeded',
+    ])
+    expect(filterEvents(wakeTurn, 'text_delta').map(d => d.text).join('')).toBe('wakeup persisted')
+    expect(findEvent(wakeTurn, 'assistant_message')?.text).toBe('wakeup persisted')
+    expect(findEvent(wakeTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
+
+    // 2. 合成 Wakeup Turn 进行中收到普通 send：先结算已有唤醒文本再启动新 Turn，不报 already has an active turn
+    const sendCtx = await newFakeContext()
+    const sendAdapter = await startAdapter(sendCtx, { adapterOptions: { wakeupIdleMs: 2_000 } })
+    const sendCursor = eventCursor(sendAdapter)
+    await sendCursor.until('catalog')
+
+    await sendAdapter.send({ text: 'wakeup-slow' })
+    await sendCursor.until('turn_finished')
+    await sendCursor.until('text_delta')
+    await sendAdapter.send({ text: 'steer-done' })
+    const settledWake = await sendCursor.until('turn_finished')
+    expect(findEvent(settledWake, 'assistant_message')?.text).toBe('partial-wakeup')
+    expect(findEvent(settledWake, 'turn_finished')).toMatchObject({ state: 'completed' })
+    const nextTurn = await sendCursor.until('turn_finished')
+    expect(findEvent(nextTurn, 'assistant_message')?.text).toBe('steered-ok')
+    expect(findEvent(nextTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
+
+    // 3. 合成 Wakeup Turn 进行中收到 interrupt：立即发送 session/cancel 并收尾 interrupted，不超时杀进程
+    const intCtx = await newFakeContext()
+    const intAdapter = await startAdapter(intCtx, {
+      adapterOptions: { wakeupIdleMs: 2_000, interruptTimeoutMs: 500 },
+    })
+    const intCursor = eventCursor(intAdapter)
+    await intCursor.until('catalog')
+
+    await intAdapter.send({ text: 'wakeup-slow' })
+    await intCursor.until('turn_finished')
+    await intCursor.until('text_delta')
+    await intAdapter.interrupt()
+    const interrupted = await intCursor.until('turn_finished')
+    expect(findEvent(interrupted, 'assistant_message')?.text).toBe('partial-wakeup')
+    expect(findEvent(interrupted, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
   })
 })

@@ -1006,8 +1006,10 @@ describe('MissionRunner deterministic DAG engine', () => {
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.stages?.[1]?.status).toBe('running')
 
-    // 2) task-s1-1 发 idle 但仍有 runningSubagents=1 -> 暂缓终结；tool_call 终态归零后自动补发 completed
+    // 2) task-s1-1 发 idle 但仍有 runningSubagents=1 -> 入口直接拦截不派发 onTaskSignal(completed)；tool_call 终态归零后自动补发 completed
+    const signalSpy = vi.spyOn(runner, 'onTaskSignal')
     await runner.onChatEvent({ chatId: 'task-s1-1', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+    expect(signalSpy).not.toHaveBeenCalled()
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.stages?.[0]?.status).toBe('running')
     s1Bg = 0
@@ -1016,6 +1018,8 @@ describe('MissionRunner deterministic DAG engine', () => {
       seq: 4,
       event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
     })
+    expect(signalSpy).toHaveBeenCalledWith({ chatId: 'task-s1-1', event: 'completed' })
+    signalSpy.mockRestore()
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.stages?.[0]?.status).toBe('completed')
 

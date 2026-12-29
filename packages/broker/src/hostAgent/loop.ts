@@ -224,10 +224,16 @@ export async function runHostAgentLoop(
     for (let i = 0; i < drained.texts.length; i += 1) {
       const text = drained.texts[i]!
       const images = drained.imagesByIndex?.get(i)
+      const documents = drained.documentsByIndex?.get(i)
+      const wireAttachmentRefs = drained.attachmentRefsByIndex?.get(i)
       const userMsg: LlmMessage = {
         role: 'user',
         content: text,
         ...(images !== undefined && images.length > 0 ? { images } : {}),
+        ...(documents !== undefined && documents.length > 0 ? { documents } : {}),
+        ...(wireAttachmentRefs !== undefined && wireAttachmentRefs.length > 0
+          ? { wireAttachmentRefs }
+          : {}),
       }
       workingMessages.push(userMsg)
       newMessages.push(userMsg)

@@ -11,7 +11,11 @@ import {
   resolveDshSpawnSpec,
   stripSocksProxyEnv,
 } from './dsh.js'
-import { parseDshConfigOptions } from './dsh/helpers.js'
+import {
+  buildDshPromptBlocks,
+  buildDshSendText,
+  parseDshConfigOptions,
+} from './dsh/helpers.js'
 import { failRunningDshTools, finishDshTurn, handleDshNotification, type DshSessionHost } from './dsh/sessionOps.js'
 
 const temps: string[] = []
@@ -1016,5 +1020,39 @@ rl.on('line', line => {
     failRunningDshTools(host)
     expect(tools.size).toBe(0)
     expect(emitted.some(e => e.type === 'tool_call' && e.id === 't-linger' && e.status === 'failed')).toBe(true)
+  })
+
+  it('buildDshPromptBlocks：图片仅走 ACP base64 不重复拼进正文，通用附件注入文本不转 base64', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-attach-'))
+    temps.push(dir)
+    const imgPath = join(dir, 'pic.png')
+    const raw = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8])
+    await writeFile(imgPath, raw)
+
+    const payload = {
+      text: '看看这个',
+      attachments: [
+        { kind: 'image' as const, path: imgPath, mimeType: 'image/png' as const },
+        { kind: 'file' as const, path: '/w/a.ts', text: 'const k = 1' },
+        {
+          kind: 'attachment' as const,
+          path: join(dir, 'missing-report.pdf'),
+          name: 'report.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+        },
+      ],
+    }
+
+    const sendText = buildDshSendText(payload)
+    expect(sendText).not.toContain(imgPath)
+    expect(sendText).toContain('- /w/a.ts')
+    expect(sendText).toContain(`- report.pdf | application/pdf | 1 KiB | ${join(dir, 'missing-report.pdf')}`)
+
+    const blocks = await buildDshPromptBlocks(payload)
+    expect(blocks).toEqual([
+      { type: 'text', text: sendText },
+      { type: 'image', mimeType: 'image/png', data: raw.toString('base64') },
+    ])
   })
 })

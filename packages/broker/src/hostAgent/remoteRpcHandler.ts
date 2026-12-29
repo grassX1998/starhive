@@ -30,6 +30,7 @@ import {
 
 export { canAccessRemoteDeviceWorkspace, type RemoteDeviceWorkspaceAuthInput }
 import { normalizeProjectPath } from './store.js'
+import { parseRemoteRpcAttachments } from './taskAttachments.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
@@ -256,10 +257,12 @@ export class HostRemoteRpcHandler {
         body.workspaceMode === 'copy'
           ? body.workspaceMode
           : undefined
+      const attachments = parseRemoteRpcAttachments(body.attachments)
       const created = await this.deps.taskBridge.createTask({
         projectPath,
         title,
         prompt,
+        ...(attachments !== undefined ? { attachments } : {}),
         ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
         ...(typeof body.model === 'string' ? { model: body.model } : {}),
         ...(typeof body.branch === 'string' ? { branch: body.branch } : {}),
@@ -340,6 +343,7 @@ export class HostRemoteRpcHandler {
         : undefined
     const origin: 'user' | 'event' | undefined =
       body.origin === 'user' || body.origin === 'event' ? body.origin : undefined
+    const attachments = parseRemoteRpcAttachments(body.attachments)
     const res = await this.deps.taskBridge.sendToTask({
       chatId,
       scope: { kind: 'device' },
@@ -348,6 +352,7 @@ export class HostRemoteRpcHandler {
       ...(taskIntent !== undefined ? { taskIntent } : {}),
       ...(notifyOn !== undefined ? { notifyOn } : {}),
       ...(origin !== undefined ? { origin } : {}),
+      ...(attachments !== undefined ? { attachments } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
     return res
