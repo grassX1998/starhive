@@ -1,40 +1,17 @@
 import type { ChatSummary, DeviceSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
-import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
-import { formatStallBadgeLabel, formatStallTooltip } from '../components/chat/stallFormat'
-import {
-  formatChatApprovalSummary,
-  type InboxChatApprovalPreview,
-} from '../components/sidebar/SidebarAttentionInbox'
+import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components/sidebar/taskQueue'
-import { relativeTime } from '../copy'
-import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import {
-  classifyHostAttentionBatchAction,
-  type HostAttentionExplicitItem,
-} from './mobileShellHelpers'
+import type { HostAttentionExplicitItem } from './mobileShellHelpers'
 import {
   buildMobileUrgentInbox,
   filterMobileUrgentInboxItems,
-  urgentAlertBadgeLabel,
   type MobileUrgentFilter,
+  type MobileUrgentInboxItem,
 } from './mobileUrgentInbox'
-import { LongPressSurface } from './useLongPress'
-
-function chatDisplayTitle(chat: ChatSummary): string {
-  return chat.title?.trim() || `${chat.engine} 对话`
-}
-
-function onCardKeyDown(action: () => void): (e: KeyboardEvent) => void {
-  return e => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      action()
-    }
-  }
-}
+import { MobileUrgentInboxItemCard } from './MobileUrgentInboxItemCard'
 
 export interface MobileUrgentInboxButtonProps {
   badgeCount: number
@@ -92,9 +69,15 @@ export interface MobileUrgentInboxSheetProps {
   ) => Promise<void>
 }
 
-/** 全高（~88vh）全局急件收件箱抽屉：聚合 5 类急件，跳转前自动关闭抽屉保证退栈路径干净。 */
+/**
+ * 全高（~88vh）全局急件收件箱抽屉：
+ * - 主急件区（标题计数与筛选 Tab）严格沿用全站 4A 降噪口径，仅统计并展示强阻塞急件（`blockingItems`）；
+ * - 柔和提醒项（`stalled_task` / `fixing_ci` / 低中危 `plan_approval` / 纯待确认 `host_attention`）独立归入底部「柔和提醒 / 稍后处理」分区，消除标题与列表计数撕裂；
+ * - 跳转前自动关闭抽屉保证退栈路径干净。
+ */
 export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): ReactNode {
   const [filter, setFilter] = useState<MobileUrgentFilter>('all')
+  const [softExpanded, setSoftExpanded] = useState(true)
   const [busyActionId, setBusyActionId] = useState<string | null>(null)
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
   const canWrite = props.canWrite !== false
@@ -110,11 +93,11 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
     [dismissedIds, props.attentionItems, props.chatsByDevice, props.devices],
   )
 
-  const showFilterBar = summary.items.length > 3
+  const showFilterBar = summary.blockingItems.length > 3
   const effectiveFilter = showFilterBar ? filter : 'all'
-  const visibleItems = useMemo(
-    () => filterMobileUrgentInboxItems(summary.items, effectiveFilter),
-    [effectiveFilter, summary.items],
+  const visibleBlockingItems = useMemo(
+    () => filterMobileUrgentInboxItems(summary.blockingItems, effectiveFilter),
+    [effectiveFilter, summary.blockingItems],
   )
 
   const runInlineAction = async (
@@ -159,138 +142,41 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
     props.onOpenHost?.(attention.targetId, attention.projectKey)
   }
 
-  const renderApprovalChatCard = (
-    key: string,
-    device: DeviceSummary,
-    chat: ChatSummary,
-    projectLabel?: string,
-  ): ReactNode => {
-    const preview = props.chatApprovalPreviews?.[`${device.deviceId}\u0000${chat.chatId}`]
-    const approvalSummary = preview !== undefined ? formatChatApprovalSummary(preview) : ''
-    const highRisk = preview !== undefined && classifyApprovalRisk(preview) === 'high'
-    const canInline =
-      canWrite && props.onQuickApproveChat !== undefined && device.status === 'online'
-    const allowQuickOnce = canInline && preview?.kind === 'approval' && !highRisk
-    const dirLabel = projectLabel || chat.cwd.split(/[\\/]/).filter(Boolean).pop() || chat.cwd
-    const openDetail = (): void => navigateOpenChat(device.deviceId, chat)
-    const onLongPress = quoteTask(device, chat)
+  const renderCard = (entry: MobileUrgentInboxItem): ReactNode => (
+    <MobileUrgentInboxItemCard
+      key={entry.id}
+      entry={entry}
+      {...(props.chatApprovalPreviews !== undefined
+        ? { chatApprovalPreviews: props.chatApprovalPreviews }
+        : {})}
+      {...(props.confirmationsByAttentionId !== undefined
+        ? { confirmationsByAttentionId: props.confirmationsByAttentionId }
+        : {})}
+      canWrite={canWrite}
+      busyActionId={busyActionId}
+      now={props.now}
+      onRunInlineAction={runInlineAction}
+      onOpenChat={navigateOpenChat}
+      onQuoteTask={quoteTask}
+      onOpenHostAttention={navigateOpenHostAttention}
+      canOpenBot={props.onOpenBot !== undefined}
+      canOpenHost={props.onOpenHost !== undefined}
+      {...(props.onConfirmHostRecommended !== undefined
+        ? { onConfirmHostRecommended: props.onConfirmHostRecommended }
+        : {})}
+      {...(props.onApproveJoinRequest !== undefined
+        ? { onApproveJoinRequest: props.onApproveJoinRequest }
+        : {})}
+      {...(props.onRejectJoinRequest !== undefined
+        ? { onRejectJoinRequest: props.onRejectJoinRequest }
+        : {})}
+      {...(props.onQuickApproveChat !== undefined
+        ? { onQuickApproveChat: props.onQuickApproveChat }
+        : {})}
+    />
+  )
 
-    return (
-      <LongPressSurface
-        key={key}
-        role="button"
-        tabIndex={0}
-        className="m-card urgent"
-        dataTestId={`mobile-urgent-chat-${chat.chatId}`}
-        {...(onLongPress !== undefined ? { onLongPress } : {})}
-        onClick={openDetail}
-        onKeyDown={onCardKeyDown(openDetail)}
-      >
-        <div className="m-card-row">
-          <StatusDot tone="warn" />
-          <span className="m-card-title">{chatDisplayTitle(chat)}</span>
-          {highRisk ? (
-            <span className="m-badge" data-testid={`mobile-approval-high-risk-${chat.chatId}`}>
-              {RISK_LABEL.high}
-            </span>
-          ) : null}
-          <span className="muted" style={{ fontSize: 11 }}>
-            {relativeTime(chat.updatedAt, props.now)}
-          </span>
-        </div>
-        <div className="m-card-meta">
-          <span>{device.hostname}</span>
-          <span>·</span>
-          <span>{dirLabel}</span>
-          <span>·</span>
-          <span>{chat.engine}</span>
-        </div>
-        <div className="m-urgent-banner">
-          等待审批 ({Math.max(1, chat.pendingApprovals ?? 0)}) ·{' '}
-          {highRisk
-            ? '高风险命令禁止原地盲批，请进入详情确认'
-            : allowQuickOnce
-              ? '可原地快审或点击查看详情'
-              : '点击查看详情后确认'}
-        </div>
-        {approvalSummary !== '' ? (
-          <div
-            className="small muted"
-            style={{
-              marginTop: 2,
-              fontFamily: 'var(--mono, monospace)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-            title={approvalSummary}
-            data-testid={`mobile-approval-summary-${chat.chatId}`}
-          >
-            {approvalSummary}
-          </div>
-        ) : null}
-        {canInline ? (
-          <div
-            className="m-inline-actions"
-            onClick={e => e.stopPropagation()}
-            onKeyDown={e => e.stopPropagation()}
-          >
-            {allowQuickOnce ? (
-              <Button
-                variant="primary"
-                size="sm"
-                data-testid={`mobile-inline-approve-chat-${chat.chatId}`}
-                loading={busyActionId === `chat:once:${chat.chatId}`}
-                disabled={busyActionId !== null}
-                onClick={() =>
-                  void runInlineAction(
-                    `chat:once:${chat.chatId}`,
-                    () => props.onQuickApproveChat!(device.deviceId, chat, 'once'),
-                    key,
-                  )
-                }
-              >
-                允许本次
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                data-testid={`mobile-inline-open-detail-${chat.chatId}`}
-                onClick={openDetail}
-              >
-                进入详情确认
-              </Button>
-            )}
-            {preview?.kind === 'approval' ? (
-              <Button
-                size="sm"
-                data-testid={`mobile-inline-reject-chat-${chat.chatId}`}
-                loading={busyActionId === `chat:reject:${chat.chatId}`}
-                disabled={busyActionId !== null}
-                onClick={() =>
-                  void runInlineAction(
-                    `chat:reject:${chat.chatId}`,
-                    () => props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
-                    key,
-                  )
-                }
-              >
-                拒绝
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-      </LongPressSurface>
-    )
-  }
-
-  const sheetTitle =
-    summary.badgeCount > 0
-      ? `全局急件 (${summary.badgeCount})`
-      : summary.items.length > 0
-        ? `全局急件 (${summary.items.length})`
-        : '全局急件'
+  const sheetTitle = summary.badgeCount > 0 ? `全局急件 (${summary.badgeCount})` : '全局急件'
 
   return (
     <MobileBottomSheet
@@ -308,7 +194,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
             data-testid="mobile-urgent-filter-all"
             onClick={() => setFilter('all')}
           >
-            全部急件 ({summary.items.length})
+            全部急件 ({summary.blockingItems.length})
           </button>
           <button
             type="button"
@@ -316,7 +202,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
             data-testid="mobile-urgent-filter-approvals"
             onClick={() => setFilter('approvals')}
           >
-            待审批与确认 ({summary.approvalsCount})
+            待审批与确认 ({summary.blockingApprovalsCount})
           </button>
           <button
             type="button"
@@ -324,12 +210,12 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
             data-testid="mobile-urgent-filter-alerts"
             onClick={() => setFilter('alerts')}
           >
-            异常与方案 ({summary.alertsCount})
+            异常与方案 ({summary.blockingAlertsCount})
           </button>
         </div>
       ) : null}
 
-      {visibleItems.length === 0 ? (
+      {summary.items.length === 0 ? (
         <div
           className="muted small"
           style={{ textAlign: 'center', marginTop: 48, lineHeight: 1.7 }}
@@ -341,293 +227,49 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
           <div>所有待审批、入域核验与异常任务会第一时间汇总于此</div>
         </div>
       ) : (
-        <div data-testid="mobile-urgent-inbox-list">
-          {visibleItems.map(entry => {
-            if (entry.kind === 'orphan_approval') {
-              return renderApprovalChatCard(entry.id, entry.device, entry.chat)
-            }
-
-            if (entry.kind === 'chat') {
-              const { item, attentionKind, autoFixingCi } = entry
-              if (attentionKind === 'waiting') {
-                return renderApprovalChatCard(entry.id, item.device, item.chat, item.projectName)
-              }
-              const openAlert = (): void => navigateOpenChat(item.device.deviceId, item.chat)
-              const onLongPressAlert = quoteTask(item.device, item.chat)
-              return (
-                <LongPressSurface
-                  key={entry.id}
-                  role="button"
-                  tabIndex={0}
-                  className={`m-card${autoFixingCi ? '' : ' urgent'}`}
-                  dataTestId={`mobile-urgent-alert-${item.chat.chatId}`}
-                  {...(onLongPressAlert !== undefined ? { onLongPress: onLongPressAlert } : {})}
-                  onClick={openAlert}
-                  onKeyDown={onCardKeyDown(openAlert)}
-                >
-                  <div className="m-card-row">
-                    <StatusDot tone={autoFixingCi ? 'off' : 'warn'} />
-                    <span className="m-card-title">{chatDisplayTitle(item.chat)}</span>
-                    <span
-                      className={`m-badge${autoFixingCi ? ' subtle' : ''}`}
-                      data-testid={`mobile-urgent-alert-badge-${item.chat.chatId}`}
-                    >
-                      {urgentAlertBadgeLabel(attentionKind, autoFixingCi)}
-                    </span>
-                  </div>
-                  <div className="m-card-meta">
-                    <span>{item.device.hostname}</span>
-                    <span>·</span>
-                    <span>{item.projectName}</span>
-                    <span>·</span>
-                    <span>{relativeTime(item.chat.updatedAt, props.now)}</span>
-                  </div>
-                </LongPressSurface>
-              )
-            }
-
-            if (entry.kind === 'host_attention') {
-              const { attention } = entry
-              const total = attention.pendingDecisionsCount + attention.unconfirmedTasksCount
-              const batch = classifyHostAttentionBatchAction(
-                props.confirmationsByAttentionId?.[attention.id],
-              )
-              const canDirectConfirm =
-                canWrite && batch.explicit.length > 0 && props.onConfirmHostRecommended !== undefined
-              const canPrefillOnly =
-                !canDirectConfirm &&
-                batch.prefill.length > 0 &&
-                attention.sourceKind === 'bot' &&
-                props.onOpenBot !== undefined
-              const clickable =
-                (attention.sourceKind === 'bot' && props.onOpenBot !== undefined) ||
-                (attention.sourceKind === 'host' && props.onOpenHost !== undefined)
-              const openHost = (): void => navigateOpenHostAttention(attention)
-
-              return (
+        <>
+          {summary.blockingItems.length > 0 ? (
+            <div data-testid="mobile-urgent-inbox-list">
+              {visibleBlockingItems.length === 0 ? (
                 <div
-                  key={entry.id}
-                  role={clickable ? 'button' : undefined}
-                  tabIndex={clickable ? 0 : undefined}
-                  className={`m-card${entry.isBlocking ? ' urgent' : ''}`}
-                  data-testid={`mobile-attention-host-${attention.id}`}
-                  onClick={clickable ? openHost : undefined}
-                  onKeyDown={clickable ? onCardKeyDown(openHost) : undefined}
+                  className="muted small"
+                  style={{ textAlign: 'center', padding: '24px 0' }}
+                  data-testid="mobile-urgent-filter-empty"
                 >
-                  <div className="m-card-row">
-                    <StatusDot tone={entry.isBlocking ? 'warn' : 'off'} />
-                    <span className="m-card-title">{attention.label}</span>
-                    <span className={`m-badge${entry.isBlocking ? '' : ' subtle'}`}>{total}</span>
-                  </div>
-                  <div className="m-card-meta">
-                    <span>{attention.sourceKind === 'bot' ? '场景助手' : 'Host Agent'}</span>
-                    <span>·</span>
-                    <span>{attention.pendingDecisionsCount} 项待拍板</span>
-                    {attention.unconfirmedTasksCount > 0 ? (
-                      <>
-                        <span>·</span>
-                        <span>{attention.unconfirmedTasksCount} 项待确认</span>
-                      </>
-                    ) : null}
-                    {clickable ? (
-                      <>
-                        <span>·</span>
-                        <span>点击进入处理</span>
-                      </>
-                    ) : null}
-                  </div>
-                  {batch.blockedCount > 0 && !canDirectConfirm ? (
-                    <div
-                      className="muted small"
-                      data-testid={`mobile-attention-blocked-${attention.id}`}
-                    >
-                      含高危或污点待确认项，禁止盲发，请点击进详情审阅
-                    </div>
-                  ) : null}
-                  {canDirectConfirm || canPrefillOnly ? (
-                    <div
-                      className="m-inline-actions"
-                      onClick={e => e.stopPropagation()}
-                      onKeyDown={e => e.stopPropagation()}
-                    >
-                      {canDirectConfirm ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          data-testid={`mobile-inline-confirm-recommended-${attention.id}`}
-                          loading={busyActionId === `host:confirm:${attention.id}`}
-                          disabled={busyActionId !== null}
-                          onClick={() =>
-                            void runInlineAction(
-                              `host:confirm:${attention.id}`,
-                              () => props.onConfirmHostRecommended!(attention, batch.explicit),
-                              batch.blockedCount === 0 && batch.prefill.length === 0
-                                ? entry.id
-                                : undefined,
-                            )
-                          }
-                        >
-                          ✓ 全部按推荐确认
-                          {batch.explicit.length > 1 ? ` (${batch.explicit.length})` : ''}
-                        </Button>
-                      ) : null}
-                      {canPrefillOnly ? (
-                        <Button
-                          size="sm"
-                          data-testid={`mobile-inline-prefill-confirm-${attention.id}`}
-                          disabled={busyActionId !== null}
-                          onClick={() =>
-                            navigateOpenHostAttention(attention, batch.prefill[0]?.action.prompt)
-                          }
-                        >
-                          预填：全部按推荐确认
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  当前分类暂无阻塞急件
                 </div>
-              )
-            }
+              ) : (
+                visibleBlockingItems.map(renderCard)
+              )}
+            </div>
+          ) : null}
 
-            if (entry.kind === 'join_request') {
-              const req = entry.request
-              return (
-                <div
-                  key={entry.id}
-                  className="m-card urgent"
-                  data-testid={`mobile-attention-join-${req.requestId}`}
-                >
-                  <div className="m-card-row">
-                    <StatusDot tone="warn" />
-                    <span className="m-card-title">入域审批 · {req.hostname}</span>
-                    <code style={{ fontSize: 11 }}>{req.sasCode}</code>
-                  </div>
-                  <div className="m-card-meta">
-                    <span>
-                      {req.os}/{req.arch}
-                    </span>
-                    <span>·</span>
-                    <span>核对 6 位确认码后可原地审批</span>
-                  </div>
-                  {canWrite &&
-                  (props.onApproveJoinRequest !== undefined ||
-                    props.onRejectJoinRequest !== undefined) ? (
-                    <div className="m-inline-actions">
-                      {props.onApproveJoinRequest !== undefined ? (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          data-testid={`mobile-inline-approve-join-${req.requestId}`}
-                          loading={busyActionId === `join:ok:${req.requestId}`}
-                          disabled={busyActionId !== null}
-                          onClick={() =>
-                            void runInlineAction(
-                              `join:ok:${req.requestId}`,
-                              () => props.onApproveJoinRequest!(req.requestId, req.hostname),
-                              entry.id,
-                            )
-                          }
-                        >
-                          批准入域
-                        </Button>
-                      ) : null}
-                      {props.onRejectJoinRequest !== undefined ? (
-                        <Button
-                          size="sm"
-                          data-testid={`mobile-inline-reject-join-${req.requestId}`}
-                          loading={busyActionId === `join:no:${req.requestId}`}
-                          disabled={busyActionId !== null}
-                          onClick={() =>
-                            void runInlineAction(
-                              `join:no:${req.requestId}`,
-                              () => props.onRejectJoinRequest!(req.requestId, req.hostname),
-                              entry.id,
-                            )
-                          }
-                        >
-                          拒绝
-                        </Button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              )
-            }
-
-            if (entry.kind === 'plan_approval') {
-              const { item, severity } = entry
-              const highRisk = severity === 'critical' || severity === 'high'
-              const openPlan = (): void => navigateOpenChat(item.device.deviceId, item.chat)
-              const onLongPressPlan = quoteTask(item.device, item.chat)
-              return (
-                <LongPressSurface
-                  key={entry.id}
-                  role="button"
-                  tabIndex={0}
-                  className={`m-card${highRisk ? ' urgent' : ''}`}
-                  dataTestId={`mobile-attention-plan-${item.chat.chatId}`}
-                  {...(onLongPressPlan !== undefined ? { onLongPress: onLongPressPlan } : {})}
-                  onClick={openPlan}
-                  onKeyDown={onCardKeyDown(openPlan)}
-                >
-                  <div className="m-card-row">
-                    <StatusDot tone={highRisk ? 'warn' : 'off'} />
-                    <span className="m-card-title">{chatDisplayTitle(item.chat)}</span>
-                    <span className="muted" style={{ fontSize: 11 }}>
-                      方案待审·{severity}
-                    </span>
-                  </div>
-                  <div className="m-card-meta">
-                    <span>{item.projectName}</span>
-                    {item.chat.findingMeta !== undefined ? (
-                      <>
-                        <span>·</span>
-                        <span>{item.chat.findingMeta.category}</span>
-                      </>
-                    ) : null}
-                    <span>·</span>
-                    <span>点击进详情审阅</span>
-                  </div>
-                </LongPressSurface>
-              )
-            }
-
-            const { device, chat } = entry
-            const openStalled = (): void => navigateOpenChat(device.deviceId, chat)
-            const onLongPressStalled = quoteTask(device, chat)
-            return (
-              <LongPressSurface
-                key={entry.id}
-                role="button"
-                tabIndex={0}
-                className="m-card"
-                dataTestId={`mobile-urgent-stalled-${chat.chatId}`}
-                {...(onLongPressStalled !== undefined ? { onLongPress: onLongPressStalled } : {})}
-                onClick={openStalled}
-                onKeyDown={onCardKeyDown(openStalled)}
+          {summary.softItems.length > 0 ? (
+            <section
+              data-testid="mobile-urgent-soft-section"
+              style={summary.blockingItems.length > 0 ? { marginTop: 12 } : undefined}
+            >
+              <button
+                type="button"
+                className="m-collapse-bar m-collapse-bar-sub"
+                aria-expanded={softExpanded}
+                data-testid="mobile-urgent-soft-toggle"
+                onClick={() => setSoftExpanded(prev => !prev)}
+                style={{ marginBottom: softExpanded ? 10 : 0 }}
               >
-                <div className="m-card-row">
-                  <StatusDot tone="warn" />
-                  <span className="m-card-title">{chatDisplayTitle(chat)}</span>
-                  <span
-                    className="m-badge subtle"
-                    title={formatStallTooltip(chat, props.now)}
-                    data-testid={`mobile-urgent-stalled-badge-${chat.chatId}`}
-                  >
-                    ⚡ {formatStallBadgeLabel(chat, props.now)}
-                  </span>
-                </div>
-                <div className="m-card-meta">
-                  <span>{device.hostname}</span>
-                  <span>·</span>
-                  <span>{chat.cwd.split(/[\\/]/).filter(Boolean).pop() || chat.cwd}</span>
-                  <span>·</span>
-                  <span>点击介入查看</span>
-                </div>
-              </LongPressSurface>
-            )
-          })}
-        </div>
+                <span className="m-collapse-bar-text">
+                  柔和提醒 / 稍后处理 ({summary.softItems.length})
+                </span>
+                <span className="m-collapse-bar-chevron" aria-hidden="true">
+                  {softExpanded ? '▾' : '▸'}
+                </span>
+              </button>
+              {softExpanded ? (
+                <div data-testid="mobile-urgent-soft-list">{summary.softItems.map(renderCard)}</div>
+              ) : null}
+            </section>
+          ) : null}
+        </>
       )}
     </MobileBottomSheet>
   )
