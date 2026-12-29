@@ -986,7 +986,129 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     // badgeCount = ci_failed(1) + orphan_approval(crossNodeChat, 1) = 2；fixing_ci + stalled_task 归入 softCount(2)
     expect(urgent.badgeCount).toBe(2)
     expect(urgent.softCount).toBe(2)
+    expect(urgent.blockingItems).toHaveLength(2)
+    expect(urgent.softItems).toHaveLength(2)
+    expect(urgent.blockingApprovalsCount).toBe(1)
+    expect(urgent.blockingAlertsCount).toBe(1)
     expect(urgent.items.map(i => i.kind)).toEqual(['orphan_approval', 'chat', 'chat', 'stalled_task'])
+  })
+
+  it('MobileUrgentInboxSheet 严格按 4A 口径区分阻塞急件与柔和提醒，消除标题与 Tab 计数不一致', () => {
+    const mkChat = (id: string, overrides?: Partial<ChatSummary>): ChatSummary => ({
+      chatId: id,
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      title: `任务 ${id}`,
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:05:00Z',
+      ...overrides,
+    })
+    const mkAttention = (
+      chat: ChatSummary,
+      attentionKind: 'mission_attention' | 'waiting',
+      priority: number,
+    ): UnifiedAttentionItem => ({
+      kind: 'chat',
+      id: `chat:${chat.chatId}`,
+      priority,
+      updatedAtMs: 2000,
+      item: {
+        hotkeyId: chat.chatId,
+        projectKey: 'dev-1:/repo',
+        projectName: 'starhive',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: DEV,
+        offline: false,
+        chat,
+        bucket: 'attention',
+        attentionKind,
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    })
+
+    const stalledChat = mkChat('c-stalled-54m', {
+      turnState: 'running',
+      stallLevel: 'warn',
+      stalledSince: '2026-12-10T00:00:00Z',
+    })
+    const missions = ['m-1', 'm-2', 'm-3'].map(id =>
+      mkAttention(mkChat(id), 'mission_attention', 3),
+    )
+
+    // 场景 1（现场复现）：3 条 paused Mission + 1 条已静默任务 → 标题为「全局急件 (3)」，不冗余显示筛选栏，静默任务独立归入柔和提醒分区
+    const { rerender } = render(
+      <MobileUrgentInboxSheet
+        open={true}
+        devices={[DEV]}
+        chatsByDevice={{ 'dev-1': [stalledChat] }}
+        attentionItems={missions}
+        now={Date.parse('2026-12-10T00:54:00Z')}
+        onClose={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    )
+    const sheet = screen.getByTestId('mobile-urgent-inbox-sheet')
+    expect(sheet).toHaveAttribute('aria-label', '全局急件 (3)')
+    expect(screen.queryByTestId('mobile-urgent-filter-all')).toBeNull()
+    expect(screen.getByTestId('mobile-urgent-inbox-list').querySelectorAll('.m-card')).toHaveLength(3)
+    const softSection = screen.getByTestId('mobile-urgent-soft-section')
+    expect(softSection).toHaveTextContent('柔和提醒 / 稍后处理 (1)')
+    expect(screen.getByTestId('mobile-urgent-stalled-c-stalled-54m')).toBeInTheDocument()
+
+    // 柔和提醒分区支持折叠/展开
+    fireEvent.click(screen.getByTestId('mobile-urgent-soft-toggle'))
+    expect(screen.queryByTestId('mobile-urgent-soft-list')).toBeNull()
+    fireEvent.click(screen.getByTestId('mobile-urgent-soft-toggle'))
+    expect(screen.getByTestId('mobile-urgent-soft-list')).toBeInTheDocument()
+
+    // 场景 2（筛选栏开启）：4 条阻塞急件（2 待审批 + 2 Mission）+ 1 条静默任务 → 标题与 Tab 严格均为 4 = 2 + 2
+    const approvals = ['a-1', 'a-2'].map(id =>
+      mkAttention(mkChat(id, { pendingApprovals: 1 }), 'waiting', 0),
+    )
+    rerender(
+      <MobileUrgentInboxSheet
+        open={true}
+        devices={[DEV]}
+        chatsByDevice={{ 'dev-1': [stalledChat] }}
+        attentionItems={[...approvals, ...missions.slice(0, 2)]}
+        now={Date.parse('2026-12-10T00:54:00Z')}
+        onClose={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('mobile-urgent-inbox-sheet')).toHaveAttribute('aria-label', '全局急件 (4)')
+    expect(screen.getByTestId('mobile-urgent-filter-all')).toHaveTextContent('全部急件 (4)')
+    expect(screen.getByTestId('mobile-urgent-filter-approvals')).toHaveTextContent('待审批与确认 (2)')
+    expect(screen.getByTestId('mobile-urgent-filter-alerts')).toHaveTextContent('异常与方案 (2)')
+    expect(screen.getByTestId('mobile-urgent-soft-toggle')).toHaveTextContent('柔和提醒 / 稍后处理 (1)')
+
+    fireEvent.click(screen.getByTestId('mobile-urgent-filter-approvals'))
+    expect(screen.getByTestId('mobile-urgent-inbox-list').querySelectorAll('.m-card')).toHaveLength(2)
+
+    // 场景 3（纯柔和态）：0 阻塞 + 1 柔和 → 标题为「全局急件」（不回退显示 (1)），不显示空态遮挡，直接展示柔和分区
+    rerender(
+      <MobileUrgentInboxSheet
+        open={true}
+        devices={[DEV]}
+        chatsByDevice={{ 'dev-1': [stalledChat] }}
+        attentionItems={[]}
+        now={Date.parse('2026-12-10T00:54:00Z')}
+        onClose={vi.fn()}
+        onOpenChat={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('mobile-urgent-inbox-sheet')).toHaveAttribute('aria-label', '全局急件')
+    expect(screen.queryByTestId('mobile-urgent-inbox-empty')).toBeNull()
+    expect(screen.queryByTestId('mobile-urgent-inbox-list')).toBeNull()
+    expect(screen.getByTestId('mobile-urgent-soft-section')).toHaveTextContent('柔和提醒 / 稍后处理 (1)')
+    expect(screen.getByTestId('mobile-urgent-stalled-c-stalled-54m')).toBeInTheDocument()
   })
 
   it('AC-3: MobileChatPage 渲染用户带图/纯图缩略图、点击弹出并关闭全屏 Lightbox，且 MarkdownView 传入 loadImage', async () => {

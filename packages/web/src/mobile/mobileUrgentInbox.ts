@@ -2,7 +2,6 @@ import type { ChatSummary, DeviceSummary, TaskFindingSeverity } from '@starhive/
 
 import { isStallWarning } from '../components/chat/stallFormat'
 import {
-  countBadgeAttentionItems,
   isAutoFixingCi,
   isBadgeAttentionItem,
   type InboxHostAttentionItem,
@@ -56,10 +55,14 @@ export type MobileUrgentInboxItem =
 
 export interface MobileUrgentInboxSummary {
   items: MobileUrgentInboxItem[]
+  blockingItems: MobileUrgentInboxItem[]
+  softItems: MobileUrgentInboxItem[]
   badgeCount: number
   softCount: number
   approvalsCount: number
   alertsCount: number
+  blockingApprovalsCount: number
+  blockingAlertsCount: number
 }
 
 function parseIsoMs(iso: string | undefined): number {
@@ -102,11 +105,9 @@ export function buildMobileUrgentInbox(params: {
   const devMap = new Map(devices.map(d => [d.deviceId, d]))
   const seenChatCoords = new Set<string>()
   const items: MobileUrgentInboxItem[] = []
-  const visibleUnified: UnifiedAttentionItem[] = []
 
   for (const entry of unifiedAttention ?? []) {
     if (dismissedIds?.has(entry.id)) continue
-    visibleUnified.push(entry)
     const isBlocking = isBadgeAttentionItem(entry)
 
     if (entry.kind === 'chat') {
@@ -172,7 +173,6 @@ export function buildMobileUrgentInbox(params: {
     }
   }
 
-  let orphanApprovalCount = 0
   for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
     const device = devMap.get(deviceId) ?? fallbackDeviceFor(deviceId)
     for (const chat of chats) {
@@ -184,7 +184,6 @@ export function buildMobileUrgentInbox(params: {
         const id = `orphan_approval:${deviceId}\u0000${chat.chatId}`
         if (dismissedIds?.has(id)) continue
         seenChatCoords.add(coord)
-        orphanApprovalCount += 1
         items.push({
           kind: 'orphan_approval',
           id,
@@ -222,26 +221,34 @@ export function buildMobileUrgentInbox(params: {
     return a.id.localeCompare(b.id)
   })
 
-  const badgeCount =
-    unifiedAttention !== undefined
-      ? countBadgeAttentionItems(visibleUnified) + orphanApprovalCount
-      : orphanApprovalCount
-
-  let softCount = 0
+  const blockingItems: MobileUrgentInboxItem[] = []
+  const softItems: MobileUrgentInboxItem[] = []
   let approvalsCount = 0
   let alertsCount = 0
+  let blockingApprovalsCount = 0
+  let blockingAlertsCount = 0
   for (const item of items) {
-    if (!item.isBlocking) softCount += 1
+    if (item.isBlocking) {
+      blockingItems.push(item)
+      if (item.category === 'approvals') blockingApprovalsCount += 1
+      else blockingAlertsCount += 1
+    } else {
+      softItems.push(item)
+    }
     if (item.category === 'approvals') approvalsCount += 1
     else alertsCount += 1
   }
 
   return {
     items,
-    badgeCount,
-    softCount,
+    blockingItems,
+    softItems,
+    badgeCount: blockingItems.length,
+    softCount: softItems.length,
     approvalsCount,
     alertsCount,
+    blockingApprovalsCount,
+    blockingAlertsCount,
   }
 }
 
