@@ -45,11 +45,7 @@ export interface AddDeviceDialogProps {
   createClientInvite?: () => Promise<WorkspaceInviteResponse>
   /** 二维码弹窗期间轮询待审批入域申请，检测到新申请后原地切换为 SAS 核对审批卡。 */
   pollPendingRequests?: () => Promise<WorkspacePendingJoinRequest[]>
-  onApproveJoinRequest?: (
-    requestId: string,
-    role: 'trusted' | 'untrusted',
-    hostname: string,
-  ) => Promise<void>
+  onApproveJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   isRoot?: boolean
   /** 跳转到「设置 → 工作区成员」审批待处理申请。 */
@@ -286,7 +282,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       onClick={() => {
                         setJoinActionBusy(true)
                         void props
-                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'untrusted', pendingJoinReq.hostname)
+                          .onApproveJoinRequest?.(pendingJoinReq.requestId, pendingJoinReq.hostname)
                           .then(() => {
                             setPendingJoinReq(null)
                             props.onClose()
@@ -295,25 +291,6 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       }}
                     >
                       批准入域
-                    </button>
-                  ) : null}
-                  {props.isRoot && props.onApproveJoinRequest !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={joinActionBusy}
-                      onClick={() => {
-                        setJoinActionBusy(true)
-                        void props
-                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'trusted', pendingJoinReq.hostname)
-                          .then(() => {
-                            setPendingJoinReq(null)
-                            props.onClose()
-                          })
-                          .finally(() => setJoinActionBusy(false))
-                      }}
-                    >
-                      批准为 Trusted
                     </button>
                   ) : null}
                   {props.onRejectJoinRequest !== undefined ? (

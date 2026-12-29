@@ -64,14 +64,14 @@ function setupThreeNodeCluster() {
     deviceId: wslId.deviceId,
     signPubKey: wslId.sign.pubKey,
     boxPubKey: wslId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'ivo-wsl',
   })
   rootWs.approveDevice({
     deviceId: nasId.deviceId,
     signPubKey: nasId.sign.pubKey,
     boxPubKey: nasId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'nas-box',
   })
 
@@ -147,7 +147,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       deviceId: wslId.deviceId,
       signPubKey: wslId.sign.pubKey,
       boxPubKey: wslId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'ivo-wsl',
     })
     WorkspaceRuntime.importSnapshot({

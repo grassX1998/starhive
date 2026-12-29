@@ -837,7 +837,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const pairingKt = readFileSync(join(kotlinDir, 'PairingClient.kt'), 'utf8')
     expect(pairingKt).toContain('starhive-pair-v2:')
-    expect(pairingKt).toContain('starhive-pair-v1:')
+    expect(pairingKt).not.toContain('starhive-pair-v1:')
     expect(pairingKt).toContain('正在接入集群网络…')
     expect(pairingKt).toContain('tsnetWarmupExecutor')
 

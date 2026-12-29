@@ -178,7 +178,7 @@ describe('LocalControlServer Named Pipe token authentication', () => {
     const res = await sendControlCommand<{ deviceId: string; outPath: string }>(
       root,
       'workspace.exportMember',
-      { deviceId: 'dev-live-member', label: 'Live Member', role: 'untrusted', outPath },
+      { deviceId: 'dev-live-member', label: 'Live Member', role: 'member', outPath },
     )
     expect(res.deviceId).toBe('dev-live-member')
     expect(existsSync(outPath)).toBe(true)

@@ -155,7 +155,7 @@ function verifyAndDecodeQrMatrix(
 }
 
 describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', () => {
-  it('encodes V1 short text and V12 long starhive-pair-v1 token into ISO-valid QR matrices that decode back identically', () => {
+  it('encodes V1 short text and V12 long starhive-pair-v2 token into ISO-valid QR matrices that decode back identically', () => {
     // V1 short payload
     const shortText = 'starhive-v1'
     const shortMatrix = encodeQrMatrix(shortText)
@@ -163,7 +163,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(verifyAndDecodeQrMatrix(shortMatrix, [], [[1, 19]])).toBe(shortText)
 
     // V12 long pairing token (~340 bytes -> exercises alignment on row 6 / col 6 + version info + 4-block interleaving)
-    const sampleToken = `starhive-pair-v1:${'AbCdEf0123456789-_'.repeat(18)}`
+    const sampleToken = `starhive-pair-v2:${'AbCdEf0123456789-_'.repeat(18)}`
     const matrix = encodeQrMatrix(sampleToken)
     expect(matrix.size).toBe(65) // Version 12: 12*4 + 17 = 65
     expect(
@@ -182,7 +182,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(svg.path).toContain('M')
 
     // V20 extra-long multi-endpoint pairing token (~800 bytes) must also encode and decode cleanly
-    const longToken = `starhive-pair-v1:${'AbCdEf0123456789-_'.repeat(44)}`
+    const longToken = `starhive-pair-v2:${'AbCdEf0123456789-_'.repeat(44)}`
     const v20Matrix = encodeQrMatrix(longToken)
     expect(v20Matrix.size).toBe(97) // Version 20: 20*4 + 17 = 97
     expect(
@@ -222,8 +222,9 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const scanQrCode = vi
       .fn<() => Promise<{ text: string } | null>>()
       .mockResolvedValueOnce({ text: 'https://example.com/unrelated' })
+      .mockResolvedValueOnce({ text: 'starhive-pair-v1:eyJ2IjoxfQ' })
       .mockRejectedValueOnce(new Error('需要相机权限才能扫描二维码'))
-      .mockResolvedValueOnce({ text: '  STARHIVE-PAIR-V1:eyJ2Ijox\nfQ  ' })
+      .mockResolvedValueOnce({ text: '  STARHIVE-PAIR-V2:eyJ2Ijoy\nfQ  ' })
 
     const win = window as unknown as { __STARHIVE_ANDROID__?: Record<string, unknown> }
     const prevAndroid = win.__STARHIVE_ANDROID__
@@ -247,15 +248,20 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       expect((screen.getByLabelText('配对令牌') as HTMLTextAreaElement).value).toBe('')
       expect(startDesktopPairing).not.toHaveBeenCalled()
 
-      // 2. Camera permission rejection surfaces error message
+      // 2. Legacy v1 QR token is rejected
+      fireEvent.click(scanBtn)
+      expect(await screen.findByRole('alert')).toHaveTextContent('未识别到有效的 Starhive 配对二维码')
+      expect(startDesktopPairing).not.toHaveBeenCalled()
+
+      // 3. Camera permission rejection surfaces error message
       fireEvent.click(scanBtn)
       expect(await screen.findByRole('alert')).toHaveTextContent('需要相机权限才能扫描二维码')
 
-      // 3. Valid QR token with whitespace/uppercase prefix normalizes and submits
+      // 4. Valid v2 QR token with whitespace/uppercase prefix normalizes and submits
       fireEvent.click(scanBtn)
       await waitFor(() => {
         expect(startDesktopPairing).toHaveBeenCalledWith({
-          pairingToken: 'starhive-pair-v1:eyJ2IjoxfQ',
+          pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
         })
       })
     } finally {
@@ -340,13 +346,13 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
     expect(screen.getByTestId('onboarding-stepper')).toBeInTheDocument()
     const textarea = await screen.findByLabelText('配对令牌')
-    fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
+    fireEvent.change(textarea, { target: { value: 'starhive-pair-v2:eyJ2IjoyfQ' } })
     fireEvent.click(screen.getByRole('button', { name: '提交配对申请' }))
 
     const sasEl = await screen.findByTestId('sas-code-display')
     expect(sasEl.textContent).toBe('482 910')
     expect(startDesktopPairing).toHaveBeenCalledWith({
-      pairingToken: 'starhive-pair-v1:eyJ2IjoxfQ',
+      pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
     })
 
     fireEvent.click(screen.getByRole('button', { name: '取消配对' }))
@@ -368,7 +374,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     const textarea = await screen.findByLabelText('配对令牌')
     expect(textarea.style.resize).toBe('none')
     expect(textarea.style.boxSizing).toBe('border-box')
-    fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
+    fireEvent.change(textarea, { target: { value: 'starhive-pair-v2:eyJ2IjoyfQ' } })
     fireEvent.click(screen.getByRole('button', { name: '提交配对申请' }))
 
     const alert = await screen.findByRole('alert')
@@ -413,7 +419,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       createWorkspaceInvite: vi.fn().mockResolvedValue({
         inviteCode: 'inv-1234',
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ3b3Jrc3BhY2VJZCI6IndzX3Byb2QifQ',
+        pairingToken: 'starhive-pair-v2:eyJ2IjoyLCJ3b3Jrc3BhY2VJZCI6IndzX3Byb2QifQ',
       }),
     } as unknown as ApiClient
 

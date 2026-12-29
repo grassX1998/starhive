@@ -104,8 +104,8 @@ export interface ApproveDeviceInput {
   deviceId: string
   signPubKey: string
   boxPubKey: string
-  /** 新成员统一写入 `'member'`（3 天滚动窗口内兼容历史 `'trusted' | 'untrusted'` 入参并自动归一化为 `'member'`）。 */
-  role?: 'member' | 'trusted' | 'untrusted'
+  /** 新成员统一写入 `'member'`。 */
+  role?: 'member'
   deviceKind?: DeviceKind
   label: string
   /** 授权给新设备解密的 secret key 列表（如 ['secret:model']）；缺省授权全部当前未删除 secrets。 */

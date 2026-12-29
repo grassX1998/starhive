@@ -132,7 +132,7 @@ export const onboardRemoteNodeRequestSchema = z
       .max(128)
       .regex(/^[a-zA-Z0-9._-]+$/, 'deviceId must contain only [a-zA-Z0-9._-]'),
     label: nonEmptyStringSchema.max(80),
-    role: z.enum(['member', 'untrusted', 'trusted']).default('member'),
+    role: z.literal('member').default('member'),
     joinScriptUrl: z.string().url().max(512).optional(),
     /** 仅测试/预演模式使用，跳过远端下载二进制，直接校验 bundle 传输与清理流程。 */
     dryRun: z.boolean().optional(),

@@ -213,7 +213,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'glu-worker',
     })
     WorkspaceRuntime.importSnapshot({
@@ -433,13 +433,23 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
     expect(pendingList).toHaveLength(1)
     expect(pendingList[0]!.sasCode).toMatch(/^\d{6}$/)
 
+    // 拒绝旧角色 trusted/untrusted 入参，防止 fail-open 静默提权
+    const legacyApproveRes = await httpsJson({
+      port: adminWebPort,
+      method: 'POST',
+      path: `/api/workspace/join-requests/${joinReq.data.requestId}/approve`,
+      cookie: adminCookie,
+      body: { role: 'untrusted', label: 'linux-gpu-box' },
+    })
+    expect(legacyApproveRes.status).toBe(400)
+
     // Root 节点批准入域
     const approveRes = await httpsJson({
       port: adminWebPort,
       method: 'POST',
       path: `/api/workspace/join-requests/${joinReq.data.requestId}/approve`,
       cookie: adminCookie,
-      body: { role: 'untrusted', label: 'linux-gpu-box' },
+      body: { role: 'member', label: 'linux-gpu-box' },
     })
     expect(approveRes.status).toBe(200)
     expect(approveRes.body.approved).toBe(true)

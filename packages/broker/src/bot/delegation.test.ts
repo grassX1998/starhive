@@ -82,7 +82,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       deviceId: nasId.deviceId,
       signPubKey: nasId.sign.pubKey,
       boxPubKey: nasId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'nas-box',
     })
     const registry = new WorkspaceBotRegistryService(ws)
@@ -171,7 +171,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       deviceId: nasId.deviceId,
       signPubKey: nasId.sign.pubKey,
       boxPubKey: nasId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'nas-box',
     })
     const registry = new WorkspaceBotRegistryService(ws)
@@ -403,7 +403,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       deviceId: edgeId.deviceId,
       signPubKey: edgeId.sign.pubKey,
       boxPubKey: edgeId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'edge-untrusted',
     })
     const trustedPeerId = generateDeviceIdentity('peer-trusted')
@@ -411,7 +411,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       deviceId: trustedPeerId.deviceId,
       signPubKey: trustedPeerId.sign.pubKey,
       boxPubKey: trustedPeerId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'peer-trusted',
     })
     const registry = new WorkspaceBotRegistryService(ws)

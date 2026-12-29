@@ -60,7 +60,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'trusted-node',
     })
 
@@ -69,7 +69,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: workerId.deviceId,
       signPubKey: workerId.sign.pubKey,
       boxPubKey: workerId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'intranet-worker',
     })
 
@@ -78,7 +78,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: legacyId.deviceId,
       signPubKey: legacyId.sign.pubKey,
       boxPubKey: legacyId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'legacy-node',
     })
 
@@ -87,7 +87,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: revokedId.deviceId,
       signPubKey: revokedId.sign.pubKey,
       boxPubKey: revokedId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'revoked-node',
     })
     await rootWs.revokeDevice('dev-revoked', 'test')
@@ -507,21 +507,21 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'node-trusted',
     })
     await rootWs.approveDevice({
       deviceId: member1Id.deviceId,
       signPubKey: member1Id.sign.pubKey,
       boxPubKey: member1Id.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'node-member-1',
     })
     await rootWs.approveDevice({
       deviceId: member2Id.deviceId,
       signPubKey: member2Id.sign.pubKey,
       boxPubKey: member2Id.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'node-member-2',
     })
 
