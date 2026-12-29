@@ -424,16 +424,19 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
 
     // 模拟轮次空闲后 OpenCode 异步推送 session.renamed -> adapter title
     adapters[0]!.emit({ type: 'title', title: '修复 OpenCode 标题同步' })
-    await waitFor(
-      () => (chatsChangedCount > changedBefore ? true : undefined),
+    const afterTitle = await waitFor(
+      async () => {
+        if (chatsChangedCount <= changedBefore) return undefined
+        const listed = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
+          chats: ChatSummary[]
+        }
+        const title = listed.chats.find(item => item.chatId === chatId)?.title
+        return title === '修复 OpenCode 标题同步' ? title : undefined
+      },
       5_000,
       'onChatsChanged after title',
     )
-
-    const after = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
-      chats: ChatSummary[]
-    }
-    expect(after.chats.find(item => item.chatId === chatId)?.title).toBe('修复 OpenCode 标题同步')
+    expect(afterTitle).toBe('修复 OpenCode 标题同步')
 
     // 已有标题时后续引擎 title 事件不覆盖
     adapters[0]!.emit({ type: 'title', title: '不应覆盖的新标题' })
