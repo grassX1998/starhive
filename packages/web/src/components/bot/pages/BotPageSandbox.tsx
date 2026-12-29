@@ -14,6 +14,14 @@ import {
 } from 'react'
 
 import { useActiveTheme, useResolvedScheme } from '../../../hooks/useScheme'
+import { getClientBridge } from '../../../lib/clientBridge'
+import {
+  isPageHidden,
+  subscribePageVisibility,
+  subscribeTrimMemory,
+} from '../../../lib/pageLifecycle'
+import { triggerBrowserDownload } from '../../editor/fileDownload'
+import { BotAssetPreviewOverlay, type BotAssetPreviewState } from './BotAssetPreviewOverlay'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import {
   BotPageErrorBoundary,
@@ -22,10 +30,14 @@ import {
   type SandboxErrorState,
 } from './BotPageFallback'
 import {
+  classifyAssetPreviewKind,
   createBotPageBridge,
   createChannelToken,
+  decodeBundleFileBytes,
+  resolveBundleAssetFile,
   type BotPageBridge,
   type BotPageConfirmRequest,
+  type BotPageSwipeEvent,
   type HostBridgeSnapshot,
   type PageRuntimeError,
 } from './pageBridge'
@@ -34,6 +46,9 @@ import styles from './pageHost.module.css'
 
 /** 默认 `starhive:ready` 握手超时时间（3 秒）。 */
 export const BOT_PAGE_READY_TIMEOUT_MS = 3_000
+
+/** 沙箱隐藏后自动回收 iframe 的默认宽限期（60 秒）。 */
+export const BOT_PAGE_HIDDEN_RECYCLE_MS = 60_000
 
 /** 严格沙箱权限：严禁 allow-same-origin / allow-top-navigation / allow-popups-to-escape-sandbox。 */
 export const BOT_PAGE_IFRAME_SANDBOX = 'allow-scripts allow-forms allow-modals'
@@ -52,8 +67,11 @@ export interface BotPageSandboxProps {
   onOpenExternal?: (url: string) => void
   onRollback?: () => Promise<void> | void
   onBackToOverview?: () => void
+  /** 移动端沙箱内右滑返回宿主轨道驱动回调；仅传入时注入轻量桥接脚本，桌面端零开销。 */
+  onSwipeBack?: (event: BotPageSwipeEvent) => void
   subscribeDataPush?: (listener: (key: string, data: BotUiReadDataResponse) => void) => () => void
   hidden?: boolean
+  hiddenRecycleMs?: number
   readyTimeoutMs?: number
   externalError?: string | null
 }
@@ -70,6 +88,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
     bundle,
     hostState,
     hidden = false,
+    hiddenRecycleMs = BOT_PAGE_HIDDEN_RECYCLE_MS,
     readyTimeoutMs = BOT_PAGE_READY_TIMEOUT_MS,
     externalError = null,
     subscribeDataPush,
@@ -93,11 +112,53 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
   const [ready, setReady] = useState(false)
   const [runtimeError, setRuntimeError] = useState<SandboxErrorState | null>(null)
   const [rollingBack, setRollingBack] = useState(false)
+  const [previewAsset, setPreviewAsset] = useState<BotAssetPreviewState | null>(null)
   const [confirmQueue, setConfirmQueue] = useState<PendingConfirmItem[]>([])
   const confirmQueueRef = useRef<PendingConfirmItem[]>([])
   confirmQueueRef.current = confirmQueue
+  const [pageHidden, setPageHidden] = useState(() => isPageHidden())
+  const [recycled, setRecycled] = useState(() => isPageHidden())
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
 
-  const channelToken = useMemo(() => createChannelToken(), [bundle.page.id, bundle.rev])
+  useEffect(() => {
+    const unsubVis = subscribePageVisibility(nextHidden => {
+      setPageHidden(nextHidden)
+      if (nextHidden) setRecycled(true)
+    })
+    const unsubTrim = subscribeTrimMemory(() => {
+      if (hiddenRef.current || isPageHidden()) {
+        setRecycled(true)
+      }
+    })
+    return () => {
+      unsubVis()
+      unsubTrim()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (pageHidden) {
+      setRecycled(true)
+      return
+    }
+    if (!hidden) {
+      setRecycled(prev => {
+        if (prev) setReloadNonce(n => n + 1)
+        return false
+      })
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setRecycled(true)
+    }, hiddenRecycleMs)
+    return () => window.clearTimeout(timer)
+  }, [hidden, pageHidden, hiddenRecycleMs])
+
+  const channelToken = useMemo(() => createChannelToken(), [bundle.page.id, bundle.rev, reloadNonce])
+
+  const enableSwipeBack = props.onSwipeBack !== undefined
 
   const compiled = useMemo(() => {
     try {
@@ -107,6 +168,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
           theme: initialThemeRef.current,
           scheme: initialSchemeRef.current,
           channelToken,
+          enableSwipeBack,
         }),
         error: null as SandboxErrorState | null,
       }
@@ -120,7 +182,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         },
       }
     }
-  }, [bundle, channelToken])
+  }, [bundle, channelToken, enableSwipeBack])
 
   const enqueueConfirm = useCallback((request: BotPageConfirmRequest): Promise<boolean> => {
     return new Promise<boolean>(resolve => {
@@ -137,10 +199,17 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
   }, [])
 
   useEffect(() => {
+    if (hidden) {
+      setPreviewAsset(null)
+    }
+  }, [hidden])
+
+  useEffect(() => {
     setReady(false)
     setRuntimeError(null)
+    setPreviewAsset(null)
 
-    if (compiled.result === null) return
+    if (recycled || compiled.result === null) return
 
     let isReady = false
     const timer = window.setTimeout(() => {
@@ -157,6 +226,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       channelToken,
       pageId: bundle.page.id,
       pageTitle: bundle.page.title,
+      bundle,
       handlers: {
         getHostState: () => propsRef.current.hostState,
         readData: key => propsRef.current.readData(key),
@@ -170,9 +240,24 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         confirmAction: enqueueConfirm,
         runFlow: flowId => propsRef.current.onRunFlow(flowId),
         resolveFlowName: flowId => propsRef.current.resolveFlowName?.(flowId),
-        ...(propsRef.current.onOpenExternal !== undefined
-          ? { openExternal: (url: string) => propsRef.current.onOpenExternal?.(url) }
-          : {}),
+        openExternal: (url: string) => {
+          if (propsRef.current.onOpenExternal !== undefined) {
+            propsRef.current.onOpenExternal(url)
+          } else {
+            void getClientBridge().openExternal(url)
+          }
+        },
+        openAsset: ({ file, path, mode, filename }) => {
+          const targetFile = file ?? resolveBundleAssetFile(bundle, path)
+          const previewKind = classifyAssetPreviewKind(targetFile)
+          if (mode === 'download' || previewKind === 'download') {
+            const bytes = decodeBundleFileBytes(targetFile)
+            triggerBrowserDownload([bytes], filename)
+            return { opened: true, mode: 'download', path: targetFile.path, filename }
+          }
+          setPreviewAsset({ file: targetFile, filename, previewKind })
+          return { opened: true, mode: 'preview', path: targetFile.path, filename }
+        },
         onReady: () => {
           isReady = true
           window.clearTimeout(timer)
@@ -188,6 +273,14 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
             ...(err.stack !== undefined ? { stack: err.stack } : {}),
           })
         },
+        ...(enableSwipeBack
+          ? {
+              onSwipe: (ev: BotPageSwipeEvent) => {
+                if (hiddenRef.current && ev.phase !== 'cancel') return
+                propsRef.current.onSwipeBack?.(ev)
+              },
+            }
+          : {}),
       },
     })
 
@@ -206,7 +299,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       }
       setConfirmQueue([])
     }
-  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enqueueConfirm, readyTimeoutMs, subscribeDataPush])
+  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enableSwipeBack, enqueueConfirm, readyTimeoutMs, recycled, subscribeDataPush])
 
   useEffect(() => {
     bridgeRef.current?.pushTheme(activeTheme, resolvedScheme)
@@ -250,6 +343,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       className={`${styles.sandboxRoot}${hidden ? ` ${styles.sandboxHidden}` : ''}`}
       data-testid={`bot-page-sandbox-${bundle.page.id}`}
       data-ready={ready ? 'true' : 'false'}
+      data-recycled={recycled ? 'true' : 'false'}
     >
       {activeError !== null ? (
         <SandboxFallbackBanner
@@ -263,9 +357,12 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       ) : null}
 
       <div className={styles.frameWrap}>
-        {!ready && activeError === null ? <div className={styles.loadingBar} aria-hidden="true" /> : null}
-        {compiled.result !== null ? (
+        {!recycled && !ready && activeError === null ? (
+          <div className={styles.loadingBar} aria-hidden="true" />
+        ) : null}
+        {!recycled && compiled.result !== null ? (
           <iframe
+            key={reloadNonce}
             ref={iframeRef}
             className={styles.sandboxFrame}
             title={bundle.page.title}
@@ -280,6 +377,11 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         request={currentConfirm}
         onConfirm={() => settleCurrentConfirm(true)}
         onCancel={() => settleCurrentConfirm(false)}
+      />
+
+      <BotAssetPreviewOverlay
+        asset={previewAsset}
+        onClose={() => setPreviewAsset(null)}
       />
     </div>
   )

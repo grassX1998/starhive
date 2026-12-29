@@ -87,8 +87,9 @@ export const workspaceRoleSchema = z.enum(['root', 'member'])
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
 
 /**
- * NS1 已签名 `member.data.role` 兼容 schema（3 天滚动窗口内兼容历史 `'trusted' | 'untrusted'` 验签；
- * 运行时由 `resolveEffectiveRole()` / `normalizeWorkspaceRole()` 统一归一化为 `'root' | 'member'`）。
+ * NS1 已签名 `member.data.role` 持久化只读验签容错 schema：
+ * 存量历史已签名 NS1 成员记录中可能仍存有 `'trusted' | 'untrusted'`，删除会导致既有工作区启动加载验签失败；
+ * 新写入统一使用 `workspaceRoleSchema`（`'root' | 'member'`），运行时由 `resolveEffectiveRole()` / `normalizeWorkspaceRole()` 归一化。
  */
 export const memberRecordRoleSchema = z.enum(['root', 'member', 'trusted', 'untrusted'])
 export type MemberRecordRole = z.infer<typeof memberRecordRoleSchema>
@@ -134,6 +135,17 @@ export interface SignedRecord<T> {
 // ---------------------------------------------------------------------------
 // NS1: Membership & Trust
 // ---------------------------------------------------------------------------
+
+/** 设备推送唤醒端点（仅保存无业务明文唤醒通道凭据，严禁在日志或前端接口打印 token）。 */
+export const devicePushEndpointSchema = z
+  .object({
+    kind: z.literal('fcm'),
+    token: z.string().min(1).max(4096),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type DevicePushEndpoint = z.infer<typeof devicePushEndpointSchema>
 
 export const memberRecordSchema = z
   .object({

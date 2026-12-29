@@ -35,7 +35,7 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
             deviceId: 'd-1',
             hostname: 'macbook',
             status: 'online',
-            tools: { claude: false, codex: false },
+            tools: { codex: false },
           }),
         ]}
         projects={[]}
@@ -112,7 +112,7 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
             deviceId: 'd-1',
             hostname: 'macbook',
             status: 'online',
-            tools: { claude: false, codex: false },
+            tools: { codex: false },
           }),
         ]}
         projects={[]}
@@ -154,9 +154,8 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
       deviceId: 'd-err',
       status: 'online',
       engines: {
-        claude: { status: 'failed' },
         codex: { status: 'missing' },
-        opencode: { status: 'missing' },
+        dsh: { status: 'missing' },
       },
     })
     render(

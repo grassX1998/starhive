@@ -1,7 +1,9 @@
 import {
   normalizeCrossPlatformPath,
   type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
-  type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
+  type ChatAttachment,
+  type DeviceSummary, type EngineName, type HostAgentConfirmationRecommendedAction,
+  type HostAgentDeviceOverview,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteProjectRegisterResponse, type HostAgentRemoteTaskApplyCopyResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
@@ -16,11 +18,13 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import {
   extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
 } from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
+import { forwardAttachmentsToRemoteDevice } from './taskAttachments.js'
 import type { PeerEffectiveRole } from './types.js'
 
 export type { ClusterProjectItem, HostRemoteClusterDeps, HostRemotePeerPool }
@@ -256,6 +260,8 @@ export class HostRemoteCluster {
       ...(selfSummary?.os !== undefined ? { os: selfSummary.os } : {}),
       ...(selfSummary?.arch !== undefined ? { arch: selfSummary.arch } : {}),
       ...(selfEngines !== undefined ? { engines: selfEngines } : {}),
+      ...(selfSummary?.tailnet !== undefined ? { tailnet: selfSummary.tailnet } : {}),
+      ...(selfSummary?.metrics !== undefined ? { metrics: selfSummary.metrics } : {}),
       supportsRemoteHost: true,
       canDispatch: true,
       managedProjectsCount: this.deps.listLocalManagedProjects().length,
@@ -302,6 +308,8 @@ export class HostRemoteCluster {
           ...(summary.os !== undefined ? { os: summary.os } : {}),
           ...(summary.arch !== undefined ? { arch: summary.arch } : {}),
           ...(peerEngines !== undefined ? { engines: peerEngines } : {}),
+          ...(summary.tailnet !== undefined ? { tailnet: summary.tailnet } : {}),
+          ...(summary.metrics !== undefined ? { metrics: summary.metrics } : {}),
           supportsRemoteHost,
           canDispatch: online && supportsRemoteHost && selfCanWrite,
           managedProjectsCount: ov?.managedProjectsCount ?? 0,
@@ -416,16 +424,31 @@ export class HostRemoteCluster {
     return pool.request(deviceId, op, body, timeoutMs)
   }
 
+  async forwardAttachmentsToRemote(
+    deviceId: string,
+    attachments: readonly ChatAttachment[],
+    options?: { home?: string },
+  ): Promise<ChatAttachment[]> {
+    if (attachments.length === 0) return []
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    return forwardAttachmentsToRemoteDevice(pool, deviceId, attachments, options)
+  }
+
   async createRemoteTask(
     deviceId: string,
     input: {
       projectPath: string; title: string; prompt: string; engine?: EngineName; model?: string
       branch?: string; baseRef?: string; workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; taskIntent?: TaskIntent
-      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; callerHostId?: string
-      callerBotId?: string; callerBotName?: string
+      recyclePolicy?: TaskRecyclePolicy; idempotencyKey?: string; blueprintRef?: import('@starhive/protocol').TaskBlueprintRef; callerHostId?: string
+      callerBotId?: string; callerBotName?: string; attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskCreate', {
       ...input, projectPath: normalizeCrossPlatformPath(input.projectPath), callerHostname: this.deps.getSelfHostname(),
     }, CREATE_RPC_TIMEOUT_MS)
@@ -437,8 +460,13 @@ export class HostRemoteCluster {
       title: string; prompt: string; engine?: EngineName; model?: string; branch?: string; baseRef?: string
       workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'; allowSharedInplace?: boolean
       taskIntent?: TaskIntent; idempotencyKey?: string; callerHostId?: string; callerBotId?: string; callerBotName?: string
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
+    if (input.engine !== undefined) {
+      const peerSummary = this.deps.getPeerPool()?.listSummaries().find(s => s.deviceId === deviceId)
+      assertTargetDeviceEngineReady(peerSummary, input.engine, this.resolveHostname(deviceId))
+    }
     const callerBotId = this.resolveCallerBotId(input.callerBotId)
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.deviceTaskCreate', {
       ...input, ...(callerBotId !== undefined ? { callerBotId } : {}), callerHostname: this.deps.getSelfHostname(),
@@ -517,6 +545,7 @@ export class HostRemoteCluster {
     input: {
       chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
       taskIntent?: TaskIntent; notifyOn?: 'terminal' | 'every_turn' | 'silent'; origin?: 'user' | 'event'
+      attachments?: ChatAttachment[]
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS, false)
@@ -526,7 +555,7 @@ export class HostRemoteCluster {
     deviceId: string,
     input: {
       chatId: string; targetMode?: TaskPromoteTargetMode; baseRef?: string; branch?: string
-      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; carryUncommitted?: TaskPromoteUncommittedStrategy
+      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; notifyOn?: 'terminal' | 'every_turn' | 'silent'; carryUncommitted?: TaskPromoteUncommittedStrategy
       handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
     },
   ): Promise<HostAgentRemoteTaskPromoteResponse> {
@@ -557,7 +586,13 @@ export class HostRemoteCluster {
 
   async setRemoteConfirmationState(
     deviceId: string,
-    input: { chatId: string; state: 'awaiting_confirmation' | 'resolved'; category?: TaskConfirmationCategory; summary?: string },
+    input: {
+      chatId: string
+      state: 'awaiting_confirmation' | 'resolved'
+      category?: TaskConfirmationCategory
+      summary?: string
+      recommendedAction?: HostAgentConfirmationRecommendedAction
+    },
   ): Promise<HostAgentRemoteTaskConfirmationResponse> {
     return this.invokeRemoteWrite(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
   }

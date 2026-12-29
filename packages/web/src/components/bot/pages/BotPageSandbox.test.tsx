@@ -3,9 +3,11 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../../conn/types'
+import { PreviewOverlayScopeProvider } from '../../../layout/OverlayPortal'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import { BOT_PAGE_IFRAME_SANDBOX, BotPageSandbox } from './BotPageSandbox'
 import type { HostBridgeSnapshot } from './pageBridge'
+import { BOT_PAGE_SANDBOX_CSP } from './pageCompiler'
 import { touchMountedLru, useBotUiPages, type BotUiPagesConnection } from './useBotUiPages'
 
 function makeBundle(overrides?: Partial<BotUiPageBundle>): BotUiPageBundle {
@@ -116,6 +118,77 @@ describe('BotPageSandbox & BotPageConfirmDialog & useBotUiPages', () => {
     )
 
     expect(screen.getByTestId('bot-page-fallback-banner')).toHaveTextContent('页面入口文件不存在')
+  })
+
+  it('桌面端不传 onSwipeBack 时零注入手势桥接；移动端传入后仅在 !hidden 时转发 starhive:swipe', () => {
+    const onSwipeBack = vi.fn()
+    const { rerender } = render(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+      />,
+    )
+    const desktopIframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+    expect(desktopIframe.getAttribute('srcdoc')).not.toContain('installSwipeBackBridge')
+
+    rerender(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+        onSwipeBack={onSwipeBack}
+        hidden
+      />,
+    )
+    const mobileIframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+    const srcDoc = mobileIframe.getAttribute('srcdoc') ?? ''
+    expect(srcDoc).toContain('installSwipeBackBridge')
+    const token = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)![1]!
+    const fakeWin = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(mobileIframe, 'contentWindow', { configurable: true, value: fakeWin })
+
+    // hidden=true 时阻断 start/move/end
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'start' } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'move', dx: 90 } }))
+    })
+    expect(onSwipeBack).not.toHaveBeenCalled()
+
+    // 切回可见后正常放行
+    rerender(
+      <BotPageSandbox
+        bundle={makeBundle()}
+        hostState={makeHostState()}
+        readData={vi.fn()}
+        listProjectFiles={vi.fn()}
+        readProjectFile={vi.fn()}
+        onPrefillChat={vi.fn()}
+        onOpenTab={vi.fn()}
+        onOpenTask={vi.fn()}
+        onRunFlow={vi.fn()}
+        onSwipeBack={onSwipeBack}
+        hidden={false}
+      />,
+    )
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'start' } }))
+      window.dispatchEvent(new MessageEvent('message', { source: fakeWin, data: { type: 'starhive:swipe', channelToken: token, phase: 'end', dx: 120 } }))
+    })
+    expect(onSwipeBack).toHaveBeenCalledWith({ phase: 'start' })
+    expect(onSwipeBack).toHaveBeenCalledWith({ phase: 'end', dx: 120 })
   })
 
   it('BotPageConfirmDialog 清晰展示来源自举页与目标动作，支持确认与取消', () => {
@@ -253,5 +326,133 @@ describe('BotPageSandbox & BotPageConfirmDialog & useBotUiPages', () => {
     })
     await waitFor(() => expect(readPageBundle.mock.calls.length).toBeGreaterThan(beforeCalls))
     expect(readPageBundle).toHaveBeenLastCalledWith('bot:host-1', 'p3')
+  })
+
+  it('保持沙箱与 CSP 零放宽，PDF 资产在右侧遮罩免确认预览并释放 Blob URL，SVG 降级安全下载', async () => {
+    expect(BOT_PAGE_IFRAME_SANDBOX).toBe('allow-scripts allow-forms allow-modals')
+    expect(BOT_PAGE_SANDBOX_CSP).toContain("default-src 'none'")
+    expect(BOT_PAGE_SANDBOX_CSP).toContain("connect-src 'none'")
+
+    const createObjectURL = vi.fn((_obj: Blob | MediaSource) => 'blob:mock-pdf-1')
+    const revokeObjectURL = vi.fn()
+    const origCreate = URL.createObjectURL
+    const origRevoke = URL.revokeObjectURL
+    URL.createObjectURL = createObjectURL
+    URL.revokeObjectURL = revokeObjectURL
+
+    const scopedHost = document.createElement('div')
+    scopedHost.setAttribute('data-testid', 'bot-preview-overlay-host')
+    document.body.appendChild(scopedHost)
+
+    try {
+      const bundle = makeBundle({
+        files: [
+          {
+            path: 'index.html',
+            mimeType: 'text/html',
+            encoding: 'utf8',
+            content: '<!DOCTYPE html><html><head></head><body><a href="./handbook.pdf">手册</a></body></html>',
+            sizeBytes: 86,
+          },
+          {
+            path: 'handbook.pdf',
+            mimeType: 'application/pdf',
+            encoding: 'base64',
+            content: btoa('%PDF-1.4\n%%EOF'),
+            sizeBytes: 14,
+          },
+          {
+            path: 'xss.svg',
+            mimeType: 'image/svg+xml',
+            encoding: 'utf8',
+            content: '<svg onload="alert(1)"/>',
+            sizeBytes: 24,
+          },
+        ],
+      })
+
+      render(
+        <PreviewOverlayScopeProvider container={scopedHost}>
+          <BotPageSandbox
+            bundle={bundle}
+            hostState={makeHostState()}
+            readData={vi.fn()}
+            listProjectFiles={vi.fn()}
+            readProjectFile={vi.fn()}
+            onPrefillChat={vi.fn()}
+            onOpenTab={vi.fn()}
+            onOpenTask={vi.fn()}
+            onRunFlow={vi.fn()}
+          />
+        </PreviewOverlayScopeProvider>,
+      )
+
+      const iframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+      const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+      expect(srcDoc).toContain('openAsset')
+      expect(srcDoc).toContain('downloadAsset')
+      expect(srcDoc).toContain("el.closest('a[href]')")
+      const token = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)![1]!
+      const fakeWin = { postMessage: vi.fn() } as unknown as Window
+      Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
+
+      // 触发 PDF 预览：免弹窗确认，挂载到右侧 scopedHost
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin,
+            data: {
+              type: 'starhive:rpc',
+              channelToken: token,
+              reqId: 'pdf_1',
+              method: 'ui.openAsset',
+              params: { path: './handbook.pdf', mode: 'preview' },
+            },
+          }),
+        )
+      })
+
+      const overlay = await screen.findByTestId('bot-asset-preview-overlay')
+      expect(scopedHost.contains(overlay)).toBe(true)
+      expect(overlay.getAttribute('data-scoped')).toBe('true')
+      expect(overlay.getAttribute('data-overlay-layer')).toBe('true')
+      expect(screen.getByTestId('bot-asset-preview-filename')).toHaveTextContent('handbook.pdf')
+      expect(screen.getByTestId('bot-asset-preview-pdf-frame').getAttribute('src')).toBe('blob:mock-pdf-1')
+      // 未弹出确认对话框
+      expect(screen.queryByRole('button', { name: '确认打开' })).toBeNull()
+
+      // 关闭遮罩后自动释放 Blob URL
+      fireEvent.click(screen.getByTestId('bot-asset-preview-close'))
+      expect(screen.queryByTestId('bot-asset-preview-overlay')).toBeNull()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-pdf-1')
+
+      // SVG 预览强制降级为安全下载（不打开内联预览遮罩）
+      const createdBlobs: Blob[] = []
+      createObjectURL.mockImplementation((obj: Blob | MediaSource) => {
+        if (obj instanceof Blob) createdBlobs.push(obj)
+        return 'blob:mock-dl-svg'
+      })
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin,
+            data: {
+              type: 'starhive:rpc',
+              channelToken: token,
+              reqId: 'svg_1',
+              method: 'ui.openAsset',
+              params: { path: './xss.svg', mode: 'preview' },
+            },
+          }),
+        )
+      })
+      await waitFor(() => expect(createdBlobs).toHaveLength(1))
+      expect(createdBlobs[0]?.type).toBe('application/octet-stream')
+      expect(screen.queryByTestId('bot-asset-preview-overlay')).toBeNull()
+    } finally {
+      scopedHost.remove()
+      URL.createObjectURL = origCreate
+      URL.revokeObjectURL = origRevoke
+    }
   })
 })

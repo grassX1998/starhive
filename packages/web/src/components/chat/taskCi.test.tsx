@@ -57,7 +57,7 @@ function makeRemoteStatus(overrides: Partial<TaskRemoteStatus> = {}): TaskRemote
 function makeTask(remoteStatus?: TaskRemoteStatus): ChatSummary {
   return {
     chatId: 't-ci-1',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/ci-ui',
     mode: 'default',
     title: 'CI 状态栏开发',

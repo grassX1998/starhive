@@ -1,0 +1,360 @@
+package dev.starhive.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Pure JVM unit tests for Phase 1 background WebView freeze, wakeup storm elimination,
+ * 45s/180s WS ping split, offline reconnect suspension, and elastic bounded thread pools.
+ */
+class BackgroundFreezeAndWakeupTest {
+    @Test
+    fun webViewFreezeDelaysFiveSecondsCancelsOnQuickReturnAndRestoresAfterFreeze() {
+        var bgNotifyCount = 0
+        var fgNotifyCount = 0
+        val events = ArrayList<String>()
+        var disconnectCount = 0
+        var freezeCount = 0
+        var unfreezeCount = 0
+        val trimLevels = ArrayList<Int>()
+        var closeIdleCount = 0
+        var scheduledDelayMs: Long? = null
+        var pendingTask: Runnable? = null
+        var cancelledCount = 0
+
+        val controller = WebViewBackgroundFreezeController(
+            scheduleDelayed = { delayMs, task ->
+                scheduledDelayMs = delayMs
+                pendingTask = task
+                Runnable {
+                    if (pendingTask === task) {
+                        pendingTask = null
+                        cancelledCount += 1
+                    }
+                }
+            },
+            onNotifyBackground = {
+                bgNotifyCount += 1
+                events.add("bg")
+            },
+            onNotifyForeground = {
+                fgNotifyCount += 1
+                events.add("fg")
+            },
+            onDisconnectWebSockets = { disconnectCount += 1 },
+            onFreezeWebView = {
+                freezeCount += 1
+                events.add("freeze")
+            },
+            onUnfreezeWebView = {
+                unfreezeCount += 1
+                events.add("unfreeze")
+            },
+            onNotifyTrimMemory = { level -> trimLevels.add(level) },
+            onCloseIdleConnections = { closeIdleCount += 1 },
+        )
+
+        // 1. Quick background -> foreground (< 5s): cancels pending freeze without pausing WebView
+        controller.onBackground()
+        assertEquals(1, bgNotifyCount)
+        assertEquals(5_000L, scheduledDelayMs)
+        assertTrue(controller.hasPendingFreeze)
+        assertFalse(controller.isFrozen)
+        assertEquals(0, disconnectCount)
+        assertEquals(0, freezeCount)
+
+        controller.onForeground()
+        assertEquals(1, cancelledCount)
+        assertEquals(1, fgNotifyCount)
+        assertFalse(controller.hasPendingFreeze)
+        assertFalse(controller.isFrozen)
+        assertEquals(0, disconnectCount)
+        assertEquals(0, freezeCount)
+        assertEquals(0, unfreezeCount)
+
+        // 2. Stay in background past 5s: disconnects WS and freezes WebView
+        controller.onBackground()
+        assertEquals(2, bgNotifyCount)
+        val task = pendingTask
+        assertTrue(task != null)
+        task!!.run()
+        assertTrue(controller.isFrozen)
+        assertFalse(controller.hasPendingFreeze)
+        assertEquals(1, disconnectCount)
+        assertEquals(1, freezeCount)
+
+        // 3. Return to foreground after freeze: unfreezes first, then notifies JS foreground
+        controller.onForeground()
+        assertFalse(controller.isFrozen)
+        assertEquals(1, unfreezeCount)
+        assertEquals(2, fgNotifyCount)
+        assertEquals(listOf("bg", "fg", "bg", "freeze", "unfreeze", "fg"), events)
+        controller.onForeground()
+        assertEquals(1, unfreezeCount)
+        assertEquals(3, fgNotifyCount)
+
+        // 4. onTrimMemory ignores RUNNING_MODERATE (5) and releases on RUNNING_LOW (10) & UI_HIDDEN (20)
+        controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_MODERATE)
+        assertTrue(trimLevels.isEmpty())
+        assertEquals(0, closeIdleCount)
+
+        controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_LOW)
+        controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_UI_HIDDEN)
+        assertEquals(listOf(10, 20), trimLevels)
+        assertEquals(2, closeIdleCount)
+
+        // 5. onDestroy cancels any pending freeze task
+        controller.onBackground()
+        val destroyedTask = pendingTask
+        controller.onDestroy()
+        assertFalse(controller.hasPendingFreeze)
+        destroyedTask?.run()
+        assertEquals(1, disconnectCount)
+        assertEquals(1, freezeCount)
+    }
+
+    @Test
+    fun networkChangeFilterEliminatesCapabilitiesJitterAndBackgroundStoppedWakeups() {
+        val filter = NetworkChangeFilter()
+        val wifi = setOf(NetworkChangeFilter.TRANSPORT_WIFI)
+        val wifiAndVpn = setOf(NetworkChangeFilter.TRANSPORT_WIFI, NetworkChangeFilter.TRANSPORT_VPN)
+        val cellular = setOf(NetworkChangeFilter.TRANSPORT_CELLULAR)
+
+        // Initial Wi-Fi network available while foreground
+        val d1 = filter.onAvailable(
+            networkId = "net-100",
+            transports = wifi,
+            linkSignature = """[{"name":"wlan0","addrs":["192.168.1.10/24"]}]""",
+            validated = false,
+            isAppInForeground = true,
+            isTsnetRunning = true,
+        )
+        assertTrue(d1.shouldNotifyTsnet)
+        assertTrue(d1.recordNetworkChange)
+        assertTrue(d1.wakeOfflineListeners)
+
+        // RSSI / bandwidth jitter on same network & transport: zero tsnet wakeup!
+        // First validated transition wakes offline listeners once without rebinding tsnet.
+        val d2 = filter.onCapabilitiesChanged(
+            networkId = "net-100",
+            transports = wifi,
+            validated = true,
+            isAppInForeground = true,
+            isTsnetRunning = true,
+        )
+        assertFalse(d2.shouldNotifyTsnet)
+        assertFalse(d2.recordNetworkChange)
+        assertTrue(d2.wakeOfflineListeners)
+
+        // Repeated jitter while already validated: completely suppressed
+        val d3 = filter.onCapabilitiesChanged(
+            networkId = "net-100",
+            transports = wifi,
+            validated = true,
+            isAppInForeground = true,
+            isTsnetRunning = true,
+        )
+        assertFalse(d3.shouldNotifyTsnet)
+        assertFalse(d3.recordNetworkChange)
+        assertFalse(d3.wakeOfflineListeners)
+
+        // Same LinkProperties repeated: suppressed
+        val d4 = filter.onLinkPropertiesChanged(
+            networkId = "net-100",
+            linkSignature = """[{"name":"wlan0","addrs":["192.168.1.10/24"]}]""",
+            isAppInForeground = true,
+            isTsnetRunning = true,
+        )
+        assertFalse(d4.shouldNotifyTsnet)
+
+        // Real IP/gateway change on same network: triggers tsnet notify
+        val d5 = filter.onLinkPropertiesChanged(
+            networkId = "net-100",
+            linkSignature = """[{"name":"wlan0","addrs":["192.168.1.99/24"]}]""",
+            isAppInForeground = true,
+            isTsnetRunning = true,
+        )
+        assertTrue(d5.shouldNotifyTsnet)
+        assertTrue(d5.recordNetworkChange)
+
+        // Real transport change (VPN toggled on): triggers tsnet notify
+        val d6 = filter.onCapabilitiesChanged(
+            networkId = "net-100",
+            transports = wifiAndVpn,
+            validated = true,
+            isAppInForeground = false,
+            isTsnetRunning = true,
+        )
+        assertTrue(d6.shouldNotifyTsnet)
+        assertTrue(d6.recordNetworkChange)
+
+        // Real network switch (Wi-Fi -> Cellular) while backgrounded & tsnet STOPPED: zero tsnet wakeup
+        val d7 = filter.onCapabilitiesChanged(
+            networkId = "net-200",
+            transports = cellular,
+            validated = true,
+            isAppInForeground = false,
+            isTsnetRunning = false,
+        )
+        assertFalse(d7.shouldNotifyTsnet)
+        assertTrue(d7.recordNetworkChange)
+
+        val d8 = filter.onAvailable(
+            networkId = "net-201",
+            transports = cellular,
+            linkSignature = null,
+            validated = true,
+            isAppInForeground = false,
+            isTsnetRunning = false,
+        )
+        assertFalse(d8.shouldNotifyTsnet)
+        assertTrue(d8.wakeOfflineListeners)
+
+        val d9 = filter.onLost(
+            networkId = "net-201",
+            isAppInForeground = false,
+            isTsnetRunning = false,
+        )
+        assertFalse(d9.shouldNotifyTsnet)
+    }
+
+    @Test
+    fun cryptoUtilsSplitsForeground45sAndAdaptiveBackgroundWsPingIntervals() {
+        assertEquals(45L, CryptoUtils.WS_PING_INTERVAL_FG_SEC)
+        assertEquals(50L, CryptoUtils.WS_PING_INTERVAL_BG_CELLULAR_SEC)
+        assertEquals(90L, CryptoUtils.WS_PING_INTERVAL_BG_WIFI_SEC)
+        assertEquals(90L, CryptoUtils.WS_PING_INTERVAL_BG_SEC)
+        assertEquals(50L, CryptoUtils.resolveBgWsPingIntervalSec(isCellular = true))
+        assertEquals(90L, CryptoUtils.resolveBgWsPingIntervalSec(isCellular = false))
+
+        val pin = "sha256//${"A".repeat(43)}="
+        val fgClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = true)
+        val fgClientCached = CryptoUtils.getPinnedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_FG_SEC,
+        )
+        val bgWifiClient = CryptoUtils.getPinnedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_WIFI_SEC,
+        )
+        val bgCellularClient = CryptoUtils.getPinnedOkHttpClient(
+            expectedSpkiPin = pin,
+            wsMode = true,
+            wsPingIntervalSec = CryptoUtils.WS_PING_INTERVAL_BG_CELLULAR_SEC,
+        )
+        val httpClient = CryptoUtils.getPinnedOkHttpClient(expectedSpkiPin = pin, wsMode = false)
+
+        assertSame(fgClient, fgClientCached)
+        assertNotSame(fgClient, bgWifiClient)
+        assertNotSame(bgWifiClient, bgCellularClient)
+        assertEquals(45_000, fgClient.pingIntervalMillis)
+        assertEquals(90_000, bgWifiClient.pingIntervalMillis)
+        assertEquals(50_000, bgCellularClient.pingIntervalMillis)
+        assertEquals(0, httpClient.pingIntervalMillis)
+
+        // Lockscreen / screen-off foreground detection & substantive network change reconnect
+        assertTrue(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = true, isKeyguardLocked = false))
+        assertFalse(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = false, isKeyguardLocked = false))
+        assertFalse(StarhiveApplication.evaluateForegroundState(1, isScreenInteractive = true, isKeyguardLocked = true))
+        assertFalse(StarhiveApplication.evaluateForegroundState(0, isScreenInteractive = true, isKeyguardLocked = false))
+
+        assertTrue(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = false,
+                hasActiveSocket = true,
+                isSubstantiveChange = true,
+            ),
+        )
+        assertFalse(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = false,
+                hasActiveSocket = false,
+                isSubstantiveChange = true,
+            ),
+        )
+        assertFalse(
+            NotificationSyncService.shouldForceReconnectOnNetworkChange(
+                isStopped = true,
+                hasActiveSocket = true,
+                isSubstantiveChange = true,
+            ),
+        )
+    }
+
+    @Test
+    fun notificationSyncServiceSuspendsOfflineAndUsesBgModePath() {
+        assertEquals("/ws/ui?features=bot.v1,chat.v2&mode=bg", NotificationSyncService.buildWsPathWithFeatures())
+
+        assertEquals(
+            NotificationSyncService.ConnectPrecondition.SUSPEND_OFFLINE,
+            NotificationSyncService.evaluateConnectPrecondition(
+                isStopped = false,
+                isPaired = true,
+                backgroundSyncEnabled = true,
+                hasActiveSocket = false,
+                hasValidatedNetwork = false,
+            ),
+        )
+        assertEquals(
+            NotificationSyncService.ConnectPrecondition.PROCEED,
+            NotificationSyncService.evaluateConnectPrecondition(
+                isStopped = false,
+                isPaired = true,
+                backgroundSyncEnabled = true,
+                hasActiveSocket = false,
+                hasValidatedNetwork = true,
+            ),
+        )
+        assertEquals(
+            NotificationSyncService.ConnectPrecondition.STOP_SERVICE,
+            NotificationSyncService.evaluateConnectPrecondition(
+                isStopped = false,
+                isPaired = false,
+                backgroundSyncEnabled = true,
+                hasActiveSocket = false,
+                hasValidatedNetwork = false,
+            ),
+        )
+        assertEquals(
+            NotificationSyncService.ConnectPrecondition.SKIP_ALREADY_CONNECTED,
+            NotificationSyncService.evaluateConnectPrecondition(
+                isStopped = false,
+                isPaired = true,
+                backgroundSyncEnabled = true,
+                hasActiveSocket = true,
+                hasValidatedNetwork = true,
+            ),
+        )
+    }
+
+    @Test
+    fun localProxyServerUsesElasticBoundedThreadPoolWithCoreTimeout() {
+        val pool = LocalProxyServer.createElasticBoundedPool(16, "test-elastic")
+        try {
+            assertEquals(16, pool.corePoolSize)
+            assertEquals(16, pool.maximumPoolSize)
+            assertEquals(30L, pool.getKeepAliveTime(TimeUnit.SECONDS))
+            assertTrue(pool.allowsCoreThreadTimeOut())
+            assertEquals(0, pool.poolSize)
+
+            val latch = CountDownLatch(1)
+            var workerName = ""
+            pool.execute {
+                workerName = Thread.currentThread().name
+                latch.countDown()
+            }
+            assertTrue(latch.await(2, TimeUnit.SECONDS))
+            assertTrue(workerName.startsWith("test-elastic-"))
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+}

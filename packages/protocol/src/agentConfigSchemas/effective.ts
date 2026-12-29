@@ -17,7 +17,6 @@ import {
   isSkillSourceSubscribedOnDevice,
   mcpServerSchema,
   modelServiceSchema,
-  opencodePluginConfigSchema,
   providerConfigSchema,
   skillSchema,
   subagentSchema,
@@ -68,10 +67,9 @@ const effectiveAgentConfigObjectSchema = z
     agents: z.array(subagentSchema),
     /** engines.v2：系统引擎开关（已按设备解析）；未协商的 broker 投影掉，缺省 = 启用。 */
     systemEngines: effectiveSystemEnginesSchema.optional(),
-    /** agentConfig.v3：可用 Provider 清单、本设备解析后的按引擎接入方式与 OpenCode 插件配置。 */
+    /** agentConfig.v3：可用 Provider 清单与本设备解析后的按引擎接入方式。 */
     providers: z.array(providerConfigSchema).max(32).optional(),
     engineAuth: engineAuthMapSchema.optional(),
-    opencode: opencodePluginConfigSchema.optional(),
     /** agentConfig.v4：内置 Skills 在本设备的启停解析结果（缺省 = 全部启用）。 */
     builtinSkills: effectiveBuiltinSkillsSchema.optional(),
     /** agentConfig.v7：Host Agent 全局默认模型配置。 */
@@ -406,7 +404,6 @@ export function resolveAgentConfig(config: AgentConfig, deviceId: string): Effec
     ...(systemEngines === undefined ? {} : { systemEngines }),
     ...(config.providers === undefined ? {} : { providers: config.providers }),
     ...(engineAuth === undefined ? {} : { engineAuth }),
-    ...(config.opencode === undefined ? {} : { opencode: config.opencode }),
     ...(builtinSkills === undefined ? {} : { builtinSkills }),
     ...(config.hostAgent === undefined ? {} : { hostAgent: config.hostAgent }),
   }
@@ -459,16 +456,6 @@ export function isBuiltinSkillEnabledInEffective(
   if (setting === undefined) return true
   if (!setting.enabled) return false
   return setting.engines[engine] ?? true
-}
-
-/** 某 Agent 插件是否启用了版本自动热更新（按插件覆盖 → 全局默认 → false）。 */
-export function isEngineAutoUpdateEnabled(
-  config: Pick<AgentConfig, 'engineAutoUpdate'>,
-  engine: EngineName,
-): boolean {
-  const autoUpdate = config.engineAutoUpdate
-  if (autoUpdate === undefined) return false
-  return autoUpdate.byEngine?.[engine]?.enabled ?? autoUpdate.enabled
 }
 
 function resolveEngineAuthForDevice(

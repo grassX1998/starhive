@@ -24,7 +24,6 @@ function makeCatalog(): ChatCatalogResponse {
         id: 'claude-sonnet',
         label: 'Claude Sonnet',
         thinking: true,
-        variants: ['fast', 'deep'],
       },
     ],
   }
@@ -85,7 +84,6 @@ describe('useComposerModel', () => {
     })
     expect(onSetModel).toHaveBeenLastCalledWith({
       model: 'claude-sonnet',
-      variant: 'fast',
       thinking: false,
     })
     await act(async () => {
@@ -98,7 +96,6 @@ describe('useComposerModel', () => {
     })
     expect(onSetModel).toHaveBeenLastCalledWith({
       model: 'claude-sonnet',
-      variant: 'fast',
       thinking: true,
     })
     await act(async () => {

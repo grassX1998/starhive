@@ -180,4 +180,72 @@ describe('BotUiWorkspace', () => {
     expect(read.ext).toBe('.md')
     expect(read.content).toBe('# Hello')
   })
+
+  it('returns single-payload content without json for ~900 KB escaped JSON and rejects invalid JSON', async () => {
+    const botId = 'bot:scn_large_json'
+    const items = Array.from({ length: 14_000 }, (_, i) => ({
+      id: i,
+      text: `row-${i} "quoted" \\path\\to\\file\nline2`,
+    }))
+    const raw = JSON.stringify({ count: items.length, items })
+    const rawBytes = Buffer.byteLength(raw, 'utf8')
+    expect(rawBytes).toBeGreaterThan(850 * 1024)
+    expect(rawBytes).toBeLessThan(BOT_UI_MAX_DATA_FILE_BYTES)
+
+    await workspace.writeDataFile(botId, 'large.json', raw)
+    const read = await workspace.readData(botId, 'large.json')
+    expect(read.ext).toBe('.json')
+    expect('json' in read).toBe(false)
+    expect(read.content).toBe(raw)
+    expect(read.sizeBytes).toBe(rawBytes)
+    expect((JSON.parse(read.content) as { count: number }).count).toBe(items.length)
+
+    // 损坏的 .json 文件仍被服务端拦截为 BAD_REQUEST
+    const wsDir = workspace.dirFor(botId)
+    writeFileSync(join(wsDir, 'data', 'broken.json'), '{"bad": ', 'utf8')
+    await expect(workspace.readData(botId, 'broken.json')).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    })
+  })
+
+  it('bundles .pdf and common binary assets with base64 encoding and accurate MIME types', async () => {
+    const botId = 'bot:scn_pdf_mime'
+    await workspace.writePagesManifest(botId, {
+      schemaVersion: 1,
+      pages: [{ id: 'handbook', title: '手册', entry: 'index.html', order: 0 }],
+    })
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n', 'utf8')
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01])
+    const binBytes = Buffer.from([0xde, 0xad, 0xbe, 0xef])
+    await workspace.writePageFiles(botId, 'handbook', {
+      'index.html': '<a href="./guide.pdf">手册</a>',
+      'guide.pdf': pdfBytes,
+      'assets/archive.zip': zipBytes,
+      'assets/audio.mp3': Buffer.from([0x49, 0x44, 0x33]),
+      'assets/raw.bin': binBytes,
+    })
+
+    const { bundle } = await workspace.readPageBundle(botId, 'handbook')
+    const pdfFile = bundle.files.find(f => f.path === 'guide.pdf')
+    expect(pdfFile).toMatchObject({
+      path: 'guide.pdf',
+      mimeType: 'application/pdf',
+      encoding: 'base64',
+      sizeBytes: pdfBytes.byteLength,
+    })
+    expect(Buffer.from(pdfFile!.content, 'base64').equals(pdfBytes)).toBe(true)
+
+    expect(bundle.files.find(f => f.path === 'assets/archive.zip')).toMatchObject({
+      mimeType: 'application/zip',
+      encoding: 'base64',
+    })
+    expect(bundle.files.find(f => f.path === 'assets/audio.mp3')).toMatchObject({
+      mimeType: 'audio/mpeg',
+      encoding: 'base64',
+    })
+    expect(bundle.files.find(f => f.path === 'assets/raw.bin')).toMatchObject({
+      mimeType: 'application/octet-stream',
+      encoding: 'base64',
+    })
+  })
 })

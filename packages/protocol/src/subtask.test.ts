@@ -22,7 +22,7 @@ import {
 function makeBaseTaskSummary(): ChatSummary {
   return {
     chatId: 'parent000001',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/wt/starhive/t-parent',
     mode: 'default',
     title: '父任务',
@@ -192,7 +192,7 @@ describe('subtasks.v1 protocol', () => {
     expect(skill!.body).toContain('archive_subtask')
     expect(skill!.body).toContain('starhive-tasks')
     expect(skill!.body).toContain('$STARHIVE_SUBTASK_PARENT')
-    expect(renderSystemSkillBrief(skill!, 'claude')).toBe('')
+    expect(renderSystemSkillBrief(skill!, 'codex')).toBe('')
     expect(renderSystemSkillBrief(skill!, 'agy')).toBe('')
   })
 

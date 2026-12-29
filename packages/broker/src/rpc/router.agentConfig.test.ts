@@ -19,9 +19,9 @@ function makeFullConfig(): AgentConfig {
       name: 'Primary',
       baseUrl: 'https://api.example.com',
       keySecret: { secretId: 'k1' },
-      defaultModels: { claude: 'claude-4' },
+      defaultModels: { dsh: 'claude-4' },
       models: {
-        claude: [
+        dsh: [
           {
             id: 'claude-4',
             pricing: { inputPer1M: 3, outputPer1M: 15 },
@@ -33,7 +33,6 @@ function makeFullConfig(): AgentConfig {
     instructions: {
       text: 'global',
       byEngine: {
-        claude: { append: 'c' },
         agy: { append: 'a' },
       },
     },
@@ -45,9 +44,7 @@ function makeFullConfig(): AgentConfig {
         body: 'body',
         files: [],
         engines: {
-          claude: { enabled: true },
           codex: { enabled: true },
-          opencode: { enabled: true },
           agy: { enabled: true },
         },
         source: { sourceId: 'repo1', relDir: 'skills/s1' },
@@ -56,9 +53,7 @@ function makeFullConfig(): AgentConfig {
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
-      opencode: { enabled: true },
       agy: { enabled: true },
     },
     deviceOverrides: {},
@@ -73,8 +68,7 @@ function makeFullConfig(): AgentConfig {
         proxyUrl: 'http://127.0.0.1:7890',
       },
     ],
-    engineAuth: { claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
-    opencode: { permissionMode: 'auto' },
+    engineAuth: { dsh: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
     builtinSkills: { 'starhive-plan': { enabled: false } },
     hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
   }

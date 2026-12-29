@@ -16,9 +16,8 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
     model: null,
     instructions: { text: '' },
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
       agy: { enabled: false },
     },
     skills: [],
@@ -32,7 +31,7 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
         keySecret: { secretId: 'other-key' },
         protocols: ['openai-chat'],
         models: {
-          opencode: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'], contextWindow: 128_000 }],
+          dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'], contextWindow: 128_000 }],
         },
       },
       {
@@ -44,7 +43,7 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
         keySecret: { secretId: 'magpie-key' },
         protocols: ['anthropic-messages', 'openai-chat'],
         models: {
-          opencode: [
+          dsh: [
             {
               id: 'group/main',
               label: 'Main Router',
@@ -123,7 +122,7 @@ describe('hostLlmRoute', () => {
           keySecret: { secretId: 'magpie-key' },
           protocols: ['anthropic-messages', 'openai-responses'],
           models: {
-            opencode: [
+            dsh: [
               { id: 'group/claude', protocols: ['anthropic-messages'] },
               { id: 'group/responses-only', protocols: ['openai-responses'] },
             ],
@@ -136,7 +135,7 @@ describe('hostLlmRoute', () => {
           keySecret: { secretId: 'other-key' },
           protocols: ['openai-chat'],
           models: {
-            opencode: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
+            dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
           },
         },
       ],
@@ -174,7 +173,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'file:///etc/passwd',
           keySecret: { secretId: 'bad-file-key' },
           protocols: ['anthropic-messages'],
-          models: { opencode: [{ id: 'm1', protocols: ['anthropic-messages'] }] },
+          models: { dsh: [{ id: 'm1', protocols: ['anthropic-messages'] }] },
         },
         {
           id: 'bad-js',
@@ -182,7 +181,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'javascript:alert(1)',
           keySecret: { secretId: 'bad-js-key' },
           protocols: ['openai-chat'],
-          models: { opencode: [{ id: 'm2', protocols: ['openai-chat'] }] },
+          models: { dsh: [{ id: 'm2', protocols: ['openai-chat'] }] },
         },
         {
           id: 'ok-query',
@@ -190,7 +189,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://proxy.example/custom/?api-version=2025',
           keySecret: { secretId: 'ok-query-key' },
           protocols: ['openai-chat'],
-          models: { opencode: [{ id: 'm3', protocols: ['openai-chat'] }] },
+          models: { dsh: [{ id: 'm3', protocols: ['openai-chat'] }] },
         },
       ],
     })
@@ -218,7 +217,6 @@ describe('hostLlmRoute', () => {
     ])
     const cfg = baseConfig({
       engineAuth: {
-        claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
       },
       hostAgent: {
         defaultModel: { providerId: 'magpie', model: 'group/fast' },
@@ -285,14 +283,13 @@ describe('hostLlmRoute', () => {
           name: 'FallbackChat',
           baseUrl: 'https://chat.example.com',
           protocols: ['openai-chat'],
-          models: { opencode: manyModels },
+          models: { dsh: manyModels },
           keySecret: { secretId: 'k-chat' },
         },
       ],
       engineAuth: {
-        claude: { mode: 'subscription' },
         codex: { mode: 'provider', providerId: 'codex-only', defaultModel: 'gpt-5-codex' },
-        opencode: { mode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
+        dsh: { mode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
       },
     })
     const secrets = new Map([
@@ -324,7 +321,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://magpie.example.com',
           keySecret: { secretId: 'k-magpie' },
           models: {
-            claude: [
+            dsh: [
               { id: 'group/main', protocols: ['anthropic-messages'] },
               { id: 'group/fast-dream', protocols: ['anthropic-messages'] },
             ],
@@ -336,7 +333,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://alt.example.com',
           keySecret: { secretId: 'k-alt' },
           models: {
-            opencode: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
+            dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
           },
         },
       ],

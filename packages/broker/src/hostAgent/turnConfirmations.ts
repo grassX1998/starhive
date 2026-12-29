@@ -284,11 +284,13 @@ export async function applyTaskConfirmationState(
 ): Promise<{ ok: boolean; state: string }> {
   const nowIso = deps.now().toISOString()
   if (deps.isRemoteDevice(input.deviceId)) {
+    const category: TaskConfirmationCategory = input.category ?? 'review_result'
     const res = await deps.remote!.cluster.setRemoteConfirmationState(input.deviceId, {
       chatId: input.chatId,
       state: input.state,
       ...(input.category !== undefined ? { category: input.category } : {}),
       ...(input.summary !== undefined ? { summary: input.summary } : {}),
+      ...(input.recommendedAction !== undefined ? { recommendedAction: input.recommendedAction } : {}),
     })
     if (input.state === 'resolved') {
       deps.confirmations.resolve(input.chatId, nowIso)
@@ -300,20 +302,28 @@ export async function applyTaskConfirmationState(
         deviceId: input.deviceId,
         deviceHostname: deps.remote!.cluster.resolveHostname(input.deviceId),
       }
+      const tainted = res.tainted === true
+      const stripRecommended = tainted || NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES.has(category)
       deps.confirmations.upsertPending(
         {
           taskRef: ref,
-          category: input.category ?? 'review_result',
+          category,
           summary: input.summary ?? `远端任务「${ref.title}」等待你确认`,
+          ...(tainted ? { tainted: true } : {}),
+          ...(!stripRecommended && input.recommendedAction !== undefined
+            ? { recommendedAction: input.recommendedAction }
+            : {}),
         },
         nowIso,
       )
     }
+    deps.taskBridge.invalidateStateBoardCache()
     deps.onTaskConfirmationTouched?.(input.chatId, input.state)
     return { ok: res.ok, state: res.state }
   }
   if (input.state === 'resolved') {
     deps.confirmations.resolve(input.chatId, nowIso)
+    deps.taskBridge.invalidateStateBoardCache()
     deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
     return { ok: true, state: 'resolved' }
   }
@@ -340,6 +350,7 @@ export async function applyTaskConfirmationState(
     },
     nowIso,
   )
+  deps.taskBridge.invalidateStateBoardCache()
   deps.onTaskConfirmationTouched?.(input.chatId, 'awaiting_confirmation')
   return { ok: true, state: 'pending' }
 }

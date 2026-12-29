@@ -1,4 +1,4 @@
-import type { BotIdeaImage, ChatImageMimeType } from '@starhive/protocol'
+import type { BotIdeaAttachment, BotIdeaImage, ChatImageMimeType } from '@starhive/protocol'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import {
@@ -6,6 +6,7 @@ import {
   OverlayPortal,
   usePreviewOverlayContainer,
 } from '../../../layout/OverlayPortal'
+import { FileAttachmentCard, type FileAttachmentCardTarget } from '../../chat/FileAttachmentCard'
 import styles from './BotIdeaListCard.module.css'
 import type { DraftIdeaImage } from './useIdeaImages'
 
@@ -194,30 +195,67 @@ function PersistedThumb(props: {
   )
 }
 
-/** 展示态紧凑缩略图条（44×44 圆角，多图自动换行，点击打开右侧局部 Lightbox）。 */
+/** 展示态紧凑缩略图条与通用文件卡片（安全图片打开右侧局部 Lightbox，通用文件走纯文本预览或安全下载）。 */
 export function BotIdeaImageStrip(props: {
-  images: readonly BotIdeaImage[]
+  images?: readonly BotIdeaImage[]
+  attachments?: readonly BotIdeaAttachment[]
   loadImage?: (path: string, mimeType: ChatImageMimeType) => Promise<string>
+  onOpenFile?: (path: string) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void>
   onOpenLightbox: (items: readonly IdeaLightboxItem[], index: number) => void
 }): ReactNode {
-  const { images, loadImage, onOpenLightbox } = props
-  if (images.length === 0) return null
-  const lightboxItems: IdeaLightboxItem[] = images.map(img => ({
+  const { images = [], attachments = [], loadImage, onOpenFile, onDownloadAttachment, onOpenLightbox } = props
+  const imagePaths = new Set(images.map(img => img.path))
+  const extraImages: BotIdeaImage[] = attachments.flatMap(att =>
+    att.kind === 'image' && !imagePaths.has(att.path) && att.mimeType !== undefined
+      ? [
+          {
+            path: att.path,
+            mimeType: att.mimeType as ChatImageMimeType,
+            ...(att.name !== undefined ? { name: att.name } : {}),
+          },
+        ]
+      : [],
+  )
+  const allImages = [...images, ...extraImages]
+  const fileAttachments = attachments.filter(att => att.kind === 'attachment')
+  if (allImages.length === 0 && fileAttachments.length === 0) return null
+  const lightboxItems: IdeaLightboxItem[] = allImages.map(img => ({
     path: img.path,
     mimeType: img.mimeType,
     ...(img.name !== undefined ? { name: img.name } : {}),
   }))
   return (
-    <div className={styles.thumbStrip} data-testid="idea-image-strip">
-      {images.map((img, idx) => (
-        <PersistedThumb
-          key={`${img.path}:${idx}`}
-          image={img}
-          {...(loadImage !== undefined ? { loadImage } : {})}
-          onOpen={() => onOpenLightbox(lightboxItems, idx)}
-        />
-      ))}
-    </div>
+    <>
+      {allImages.length > 0 ? (
+        <div className={styles.thumbStrip} data-testid="idea-image-strip">
+          {allImages.map((img, idx) => (
+            <PersistedThumb
+              key={`${img.path}:${idx}`}
+              image={img}
+              {...(loadImage !== undefined ? { loadImage } : {})}
+              onOpen={() => onOpenLightbox(lightboxItems, idx)}
+            />
+          ))}
+        </div>
+      ) : null}
+      {fileAttachments.length > 0 ? (
+        <div className="cfiles" style={{ marginTop: 6 }} data-testid="idea-file-strip">
+          {fileAttachments.map((att, idx) => (
+            <FileAttachmentCard
+              key={`${att.path}:${idx}`}
+              name={att.name ?? att.path.split('/').pop() ?? att.path}
+              path={att.path}
+              {...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {})}
+              {...(att.mimeType !== undefined ? { mimeType: att.mimeType } : {})}
+              compact
+              {...(onOpenFile !== undefined ? { onOpenFile } : {})}
+              {...(onDownloadAttachment !== undefined ? { onDownload: onDownloadAttachment } : {})}
+            />
+          ))}
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -317,26 +355,52 @@ export function BotIdeaDraftImageStrip(props: {
     return []
   })
 
+  const imageItems = items.filter(item => item.kind !== 'attachment')
+  const fileItems = items.filter(item => item.kind === 'attachment')
+
   return (
-    <div className={styles.draftThumbStrip} data-testid="idea-draft-image-strip">
-      {items.map(item => (
-        <DraftThumb
-          key={item.id}
-          item={item}
-          {...(disabled !== undefined ? { disabled } : {})}
-          {...(loadImage !== undefined ? { loadImage } : {})}
-          onRemove={() => onRemove(item.id)}
-          onOpen={() => {
-            const idx = previewable.findIndex(p => p.id === item.id)
-            if (idx >= 0) {
-              onOpenLightbox(
-                previewable.map(p => p.lb),
-                idx,
-              )
-            }
-          }}
-        />
-      ))}
-    </div>
+    <>
+      {imageItems.length > 0 ? (
+        <div className={styles.draftThumbStrip} data-testid="idea-draft-image-strip">
+          {imageItems.map(item => (
+            <DraftThumb
+              key={item.id}
+              item={item}
+              {...(disabled !== undefined ? { disabled } : {})}
+              {...(loadImage !== undefined ? { loadImage } : {})}
+              onRemove={() => onRemove(item.id)}
+              onOpen={() => {
+                const idx = previewable.findIndex(p => p.id === item.id)
+                if (idx >= 0) {
+                  onOpenLightbox(
+                    previewable.map(p => p.lb),
+                    idx,
+                  )
+                }
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
+      {fileItems.length > 0 ? (
+        <div className="cfiles" style={{ padding: '0 8px 6px' }} data-testid="idea-draft-file-strip">
+          {fileItems.map(item => (
+            <FileAttachmentCard
+              key={item.id}
+              name={item.name}
+              {...(item.attachment?.path !== undefined ? { path: item.attachment.path } : {})}
+              {...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {})}
+              {...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {})}
+              status={item.status}
+              {...(item.progress !== undefined ? { progress: item.progress } : {})}
+              {...(item.error !== undefined ? { error: item.error } : {})}
+              compact
+              {...(disabled !== undefined ? { disabled } : {})}
+              onRemove={() => onRemove(item.id)}
+            />
+          ))}
+        </div>
+      ) : null}
+    </>
   )
 }

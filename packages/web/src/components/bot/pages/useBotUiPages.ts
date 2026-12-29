@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { BotRpcClient } from '../../../conn/botClient'
 import type { ConnectionEvent } from '../../../conn/types'
+import { useVisibilityRefresh } from '../../../hooks/useVisibilityRefresh'
 
 /** LRU 最多保活的已打开自举页数量。 */
 export const BOT_UI_MAX_MOUNTED_PAGES = 3
@@ -91,9 +92,14 @@ export function touchMountedLru(
   return next
 }
 
+export interface UseBotUiPagesOptions {
+  /** LRU 最多保活的已打开自举页数量，默认 `BOT_UI_MAX_MOUNTED_PAGES`（3）。 */
+  maxMounted?: number
+}
+
 /**
  * 统一管理任意 `botId`（`starhive` / `scenario` / `host`）的自举页清单、Bundle 缓存、
- * `badgeDataKey` 轻量徽标、LRU 最多 3 页保活以及 `ui_pages_changed` / `ui_data_changed` 实时事件响应。
+ * `badgeDataKey` 轻量徽标、LRU 保活以及 `ui_pages_changed` / `ui_data_changed` 实时事件响应。
  *
  * 当 `ready` 为 `false`（如宿主离线）时，保留同一 `botId` 下已加载页面与 Bundle 供只读展示，仅切换 `botId` 时重置。
  */
@@ -101,7 +107,9 @@ export function useBotUiPages(
   connection: BotUiPagesConnection | null | undefined,
   botId: string | null | undefined,
   ready = true,
+  options?: UseBotUiPagesOptions,
 ): UseBotUiPagesResult {
+  const maxMounted = Math.max(1, options?.maxMounted ?? BOT_UI_MAX_MOUNTED_PAGES)
   const [pages, setPages] = useState<BotUiPageDefinition[]>([])
   const [pageBadges, setPageBadges] = useState<Record<string, string | number>>({})
   const [rev, setRev] = useState('')
@@ -247,14 +255,16 @@ export function useBotUiPages(
   const activatePage = useCallback(
     (pageId: string): void => {
       setMountedPageIds(prev => {
-        if (prev.length > 0 && prev[prev.length - 1] === pageId) return prev
-        return touchMountedLru(prev, pageId, BOT_UI_MAX_MOUNTED_PAGES)
+        if (prev.length > 0 && prev[prev.length - 1] === pageId && prev.length <= maxMounted) {
+          return prev
+        }
+        return touchMountedLru(prev, pageId, maxMounted)
       })
       const targetPage = pagesRef.current.find(p => p.id === pageId)
       if (targetPage?.kind === 'proxy-embed') return
       void loadBundle(pageId)
     },
-    [loadBundle],
+    [loadBundle, maxMounted],
   )
 
   const loadHistory = useCallback(
@@ -320,12 +330,20 @@ export function useBotUiPages(
     setBundleErrors({})
   }, [botId])
 
+  useVisibilityRefresh(connection != null && Boolean(botId) && ready, () => {
+    void refreshPages()
+  })
+
   useEffect(() => {
     if (connection == null || !botId || !ready) return
 
     void refreshPages()
 
     return connection.subscribe(event => {
+      if (event.type === 'state' && event.state === 'open') {
+        void refreshPages()
+        return
+      }
       if (event.type !== 'bot-event' || event.botId !== botId) return
 
       if (event.event.type === 'ui_pages_changed') {

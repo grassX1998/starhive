@@ -92,7 +92,7 @@ const SELF_HEALED_SUPPRESSED = new Set<TelemetrySignalKind>([
   'retry_storm',
 ])
 /** 明确支持 Prompt Cache 并稳定回传 `cacheReadTokens` 的引擎白名单。 */
-export const PROMPT_CACHE_SUPPORTED_ENGINES: ReadonlySet<string> = new Set(['claude', 'agy', 'codex'])
+export const PROMPT_CACHE_SUPPORTED_ENGINES: ReadonlySet<string> = new Set(['agy', 'codex'])
 const MAX_SIGNAL_HISTORY = 60
 
 export function telemetryWatermarkPath(brokerRoot: string): string {

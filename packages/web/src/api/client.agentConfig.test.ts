@@ -11,16 +11,15 @@ function validConfig(): AgentConfig {
       name: 'magpie',
       baseUrl: 'http://10.0.0.1:3425',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { codex: 'main' },
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
     agents: [],
     engines: {
-      claude: { enabled: true },
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {},
   }
@@ -120,9 +119,8 @@ describe('Agent 配置 REST 客户端', () => {
           body: {
             policy: 'auto',
             engines: {
-              claude: { status: 'ready', activeVersion: '2.1.330' },
               codex: { status: 'missing' },
-              opencode: { status: 'failed', error: '网络超时' },
+              dsh: { status: 'failed', error: '网络超时' },
             },
           },
         }
@@ -160,9 +158,9 @@ describe('Agent 配置 REST 客户端', () => {
           body: {
             checkedAt: '2026-11-23T12:00:00.000Z',
             engines: [
-              { engine: 'claude', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
+              { engine: 'agy', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
               { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
-              { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', error: 'upstream 503' },
+              { engine: 'dsh', lockedVersion: '1.2.15', configuredVersion: '1.2.15', error: 'upstream 503' },
             ],
           },
         }
@@ -173,7 +171,7 @@ describe('Agent 配置 REST 客户端', () => {
           body: {
             rev: 6,
             updatedAt: '2026-11-23T12:01:00.000Z',
-            dispatched: [{ deviceId: 'd-1', engine: 'claude', version: '2.1.400' }],
+            dispatched: [{ deviceId: 'd-1', engine: 'agy', version: '2.1.400' }],
             engineVersions: {},
           },
         }
@@ -183,9 +181,8 @@ describe('Agent 配置 REST 客户端', () => {
           status: 200,
           body: {
             engines: {
-              claude: { status: 'ready', activeVersion: '2.1.330', auth: { loggedIn: true, account: 'user@example.com' } },
-              codex: { status: 'ready', activeVersion: '0.162.1', auth: { loggedIn: false } },
-              opencode: { status: 'ready', activeVersion: '1.2.15' },
+              codex: { status: 'ready', activeVersion: '0.162.1', auth: { loggedIn: true } },
+              dsh: { status: 'ready', activeVersion: '1.2.15' },
             },
           },
         }
@@ -211,7 +208,7 @@ describe('Agent 配置 REST 客户端', () => {
             lastCheckedAt: '2026-11-26T10:00:00.000Z',
             items: [
               {
-                engine: 'claude',
+                engine: 'agy',
                 effectiveEnabled: true,
                 status: 'up-to-date',
                 fromVersion: '2.1.330',
@@ -228,7 +225,7 @@ describe('Agent 配置 REST 客户端', () => {
             checkedAt: '2026-11-26T10:05:00.000Z',
             items: [
               {
-                engine: 'claude',
+                engine: 'agy',
                 effectiveEnabled: true,
                 status: 'updated',
                 fromVersion: '2.1.330',
@@ -269,22 +266,22 @@ describe('Agent 配置 REST 客户端', () => {
 
     const checked = await client.checkEngineUpdates()
     expect(checked.engines[0]?.latestVersion).toBe('2.1.400')
-    const putVer = await client.updateEngineVersions({ targets: { claude: '2.1.400' }, applyOnline: true })
+    const putVer = await client.updateEngineVersions({ targets: { codex: '2.1.400' }, applyOnline: true })
     expect(putVer.rev).toBe(6)
     const probed = await client.probeDeviceEngineAuth('d-1')
-    expect(probed.engines.claude.auth?.loggedIn).toBe(true)
+    expect(probed.engines.codex.auth?.loggedIn).toBe(true)
     const sysOne = await client.updateDeviceSystemEngine('d-1', 'agy')
     expect(sysOne).toEqual({ engine: 'agy', accepted: true })
     const sysAll = await client.updateSystemEngineAll({ engine: 'agy' })
     expect(sysAll.dispatched).toEqual(['d-1'])
     const autoStatus = await client.getEngineAutoUpdateStatus()
     expect(autoStatus.running).toBe(false)
-    expect(autoStatus.items[0]?.engine).toBe('claude')
-    const autoRun = await client.runEngineAutoUpdate({ engine: 'claude' })
+    expect(autoStatus.items[0]?.engine).toBe('agy')
+    const autoRun = await client.runEngineAutoUpdate({ engine: 'agy' })
     expect(autoRun.items[0]?.status).toBe('updated')
-    const usage = await client.getUsage({ range: '7d', deviceId: 'd-1', engine: 'claude', authMode: 'provider' })
+    const usage = await client.getUsage({ range: '7d', deviceId: 'd-1', engine: 'agy', authMode: 'provider' })
     expect(usage.totals.providerCostUsd).toBe(1.25)
-    expect(fake.calls.some(call => call.url === '/api/usage?range=7d&deviceId=d-1&engine=claude&authMode=provider')).toBe(true)
+    expect(fake.calls.some(call => call.url === '/api/usage?range=7d&deviceId=d-1&engine=agy&authMode=provider')).toBe(true)
   })
 
   it('非 JSON 错误体也能给出状态码', async () => {

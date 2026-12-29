@@ -199,7 +199,7 @@ describe('Telemetry 0-Token 三级确定性 Bot 路由器与 Phase 2 归属收�
     const dedupeStore = new FindingDedupeStore(root)
     dedupeStore.recordCooldown({
       scopeKey: scopeKeyForProjectPath(undefined),
-      fingerprint: 'engine_adapter:error_or_crash:claude',
+      fingerprint: 'engine_adapter:error_or_crash:opencode',
       category: 'engine_adapter',
       title: '冷却期跳过验证',
       cooldownDays: 7,
@@ -210,7 +210,7 @@ describe('Telemetry 0-Token 三级确定性 Bot 路由器与 Phase 2 归属收�
         sourceKind: 'chat',
         refId: id,
         evidenceRef: `chat:${id}`,
-        engine: 'claude',
+        engine: 'opencode',
         deviceId: 'dev-root',
         updatedAt: `2026-12-17T01:01:1${idx}.000Z`,
         closed: true,

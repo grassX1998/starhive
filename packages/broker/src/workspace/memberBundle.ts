@@ -18,7 +18,7 @@ export interface WorkspaceMemberBundle {
   version: typeof MEMBER_BUNDLE_VERSION
   workspaceId: string
   deviceId: string
-  role: 'member' | 'trusted' | 'untrusted'
+  role: 'member'
   label: string
   identity: DeviceIdentity
   snapshot: WorkspaceSnapshot
@@ -52,7 +52,7 @@ export async function exportMemberBundleFromRuntime(
     brokerRoot: string
     deviceId: string
     label: string
-    role?: 'member' | 'trusted' | 'untrusted'
+    role?: 'member'
     outPath: string
     force?: boolean
     dryRun?: boolean
@@ -122,7 +122,7 @@ export async function exportMemberBundleFromRoot(options: {
   brokerRoot: string
   deviceId: string
   label: string
-  role?: 'member' | 'trusted' | 'untrusted'
+  role?: 'member'
   outPath: string
   force?: boolean
   now?: () => number
@@ -157,7 +157,7 @@ export async function applyMemberBundle(options: {
     raw.version !== MEMBER_BUNDLE_VERSION ||
     typeof raw.workspaceId !== 'string' ||
     typeof raw.deviceId !== 'string' ||
-    (raw.role !== 'member' && raw.role !== 'trusted' && raw.role !== 'untrusted') ||
+    raw.role !== 'member' ||
     raw.identity === undefined ||
     raw.snapshot === undefined
   ) {

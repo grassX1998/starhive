@@ -2,6 +2,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -149,4 +150,167 @@
   font-size: 12px;
   color: var(--text);
   word-break: break-all;
+}
+
+.assetOverlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-lightbox, 120);
+  background: var(--scrim, rgba(0, 0, 0, 0.58));
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.assetOverlay[data-scoped='true'] {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  padding: 12px;
+  overscroll-behavior: contain;
+}
+
+.assetDialog {
+  width: 100%;
+  height: 100%;
+  max-width: 1120px;
+  max-height: 92vh;
+  background: var(--card, var(--bg));
+  border: 1px solid var(--line-strong, var(--line));
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--sh);
+}
+
+.assetOverlay[data-scoped='true'] .assetDialog {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.assetBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--sub, var(--panel));
+  flex-shrink: 0;
+}
+
+.assetMeta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.assetTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assetSize {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.assetActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.assetBtn {
+  appearance: none;
+  border: 1px solid var(--line-strong, var(--line));
+  background: var(--panel, var(--bg));
+  color: var(--text);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.assetBtn:hover {
+  background: var(--hover, var(--sub));
+}
+
+.assetBtnPrimary {
+  border-color: var(--pri);
+  background: var(--pri);
+  color: var(--on-pri, #fff);
+}
+
+.assetBtnPrimary:hover {
+  background: var(--pri-hover, var(--pri));
+}
+
+.assetStage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.assetPdfFrame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg);
+}
+
+.assetImage {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.assetIosFallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 20px;
+  text-align: center;
+  max-width: 420px;
+}
+
+.assetFallbackTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.assetFallbackHint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.assetFallbackActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -15,6 +15,7 @@ import { AsyncQueue } from './async-queue.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AdapterEvent, EngineAdapter, EngineStartOptions } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
+import { listChatMetas, readChatMeta } from './log.js'
 import { createStubAdapter } from './stub-adapter.js'
 import { enrollDevice } from '../enroll.js'
 import { FakeGateway, type FakeConnection } from '../fake-gateway.js'
@@ -103,7 +104,7 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
     home: context.home,
     tmuxSocket: context.tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     chatSupported: true,
     chat: {
@@ -184,7 +185,7 @@ async function connect(context: Context, index = 0): Promise<FakeConnection> {
 }
 
 async function createChat(connection: FakeConnection, cwd: string): Promise<string> {
-  const { chatId } = await connection.request('chat.create', { engine: 'claude', cwd })
+  const { chatId } = await connection.request('chat.create', { engine: 'dsh', cwd })
   return chatId
 }
 
@@ -434,11 +435,11 @@ describe('chat 全链路（stub 引擎）', () => {
     if (approval.event.type !== 'approval_req') throw new Error('expected approval_req')
     expect(approval.event.choices).toEqual(['once', 'reject'])
 
-    await connection.request('chat.setMode', { chatId, mode: 'plan' })
+    await connection.request('chat.setMode', { chatId, mode: 'default' })
     await waitForChatEvent(
       connection,
       chatId,
-      body => body.event.type === 'mode_changed' && body.event.mode === 'plan',
+      body => body.event.type === 'mode_changed' && body.event.mode === 'default',
     )
     await expect(
       connection.request('chat.approve', {
@@ -786,4 +787,114 @@ describe('chat.v3 事件透传', () => {
     if (assistant?.event.type !== 'message') throw new Error('expected assistant message')
     expect(assistant.event.message.id).toMatch(/^m\d+$/)
   })
+})
+
+describe('已下线引擎历史对话只读兼容（AC-2）', () => {
+  it.each(['opencode', 'omo'] as const)(
+    '%s 历史对话可只读列表/回放历史消息，且 chat.send 拒绝并提示已下线、不拉起 host',
+    async retiredEngine => {
+      const context = await setup(createStubAdapter, [
+        'chat.v2',
+        'chat.v3',
+        'agentConfig.v1',
+        'engines.v1',
+      ])
+      const chatId = `ret${retiredEngine}00000001`.slice(0, 12)
+      const now = '2026-12-28T00:00:00.000Z'
+      const dir = join(context.root, 'state', 'chats', chatId)
+      await mkdir(dir, { recursive: true })
+      await writeFile(
+        join(dir, 'meta.json'),
+        JSON.stringify({
+          chatId,
+          engine: retiredEngine,
+          cwd: context.home,
+          mode: 'default',
+          title: `历史 ${retiredEngine} 对话`,
+          configRev: 1,
+          createdAt: now,
+          updatedAt: now,
+          baseSeq: 0,
+          hostInstances: [],
+          pendingNativeConfirms: [],
+        }),
+        'utf8',
+      )
+      await writeFile(
+        join(dir, 'events.jsonl'),
+        [
+          JSON.stringify({
+            seq: 1,
+            at: now,
+            event: {
+              type: 'message',
+              message: { id: 'm1', role: 'user', text: '旧问题', at: now },
+            },
+          }),
+          JSON.stringify({
+            seq: 2,
+            at: now,
+            event: {
+              type: 'message',
+              message: { id: 'm2', role: 'assistant', text: '旧回答', at: now },
+            },
+          }),
+        ].join('\n') + '\n',
+        'utf8',
+      )
+
+      // 1. readChatMeta / listChatMetas 正确保留 retiredEngine 并映射到合法默认引擎 codex
+      const loaded = await readChatMeta(context.root, chatId)
+      expect(loaded).not.toBeNull()
+      expect(loaded?.retiredEngine).toBe(retiredEngine)
+      expect(loaded?.engine).toBe('codex')
+      const listedMetas = await listChatMetas(context.root)
+      expect(listedMetas.find(m => m.chatId === chatId)).toMatchObject({
+        chatId,
+        engine: 'codex',
+        retiredEngine,
+      })
+
+      const connection = await connect(context)
+
+      // 2. chat.list 包含该历史对话，带 retiredEngine 且 turnState 为 idle，不拉起 host
+      const listRes = await connection.request('chat.list', {})
+      const summary = listRes.chats.find(c => c.chatId === chatId)
+      expect(summary).toMatchObject({
+        chatId,
+        retiredEngine,
+        turnState: 'idle',
+      })
+      expect(context.launcher.hosts.size).toBe(0)
+
+      // 3. chat.subscribe 与 chat.history 只读回放历史消息，不拉起 host
+      await connection.request('chat.subscribe', { chatId, fromSeq: 0 })
+      const replayed = await waitFor(
+        () => {
+          const msgs = chatFrames(connection, chatId)
+            .filter(f => f.event.type === 'message')
+            .map(f => (f.event as Extract<ChatEvent, { type: 'message' }>).message.text)
+          return msgs.length >= 2 ? msgs : undefined
+        },
+        3_000,
+        'retired chat subscribe replay',
+      )
+      expect(replayed).toEqual(['旧问题', '旧回答'])
+      expect(context.launcher.hosts.size).toBe(0)
+
+      const historyRes = await connection.request('chat.history', {
+        chatId,
+        beforeSeq: 3,
+        clientProto: 3,
+      })
+      expect(historyRes.events.filter(e => e.event.type === 'message')).toHaveLength(2)
+      expect(context.launcher.hosts.size).toBe(0)
+
+      // 4. chat.send 拒绝并明确提示已下线，且不拉起 host
+      await expect(
+        connection.request('chat.send', { chatId, text: '尝试续聊' }),
+      ).rejects.toThrow(/已下线/)
+      expect(context.launcher.hosts.size).toBe(0)
+    },
+  )
 })

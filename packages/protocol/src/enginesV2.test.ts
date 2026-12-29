@@ -29,9 +29,7 @@ const metrics = {
 }
 
 const managedEngines = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
   codex: { status: 'missing' },
-  opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
 } as const satisfies EngineStatusMap
 
 const enginesWithAgy: EngineStatusMap = {
@@ -62,7 +60,7 @@ describe('broker 引擎特性协商', () => {
       hostname: 'devbox',
       os: 'linux',
       arch: 'x64',
-      tools: { codex: true, claude: true, opencode: true, agy: true },
+      tools: { codex: true, agy: true },
       engines: enginesWithAgy,
     }
     const v2 = buildBrokerHelloBody(['chat.v2', 'engines.v1', 'engines.v2'], data)
@@ -79,9 +77,8 @@ describe('broker 引擎特性协商', () => {
 })
 
 const allEngines = {
-  claude: { enabled: true },
   codex: { enabled: true },
-  opencode: { enabled: true },
+  dsh: { enabled: true },
 }
 
 const mcpStdio: McpServer = {
@@ -95,7 +92,7 @@ const mcpSse: McpServer = {
   id: 'sse-demo',
   name: 'sse-demo',
   transport: { type: 'sse', url: 'https://mcp.example/sse' },
-  engines: { ...allEngines, codex: { enabled: false }, opencode: { enabled: false } },
+  engines: { ...allEngines, codex: { enabled: false }, dsh: { enabled: false } },
 }
 
 const mcpHttpOff: McpServer = {
@@ -103,9 +100,8 @@ const mcpHttpOff: McpServer = {
   name: 'off',
   transport: { type: 'http', url: 'https://mcp.example/http' },
   engines: {
-    claude: { enabled: false },
     codex: { enabled: false },
-    opencode: { enabled: false },
+    dsh: { enabled: false },
   },
 }
 
@@ -117,10 +113,10 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
       name: 'magpie',
       baseUrl: 'http://10.0.0.1:3425',
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'main' },
-      models: { claude: [{ id: 'main' }] },
+      defaultModels: { codex: 'main' },
+      models: { codex: [{ id: 'main' }] },
     },
-    instructions: { text: '全局指令', byEngine: { claude: { append: 'Claude 追加' } } },
+    instructions: { text: '全局指令', byEngine: { codex: { append: 'Codex 追加' } } },
     skills: [],
     mcp: [mcpStdio, mcpSse, mcpHttpOff],
     agents: [],
@@ -160,7 +156,7 @@ describe('Agent 配置 systemEngines（A3）', () => {
         .success,
     ).toBe(true)
     const effective = resolveAgentConfig(makeConfig(), 'dev-2')
-    for (const item of effective.mcp) expect(Object.keys(item.engines)).toEqual(['claude', 'codex', 'opencode'])
+    for (const item of effective.mcp) expect(Object.keys(item.engines)).toEqual(['codex', 'dsh'])
   })
 
   it('engineCompat：agy 不支持 SSE MCP；支持 Skills 与 Subagents', () => {
@@ -198,9 +194,8 @@ describe('Agent 配置 systemEngines（A3）', () => {
           name: 'Agy Only',
           transport: { type: 'http', url: 'https://example.invalid/mcp' },
           engines: {
-            claude: { enabled: false },
             codex: { enabled: false },
-            opencode: { enabled: false },
+            dsh: { enabled: false },
             agy: { enabled: true },
           },
         },

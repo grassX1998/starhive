@@ -1,6 +1,5 @@
 import {
-  BOT_IDEA_MAX_IMAGES,
-  CHAT_IMAGE_MIME_TYPES,
+  BOT_IDEA_MAX_ATTACHMENTS,
   type BotIdeaItem,
   type BotIdeaPriority,
   type BotIdeasPromoteToTaskResponse,
@@ -9,7 +8,7 @@ import {
 import { useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
-import { imagesFromClipboard } from '../../chat/chatImages'
+import { filesFromClipboard } from '../../chat/chatAttachments'
 import {
   BotIdeaDraftImageStrip,
   BotIdeaImageLightbox,
@@ -33,8 +32,6 @@ import {
 } from './useIdeaImages'
 
 export type { BotIdeaProjectOption, IdeaImageBridge }
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface BotIdeaListCardProps {
   ideas: readonly BotIdeaItem[]
@@ -136,12 +133,15 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
     !submitting &&
     !draftImages.uploading &&
     !limits.isOver &&
-    (newTitle.trim().length > 0 || draftImages.readyImages.length > 0)
+    (newTitle.trim().length > 0 ||
+      draftImages.readyImages.length > 0 ||
+      draftImages.readyAttachments.length > 0)
 
   const handleAdd = async (): Promise<void> => {
     if (!canSubmitNew) return
     const readyImages = draftImages.readyImages
-    const title = newTitle.trim() || defaultTitleForIdeaImages(readyImages)
+    const readyAttachments = draftImages.readyAttachments
+    const title = newTitle.trim() || defaultTitleForIdeaImages(readyImages, readyAttachments)
     setSubmitting(true)
     try {
       const target = parseProjectOptionValue(newProjectVal, projectOptions)
@@ -150,6 +150,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
         priority: newPriority,
         ...(newNotes.trim().length > 0 ? { notes: newNotes.trim() } : {}),
         ...(readyImages.length > 0 ? { images: readyImages } : {}),
+        ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
         ...(target.projectPath !== undefined ? { projectPath: target.projectPath } : {}),
         ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
       })
@@ -167,7 +168,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
 
   const handleComposerPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (!canUploadImages) return
-    const files = imagesFromClipboard(e.clipboardData)
+    const files = filesFromClipboard(e.clipboardData)
     if (files.length === 0) return
     e.preventDefault()
     clearRemoteError()
@@ -185,7 +186,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
   const handleComposerDrop = (e: DragEvent<HTMLDivElement>): void => {
     if (dragOver) setDragOver(false)
     if (!canUploadImages) return
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+    const files = Array.from(e.dataTransfer.files)
     if (files.length === 0) return
     e.preventDefault()
     clearRemoteError()
@@ -365,7 +366,6 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept={IMAGE_ACCEPT}
                     multiple
                     className={styles.hiddenFileInput}
                     data-testid="idea-image-file-input"
@@ -382,12 +382,12 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
                     type="button"
                     className={`${styles.toolChip} ${draftImages.items.length > 0 ? styles.toolChipOn : ''}`}
                     data-testid="idea-add-image-btn"
-                    title={`添加截图附件（最多 ${BOT_IDEA_MAX_IMAGES} 张，支持粘贴与拖拽）`}
-                    aria-label="添加截图附件"
-                    disabled={disabled || submitting || draftImages.items.length >= BOT_IDEA_MAX_IMAGES}
+                    title={`添加文件或图片附件（最多 ${BOT_IDEA_MAX_ATTACHMENTS} 个，支持粘贴与拖拽）`}
+                    aria-label="添加文件或图片附件"
+                    disabled={disabled || submitting || draftImages.items.length >= BOT_IDEA_MAX_ATTACHMENTS}
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    <span aria-hidden="true">🖼</span>
+                    <span aria-hidden="true">📎</span>
                     {draftImages.items.length > 0 ? <span>{draftImages.items.length}</span> : null}
                   </button>
                 </>

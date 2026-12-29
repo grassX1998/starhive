@@ -56,7 +56,7 @@ describe('HostAgentManager integration (Round 3)', () => {
                   projectPath: '/workspace/app-a',
                   title: '修复缓存击穿',
                   prompt: '加互斥锁并补单测',
-                  engine: 'claude',
+                  engine: 'agy',
                 },
                 rawInputJson:
                   '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"claude"}',
@@ -375,7 +375,7 @@ describe('HostAgentManager integration (Round 3)', () => {
       JSON.stringify({
         chatId,
         kind: 'task',
-        engine: 'claude',
+        engine: 'agy',
         mode: 'default',
         cwd: '/workspace/app-a/.worktrees/t1',
         projectPath: '/workspace/app-a',

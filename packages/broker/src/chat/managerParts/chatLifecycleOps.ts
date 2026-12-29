@@ -25,6 +25,7 @@ import {
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import { enrichAgySubagentEvents } from '../adapters/agy/subagentDisk.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { ChatOpError } from '../errors.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
@@ -32,7 +33,6 @@ import {
   appendChatEvents,
   compactLoggedEventsForLazy,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   patchChatMeta,
@@ -127,10 +127,8 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       hostInstances: [],
       pendingNativeConfirms: [],
       ...(body.cronScout === true ? { cronScout: true } : {}),
-      ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
-    if (engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
     await writeChatMeta(root, meta)
     await ctx.ensureHost(chatId)
     notifyChatsChanged()
@@ -553,6 +551,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       }
     })
     listSummaryCache.delete(chatId)
+    void cleanupScopeAttachments(chatId, {
+      ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+      logger,
+    }).catch(error => {
+      logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
+    })
     ctx.onChatClosed?.(chatId)
     notifyChatsChanged()
   }

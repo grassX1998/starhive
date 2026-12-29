@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { appendChatEvent, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -15,6 +15,7 @@ import {
   renderTriggerText,
   type TaskTriggerWakeEvent,
 } from './triggerEngine.js'
+import { detectReconciledEvent } from './triggerHelpers.js'
 import { TERMINAL_TRIGGER_RETENTION_MS, TaskTriggerStore, isExpiredTerminalTrigger } from './triggerStore.js'
 import { createTriggerToolsBridge, notifyTriggersFromControlEvent } from './triggerWiring.js'
 import type { HostToolsBackend } from './toolsShared.js'
@@ -60,7 +61,15 @@ describe('TaskTriggerEngine', () => {
       expectWake: 0,
     },
     {
-      name: 'skip_and_notify 错过即跳过',
+      name: 'skip_and_notify 正常到点（含 tick 抖动）必触发',
+      misfirePolicy: 'skip_and_notify' as const,
+      advanceSec: 15,
+      expectStatus: 'fired',
+      expectDirect: 1,
+      expectWake: 0,
+    },
+    {
+      name: 'skip_and_notify 超出窗口真超期跳过',
       misfirePolicy: 'skip_and_notify' as const,
       advanceSec: 120,
       expectStatus: 'expired',
@@ -847,5 +856,213 @@ describe('TaskTriggerEngine', () => {
     store.save(makeRecord('trg_fresh_pending', 'pending', 0), nowMs)
     expect(store.get('trg_stale_no_firedAt')).toBeNull()
     expect(store.get('trg_fresh_pending')).not.toBeNull()
+  })
+
+  it('有效空闲门控：后台子代理活跃期间 idle 不误触发 completed，tool_call 终态归零后补发且 60s 对账同步拦截', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-trigger-bg-idle-'))
+    tempDirs.push(root)
+    const chatId = 't-bg-idle'
+    await ensureChatDir(root, chatId)
+    await writeChatMeta(root, {
+      chatId,
+      engine: 'agy',
+      cwd: '/repo/app',
+      projectPath: '/repo/app',
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '后台子代理任务',
+      createdAt: '2026-12-28T01:00:00.000Z',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvent(root, chatId, 1, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'running',
+      summary: '运行子代理',
+    })
+    await appendChatEvent(root, chatId, 2, { type: 'turn_state', state: 'idle' })
+
+    const translator = new TaskBridgeEventTranslator({
+      brokerRoot: root,
+      now: () => new Date('2026-12-28T01:02:00.000Z'),
+    })
+    expect(
+      await translator.translateChatEvent({ chatId, seq: 2, event: { type: 'turn_state', state: 'idle' } }),
+    ).toBeNull()
+
+    const baseline = { lastSeq: 1, turnState: 'running', capturedAt: '2026-12-28T01:00:00.000Z' }
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, runningSubagents: 1 }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 2, hasPendingDecision: true }, baseline),
+    ).toBeNull()
+    expect(
+      detectReconciledEvent(['completed'], { turnState: 'idle', lastSeq: 3, runningSubagents: 0 }, baseline),
+    ).toBe('completed')
+
+    await appendChatEvent(root, chatId, 3, {
+      type: 'tool_call',
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      status: 'succeeded',
+      summary: '子代理完成',
+    })
+    const completedEv = await translator.translateChatEvent({
+      chatId,
+      seq: 3,
+      event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    expect(completedEv).toMatchObject({ source: 'task.completed', chatId })
+  })
+
+  it('upsert_task_trigger 的 inputSchema 通过严格白名单校验器（对所有 properties 对象强制 additionalProperties: false）', async () => {
+    const store = makeStore()
+    const engine = new TaskTriggerEngine({
+      store,
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: () => undefined,
+    })
+    const backend = { triggers: createTriggerToolsBridge(engine) } as unknown as HostToolsBackend
+    const upsertTool = buildTriggerControlTools(backend).find(t => t.name === 'upsert_task_trigger')!
+
+    const validateStrict = (schema: Record<string, unknown>, value: unknown, path = ''): string[] => {
+      const errors: string[] = []
+      const expectedType = schema.type
+      if (expectedType === 'object') {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+          return [`${path || '/'}: expected object`]
+        }
+        const obj = value as Record<string, unknown>
+        const required = Array.isArray(schema.required) ? (schema.required as string[]) : []
+        for (const req of required) {
+          if (!(req in obj)) errors.push(`${path || '/'}: missing required "${req}"`)
+        }
+        const props = (schema.properties ?? {}) as Record<string, Record<string, unknown>>
+        for (const [k, v] of Object.entries(obj)) {
+          if (!(k in props)) {
+            errors.push(`${path}/${k}: additional property not allowed in strict mode`)
+          } else {
+            errors.push(...validateStrict(props[k]!, v, `${path}/${k}`))
+          }
+        }
+      } else if (expectedType === 'array') {
+        if (!Array.isArray(value)) return [`${path || '/'}: expected array`]
+        const itemSchema = schema.items as Record<string, unknown> | undefined
+        if (itemSchema) {
+          value.forEach((item, idx) => errors.push(...validateStrict(itemSchema, item, `${path}/${idx}`)))
+        }
+      } else if (expectedType === 'string' && typeof value !== 'string') {
+        errors.push(`${path}: expected string`)
+      } else if (expectedType === 'number' && typeof value !== 'number') {
+        errors.push(`${path}: expected number`)
+      } else if (expectedType === 'boolean' && typeof value !== 'boolean') {
+        errors.push(`${path}: expected boolean`)
+      }
+      if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+        errors.push(`${path}: value "${String(value)}" not in enum`)
+      }
+      return errors
+    }
+
+    const cases: Array<Record<string, unknown>> = [
+      {
+        name: 'PR 合入后晋升任务',
+        when: { kind: 'task_event', target: { chatId: 't-1', deviceId: 'dev-a' }, on: ['pr_merged'], afterDelaySeconds: 10 },
+        then: {
+          kind: 'promote_task',
+          target: { chatId: 't-2', deviceId: 'dev-a' },
+          targetMode: 'worktree',
+          baseRef: 'master',
+          branch: 'feat/next',
+          fetchRemote: true,
+          deliveryOverride: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true, draft: false, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+          notifyOn: 'terminal',
+          carryUncommitted: 'patch',
+          handoffNotes: '继续执行',
+          message: '请开始落地',
+          includeSourceContext: true,
+        },
+        expiresInHours: 48,
+        onExpire: 'wake_bot',
+        idempotencyKey: 'idem-promote',
+      },
+      {
+        name: 'PR 合入后发消息',
+        when: { kind: 'task_event', target: { chatId: 't-1' }, on: ['pr_merged', 'ci_passed'] },
+        then: { kind: 'send_to_task', target: { chatId: 't-2' }, text: '可以联调了', delivery: 'steer', includeSourceContext: true },
+      },
+      {
+        name: '多任务汇聚后创建新任务',
+        when: { kind: 'task_barrier', targets: [{ chatId: 'fe-1' }, { chatId: 'be-1', deviceId: 'dev-b' }], on: ['pr_merged'], mode: 'all', afterDelaySeconds: 5 },
+        then: {
+          kind: 'create_task',
+          deviceId: 'dev-a',
+          projectPath: '/repo/app',
+          title: '端到端联调',
+          prompt: '执行联调验证',
+          baseRef: 'master',
+          branch: 'feat/e2e',
+          engine: 'codex',
+          model: 'gpt-5',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          notifyOn: 'terminal',
+          deliveryOverride: { mode: 'prompt', draft: true },
+          recyclePolicy: 'on_stage_done',
+          ideaId: 'idea-1',
+          includeSourceContext: true,
+        },
+      },
+      {
+        name: '定时唤醒 Bot',
+        when: { kind: 'timer', delaySeconds: 60, misfirePolicy: 'fire_if_within_grace', graceSeconds: 600 },
+        then: { kind: 'wake_bot', instruction: '检查发布状态', severity: 'high', includeSourceContext: false },
+      },
+      {
+        name: '绝对时间重启任务',
+        when: { kind: 'timer', at: '2026-12-30T12:00:00.000Z', delayMinutes: 5 },
+        then: { kind: 'restart_task', target: { chatId: 't-3' }, prompt: '重试构建', delivery: 'queue', includeSourceContext: true },
+      },
+      {
+        name: '异常时停止任务',
+        when: { kind: 'task_event', target: { chatId: 't-4' }, on: ['error'] },
+        then: { kind: 'stop_task', target: { chatId: 't-5' } },
+      },
+      {
+        name: '完成后归档',
+        when: { kind: 'task_event', target: { chatId: 't-6' }, on: ['completed'] },
+        then: { kind: 'archive_task', target: { chatId: 't-6' } },
+      },
+    ]
+
+    const ctx = {
+      hostId: DEVICE_HOST_ID,
+      scope: DEVICE_HOST_SCOPE,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+    let lastCreatedId = ''
+    for (const payload of cases) {
+      expect(validateStrict(upsertTool.inputSchema, payload)).toEqual([])
+      const res = await upsertTool.execute(payload, ctx)
+      expect(res.isError, `payload "${String(payload.name)}" failed: ${res.text}`).toBeUndefined()
+      lastCreatedId = (JSON.parse(res.text) as { trigger: { id: string } }).trigger.id
+    }
+    const updatePayload = {
+      triggerId: lastCreatedId,
+      name: '完成后归档（已更新）',
+      when: { kind: 'task_event', target: { chatId: 't-6' }, on: ['completed'] },
+      then: { kind: 'archive_task', target: { chatId: 't-6' } },
+    }
+    expect(validateStrict(upsertTool.inputSchema, updatePayload)).toEqual([])
+    const updateRes = await upsertTool.execute(updatePayload, ctx)
+    expect(updateRes.isError, `update failed: ${updateRes.text}`).toBeUndefined()
   })
 })

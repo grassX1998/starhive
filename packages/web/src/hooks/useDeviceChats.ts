@@ -1,6 +1,7 @@
 import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { getPersistentCache } from '../cache'
 import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { deviceCapAvailable } from '../copy'
@@ -54,6 +55,42 @@ export function useDeviceChats(options: {
   const devicesRef = useRef(devices)
   devicesRef.current = devices
   const prevDeviceStatusRef = useRef<Map<string, DeviceSummary['status']>>(new Map())
+  const hydratedDevicesRef = useRef<Set<string>>(new Set())
+
+  // 冷启动从 IDB deviceChatsIndex 秒开各设备会话索引，避免阻塞等待 10 页全量翻页
+  useEffect(() => {
+    if (!getPersistentCache().isAvailable() || devices.length === 0) return
+    let cancelled = false
+    const toHydrate = devices
+      .map(d => d.deviceId)
+      .filter(id => !hydratedDevicesRef.current.has(id))
+    if (toHydrate.length === 0) return
+    for (const id of toHydrate) hydratedDevicesRef.current.add(id)
+    void Promise.all(
+      toHydrate.map(async deviceId => {
+        const index = await getPersistentCache().readDeviceChatsIndex(deviceId)
+        return index !== null ? ([deviceId, index.chats] as const) : null
+      }),
+    ).then(results => {
+      if (cancelled) return
+      setChatsByDevice(current => {
+        let changed = false
+        const next = { ...current }
+        for (const pair of results) {
+          if (pair === null) continue
+          const [deviceId, cachedChats] = pair
+          if ((next[deviceId]?.length ?? 0) === 0 && cachedChats.length > 0) {
+            next[deviceId] = cachedChats
+            changed = true
+          }
+        }
+        return changed ? next : current
+      })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [devices])
 
   useEffect(() => {
     const map = prevDeviceStatusRef.current
@@ -103,6 +140,7 @@ export function useDeviceChats(options: {
         setChatsByDevice(current => {
           const prevList = current[deviceId]
           if (prevList === undefined || prevList.length === 0) {
+            getPersistentCache().scheduleWriteDeviceChatsIndex(deviceId, activeOnly)
             return { ...current, [deviceId]: activeOnly }
           }
           const prevById = new Map(prevList.map(item => [item.chatId, item]))
@@ -122,6 +160,7 @@ export function useDeviceChats(options: {
                 : {}),
             }
           })
+          getPersistentCache().scheduleWriteDeviceChatsIndex(deviceId, merged)
           return { ...current, [deviceId]: merged }
         })
       } catch {

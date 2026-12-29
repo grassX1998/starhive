@@ -560,9 +560,23 @@
   border-radius: 10px;
   background: var(--warnbg);
   color: var(--warn-tx);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 7px;
+  max-height: min(280px, 36dvh);
+  overflow: hidden;
+}
+.cdock .capprove {
+  margin: 2px 0 8px;
+}
+.capprove-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .capprove.expired {
   display: flex;
@@ -572,6 +586,7 @@
   font-size: 12.5px;
 }
 .capprove-title {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -604,6 +619,7 @@
   overflow: auto;
 }
 .capprove-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -658,10 +674,10 @@
   border-top: 1px solid var(--line);
   background: var(--card);
   padding: 8px 12px 10px;
-  display: grid;
-  /* 隐式列默认按 max-content 撑开，底栏按钮不换行时会把整个输入区顶出对话列。 */
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 7px;
+  max-height: min(320px, 40%);
   container-type: inline-size;
 }
 /* 窄列（含移动端）时发送类按钮只留图标，把宽度让给模式与模型；文字仍在 title/aria 里。 */
@@ -677,9 +693,13 @@
   }
 }
 .cchips {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  max-height: min(112px, 16dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cchip {
   display: inline-flex;
@@ -697,9 +717,13 @@
   height: 18px;
 }
 .cimages {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  max-height: min(112px, 16dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cmsg.user .cimages {
   justify-content: flex-end;
@@ -768,8 +792,140 @@
   background: var(--card);
   opacity: 0.9;
 }
-.cinput {
+.cfiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cmsg.user .cfiles {
+  justify-content: flex-end;
+}
+.cfile-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(260px, 100%);
+  min-width: 140px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--side);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.cfile-card.compact {
+  min-width: 120px;
+  max-width: 210px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+}
+.cfile-card.clickable:hover {
+  border-color: var(--muted);
+}
+.cfile-card.error {
+  border-color: var(--errbd);
+}
+.cfile-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.cfile-main {
+  cursor: pointer;
+}
+.cfile-icon {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.cfile-card.error .cfile-icon {
+  color: var(--errbd);
+}
+.cfile-badge {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  margin-top: 1px;
+}
+.cfile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.cfile-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfile-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cfile-err-text {
+  color: var(--errbd);
+}
+.cfile-progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.cfile-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--pri);
+  transition: width 120ms ease;
+}
+.cfile-act {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+.ccomposer-drop {
+  position: absolute;
+  inset: 4px;
+  z-index: 20;
+  border-radius: 9px;
+  border: 1.5px dashed var(--pri);
+  background: color-mix(in srgb, var(--card) 92%, var(--pri) 8%);
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  pointer-events: none;
+}
+.cinput {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--card);
@@ -786,7 +942,7 @@
   min-width: 0;
   max-width: 100%;
   min-height: 22px;
-  max-height: 132px;
+  max-height: min(132px, 22dvh);
   margin: 0;
   padding: 0;
   resize: none;
@@ -798,6 +954,7 @@
   line-height: 1.5;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;

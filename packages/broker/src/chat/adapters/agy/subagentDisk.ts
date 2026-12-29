@@ -6,28 +6,30 @@ import type { ChatStreamEvent } from '@starhive/protocol'
 
 import { isValidAgyConversationId, resolveAgyBrainDir } from '../../shared/planEnv.js'
 import { isRecord, stringField } from '../shared/parse.js'
+import {
+  countToolCallsInLine,
+  estimateToolEventTimes,
+  extractSubagentMetaFromToolEvent,
+  pickDescriptorForEvent,
+  type AgySubagentDescriptor,
+  type AgyTranscriptTail,
+} from './subagentHelpers.js'
+
+export type { AgySubagentDescriptor, AgyTranscriptTail }
 
 export const TRANSCRIPT_TAIL_WINDOW_BYTES = 128 * 1024
-
-export interface AgySubagentDescriptor {
-  conversationId: string
-  typeName?: string
-  role?: string
-  state?: string
-  spawnStepIndex?: number
-  mtimeMs: number
-}
-
-export interface AgyTranscriptTail {
-  fileSize: number
-  lastLineRaw: string
-  last: Record<string, unknown>
-}
 
 export type AgyTranscriptTailAsyncResult =
   | { kind: 'missing' }
   | { kind: 'unchanged'; mtimeMs: number; size: number }
   | { kind: 'read'; mtimeMs: number; size: number; tail: AgyTranscriptTail | undefined }
+
+export type AgyTranscriptStepsAsyncResult =
+  | { kind: 'missing' }
+  | { kind: 'unchanged'; mtimeMs: number; size: number }
+  | { kind: 'read'; mtimeMs: number; size: number; nextOffset: number; deltaSteps: number; reset: boolean }
+
+export const MAX_STEP_SCAN_CHUNK_BYTES = 4 * 1024 * 1024
 
 export interface EnrichAgySubagentOptions {
   /** 整段对话中已被其他页或快照占用的 childRef 集合。 */
@@ -210,14 +212,119 @@ export function readSingleSubagentDescriptorSync(
   }
 }
 
-export function isKilledSubagentState(state: string | undefined): boolean {
+export function isFailedSubagentState(state: string | undefined): boolean {
   if (state === undefined) return false
-  return /KILLED|TERMINATED|FAILED|ERROR|CANCELLED/i.test(state)
+  return /FAILED|ERROR/i.test(state)
+}
+
+export function isTerminatedSubagentState(state: string | undefined): boolean {
+  if (state === undefined) return false
+  return /KILLED|TERMINATED|CANCELLED/i.test(state)
 }
 
 export function isCompletedSubagentState(state: string | undefined): boolean {
   if (state === undefined) return false
   return /(?:^|_)(IDLE|DONE|COMPLETED|FINISHED)(?:$|_)/i.test(state)
+}
+
+/** 增量按字节偏移扫描子会话 transcript.jsonl，累加 PLANNER_RESPONSE.tool_calls 数量。 */
+export async function scanChildTranscriptStepsAsync(
+  childConvId: string,
+  options: { offset?: number; knownMtimeMs?: number; knownSize?: number } = {},
+): Promise<AgyTranscriptStepsAsyncResult> {
+  const childBrainDir = resolveAgyBrainDir(childConvId)
+  if (childBrainDir === undefined) return { kind: 'missing' }
+  const safeFile = await resolveSafeAgyFileAsync(childBrainDir, [
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  ])
+  if (safeFile === undefined) return { kind: 'missing' }
+  const rawOffset = Math.max(0, options.offset ?? 0)
+  const reset = safeFile.size < rawOffset
+  const startOffset = reset ? 0 : rawOffset
+  if (
+    !reset &&
+    options.knownMtimeMs === safeFile.mtimeMs &&
+    options.knownSize === safeFile.size &&
+    startOffset >= safeFile.size
+  ) {
+    return { kind: 'unchanged', mtimeMs: safeFile.mtimeMs, size: safeFile.size }
+  }
+  if (safeFile.size <= startOffset) {
+    return { kind: 'read', mtimeMs: safeFile.mtimeMs, size: safeFile.size, nextOffset: startOffset, deltaSteps: 0, reset }
+  }
+  const readLen = Math.min(safeFile.size - startOffset, MAX_STEP_SCAN_CHUNK_BYTES)
+  let handle
+  try {
+    handle = await open(safeFile.path, 'r')
+    const buf = Buffer.allocUnsafe(readLen)
+    let filled = 0
+    while (filled < readLen) {
+      const { bytesRead } = await handle.read(buf, filled, readLen - filled, startOffset + filled)
+      if (bytesRead <= 0) break
+      filled += bytesRead
+    }
+    const slice = filled === readLen ? buf : buf.subarray(0, filled)
+    const lastNl = slice.lastIndexOf(0x0a)
+    let deltaSteps = 0
+    let consumed = 0
+    if (lastNl >= 0) {
+      const complete = slice.subarray(0, lastNl + 1).toString('utf8')
+      for (const line of complete.split(/\r?\n/)) {
+        const n = countToolCallsInLine(line.trim())
+        if (n > 0) deltaSteps += n
+      }
+      consumed = lastNl + 1
+    }
+    if (consumed < slice.length) {
+      const trailing = slice.subarray(consumed).toString('utf8').trim()
+      if (trailing.length === 0) {
+        consumed = slice.length
+      } else {
+        const n = countToolCallsInLine(trailing)
+        if (n >= 0) {
+          deltaSteps += n
+          consumed = slice.length
+        }
+      }
+    }
+    return {
+      kind: 'read',
+      mtimeMs: safeFile.mtimeMs,
+      size: safeFile.size,
+      nextOffset: startOffset + consumed,
+      deltaSteps,
+      reset,
+    }
+  } catch {
+    return { kind: 'missing' }
+  } finally {
+    if (handle !== undefined) await handle.close().catch(() => undefined)
+  }
+}
+
+/** 同步统计子会话 transcript.jsonl 的累计工具调用数（用于历史回放补齐 stepCount）。 */
+export function countChildTranscriptStepsSync(childConvId: string): number {
+  const childBrainDir = resolveAgyBrainDir(childConvId)
+  if (childBrainDir === undefined) return 0
+  const safeFile = resolveSafeFileSync(
+    childBrainDir,
+    ['.system_generated', 'logs', 'transcript.jsonl'],
+    false,
+  )
+  if (safeFile === undefined || safeFile.size <= 0 || safeFile.size > 32 * 1024 * 1024) return 0
+  try {
+    const raw = readFileSync(safeFile.path, 'utf8')
+    let total = 0
+    for (const line of raw.split(/\r?\n/)) {
+      const n = countToolCallsInLine(line.trim())
+      if (n > 0) total += n
+    }
+    return total
+  } catch {
+    return 0
+  }
 }
 
 function decodeTailSlice(buf: Buffer, droppedHead: boolean): string {
@@ -339,97 +446,6 @@ export async function readChildTranscriptTailAsync(
   }
 }
 
-function extractSubagentMetaFromToolEvent(
-  event: Extract<ChatStreamEvent, { type: 'tool_call' }>,
-): { role?: string; typeName?: string } {
-  let role: string | undefined
-  let typeName: string | undefined
-  if (event.detail !== undefined && 'description' in event.detail) {
-    if (typeof event.detail.description === 'string' && event.detail.description.trim().length > 0) {
-      role = event.detail.description.trim()
-    }
-    if (typeof event.detail.subagentType === 'string' && event.detail.subagentType.trim().length > 0) {
-      typeName = event.detail.subagentType.trim()
-    }
-  }
-  if ((role === undefined || typeName === undefined) && event.input !== undefined) {
-    try {
-      const parsed: unknown = JSON.parse(event.input)
-      if (isRecord(parsed)) {
-        role ??= stringField(parsed.Role) ?? stringField(parsed.role) ?? stringField(parsed.description)
-        typeName ??=
-          stringField(parsed.TypeName) ??
-          stringField(parsed.typeName) ??
-          stringField(parsed.type_name) ??
-          stringField(parsed.subagent_type)
-      }
-    } catch {
-      // 忽略非 JSON 入参
-    }
-  }
-  if (role === undefined && event.summary.startsWith('委派子任务 ')) {
-    const stripped = event.summary.slice('委派子任务 '.length).trim()
-    if (stripped.length > 0) role = stripped
-  }
-  return {
-    ...(role !== undefined ? { role } : {}),
-    ...(typeName !== undefined ? { typeName } : {}),
-  }
-}
-
-function estimateToolEventTimes(
-  entries: readonly { event: ChatStreamEvent }[],
-  explicit?: ReadonlyMap<string, number>,
-): Map<string, number> {
-  const result = new Map<string, number>()
-  let lastMsgMs: number | undefined
-  for (const entry of entries) {
-    if (entry.event.type === 'message') {
-      const ms = Date.parse(entry.event.message.at)
-      if (Number.isFinite(ms)) lastMsgMs = ms
-    } else if (entry.event.type === 'tool_call' && !result.has(entry.event.id)) {
-      const provided = explicit?.get(entry.event.id)
-      if (provided !== undefined) result.set(entry.event.id, provided)
-      else if (lastMsgMs !== undefined) result.set(entry.event.id, lastMsgMs)
-    }
-  }
-  // 反向补充首条消息前出现的工具调用时间戳
-  let nextMsgMs: number | undefined
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const ev = entries[i]!.event
-    if (ev.type === 'message') {
-      const ms = Date.parse(ev.message.at)
-      if (Number.isFinite(ms)) nextMsgMs = ms
-    } else if (ev.type === 'tool_call' && !result.has(ev.id) && nextMsgMs !== undefined) {
-      result.set(ev.id, nextMsgMs)
-    }
-  }
-  return result
-}
-
-function pickDescriptorForEvent(
-  candidates: readonly AgySubagentDescriptor[],
-  approxTimeMs: number | undefined,
-): AgySubagentDescriptor | undefined {
-  if (candidates.length === 0) return undefined
-  if (candidates.length === 1 || approxTimeMs === undefined) return candidates[0]
-  // 若同 role 候选 descriptor 具有明显时间区分（>= 1s），优先匹配最接近事件时间的子会话。
-  const mtimes = candidates.map(item => item.mtimeMs)
-  const spread = Math.max(...mtimes) - Math.min(...mtimes)
-  if (spread < 1_000) return candidates[0]
-  let best = candidates[0]!
-  let bestDelta = Math.abs(best.mtimeMs - approxTimeMs)
-  for (let i = 1; i < candidates.length; i += 1) {
-    const candidate = candidates[i]!
-    const delta = Math.abs(candidate.mtimeMs - approxTimeMs)
-    if (delta < bestDelta) {
-      best = candidate
-      bestDelta = delta
-    }
-  }
-  return best
-}
-
 function resolveToolRefsFromEntries(
   descriptors: readonly AgySubagentDescriptor[],
   entries: readonly { event: ChatStreamEvent }[],
@@ -469,8 +485,9 @@ function resolveToolRefsFromEntries(
 }
 
 /**
- * 为历史/回放事件流中缺失 `childRef` 的 `agy` `invoke_subagent` 工具事件做只读补齐：
- * 支持传入全量事件流 / 已占用 `childRef` / 事件时间提示，避免分页回放跨页错绑同 role 旧子会话。
+ * 为历史/回放事件流中的 `agy` `invoke_subagent` 工具事件做只读补齐：
+ * 1) 补齐缺失的 `childRef`（支持全量事件流 / 已占用集合 / 时间提示，避免跨页错绑）；
+ * 2) 从子会话 `transcript.jsonl` 统计并补齐权威 `detail.stepCount`。
  */
 export function enrichAgySubagentEvents<T extends { event: ChatStreamEvent }>(
   resumeId: string | undefined,
@@ -480,48 +497,93 @@ export function enrichAgySubagentEvents<T extends { event: ChatStreamEvent }>(
   if (resumeId === undefined || resumeId.length === 0 || entries.length === 0) {
     return [...entries]
   }
-  const hasMissing = entries.some(
+  const hasSubagentEvents = entries.some(
+    entry =>
+      entry.event.type === 'tool_call' &&
+      (entry.event.name === 'invoke_subagent' || entry.event.childRef !== undefined),
+  )
+  if (!hasSubagentEvents) return [...entries]
+
+  const hasMissingRef = entries.some(
     entry =>
       entry.event.type === 'tool_call' &&
       entry.event.name === 'invoke_subagent' &&
       entry.event.childRef === undefined,
   )
-  if (!hasMissing) return [...entries]
-
-  const descriptors = readAgySubagentDescriptorsSync(resumeId)
-  if (descriptors.length === 0) return [...entries]
-
-  const claimedChildIds = new Set<string>(options.claimedChildIds)
   const refByToolId = new Map<string, string>(options.knownToolRefs)
-
-  if (options.globalEntries !== undefined && options.globalEntries.length > 0) {
-    resolveToolRefsFromEntries(
-      descriptors,
-      options.globalEntries,
-      claimedChildIds,
-      refByToolId,
-      options.eventTimestampsMs,
-    )
+  if (hasMissingRef) {
+    const descriptors = readAgySubagentDescriptorsSync(resumeId)
+    if (descriptors.length > 0) {
+      const claimedChildIds = new Set<string>(options.claimedChildIds)
+      if (options.globalEntries !== undefined && options.globalEntries.length > 0) {
+        resolveToolRefsFromEntries(
+          descriptors,
+          options.globalEntries,
+          claimedChildIds,
+          refByToolId,
+          options.eventTimestampsMs,
+        )
+      }
+      resolveToolRefsFromEntries(
+        descriptors,
+        entries,
+        claimedChildIds,
+        refByToolId,
+        options.eventTimestampsMs,
+      )
+    }
   }
-  resolveToolRefsFromEntries(
-    descriptors,
-    entries,
-    claimedChildIds,
-    refByToolId,
-    options.eventTimestampsMs,
-  )
 
-  if (refByToolId.size === 0) return [...entries]
+  const stepCountCache = new Map<string, number>()
+  const readStepCount = (childId: string): number => {
+    const cached = stepCountCache.get(childId)
+    if (cached !== undefined) return cached
+    const count = countChildTranscriptStepsSync(childId)
+    stepCountCache.set(childId, count)
+    return count
+  }
 
   return entries.map(entry => {
-    if (entry.event.type !== 'tool_call' || entry.event.childRef !== undefined) return entry
-    const resolved = refByToolId.get(entry.event.id)
-    if (resolved === undefined) return entry
+    if (entry.event.type !== 'tool_call') return entry
+    const resolvedRef = entry.event.childRef ?? refByToolId.get(entry.event.id)
+    if (resolvedRef === undefined) return entry
+    const needsRef = entry.event.childRef === undefined
+    const isTaskLike =
+      entry.event.kind === 'task' ||
+      entry.event.name === 'invoke_subagent' ||
+      (entry.event.detail !== undefined && 'description' in entry.event.detail)
+    let nextDetail = entry.event.detail
+    let detailChanged = false
+    if (isTaskLike) {
+      const existingSteps =
+        nextDetail !== undefined && 'stepCount' in nextDetail ? (nextDetail.stepCount ?? 0) : 0
+      const diskSteps = readStepCount(resolvedRef)
+      if (diskSteps > existingSteps) {
+        if (nextDetail !== undefined && 'description' in nextDetail) {
+          nextDetail = { ...nextDetail, stepCount: diskSteps }
+          detailChanged = true
+        } else if (nextDetail === undefined) {
+          const meta = extractSubagentMetaFromToolEvent(entry.event)
+          nextDetail = {
+            description: meta.role ?? (entry.event.summary || '子代理任务'),
+            ...(meta.typeName !== undefined && meta.typeName.length <= 128
+              ? { subagentType: meta.typeName }
+              : {}),
+            stepCount: diskSteps,
+          }
+          detailChanged = true
+        }
+      }
+    }
+    if (!needsRef && !detailChanged) return entry
     return {
       ...entry,
       event: {
         ...entry.event,
-        childRef: resolved,
+        childRef: resolvedRef,
+        ...(detailChanged && nextDetail !== undefined
+          ? { kind: entry.event.kind ?? 'task', detail: nextDetail }
+          : {}),
       },
     }
   })

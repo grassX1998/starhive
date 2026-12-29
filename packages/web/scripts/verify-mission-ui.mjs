@@ -24,7 +24,6 @@ const DEVICE = {
   caps: ['fs', 'git', 'chat'],
   engines: {
     agy: { status: 'ready', activeVersion: '1.0.0' },
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
   },
@@ -372,7 +371,7 @@ async function main() {
   const getChats = () => [
     {
       chatId: 'mission00001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: PROJECT.path,
       mode: 'default',
       turnState: 'idle',
@@ -388,7 +387,7 @@ async function main() {
     },
     {
       chatId: 'mission00002',
-      engine: 'claude',
+      engine: 'agy',
       cwd: PROJECT.path,
       mode: 'default',
       turnState: 'idle',
@@ -404,7 +403,7 @@ async function main() {
     },
     {
       chatId: 'taskstage001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: PROJECT.path,
       mode: 'default',
       turnState: 'idle',
@@ -516,7 +515,7 @@ async function main() {
               scope: { kind: 'device' },
               enabled: true,
               turnState: 'idle',
-              engine: 'claude',
+              engine: 'agy',
               activeTasks: 3,
               pendingDecisions: 0,
               pendingProposals: 0,
@@ -538,7 +537,7 @@ async function main() {
                 {
                   chatId: 'mission00001',
                   title: missions.mission00001.title,
-                  engine: 'claude',
+                  engine: 'agy',
                   projectPath: PROJECT.path,
                   deviceId: DEVICE.deviceId,
                   turnState: 'idle',
@@ -556,7 +555,7 @@ async function main() {
                 {
                   chatId: 'mission00002',
                   title: missions.mission00002.title,
-                  engine: 'claude',
+                  engine: 'agy',
                   projectPath: PROJECT.path,
                   deviceId: DEVICE.deviceId,
                   turnState: 'idle',
@@ -653,11 +652,11 @@ async function main() {
             break
           case 'chat.catalog':
             body = {
-              engine: 'claude',
+              engine: 'agy',
               features: ['subagents', 'toolOutput', 'childHistory'],
-              models: [{ id: 'claude-sonnet-4', label: 'Claude Sonnet 4', contextWindow: 200000 }],
+              models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro', contextWindow: 200000 }],
               modes: ['default'],
-              current: { mode: 'default', model: 'claude-sonnet-4' },
+              current: { mode: 'default', model: 'gemini-3-pro' },
             }
             break
           case 'mission.get':

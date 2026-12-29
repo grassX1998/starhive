@@ -31,23 +31,21 @@ import {
  */
 
 /** POST /api/agent-config/skill-sources/:id/sync 响应体。 */
-export const agentConfigSkillSourceSyncResponseSchema = z
-  .object({
-    sourceId: nonEmptyStringSchema.max(128),
-    ok: z.boolean(),
-    rev: z.number().int().nonnegative(),
-    updatedAt: timestampSchema,
-    changed: z.boolean(),
-    commit: nonEmptyStringSchema.max(128).optional(),
-    syncedByDeviceId: nonEmptyStringSchema.max(128).optional(),
-    added: z.number().int().nonnegative(),
-    updated: z.number().int().nonnegative(),
-    removed: z.number().int().nonnegative(),
-    total: z.number().int().nonnegative(),
-    skillIds: z.array(nonEmptyStringSchema.max(128)),
-    error: z.string().max(2000).optional(),
-  })
-  .strict()
+export const agentConfigSkillSourceSyncResponseSchema = z.object({
+  sourceId: nonEmptyStringSchema.max(128),
+  ok: z.boolean(),
+  rev: z.number().int().nonnegative(),
+  updatedAt: timestampSchema,
+  changed: z.boolean(),
+  commit: nonEmptyStringSchema.max(128).optional(),
+  syncedByDeviceId: nonEmptyStringSchema.max(128).optional(),
+  added: z.number().int().nonnegative(),
+  updated: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  skillIds: z.array(nonEmptyStringSchema.max(128)),
+  error: z.string().max(2000).optional(),
+})
 
 export type AgentConfigSkillSourceSyncResponse = z.infer<
   typeof agentConfigSkillSourceSyncResponseSchema
@@ -166,10 +164,9 @@ function safeSlug(raw: string): string {
 
 function normalizeDefaultEngines(engines: EngineUseMap): EngineUseMap {
   return {
-    claude: { ...engines.claude },
     codex: { ...engines.codex },
-    opencode: { ...engines.opencode },
     agy: engines.agy !== undefined ? { ...engines.agy } : { enabled: true },
+    ...(engines.dsh !== undefined ? { dsh: { ...engines.dsh } } : {}),
   }
 }
 

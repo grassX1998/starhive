@@ -274,9 +274,8 @@ async function postJson(
 
 function allProviderCatalogEntries(provider: ProviderConfig): ModelEntry[] {
   return [
-    ...(provider.models?.claude ?? []),
     ...(provider.models?.codex ?? []),
-    ...(provider.models?.opencode ?? []),
+    ...(provider.models?.dsh ?? []),
   ]
 }
 
@@ -297,13 +296,10 @@ function pickModelForProtocol(
 
   if (protocol === 'anthropic-messages') {
     return (
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode') ??
+      authDefaultOf('dsh') ??
       nativeForProtocol ??
-      provider.models?.claude?.[0]?.id ??
-      provider.models?.opencode?.[0]?.id ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.opencode ??
+      provider.models?.dsh?.[0]?.id ??
+      config.model?.defaultModels.dsh ??
       authDefaultOf('codex') ??
       provider.models?.codex?.[0]?.id ??
       config.model?.defaultModels.codex
@@ -316,22 +312,18 @@ function pickModelForProtocol(
       nativeForProtocol ??
       provider.models?.codex?.[0]?.id ??
       config.model?.defaultModels.codex ??
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode')
+      authDefaultOf('dsh')
     )
   }
 
   return (
     nativeForProtocol ??
-    authDefaultOf('claude') ??
+    authDefaultOf('dsh') ??
     authDefaultOf('codex') ??
-    authDefaultOf('opencode') ??
-    provider.models?.claude?.[0]?.id ??
+    provider.models?.dsh?.[0]?.id ??
     provider.models?.codex?.[0]?.id ??
-    provider.models?.opencode?.[0]?.id ??
-    config.model?.defaultModels.claude ??
-    config.model?.defaultModels.codex ??
-    config.model?.defaultModels.opencode
+    config.model?.defaultModels.dsh ??
+    config.model?.defaultModels.codex
   )
 }
 
@@ -513,9 +505,8 @@ export async function runModelConnectivityTest(
           item.providerId === targetProvider.id &&
           item.defaultModel !== undefined,
       )?.defaultModel ??
-      config.model?.defaultModels.claude ??
       config.model?.defaultModels.codex ??
-      config.model?.defaultModels.opencode
+      config.model?.defaultModels.dsh
     if (fallbackModel === undefined) {
       return { ok: false, kind: 'internal', message: '未配置默认模型' }
     }

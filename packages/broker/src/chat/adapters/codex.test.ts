@@ -9,7 +9,10 @@ import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/p
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
 import { CodexInteractionStore } from './codex/interactions.js'
+import { buildUserInput } from './codex/protocol.js'
+import { editCodexQueue, type CodexSessionOpsHost } from './codex/sessionOps.js'
 import { CodexSubagentUsageTracker } from './codex/subagents.js'
+import { AdapterPendingQueue } from './shared/pendingQueue.js'
 
 /**
  * 用 fake node 脚本模拟 Codex 0.162.1 `app-server` 的行分隔 JSON-RPC：
@@ -473,6 +476,28 @@ rl.on('line', function (line) {
     if (text.indexOf('native-title') >= 0) {
       send({ method: 'thread/name/updated', params: { threadId, threadName: '原生推送的会话标题' } })
       send({ method: 'thread/name/updated', params: { threadId, threadName: '原生推送的会话标题' } })
+      complete(turnId)
+      return
+    }
+    if (text.indexOf('leak-events') >= 0) {
+      send({ method: 'item/reasoning/summaryTextDelta', params: { threadId, turnId, itemId: 'rs-leak', delta: 'think ' + secret } })
+      send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-leak', delta: 'delta ' + secret } })
+      send({ method: 'turn/plan/updated', params: { threadId, turnId, plan: [{ step: 'step ' + secret, status: 'inProgress' }] } })
+      send({
+        method: 'item/completed',
+        params: {
+          threadId,
+          turnId,
+          item: {
+            type: 'fileChange',
+            id: 'fc-leak',
+            status: 'completed',
+            changes: [{ path: 'src/a.ts', diff: '@@ -1 +1 @@\n+' + secret + '\n' }],
+          },
+        },
+      })
+      send({ method: 'thread/name/updated', params: { threadId, threadName: 'title ' + secret } })
+      send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', id: 'msg-leak', text: 'final ' + secret } } })
       complete(turnId)
       return
     }
@@ -1583,5 +1608,126 @@ describe('codex 引擎适配器', () => {
       developerInstructions: '## Starhive Task 交付\n确认后执行 starhive-task push',
     })
     await adapter.close()
+  })
+
+  it('reasoning_delta/text_delta/assistant_message/file_diff/todo/title 均经 redactionGuard 脱敏无旁路泄漏', async () => {
+    const context = await newFakeContext()
+    const adapter = await startAdapter(context, 'full-access', undefined, {
+      titleFallbackDelayMs: 60_000,
+    })
+    const cursor = eventCursor(adapter)
+
+    await adapter.send({ text: 'leak-events' })
+    const events = await cursor.until('turn_finished')
+
+    expect(JSON.stringify(events)).not.toContain(SECRET)
+    expect(events.find(e => e.type === 'reasoning_delta')).toMatchObject({ text: 'think [REDACTED]' })
+    expect(events.find(e => e.type === 'text_delta')).toMatchObject({ text: 'delta [REDACTED]' })
+    expect(events.find(e => e.type === 'assistant_message')).toMatchObject({ text: 'final [REDACTED]' })
+    expect(events.find(e => e.type === 'file_diff')).toMatchObject({
+      path: 'src/a.ts',
+      patch: '@@ -1 +1 @@\n+[REDACTED]\n',
+    })
+    expect(events.find(e => e.type === 'todo')).toMatchObject({
+      items: [{ text: 'step [REDACTED]', status: 'in_progress' }],
+    })
+    expect(events.find(e => e.type === 'title')).toEqual({ type: 'title', title: 'title [REDACTED]' })
+  })
+
+  it('editCodexQueue(steer) 拒绝 shell/command、标记 sending（失败恢复 queued），且 peekQueued 跳过 sending 项', async () => {
+    const pendingQueue = new AdapterPendingQueue({ engineLabel: 'codex', previewLimit: 500 })
+    const queueSnapshots: Array<Array<{ clientMessageId: string; state: string }>> = []
+    const emitted: AdapterEvent[] = []
+    let steerResolver: (() => void) | null = null
+    let steerRejecter: ((err: Error) => void) | null = null
+
+    const host = {
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      getThreadId: () => 'thr-steer',
+      getActiveTurnId: () => 'turn-active',
+      setInterruptingForSend: () => undefined,
+      request: () =>
+        new Promise<unknown>((resolve, reject) => {
+          steerResolver = () => resolve({})
+          steerRejecter = reject
+        }),
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      emitQueue: () =>
+        queueSnapshots.push(
+          pendingQueue.toProtocolItems().map(i => ({ clientMessageId: i.clientMessageId, state: i.state })),
+        ),
+      catalogManager: { skillMap: new Map() },
+      pendingQueue,
+    } as unknown as CodexSessionOpsHost
+
+    // 1) 拒绝 shell / command 消息 steer
+    pendingQueue.enqueue({ text: '', shell: { command: 'ls' }, clientMessageId: 'cm-shell', delivery: 'queue' })
+    pendingQueue.enqueue({ text: '', command: { name: 'review' }, clientMessageId: 'cm-cmd', delivery: 'queue' })
+    await expect(editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-shell', version: 1 })).rejects.toThrow(/shell or command/)
+    await expect(editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-cmd', version: 1 })).rejects.toThrow(/shell or command/)
+    pendingQueue.cancel('cm-shell')
+    pendingQueue.cancel('cm-cmd')
+
+    // 2) 普通消息 steer：先标 sending，期间 peekQueued 跳过 sending 项；失败后 restoreQueued
+    pendingQueue.enqueue({ text: 'first-steer', clientMessageId: 'cm-1', delivery: 'queue' })
+    pendingQueue.enqueue({ text: 'second-queued', clientMessageId: 'cm-2', delivery: 'queue' })
+    const failPromise = editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-1', version: 1 })
+    expect(queueSnapshots.at(-1)).toEqual([
+      { clientMessageId: 'cm-1', state: 'sending' },
+      { clientMessageId: 'cm-2', state: 'queued' },
+    ])
+    // drainNextQueued 使用 peekQueued()，跳过 sending 的 cm-1
+    expect(pendingQueue.peekQueued()?.clientMessageId).toBe('cm-2')
+
+    steerRejecter!(new Error('steer failed'))
+    await expect(failPromise).rejects.toThrow(/steer failed/)
+    expect(queueSnapshots.at(-1)).toEqual([
+      { clientMessageId: 'cm-1', state: 'queued' },
+      { clientMessageId: 'cm-2', state: 'queued' },
+    ])
+
+    // 3) 重试 steer 成功：移除队列项并发 user_message_delivered
+    const okPromise = editCodexQueue(host, { op: 'steer', clientMessageId: 'cm-1', version: 1 })
+    steerResolver!()
+    await okPromise
+    expect(pendingQueue.toProtocolItems().map(i => i.clientMessageId)).toEqual(['cm-2'])
+    expect(emitted).toContainEqual({ type: 'user_message_delivered', clientMessageId: 'cm-1' })
+  })
+
+  it('buildUserInput：图片走 localImage，通用附件结构化注入文本且不进入 localImage', () => {
+    const attachments: ChatAttachment[] = [
+      { kind: 'image', path: '/tmp/pic.png', mimeType: 'image/png' },
+      { kind: 'file', path: '/w/src/app.ts', text: 'export {}' },
+      {
+        kind: 'attachment',
+        path: '/home/u/.cache/starhive/chat-attachments/s1/data.csv',
+        name: 'data.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 4096,
+      },
+    ]
+    const items = buildUserInput('请核对', attachments) as Array<Record<string, unknown>>
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({ type: 'localImage', path: '/tmp/pic.png' })
+    expect(items[1]).toMatchObject({ type: 'text' })
+    const text = String(items[1]?.text ?? '')
+    expect(text).toContain('请核对')
+    expect(text).toContain('- /w/src/app.ts')
+    expect(text).toContain(
+      '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+        '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+    )
+    expect(text).not.toContain('/tmp/pic.png')
+
+    const onlyGeneric = buildUserInput('', [attachments[2]!]) as Array<Record<string, unknown>>
+    expect(onlyGeneric).toEqual([
+      {
+        type: 'text',
+        text:
+          '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+          '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+      },
+    ])
   })
 })

@@ -1,6 +1,7 @@
 export * from './constants.js'
 export * from './errors.js'
 export * from './frames.js'
+export { markStrictResponseSchema, toForwardCompatibleSchema } from './opChannel.js'
 export * from './features.js'
 export * from './engines.js'
 export * from './agentPlugins/index.js'

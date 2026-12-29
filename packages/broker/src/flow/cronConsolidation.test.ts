@@ -61,7 +61,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
           id: 'job_bot_review',
           botId: 'bot:scn_qa',
           name: 'QA 夜间巡检',
-          action: { mode: 'report_only', engine: 'claude', promptTemplate: '汇报单测稳定性' },
+          action: { mode: 'report_only', engine: 'agy', promptTemplate: '汇报单测稳定性' },
         }),
       ],
     })
@@ -176,7 +176,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
       eventCtx,
     )
     expect(draftRes.isError).toBeUndefined()
-    expect(draftRes.text).toContain('"__starhiveCard": "flow_draft"')
+    expect(JSON.parse(draftRes.text)).toMatchObject({ __starhiveCard: 'flow_draft' })
 
     // 4 个写工具在事件轮受 Origin Gate 硬拦截
     for (const writeName of ['upsert_flow', 'toggle_flow', 'delete_flow', 'run_flow_now']) {

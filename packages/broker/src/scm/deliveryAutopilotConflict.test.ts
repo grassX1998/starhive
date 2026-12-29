@@ -29,7 +29,7 @@ async function createTempBroker(): Promise<{ root: string; chatId: string }> {
   await ensureChatDir(root, chatId)
   const meta: ChatMeta = {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: join(root, 'wt'),
     mode: 'default',
     kind: 'task',

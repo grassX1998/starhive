@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { killChildGroup } from '../../managerParts/taskSetupRunner.js'
 import { killChildOrGroup, terminateChildProcess } from './process.js'
@@ -13,6 +13,51 @@ function isPidAlive(pid: number): boolean {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
+
+const trackedChildren: ChildProcess[] = []
+const trackedPids: number[] = []
+
+function killPidOrGroupHard(pid: number): void {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch {
+      // 非进程组长或已退出时回退单进程
+    }
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // already gone
+  }
+}
+
+afterEach(async () => {
+  const pidsToCheck = new Set<number>()
+  for (const child of trackedChildren.splice(0)) {
+    if (typeof child.pid === 'number' && child.pid > 0) {
+      pidsToCheck.add(child.pid)
+      if (child.exitCode === null && child.signalCode === null) {
+        killPidOrGroupHard(child.pid)
+      } else if (isPidAlive(child.pid)) {
+        killPidOrGroupHard(child.pid)
+      }
+    }
+  }
+  for (const pid of trackedPids.splice(0)) {
+    pidsToCheck.add(pid)
+    if (isPidAlive(pid)) killPidOrGroupHard(pid)
+  }
+  const deadline = Date.now() + 1_500
+  while (Date.now() < deadline) {
+    const alive = [...pidsToCheck].filter(pid => isPidAlive(pid))
+    if (alive.length === 0) break
+    for (const pid of alive) killPidOrGroupHard(pid)
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  expect([...pidsToCheck].filter(pid => isPidAlive(pid))).toEqual([])
+})
 
 describe('process group termination safety & orphan cleanup', () => {
   it('never sends process.kill(-pid) to an already reaped child process (prevents PID reuse kill)', () => {
@@ -47,6 +92,7 @@ describe('process group termination safety & orphan cleanup', () => {
           stdio: ['pipe', 'pipe', 'ignore'],
         },
       )
+      trackedChildren.push(child)
 
       const grandChildPid = await new Promise<number>((resolve, reject) => {
         let out = ''
@@ -64,6 +110,7 @@ describe('process group termination safety & orphan cleanup', () => {
           reject(err)
         })
       })
+      trackedPids.push(grandChildPid)
 
       expect(isPidAlive(grandChildPid)).toBe(true)
 
@@ -101,6 +148,7 @@ describe('process group termination safety & orphan cleanup', () => {
         detached: true,
         stdio: ['ignore', 'pipe', 'ignore'],
       })
+      trackedChildren.push(child)
 
       const grandChildPid = await new Promise<number>((resolve, reject) => {
         let out = ''
@@ -118,6 +166,7 @@ describe('process group termination safety & orphan cleanup', () => {
           reject(err)
         })
       })
+      trackedPids.push(grandChildPid)
 
       // Wait for leader to be reaped BEFORE calling terminateChildProcess(..., { endStdin: false })
       await new Promise<void>(resolve => {

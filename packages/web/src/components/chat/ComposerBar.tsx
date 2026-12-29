@@ -1,5 +1,5 @@
 import type { ChatEngine, ChatUsageState } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -19,6 +19,7 @@ export interface ComposerBarProps {
   pop: ComposerPop
   onTogglePop: (next: Exclude<ComposerPop, null>) => void
   onAttach: () => void
+  onUploadFiles?: (files: File[]) => void
   canSetModel: boolean
   modelTitle?: string
   modelLabel?: string
@@ -53,6 +54,7 @@ export function ComposerBar({
   pop,
   onTogglePop,
   onAttach,
+  onUploadFiles,
   canSetModel,
   modelTitle,
   modelLabel,
@@ -72,8 +74,36 @@ export function ComposerBar({
   primaryRunningButton,
   runningDeliveryCount,
 }: ComposerBarProps): ReactNode {
+  const fileInputRef = useRef<HTMLInputElement>(null)
   return (
     <div className="cbar">
+      {onUploadFiles !== undefined ? (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="chat-upload-file-input"
+            onChange={event => {
+              const files = Array.from(event.target.files ?? [])
+              if (files.length > 0) onUploadFiles(files)
+              event.target.value = ''
+            }}
+          />
+          <button
+            type="button"
+            className="ib"
+            data-testid="chat-upload-file-btn"
+            title={CHAT_UI.uploadFileHint}
+            aria-label={CHAT_UI.uploadFileBtn}
+            disabled={offline}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon name="clip" />
+          </button>
+        </>
+      ) : null}
       <button
         type="button"
         className="ib"
@@ -109,9 +139,6 @@ export function ComposerBar({
           >
             <span>
               {modelTitle}
-              {engine === 'claude' && modelSupportsThinking && activeThinking === true
-                ? ` · ${CHAT_UI.modelCapThinking}`
-                : ''}
             </span>
             <Icon name="chev" className="chev" />
           </button>

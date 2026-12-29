@@ -87,7 +87,7 @@ export function ProviderCatalogSection(props: {
   onSync: () => void
   onChange: (next: ModelCatalog | undefined) => void
 }): ReactNode {
-  const [tab, setTab] = useState<ManagedEngine>('claude')
+  const [tab, setTab] = useState<ManagedEngine>('codex')
   const [editing, setEditing] = useState<Record<string, boolean>>({})
   const entries = props.models?.[tab] ?? []
 
@@ -332,23 +332,6 @@ export function ProviderCatalogSection(props: {
                     </div>
 
                     <div className="prov-model-grid">
-                      <label className="prov-model-field">
-                        <span className="muted small">{AGENT_UI.model.catalogVariants}</span>
-                        <input
-                          className="inp"
-                          aria-label={`${ENGINE_LABEL[tab]} ${AGENT_UI.model.catalogVariants} ${index + 1}`}
-                          placeholder={AGENT_UI.model.catalogVariantsHint}
-                          value={entry.variants?.join(', ') ?? ''}
-                          disabled={!props.editable}
-                          onChange={event => {
-                            const list = splitCsv(event.target.value)
-                            const next = { ...entry }
-                            if (list.length === 0) delete next.variants
-                            else next.variants = list
-                            patchEntry(index, next)
-                          }}
-                        />
-                      </label>
                       <label className="prov-model-field">
                         <span className="muted small">{AGENT_UI.model.catalogEfforts}</span>
                         <input

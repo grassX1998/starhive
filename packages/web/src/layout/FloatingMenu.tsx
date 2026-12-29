@@ -21,6 +21,7 @@ export interface FloatingMenuProps {
   role?: 'menu' | 'dialog'
   label: string
   className?: string
+  testId?: string
   onClose: () => void
   children: ReactNode
 }
@@ -45,6 +46,7 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
     role = 'menu',
     label,
     className,
+    testId,
     onClose,
     children,
   } = props
@@ -53,9 +55,11 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
-  const [coords, setCoords] = useState<{ left: number; top: number }>(() => {
-    if (anchor === null || typeof window === 'undefined') return { left: 8, top: 8 }
-    return computeFloatingPosition({
+  const [coords, setCoords] = useState<{ left: number; top: number; maxHeight: number }>(() => {
+    if (anchor === null || typeof window === 'undefined') {
+      return { left: 8, top: 8, maxHeight: 340 }
+    }
+    const pos = computeFloatingPosition({
       anchor,
       menuSize: { width: width ?? estimatedWidth, height: estimatedHeight },
       viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -63,6 +67,7 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
       gap,
       margin,
     })
+    return { left: pos.left, top: pos.top, maxHeight: pos.maxHeight }
   })
 
   useLayoutEffect(() => {
@@ -86,15 +91,17 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
         margin,
       })
       setCoords(prev =>
-        prev.left === next.left && prev.top === next.top
+        prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight
           ? prev
-          : { left: next.left, top: next.top },
+          : { left: next.left, top: next.top, maxHeight: next.maxHeight },
       )
     }
     updatePosition()
     window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
     return () => {
       window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
     }
   }, [anchor, anchorEl, estimatedHeight, estimatedWidth, gap, margin, open, placement, width])
 
@@ -145,10 +152,12 @@ export function FloatingMenu(props: FloatingMenuProps): ReactNode {
         style={{
           left: coords.left,
           top: coords.top,
+          maxHeight: Math.min(340, coords.maxHeight),
           ...(width === undefined ? {} : { width }),
         }}
         role={role}
         aria-label={label}
+        {...(testId !== undefined ? { 'data-testid': testId } : {})}
       >
         {children}
       </div>

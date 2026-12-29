@@ -11,7 +11,7 @@ import { ChatColumn, type ChatColumnProps } from './ChatColumn'
 function makeSummary(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'abc123def456',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/home/alpha/projects/starhive',
     mode: 'bypassPermissions',
     title: '修复登录页',
@@ -52,7 +52,7 @@ function makeProps(overrides: Partial<ChatColumnProps> = {}): ChatColumnProps {
     projectPath: '/home/alpha/projects/starhive',
     device: makeDevice({
       caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: true },
+      tools: { codex: true, agy: true },
     }),
     projects: [
       {
@@ -412,11 +412,9 @@ describe('ChatColumn：对话列', () => {
     const connection = makeConnection([mine])
     const device = makeDevice({
       caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: true },
+      tools: { codex: true, agy: true },
       engines: {
-        claude: { status: 'ready' },
         codex: { status: 'ready' },
-        opencode: { status: 'ready' },
         agy: { status: 'missing' },
       },
     })
@@ -431,41 +429,16 @@ describe('ChatColumn：对话列', () => {
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
   })
 
-  it('opencode 缺失时按对应命令提示，且不会误报 agy', async () => {
-    const mine = makeSummary({ chatId: 'occhat12345', engine: 'opencode', mode: 'default', title: 'oc 对话' })
-    const connection = makeConnection([mine])
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { claude: true, codex: true, opencode: false, agy: true },
-      engines: {
-        claude: { status: 'ready', activeVersion: '2.1.308' },
-        codex: { status: 'ready', activeVersion: '0.162.1' },
-        opencode: { status: 'missing' },
-        agy: { status: 'ready', activeVersion: '1.5.18' },
-      },
-    })
-    const props = makeProps({
-      device,
-      connection: connection as unknown as ChatColumnProps['connection'],
-      activeChatId: mine.chatId,
-    })
-    render(<ChatColumn {...props} />)
-    const banner = await screen.findByText('在设备上安装 opencode 并登录后可用', { selector: '.cbreak span' })
-    expect(banner).toBeInTheDocument()
-    expect(screen.queryByText(/安装 agy/)).toBeNull()
-  })
-
   it('自更新失败但已有可用版本（activeVersion）时不弹警告且可继续对话；无版本失败才提示查看原因', async () => {
-    const claudeChat = makeSummary({ chatId: 'clchat12345', engine: 'claude', mode: 'default', title: 'claude 对话' })
+    const claudeChat = makeSummary({ chatId: 'clchat12345', engine: 'agy', mode: 'default', title: 'claude 对话' })
     const codexChat = makeSummary({ chatId: 'cxchat12345', engine: 'codex', mode: 'default', title: 'codex 对话' })
     const connection = makeConnection([claudeChat, codexChat])
     const device = makeDevice({
       caps: ['chat'],
-      tools: { claude: true, codex: false, opencode: true },
+      tools: { codex: false, agy: true },
       engines: {
-        claude: { status: 'failed', activeVersion: '2.1.301', error: 'EACCES' },
         codex: { status: 'failed', error: '网络不可达' },
-        opencode: { status: 'ready', activeVersion: '2.2.5' },
+        agy: { status: 'failed', activeVersion: '1.5.18', error: '更新超时' },
       },
     })
     const { container, rerender } = render(
@@ -684,7 +657,7 @@ describe('ChatColumn：对话列', () => {
         return () => undefined
       }),
       catalogChat: vi.fn(async () => ({
-        engine: 'claude' as const,
+        engine: 'agy' as const,
         features: ['queue', 'commands'] as const,
         models: [],
         commands: [],

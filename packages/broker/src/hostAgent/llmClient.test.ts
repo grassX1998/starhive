@@ -638,4 +638,36 @@ describe('streamHostLlm', () => {
       { role: 'user', content: '本轮动态状态板与新提问' },
     ])
   })
+
+  it.each([
+    ['prompt_tokens_details.cached_tokens', { prompt_tokens: 1000, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 700 }, cached_tokens: 500 }, 700],
+    ['prompt_cache_hit_tokens', { prompt_tokens: 1000, completion_tokens: 20, prompt_cache_hit_tokens: 600, cached_tokens: 500 }, 600],
+    ['usage.cached_tokens', { prompt_tokens: 1000, completion_tokens: 20, cached_tokens: 500, cache_read_input_tokens: 400 }, 500],
+    ['usage.cache_read_input_tokens', { prompt_tokens: 1000, completion_tokens: 20, cache_read_input_tokens: 400 }, 400],
+  ])('openai-chat 缓存命中字段兜底解析（%s）', async (_label, usagePayload, expectedCached) => {
+    const mockFetch: typeof fetch = async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+        `data: {"choices":[],"usage":${JSON.stringify(usagePayload)}}\n\n`,
+        'data: [DONE]\n\n',
+      ])
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'openai-compat',
+      providerName: 'OpenAI Compat',
+      model: 'gpt-compat',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://compat.example/v1/chat/completions',
+      apiKey: 'sk-test-compat',
+    }
+    const res = await streamHostLlm(
+      route,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+      mockFetch,
+    )
+    expect(res.usage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 20,
+      cacheReadTokens: expectedCached,
+    })
+  })
 })

@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { getCurrentRef, readTxn, sameRelease, txnPath } from '@starhive/launcher/txn'
 
 import type { Logger } from './log.js'
-import { stripAuthHeaders } from './releases/httpClient.js'
+import { redactProxyPassword, redactSecretText, stripAuthHeaders } from './releases/httpClient.js'
 
 /** 陈旧 `prepared` 更新事务默认自愈回收阈值（15 分钟）。 */
 export const DEFAULT_STALE_PREPARED_TXN_MS = 15 * 60_000
@@ -63,6 +63,55 @@ export function reclaimStalePreparedTxn(options: {
   }
 }
 
+export function abortReasonError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(signal.reason !== undefined ? String(signal.reason) : 'operation aborted')
+}
+
+export function composeAbortSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal !== undefined ? AbortSignal.any([timeout, signal]) : timeout
+}
+
+/** 为可能忽略 AbortSignal 的外部 Promise 提供中止兜底，防止看门狗超时后协程泄漏。 */
+export function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise
+  if (signal.aborted) {
+    void promise.catch(() => undefined)
+    return Promise.reject(abortReasonError(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortReasonError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReasonError(signal))
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(abortReasonError(signal!))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /** 供注入自定义 `fetchImpl` 时执行的带跨源剥离 Authorization 重定向的直连下载辅助函数。 */
 export async function downloadDirectWithFetchImpl(input: {
   fetchImpl: typeof fetch
@@ -71,16 +120,21 @@ export async function downloadDirectWithFetchImpl(input: {
   headers: Record<string, string>
   timeoutMs: number
   maxBytes: number
+  signal?: AbortSignal
 }): Promise<void> {
   let currentUrl = input.url
   let currentHeaders = { ...input.headers }
   let response: Response | undefined
   for (let redirects = 0; redirects <= 5; redirects += 1) {
-    const res = await input.fetchImpl(currentUrl, {
-      headers: currentHeaders,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(input.timeoutMs),
-    })
+    input.signal?.throwIfAborted()
+    const res = await raceWithAbort(
+      input.fetchImpl(currentUrl, {
+        headers: currentHeaders,
+        redirect: 'manual',
+        signal: composeAbortSignal(input.timeoutMs, input.signal),
+      }),
+      input.signal,
+    )
     const loc = res.headers.get('location')
     if (
       loc !== null &&
@@ -114,9 +168,55 @@ export async function downloadDirectWithFetchImpl(input: {
   if (Number.isSafeInteger(declared) && declared > input.maxBytes) {
     throw new Error(`artifact too large: ${declared} bytes`)
   }
-  const body = Buffer.from(await response.arrayBuffer())
+  const body = Buffer.from(await raceWithAbort(response.arrayBuffer(), input.signal))
   if (body.byteLength > input.maxBytes) {
     throw new Error(`artifact too large: ${body.byteLength} bytes`)
   }
+  input.signal?.throwIfAborted()
   await writeFile(input.dest, body, { mode: 0o600 })
+}
+
+/** 供注入自定义 `fetchImpl` 时执行的 gateway 制品下载辅助函数。 */
+export async function downloadGatewayWithFetchImpl(input: {
+  fetchImpl: typeof fetch
+  url: string
+  dest: string
+  headers: Record<string, string>
+  timeoutMs: number
+  maxBytes: number
+  signal?: AbortSignal
+}): Promise<void> {
+  const response = await raceWithAbort(
+    input.fetchImpl(input.url, {
+      headers: input.headers,
+      redirect: 'follow',
+      signal: composeAbortSignal(input.timeoutMs, input.signal),
+    }),
+    input.signal,
+  )
+  if (!response.ok) throw new Error(`GET ${input.url} returned HTTP ${response.status}`)
+  const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+  if (Number.isSafeInteger(declared) && declared > input.maxBytes) {
+    throw new Error(`artifact too large: ${declared} bytes`)
+  }
+  const body = Buffer.from(await raceWithAbort(response.arrayBuffer(), input.signal))
+  if (body.byteLength > input.maxBytes) {
+    throw new Error(`artifact too large: ${body.byteLength} bytes`)
+  }
+  input.signal?.throwIfAborted()
+  await writeFile(input.dest, body, { mode: 0o600 })
+}
+
+export function redactDirectDownloadError(
+  message: string,
+  input: { token?: string; proxyUrl?: string; fallbackProxyUrls?: readonly string[] },
+): string {
+  return redactSecretText(message, [
+    input.token,
+    redactProxyPassword(input.proxyUrl),
+    ...(input.fallbackProxyUrls?.map(u => redactProxyPassword(u)) ?? []),
+    ...(['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'] as const).map(
+      k => redactProxyPassword(process.env[k]),
+    ),
+  ])
 }

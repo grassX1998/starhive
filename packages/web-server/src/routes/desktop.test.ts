@@ -251,7 +251,7 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
         await fetch(`${origin}/api/desktop/pair/start`, {
           method: 'POST',
           headers: desktopHeaders,
-          body: JSON.stringify({ pairingToken: 'starhive-pair-v1:abc' }),
+          body: JSON.stringify({ pairingToken: 'starhive-pair-v2:abc' }),
         })
       ).status,
     ).toBe(200)

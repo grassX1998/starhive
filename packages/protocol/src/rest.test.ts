@@ -329,9 +329,7 @@ describe('制品 manifest', () => {
 
 describe('Agent 配置中心 REST DTO', () => {
   const engineUse = {
-    claude: { enabled: true },
     codex: { enabled: true },
-    opencode: { enabled: true },
   }
   const config = {
     rev: 4,
@@ -340,7 +338,7 @@ describe('Agent 配置中心 REST DTO', () => {
       name: 'magpie',
       baseUrl: 'http://192.0.2.23:3425',
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { codex: 'main' },
     },
     instructions: { text: '全局指令' },
     skills: [],
@@ -487,16 +485,15 @@ describe('Agent 配置中心 REST DTO', () => {
       }).success,
     ).toBe(false)
     expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true }).success).toBe(true)
-    expect(agentConfigImportApplyResponseSchema.safeParse({ ok: true, extra: 1 }).success).toBe(
-      false,
-    )
+    expect(agentConfigImportApplyResponseSchema.parse({ ok: true, extra: 1 })).toEqual({
+      ok: true,
+    })
   })
 
   it('设备引擎安装状态与策略', () => {
     const engines = {
-      claude: { status: 'ready', activeVersion: '2.1.330' },
       codex: { status: 'missing' },
-      opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.2 },
+      dsh: { status: 'installing', targetVersion: '1.0.0', progress: 0.2 },
     }
     expect(deviceEnginesResponseSchema.safeParse({ policy: 'auto', engines }).success).toBe(true)
     expect(

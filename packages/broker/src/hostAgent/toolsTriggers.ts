@@ -1,4 +1,7 @@
 import {
+  ENGINE_NAMES,
+  TASK_INTENTS,
+  TASK_RECYCLE_POLICIES,
   TASK_TRIGGER_EVENTS,
   TASK_TRIGGER_MISFIRE_POLICIES,
   TASK_TRIGGER_STATUSES,
@@ -7,21 +10,27 @@ import {
   type TaskTriggerStatus,
 } from '@starhive/protocol'
 
-import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
+import { DELIVERY_OVERRIDE_SCHEMA, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { UpsertTaskTriggerInput } from './triggerEngine.js'
 import type { HostToolDefinition } from './types.js'
 
+const TRIGGER_TARGET_REF_SCHEMA = {
+  type: 'object',
+  required: ['chatId'],
+  properties: {
+    chatId: { type: 'string' },
+    deviceId: { type: 'string' },
+  },
+} as const
+
 const WHEN_SCHEMA_DESC =
-  `timer:{delaySeconds(>=5)|delayMinutes|at(ISO),misfirePolicy?:${TASK_TRIGGER_MISFIRE_POLICIES.join('|')},graceSeconds?} | ` +
-  `task_event:{target:{chatId,deviceId?},on:[${TASK_TRIGGER_EVENTS.join('|')}],afterDelaySeconds?} | ` +
-  `task_barrier:{targets:[{chatId,deviceId?}],on:[...],mode?:"all"|"any",afterDelaySeconds?}`
+  'timer: delaySeconds(>=5)|delayMinutes|at (+misfirePolicy?,graceSeconds?); ' +
+  'task_event: target+on (+afterDelaySeconds?); ' +
+  'task_barrier: targets+on (+mode?,afterDelaySeconds?)'
 
 const THEN_SCHEMA_DESC =
-  'send_to_task:{target,text,delivery?:"queue"|"steer",includeSourceContext?} | ' +
-  'create_task:{projectPath,title,prompt,deviceId?,baseRef?,branch?,engine?,model?,workspaceMode?,includeSourceContext?} | ' +
-  'promote_task:{target:{chatId,deviceId?},targetMode?,baseRef?,branch?,fetchRemote?(默认true),deliveryOverride?,carryUncommitted?,handoffNotes?,message?,includeSourceContext?(默认true,支持{{source.*}})} | ' +
-  'stop_task|restart_task|archive_task:{target} | ' +
-  'wake_bot:{instruction,severity?:"low"|"medium"|"high",includeSourceContext?}'
+  'send_to_task: target+text; create_task: projectPath+title+prompt; ' +
+  'promote_task|stop_task|restart_task|archive_task: target; wake_bot: instruction'
 
 function parseTargetRef(raw: unknown): { deviceId?: string; chatId: string } | null {
   if (raw === null || typeof raw !== 'object') return null
@@ -104,7 +113,8 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
   return [
     {
       name: 'upsert_task_trigger',
-      description: '创建或更新 Task 联动/延迟触发器（timer/task_event/task_barrier；user Turn 可挂 promote_task/send_to_task/create_task 等 0-Token 确定性动作，event Turn 仅限 wake_bot 且深度 ≤2）。',
+      description:
+        'Upsert trigger (user: action; event: wake_bot; multi-stage: Mission).',
       inputSchema: {
         type: 'object',
         required: ['name', 'when', 'then'],
@@ -114,14 +124,26 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           when: {
             type: 'object',
             required: ['kind'],
+            additionalProperties: true,
             description: WHEN_SCHEMA_DESC,
             properties: {
               kind: { type: 'string', enum: ['timer', 'task_event', 'task_barrier'] },
+              delaySeconds: { type: 'number' },
+              delayMinutes: { type: 'number' },
+              at: { type: 'string' },
+              misfirePolicy: { type: 'string', enum: [...TASK_TRIGGER_MISFIRE_POLICIES] },
+              graceSeconds: { type: 'number' },
+              target: TRIGGER_TARGET_REF_SCHEMA,
+              targets: { type: 'array', items: TRIGGER_TARGET_REF_SCHEMA },
+              on: { type: 'array', items: { type: 'string', enum: [...TASK_TRIGGER_EVENTS] } },
+              mode: { type: 'string', enum: ['all', 'any'] },
+              afterDelaySeconds: { type: 'number' },
             },
           },
           then: {
             type: 'object',
             required: ['kind'],
+            additionalProperties: true,
             description: THEN_SCHEMA_DESC,
             properties: {
               kind: {
@@ -136,13 +158,37 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
                   'wake_bot',
                 ],
               },
+              target: TRIGGER_TARGET_REF_SCHEMA,
+              text: { type: 'string' },
+              delivery: { type: 'string', enum: ['queue', 'steer'] },
+              deviceId: { type: 'string' },
+              projectPath: { type: 'string' },
+              title: { type: 'string' },
+              prompt: { type: 'string' },
+              baseRef: { type: 'string' },
+              branch: { type: 'string' },
+              engine: { type: 'string', enum: [...ENGINE_NAMES] },
+              model: { type: 'string' },
+              workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
+              taskIntent: { type: 'string', enum: [...TASK_INTENTS] },
+              notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
+              deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
+              recyclePolicy: { type: 'string', enum: [...TASK_RECYCLE_POLICIES] },
+              ideaId: { type: 'string' },
+              targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'] },
+              fetchRemote: { type: 'boolean' },
+              carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'] },
+              handoffNotes: { type: 'string' },
+              message: { type: 'string' },
+              instruction: { type: 'string' },
+              severity: { type: 'string', enum: ['low', 'medium', 'high'] },
+              includeSourceContext: { type: 'boolean' },
             },
           },
-          expiresInHours: { type: 'number', description: '默认 168' },
+          expiresInHours: { type: 'number' },
           onExpire: { type: 'string', enum: ['silent', 'wake_bot'] },
           idempotencyKey: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
@@ -176,20 +222,20 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             ...(ctx.triggerDepth !== undefined ? { triggerDepth: ctx.triggerDepth } : {}),
           },
         )
-        return { text: JSON.stringify({ ok: true, ...res }, null, 2) }
+        return { text: JSON.stringify({ ok: true, ...res }) }
       },
     },
     {
       name: 'list_task_triggers',
-      description: '列出 Task 联动/延迟触发器。',
+      description: 'List triggers (includeRecentRuns: last 5).',
       inputSchema: {
         type: 'object',
         properties: {
           status: { type: 'string', enum: [...TASK_TRIGGER_STATUSES, 'all'] },
           chatId: { type: 'string' },
-          limit: { type: 'number', description: '默认 30' },
+          limit: { type: 'number' },
+          includeRecentRuns: { type: 'boolean' },
         },
-        additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -202,17 +248,26 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             : undefined
         const chatId = asString(input.chatId)
         const limit = asNumber(input.limit) ?? 30
+        const includeRecentRuns = input.includeRecentRuns === true
         const data = bridge.listTriggers({
           ...(status !== undefined ? { status } : {}),
           ...(chatId !== undefined ? { chatId } : {}),
           limit,
         })
-        return { text: JSON.stringify(data, null, 2) }
+        if (!includeRecentRuns) {
+          return { text: JSON.stringify({ triggers: data.triggers }) }
+        }
+        return {
+          text: JSON.stringify({
+            triggers: data.triggers,
+            recentRuns: (data.recentRuns ?? []).slice(0, 5),
+          }),
+        }
       },
     },
     {
       name: 'cancel_task_trigger',
-      description: '按 triggerId 或 chatId 取消挂起触发器。',
+      description: 'Cancel triggers by triggerId/chatId.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -220,7 +275,6 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           chatId: { type: 'string' },
           reason: { type: 'string' },
         },
-        additionalProperties: false,
       },
       resultKind: 'safe_mutation',
       allowInEventTurn: false,
@@ -236,7 +290,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           ...(chatId !== undefined ? { chatId } : {}),
           ...(reason !== undefined ? { reason } : {}),
         })
-        return { text: JSON.stringify({ ok: true, cancelledIds }, null, 2) }
+        return { text: JSON.stringify({ ok: true, cancelledIds }) }
       },
     },
   ]

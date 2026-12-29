@@ -1,19 +1,42 @@
-import type { MissionStage, MissionStageStatus } from '@starhive/protocol'
+import type { MissionStage, MissionStageStatus, MissionStageWorkspaceTarget } from '@starhive/protocol'
 import type { KeyboardEvent, ReactNode } from 'react'
 
 import styles from './MissionBoard.module.css'
 import {
   extractStageObjective,
+  formatInplaceBackoffHint,
+  formatShortTimeLabel,
   formatStageDuration,
+  formatTimeGateWaitHint,
   getStagePrTag,
+  getStageWorkspaceTargetBadge,
+  resolveStageWorkspaceTarget,
+  type StageWorkspaceBadgeTone,
 } from './missionBoardHelpers'
 
 export interface MissionStageNodeProps {
   stage: MissionStage
   selected: boolean
+  isCrossWorkspace?: boolean
   taskArchived?: boolean
   onSelect: (stageId: string) => void
-  onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  onOpenStageTask?: (target: {
+    chatId: string
+    projectPath: string
+    deviceId?: string
+    workspaceTarget?: MissionStageWorkspaceTarget
+  }) => void
+}
+
+function workspaceBadgeClass(tone: StageWorkspaceBadgeTone): string {
+  switch (tone) {
+    case 'botUi':
+      return `${styles.wsBadge} ${styles.wsBadgeBotUi}`
+    case 'deviceWs':
+      return `${styles.wsBadge} ${styles.wsBadgeDeviceWs}`
+    default:
+      return `${styles.wsBadge} ${styles.wsBadgeProject}`
+  }
 }
 
 function stageStatusClass(status: MissionStageStatus): string {
@@ -50,7 +73,32 @@ function prTagClass(tone: 'merged' | 'open' | 'conflict' | 'neutral'): string {
   }
 }
 
-function StageStatusIcon({ status }: { status: MissionStageStatus }): ReactNode {
+function TimeGateClockIcon(): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.3" fill="currentColor" opacity="0.12" />
+      <circle cx="8" cy="8" r="6.3" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M8 4.6V8.2L10.6 9.7"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function StageStatusIcon({
+  status,
+  isTimeGate,
+}: {
+  status: MissionStageStatus
+  isTimeGate?: boolean
+}): ReactNode {
+  if (isTimeGate === true && (status === 'pending' || status === 'running')) {
+    return <TimeGateClockIcon />
+  }
   switch (status) {
     case 'merged':
     case 'completed':
@@ -141,6 +189,7 @@ function StageStatusIcon({ status }: { status: MissionStageStatus }): ReactNode 
 export function MissionStageNode({
   stage,
   selected,
+  isCrossWorkspace = false,
   taskArchived = false,
   onSelect,
   onOpenStageTask,
@@ -148,11 +197,22 @@ export function MissionStageNode({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const workspaceTarget = resolveStageWorkspaceTarget(stage)
+  const wsBadge = getStageWorkspaceTargetBadge(stage, isCrossWorkspace)
   const isVerify = stage.kind === 'verify'
+  const isTimeGate = stage.kind === 'time_gate'
+  const isInplaceBackoff = stage.status === 'pending' && Boolean(stage.waitingHolderChatId)
+  const timeGateWaitHint = isTimeGate ? formatTimeGateWaitHint(stage) : null
+  const backoffHint = isInplaceBackoff ? formatInplaceBackoffHint(stage) : null
+  const backoffRetryLabel = isInplaceBackoff ? formatShortTimeLabel(stage.waitingUntil) : null
   const verifyResult = stage.artifacts?.verifyResult
   const isBlocker =
     (stage.status === 'paused' || stage.status === 'failed') && Boolean(stage.errorReason)
-  const descText = isBlocker ? stage.errorReason! : obj.text
+  const descText = isBlocker
+    ? stage.errorReason!
+    : isInplaceBackoff && backoffHint !== null
+      ? backoffHint
+      : obj.text
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -165,9 +225,10 @@ export function MissionStageNode({
     <div
       role="button"
       tabIndex={0}
-      className={`${styles.stageNode} ${stageStatusClass(stage.status)}${isVerify ? ` ${styles.stageNodeVerify}` : ''}${selected ? ` ${styles.stageNodeSelected}` : ''}`}
+      className={`${styles.stageNode} ${stageStatusClass(stage.status)}${isVerify ? ` ${styles.stageNodeVerify}` : ''}${isTimeGate ? ` ${styles.stageNodeTimeGate}` : ''}${isInplaceBackoff ? ` ${styles.stageNodeBackoff}` : ''}${selected ? ` ${styles.stageNodeSelected}` : ''}`}
       data-stage-id={stage.id}
       data-stage-kind={stage.kind ?? 'execute'}
+      data-workspace-target={workspaceTarget}
       data-testid={`mission-stage-${stage.id}`}
       aria-pressed={selected}
       onClick={() => onSelect(stage.id)}
@@ -175,7 +236,7 @@ export function MissionStageNode({
     >
       <span className={styles.nodeHead}>
         <span className={styles.nodeIcon}>
-          <StageStatusIcon status={stage.status} />
+          <StageStatusIcon status={stage.status} isTimeGate={isTimeGate} />
         </span>
         <span className={styles.nodeTitle} title={stage.title}>
           {stage.title}
@@ -183,7 +244,7 @@ export function MissionStageNode({
       </span>
 
       <span
-        className={`${styles.nodeDesc}${isBlocker ? ` ${styles.nodeDescBlocker}` : ''}`}
+        className={`${styles.nodeDesc}${isBlocker || isInplaceBackoff ? ` ${styles.nodeDescBlocker}` : ''}`}
         title={descText}
         data-testid={`mission-stage-desc-${stage.id}`}
       >
@@ -191,6 +252,15 @@ export function MissionStageNode({
       </span>
 
       <span className={styles.nodeMeta}>
+        {wsBadge !== null ? (
+          <span
+            className={workspaceBadgeClass(wsBadge.tone)}
+            title={wsBadge.title}
+            data-testid={`mission-stage-workspace-badge-${stage.id}`}
+          >
+            {wsBadge.label}
+          </span>
+        ) : null}
         {isVerify ? (
           <>
             <span
@@ -222,6 +292,35 @@ export function MissionStageNode({
               <span className={styles.statusTag}>{prTag.text}</span>
             )}
           </>
+        ) : isTimeGate ? (
+          <>
+            <span
+              className={styles.timeGateKindTag}
+              data-testid={`mission-stage-time-gate-tag-${stage.id}`}
+            >
+              时间门禁
+            </span>
+            {timeGateWaitHint !== null ? (
+              <span
+                className={styles.timeGateWaitTag}
+                data-testid={`mission-stage-time-gate-wait-${stage.id}`}
+              >
+                {timeGateWaitHint}
+              </span>
+            ) : null}
+          </>
+        ) : isInplaceBackoff ? (
+          <>
+            <span
+              className={styles.backoffTag}
+              data-testid={`mission-stage-backoff-tag-${stage.id}`}
+            >
+              写锁退避等待
+            </span>
+            {backoffRetryLabel !== null ? (
+              <span className={styles.durTag}>重试 {backoffRetryLabel}</span>
+            ) : null}
+          </>
         ) : prTag.kind === 'pr' ? (
           <span className={prTagClass(prTag.tone)}>{prTag.text}</span>
         ) : (
@@ -239,6 +338,7 @@ export function MissionStageNode({
                 chatId: stage.chatId!,
                 projectPath: stage.projectPath,
                 ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                workspaceTarget,
               })
             }}
           >

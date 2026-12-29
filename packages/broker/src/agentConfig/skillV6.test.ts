@@ -14,7 +14,7 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildEngineEnv, renderAgy, renderClaude, renderCodex, renderOpencode } from './render.js'
+import { buildEngineEnv, renderAgy, renderCodex } from './render.js'
 import {
   SkillFetchSessionStore,
   shouldRunScheduledSkillSync,
@@ -27,9 +27,7 @@ import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 
 const ENGINES_ALL: EngineUseMap = {
-  claude: { enabled: true },
   codex: { enabled: true },
-  opencode: { enabled: true },
   agy: { enabled: true },
 }
 
@@ -61,7 +59,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'trusted-node',
     })
 
@@ -70,7 +68,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: workerId.deviceId,
       signPubKey: workerId.sign.pubKey,
       boxPubKey: workerId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'intranet-worker',
     })
 
@@ -79,7 +77,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: legacyId.deviceId,
       signPubKey: legacyId.sign.pubKey,
       boxPubKey: legacyId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'legacy-node',
     })
 
@@ -88,7 +86,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: revokedId.deviceId,
       signPubKey: revokedId.sign.pubKey,
       boxPubKey: revokedId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'revoked-node',
     })
     await rootWs.revokeDevice('dev-revoked', 'test')
@@ -259,7 +257,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(statuses['dev-root']?.supportsV8).toBe(true)
     expect(statuses['dev-trusted']?.supportsV8).toBe(true)
     expect(statuses['dev-legacy']?.supportsV8).toBe(false)
-    expect(statuses['dev-legacy']?.supportsV6).toBe(false)
     await expect(rootSvc.syncSkillSource('src-legacy')).rejects.toMatchObject({
       code: 'UNSUPPORTED_BY_DEVICE',
     })
@@ -399,9 +396,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
           body: 'second body',
           files: [],
           engines: {
-            claude: { enabled: true },
             codex: { enabled: true },
-            opencode: { enabled: false },
             agy: { enabled: false },
           },
           env: {
@@ -419,22 +414,12 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     }
     const secrets = (id: string) => secretMap[id]
 
-    // Claude / Codex 拿到 sk-1 + sk-2（确定性按数组顺序覆盖 SHARED_KEY）
-    const claudeEnv = buildEngineEnv(effective, 'claude', secrets).env
-    expect(claudeEnv.SHARED_KEY).toBe('from-second')
-    expect(claudeEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
-    expect(claudeEnv.TOOL_EXTRA_ENDPOINT).toBe('https://tool.example.com')
-
+    // Codex 拿到 sk-1 + sk-2（确定性按数组顺序覆盖 SHARED_KEY）
     const codexEnv = buildEngineEnv(effective, 'codex', secrets).env
     expect(codexEnv.SHARED_KEY).toBe('from-second')
     expect(codexEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
 
-    // OpenCode / Agy 仅启用了 sk-1，因此 SHARED_KEY 仍为 from-first 且不含 TOOL_EXTRA_ENDPOINT
-    const opencodeEnv = buildEngineEnv(effective, 'opencode', secrets).env
-    expect(opencodeEnv.SHARED_KEY).toBe('from-first')
-    expect(opencodeEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
-    expect(opencodeEnv.TOOL_EXTRA_ENDPOINT).toBeUndefined()
-
+    // Agy 仅启用了 sk-1，因此 SHARED_KEY 仍为 from-first 且不含 TOOL_EXTRA_ENDPOINT
     const agyEnv = buildEngineEnv(effective, 'agy', secrets).env
     expect(agyEnv.SHARED_KEY).toBe('from-first')
     expect(agyEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
@@ -455,11 +440,9 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(toml).toContain('"SHARED_KEY"')
     expect(toml).toContain('"TOOL_EXTRA_ENDPOINT"')
 
-    // 安全红线：四引擎全部渲染文件严禁出现任何密钥明文
+    // 安全红线：全部渲染文件严禁出现任何密钥明文
     for (const rendered of [
-      renderClaude({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/c' }),
       renderedCodex,
-      renderOpencode({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/o' }),
       renderAgy({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/a' }),
     ]) {
       for (const file of rendered.files) {
@@ -516,21 +499,21 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'node-trusted',
     })
     await rootWs.approveDevice({
       deviceId: member1Id.deviceId,
       signPubKey: member1Id.sign.pubKey,
       boxPubKey: member1Id.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'node-member-1',
     })
     await rootWs.approveDevice({
       deviceId: member2Id.deviceId,
       signPubKey: member2Id.sign.pubKey,
       boxPubKey: member2Id.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'node-member-2',
     })
 

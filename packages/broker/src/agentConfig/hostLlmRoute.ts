@@ -45,8 +45,7 @@ function collectProviderModelEntries(provider: ProviderConfig): ModelEntry[] {
   const seen = new Set<string>()
   const entries: ModelEntry[] = []
   const catalogs = [
-    provider.models?.opencode,
-    provider.models?.claude,
+    provider.models?.dsh,
     provider.models?.codex,
   ]
   for (const list of catalogs) {
@@ -139,8 +138,7 @@ function defaultModelForProvider(
   }
   if (provider.id === 'magpie' || config.providers === undefined || config.providers.length === 0) {
     const legacyDefault =
-      config.model?.defaultModels.opencode ??
-      config.model?.defaultModels.claude ??
+      config.model?.defaultModels.dsh ??
       config.model?.defaultModels.codex
     if (legacyDefault !== undefined && legacyDefault.trim().length > 0) {
       return { model: legacyDefault.trim() }

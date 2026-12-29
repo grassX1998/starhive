@@ -1,21 +1,24 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 
 import { useMobileBackHandler } from './mobileBackStack'
 
 export interface MobileBottomSheetProps {
   open: boolean
   title: string
+  size?: 'default' | 'full'
+  dataTestId?: string
   onClose: () => void
   children: ReactNode
 }
 
 /**
- * 移动端统一 75% 高度底部抽屉：
+ * 移动端统一底部抽屉（默认 ~82vh，`size="full"` 铺满 ~88vh）：
  * - 自动向 `MobileBackStackProvider` 注册 Android 返回键关闭回调；
  * - 下拉关闭手势仅绑定在顶部手柄/标题区，避免内部滚动内容时误关抽屉。
  */
 export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
-  const { open, title, onClose, children } = props
+  const { open, title, size = 'default', dataTestId, onClose, children } = props
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   const startYRef = useRef<number | null>(null)
@@ -25,7 +28,10 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onCloseRef.current()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (document.querySelector('[data-overlay-layer="true"]') !== null) return
+      event.preventDefault()
+      onCloseRef.current()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -33,15 +39,19 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
 
   if (!open) return null
 
-  return (
+  const content = (
     <div
       className="m-sheet-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      data-testid={dataTestId}
       onClick={() => onCloseRef.current()}
     >
-      <div className="m-sheet" onClick={e => e.stopPropagation()}>
+      <div
+        className={`m-sheet${size === 'full' ? ' m-sheet-full' : ''}`}
+        onClick={e => e.stopPropagation()}
+      >
         <div
           onTouchStart={e => {
             startYRef.current = e.touches[0]?.clientY ?? null
@@ -72,4 +82,6 @@ export function MobileBottomSheet(props: MobileBottomSheetProps): ReactNode {
       </div>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

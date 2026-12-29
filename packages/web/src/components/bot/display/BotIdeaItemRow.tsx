@@ -1,8 +1,7 @@
 import {
-  BOT_IDEA_MAX_IMAGES,
+  BOT_IDEA_MAX_ATTACHMENTS,
   BOT_IDEA_NOTES_MAX_CHARS,
   BOT_IDEA_TITLE_MAX_CHARS,
-  CHAT_IMAGE_MIME_TYPES,
   type BotIdeaItem,
   type BotIdeaPriority,
   type BotIdeasPromoteToTaskResponse,
@@ -11,7 +10,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
-import { imagesFromClipboard } from '../../chat/chatImages'
+import { filesFromClipboard } from '../../chat/chatAttachments'
 import {
   BotIdeaDraftImageStrip,
   BotIdeaImageStrip,
@@ -19,8 +18,6 @@ import {
 } from './BotIdeaImageLightbox'
 import styles from './BotIdeaListCard.module.css'
 import { useIdeaImageDraft, type IdeaImageBridge } from './useIdeaImages'
-
-const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface BotIdeaProjectOption {
   projectPath: string
@@ -154,6 +151,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
   const editImages = useIdeaImageDraft({
     ...(props.imageBridge !== undefined ? { imageBridge: props.imageBridge } : {}),
     ...(idea.images !== undefined ? { initialImages: idea.images } : {}),
+    ...(idea.attachments !== undefined ? { initialAttachments: idea.attachments } : {}),
   })
   const resetEditImages = editImages.reset
 
@@ -162,7 +160,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
     setEditTitle(idea.title)
     setEditNotes(idea.notes ?? '')
     setEditPriority(idea.priority)
-    resetEditImages(idea.images)
+    resetEditImages(idea.images, idea.attachments)
     const matched = projectOptions.find(
       opt =>
         opt.projectPath === idea.projectPath &&
@@ -217,7 +215,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
 
     const handleEditPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
       if (!canUploadInEdit) return
-      const files = imagesFromClipboard(e.clipboardData)
+      const files = filesFromClipboard(e.clipboardData)
       if (files.length === 0) return
       e.preventDefault()
       props.onClearError?.()
@@ -235,7 +233,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
     const handleEditDrop = (e: DragEvent<HTMLDivElement>): void => {
       if (editDragOver) setEditDragOver(false)
       if (!canUploadInEdit) return
-      const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+      const files = Array.from(e.dataTransfer.files)
       if (files.length === 0) return
       e.preventDefault()
       props.onClearError?.()
@@ -253,6 +251,11 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
           priority: editPriority,
           notes: editNotes.trim().length > 0 ? editNotes.trim() : null,
           images: editImages.readyImages.length > 0 ? editImages.readyImages : null,
+          ...(editImages.readyAttachments.length > 0
+            ? { attachments: editImages.readyAttachments }
+            : idea.attachments !== undefined
+              ? { attachments: null }
+              : {}),
           projectPath: target.projectPath ?? null,
           deviceId: target.deviceId ?? null,
         })
@@ -374,7 +377,6 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
                   <input
                     ref={editFileInputRef}
                     type="file"
-                    accept={IMAGE_ACCEPT}
                     multiple
                     className={styles.hiddenFileInput}
                     data-testid={`idea-edit-image-input-${idea.id}`}
@@ -388,11 +390,11 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
                     type="button"
                     className={`${styles.toolChip} ${editImages.items.length > 0 ? styles.toolChipOn : ''}`}
                     data-testid={`idea-edit-image-btn-${idea.id}`}
-                    aria-label="编辑态添加图片"
-                    disabled={disabled || saving || editImages.items.length >= BOT_IDEA_MAX_IMAGES}
+                    aria-label="编辑态添加附件"
+                    disabled={disabled || saving || editImages.items.length >= BOT_IDEA_MAX_ATTACHMENTS}
                     onClick={() => editFileInputRef.current?.click()}
                   >
-                    <span aria-hidden="true">🖼</span>
+                    <span aria-hidden="true">📎</span>
                     {editImages.items.length > 0 ? <span>{editImages.items.length}</span> : null}
                   </button>
                 </>
@@ -477,10 +479,16 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
               {expanded ? '收起' : '展开全部'}
             </button>
           ) : null}
-          {idea.images !== undefined && idea.images.length > 0 ? (
+          {(idea.images !== undefined && idea.images.length > 0) ||
+          (idea.attachments !== undefined && idea.attachments.length > 0) ? (
             <BotIdeaImageStrip
-              images={idea.images}
+              {...(idea.images !== undefined ? { images: idea.images } : {})}
+              {...(idea.attachments !== undefined ? { attachments: idea.attachments } : {})}
               {...(props.imageBridge !== undefined ? { loadImage: props.imageBridge.loadImage } : {})}
+              {...(props.imageBridge?.openFile !== undefined ? { onOpenFile: props.imageBridge.openFile } : {})}
+              {...(props.imageBridge?.downloadAttachment !== undefined
+                ? { onDownloadAttachment: props.imageBridge.downloadAttachment }
+                : {})}
               onOpenLightbox={(items, idx) => props.onOpenLightbox?.(items, idx)}
             />
           ) : null}

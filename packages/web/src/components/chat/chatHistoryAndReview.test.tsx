@@ -111,6 +111,32 @@ describe('chat.v3 第三批：计划审阅卡 PlanCard', () => {
     })
   })
 
+  it('手动 loadFullManually 在组件卸载时中断进行中的请求', async () => {
+    let manualSignal: AbortSignal | undefined
+    let resolveManual: ((text: string) => void) | undefined
+    const loadBlob = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('first load failed'))
+      .mockImplementationOnce(
+        (_ref, _onProgress, signal?: AbortSignal) =>
+          new Promise<string>(resolve => {
+            manualSignal = signal
+            resolveManual = resolve
+          }),
+      )
+    const { unmount } = render(
+      <PlanCard request={planEvent} disabled={false} loadBlob={loadBlob} onDecide={vi.fn()} />,
+    )
+    expect(await screen.findByText(CHAT_UI.toolOutputFailed)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planLoadFull }))
+    expect(loadBlob).toHaveBeenCalledTimes(2)
+    expect(manualSignal?.aborted).toBe(false)
+    unmount()
+    expect(manualSignal?.aborted).toBe(true)
+    resolveManual?.('stale plan')
+    await Promise.resolve()
+  })
+
   it('PlanCard 执行模式菜单接入 FloatingMenu 支持 Esc 与外部点击关闭，TaskReviewSummaryCard 展示 Diff 规模摘要', () => {
     render(
       <>
@@ -151,7 +177,7 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
     })
     state = chatReducer(state, {
@@ -217,8 +243,8 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'opencode',
-      mode: 'build',
+      engine: 'codex',
+      mode: 'auto',
     })
     state = chatReducer(state, {
       type: 'event',
@@ -349,9 +375,9 @@ describe('chat.v3 第三批：排队项 replace、主动压缩、MCP 控制与�
     render(
       <ChatComposer
         {...makeComposerProps(catalog, {
-          engine: 'opencode',
-          mode: 'build',
-          modes: ['build', 'plan'],
+          engine: 'codex',
+          mode: 'auto',
+          modes: ['read-only', 'auto', 'full-access'],
           busy: true,
           features: features('queue', 'queueCancel', 'steer', 'compact', 'usage'),
           usage: {

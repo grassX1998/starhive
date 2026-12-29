@@ -32,15 +32,27 @@ export interface RemoteFileDownloadClient {
   readFileBytes?: Pick<UiConnection, 'readFileBytes'>['readFileBytes']
 }
 
+/** 清理浏览器下载文件名，去除路径分隔符、控制字符与危险穿越段。 */
+export function sanitizeDownloadFilename(rawName: string): string {
+  const base = rawName.split(/[\\/]/).pop() ?? rawName
+  const cleaned = base
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 200)
+  return cleaned.length > 0 ? cleaned : 'download'
+}
+
 /** 通过临时 Blob URL 触发浏览器附件下载，延迟释放避免部分浏览器尚未启动下载即失效。 */
 export function triggerBrowserDownload(parts: readonly BlobPart[], filename: string): void {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  const safeName = sanitizeDownloadFilename(filename)
   const blob = new Blob([...parts], { type: 'application/octet-stream' })
   const url = URL.createObjectURL(blob)
   try {
     const link = document.createElement('a')
     link.href = url
-    link.download = filename
+    link.download = safeName
     link.rel = 'noopener'
     link.style.display = 'none'
     document.body.appendChild(link)
@@ -76,6 +88,7 @@ export async function downloadRemoteFile(
   deviceId: string,
   path: string,
   maxBytes: number = MAX_DOWNLOAD_FILE_BYTES,
+  preferredFilename?: string,
 ): Promise<string> {
   const stat = await connection.statFile(deviceId, path)
   if (stat.type === 'dir') {
@@ -106,7 +119,7 @@ export async function downloadRemoteFile(
     throw error
   }
 
-  const filename = remoteBasename(path)
+  const filename = sanitizeDownloadFilename(preferredFilename?.trim() || remoteBasename(path))
   triggerBrowserDownload(parts, filename)
   return filename
 }

@@ -38,11 +38,16 @@ describe('HostAgentManager clearContext (1A + 2A)', () => {
       },
     })
 
-    // 1. 产生旧对话、压缩段、连续 0-Cache 诊断、长期记忆与归档里程碑
+    // 1. 产生旧对话、压缩段、活跃摘要起始水位、连续 0-Cache 诊断、长期记忆与归档里程碑
     const r1 = await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '旧会话密码暗号-ALPHA')
     expect(r1.ok).toBe(true)
     const metaBefore = manager.store.readMeta(DEVICE_HOST_ID)!
     expect(metaBefore.lastSeq).toBeGreaterThanOrEqual(2)
+    manager.store.updateMeta(DEVICE_HOST_SCOPE, new Date().toISOString(), cur => ({
+      ...cur,
+      activeSpanStartSeq: 12,
+    }))
+    expect(manager.store.readMeta(DEVICE_HOST_ID)?.activeSpanStartSeq).toBe(12)
 
     manager.store.writeCompressions(DEVICE_HOST_ID, [
       {
@@ -100,8 +105,9 @@ describe('HostAgentManager clearContext (1A + 2A)', () => {
     // 广播 context_cleared 事件
     expect(events.some(e => e.event.type === 'context_cleared' && e.event.contextStartSeq === metaBefore.lastSeq)).toBe(true)
 
-    // 压缩段清空、缓存诊断连续 0 命中归零、归档里程碑与长期记忆保留
+    // 压缩段清空、activeSpanStartSeq 归零、缓存诊断连续 0 命中归零、归档里程碑与长期记忆保留
     expect(manager.store.readCompressions(DEVICE_HOST_ID)).toHaveLength(0)
+    expect(manager.store.readMeta(DEVICE_HOST_ID)?.activeSpanStartSeq).toBe(0)
     const diagAfter = manager.store.readCacheDiagnostics(DEVICE_HOST_ID)
     expect(diagAfter?.consecutiveZeroCacheTurns).toBe(0)
     expect(diagAfter?.consecutiveZeroCacheInputTokens).toBe(0)

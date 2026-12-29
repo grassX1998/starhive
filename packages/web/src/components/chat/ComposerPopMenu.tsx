@@ -239,23 +239,7 @@ export function ComposerPopMenu({
         </button>,
       )
     })
-    if (engine === 'claude' && modelSupportsThinking) {
-      items.push(<div className="msep" key="sep" />)
-      items.push(
-        <div className="opt" key="thinking">
-          <span className="grow">
-            思考（Thinking）<small>{CHAT_UI.modelThinkingHint}</small>
-          </span>
-          <button
-            type="button"
-            className={`ctog${activeThinking === true ? ' on' : ''}`}
-            aria-label={CHAT_UI.modelThinking}
-            aria-pressed={activeThinking === true}
-            onClick={onToggleThinking}
-          />
-        </div>,
-      )
-    } else if (engine !== 'claude' && effortOptions.length === 0) {
+    if (effortOptions.length === 0) {
       items.push(<div className="msep" key="sep" />)
       items.push(
         <div className="opt muted small" key="none">

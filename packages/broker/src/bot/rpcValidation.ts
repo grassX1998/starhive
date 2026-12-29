@@ -28,6 +28,8 @@ import {
   type BotRpcAction,
 } from '@starhive/protocol'
 
+import type { ScenarioFlowEngine } from '../flow/engine.js'
+import type { ScenarioFlowStore } from '../flow/store.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { BrokerRequestError } from '../shared/errors.js'
 
@@ -130,4 +132,52 @@ export function prepareHostAgentBotRpcBody(
   }
   const candidate = spec.injectScope ? { ...payload, scope: DEVICE_HOST_SCOPE } : payload
   return parseBotRpcPayload(spec.schema, candidate, `bot.rpc(${action})`)
+}
+
+/** 统一校验并分发 `bot.rpc` 的 `flow.*` 动作。 */
+export async function dispatchBotFlowRpc(
+  deps: { flowStore: ScenarioFlowStore | undefined; flowEngine: ScenarioFlowEngine | undefined },
+  botId: string,
+  action: BotRpcAction,
+  payload: Record<string, unknown>,
+): Promise<unknown> {
+  const { flowStore, flowEngine } = deps
+  if (flowStore === undefined || flowEngine === undefined) {
+    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'ScenarioFlow runtime is not initialized')
+  }
+  switch (action) {
+    case 'flow.list': {
+      parseBotRpcPayload(botFlowListPayloadSchema, payload, action)
+      return { flows: flowStore.listFlows(botId), recentRuns: flowStore.listRecentRuns(botId, 30) }
+    }
+    case 'flow.get': {
+      const { flowId } = parseBotRpcPayload(botFlowGetPayloadSchema, payload, action)
+      const f = flowStore.getFlow(botId, flowId)
+      if (f === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${flowId}"`)
+      return { flow: f }
+    }
+    case 'flow.runs': {
+      const parsed = parseBotRpcPayload(botFlowRunsPayloadSchema, payload, action)
+      return { runs: flowStore.listRecentRuns(botId, parsed.limit ?? 30, parsed.flowId) }
+    }
+    case 'flow.upsert': {
+      const parsed = parseBotRpcPayload(botFlowUpsertPayloadSchema, payload, action)
+      return { flow: await flowStore.upsertFlow(botId, parsed) }
+    }
+    case 'flow.toggle': {
+      const { flowId, enabled } = parseBotRpcPayload(botFlowTogglePayloadSchema, payload, action)
+      return { flow: await flowStore.toggleFlow(botId, flowId, enabled) }
+    }
+    case 'flow.delete': {
+      const { flowId } = parseBotRpcPayload(botFlowDeletePayloadSchema, payload, action)
+      return { deleted: await flowStore.deleteFlow(botId, flowId) }
+    }
+    case 'flow.runNow': {
+      const { flowId } = parseBotRpcPayload(botFlowRunNowPayloadSchema, payload, action)
+      const started = flowEngine.startFlowNow(botId, flowId, { forceNotify: true })
+      return { run: started.run, accepted: started.accepted }
+    }
+    default:
+      throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
+  }
 }

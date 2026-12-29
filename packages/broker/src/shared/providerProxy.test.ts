@@ -183,9 +183,7 @@ describe('providerProxy', () => {
       mcp: [],
       agents: [],
       engines: {
-        claude: { enabled: true },
         codex: { enabled: true },
-        opencode: { enabled: true },
       },
     })
     expect(overlaid).toEqual({

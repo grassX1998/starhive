@@ -60,11 +60,13 @@ import {
 import {
   builtinSkillStateInScope,
   composeEffectiveInstructionsPreview,
+  engineAutoUpdateSummary,
   subagentsForPlugin,
   withBuiltinSkillDeviceMode,
   withBuiltinSkillToggle,
   withEngineAutoUpdateGlobal,
   withEngineAutoUpdatePluginChoice,
+  withEngineAutoUpdatePluginDistTag,
   withNewPluginSubagent,
   withoutPluginSubagent,
 } from '../../state/agent'
@@ -73,9 +75,8 @@ const NOW = '2026-11-21T10:00:00.000Z'
 
 function sampleConfig(): AgentConfig {
   const engines = {
-    claude: { enabled: true },
     codex: { enabled: true },
-    opencode: { enabled: true },
+    dsh: { enabled: true },
   }
   const skill: Skill = {
     id: 'commit-zh',
@@ -105,7 +106,7 @@ function sampleConfig(): AgentConfig {
       name: 'magpie',
       baseUrl: 'http://10.0.0.1:3425',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { claude: 'main' },
+      defaultModels: { dsh: 'main' },
     },
     instructions: { text: '全局说明' },
     skills: [skill],
@@ -219,12 +220,12 @@ describe('Agent 配置纯数据', () => {
 
   it('agentConfig.v2 模型目录按引擎替换，空列表删除该引擎条目', () => {
     const config = sampleConfig()
-    const added = withModelCatalog(config, 'claude', [
+    const added = withModelCatalog(config, 'dsh', [
       { id: 'group/main', label: 'main', efforts: ['low', 'high'], thinking: true, contextWindow: 200000 },
     ])
-    expect(added.model.models?.claude?.[0]?.id).toBe('group/main')
+    expect(added.model.models?.dsh?.[0]?.id).toBe('group/main')
     expect(config.model.models).toBeUndefined()
-    const removed = withModelCatalog(added, 'claude', [])
+    const removed = withModelCatalog(added, 'dsh', [])
     expect(removed.model.models).toBeUndefined()
   })
 
@@ -263,28 +264,26 @@ describe('Agent 配置纯数据', () => {
 
   it('v2 引擎鉴权通道与设备覆盖 / requiredProviderSecretIds', () => {
     let config = sampleConfig()
-    config = withEngineAuthInScope(config, 'global', 'claude', { mode: 'subscription' })
     config = withEngineAuthInScope(config, 'global', 'codex', { mode: 'subscription' })
-    config = withEngineAuthInScope(config, 'global', 'opencode', { mode: 'subscription' })
     config = withEngineAuthInScope(config, 'global', 'dsh', { mode: 'subscription' })
     expect(requiredProviderSecretIds(config, 'global')).toEqual([])
 
-    config = withEngineAuthDeviceMode(config, 'd-1', 'claude', 'custom')
-    config = withEngineAuthInScope(config, 'd-1', 'claude', {
+    config = withEngineAuthDeviceMode(config, 'd-1', 'dsh', 'custom')
+    config = withEngineAuthInScope(config, 'd-1', 'dsh', {
       mode: 'provider',
       providerId: 'magpie',
     })
-    expect(engineAuthInScope(config, 'd-1', 'claude')).toMatchObject({
+    expect(engineAuthInScope(config, 'd-1', 'dsh')).toMatchObject({
       overrideMode: 'custom',
       mode: 'provider',
       providerId: 'magpie',
     })
     expect(requiredProviderSecretIds(config, 'd-1')).toEqual(['model.key'])
 
-    const off = withEngineAuthDeviceMode(config, 'd-1', 'claude', 'off')
-    expect(engineAuthInScope(off, 'd-1', 'claude').enabled).toBe(false)
-    const inherited = withEngineAuthDeviceMode(off, 'd-1', 'claude', 'inherit')
-    expect(engineAuthInScope(inherited, 'd-1', 'claude')).toMatchObject({
+    const off = withEngineAuthDeviceMode(config, 'd-1', 'dsh', 'off')
+    expect(engineAuthInScope(off, 'd-1', 'dsh').enabled).toBe(false)
+    const inherited = withEngineAuthDeviceMode(off, 'd-1', 'dsh', 'inherit')
+    expect(engineAuthInScope(inherited, 'd-1', 'dsh')).toMatchObject({
       overrideMode: 'inherit',
       mode: 'subscription',
     })
@@ -292,7 +291,7 @@ describe('Agent 配置纯数据', () => {
 
   it('defaultModelOptionsFor 与跨模式/清空 defaultModel 处理', () => {
     const provModels = {
-      claude: [
+      dsh: [
         { id: 'group/main', label: '主力' },
         { id: 'group/main', label: '重复项' },
         { id: 'group/fast' },
@@ -301,7 +300,7 @@ describe('Agent 配置纯数据', () => {
     }
     const withCatalog = defaultModelOptionsFor({
       mode: 'provider',
-      engine: 'claude',
+      engine: 'dsh',
       provider: {
         id: 'magpie',
         name: 'magpie',
@@ -335,12 +334,12 @@ describe('Agent 配置纯数据', () => {
 
     const sub = defaultModelOptionsFor({
       mode: 'subscription',
-      engine: 'claude',
-      currentModel: 'sonnet',
+      engine: 'codex',
+      currentModel: SUBSCRIPTION_MODEL_PRESETS.codex[0]!.value,
     })
     expect(sub.hasCatalog).toBe(true)
     expect(sub.currentOutsideList).toBe(false)
-    expect(sub.options).toEqual([...SUBSCRIPTION_MODEL_PRESETS.claude])
+    expect(sub.options).toEqual([...SUBSCRIPTION_MODEL_PRESETS.codex])
 
     // 1. 从 legacy defaultModels 清空 defaultModel 后，不得弹回旧值
     let cfg = sampleConfig()
@@ -348,19 +347,19 @@ describe('Agent 配置纯数据', () => {
       ...cfg,
       model: {
         ...cfg.model,
-        defaultModels: { claude: 'group/main', codex: 'group/main', opencode: 'group/main' },
+        defaultModels: { codex: 'group/main', dsh: 'group/main' },
         models: provModels,
       },
     }
-    const cleared = withEngineAuthInScope(cfg, 'global', 'claude', { defaultModel: undefined })
-    expect(engineAuthInScope(cleared, 'global', 'claude').defaultModel).toBeUndefined()
+    const cleared = withEngineAuthInScope(cfg, 'global', 'dsh', { defaultModel: undefined })
+    expect(engineAuthInScope(cleared, 'global', 'dsh').defaultModel).toBeUndefined()
 
     // 2. 从 provider (group/main) 切到 subscription 时清理不兼容的 provider 模型
-    const switchedSub = withEngineAuthInScope(cfg, 'global', 'claude', { mode: 'subscription' })
-    expect(engineAuthInScope(switchedSub, 'global', 'claude')).toMatchObject({
+    const switchedSub = withEngineAuthInScope(cfg, 'global', 'dsh', { mode: 'subscription' })
+    expect(engineAuthInScope(switchedSub, 'global', 'dsh')).toMatchObject({
       mode: 'subscription',
     })
-    expect(engineAuthInScope(switchedSub, 'global', 'claude').defaultModel).toBeUndefined()
+    expect(engineAuthInScope(switchedSub, 'global', 'dsh').defaultModel).toBeUndefined()
 
     // 3. 从 subscription (gpt-5.4) 切回带目录或默认模式的 provider 时清理订阅模型
     let subCodex = withEngineAuthInScope(cfg, 'global', 'codex', {
@@ -371,21 +370,21 @@ describe('Agent 配置纯数据', () => {
     expect(engineAuthInScope(subCodex, 'global', 'codex').defaultModel).toBeUndefined()
 
     // 4. 设备范围自定义切换 mode 不继承全局不同模式的 defaultModel，也不保留旧字段
-    let devCfg = withEngineAuthInScope(cfg, 'global', 'claude', {
+    let devCfg = withEngineAuthInScope(cfg, 'global', 'dsh', {
       mode: 'provider',
       providerId: 'magpie',
       defaultModel: 'group/main',
     })
-    devCfg = withEngineAuthInScope(devCfg, 'd-1', 'claude', { mode: 'subscription' })
-    expect(engineAuthInScope(devCfg, 'd-1', 'claude')).toMatchObject({
+    devCfg = withEngineAuthInScope(devCfg, 'd-1', 'dsh', { mode: 'subscription' })
+    expect(engineAuthInScope(devCfg, 'd-1', 'dsh')).toMatchObject({
       overrideMode: 'custom',
       mode: 'subscription',
     })
-    expect(engineAuthInScope(devCfg, 'd-1', 'claude').defaultModel).toBeUndefined()
-    expect(engineAuthInScope(devCfg, 'd-1', 'claude').ownDefaultModel).toBeUndefined()
+    expect(engineAuthInScope(devCfg, 'd-1', 'dsh').defaultModel).toBeUndefined()
+    expect(engineAuthInScope(devCfg, 'd-1', 'dsh').ownDefaultModel).toBeUndefined()
   })
 
-  it('withProviderModelsSynced 写入三引擎并保留已有自定义单价与 variants', () => {
+  it('withProviderModelsSynced 写入引擎并保留已有自定义单价', () => {
     const base = {
       ...sampleConfig(),
       providers: [
@@ -395,10 +394,9 @@ describe('Agent 配置纯数据', () => {
           baseUrl: 'http://10.0.0.1:3425',
           keySecret: { secretId: 'model.key' },
           models: {
-            claude: [
+            dsh: [
               {
                 id: 'group/oracle',
-                variants: ['fast'],
                 pricing: { inputPer1M: 9, outputPer1M: 45 },
               },
             ],
@@ -412,24 +410,26 @@ describe('Agent 配置纯数据', () => {
       { id: 'group/oracle', label: 'oracle' },
     ])
     const provider = providersOf(synced)[0]!
-    expect(provider.models?.claude).toEqual([
+    expect(provider.models?.dsh).toEqual([
       { id: 'group/main', label: 'main', pricing: { inputPer1M: 4, outputPer1M: 20 } },
       {
         id: 'group/oracle',
         label: 'oracle',
-        variants: ['fast'],
         pricing: { inputPer1M: 9, outputPer1M: 45 },
       },
     ])
-    expect(provider.models?.codex).toEqual(provider.models?.claude)
-    expect(provider.models?.opencode).toEqual(provider.models?.claude)
+    expect(provider.models?.codex).toEqual(provider.models?.dsh)
   })
 
   it('v4 辅助函数：自动热更新、内置 Skill 启停与脏键追踪、按插件 Subagents 与生效预览', () => {
     const base = sampleConfig()
     const autoOn = withEngineAutoUpdateGlobal(base, { enabled: true, checkIntervalMin: 720 })
     expect(changedKeys(base, autoOn)).toContain('engineAutoUpdate')
-    const agyOff = withEngineAutoUpdatePluginChoice(autoOn, 'agy', 'off')
+    expect(engineAutoUpdateSummary(autoOn).defaultEngines).toEqual(['agy', 'dsh'])
+    expect(engineAutoUpdateSummary(autoOn).effectiveFor('dsh')).toBe(true)
+    const dshAlpha = withEngineAutoUpdatePluginDistTag(autoOn, 'dsh', 'alpha')
+    expect(engineAutoUpdateSummary(dshAlpha).distTagFor('dsh')).toBe('alpha')
+    const agyOff = withEngineAutoUpdatePluginChoice(dshAlpha, 'agy', 'off')
     expect(agyOff.engineAutoUpdate?.byEngine?.agy?.enabled).toBe(false)
 
     const skillOff = withBuiltinSkillToggle(base, 'global', 'starhive-plan', {
@@ -470,14 +470,14 @@ describe('Agent 配置纯数据', () => {
     expect(subagentsForPlugin(withCodexSub, 'global', 'codex').map(item => item.id)).toContain(
       'codex-helper',
     )
-    expect(subagentsForPlugin(withCodexSub, 'global', 'claude').map(item => item.id)).not.toContain(
+    expect(subagentsForPlugin(withCodexSub, 'global', 'dsh').map(item => item.id)).not.toContain(
       'codex-helper',
     )
     const afterDetach = withoutPluginSubagent(withCodexSub, 'codex', 'fixer')
     expect(subagentsForPlugin(afterDetach, 'global', 'codex').map(item => item.id)).not.toContain(
       'fixer',
     )
-    expect(subagentsForPlugin(afterDetach, 'global', 'claude').map(item => item.id)).toContain(
+    expect(subagentsForPlugin(afterDetach, 'global', 'dsh').map(item => item.id)).toContain(
       'fixer',
     )
   })
@@ -486,25 +486,23 @@ describe('Agent 配置纯数据', () => {
     const base = sampleConfig()
     expect([...(enabledEnginesForDevice(base, 'd-1') ?? [])]).toEqual([
       'agy',
-      'claude',
       'codex',
-      'opencode',
       'dsh',
     ])
     expect(enabledEnginesForDevice(null, 'd-1')).toBeUndefined()
 
-    // 1. 全局启用时，在 d-1 停用 claude 与 agy；d-2 不受影响
-    let next = withDeviceEngineEnabled(base, 'd-1', 'claude', false)
+    // 1. 全局启用时，在 d-1 停用 dsh 与 agy；d-2 不受影响
+    let next = withDeviceEngineEnabled(base, 'd-1', 'dsh', false)
     next = withDeviceEngineEnabled(next, 'd-1', 'agy', false)
-    expect(deviceEngineEnabled(next, 'd-1', 'claude')).toBe(false)
+    expect(deviceEngineEnabled(next, 'd-1', 'dsh')).toBe(false)
     expect(deviceEngineEnabled(next, 'd-1', 'agy')).toBe(false)
-    expect(deviceEngineEnabled(next, 'd-2', 'claude')).toBe(true)
+    expect(deviceEngineEnabled(next, 'd-2', 'dsh')).toBe(true)
     expect(deviceEngineEnabled(next, 'd-2', 'agy')).toBe(true)
-    expect([...(enabledEnginesForDevice(next, 'd-1') ?? [])]).toEqual(['codex', 'opencode', 'dsh'])
+    expect([...(enabledEnginesForDevice(next, 'd-1') ?? [])]).toEqual(['codex'])
 
     // 重新开启回到与全局一致时自动清理冗余覆盖
     const restored = withDeviceEngineEnabled(
-      withDeviceEngineEnabled(next, 'd-1', 'claude', true),
+      withDeviceEngineEnabled(next, 'd-1', 'dsh', true),
       'd-1',
       'agy',
       true,
@@ -526,19 +524,19 @@ describe('Agent 配置纯数据', () => {
       ...base,
       engines: {
         ...base.engines,
-        claude: { enabled: false },
+        dsh: { enabled: false },
       },
       systemEngines: { agy: { enabled: false } },
     }
     const devOn = withDeviceEngineEnabled(
-      withDeviceEngineEnabled(globalOff, 'd-1', 'claude', true),
+      withDeviceEngineEnabled(globalOff, 'd-1', 'dsh', true),
       'd-1',
       'agy',
       true,
     )
-    expect(deviceEngineEnabled(devOn, 'd-1', 'claude')).toBe(true)
+    expect(deviceEngineEnabled(devOn, 'd-1', 'dsh')).toBe(true)
     expect(deviceEngineEnabled(devOn, 'd-1', 'agy')).toBe(true)
-    expect(deviceEngineEnabled(devOn, 'd-2', 'claude')).toBe(false)
+    expect(deviceEngineEnabled(devOn, 'd-2', 'dsh')).toBe(false)
     expect(deviceEngineEnabled(devOn, 'd-2', 'agy')).toBe(false)
   })
 
@@ -554,7 +552,7 @@ describe('Agent 配置纯数据', () => {
       fields: { engines: { agy: { enabled: false } } },
     })
     expect(overridden.engines.agy?.enabled).toBe(false)
-    expect(overridden.engines.claude.enabled).toBe(true)
+    expect(overridden.engines.codex.enabled).toBe(true)
 
     // Skill 仓库源增改删与密钥引用
     const added = withNewSkillSource(base)
@@ -592,7 +590,7 @@ describe('Agent 配置纯数据', () => {
           keySecret: { secretId: 'provider.alt.key' },
           protocols: ['openai-chat'],
           models: {
-            opencode: [{ id: 'gpt-4o-mini', label: 'GPT-4o mini', protocols: ['openai-chat'] }],
+            dsh: [{ id: 'gpt-4o-mini', label: 'GPT-4o mini', protocols: ['openai-chat'] }],
           },
         },
         {
@@ -602,7 +600,7 @@ describe('Agent 配置纯数据', () => {
           keySecret: { secretId: 'model.key' },
           protocols: ['anthropic-messages', 'openai-responses'],
           models: {
-            claude: [
+            dsh: [
               { id: 'group/neon', label: 'neon', protocols: ['anthropic-messages'] },
               { id: 'codex/only-resp', label: 'resp', protocols: ['openai-responses'] },
             ],

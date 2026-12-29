@@ -13,11 +13,9 @@ import {
   BROKER_AGENT_PLUGINS,
   agyBrokerPlugin,
   buildAcpMcpServers,
-  claudeBrokerPlugin,
   codexBrokerPlugin,
   dshBrokerPlugin,
   getBrokerAgentPlugin,
-  opencodeBrokerPlugin,
   providerEnvKey,
   resolveEngineProvider,
   secretEnvName,
@@ -73,16 +71,8 @@ export function renderSystemInstructions(
   return agyBrokerPlugin.renderRuntimeInstructions!(config, blobs, configDir)
 }
 
-export function renderClaude(context: RenderContext): RenderedEngine {
-  return claudeBrokerPlugin.renderConfig!(context)
-}
-
 export function renderCodex(context: RenderContext): RenderedEngine {
   return codexBrokerPlugin.renderConfig!(context)
-}
-
-export function renderOpencode(context: RenderContext): RenderedEngine {
-  return opencodeBrokerPlugin.renderConfig!(context)
 }
 
 export function renderAgy(context: RenderContext): RenderedEngine {

@@ -4,6 +4,7 @@ import type {
   HostAgentSummary,
 } from '@starhive/protocol'
 
+import { BOT_ADAPTER_ID_SYMBOL, UNDERLYING_CONNECTION_SYMBOL } from '../../chatCore/cache'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { HostAgentRpcClient } from '../../conn/hostAgentClient'
 import type { ConnectionEvent } from '../../conn/types'
@@ -135,6 +136,8 @@ export function createBotConnectionAdapter(
 
   return new Proxy(connection, {
     get(target, prop, receiver) {
+      if (prop === UNDERLYING_CONNECTION_SYMBOL) return target
+      if (prop === BOT_ADAPTER_ID_SYMBOL) return botId
       if (prop === 'hostAgent') return hostAgentProxy
       if (prop === 'subscribe') {
         return (listener: (event: ConnectionEvent) => void) =>
