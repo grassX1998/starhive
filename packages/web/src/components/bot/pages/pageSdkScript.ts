@@ -363,8 +363,49 @@ export function buildSdkBootstrapScript(
       openTask: (chatId) => callHost('ui.openTask', { chatId }),
       requestRunFlow: (flowId) => callHost('ui.requestRunFlow', { flowId }),
       openExternal: (url) => callHost('ui.openExternal', { url }),
+      openAsset: (path, options) => {
+        const payload = { path };
+        if (options && typeof options === 'object') {
+          if (options.mode === 'preview' || options.mode === 'download') {
+            payload.mode = options.mode;
+          }
+          if (typeof options.filename === 'string' && options.filename.trim().length > 0) {
+            payload.filename = options.filename;
+          }
+        }
+        return callHost('ui.openAsset', payload);
+      },
+      downloadAsset: (path, filename) => {
+        const payload = { path, mode: 'download' };
+        if (typeof filename === 'string' && filename.trim().length > 0) {
+          payload.filename = filename;
+        }
+        return callHost('ui.openAsset', payload);
+      },
     }),
   });
+
+  document.addEventListener('click', (event) => {
+    if (!event || event.defaultPrevented) return;
+    if (typeof event.button === 'number' && event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const target = event.target;
+    const el = target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
+    const anchor = el && typeof el.closest === 'function' ? el.closest('a[href]') : null;
+    if (!anchor) return;
+    const rawHref = (anchor.getAttribute('href') || '').trim();
+    if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(rawHref)) {
+      return;
+    }
+    event.preventDefault();
+    const isDownload = anchor.hasAttribute('download');
+    const downloadAttr = isDownload ? (anchor.getAttribute('download') || '').trim() : '';
+    const payload = { path: rawHref, mode: isDownload ? 'download' : 'preview' };
+    if (downloadAttr.length > 0) payload.filename = downloadAttr;
+    callHost('ui.openAsset', payload).catch((err) => {
+      reportError(err && err.message ? err.message : 'Failed to open asset', err && err.stack);
+    });
+  }, true);
 
   Object.defineProperty(window, 'starhive', {
     value: api,

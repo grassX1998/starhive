@@ -41,8 +41,9 @@ export const STARHIVE_BOT_UI_SKILL: SystemSkillDefinition = {
   - **L1 + L2a 分工**：\`meta.devices\` 仅含实时单点心跳；历史趋势、告警与扩展指标应经 \`bot_ui_write_data\` 持久化到 L2a \`data/*.json\`，页面合并 \`host.onStateChange\` 与 \`data.read/onChange\` 渲染。
 - **L2a 数据订阅**：\`starhive.data.read('metrics.json')\`（\`{ key, ext, content, json?, sizeBytes, updatedAt }\`）；\`starhive.data.onChange(key, fn)\` 零重载推送。
 - **L2b 项目只读**：\`starhive.data.listProjectFiles(projectPath, relDir?)\`（\`≤ 200\` 项）、\`readProjectFile(projectPath, relPath)\`（\`≤ 512 KiB\`，\`60 req/min\`）。
-- **4A 回流**（\`10s\` 最多 \`10\` 次）：\`ui.prefillChat(text)\`（仅预填，禁静默发送）、\`ui.openTab(tabId)\` / \`ui.openTask(chatId)\`、\`ui.requestRunFlow(flowId)\` / \`ui.openExternal(httpsUrl)\`（宿主弹窗确认）。
-- **移动端手势**：右滑默认切回概览并避让横滚/滑块/画布；自定义横向交互区加 \`data-starhive-no-swipe="true"\`。
+- **4A 回流**（\`10s\` 最多 \`10\` 次）：\`ui.prefillChat(text)\`（仅预填）、\`ui.openTab(tabId)\` / \`ui.openTask(chatId)\`、\`ui.requestRunFlow(flowId)\` / \`ui.openExternal(httpsUrl)\`（弹窗确认）。
+- **页内静态附件**（免确认、受 4A 限频、限当前 \`bundle.files\`）：\`ui.openAsset(path, { mode?: 'preview' | 'download', filename? })\` / \`ui.downloadAsset(path, filename?)\`；相对 \`<a href="./a.pdf">\` 自动预览（加 \`download\` 触发下载），PDF/位图右侧遮罩预览，HTML/SVG/XML/JS 强制降级 \`application/octet-stream\` 下载。
+- **移动端手势**：右滑切回概览并避让横滚/滑块/画布；横向交互区加 \`data-starhive-no-swipe="true"\`。
 
 ## 4. 免构建 ESM 骨架
 
