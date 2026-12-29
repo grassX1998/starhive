@@ -440,4 +440,413 @@ class NotificationSyncTest {
         NotificationDiagnostics.markDisconnected("timeout", nowMs = 2_000L)
         assertEquals("timeout", NotificationDiagnostics.getLastError())
     }
+
+    @Test
+    fun turnEndReplyPreviewNotifiesWithoutEntryAppendedAndDeduplicatesConfirmation() {
+        val stateFile = File(tempFolder.root, "reply-preview-state.json")
+        val store = ConfirmationDedupeStore(stateFile)
+        store.markBaselineInitialized()
+        val notified = ArrayList<LocalNotificationHelper.AttentionPayload>()
+
+        val sm = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store,
+            sendFrame = { true },
+            onNotify = { p ->
+                notified.add(p)
+                store.markPosted(p.id)
+            },
+            onCancel = {},
+        )
+        sm.onSocketOpened()
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", "bg-sum-1")
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "summaries",
+                        JSONObject().put(
+                            "bot:starhive",
+                            JSONObject().put("title", "Starhive 总控").put("unconfirmedTasksCount", 0),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        assertTrue(sm.baselineCompleted)
+
+        // Direct turn_end with replyPreview (no entry_appended delivered on unsubscribed mode=bg socket)
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot:starhive")
+                        .put(
+                            "event",
+                            JSONObject()
+                                .put("type", "turn_end")
+                                .put(
+                                    "replyPreview",
+                                    JSONObject()
+                                        .put("seq", 101)
+                                        .put("origin", "user")
+                                        .put("text", "后台回复已送达"),
+                                ),
+                        ),
+                )
+                .toString(),
+        )
+        assertEquals(1, notified.size)
+        assertEquals("reply:bot:starhive:101", notified[0].id)
+        assertEquals("新回复 · Starhive 总控", notified[0].title)
+        assertEquals("后台回复已送达", notified[0].body)
+        assertEquals(101, store.getLastReplySeq("bot:starhive"))
+
+        // Same seq re-sent -> suppressed by dedupeStore
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot:starhive")
+                        .put(
+                            "event",
+                            JSONObject()
+                                .put("type", "turn_end")
+                                .put(
+                                    "replyPreview",
+                                    JSONObject().put("seq", 101).put("origin", "user").put("text", "重复"),
+                                ),
+                        ),
+                )
+                .toString(),
+        )
+        assertEquals(1, notified.size)
+
+        // Matching confirmation on reportSeq=102 suppresses duplicate reply notification
+        val board = JSONObject().put(
+            "pendingTaskConfirmations",
+            JSONArray().put(
+                JSONObject()
+                    .put("id", "conf-102")
+                    .put("state", "pending")
+                    .put("category", "pr_merge")
+                    .put("reportSeq", 102)
+                    .put("summary", "PR 已准备就绪")
+                    .put("createdAt", "2026-12-29T01:00:00Z")
+                    .put("taskRef", JSONObject().put("chatId", "chat-102").put("title", "通知修复")),
+            ),
+        )
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot:starhive")
+                        .put("event", JSONObject().put("type", "state_board").put("board", board)),
+                )
+                .toString(),
+        )
+        assertEquals(2, notified.size)
+        assertEquals("confirm:bot:starhive:chat-102:102", notified[1].id)
+
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "evt")
+                .put("op", "bot.event")
+                .put(
+                    "body",
+                    JSONObject()
+                        .put("botId", "bot:starhive")
+                        .put(
+                            "event",
+                            JSONObject()
+                                .put("type", "turn_end")
+                                .put(
+                                    "replyPreview",
+                                    JSONObject().put("seq", 102).put("origin", "event").put("text", "任务汇报"),
+                                ),
+                        ),
+                )
+                .toString(),
+        )
+        assertEquals(2, notified.size)
+        assertEquals(102, store.getLastReplySeq("bot:starhive"))
+    }
+
+    @Test
+    fun reconnectSummariesLastAssistantReplyCatchesUpMissedRepliesWithoutColdStartSpam() {
+        val stateFile = File(tempFolder.root, "reply-catchup-state.json")
+        val store1 = ConfirmationDedupeStore(stateFile)
+        val notified1 = ArrayList<LocalNotificationHelper.AttentionPayload>()
+        val sm1 = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store1,
+            sendFrame = { true },
+            onNotify = { p ->
+                notified1.add(p)
+                store1.markPosted(p.id)
+            },
+            onCancel = {},
+        )
+
+        // 1. Cold start baseline: existing lastAssistantReply(seq=50) must be seeded silently (0 spam)
+        sm1.onSocketOpened()
+        sm1.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", "bg-sum-1")
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "summaries",
+                        JSONObject().put(
+                            "bot:alpha",
+                            JSONObject()
+                                .put("title", "研发助手")
+                                .put("unconfirmedTasksCount", 0)
+                                .put(
+                                    "lastAssistantReply",
+                                    JSONObject()
+                                        .put("seq", 50)
+                                        .put("origin", "user")
+                                        .put("preview", "历史旧消息"),
+                                ),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        assertTrue(sm1.baselineCompleted)
+        assertTrue(notified1.isEmpty())
+        assertEquals(50, store1.getLastReplySeq("bot:alpha"))
+
+        // 2. Reconnect after disconnect: seq=55 arrived offline -> catch-up notifies once
+        val store2 = ConfirmationDedupeStore(stateFile)
+        val notified2 = ArrayList<LocalNotificationHelper.AttentionPayload>()
+        val sm2 = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store2,
+            sendFrame = { true },
+            onNotify = { p ->
+                notified2.add(p)
+                store2.markPosted(p.id)
+            },
+            onCancel = {},
+        )
+        sm2.onSocketOpened()
+        sm2.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", "bg-sum-1")
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "summaries",
+                        JSONObject().put(
+                            "bot:alpha",
+                            JSONObject()
+                                .put("title", "研发助手")
+                                .put("unconfirmedTasksCount", 0)
+                                .put(
+                                    "lastAssistantReply",
+                                    JSONObject()
+                                        .put("seq", 55)
+                                        .put("origin", "event")
+                                        .put("preview", "断线期间任务已完成"),
+                                ),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        assertEquals(1, notified2.size)
+        assertEquals("reply:bot:alpha:55", notified2[0].id)
+        assertEquals("任务汇报 · 研发助手", notified2[0].title)
+        assertEquals("断线期间任务已完成", notified2[0].body)
+
+        // 3. Another reconnect with same seq=55 -> zero duplicate notification
+        val sm3 = NotificationSyncService.SyncStateMachine(
+            dedupeStore = ConfirmationDedupeStore(stateFile),
+            sendFrame = { true },
+            onNotify = { p -> notified2.add(p) },
+            onCancel = {},
+        )
+        sm3.onSocketOpened()
+        sm3.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", "bg-sum-1")
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "summaries",
+                        JSONObject().put(
+                            "bot:alpha",
+                            JSONObject()
+                                .put("title", "研发助手")
+                                .put("unconfirmedTasksCount", 0)
+                                .put(
+                                    "lastAssistantReply",
+                                    JSONObject()
+                                        .put("seq", 55)
+                                        .put("origin", "event")
+                                        .put("preview", "断线期间任务已完成"),
+                                ),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        assertEquals(1, notified2.size)
+    }
+
+    @Test
+    fun markCancelledClearsRecurrentForegroundAndBatchKeysFromSeenKeys() {
+        val stateFile = File(tempFolder.root, "recurrent-cancel-state.json")
+        val store = ConfirmationDedupeStore(stateFile)
+        val recurrentKeys = listOf(
+            "host_att:bot:scn-1",
+            "chat:dev-1::/repo\u0000chat-1",
+            "plan_approval:dev-1::/repo\u0000plan-1",
+            "decision:batch:2:host_att:bot:scn-1",
+        )
+        for (key in recurrentKeys) {
+            assertTrue(ConfirmationDedupeStore.isRecurrentStatefulKey(key))
+            store.markPosted(key)
+            assertTrue(store.hasSeen(key))
+            store.markCancelled(key)
+            assertFalse("cancelled recurrent key $key must be cleared from seenKeys", store.hasSeen(key))
+            assertFalse(key in store.snapshotActivePostedIds())
+        }
+
+        // Non-recurrent per-round key stays in seenKeys after markCancelled
+        val oneShotKey = "confirm:bot-1:chat-1:42"
+        assertFalse(ConfirmationDedupeStore.isRecurrentStatefulKey(oneShotKey))
+        store.markPosted(oneShotKey)
+        store.markCancelled(oneShotKey)
+        assertTrue(store.hasSeen(oneShotKey))
+    }
+
+    @Test
+    fun reconnectWaitsForInitialChatListBeforeCancellingDeviceChatNotificationsWithTimeoutGuard() {
+        val stateFile = File(tempFolder.root, "chat-race-state.json")
+        val store = ConfirmationDedupeStore(stateFile)
+        store.markBaselineInitialized()
+        store.markPosted("chat:waiting:dev-1:chat-still-open")
+        store.markPosted("chat:waiting:dev-1:chat-resolved")
+
+        var fakeNow = 10_000L
+        val sent = ArrayList<JSONObject>()
+        val notified = ArrayList<LocalNotificationHelper.AttentionPayload>()
+        val cancelled = ArrayList<String>()
+
+        val sm = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store,
+            sendFrame = { raw -> sent.add(JSONObject(raw)); true },
+            onNotify = { p ->
+                notified.add(p)
+                store.markPosted(p.id)
+            },
+            onCancel = { id -> cancelled.add(id) },
+            subscribeDevicesOnOpen = true,
+            nowMs = { fakeNow },
+            initialChatSyncTimeoutMs = 3_000L,
+        )
+
+        sm.onSocketOpened()
+        val sumId = sent[0].getString("id")
+        val devId = sent[1].getString("id")
+
+        // bot.listSummaries returns BEFORE devices.subscribe -> must NOT falsely cancel chat:waiting:*
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", sumId)
+                .put("ok", true)
+                .put("body", JSONObject().put("summaries", JSONObject()).put("offlineBotIds", JSONArray()))
+                .toString(),
+        )
+        assertTrue(sm.baselineCompleted)
+        assertTrue("must not cancel chat:waiting before initial chat.list arrives", cancelled.isEmpty())
+        assertTrue(store.hasSeen("chat:waiting:dev-1:chat-still-open"))
+
+        // devices.subscribe returns dev-1 online -> requests chat.list
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", devId)
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "devices",
+                        JSONArray().put(JSONObject().put("deviceId", "dev-1").put("status", "online")),
+                    ),
+                )
+                .toString(),
+        )
+        val chatListId = sent.last().getString("id")
+        assertEquals("chat.list", sent.last().getString("op"))
+        assertTrue(cancelled.isEmpty())
+
+        // chat.list returns with chat-still-open active and chat-resolved gone
+        sm.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", chatListId)
+                .put("ok", true)
+                .put(
+                    "body",
+                    JSONObject().put(
+                        "chats",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("chatId", "chat-still-open")
+                                .put("title", "仍在等待审批")
+                                .put("projectKey", "starhive")
+                                .put("pendingApprovals", 1),
+                        ),
+                    ),
+                )
+                .toString(),
+        )
+        // Only the truly resolved chat is cancelled; still-open chat is neither cancelled nor re-popped
+        assertEquals(listOf("chat:waiting:dev-1:chat-resolved"), cancelled)
+        assertTrue(notified.isEmpty())
+
+        // Timeout guard: if devices/chat.list never arrives, stale chat:* is cleaned once deadline passes
+        val sent2 = ArrayList<JSONObject>()
+        val cancelled2 = ArrayList<String>()
+        val smTimeout = NotificationSyncService.SyncStateMachine(
+            dedupeStore = store,
+            sendFrame = { raw -> sent2.add(JSONObject(raw)); true },
+            onNotify = {},
+            onCancel = { id -> cancelled2.add(id) },
+            subscribeDevicesOnOpen = true,
+            nowMs = { fakeNow },
+            initialChatSyncTimeoutMs = 3_000L,
+        )
+        smTimeout.onSocketOpened()
+        fakeNow += 3_500L
+        smTimeout.onTextFrame(
+            JSONObject()
+                .put("t", "res")
+                .put("id", sent2[0].getString("id"))
+                .put("ok", true)
+                .put("body", JSONObject().put("summaries", JSONObject()).put("offlineBotIds", JSONArray()))
+                .toString(),
+        )
+        assertEquals(listOf("chat:waiting:dev-1:chat-still-open"), cancelled2)
+    }
 }

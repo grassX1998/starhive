@@ -7,7 +7,7 @@ import type {
 import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import { errorMessageOf } from '../shared/retry.js'
-import { loadHostAttachmentsForTurn } from './attachments.js'
+import { buildHostReplyPreviewText, loadHostAttachmentsForTurn } from './attachments.js'
 import { areTriggerEventsStale } from './attentionGate.js'
 import type { HostPendingTurnRecord, HostTurnCheckpoint, HostTurnInterruptReason } from './checkpointStore.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
@@ -541,7 +541,15 @@ export async function executeHostTurn(
 
     deps.setTurnState(hostId, 'idle')
     deps.clearPendingSeq?.(hostId, currentSeq)
-    deps.emit(hostId, scope, { type: 'turn_end', usage: loopRes.usage, ...(aborted ? { aborted: true } : {}) })
+    const replyPreview = !aborted
+      ? { seq: assistantEntry.seq, origin, text: buildHostReplyPreviewText(finalText) }
+      : undefined
+    deps.emit(hostId, scope, {
+      type: 'turn_end',
+      usage: loopRes.usage,
+      ...(aborted ? { aborted: true } : {}),
+      ...(replyPreview !== undefined ? { replyPreview } : {}),
+    })
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
     return {
       ok: !aborted,

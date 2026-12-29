@@ -14,6 +14,8 @@ import {
   hasHostAgentV2,
   hostAgentScopeSchema,
   hostAgentSendBodySchema,
+  hostAgentStreamEventSchema,
+  hostAgentSummarySchema,
   hostAgentTaskDigestSchema,
   hostAgentTranscriptEntrySchema,
   isHostAgentRemoteOp,
@@ -459,5 +461,60 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
       toolCalls: Array.from({ length: 129 }, (_, i) => makeCall(i)),
     })
     expect(tooManyCalls.success).toBe(false)
+  })
+
+  it('validates turn_end.replyPreview and hostAgentSummary.lastAssistantReply schemas', () => {
+    expect(
+      hostAgentStreamEventSchema.safeParse({
+        type: 'turn_end',
+        replyPreview: { seq: 12, origin: 'user', text: '已完成排查并修复' },
+      }).success,
+    ).toBe(true)
+    expect(
+      hostAgentStreamEventSchema.safeParse({
+        type: 'turn_end',
+        replyPreview: { seq: 0, origin: 'user', text: 'invalid seq' },
+      }).success,
+    ).toBe(false)
+    expect(
+      hostAgentStreamEventSchema.safeParse({
+        type: 'turn_end',
+        replyPreview: { seq: 12, origin: 'event', text: 'x'.repeat(241) },
+      }).success,
+    ).toBe(false)
+
+    const baseSummary = {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      title: 'Device Host',
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 64_000,
+        hardBudgetTokens: 128_000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 12,
+      updatedAt: '2026-12-29T03:00:00.000Z',
+    }
+    expect(
+      hostAgentSummarySchema.safeParse({
+        ...baseSummary,
+        lastAssistantReply: { seq: 12, origin: 'event', preview: '任务已完成' },
+      }).success,
+    ).toBe(true)
+    expect(
+      hostAgentSummarySchema.safeParse({
+        ...baseSummary,
+        lastAssistantReply: { seq: 12, origin: 'user', preview: 'x'.repeat(241) },
+      }).success,
+    ).toBe(false)
   })
 })

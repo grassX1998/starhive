@@ -313,6 +313,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun reconcileNotificationSyncOnResume() {
+        if (!::dedupeStore.isInitialized || !::vault.isInitialized || !vault.isPaired()) return
+        if (!LocalNotificationHelper.canPostNotifications(this)) return
+        NotificationSettingsController.onNotificationPermissionGranted(
+            context = applicationContext,
+            dedupeStore = dedupeStore,
+            isPaired = true,
+        )
+        NotificationSyncService.syncWithSettings(applicationContext)
+    }
+
     private fun applySystemBarAppearance(isLight: Boolean) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = isLight
@@ -728,6 +739,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        reconcileNotificationSyncOnResume()
         if (::bridge.isInitialized) {
             bridge.resumePendingInstallIfAuthorized()
             bridge.triggerSilentUpdateCheckIfDue()

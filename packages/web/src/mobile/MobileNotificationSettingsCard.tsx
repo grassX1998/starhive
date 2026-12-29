@@ -9,6 +9,15 @@ import type {
   NativePowerModeState,
 } from '../lib/clientBridge'
 import { Button, StatusDot } from '../ui'
+import {
+  formatOemGuidance,
+  formatPowerTierLabel,
+  formatSyncTimeLabel,
+  formatTestNotificationToast,
+  formatUrgentChannelSummary,
+  formatWsStateLabel,
+  isAndroidNotificationShellOutdated,
+} from './mobileNotificationHelpers'
 
 export interface MobileNotificationSettingsCardProps {
   bridge: ClientBridge
@@ -56,95 +65,6 @@ const POWER_MODE_OPTIONS: ReadonlyArray<{
   },
 ]
 
-function formatPowerTierLabel(state: NativePowerModeState): string {
-  const tierText =
-    state.tier === 'L0_DEEP_SLEEP'
-      ? 'L0 深度休眠'
-      : state.tier === 'L1_LOW_POWER_LIVE'
-        ? 'L1 低功耗监听'
-        : 'L2 前台活跃'
-  return state.lanBypassActive ? `${tierText} · LAN 直连省电` : tierText
-}
-
-function formatWsStateLabel(settings: NativeNotificationSettings): string {
-  switch (settings.wsState) {
-    case 'connected':
-      return settings.activeNodeLabel ? `已连接 ${settings.activeNodeLabel}` : '已连接集群'
-    case 'connecting':
-      return '正在连接集群…'
-    case 'offline':
-      return '无可用网络'
-    case 'disconnected':
-    default:
-      return settings.serviceRunning ? '已断开（等待重连）' : '未连接'
-  }
-}
-
-function formatSyncTimeLabel(ts?: number): string {
-  if (!ts || ts <= 0) return '尚未同步'
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
-  if (diffSec < 60) return `${diffSec} 秒前`
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`
-  return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-}
-
-function formatUrgentChannelSummary(settings: NativeNotificationSettings): {
-  text: string
-  warn: boolean
-} {
-  if (settings.notificationsEnabled === false) {
-    return { text: '系统总通知开关已关闭（请点「应用通知总设置」开启）', warn: true }
-  }
-  const imp = settings.urgentChannelImportance
-  const canHeadsUp = settings.urgentChannelCanHeadsUp ?? (imp === undefined ? !settings.urgentChannelMuted : imp >= 4)
-  if (settings.urgentChannelMuted || (imp !== undefined && imp < 3)) {
-    return { text: `已被系统静音/降级（importance=${imp ?? '?'}，请点「高优渠道设置」恢复）`, warn: true }
-  }
-  const impTag = imp !== undefined ? `importance=${imp}` : ''
-  const headsUpLabel = canHeadsUp
-    ? `允许横幅${impTag ? `(${impTag})` : ''}`
-    : `无横幅(${impTag || '仅通知栏'})`
-  const vibLabel =
-    settings.urgentChannelVibrationEnabled === false
-      ? '震动已关'
-      : settings.urgentChannelVibrationEnabled === true
-        ? '震动已开'
-        : '震动未知'
-  const soundLabel =
-    settings.urgentChannelSoundEnabled === false
-      ? '提示音静音'
-      : settings.urgentChannelSoundEnabled === true
-        ? '提示音已开'
-        : '提示音未知'
-  const deviceFlags: string[] = []
-  if (settings.dndActive) deviceFlags.push('手机勿扰模式开启')
-  if (settings.deviceRingerMode === 'silent') deviceFlags.push('手机处于静音')
-  else if (settings.deviceRingerMode === 'vibrate') deviceFlags.push('手机仅震动')
-  const suffix = deviceFlags.length > 0 ? ` · ${deviceFlags.join(' / ')}` : ''
-  const warn =
-    !canHeadsUp ||
-    settings.urgentChannelVibrationEnabled === false ||
-    settings.urgentChannelSoundEnabled === false ||
-    settings.dndActive === true
-  return {
-    text: `${headsUpLabel} · ${vibLabel} · ${soundLabel}${suffix}`,
-    warn,
-  }
-}
-
-function formatOemGuidance(settings: NativeNotificationSettings): string | null {
-  switch (settings.oemRomFamily) {
-    case 'hyperos':
-      return '小米 HyperOS 提示：侧载应用默认限制悬浮通知与部分振动，且前台可能抑制横幅。请依次检查「应用通知总设置」与「高优渠道设置」，或点「延迟 3 秒测试」后切回桌面验证。'
-    case 'coloros':
-    case 'originos':
-    case 'harmonyos':
-      return '系统提示：若通知仅出现在下拉栏而无顶部横幅或震动，请分别打开「应用通知总设置」与「高优渠道设置」确认横幅/悬浮通知与振动已开启，并可用「延迟 3 秒测试」切回桌面验证。'
-    default:
-      return null
-  }
-}
-
 /** 移动端设置页「系统通知与后台提醒」卡片：双向同步原生 FGS 保活、双渠道开关与系统权限/电池优化引导。 */
 export function MobileNotificationSettingsCard(
   props: MobileNotificationSettingsCardProps,
@@ -163,7 +83,7 @@ export function MobileNotificationSettingsCard(
         bridge.supportsBackgroundSync
           ? bridge.getPowerMode().catch(() => DEFAULT_POWER_STATE)
           : Promise.resolve(DEFAULT_POWER_STATE),
-        bridge.supportsBackgroundSync && !bridge.supportsNotificationDiagnostics
+        bridge.supportsBackgroundSync
           ? bridge.getVersionInfo().catch(() => ({}))
           : Promise.resolve({}),
       ])
@@ -241,25 +161,7 @@ export function MobileNotificationSettingsCard(
     setSavingKey(isDelayed ? 'test-delayed' : 'test')
     try {
       const res = await bridge.sendTestNotification(isDelayed ? { delayMs } : undefined)
-      if (res.sent && res.reason === 'channel_muted') {
-        onToast('测试通知已发出，但高优渠道被系统静音/降级，请检查「高优渠道设置」')
-      } else if (res.sent && res.reason === 'heads_up_disabled') {
-        onToast('测试通知已发出，但高优渠道重要性不足（无横幅），请在「高优渠道设置」调为紧急/允许悬浮')
-      } else if (res.sent && res.reason === 'vibration_disabled') {
-        onToast('测试通知已发出，但高优渠道震动已关闭，请在「高优渠道设置」开启震动')
-      } else if (res.sent && isDelayed) {
-        onToast(`已预约 ${Math.round(delayMs / 1000)} 秒后发送测试通知，请立即切回桌面或锁屏查看横幅与震动`)
-      } else if (res.sent) {
-        onToast('测试通知已发送，请查看系统通知栏')
-      } else if (res.reason === 'shell_outdated') {
-        onToast('当前 Android 外壳版本过旧，请先更新安装包（APK）后再测试通知')
-      } else if (res.reason === 'permission_denied') {
-        onToast('未授予系统通知权限，请在系统设置中开启后重试')
-      } else if (res.reason === 'notifications_disabled') {
-        onToast('系统已关闭应用总通知开关，请先在「应用通知总设置」中开启')
-      } else {
-        onToast('发送测试通知失败，请检查系统通知权限与渠道设置')
-      }
+      onToast(formatTestNotificationToast(res, delayMs))
       await refreshSettings()
     } catch (error) {
       onToast(error instanceof Error ? error.message : '发送测试通知失败')
@@ -269,6 +171,7 @@ export function MobileNotificationSettingsCard(
   }
 
   const repliesEnabled = settings.repliesEnabled ?? true
+  const shellOutdated = isAndroidNotificationShellOutdated(bridge, settings, loading)
   const urgentDiag = formatUrgentChannelSummary(settings)
   const oemGuidance = formatOemGuidance(settings)
 
@@ -500,7 +403,7 @@ export function MobileNotificationSettingsCard(
               </div>
             </div>
 
-            {bridge.supportsNotificationDiagnostics ? (
+            {!shellOutdated && bridge.supportsNotificationDiagnostics ? (
               <div
                 data-testid="mobile-notif-diagnostics"
                 style={{
@@ -575,11 +478,14 @@ export function MobileNotificationSettingsCard(
                   fontSize: 12,
                 }}
               >
-                <div style={{ fontWeight: 600 }}>当前 Android 客户端外壳版本过旧</div>
+                <div style={{ fontWeight: 600 }}>当前 Android 客户端外壳版本过旧，需覆盖安装最新 APK</div>
                 <div className="muted">
                   当前原生壳{shellVersion ? `（v${shellVersion}）` : ''}
-                  缺少高优横幅通知渠道、无云推送防休眠长连与通知链路诊断能力，后台通知可能无法送达。请升级至最新
-                  Android 安装包（APK）；若检查更新提示“已是最新”，请前往发布页手动下载并覆盖安装新版 APK。
+                  {settings.urgentChannelId
+                    ? `仍使用旧通知渠道（${settings.urgentChannelId}），`
+                    : ''}
+                  缺少新版高优横幅渠道（starhive_urgent_v3）、后台回复提醒与震动/提示音实时诊断能力，后台通知可能无声无震动或遗漏。请下载并覆盖安装最新
+                  Android 安装包（APK）。
                 </div>
               </div>
             )}
@@ -593,7 +499,7 @@ export function MobileNotificationSettingsCard(
               </span>
             </div>
             <div className="m-inline-actions" style={{ flexWrap: 'wrap' }}>
-              {bridge.supportsNotificationDiagnostics ? (
+              {!shellOutdated && bridge.supportsNotificationDiagnostics ? (
                 <>
                   <Button
                     size="sm"

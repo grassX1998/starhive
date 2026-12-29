@@ -41,10 +41,12 @@ export const DEFAULT_MIN_SHELL_VERSION = '0.40.1'
  * - v0.170.0 具备 Ed25519 验签、Web OTA 槽位加载与双轨降级能力；
  * - v0.185.0 引入无 FCM 防休眠兜底、`starhive_urgent_v2` 高优横幅渠道、通知链路诊断与测试通知桥接；
  * - v0.189.2 修复同版本 Web OTA 锁死 APK 换壳问题并补齐后台轻量 WS `chat.v2` 订阅；
- * - v0.189.3 补齐 `VIBRATE` 权限、迁移 `starhive_urgent_v3` 显式震动/声音高优渠道并清理旧渠道，新增实时渠道诊断与延迟 3 秒测试。
+ * - v0.192.0 补齐 `VIBRATE` 权限、迁移 `starhive_urgent_v3` 显式震动/声音高优渠道并清理旧渠道；
+ * - v0.198.3 修复后台 `turn_end.replyPreview` / `lastAssistantReply` 回复补发、移除 `DEFAULT_ALL` 冲突、
+ *   补齐声音/静音诊断、可重入状态键撤回清理、`chat.list` 重连时序与 `onResume` 权限复检。
  * 低于此版本的旧 Android 壳检查更新时会自动平滑降级走 APK 整包升级。
  */
-export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.189.3'
+export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.198.3'
 export const DESKTOP_BUNDLE_MANIFEST_FILE = 'latest-desktop-bundle.json'
 export const DESKTOP_BUNDLE_SIG_FILE = 'latest-desktop-bundle.json.sig'
 

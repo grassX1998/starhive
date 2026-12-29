@@ -3,14 +3,15 @@ package dev.starhive.app
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Pure protocol state machine handling `/ws/ui` `bot.listSummaries`, `bot.rpc(get)`,
- * `bot.event(state_board)`, `devices.subscribe`, `device.status`, `chats.changed`,
+ * `bot.event(state_board|turn_end)`, `devices.subscribe`, `device.status`, `chats.changed`,
  * `chat.list`, and workspace `joinRequests` with persistent first-time baseline seeding,
- * reconnect catch-up delivery, and dynamic `offlineBotIds` recovery.
+ * reconnect catch-up delivery (including `lastAssistantReply`), and dynamic `offlineBotIds` recovery.
  */
 internal open class NotificationSyncStateMachine(
     private val dedupeStore: ConfirmationDedupeStore,
@@ -19,7 +20,13 @@ internal open class NotificationSyncStateMachine(
     private val onCancel: (String) -> Unit,
     private val subscribeDevicesOnOpen: Boolean = false,
     private val onRunningTasksCountChanged: (Int) -> Unit = {},
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val initialChatSyncTimeoutMs: Long = DEFAULT_INITIAL_CHAT_SYNC_TIMEOUT_MS,
 ) {
+    companion object {
+        internal const val DEFAULT_INITIAL_CHAT_SYNC_TIMEOUT_MS = 3_000L
+    }
+
     private data class PendingBotReply(
         val seq: Int,
         val origin: String,
@@ -36,7 +43,18 @@ internal open class NotificationSyncStateMachine(
     private val activeItemsByDeviceChats = ConcurrentHashMap<String, List<LocalNotificationHelper.AttentionPayload>>()
     private val activeJoinRequests = AtomicReference<List<LocalNotificationHelper.AttentionPayload>>(emptyList())
     private val pendingBaselineGets = ConcurrentHashMap.newKeySet<String>()
+    private val pendingSummaryGets = ConcurrentHashMap.newKeySet<String>()
+    private val pendingSummaryReplies = ConcurrentHashMap<String, PendingBotReply>()
+    private val observedSummaryBotIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingReplyByBot = ConcurrentHashMap<String, PendingBotReply>()
+    private val pendingInitialDevices = AtomicBoolean(false)
+    private val pendingInitialChatListDevices = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var initialChatSyncDeadlineMs: Long = 0L
+
+    @Volatile
+    private var initialSyncWasFirstBaseline: Boolean = false
 
     @Volatile
     var baselineCompleted: Boolean = false
@@ -47,13 +65,27 @@ internal open class NotificationSyncStateMachine(
     fun onSocketOpened() {
         pendingRequests.clear()
         pendingBaselineGets.clear()
+        pendingSummaryGets.clear()
+        pendingSummaryReplies.clear()
+        observedSummaryBotIds.clear()
         activeItemsByBot.clear()
         activeItemsByDeviceChats.clear()
         pendingReplyByBot.clear()
+        pendingInitialChatListDevices.clear()
+        initialSyncWasFirstBaseline = false
         baselineCompleted = false
+        if (subscribeDevicesOnOpen) {
+            pendingInitialDevices.set(true)
+            initialChatSyncDeadlineMs = nowMs() + initialChatSyncTimeoutMs
+        } else {
+            pendingInitialDevices.set(false)
+            initialChatSyncDeadlineMs = 0L
+        }
         requestBotSummaries()
         if (subscribeDevicesOnOpen) {
-            requestDevicesSubscribe()
+            if (!requestDevicesSubscribe()) {
+                pendingInitialDevices.set(false)
+            }
         }
     }
 
@@ -83,7 +115,7 @@ internal open class NotificationSyncStateMachine(
         sendFrame(frame.toString())
     }
 
-    private fun requestDevicesSubscribe() {
+    private fun requestDevicesSubscribe(): Boolean {
         val reqId = "bg-dev-${reqSeq.incrementAndGet()}"
         pendingRequests[reqId] = "devices" to ""
         val frame = JSONObject()
@@ -91,10 +123,12 @@ internal open class NotificationSyncStateMachine(
             .put("id", reqId)
             .put("op", "devices.subscribe")
             .put("body", JSONObject())
-        sendFrame(frame.toString())
+        val sent = sendFrame(frame.toString())
+        if (!sent) pendingRequests.remove(reqId)
+        return sent
     }
 
-    private fun requestChatList(deviceId: String) {
+    private fun requestChatList(deviceId: String): Boolean {
         val reqId = "bg-chats-${reqSeq.incrementAndGet()}"
         pendingRequests[reqId] = "chat_list" to deviceId
         val frame = JSONObject()
@@ -102,7 +136,20 @@ internal open class NotificationSyncStateMachine(
             .put("id", reqId)
             .put("op", "chat.list")
             .put("body", JSONObject().put("deviceId", deviceId))
-        sendFrame(frame.toString())
+        val sent = sendFrame(frame.toString())
+        if (!sent) pendingRequests.remove(reqId)
+        return sent
+    }
+
+    private fun isWaitingForInitialDeviceChats(): Boolean {
+        if (!subscribeDevicesOnOpen) return false
+        if (!pendingInitialDevices.get() && pendingInitialChatListDevices.isEmpty()) return false
+        if (nowMs() >= initialChatSyncDeadlineMs) {
+            pendingInitialDevices.set(false)
+            pendingInitialChatListDevices.clear()
+            return false
+        }
+        return true
     }
 
     private fun handleResponse(frame: JSONObject) {
@@ -131,35 +178,60 @@ internal open class NotificationSyncStateMachine(
                     }
                 }
                 pendingBaselineGets.remove(botId)
+                pendingSummaryGets.remove(botId)
                 if (!baselineCompleted) {
                     if (pendingBaselineGets.isEmpty()) finalizeBaseline()
-                } else if (ok && body != null) {
-                    reconcileAll(isBaseline = false)
+                } else {
+                    if (ok && body != null) {
+                        reconcileAll(isBaseline = false)
+                    }
+                    if (pendingSummaryGets.isEmpty()) {
+                        reconcileSummaryReplies(forceSeedBaseline = false)
+                    }
                 }
             }
             "devices" -> {
-                if (!ok || body == null) return
-                val devices = body.optJSONArray("devices") ?: return
-                for (i in 0 until devices.length()) {
-                    val dev = devices.optJSONObject(i) ?: continue
-                    val deviceId = dev.optString("deviceId").trim()
-                    if (deviceId.isEmpty()) continue
-                    if (dev.optString("status") == "online") {
-                        onlineDeviceIds.add(deviceId)
-                        requestChatList(deviceId)
-                    } else {
-                        onlineDeviceIds.remove(deviceId)
+                val wasInitial = pendingInitialDevices.getAndSet(false)
+                if (!ok || body == null) {
+                    if (wasInitial && baselineCompleted) reconcileAfterInitialDeviceChatsUpdate()
+                    return
+                }
+                val devices = body.optJSONArray("devices")
+                if (devices != null) {
+                    for (i in 0 until devices.length()) {
+                        val dev = devices.optJSONObject(i) ?: continue
+                        val deviceId = dev.optString("deviceId").trim()
+                        if (deviceId.isEmpty()) continue
+                        if (dev.optString("status") == "online") {
+                            onlineDeviceIds.add(deviceId)
+                            if (wasInitial) pendingInitialChatListDevices.add(deviceId)
+                            if (!requestChatList(deviceId) && wasInitial) {
+                                pendingInitialChatListDevices.remove(deviceId)
+                            }
+                        } else {
+                            onlineDeviceIds.remove(deviceId)
+                            pendingInitialChatListDevices.remove(deviceId)
+                        }
                     }
+                }
+                if (wasInitial && pendingInitialChatListDevices.isEmpty() && baselineCompleted) {
+                    reconcileAfterInitialDeviceChatsUpdate()
                 }
             }
             "chat_list" -> {
                 val deviceId = meta.second
-                if (!ok || body == null) return
-                val chats = body.optJSONArray("chats") ?: JSONArray()
-                activeItemsByDeviceChats[deviceId] =
-                    NotificationAttentionParser.parseChatListNotifications(deviceId, chats)
+                val wasPendingInitial = pendingInitialChatListDevices.remove(deviceId)
+                if (ok && body != null) {
+                    val chats = body.optJSONArray("chats") ?: JSONArray()
+                    activeItemsByDeviceChats[deviceId] =
+                        NotificationAttentionParser.parseChatListNotifications(deviceId, chats)
+                }
                 if (baselineCompleted) {
-                    reconcileAll(isBaseline = false)
+                    if (wasPendingInitial) {
+                        reconcileAfterInitialDeviceChatsUpdate()
+                    } else if (ok && body != null) {
+                        reconcileAll(isBaseline = false)
+                    }
                 }
             }
         }
@@ -177,6 +249,9 @@ internal open class NotificationSyncStateMachine(
         val summaries = body.optJSONObject("summaries") ?: JSONObject()
         val toFetch = ArrayList<String>()
         runningTasksByBot.clear()
+        pendingSummaryReplies.clear()
+        observedSummaryBotIds.clear()
+        pendingSummaryGets.clear()
         val keys = summaries.keys()
         while (keys.hasNext()) {
             val botId = keys.next()
@@ -184,6 +259,16 @@ internal open class NotificationSyncStateMachine(
             val title = sum.optString("title").trim()
             if (title.isNotEmpty()) botLabels[botId] = title
             if (botId in offlineBotIds) continue
+            observedSummaryBotIds.add(botId)
+            val lastReply = sum.optJSONObject("lastAssistantReply")
+            val lastReplySeq = lastReply?.optInt("seq", 0) ?: 0
+            if (lastReply != null && lastReplySeq > 0) {
+                pendingSummaryReplies[botId] = PendingBotReply(
+                    seq = lastReplySeq,
+                    origin = lastReply.optString("origin", "user").trim().ifEmpty { "user" },
+                    text = lastReply.optString("preview", ""),
+                )
+            }
             runningTasksByBot[botId] = sum.optInt("runningTasksCount", 0).coerceAtLeast(0)
             val unconfirmed = sum.optInt("unconfirmedTasksCount", 0)
             val decisions = sum.optInt("pendingDecisionsCount", 0)
@@ -195,9 +280,15 @@ internal open class NotificationSyncStateMachine(
         }
         emitRunningTasksTotal()
         if (toFetch.isEmpty()) {
-            if (!baselineCompleted) finalizeBaseline() else reconcileAll(isBaseline = false)
+            if (!baselineCompleted) {
+                finalizeBaseline()
+            } else {
+                reconcileAll(isBaseline = false)
+                reconcileSummaryReplies(forceSeedBaseline = false)
+            }
             return
         }
+        pendingSummaryGets.addAll(toFetch)
         if (!baselineCompleted) {
             pendingBaselineGets.clear()
             pendingBaselineGets.addAll(toFetch)
@@ -213,10 +304,14 @@ internal open class NotificationSyncStateMachine(
             if (!sendFrame(req.toString())) {
                 pendingRequests.remove(reqId)
                 pendingBaselineGets.remove(botId)
+                pendingSummaryGets.remove(botId)
             }
         }
         if (!baselineCompleted && pendingBaselineGets.isEmpty()) {
             finalizeBaseline()
+        } else if (baselineCompleted && pendingSummaryGets.isEmpty()) {
+            reconcileAll(isBaseline = false)
+            reconcileSummaryReplies(forceSeedBaseline = false)
         }
     }
 
@@ -245,6 +340,10 @@ internal open class NotificationSyncStateMachine(
         } else {
             onlineDeviceIds.remove(deviceId)
             activeItemsByDeviceChats.remove(deviceId)
+            val wasPending = pendingInitialChatListDevices.remove(deviceId)
+            if (wasPending && baselineCompleted) {
+                reconcileAfterInitialDeviceChatsUpdate()
+            }
         }
     }
 
@@ -288,26 +387,77 @@ internal open class NotificationSyncStateMachine(
                 )
             }
             "turn_end" -> {
-                val pending = pendingReplyByBot.remove(botId) ?: return
+                val legacyPending = pendingReplyByBot.remove(botId)
                 if (ev.optBoolean("aborted", false)) return
-                if (!baselineCompleted) return
-                // Dedupe against pending confirmations referencing the exact same reportSeq so
-                // a single turn never pops two overlapping notifications.
-                val hasMatchingConfirmation = activeItemsByBot[botId].orEmpty().any { item ->
-                    item.channelId == LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID &&
-                        item.id.endsWith(":${pending.seq}")
+                val previewObj = ev.optJSONObject("replyPreview")
+                val seq = previewObj?.optInt("seq", 0)?.takeIf { it > 0 } ?: legacyPending?.seq ?: return
+                val origin = previewObj?.optString("origin", "")?.trim()?.ifEmpty { null }
+                    ?: legacyPending?.origin
+                    ?: "user"
+                val text = if (previewObj != null) {
+                    previewObj.optString("text", "")
+                } else {
+                    legacyPending?.text.orEmpty()
                 }
-                if (hasMatchingConfirmation) return
-                val label = botLabels[botId] ?: botId
-                val payload = NotificationAttentionParser.buildReplyNotification(
-                    botId = botId,
-                    botLabel = label,
-                    seq = pending.seq,
-                    origin = pending.origin,
-                    rawText = pending.text,
-                )
-                onNotify(payload)
+                if (!baselineCompleted) return
+                notifyBotReplyIfEligible(botId = botId, seq = seq, origin = origin, rawText = text)
             }
+        }
+    }
+
+    private fun notifyBotReplyIfEligible(
+        botId: String,
+        seq: Int,
+        origin: String,
+        rawText: String,
+    ) {
+        if (seq <= 0) return
+        val replyId = NotificationAttentionParser.buildReplyNotificationId(botId, seq)
+        if (dedupeStore.hasSeen(replyId) || seq <= dedupeStore.getLastReplySeq(botId)) {
+            dedupeStore.recordReplySeq(botId, seq)
+            return
+        }
+        // Dedupe against pending confirmations referencing the exact same reportSeq so
+        // a single turn never pops two overlapping notifications.
+        val hasMatchingConfirmation = activeItemsByBot[botId].orEmpty().any { item ->
+            item.channelId == LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID &&
+                item.id.endsWith(":$seq")
+        }
+        if (hasMatchingConfirmation) {
+            dedupeStore.recordReplySeq(botId, seq)
+            return
+        }
+        val label = botLabels[botId] ?: botId
+        val payload = NotificationAttentionParser.buildReplyNotification(
+            botId = botId,
+            botLabel = label,
+            seq = seq,
+            origin = origin,
+            rawText = rawText,
+        )
+        onNotify(payload)
+    }
+
+    private fun reconcileSummaryReplies(forceSeedBaseline: Boolean) {
+        if (observedSummaryBotIds.isEmpty() && pendingSummaryReplies.isEmpty()) return
+        val isReplyFirstBaseline = forceSeedBaseline || !dedupeStore.isReplyBaselineInitialized()
+        if (isReplyFirstBaseline) {
+            val seqByBot = HashMap<String, Int>()
+            for (botId in observedSummaryBotIds) {
+                if (botId in offlineBotIds) continue
+                seqByBot[botId] = pendingSummaryReplies[botId]?.seq ?: 0
+            }
+            dedupeStore.seedReplyBaseline(seqByBot)
+            return
+        }
+        for ((botId, reply) in pendingSummaryReplies.entries) {
+            if (botId in offlineBotIds) continue
+            notifyBotReplyIfEligible(
+                botId = botId,
+                seq = reply.seq,
+                origin = reply.origin,
+                rawText = reply.text,
+            )
         }
     }
 
@@ -322,13 +472,32 @@ internal open class NotificationSyncStateMachine(
     private fun finalizeBaseline() {
         baselineCompleted = true
         val isFirstBaseline = !dedupeStore.isBaselineInitialized()
-        reconcileAll(isBaseline = isFirstBaseline)
-        if (isFirstBaseline) {
+        val waitingForChats = isWaitingForInitialDeviceChats()
+        initialSyncWasFirstBaseline = isFirstBaseline && waitingForChats
+        reconcileAll(isBaseline = isFirstBaseline, preserveDeviceChatKeys = waitingForChats)
+        reconcileSummaryReplies(forceSeedBaseline = isFirstBaseline)
+        if (isFirstBaseline && !waitingForChats) {
             dedupeStore.markBaselineInitialized()
         }
     }
 
-    private fun reconcileAll(isBaseline: Boolean) {
+    private fun reconcileAfterInitialDeviceChatsUpdate() {
+        val waiting = isWaitingForInitialDeviceChats()
+        if (initialSyncWasFirstBaseline) {
+            reconcileAll(isBaseline = true, preserveDeviceChatKeys = waiting)
+            if (!waiting) {
+                initialSyncWasFirstBaseline = false
+                dedupeStore.markBaselineInitialized()
+            }
+        } else {
+            reconcileAll(isBaseline = false, preserveDeviceChatKeys = waiting)
+        }
+    }
+
+    private fun reconcileAll(
+        isBaseline: Boolean,
+        preserveDeviceChatKeys: Boolean = isWaitingForInitialDeviceChats(),
+    ) {
         val allActive = ArrayList<LocalNotificationHelper.AttentionPayload>()
         for ((botId, list) in activeItemsByBot.entries) {
             if (botId in offlineBotIds) continue
@@ -338,7 +507,11 @@ internal open class NotificationSyncStateMachine(
             allActive.addAll(list)
         }
         allActive.addAll(activeJoinRequests.get())
-        val res = dedupeStore.reconcileActiveSet(allActive, isBaseline = isBaseline) { it.id }
+        val res = dedupeStore.reconcileActiveSet(
+            currentActiveItems = allActive,
+            isBaseline = isBaseline,
+            preserveDeviceChatKeys = preserveDeviceChatKeys,
+        ) { it.id }
         for (cancelId in res.toCancel) {
             onCancel(cancelId)
         }

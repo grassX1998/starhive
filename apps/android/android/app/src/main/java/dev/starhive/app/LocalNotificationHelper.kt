@@ -224,10 +224,14 @@ object LocalNotificationHelper {
         notificationsEnabled: Boolean,
         importance: Int,
         vibrationEnabled: Boolean,
+        soundEnabled: Boolean = true,
+        deviceRingerMode: String = "normal",
     ): String? = when {
         isUrgentImportanceMuted(notificationsEnabled, importance) -> "channel_muted"
         !isUrgentImportanceHeadsUpCapable(notificationsEnabled, importance) -> "heads_up_disabled"
         !vibrationEnabled -> "vibration_disabled"
+        !soundEnabled -> "sound_disabled"
+        deviceRingerMode == "silent" -> "ringer_silent"
         else -> null
     }
 
@@ -305,6 +309,8 @@ object LocalNotificationHelper {
             notificationsEnabled = diag.notificationsEnabled,
             importance = diag.importance,
             vibrationEnabled = diag.vibrationEnabled,
+            soundEnabled = diag.soundEnabled,
+            deviceRingerMode = diag.deviceRingerMode,
         )
         val clampedDelayMs = delayMs.coerceIn(0L, MAX_TEST_NOTIFICATION_DELAY_MS)
         val payload = AttentionPayload(
@@ -416,7 +422,6 @@ object LocalNotificationHelper {
                 builder
                     .setVibrate(URGENT_VIBRATION_PATTERN)
                     .setSound(defaultSoundUri)
-                    .setDefaults(NotificationCompat.DEFAULT_ALL)
             }
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
             true

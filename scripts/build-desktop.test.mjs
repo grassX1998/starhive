@@ -443,7 +443,7 @@ describe('M7: Desktop release builder, release-bundle assembler & multi-platform
     const privPem = kp.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
 
     expect(DEFAULT_MIN_SHELL_VERSION).toBe('0.40.1')
-    expect(DEFAULT_MIN_ANDROID_SHELL_VERSION).toBe('0.189.3')
+    expect(DEFAULT_MIN_ANDROID_SHELL_VERSION).toBe('0.198.3')
     expect(parseDesktopBundleArgs(['--version', 'v0.29.0', '--shell-api-version', '2'])).toMatchObject({
       version: '0.29.0',
       shellApiVersion: 2,
