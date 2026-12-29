@@ -365,7 +365,6 @@ describe('MobileBotArchivedSection 折叠懒加载、去重合并、只读查看
         online
         canWrite
         board={board}
-        crons={[]}
         busyAction={false}
         onPrefillChat={vi.fn()}
         onOpenTask={vi.fn()}

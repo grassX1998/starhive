@@ -334,7 +334,6 @@ describe('BotIdeaListCard + useBotIdeas', () => {
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
         unifiedFlows={[]}
         flowRuns={[]}
-        crons={[]}
         triggers={[]}
         triggerTaskTitles={{}}
         canWrite

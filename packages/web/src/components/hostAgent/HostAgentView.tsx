@@ -12,7 +12,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { getAdaptedBotId, useHostAgentChatController } from '../../chatCore'
-import type { UiConnection } from '../../conn/UiConnection'
+import type { BotAdaptedConnection } from '../bot/botConnectionAdapter'
 import { CHAT_UI } from '../../copy'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
@@ -23,7 +23,6 @@ import { UnifiedChatSurface } from '../chatSurface'
 import { ClearContextConfirmModal, isClearCommand } from './ClearContextConfirmModal'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
-import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
 import { HostAgentHeader } from './HostAgentHeader'
@@ -45,7 +44,7 @@ export interface HostAgentViewProps {
   device: DeviceSummary | undefined
   scope: HostAgentScope
   title: string
-  connection: UiConnection | null
+  connection: BotAdaptedConnection | null
   connectionOpen: boolean
   /** 当外层工作区持有共享 session 时传入，避免重复订阅。 */
   session?: HostAgentSessionState
@@ -65,6 +64,7 @@ export interface HostAgentViewProps {
   onInspectTask?: (chatId: string) => void
   /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
   showCronMenu?: boolean; defaultEnginePicker?: BotDefaultEnginePickerProps
+  flowsCount?: number; enabledFlowsCount?: number
   onOpenGovernance?: (target: 'crons') => void; deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
@@ -95,7 +95,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
   const [deckCollapsed, setDeckCollapsed] = useState(false)
-  const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
@@ -140,7 +139,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   useEffect(() => {
-    setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); setClearConfirmOpen(false); images.clear()
+    setMenuOpen(false); setDeckCollapsed(false); setClearConfirmOpen(false); images.clear()
   }, [viewKey])
 
   useEffect(() => {
@@ -228,7 +227,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       },
     }
   }, [state.board, state.triggers, state.triggerRecentRuns, state.triggerTaskMeta, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
-  const enabledCronsCount = state.crons.filter(item => item.enabled).length
+  const enabledCronsCount = props.enabledFlowsCount ?? 0
+  const cronsCount = props.flowsCount ?? 0
 
   const lastUsage = useMemo<HostAgentUsage | undefined>(() => {
     for (let i = state.entries.length - 1; i >= 0; i -= 1) {
@@ -430,9 +430,9 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onToggleMenu={() => setMenuOpen(open => !open)}
           onCloseMenu={() => setMenuOpen(false)}
           menuRef={menuRef}
-          {...(props.showCronMenu === true ? {
-            enabledCronsCount, cronsCount: state.crons.length,
-            onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
+          {...(props.showCronMenu === true && props.onOpenGovernance !== undefined ? {
+            enabledCronsCount, cronsCount,
+            onOpenCrons: () => props.onOpenGovernance?.('crons'),
           } : {})}
           clusterDevices={state.board?.clusterDevices ?? []}
           {...(props.defaultEnginePicker !== undefined ? { defaultEnginePicker: props.defaultEnginePicker } : {})}
@@ -602,21 +602,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       }
       overlays={
         <>
-          {extrasModal !== null ? (
-            <HostAgentExtrasModal
-              kind={extrasModal}
-              title={props.title}
-              scope={props.scope}
-              disabled={actionDisabled}
-              jobs={state.crons}
-              recentRuns={state.recentRuns}
-              onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
-              onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
-              onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
-              onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`定时任务执行完成：${r.run.status}`) })}
-              onClose={() => setExtrasModal(null)}
-            />
-          ) : null}
           {preview.active !== undefined ? (
             <HostAgentFilePreviewModal
               connection={conn}

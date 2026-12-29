@@ -77,8 +77,8 @@ export interface PersistedHostAgentSnapshot {
   scopeKey: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
-  crons: CronJob[]
-  recentRuns: CronRunRecord[]
+  crons?: CronJob[]
+  recentRuns?: CronRunRecord[]
   models: HostAgentModelOption[]
   entries: HostAgentTranscriptEntry[]
   lastSeq: number
@@ -93,8 +93,8 @@ export interface PersistedHostAgentSnapshot {
 export interface HostAgentSnapshotInput {
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
-  crons: readonly CronJob[]
-  recentRuns: readonly CronRunRecord[]
+  crons?: readonly CronJob[]
+  recentRuns?: readonly CronRunRecord[]
   models: readonly HostAgentModelOption[]
   entries: readonly HostAgentTranscriptEntry[]
   hasMore: boolean

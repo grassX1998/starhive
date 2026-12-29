@@ -82,8 +82,6 @@ export function pickHostAgentSessionView<
     models: readonly unknown[]
     entries: readonly HostAgentTranscriptEntry[]
     hasMore: boolean
-    crons: readonly unknown[]
-    recentRuns: readonly unknown[]
     triggers?: readonly TaskTriggerRecord[]
     triggerRecentRuns?: readonly unknown[]
     triggerTaskMeta?: Readonly<Record<string, unknown>>
@@ -100,8 +98,6 @@ export function pickHostAgentSessionView<
     models: swr?.models ?? [],
     entries: swr?.entries ?? [],
     hasMore: swr?.hasMore ?? false,
-    crons: swr?.crons ?? [],
-    recentRuns: swr?.recentRuns ?? [],
     triggers: swr?.triggers ?? [],
     triggerRecentRuns: swr?.triggerRecentRuns ?? [],
     triggerTaskMeta: swr?.triggerTaskMeta ?? {},
@@ -351,8 +347,6 @@ export function recordHostAgentSendReceipt(
       models: owned?.models ?? [],
       entries: nextEntries,
       hasMore: owned?.hasMore ?? false,
-      crons: owned?.crons ?? [],
-      recentRuns: owned?.recentRuns ?? [],
       ...(owned?.triggers !== undefined ? { triggers: owned.triggers } : {}),
       ...(owned?.triggerRecentRuns !== undefined ? { triggerRecentRuns: owned.triggerRecentRuns } : {}),
       ...(owned?.triggerTaskMeta !== undefined ? { triggerTaskMeta: owned.triggerTaskMeta } : {}),
@@ -364,8 +358,6 @@ export function recordHostAgentSendReceipt(
     void getPersistentCache().writeHostAgentSnapshot(scopeKey, {
       summary: nextSummary,
       board: owned?.board ?? null,
-      crons: owned?.crons ?? [],
-      recentRuns: owned?.recentRuns ?? [],
       models: owned?.models ?? [],
       entries: nextEntries,
       hasMore: owned?.hasMore ?? false,

@@ -213,21 +213,13 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
         const decisions = await fetchStarhiveBoardDecisions(deviceId)
         return decisions === null ? {} : indexDecisionsForDevice(deviceId, decisions)
       }
-      if (connection.hostAgent === undefined) return {}
-      try {
-        const res = await connection.hostAgent.get(deviceId, { kind: 'device' })
-        const indexed = indexDecisionsForDevice(deviceId, res.board.pendingDecisions)
-        applyBoardDecisions(deviceId, res.board.pendingDecisions)
-        return indexed
-      } catch {
-        return {}
-      }
+      return {}
     },
-    [applyBoardDecisions, connection, connectionOpen, fetchStarhiveBoardDecisions],
+    [connection, connectionOpen, fetchStarhiveBoardDecisions],
   )
 
   useEffect(() => {
-    if (connection === null || !connectionOpen || (!connection.bot && !connection.hostAgent)) return
+    if (connection === null || !connectionOpen || !connection.bot) return
     const onlineSet = new Set(devices.filter(d => d.status === 'online').map(d => d.deviceId))
     const activeDevices = new Set<string>()
     const changedDevices: string[] = []

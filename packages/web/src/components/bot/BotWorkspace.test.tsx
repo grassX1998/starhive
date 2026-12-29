@@ -300,15 +300,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
           ],
           confirmations: [],
         }}
-        crons={[]}
-        recentRuns={[]}
         onCompressNow={vi.fn(async () => undefined)}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={vi.fn(async () => true)}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={vi.fn(async () => true)}
         busyAction={false}
       />,
     )
@@ -377,15 +371,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         sidebarVisible={false}
         onShowSidebar={onShowSidebar}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
-        crons={[]}
-        recentRuns={[]}
         onCompressNow={vi.fn(async () => undefined)}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={vi.fn(async () => true)}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={vi.fn(async () => true)}
         busyAction={false}
       />,
     )
@@ -401,20 +389,40 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       name: '运维值守',
       hostDeviceId: 'hk-gw',
     })
-    const onToggleCron = vi.fn(async () => true)
-    const onRunCronNow = vi.fn(async () => true)
-    const cronJob = {
-      id: 'cron-bot-1',
+    const onToggleFlow = vi.fn(async () => true)
+    const onRunFlowNow = vi.fn(async () => true)
+    const flow = {
+      id: 'flow-bot-1',
       botId: scenarioBot.id,
-      scope: { kind: 'project' as const, projectPath: '/srv/caddy' },
       name: '每日回归巡检',
+      description: '',
       enabled: true,
+      sourceTrust: 'trusted' as const,
       trigger: { kind: 'schedule' as const, expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
-      action: { mode: 'plan' as const, engine: 'agy' as const, promptTemplate: '检查核心回归问题' },
+      steps: [
+        {
+          id: 'step-1',
+          kind: 'dispatch_task' as const,
+          target: { deviceId: 'hk-gw', projectPath: '/srv/caddy' },
+          mode: 'readonly_scout' as const,
+          engine: 'agy' as const,
+          promptTemplate: '检查核心回归问题',
+          awaitCompletion: true,
+          autoRecycleWorktree: true,
+        },
+      ],
+      attentionGate: {
+        notifyWhen: 'on_anomaly_or_finding' as const,
+        minSeverity: 'medium' as const,
+        dedupeCooldownMinutes: 60,
+        recordDigestOnSilent: true,
+      },
       guardrails: { maxConcurrent: 1 as const, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-      createdAt: '2026-04-14T00:00:00.000Z',
-      updatedAt: '2026-04-14T00:00:00.000Z',
+      createdBy: 'user' as const,
+      version: 1,
+      updatedAt: 1,
       consecutiveFailures: 0,
+      silentCount: 0,
     }
 
     render(
@@ -425,15 +433,15 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         projects={[proj]}
         hostOffline={false}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
-        crons={[cronJob]}
-        recentRuns={[]}
+        flows={[flow]}
+        flowRuns={[]}
         onCompressNow={vi.fn(async () => {})}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
-        onUpsertCron={vi.fn(async () => true)}
-        onToggleCron={onToggleCron}
-        onDeleteCron={vi.fn(async () => true)}
-        onRunCronNow={onRunCronNow}
+        onUpsertFlow={vi.fn(async () => true)}
+        onToggleFlow={onToggleFlow}
+        onDeleteFlow={vi.fn(async () => true)}
+        onRunFlowNow={onRunFlowNow}
         busyAction={false}
       />,
     )
@@ -442,14 +450,14 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
 
     // 开关与立即运行通过 Unified Flow 面板转发
     fireEvent.click(screen.getByRole('switch', { name: '切换 Flow 每日回归巡检' }))
-    expect(onToggleCron).toHaveBeenCalledWith('cron-bot-1', false)
+    expect(onToggleFlow).toHaveBeenCalledWith('flow-bot-1', false)
 
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
-    expect(onRunCronNow).toHaveBeenCalledWith('cron-bot-1')
+    expect(onRunFlowNow).toHaveBeenCalledWith('flow-bot-1')
 
     // 点击详情展开内联步骤链信息
-    fireEvent.click(screen.getByTestId('flow-detail-cron_cron-bot-1'))
-    expect(screen.getByTestId('flow-detail-body-cron_cron-bot-1')).toHaveTextContent('readonly_scout')
+    fireEvent.click(screen.getByTestId('flow-detail-flow-bot-1'))
+    expect(screen.getByTestId('flow-detail-body-flow-bot-1')).toHaveTextContent('readonly_scout')
 
     // 点击新建按钮打开 Unified Flow 表单
     fireEvent.click(screen.getByTestId('flow-new-btn'))

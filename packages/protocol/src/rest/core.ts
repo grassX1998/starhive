@@ -14,7 +14,6 @@ import {
   timestampSchema,
   updateAvailableSchema,
   updateRecordSchema,
-  updateStatusSchema,
   webBindModeSchema,
 } from '../common.js'
 import { MAX_DEVICE_NAME_CHARS } from '../constants.js'
@@ -268,11 +267,6 @@ export const configResponseSchema = brokerConfigSchema
 
 export type ConfigResponse = z.infer<typeof configResponseSchema>
 
-/** POST /api/config/reload 响应：与 GET /api/config 同构。 */
-export const configReloadResponseSchema = brokerConfigSchema
-
-export type ConfigReloadResponse = z.infer<typeof configReloadResponseSchema>
-
 /** PUT /api/config：只允许 `{params}`，部分更新。 */
 export const configUpdateRequestSchema = z.object({ params: brokerConfigParamsSchema }).strict()
 
@@ -287,17 +281,6 @@ export const createUpdateRequestSchema = z
   .strict()
 
 export type CreateUpdateRequest = z.infer<typeof createUpdateRequestSchema>
-
-/** GET /api/updates?target=&status=&limit= */
-export const updatesQuerySchema = z
-  .object({
-    target: nonEmptyStringSchema.optional(),
-    status: updateStatusSchema.optional(),
-    limit: z.number().int().positive().max(500).optional(),
-  })
-  .strict()
-
-export type UpdatesQuery = z.infer<typeof updatesQuerySchema>
 
 export const updateListResponseSchema = z.object({ updates: z.array(updateRecordSchema) })
 
@@ -323,24 +306,6 @@ export const artifactInfoSchema = z.object({
 })
 
 export type ArtifactInfo = z.infer<typeof artifactInfoSchema>
-
-/**
- * POST /api/artifacts（管理员 + 同源）。
- * 三个字段都是 base64：签名对象是 manifest 的**原始字节**，因此不能用 JSON 重新编码。
- */
-export const artifactUploadRequestSchema = z
-  .object({
-    tgzBase64: nonEmptyStringSchema,
-    manifestBase64: nonEmptyStringSchema,
-    signature: nonEmptyStringSchema,
-  })
-  .strict()
-
-export type ArtifactUploadRequest = z.infer<typeof artifactUploadRequestSchema>
-
-export const artifactUploadResponseSchema = z.object({ artifact: artifactInfoSchema })
-
-export type ArtifactUploadResponse = z.infer<typeof artifactUploadResponseSchema>
 
 export const artifactListResponseSchema = z.object({ artifacts: z.array(artifactInfoSchema) })
 

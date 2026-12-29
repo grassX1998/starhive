@@ -390,8 +390,6 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
       models: [],
       entries: [makeEntry(10, 'stale-alpha-mem')],
       hasMore: false,
-      crons: [],
-      recentRuns: [],
       memoryDraft: '',
       projectMemories: {},
       queue: [],
@@ -467,7 +465,7 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
       ({ scopeKey, reloadAll }) =>
         useMobileBotDecisions({
           connection: conn,
-          adaptedConn: conn,
+          adaptedConn: conn as unknown as import('../components/bot/botConnectionAdapter').BotAdaptedConnection,
           hostDeviceId: 'dev-1',
           scope: DEVICE_SCOPE,
           online: true,

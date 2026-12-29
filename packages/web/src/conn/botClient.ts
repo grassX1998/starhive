@@ -20,16 +20,11 @@ import type {
   BotUiRollbackPayload,
   BotUiRollbackResponse,
   ChatAttachment,
-  CronJobUpsertInput,
   EngineName,
   HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
   HostAgentConfirmationDismissResponse,
-  HostAgentCronListResponse,
-  HostAgentCronRunNowResponse,
-  HostAgentCronToggleResponse,
-  HostAgentCronUpsertResponse,
   HostAgentDelivery,
   HostAgentGetResponse,
   HostAgentHistoryResponse,
@@ -269,30 +264,6 @@ export class BotRpcClient {
       chatId,
       ...(targetDeviceId !== undefined ? { targetDeviceId } : {}),
     })
-  }
-
-  listCrons(botId: string, projectPath?: string): Promise<HostAgentCronListResponse> {
-    return this.rpc<HostAgentCronListResponse>(
-      botId,
-      'cron.list',
-      projectPath !== undefined ? { projectPath } : undefined,
-    )
-  }
-
-  upsertCron(botId: string, job: CronJobUpsertInput): Promise<HostAgentCronUpsertResponse> {
-    return this.rpc<HostAgentCronUpsertResponse>(botId, 'cron.upsert', { job })
-  }
-
-  toggleCron(botId: string, jobId: string, enabled: boolean): Promise<HostAgentCronToggleResponse> {
-    return this.rpc<HostAgentCronToggleResponse>(botId, 'cron.toggle', { jobId, enabled })
-  }
-
-  deleteCron(botId: string, jobId: string): Promise<Record<string, never>> {
-    return this.rpc<Record<string, never>>(botId, 'cron.delete', { jobId })
-  }
-
-  runCronNow(botId: string, jobId: string): Promise<HostAgentCronRunNowResponse> {
-    return this.rpc<HostAgentCronRunNowResponse>(botId, 'cron.runNow', { jobId })
   }
 
   listFlows(botId: string): Promise<{ flows: ScenarioFlow[]; recentRuns: ScenarioFlowRunRecord[] }> {

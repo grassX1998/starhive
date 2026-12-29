@@ -4,8 +4,6 @@ import type {
   ChatEngine,
   ChatSummary,
   ChatTurnState,
-  CronJob,
-  CronRunRecord,
   HostAgentModelOption,
   HostAgentQueueItem,
   HostAgentStateBoard,
@@ -91,8 +89,6 @@ export interface CachedHostAgentSnapshot {
   models: HostAgentModelOption[]
   entries: HostAgentTranscriptEntry[]
   hasMore: boolean
-  crons: CronJob[]
-  recentRuns: CronRunRecord[]
   triggers?: TaskTriggerRecord[]
   triggerRecentRuns?: TaskTriggerRunRecord[]
   triggerTaskMeta?: Record<string, TaskTriggerTaskMeta>

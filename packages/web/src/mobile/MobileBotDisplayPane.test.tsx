@@ -116,7 +116,6 @@ describe('MobileBotDisplayPane 槽 1 纯概览页（移除 .m-display-chips）',
         online
         canWrite
         board={null}
-        crons={[]}
         busyAction={false}
         onPrefillChat={vi.fn()}
         onOpenTask={vi.fn()}
@@ -189,7 +188,6 @@ describe('MobileBotDisplayPane 槽 1 纯概览页（移除 .m-display-chips）',
         online
         canWrite
         board={null}
-        crons={[]}
         flows={[sampleFlow]}
         flowRuns={[]}
         busyAction={false}
@@ -261,7 +259,6 @@ describe('MobileBotDisplayPane 槽 1 纯概览页（移除 .m-display-chips）',
         online
         canWrite
         board={null}
-        crons={[]}
         busyAction={false}
         onPrefillChat={vi.fn()}
         onOpenTask={vi.fn()}

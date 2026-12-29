@@ -2,7 +2,6 @@ import type {
   BotDefinition,
   BotScopedSubtasks,
   ChatEngine,
-  CronJob,
   DeviceSummary,
   HostAgentAutoArchivedTask,
   HostAgentCompressionStats,
@@ -67,7 +66,6 @@ export interface BotDefaultOverviewPageProps {
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   unifiedFlows: readonly ScenarioFlow[]
   flowRuns: readonly ScenarioFlowRunRecord[]
-  crons: readonly CronJob[]
   triggers: readonly TaskTriggerRecord[]
   triggerRecentRuns?: readonly TaskTriggerRunRecord[]
   triggerTaskTitles: Readonly<Record<string, string>>

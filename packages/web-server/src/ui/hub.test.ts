@@ -290,12 +290,12 @@ describe('MeshUiHub protocol feature gates & events', () => {
         error?: { code: string; message: string }
       }
       expect(res?.ok).toBe(false)
-      expect(res?.error?.code).toBe('PROTOCOL_UNSUPPORTED')
-      expect(res?.error?.message).toContain('bot.rpc')
+      expect(res?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
     }
     const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
     }
+    expect(ws.closed).toBe(false)
     expect(mem?.ok).toBe(true)
     expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()

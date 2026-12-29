@@ -70,7 +70,7 @@ describe('前台恢复与断连自愈 Hooks', () => {
         listCrons: vi.fn().mockResolvedValue({ jobs: [], recentRuns: [] }),
         listTriggers: vi.fn().mockResolvedValue({ triggers: [], recentRuns: [], taskMeta: {} }),
       },
-    } as unknown as UiConnection
+    } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
     const { result, unmount } = renderHook(() =>
       useHostAgentSession({
@@ -131,7 +131,7 @@ describe('前台恢复与断连自愈 Hooks', () => {
         return () => listeners.delete(fn)
       },
       bot: { listSummaries },
-    } as unknown as UiConnection
+    } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
     const { result } = renderHook(() => useBots(api, 'authed', conn, true))
     await waitFor(() => expect(result.current.offlineBotIds.has('bot:scn_1')).toBe(true))
