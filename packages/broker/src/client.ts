@@ -19,7 +19,7 @@ import {
   createBrokerZeroHubServices,
   dispatchBrokerControlAction,
   resolveBrokerWorkspaceRuntime,
-  stopBrokerZeroHubServices,
+  onBrokerZeroHubReady, stopBrokerZeroHubServices,
   type BrokerZeroHubServices,
 } from './mesh/clientMeshHelpers.js'
 import { LocalControlServer, type ControlAction } from './mesh/controlSocket.js'
@@ -594,7 +594,7 @@ export class BrokerClient {
     this.cfg.onReady?.(info)
     if (!this.startupAutoUpdateScheduled) {
       this.startupAutoUpdateScheduled = true
-      this.zh.autoUpdater?.scheduleEvaluate('startup')
+      onBrokerZeroHubReady(this.zh)
     }
   }
 
