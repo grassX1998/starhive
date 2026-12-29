@@ -1,4 +1,4 @@
-import { emptyObjectSchema } from '../../common.js'
+import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
   fsChangedBodySchema,
   fsDeleteBodySchema,
@@ -14,11 +14,12 @@ import {
   fsWatchBodySchema,
   fsWatchResponseSchema,
   fsWriteAbortBodySchema,
-  fsWriteBeginBodySchema,
+  fsWriteBeginBodyObjectSchema,
   fsWriteBeginResponseSchema,
   fsWriteChunkBodySchema,
   fsWriteCommitBodySchema,
   fsWriteCommitResponseSchema,
+  validateFsWriteBeginBody,
 } from '../../fs.js'
 import {
   gitBranchDeleteBodySchema,
@@ -57,7 +58,9 @@ import { withDeviceId } from './helpers.js'
 export const uiFsListBodySchema = withDeviceId(fsListBodySchema)
 export const uiFsStatBodySchema = withDeviceId(fsStatBodySchema)
 export const uiFsReadBodySchema = withDeviceId(fsReadBodySchema)
-export const uiFsWriteBeginBodySchema = withDeviceId(fsWriteBeginBodySchema)
+export const uiFsWriteBeginBodySchema = fsWriteBeginBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .superRefine(validateFsWriteBeginBody)
 export const uiFsWriteChunkBodySchema = withDeviceId(fsWriteChunkBodySchema)
 export const uiFsWriteCommitBodySchema = withDeviceId(fsWriteCommitBodySchema)
 export const uiFsWriteAbortBodySchema = withDeviceId(fsWriteAbortBodySchema)

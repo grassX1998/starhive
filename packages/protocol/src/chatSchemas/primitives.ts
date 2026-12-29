@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import {
   filePathSchema,
-  isAbsolutePath,
   nonEmptyStringSchema,
   opaqueIdSchema,
   sha256HexSchema,
@@ -9,6 +8,7 @@ import {
   timestampSchema,
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
+import { chatAttachmentSchema } from './attachments.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { flowStagingDraftSchema } from '../flow.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
@@ -22,6 +22,7 @@ import {
   taskRecyclePolicySchema,
 } from '../taskWorkspacePrimitives.js'
 
+export * from './attachments.js'
 export * from './state.js'
 
 /**
@@ -219,77 +220,9 @@ export const chatApprovalChoicesSchema = z
   .max(CHAT_APPROVAL_DECISIONS.length)
   .refine(choices => new Set(choices).size === choices.length, 'choices must not repeat')
 
-/**
- * 附件类型。`image` 需双方协商 `chat.images.v1`：未协商的对端只认识 file/selection，
- * 发送端须用 downgradeChatEventImages 降级后再发。
- */
-export const CHAT_ATTACHMENT_KINDS = ['file', 'selection', 'image'] as const
-
-export const chatAttachmentKindSchema = z.enum(CHAT_ATTACHMENT_KINDS)
-
-/** 图片附件允许的 MIME（四个引擎的公共子集）。 */
-export const CHAT_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
-
-export const chatImageMimeTypeSchema = z.enum(CHAT_IMAGE_MIME_TYPES)
-
-export type ChatImageMimeType = z.infer<typeof chatImageMimeTypeSchema>
-
 export const CHAT_MESSAGE_ROLES = ['user', 'assistant'] as const
 
 export const chatMessageRoleSchema = z.enum(CHAT_MESSAGE_ROLES)
-
-/**
- * 随消息附带的上下文引用（文件、代码选区或图片）。
- *
- * 图片不内联：Web 先经 fs.write* 把字节上传到设备，再以 `{kind:'image', path, mimeType}`
- * 引用，避免 base64 撑爆 1 MiB 帧、jsonl 日志与快照。path 为设备上的绝对路径或 `~/` 开头。
- */
-export const chatAttachmentSchema = z
-  .object({
-    kind: chatAttachmentKindSchema,
-    path: filePathSchema,
-    startLine: z.number().int().positive().optional(),
-    endLine: z.number().int().positive().optional(),
-    /** 选区或文件内容摘要；完整内容由 agent-host 按 path 自行读取。 */
-    text: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    /** 仅 image：图片 MIME。 */
-    mimeType: chatImageMimeTypeSchema.optional(),
-  })
-  .strict()
-  .superRefine((attachment, ctx) => {
-    if (attachment.kind === 'image') {
-      if (attachment.mimeType === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'image attachment requires mimeType' })
-      }
-      if (
-        !isAbsolutePath(attachment.path) &&
-        !attachment.path.startsWith('~/') &&
-        !attachment.path.startsWith('~\\')
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['path'],
-          message: 'image path must be absolute or start with ~/',
-        })
-      }
-      if (
-        attachment.startLine !== undefined ||
-        attachment.endLine !== undefined ||
-        attachment.text !== undefined
-      ) {
-        ctx.addIssue({ code: 'custom', message: 'image attachment must not carry lines or text' })
-      }
-    } else if (attachment.mimeType !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'mimeType is only allowed on image attachments' })
-    }
-  })
-
-export type ChatAttachment = z.infer<typeof chatAttachmentSchema>
-
-/** 是否含图片附件。 */
-export function hasImageAttachment(attachments: readonly ChatAttachment[] | undefined): boolean {
-  return attachments?.some(attachment => attachment.kind === 'image') ?? false
-}
 
 /**
  * chat.v3 内容 blob 引用（V3）。blobId 只能通过本对话的 blobs/index.jsonl 解析；

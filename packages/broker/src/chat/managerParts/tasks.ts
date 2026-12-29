@@ -9,41 +9,19 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
+import { prepareChatAttachments } from '../attachments.js'
 import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import {
-  ensureChatDir,
-  ensureOpencodeFamilyDir,
-  removeChatFiles,
-  writeChatMeta,
-  type ChatMeta,
-} from '../log.js'
-import {
-  createCopyWorkspace,
-  removeCopyWorkspace,
-  saveCopyBaseManifest,
-} from '../storage/copyWorkspace.js'
+import { ensureChatDir, ensureOpencodeFamilyDir, removeChatFiles, writeChatMeta, type ChatMeta } from '../log.js'
+import { createCopyWorkspace, removeCopyWorkspace, saveCopyBaseManifest } from '../storage/copyWorkspace.js'
 import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
-import {
-  acquireInplaceLease,
-  DEFAULT_PENDING_META_GRACE_MS,
-  releaseInplaceLease,
-} from '../storage/workspaceLease.js'
-import {
-  buildTaskWorktreeCreateInput,
-  buildWorktreeTaskWorkspace,
-  shouldUseReadonlyDetachedWorktree,
-} from './readonlyWorktree.js'
+import { acquireInplaceLease, DEFAULT_PENDING_META_GRACE_MS, releaseInplaceLease } from '../storage/workspaceLease.js'
+import { buildTaskWorktreeCreateInput, buildWorktreeTaskWorkspace, shouldUseReadonlyDetachedWorktree } from './readonlyWorktree.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
 import { buildInplaceBranchHealth, resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
-import {
-  killChildGroup,
-  makeInitialStages,
-  runSetupScript,
-  updateStageList,
-  type InFlightCreate,
-} from './taskSetupRunner.js'
+import { killChildGroup, makeInitialStages, runSetupScript, updateStageList, type InFlightCreate } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext, ChatManagerOptions } from './types.js'
 
 export type { TaskArchiveInternalInput }
@@ -469,6 +447,14 @@ export function createTaskOpHandlers(
         assertNotCancelled()
 
         if (input.initialInput !== undefined) {
+          const rawAttachments = input.initialInput.attachments
+          const preparedAttachments =
+            rawAttachments !== undefined && rawAttachments.length > 0
+              ? await prepareChatAttachments(rawAttachments, {
+                  ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+                  ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+                })
+              : undefined
           const runtime = ctx.runtimeFor(chatId)
           await ctx.requestHost(runtime, 'send', {
             chatId,
@@ -476,9 +462,8 @@ export function createTaskOpHandlers(
             input: {
               kind: 'prompt',
               text: input.initialInput.text,
-              ...(input.initialInput.attachments !== undefined &&
-              input.initialInput.attachments.length > 0
-                ? { attachments: input.initialInput.attachments }
+              ...(preparedAttachments !== undefined && preparedAttachments.length > 0
+                ? { attachments: preparedAttachments }
                 : {}),
               ...(input.initialInput.mentions !== undefined &&
               input.initialInput.mentions.length > 0
@@ -518,6 +503,10 @@ export function createTaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
+          await cleanupScopeAttachments(createdChatId, {
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            logger,
+          }).catch(() => undefined)
           listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {

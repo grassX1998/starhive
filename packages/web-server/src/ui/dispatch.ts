@@ -1,6 +1,7 @@
 import {
   hasBotV1,
   hasEnginesV2,
+  hasGenericAttachment,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
@@ -433,6 +434,33 @@ function assertForwardedOpFeatures(
     throw protocolError(
       'UNSUPPORTED_BY_DEVICE',
       `device ${deviceId} does not support image attachments (broker too old)`,
+    )
+  }
+  if (
+    op === 'chat.send' &&
+    (hasGenericAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
+      hasGenericAttachment(
+        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
+      )) &&
+    ctx.router.isOnline(deviceId) &&
+    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support file attachments (broker too old)`,
+    )
+  }
+  if (
+    op === 'task.create' &&
+    hasGenericAttachment(
+      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
+    ) &&
+    ctx.router.isOnline(deviceId) &&
+    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support file attachments (broker too old)`,
     )
   }
 }

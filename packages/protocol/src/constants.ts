@@ -71,6 +71,18 @@ export const MAX_CHAT_IMAGE_BYTES = (5 * 1024 * 1024 * 3) / 4
 /** 单条消息最多携带的图片数。 */
 export const MAX_CHAT_IMAGES_PER_MESSAGE = 8
 
+/** 通用文件附件单个上限（25 MiB，原始字节）。 */
+export const MAX_CHAT_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+/** 单条消息所有上传型附件（image + attachment）总字节上限（50 MiB）。 */
+export const MAX_CHAT_ATTACHMENTS_TOTAL_BYTES = 50 * 1024 * 1024
+
+/** 单条消息最多携带的上传型附件数（image + attachment 合计）。 */
+export const MAX_CHAT_ATTACHMENTS_PER_MESSAGE = 8
+
+/** 通用文件附件在设备 home 下的相对缓存根目录。 */
+export const CHAT_ATTACHMENT_DIR = '.cache/starhive/chat-attachments'
+
 /** Agent 配置 Skill 单个附件上限（5 MiB，按解码后的原始字节计）。 */
 export const MAX_AGENT_SKILL_FILE_BYTES = 5 * 1024 * 1024
 

@@ -53,6 +53,7 @@ export const BROKER_FEATURES = [
   'engines.v1',
   'engines.v2',
   'chat.images.v1',
+  'chat.attachments.v1',
   'usage.v1',
   'tasks.v1',
   'tasks.v2',
@@ -80,6 +81,7 @@ export type BrokerFeature = (typeof BROKER_FEATURES)[number]
  * 远端 link 的真实特性以握手结果为准（peerPool 在 upgrade 时覆盖 link.features）。
  */
 export type HandshakeOnlyFeature =
+  | 'chat.attachments.v1'
   | 'hostAgent.v2'
   | 'hostAgent.projectVcs.v1'
   | 'hostAgent.remote.v1'
@@ -89,6 +91,7 @@ export type HandshakeOnlyFeature =
   | 'telemetry.pull.v1'
 
 export const HANDSHAKE_ONLY_FEATURES: readonly BrokerFeature[] = [
+  'chat.attachments.v1',
   'hostAgent.v2',
   'hostAgent.projectVcs.v1',
   'hostAgent.remote.v1',
@@ -252,6 +255,12 @@ export function hasHostAgentQueueV1(features: Iterable<string>): boolean {
 export function hasBotV1(features: Iterable<string>): boolean {
   const set = features instanceof Set ? (features as Set<string>) : new Set(features)
   return hasHostAgentV1(set) && set.has('bot.v1')
+}
+
+/** 是否协商 chat.attachments.v1（通用文件附件 kind === 'attachment' 与 25 MiB 附件分块上传）。 */
+export function hasChatAttachmentsV1(features: Iterable<string>): boolean {
+  const set = features instanceof Set ? (features as Set<string>) : new Set(features)
+  return set.has('chat.attachments.v1')
 }
 
 /** 是否协商 telemetry.pull.v1（跨节点主动 Pull 遥测聚类摘要 `telemetry.pullClusters`，依赖 mesh.v1）。 */

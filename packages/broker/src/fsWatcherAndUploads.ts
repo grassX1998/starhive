@@ -15,11 +15,13 @@ import { basename, dirname, join } from 'node:path'
 
 import {
   FS_CHANGE_KINDS,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   type BrokerEvtBody,
   type BrokerReqBody,
   type BrokerResBody,
   type ErrorCode,
+  type FsWritePurpose,
 } from '@starhive/protocol'
 
 import type { Logger } from './log.js'
@@ -105,6 +107,8 @@ interface UploadRecord {
   path: string
   baseSha256: string | null
   size: number
+  purpose: FsWritePurpose
+  maxBytes: number
   written: number
   inFlight: boolean
   tempPath: string
@@ -118,11 +122,21 @@ interface UploadRecord {
 export function createFsUploadController(deps: {
   resolvePath: (input: string) => string
   assertPathAllowed: (target: string) => Promise<void>
+  assertAttachmentUploadPath?: (target: string) => Promise<void>
   uploadTtlMs: number
   maxUploads: number
   logger: Logger
 }) {
-  const { resolvePath, assertPathAllowed, uploadTtlMs, maxUploads, logger } = deps
+  const {
+    resolvePath,
+    assertPathAllowed,
+    assertAttachmentUploadPath = async () => {
+      throw new FsError('UNAUTHORIZED', '附件上传仅允许写入受控附件缓存目录')
+    },
+    uploadTtlMs,
+    maxUploads,
+    logger,
+  } = deps
   const uploads = new Map<string, UploadRecord>()
   let reservedUploads = 0
   let resetEpoch = 0
@@ -193,11 +207,24 @@ export function createFsUploadController(deps: {
     reservedUploads += 1
     let committed = false
     try {
+      const purpose: FsWritePurpose = input.purpose ?? 'editor'
+      const maxBytes =
+        purpose === 'attachment' ? MAX_CHAT_ATTACHMENT_BYTES : MAX_EDITABLE_FILE_BYTES
+      if (input.size > maxBytes) {
+        throw new FsError('BAD_REQUEST', `文件过大（上限 ${maxBytes} 字节）`)
+      }
+
       const requested = resolvePath(input.path)
       await assertPathAllowed(requested)
+      if (purpose === 'attachment') {
+        await assertAttachmentUploadPath(requested)
+      }
       if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
       const target = await resolveWriteTarget(requested)
       await assertPathAllowed(target.path)
+      if (purpose === 'attachment') {
+        await assertAttachmentUploadPath(target.path)
+      }
       if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
       if (target.stats !== null && target.stats.isDirectory()) {
         throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
@@ -223,6 +250,8 @@ export function createFsUploadController(deps: {
         path: target.path,
         baseSha256: input.baseSha256,
         size: input.size,
+        purpose,
+        maxBytes,
         written: 0,
         inFlight: false,
         tempPath,
@@ -308,7 +337,7 @@ export function createFsUploadController(deps: {
           throw new FsError('CONFLICT', '目标文件已存在，请刷新后重试')
         }
       } else {
-        if (existing === null || !existing.isFile() || existing.size > MAX_EDITABLE_FILE_BYTES) {
+        if (existing === null || !existing.isFile() || existing.size > record.maxBytes) {
           await discardUpload(record)
           throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
         }

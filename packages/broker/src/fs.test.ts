@@ -15,7 +15,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
+  CHAT_ATTACHMENT_DIR,
   FS_CHUNK_BYTES,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   type BrokerEvtBody,
 } from '@starhive/protocol'
@@ -269,6 +272,83 @@ describe('fs.write* 原子保存', () => {
     await expect(
       manager.writeChunk({ uploadId: first.uploadId, offset: 0, data: b64('x') }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' })
+  })
+
+  it('purpose=attachment 允许最高 25 MiB 且严格限制在受控附件缓存目录内', async () => {
+    const home = await newDir()
+    const attachDir = join(home, CHAT_ATTACHMENT_DIR, 'chat-1')
+    const ideaDir = join(home, BOT_IDEA_IMAGE_DIR, 'bot-1')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(attachDir, { recursive: true })
+    await mkdir(ideaDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+    const { manager } = createHarness(home)
+
+    // editor 模式仍受 8 MiB 限制
+    await expect(
+      manager.writeBegin({
+        path: join(attachDir, 'too-big-editor.txt'),
+        baseSha256: null,
+        size: MAX_EDITABLE_FILE_BYTES + 1,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // attachment 模式在受控缓存目录内允许 > 8 MiB 且 <= 25 MiB
+    const bigBegin = await manager.writeBegin({
+      path: join(attachDir, 'big.pdf'),
+      baseSha256: null,
+      size: MAX_CHAT_ATTACHMENT_BYTES,
+      purpose: 'attachment',
+    })
+    await manager.writeAbort({ uploadId: bigBegin.uploadId })
+
+    const ideaBegin = await manager.writeBegin({
+      path: join(ideaDir, 'pic.png'),
+      baseSha256: null,
+      size: MAX_EDITABLE_FILE_BYTES + 1024,
+      purpose: 'attachment',
+    })
+    await manager.writeAbort({ uploadId: ideaBegin.uploadId })
+
+    // attachment 模式超过 25 MiB 拒绝
+    await expect(
+      manager.writeBegin({
+        path: join(attachDir, 'over.bin'),
+        baseSha256: null,
+        size: MAX_CHAT_ATTACHMENT_BYTES + 1,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // 严禁借 purpose=attachment 写任意目录、state 目录或经 symlink 逃逸
+    await expect(
+      manager.writeBegin({
+        path: join(home, 'arbitrary.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    await expect(
+      manager.writeBegin({
+        path: join(stateDir, 'leak.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    const escapeLink = join(attachDir, 'escape-dir')
+    await symlink(home, escapeLink)
+    await expect(
+      manager.writeBegin({
+        path: join(escapeLink, 'pwned.bin'),
+        baseSha256: null,
+        size: 16,
+        purpose: 'attachment',
+      }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
 })
 

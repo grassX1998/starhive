@@ -10,6 +10,7 @@ import {
   defaultAllowedGitRoots,
   defaultSensitiveRoots,
 } from '../shared/sensitivePaths.js'
+import { createAttachmentGcController } from './attachmentGc.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName } from './launcher.js'
 import {
@@ -271,6 +272,11 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   const worktreesDir = options.worktreesDir ?? join(root, 'worktrees')
   let orphanPruneTimer: NodeJS.Timeout | undefined
+  const attachmentGc = createAttachmentGcController({
+    home: options.home,
+    now: () => now().getTime(),
+    logger,
+  })
 
   const runOrphanReadonlyPrune = (): void => {
     const nowMs = now().getTime()
@@ -316,6 +322,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   async function start(): Promise<void> {
     await hostPool.start()
     stallWatchdog.start()
+    attachmentGc.start()
     runOrphanReadonlyPrune()
     if (orphanPruneTimer === undefined) {
       orphanPruneTimer = setInterval(runOrphanReadonlyPrune, 30 * 60 * 1000)
@@ -325,6 +332,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
 
   async function stop(): Promise<void> {
     stallWatchdog.stop()
+    attachmentGc.stop()
     if (orphanPruneTimer !== undefined) {
       clearInterval(orphanPruneTimer)
       orphanPruneTimer = undefined

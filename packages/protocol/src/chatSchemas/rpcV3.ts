@@ -22,6 +22,7 @@ import {
   chatApproveBodySchema,
   chatCatalogMcpSchema,
   chatSendBodySchema,
+  validateChatSendBody,
 } from './rpcCore.js'
 
 // ---------------------------------------------------------------------------
@@ -53,6 +54,7 @@ export const chatSendV3PromptInputSchema = z
     mentions: z.array(chatMentionSchema).max(64).optional(),
   })
   .strict()
+  .superRefine(validateChatSendBody)
 
 export const chatSendV3CommandInputSchema = z
   .object({

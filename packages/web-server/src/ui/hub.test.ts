@@ -139,6 +139,104 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
+  it('enforces chat.attachments.v1 gate on chat.send (v2/v3) and task.create', async () => {
+    const attachment = {
+      kind: 'attachment' as const,
+      path: '/home/u/.cache/starhive/chat-attachments/s1/doc.pdf',
+      mimeType: 'application/pdf',
+    }
+    const routerWithout = makeRouter({
+      hasFeature: (_id, feature) => feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.images.v1',
+    })
+    const hub = new MeshUiHub({ router: routerWithout, logger: silentLogger, pingIntervalMs: 0 })
+    const ws = new FakeWebSocket()
+    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.images.v1', 'chat.attachments.v1'])
+
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-v2',
+        op: 'chat.send',
+        body: { deviceId: 'dev-1', chatId: 'chat12345678', text: '', attachments: [attachment] },
+      }),
+      false,
+    )
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-v3',
+        op: 'chat.send',
+        body: {
+          deviceId: 'dev-1',
+          chatId: 'chat12345678',
+          clientMessageId: 'cm-1',
+          input: { kind: 'prompt', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    ws.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-task',
+        op: 'task.create',
+        body: {
+          deviceId: 'dev-1',
+          opId: 'op-1',
+          projectPath: '/tmp/proj',
+          engine: 'codex',
+          initialInput: { clientMessageId: 'cm-2', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 15))
+
+    for (const id of ['att-v2', 'att-v3', 'att-task']) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === id) as {
+        ok: boolean
+        error?: { code: string }
+      }
+      expect(res?.ok).toBe(false)
+      expect(res?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    }
+    expect(routerWithout.request).not.toHaveBeenCalled()
+    hub.close()
+
+    // 已协商 chat.attachments.v1 时放行转发
+    const routerWith = makeRouter({
+      hasFeature: (_id, feature) =>
+        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.attachments.v1',
+      request: vi.fn(async () => ({}) as never),
+    })
+    const hubOk = new MeshUiHub({ router: routerWith, logger: silentLogger, pingIntervalMs: 0 })
+    const wsOk = new FakeWebSocket()
+    hubOk.attach(wsOk as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.attachments.v1'])
+    wsOk.emit(
+      'message',
+      JSON.stringify({
+        t: 'req',
+        id: 'att-ok',
+        op: 'chat.send',
+        body: {
+          deviceId: 'dev-1',
+          chatId: 'chat12345678',
+          clientMessageId: 'cm-ok',
+          input: { kind: 'prompt', text: '', attachments: [attachment] },
+        },
+      }),
+      false,
+    )
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const okRes = wsOk.sent.find(m => (m as { id?: string }).id === 'att-ok') as { ok: boolean }
+    expect(okRes?.ok).toBe(true)
+    expect(routerWith.request).toHaveBeenCalledTimes(1)
+    hubOk.close()
+  })
+
   it('broadcasts agentConfig.changed only to clients negotiating agentConfig.v1', () => {
     const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
     const wsNew = new FakeWebSocket()

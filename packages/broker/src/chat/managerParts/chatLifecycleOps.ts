@@ -25,6 +25,7 @@ import {
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import { enrichAgySubagentEvents } from '../adapters/agy/subagentDisk.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { ChatOpError } from '../errors.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
@@ -553,6 +554,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       }
     })
     listSummaryCache.delete(chatId)
+    void cleanupScopeAttachments(chatId, {
+      ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+      logger,
+    }).catch(error => {
+      logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
+    })
     ctx.onChatClosed?.(chatId)
     notifyChatsChanged()
   }
