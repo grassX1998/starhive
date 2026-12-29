@@ -360,7 +360,7 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
             name: 'Default',
             baseUrl: 'https://api.anthropic.com',
             keySecret: { secretId: 'model' },
-            defaultModels: { opencode: 'claude-3-7-sonnet' },
+            defaultModels: { codex: 'gpt-5-codex' },
           },
           instructions: { text: 'Zero-Hub shared system prompt' },
           skills: [
@@ -372,13 +372,12 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
               files: [uploadedFile],
               engines: {
                 codex: { enabled: true },
-                opencode: { enabled: true },
               },
             },
           ],
           mcp: [],
           agents: [],
-          engines: { codex: { enabled: true }, opencode: { enabled: true } },
+          engines: { codex: { enabled: true } },
           deviceOverrides: {},
         },
       },

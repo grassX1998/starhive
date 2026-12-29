@@ -53,7 +53,6 @@ export function useComposerModel({
   onSetModel,
 }: UseComposerModelParams): UseComposerModelResult {
   const [modelChoice, setModelChoice] = useState<string | null>(null)
-  const [variant, setVariant] = useState<string | undefined>(undefined)
   const [effort, setEffort] = useState<string | undefined>(undefined)
   const [thinking, setThinking] = useState<boolean | undefined>(undefined)
 
@@ -70,11 +69,8 @@ export function useComposerModel({
   const activeGroup = activeModelEntry?.group
   const modelTitle = activeGroup?.label ?? currentModel?.label ?? currentModel?.id ?? modelLabel
 
-  const allowedVariants = currentModel?.variants ?? []
   const allowedEfforts = currentModel?.efforts ?? []
   const modelSupportsThinking = currentModel?.thinking === true
-  const activeVariant =
-    variant ?? (allowedVariants.includes(model?.variant ?? '') ? model?.variant : undefined)
   const activeEffort =
     effort ?? (allowedEfforts.includes(model?.effort ?? '') ? model?.effort : undefined)
   const activeThinking = thinking ?? model?.thinking
@@ -82,8 +78,7 @@ export function useComposerModel({
   const groupedEfforts = activeGroup?.groupedEfforts ?? []
   const groupedEffort = activeModelEntry?.effort
   const hasGroupedEfforts = groupedEfforts.length > 0
-  const effortIsVariant =
-    !hasGroupedEfforts && allowedEfforts.length === 0 && allowedVariants.length > 0
+  const effortIsVariant = false
 
   const effortOptions = useMemo<EffortOption[]>(() => {
     if (hasGroupedEfforts) {
@@ -92,17 +87,10 @@ export function useComposerModel({
     if (allowedEfforts.length > 0) {
       return allowedEfforts.map(value => ({ value, label: EFFORT_LABEL[value] ?? value }))
     }
-    if (allowedVariants.length > 0) {
-      return allowedVariants.map(value => ({ value, label: value }))
-    }
     return []
-  }, [hasGroupedEfforts, groupedEfforts, allowedEfforts, allowedVariants])
+  }, [hasGroupedEfforts, groupedEfforts, allowedEfforts])
 
-  const activeEffortValue = hasGroupedEfforts
-    ? groupedEffort
-    : allowedEfforts.length > 0
-      ? activeEffort
-      : activeVariant
+  const activeEffortValue = hasGroupedEfforts ? groupedEffort : activeEffort
   const activeEffortLabel =
     effortOptions.find(option => option.value === activeEffortValue)?.label ??
     effortOptions[0]?.label
@@ -111,7 +99,6 @@ export function useComposerModel({
   // 外部模型态变化（如切换会话或服务端确认新模型）时清理本地预选值。
   useEffect(() => {
     setModelChoice(null)
-    setVariant(undefined)
     setEffort(undefined)
     setThinking(undefined)
   }, [catalog?.current.model, model?.model])
@@ -125,18 +112,15 @@ export function useComposerModel({
     if (onSetModel === undefined) return
     const previous = {
       model: activeModelId,
-      variant: activeVariant,
       effort: activeEffort,
       thinking: activeThinking,
     }
     setModelChoice(patch.model)
-    setVariant(patch.variant)
     setEffort(patch.effort)
     setThinking(patch.thinking)
     void onSetModel(patch).then(ok => {
       if (ok) return
       setModelChoice(null)
-      setVariant(previous.variant)
       setEffort(previous.effort)
       setThinking(previous.thinking)
     })
@@ -145,12 +129,6 @@ export function useComposerModel({
   const pickModel = (id: string): void => {
     const next = modelCatalog.find(item => item.id === id)
     if (next === undefined) return
-    const nextVariant =
-      next.variants !== undefined && next.variants.length > 0
-        ? next.variants.includes(activeVariant ?? '')
-          ? activeVariant
-          : next.variants[0]
-        : undefined
     const nextEffort =
       next.efforts !== undefined && next.efforts.length > 0
         ? next.efforts.includes(activeEffort ?? '')
@@ -161,7 +139,6 @@ export function useComposerModel({
         : undefined
     switchModel({
       model: id,
-      ...(nextVariant === undefined ? {} : { variant: nextVariant }),
       ...(nextEffort === undefined ? {} : { effort: nextEffort }),
       ...(next.thinking === true ? { thinking: activeThinking ?? false } : {}),
     })
@@ -171,7 +148,6 @@ export function useComposerModel({
     if (activeModelId === undefined) return
     switchModel({
       model: activeModelId,
-      ...(activeVariant === undefined ? {} : { variant: activeVariant }),
       ...(activeEffort === undefined ? {} : { effort: activeEffort }),
       thinking: activeThinking !== true,
     })
@@ -190,18 +166,8 @@ export function useComposerModel({
     if (allowedEfforts.length > 0 && activeModelId !== undefined) {
       switchModel({
         model: activeModelId,
-        ...(activeVariant === undefined ? {} : { variant: activeVariant }),
         ...(activeThinking === undefined ? {} : { thinking: activeThinking }),
         effort: value,
-      })
-      return
-    }
-    if (allowedVariants.length > 0 && activeModelId !== undefined) {
-      switchModel({
-        model: activeModelId,
-        ...(activeEffort === undefined ? {} : { effort: activeEffort }),
-        ...(activeThinking === undefined ? {} : { thinking: activeThinking }),
-        variant: value,
       })
     }
   }

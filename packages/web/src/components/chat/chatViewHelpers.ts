@@ -35,21 +35,9 @@ export function catalogFeatureSet(
 
 export function resolveChatModes(
   state: ChatState,
-  catalog: ChatCatalogResponse | null | undefined,
+  _catalog: ChatCatalogResponse | null | undefined,
 ): readonly ChatMode[] {
-  const baseModes = CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
-  if (state.engine !== 'opencode') return baseModes
-  const catalogModes = new Set(
-    (catalog?.agents ?? [])
-      .map(agent => agent.mode)
-      .filter((mode): mode is ChatMode => mode !== undefined),
-  )
-  if (catalogModes.size > 0) {
-    const filtered = baseModes.filter(mode => catalogModes.has(mode) || mode === state.mode)
-    if (filtered.length > 0) return filtered
-  }
-  if (state.mode === 'orchestrator') return baseModes
-  return baseModes.filter(mode => mode !== 'orchestrator')
+  return CHAT_ENGINE_MODES[state.engine as ChatEngine]?.modes ?? []
 }
 
 /** 查找最近一条可重试的用户消息（非空文本或含附件/图片）。 */

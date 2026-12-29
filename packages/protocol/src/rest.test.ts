@@ -330,7 +330,6 @@ describe('制品 manifest', () => {
 describe('Agent 配置中心 REST DTO', () => {
   const engineUse = {
     codex: { enabled: true },
-    opencode: { enabled: true },
   }
   const config = {
     rev: 4,
@@ -494,7 +493,7 @@ describe('Agent 配置中心 REST DTO', () => {
   it('设备引擎安装状态与策略', () => {
     const engines = {
       codex: { status: 'missing' },
-      opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.2 },
+      dsh: { status: 'installing', targetVersion: '1.0.0', progress: 0.2 },
     }
     expect(deviceEnginesResponseSchema.safeParse({ policy: 'auto', engines }).success).toBe(true)
     expect(

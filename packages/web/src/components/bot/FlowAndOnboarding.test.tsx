@@ -197,7 +197,7 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         status: 'online',
         engines: {
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
         },
       }),
     ]
@@ -277,7 +277,7 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
         status: 'online',
         engines: {
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
+          dsh: { status: 'missing' },
         },
       }),
     ]
@@ -343,7 +343,7 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       tools: { codex: false },
       engines: {
         codex: { status: 'missing' },
-        opencode: { status: 'missing' },
+        dsh: { status: 'missing' },
       },
     })
     const onToast = vi.fn()
@@ -426,7 +426,6 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
       tools: { codex: false, agy: true },
       engines: {
         codex: { status: 'missing' },
-        opencode: { status: 'missing' },
         agy: { status: 'ready', activeVersion: '1.5.18' },
       },
     })

@@ -137,7 +137,7 @@ describe('SessionPlanWatcher', () => {
 
     const watcher = new SessionPlanWatcher({
       planDir,
-      getEngine: () => 'opencode',
+      getEngine: () => 'codex',
       getResumeId: () => undefined,
       getPlanFiles: () => [],
       onState: state => {

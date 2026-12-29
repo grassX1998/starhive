@@ -135,7 +135,7 @@ export const AGENT_RUNTIME_UI = {
     title: '导入现有配置',
     steps: ['选择设备', '选择内容', '补填密钥', '确认导入'],
     selectDeviceHint:
-      '选一台设备，读取它上面现有的 Codex、OpenCode 配置。只读取，不会改动那台设备。',
+      '选一台设备，读取它上面现有的 Codex 配置。只读取，不会改动那台设备。',
     local: '本机',
     offlineCannotRead: '离线，无法读取',
     reading: '正在读取…',
@@ -147,7 +147,7 @@ export const AGENT_RUNTIME_UI = {
     import: '导入',
     scanning: '正在读取…',
     emptyResult: (host: string): string => `${host} 上没有找到可导入的配置`,
-    emptyResultHint: '这台设备上没有 Codex 或 OpenCode 的个人配置。可以换一台设备，或从空白开始。',
+    emptyResultHint: '这台设备上没有 Codex 的个人配置。可以换一台设备，或从空白开始。',
     close: '关闭',
     step2Hint: (host: string): string => `在 ${host} 上找到以下内容，取消勾选的不会导入。`,
     groupCount: (count: number): string => `${count}`,

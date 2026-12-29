@@ -33,7 +33,6 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
     lastSeenAt: new Date().toISOString(),
     engines: {
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
       agy: { status: 'missing' },
     },
     ...overrides,
@@ -237,7 +236,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
         hostname: 'aligned-node',
         engines: {
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
           agy: { status: 'ready', activeVersion: readyVer },
         },
       }),
@@ -318,18 +316,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
             configuredVersion: ENGINE_LOCK.codex['linux-x64'].version,
             latestVersion: '0.0.1', // older -> must not downgrade
           },
-          {
-            engine: 'codex' as const,
-            lockedVersion: ENGINE_LOCK.codex['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.codex['linux-x64'].version,
-            latestVersion: ENGINE_LOCK.codex['linux-x64'].version,
-          },
-          {
-            engine: 'opencode' as const,
-            lockedVersion: ENGINE_LOCK.opencode['linux-x64'].version,
-            configuredVersion: ENGINE_LOCK.opencode['linux-x64'].version,
-            latestVersion: ENGINE_LOCK.opencode['linux-x64'].version,
-          },
         ],
       })),
       resolveEngineVersionTarget: vi.fn(async (_engine, version) => makeCustomTarget(version)),
@@ -375,7 +361,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     updater.close()
   })
 
-  it('autoUpdater compares prereleases, defaults to agy/omo/dsh, and backs off failed versions', async () => {
+  it('autoUpdater compares prereleases, defaults to agy/dsh, and backs off failed versions', async () => {
     expect(compareEngineVersions('0.3.0-rc.4', '0.2.2-alpha.2')).toBe(1)
     expect(compareEngineVersions('0.3.0-rc.5', '0.3.0-rc.4')).toBe(1)
     expect(compareEngineVersions('0.4.0-alpha.1', '0.3.0-rc.5')).toBe(1)
@@ -397,7 +383,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       agents: [],
       engines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
       },
       deviceOverrides: {},
       engineAutoUpdate: { enabled: true },
@@ -414,7 +399,6 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
         checkedAt: new Date(now).toISOString(),
         engines: [
           { engine: 'agy', lockedVersion: '1.5.18', configuredVersion: '1.5.18', latestVersion: '1.5.18' },
-          { engine: 'omo', lockedVersion: '5.1.193', configuredVersion: '5.1.193', latestVersion: '5.1.193' },
           { engine: 'dsh', lockedVersion: 'system', configuredVersion: '0.2.2-alpha.2', latestVersion: '0.3.0-rc.4' },
         ],
       }),

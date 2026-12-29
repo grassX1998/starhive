@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { toolPresentation as agyToolPresentation } from './adapters/agy/protocol.js'
-import { summariseTool as opencodeSummariseTool, toolPresentation as opencodeToolPresentation } from './adapters/opencode/protocol.js'
 import { CHAT_TOOL_MESSAGE_INLINE_BYTES, shouldInlineToolInput } from './storage/lazy-compact.js'
 
 describe('sendmessage 工具协议适配与内联策略', () => {
-  it('AGY / OpenCode 适配器统一标注 kind=message 并生成可读摘要', () => {
+  it('AGY 适配器统一标注 kind=message 并生成可读摘要', () => {
     const agy = agyToolPresentation(
       {
         name: 'send_message',
@@ -23,13 +22,6 @@ describe('sendmessage 工具协议适配与内联策略', () => {
       kind: 'message',
       summary: '发送消息给 worker-1：请复核变更',
     })
-
-    expect(opencodeToolPresentation('task_message', { sessionID: 'ses_1', message: '继续排查' })).toEqual({
-      kind: 'message',
-    })
-    expect(
-      opencodeSummariseTool('task_message', { sessionID: 'ses_1', message: '继续排查' }),
-    ).toBe('向子代理 ses_1 发送消息：继续排查')
   })
 
   it('sendmessage 工具入参在 4 KiB 内联保留，超过上限则转 blob', () => {

@@ -172,7 +172,7 @@ function createLocalRouter(manager: ChatManager, selfDeviceId = 'self-dev'): Mes
     status: 'online',
     lastSeenAt: new Date().toISOString(),
     caps: ['chat', 'git'],
-    tools: { codex: false, opencode: false },
+    tools: { codex: false },
   }
 
   return new MeshPeerRouter({

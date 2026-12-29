@@ -14,17 +14,28 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
  * 只在协商了 `engines.v2` 的连接上出现。
  */
-export const ENGINE_NAMES = ['agy', 'codex', 'opencode', 'dsh', 'omo'] as const
+export const ENGINE_NAMES = ['agy', 'codex', 'dsh'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
 export type EngineName = z.infer<typeof engineNameSchema>
 
+/** 3 天滚动升级窗口内已下线引擎集合（历史对话只读查看与配置剥离使用）。 */
+export const RETIRED_ENGINE_NAMES = ['opencode', 'omo'] as const
+
+export const retiredEngineNameSchema = z.enum(RETIRED_ENGINE_NAMES)
+
+export type RetiredEngineName = z.infer<typeof retiredEngineNameSchema>
+
+export function isRetiredEngine(engine: string): engine is RetiredEngineName {
+  return (RETIRED_ENGINE_NAMES as readonly string[]).includes(engine)
+}
+
 /** 系统默认执行引擎（新建任务 / Host Agent 派发 / 提案审批 / Cron 等的唯一默认值）。 */
 export const DEFAULT_ENGINE: EngineName = 'agy'
 
 /** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['codex', 'opencode', 'dsh', 'omo'] as const satisfies readonly EngineName[]
+export const MANAGED_ENGINES = ['codex', 'dsh'] as const satisfies readonly EngineName[]
 
 export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
 
@@ -49,9 +60,7 @@ export function isSystemEngine(engine: string): engine is SystemEngine {
 export const engineModelMapSchema = z
   .object({
     codex: z.string().min(1).max(128).optional(),
-    opencode: z.string().min(1).max(128).optional(),
     dsh: z.string().min(1).max(128).optional(),
-    omo: z.string().min(1).max(128).optional(),
   })
   .strict()
 
@@ -113,18 +122,16 @@ export type EngineStatus = z.infer<typeof engineStatusSchema>
  */
 export const engineStatusMapSchema = z.object({
   codex: engineStatusSchema,
-  opencode: engineStatusSchema,
   agy: engineStatusSchema.optional(),
   dsh: engineStatusSchema.optional(),
-  omo: engineStatusSchema.optional(),
 })
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 引擎状态；agy / dsh / omo 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
+/** 引擎状态；agy / dsh 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined
-  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' || engine === 'omo' ? { status: 'missing' } : undefined)
+  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' ? { status: 'missing' } : undefined)
 }
 
 /** 按设备的引擎安装策略；默认 auto。 */
@@ -155,20 +162,13 @@ export const ENGINE_TARBALL_URL_PREFIXES: Readonly<
   Partial<Record<EngineName, string | readonly string[]>>
 > = {
   codex: 'https://registry.npmjs.org/',
-  opencode: 'https://registry.npmjs.org/',
   dsh: 'https://registry.npmjs.org/',
   agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
-  omo: [
-    'https://github.com/code-yeongyu/oh-my-openagent/releases/download/',
-    'https://get.omo.dev/',
-  ],
 }
 
 export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
   'https://registry.npmjs.org/',
   'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
-  'https://github.com/code-yeongyu/oh-my-openagent/releases/download/',
-  'https://get.omo.dev/',
 ]
 
 export function isAllowedEngineTarballUrl(engine: EngineName, url: string): boolean {
@@ -235,12 +235,12 @@ export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
   Partial<Record<EnginePlatform, EngineLockEntry>>
 
 export type EngineLockMap = Readonly<
-  Record<'agy' | 'codex' | 'opencode', EngineLockByPlatform> &
+  Record<'agy' | 'codex', EngineLockByPlatform> &
     Partial<Record<EngineName, EngineLockByPlatform>>
 >
 
 /**
- * 引擎锁定清单：内置锁表引擎 × 对应平台（codex / opencode 来自 npm registry，agy 来自官方 manifest，omo 来自 GitHub Releases）；
+ * 引擎锁定清单：内置锁表引擎 × 对应平台（codex 来自 npm registry，agy 来自官方 manifest）；
  * dsh 等 npm-package 托管 CLI 无内置 tarball 锁表。
  * 数值现场核对（2026-11-27；agy win32-x64 核对 2026-12-09）。本常量编进已签名的 broker 制品；gateway 下发
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
@@ -311,67 +311,6 @@ export const ENGINE_LOCK: EngineLockMap = {
       unpackedSize: 427390886,
     },
   },
-  opencode: {
-    'linux-x64': {
-      version: '2.4.2',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.4.2.tgz',
-      integrity:
-        'sha512-ixF2h06p99LEAreP0DRTqX2IgBLkKNbnRNNrBk0a40k48SVx3l0YxcJOHdoujiXWm97K4LjWXQ7fCS0nHw2lXA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 275282331,
-    },
-    'darwin-arm64': {
-      version: '2.4.2',
-      tarballUrl:
-        'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.2.tgz',
-      integrity:
-        'sha512-vQr0GEmoWTqtd1u0JTmakB9Gy4E1gXGssEPTNc4rJAcXpWhcjnXaDqJ8VgD8cuC/qLz9BTC8aiGhEALMJ32GcA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 240164369,
-    },
-    'darwin-x64': {
-      version: '2.4.2',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.4.2.tgz',
-      integrity:
-        'sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 242912717,
-    },
-  },
-  omo: {
-    'linux-x64': {
-      version: '5.1.193',
-      tarballUrl:
-        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-linux-x64',
-      integrity: 'sha256-107xSLS3qbfjteouPwL78vaph1wEOaW0a50PBrk0Qsc=',
-      bin: 'omo',
-      unpackedSize: 263784976,
-    },
-    'darwin-arm64': {
-      version: '5.1.193',
-      tarballUrl:
-        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-darwin-arm64',
-      integrity: 'sha256-8KohSTu3+XVP31dCYbdA3s8AqFZ4NxSf96b2A3A73ak=',
-      bin: 'omo',
-      unpackedSize: 229967936,
-    },
-    'darwin-x64': {
-      version: '5.1.193',
-      tarballUrl:
-        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-darwin-x64',
-      integrity: 'sha256-8WoswSvDbh1a+TpI/zzAMiA6SqRBa4n05nGvF28ZZ2Q=',
-      bin: 'omo',
-      unpackedSize: 240524992,
-    },
-    'win32-x64': {
-      version: '5.1.193',
-      tarballUrl:
-        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-windows-x64.exe',
-      integrity: 'sha256-iRlEiwDG2VnSI2fGwP3XPtiUTk3+UI30A5GuAgMFg44=',
-      bin: 'omo.exe',
-      unpackedSize: 269417984,
-    },
-  },
 }
 
 /** 查询指定引擎在指定平台上的内置锁定条目；不支持该平台或无内置锁表时返回 undefined。 */
@@ -410,7 +349,7 @@ export type EnginesStatusBody = z.infer<typeof enginesStatusBodySchema>
 
 /**
  * `engines.updateSystem`：gateway → broker。
- * 通知设备触发引擎原生自更新（`codex update` / `opencode upgrade` / `agy update`）；
+ * 通知设备触发引擎原生自更新（`codex update` / `agy update`）；
  * ACK 只表示已受理，进度与最新版本号经 `engines.status` 上报。
  */
 export const enginesUpdateSystemBodySchema = z
@@ -425,7 +364,6 @@ export type EnginesUpdateSystemBody = z.infer<typeof enginesUpdateSystemBodySche
 export const ENGINE_LOGIN_METHODS = [
   'device',
   'browser',
-  'opencode',
   'openai',
   'google',
 ] as const
@@ -459,7 +397,7 @@ export const engineLoginSessionSnapshotSchema = z
     status: engineLoginSessionStatusSchema,
     /** 解析出的 OAuth / 设备码授权网页链接。 */
     authUrl: z.string().min(1).max(4096).optional(),
-    /** 设备码流程的一次性验证码（如 Codex / OpenCode）。 */
+    /** 设备码流程的一次性验证码（如 Codex）。 */
     userCode: z.string().min(1).max(64).optional(),
     /** 是否需要用户在浏览器授权后将授权码或回调链接回填给 Broker。 */
     needsInput: z.boolean(),

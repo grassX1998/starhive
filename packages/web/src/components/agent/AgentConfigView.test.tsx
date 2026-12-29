@@ -33,7 +33,7 @@ const NOW = '2026-11-21T10:00:00.000Z'
 
 const engines = {
   codex: { enabled: true },
-  opencode: { enabled: true },
+  dsh: { enabled: true },
 }
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -83,7 +83,7 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     ],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {},
     ...overrides,
@@ -98,7 +98,7 @@ function makeDevices(): DeviceSummary[] {
       status: 'online',
       engines: {
         codex: { status: 'ready', activeVersion: '0.160.0' },
-        opencode: { status: 'failed', error: '网络超时，已中止' },
+        dsh: { status: 'failed', error: '网络超时，已中止' },
       },
     }),
     makeDevice({ deviceId: 'd-2', hostname: 'beta', status: 'offline', engines: undefined }),
@@ -139,7 +139,7 @@ const DEFAULT_UPDATES: EngineVersionsCheckResponse = {
   engines: [
     { engine: 'agy', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
     { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
-    { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', latestVersion: '1.2.15' },
+    { engine: 'dsh', lockedVersion: '1.2.15', configuredVersion: '1.2.15', latestVersion: '1.2.15' },
   ],
 }
 
@@ -313,7 +313,7 @@ function makeFakeApi(
     }),
     getDeviceEngines: vi.fn(async () => ({
       policy: 'auto' as const,
-      engines: { codex: { status: 'missing' as const }, opencode: { status: 'missing' as const } },
+      engines: { codex: { status: 'missing' as const }, dsh: { status: 'missing' as const } },
     })),
     updateDeviceEnginePolicy: vi.fn(async () => ({ policy: 'auto' as const })),
     ensureDeviceEngine: vi.fn(async () => ({ engine: 'codex' as const, version: '0.162.1' })),
@@ -335,7 +335,7 @@ function makeFakeApi(
     probeDeviceEngineAuth: vi.fn(async () => ({
       engines: {
         codex: { status: 'ready' as const, activeVersion: '0.162.1', auth: { loggedIn: false } },
-        opencode: { status: 'missing' as const },
+        dsh: { status: 'missing' as const },
       },
     })),
     startDeviceEngineLogin: vi.fn(async (_deviceId: string, engine, body) => ({
@@ -389,7 +389,7 @@ function makeFakeApi(
       items: [
         { engine: 'agy' as const, effectiveEnabled: false, status: 'idle' as const },
         { engine: 'codex' as const, effectiveEnabled: false, status: 'idle' as const },
-        { engine: 'opencode' as const, effectiveEnabled: false, status: 'idle' as const },
+        { engine: 'dsh' as const, effectiveEnabled: false, status: 'idle' as const },
         { engine: 'agy' as const, effectiveEnabled: false, status: 'idle' as const },
       ],
     })),
@@ -406,7 +406,7 @@ function makeFakeApi(
           updatedAt: NOW,
         },
         { engine: 'codex' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
-        { engine: 'opencode' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
+        { engine: 'dsh' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
         { engine: 'agy' as const, effectiveEnabled: false, status: 'skipped' as const, updatedAt: NOW },
       ],
     })),
@@ -548,7 +548,7 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 默认「按插件」视角：含失败设备的 OpenCode 自动展开，展示失败摘要并可打开全宽日志抽屉
+    // 默认「按插件」视角：含失败设备的 DeepSeek Harness 自动展开，展示失败摘要并可打开全宽日志抽屉
     expect(await screen.findByText('安装失败')).toBeInTheDocument()
     expect(screen.getByText('网络超时，已中止')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '查看原因' }))
@@ -589,7 +589,7 @@ describe('AgentConfigView', () => {
         status: 'online',
         engines: {
           codex: { status: 'ready', activeVersion: '0.162.1' },
-          opencode: { status: 'ready', activeVersion: '2.2.1' },
+          dsh: { status: 'ready', activeVersion: '2.2.1' },
         },
       }),
     )
@@ -653,11 +653,11 @@ describe('AgentConfigView', () => {
         ? {
             ...device,
             engines: {
-              codex: { status: 'missing' as const },
-              opencode: {
+              codex: {
                 status: 'missing' as const,
                 error: 'download failed with HTTP 503',
               },
+              dsh: { status: 'missing' as const },
               agy: { status: 'missing' as const },
             },
           }
@@ -677,16 +677,16 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // OpenCode 存在错误，自动展开并在全宽错误抽屉展示错误日志，同时可直接点击「安装」
-    const opencodeCard = (
-      await screen.findByRole('button', { name: /OpenCode.*目标 v/ })
+    // Codex 存在错误，自动展开并在全宽错误抽屉展示错误日志，同时可直接点击「安装」
+    const codexCard = (
+      await screen.findByRole('button', { name: /Codex.*目标 v/ })
     ).closest('.rt-card') as HTMLElement
     expect(
-      within(opencodeCard).getByRole('button', { name: '安装 alpha 上的 OpenCode' }),
+      within(codexCard).getByRole('button', { name: '安装 alpha 上的 Codex' }),
     ).toBeInTheDocument()
-    fireEvent.click(within(opencodeCard).getByRole('button', { name: '查看原因' }))
-    expect(within(opencodeCard).getByRole('button', { name: '复制错误' })).toBeInTheDocument()
-    expect(within(opencodeCard).getAllByText('download failed with HTTP 503').length).toBeGreaterThan(0)
+    fireEvent.click(within(codexCard).getByRole('button', { name: '查看原因' }))
+    expect(within(codexCard).getByRole('button', { name: '复制错误' })).toBeInTheDocument()
+    expect(within(codexCard).getAllByText('download failed with HTTP 503').length).toBeGreaterThan(0)
 
     // 切换到「按设备」并展开未安装项，验证 Claude / Antigravity 均提供「安装」按钮
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
@@ -875,9 +875,9 @@ describe('AgentConfigView', () => {
         name: 'magpie',
         baseUrl: 'http://10.0.0.1:3425',
         keySecret: { secretId: 'model.key' },
-        defaultModels: { codex: 'group/main', opencode: 'group/main' },
+        defaultModels: { codex: 'group/main', dsh: 'group/main' },
         models: {
-          opencode: [
+          dsh: [
             { id: 'group/main', label: '主力模型' },
             { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
           ],
@@ -891,22 +891,22 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    // 选 OpenCode 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
-    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
-    const ocSelect = (await screen.findByRole('combobox', {
-      name: 'OpenCode 默认模型',
+    // 选 DeepSeek Harness 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
+    fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
+    const dshSelect = (await screen.findByRole('combobox', {
+      name: 'DeepSeek Harness 默认模型',
     })) as HTMLSelectElement
-    expect(ocSelect.tagName).toBe('SELECT')
-    expect(ocSelect.value).toBe('group/main')
-    const ocOptionLabels = Array.from(ocSelect.options).map(o => o.textContent)
-    expect(ocOptionLabels).toContain('未指定（跟随后端默认）')
-    expect(ocOptionLabels).toContain('主力模型 (group/main)')
-    expect(ocOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
+    expect(dshSelect.tagName).toBe('SELECT')
+    expect(dshSelect.value).toBe('group/main')
+    const dshOptionLabels = Array.from(dshSelect.options).map(o => o.textContent)
+    expect(dshOptionLabels).toContain('未指定（跟随后端默认）')
+    expect(dshOptionLabels).toContain('主力模型 (group/main)')
+    expect(dshOptionLabels).toContain('Claude Sonnet 4.6 (claude-sonnet-4-6)')
 
-    fireEvent.change(ocSelect, { target: { value: 'claude-sonnet-4-6' } })
-    expect(ocSelect.value).toBe('claude-sonnet-4-6')
-    fireEvent.change(ocSelect, { target: { value: '' } })
-    expect(ocSelect.value).toBe('')
+    fireEvent.change(dshSelect, { target: { value: 'claude-sonnet-4-6' } })
+    expect(dshSelect.value).toBe('claude-sonnet-4-6')
+    fireEvent.change(dshSelect, { target: { value: '' } })
+    expect(dshSelect.value).toBe('')
 
     // 切 Codex 插件：无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
     fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
@@ -928,11 +928,11 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.opencode).toEqual({ mode: 'provider', providerId: 'magpie' })
+    expect(api.lastPut?.engineAuth?.dsh).toEqual({ mode: 'provider', providerId: 'magpie' })
     expect(api.lastPut?.engineAuth?.codex).toEqual({ mode: 'subscription', defaultModel: 'gpt-5.4' })
 
-    // 切到 DeepSeek Harness 空目录插件并点「去 Provider 添加」跳回 Provider 页
-    fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
+    // 切回 Codex 的 Provider 通道并点「去 Provider 添加」跳回 Provider 页
+    fireEvent.click(within(codexMode).getByRole('button', { name: '走 Provider' }))
     fireEvent.click(await screen.findByRole('button', { name: '去 Provider 添加' }))
     expect(await screen.findByLabelText('Base URL')).toBeInTheDocument()
   })
@@ -1004,7 +1004,7 @@ describe('AgentConfigView', () => {
             baseUrl: current.model.baseUrl,
             keySecret: current.model.keySecret,
             protocols: ['anthropic-messages', 'openai-responses', 'openai-chat'],
-            models: { codex: syncedModels, opencode: syncedModels },
+            models: { codex: syncedModels, dsh: syncedModels },
           },
         ],
       }
@@ -1083,7 +1083,7 @@ describe('AgentConfigView', () => {
         providers: [
           {
             ...stored.providers![0]!,
-            models: { codex: syncedModels, opencode: syncedModels },
+            models: { codex: syncedModels, dsh: syncedModels },
           },
         ],
       }
@@ -1117,7 +1117,7 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('zhipu/glm-5.4')
   })
 
-  it('各插件独立 Subagents 面板：OpenCode 加载目录模型，Codex 仅展示 TOML 字段，Claude 展示工具限制', async () => {
+  it('各插件独立 Subagents 面板：DeepSeek Harness 加载目录模型，Codex 仅展示 TOML 字段', async () => {
     const api = makeFakeApi(
       makeConfig({
         providers: [
@@ -1127,7 +1127,7 @@ describe('AgentConfigView', () => {
             baseUrl: 'https://magpie.example',
             keySecret: { secretId: 'magpie-key' },
             models: {
-              opencode: [
+              dsh: [
                 { id: 'group/explorer', label: 'explorer' },
                 { id: 'group/fixer', label: 'fixer' },
               ],
@@ -1141,11 +1141,11 @@ describe('AgentConfigView', () => {
             description: '探索代理',
             prompt: 'read only',
             model: 'group/explorer',
-            modelByEngine: { opencode: 'custom/special-model' },
+            modelByEngine: { dsh: 'custom/special-model' },
             tools: ['read'],
             engines: {
               codex: { enabled: true },
-              opencode: { enabled: true },
+              dsh: { enabled: true },
             },
           },
         ],
@@ -1157,14 +1157,14 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    // OpenCode Subagents
-    fireEvent.click(within(pluginList).getByRole('button', { name: /OpenCode/ }))
+    // DeepSeek Harness Subagents
+    fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
     fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
-    const ocSelect = (await screen.findByRole('combobox', {
-      name: 'OpenCode Subagent 模型',
+    const dshSelect = (await screen.findByRole('combobox', {
+      name: 'DeepSeek Harness Subagent 模型',
     })) as HTMLSelectElement
-    expect(ocSelect.value).toBe('custom/special-model')
-    expect(Array.from(ocSelect.options).map(o => o.value)).toContain('group/fixer')
+    expect(dshSelect.value).toBe('custom/special-model')
+    expect(Array.from(dshSelect.options).map(o => o.value)).toContain('group/fixer')
 
     // Codex Subagents（不出现工具权限限制）
     fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
@@ -1246,7 +1246,7 @@ describe('AgentConfigView', () => {
         status: 'online',
         engines: {
           codex: { status: 'ready', activeVersion: '0.172.0' },
-          opencode: { status: 'ready', activeVersion: '2.4.2' },
+          dsh: { status: 'ready', activeVersion: '2.4.2' },
           agy: { status: 'ready', activeVersion: '1.5.18' },
         },
       }),
@@ -1273,9 +1273,7 @@ describe('AgentConfigView', () => {
     expect(pluginNames).toEqual([
       'Antigravity',
       'Codex',
-      'OpenCode',
       'DeepSeek Harness',
-      'OmO Native',
     ])
 
     // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
@@ -1314,7 +1312,7 @@ describe('AgentConfigView', () => {
         auth: { type: 'ssh' },
         defaultEngines: {
           codex: { enabled: true },
-          opencode: { enabled: true },
+          dsh: { enabled: true },
           agy: { enabled: true },
         },
         lastSync: {
@@ -1332,7 +1330,7 @@ describe('AgentConfigView', () => {
       files: [],
       engines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
+        dsh: { enabled: true },
         agy: { enabled: true },
       },
       source: {
@@ -1528,10 +1526,8 @@ describe('AgentConfigView', () => {
       auth: { type: 'ssh' },
       defaultEngines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
         dsh: { enabled: true },
         agy: { enabled: true },
-        omo: { enabled: true },
       },
       devices: ['dev-member-1'],
     })
@@ -1619,7 +1615,6 @@ describe('AgentConfigView', () => {
             status: 'online',
             engines: {
               codex: { status: 'missing' },
-              opencode: { status: 'missing' },
               agy: { status: 'missing' },
             },
           }),
@@ -1657,6 +1652,7 @@ describe('AgentConfigView', () => {
 
   it('DeepSeek Harness 插件支持绑定 Provider、选择模型、展示设备探活状态并管理专属 Subagents', async () => {
     const base = makeConfig({
+      agents: [],
       providers: [
         {
           id: 'magpie',
@@ -1683,7 +1679,6 @@ describe('AgentConfigView', () => {
             status: 'online',
             engines: {
               codex: { status: 'missing' },
-              opencode: { status: 'missing' },
               dsh: { status: 'ready', activeVersion: '0.12.0' },
               agy: { status: 'ready', activeVersion: '1.5.0' },
             },

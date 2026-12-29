@@ -115,7 +115,7 @@ export const AGENT_UI = {
       'openai-chat': '/v1/chat/completions',
     },
     protocolEngines: {
-      'anthropic-messages': 'OpenCode · Host Agent',
+      'anthropic-messages': 'DSH · Host Agent',
       'openai-responses': 'Codex',
       'openai-chat': '兼容对话',
     },
@@ -315,7 +315,7 @@ export const AGENT_UI = {
     name: '名称',
     namePlaceholder: '例如 magpie',
     address: '地址',
-    addressHint: 'OpenCode、Codex、DSH 等托管引擎共用这个地址，接口方式自动适配。',
+    addressHint: 'Codex、DSH 等托管引擎共用这个地址，接口方式自动适配。',
     addressError: '地址需要以 http:// 或 https:// 开头',
     secret: '密钥',
     secretHintGlobal: '保存后不再显示原文',
@@ -510,9 +510,9 @@ export const AGENT_UI = {
     envKeyErrorDuplicate: '变量名重复',
     builtinBannerTitle: 'Starhive 全局内置 Skill（只读）',
     builtinBannerBody:
-      '系统自动注入到所有已启用引擎（Antigravity、Codex、OpenCode、DSH、OmO），无需手动配置，也不可编辑或删除。',
+      '系统自动注入到所有已启用引擎（Antigravity、Codex、DSH），无需手动配置，也不可编辑或删除。',
     builtinEnginesLabel: '生效引擎',
-    builtinEnginesValue: 'Antigravity · Codex · OpenCode · DSH · OmO（自动注入）',
+    builtinEnginesValue: 'Antigravity · Codex · DSH（自动注入）',
   },
 
   mcp: {
@@ -620,9 +620,7 @@ export const AGENT_UI = {
       'codex.agent.tool-restriction':
         'Codex 无法限制这个 Subagent 能用的工具。限制失效可能让它做超出预期的修改，确认前暂不在 Codex 中提供。',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
-      'opencode.mcp.sse-unsupported': 'OpenCode 不支持旧式 SSE 连接，这个服务在 OpenCode 对话里不可用',
       'dsh.mcp.sse-unsupported': 'DeepSeek Harness 不支持旧式 SSE 连接，这个服务在 DeepSeek Harness 对话里不可用',
-      'omo.mcp.sse-unsupported': 'OmO Native 不支持旧式 SSE 连接，这个服务在 OmO Native 对话里不可用',
       'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
       'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,

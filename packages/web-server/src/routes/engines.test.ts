@@ -32,7 +32,6 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
     lastSeenAt: new Date().toISOString(),
     engines: {
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
       dsh: { status: 'ready', activeVersion: '0.12.0' },
       agy: { status: 'missing', auth: { loggedIn: false } },
     },
@@ -159,19 +158,19 @@ describe('MeshWebServer engine management routes', () => {
       policy,
     }))
     const ensureDeviceEngine = vi.fn(
-      async (_id: string, engine: 'agy' | 'codex' | 'opencode' | 'dsh' | 'omo') => ({
+      async (_id: string, engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         version: ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system',
       }),
     )
     const updateDeviceSystemEngine = vi.fn(
-      async (_id: string, engine: 'agy' | 'codex' | 'opencode' | 'dsh' | 'omo') => ({
+      async (_id: string, engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         accepted: true as const,
       }),
     )
     const updateSystemEngineAll = vi.fn(
-      async (engine: 'agy' | 'codex' | 'opencode' | 'dsh' | 'omo') => ({
+      async (engine: 'agy' | 'codex' | 'dsh') => ({
         engine,
         dispatched: ['dev-linux'],
         results: [{ deviceId: 'dev-linux', hostname: 'VM-0-5-ubuntu', status: 'accepted' as const }],
@@ -213,7 +212,7 @@ describe('MeshWebServer engine management routes', () => {
           skills: [],
           mcp: [],
           agents: [],
-          engines: { codex: { enabled: true }, opencode: { enabled: true } },
+          engines: { codex: { enabled: true } },
           deviceOverrides: {},
         },
         secrets: {},

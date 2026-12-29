@@ -275,7 +275,7 @@ async function postJson(
 function allProviderCatalogEntries(provider: ProviderConfig): ModelEntry[] {
   return [
     ...(provider.models?.codex ?? []),
-    ...(provider.models?.opencode ?? []),
+    ...(provider.models?.dsh ?? []),
   ]
 }
 
@@ -296,10 +296,10 @@ function pickModelForProtocol(
 
   if (protocol === 'anthropic-messages') {
     return (
-      authDefaultOf('opencode') ??
+      authDefaultOf('dsh') ??
       nativeForProtocol ??
-      provider.models?.opencode?.[0]?.id ??
-      config.model?.defaultModels.opencode ??
+      provider.models?.dsh?.[0]?.id ??
+      config.model?.defaultModels.dsh ??
       authDefaultOf('codex') ??
       provider.models?.codex?.[0]?.id ??
       config.model?.defaultModels.codex
@@ -312,18 +312,18 @@ function pickModelForProtocol(
       nativeForProtocol ??
       provider.models?.codex?.[0]?.id ??
       config.model?.defaultModels.codex ??
-      authDefaultOf('opencode')
+      authDefaultOf('dsh')
     )
   }
 
   return (
     nativeForProtocol ??
+    authDefaultOf('dsh') ??
     authDefaultOf('codex') ??
-    authDefaultOf('opencode') ??
+    provider.models?.dsh?.[0]?.id ??
     provider.models?.codex?.[0]?.id ??
-    provider.models?.opencode?.[0]?.id ??
-    config.model?.defaultModels.codex ??
-    config.model?.defaultModels.opencode
+    config.model?.defaultModels.dsh ??
+    config.model?.defaultModels.codex
   )
 }
 
@@ -506,7 +506,7 @@ export async function runModelConnectivityTest(
           item.defaultModel !== undefined,
       )?.defaultModel ??
       config.model?.defaultModels.codex ??
-      config.model?.defaultModels.opencode
+      config.model?.defaultModels.dsh
     if (fallbackModel === undefined) {
       return { ok: false, kind: 'internal', message: '未配置默认模型' }
     }

@@ -184,7 +184,6 @@ describe('providerProxy', () => {
       agents: [],
       engines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
       },
     })
     expect(overlaid).toEqual({

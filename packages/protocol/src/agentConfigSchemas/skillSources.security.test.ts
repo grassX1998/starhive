@@ -27,7 +27,6 @@ function baseConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     deviceOverrides: {},
     ...overrides,
@@ -44,7 +43,6 @@ function sampleSource(overrides: Partial<SkillRepoSource> = {}): SkillRepoSource
     auth: { type: 'ssh' },
     defaultEngines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
       agy: { enabled: true },
     },
     ...overrides,

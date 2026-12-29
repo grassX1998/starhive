@@ -17,7 +17,6 @@ import {
   computeMessageActions,
   ensureChatDir,
   inheritChatBlobs,
-  opencodeFamilyDir,
   writeChatMeta,
   type ChatAnchorEntry,
   type ChatMeta,
@@ -87,11 +86,7 @@ export async function executeHostForkOp(
     anchor,
   } = ctx.requireValidUserAnchor(parsed.data.messageId)
 
-  if (meta.engine === 'opencode') {
-    if (anchor.opencode?.messageId === undefined || anchor.opencode.messageId.length === 0) {
-      throw new ChatOpError('CONFLICT', '该消息缺少 OpenCode 原生锚点')
-    }
-  } else if (meta.engine === 'codex') {
+  if (meta.engine === 'codex') {
     if (anchor.codex?.turnId === undefined || anchor.codex.turnId.length === 0) {
       throw new ChatOpError('CONFLICT', '该消息缺少 Codex 原生锚点')
     }
@@ -103,14 +98,9 @@ export async function executeHostForkOp(
     throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉并回退文件')
   }
 
-  const familyRoot = meta.familyRoot ?? meta.chatId
-  const familyDir =
-    meta.engine === 'opencode' ? opencodeFamilyDir(ctx.root, familyRoot) : undefined
   const forkResult = await adapter.fork({
     nativeSession: meta.resumeId!,
-    ...(anchor.opencode?.messageId !== undefined ? { messageId: anchor.opencode.messageId } : {}),
     ...(anchor.codex !== undefined ? { codex: anchor.codex } : {}),
-    ...(familyDir !== undefined ? { familyDir } : {}),
   })
 
   const stamp = nowIso()
@@ -210,7 +200,6 @@ export async function executeHostForkOp(
       baseSeq: 0,
       hostInstances: [],
       pendingNativeConfirms: [],
-      ...(meta.engine === 'opencode' ? { familyRoot } : {}),
       ...(forkResult.forkFrom !== undefined ? { forkFrom: forkResult.forkFrom } : {}),
     }
     await writeChatMeta(ctx.root, childMeta)

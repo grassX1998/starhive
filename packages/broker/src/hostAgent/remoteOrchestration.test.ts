@@ -64,7 +64,7 @@ function makeFakeChat(root: string, ops: Array<{ op: string; body: unknown }>): 
       if (op === 'task.create') {
         seq += 1
         const chatId = `rem00000000${seq}`.slice(0, 12)
-        const b = body as { projectPath: string; engine: 'agy' | 'codex' | 'agy' | 'opencode'; branch?: string }
+        const b = body as { projectPath: string; engine: 'agy' | 'codex' | 'dsh'; branch?: string }
         const now = new Date().toISOString()
         const meta: ChatMeta = {
           chatId,

@@ -333,23 +333,6 @@ export function ProviderCatalogSection(props: {
 
                     <div className="prov-model-grid">
                       <label className="prov-model-field">
-                        <span className="muted small">{AGENT_UI.model.catalogVariants}</span>
-                        <input
-                          className="inp"
-                          aria-label={`${ENGINE_LABEL[tab]} ${AGENT_UI.model.catalogVariants} ${index + 1}`}
-                          placeholder={AGENT_UI.model.catalogVariantsHint}
-                          value={entry.variants?.join(', ') ?? ''}
-                          disabled={!props.editable}
-                          onChange={event => {
-                            const list = splitCsv(event.target.value)
-                            const next = { ...entry }
-                            if (list.length === 0) delete next.variants
-                            else next.variants = list
-                            patchEntry(index, next)
-                          }}
-                        />
-                      </label>
-                      <label className="prov-model-field">
                         <span className="muted small">{AGENT_UI.model.catalogEfforts}</span>
                         <input
                           className="inp"

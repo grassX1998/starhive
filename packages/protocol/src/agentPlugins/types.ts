@@ -36,14 +36,10 @@ export const ENGINE_COMPAT_REASONS = {
   codexAgentTools: 'codex.agent.tool-restriction',
   /** Codex 不支持旧式 SSE 远程 MCP。 */
   codexMcpSse: 'codex.mcp.sse-unsupported',
-  /** OpenCode 不支持旧式 SSE 远程 MCP。 */
-  opencodeMcpSse: 'opencode.mcp.sse-unsupported',
   /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
   agyMcpSse: 'agy.mcp.sse-unsupported',
   /** dsh（ACP）不支持旧式 SSE 远程 MCP。 */
   dshMcpSse: 'dsh.mcp.sse-unsupported',
-  /** omo（Native）不支持旧式 SSE 远程 MCP。 */
-  omoMcpSse: 'omo.mcp.sse-unsupported',
   /** 历史保留兼容码（agy 现已通过 agentConfig.v4 原生支持 Skills / Subagents）。 */
   agyUnsupported: 'agy.unsupported',
 } as const
@@ -195,7 +191,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md' | 'omo-md'
+export type AgentSubagentSchemaKind = 'codex-toml' | 'agy-md' | 'dsh-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean
@@ -222,7 +218,7 @@ export interface AgentPluginCapabilities {
   skills: AgentPluginSkillsCapability
   mcp: AgentPluginMcpCapability
   subagents: AgentPluginSubagentsCapability
-  /** 该插件注册的专属配置扩展标识（如 `['opencode-plugins']`）。 */
+  /** 该插件注册的专属配置扩展标识。 */
   extensions: readonly string[]
 }
 

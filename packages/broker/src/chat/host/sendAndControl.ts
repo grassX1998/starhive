@@ -371,13 +371,6 @@ export class HostSendAndControlOps {
       throw new ChatOpError('BAD_REQUEST', '模型不在本对话的目录内')
     }
     if (
-      parsed.data.variant !== undefined &&
-      target.variants !== undefined &&
-      !target.variants.includes(parsed.data.variant)
-    ) {
-      throw new ChatOpError('BAD_REQUEST', 'variant 不在该模型允许的取值内')
-    }
-    if (
       parsed.data.effort !== undefined &&
       target.efforts !== undefined &&
       !target.efforts.includes(parsed.data.effort)

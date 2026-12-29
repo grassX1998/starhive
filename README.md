@@ -86,7 +86,7 @@ pnpm dev
    - 临时探索、查日志或简单修改：直接开共享项目主目录的 **Session**。
    - 独立需求或修 Bug：新建 **Task**，系统自动拉起独占的 Git Worktree 与新分支，并行开多个任务互不干扰。
 3. **协同开发：AI 对话 + 代码编辑 + 终端验证**
-   - 选择 AI 引擎（Antigravity / Codex / OpenCode / DSH / OmO）与模型，输入需求，支持 `@file` 引用代码行、`/` 调用内置或自定义 Skills。
+   - 选择 AI 引擎（Antigravity / Codex / DSH）与模型，输入需求，支持 `@file` 引用代码行、`/` 调用内置或自定义 Skills。
    - Agent 执行过程中可随时**插话纠偏**，在右侧编辑器查看 Diff 与改代码，在底部持久化终端跑命令验证；改坏了可直接回退到检查点。
 4. **交付 PR/MR、盯 CI 与归档**
    - 在工作台内配置 GitHub / GitLab Token（仅存于目标节点本地 `0600` 文件）后，即可一键建 PR/MR 并自动追踪 CI 检查。

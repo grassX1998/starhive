@@ -155,7 +155,7 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
       status: 'online',
       engines: {
         codex: { status: 'missing' },
-        opencode: { status: 'missing' },
+        dsh: { status: 'missing' },
       },
     })
     render(

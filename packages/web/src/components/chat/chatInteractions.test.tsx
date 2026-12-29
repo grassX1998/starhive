@@ -322,7 +322,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     render(
       <ChatComposer
         {...composerProps({
-          engine: 'opencode',
+          engine: 'codex',
           features: features('shell'),
           onSendV3,
         })}

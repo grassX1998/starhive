@@ -67,7 +67,6 @@ export function collectBlobRefs(config: EffectiveAgentConfig): BlobRef[] {
     }
   }
   for (const agent of config.agents) addTextRef(refs, agent.prompt)
-  addTextRef(refs, config.opencode?.omoSlim?.orchestratorAppend)
   return [...refs.values()].sort((left, right) => left.sha256.localeCompare(right.sha256))
 }
 

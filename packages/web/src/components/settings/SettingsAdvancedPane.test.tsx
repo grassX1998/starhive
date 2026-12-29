@@ -21,7 +21,7 @@ function makeAgentConfig(): AgentConfig {
     skills: [],
     mcp: [],
     agents: [],
-    engines: { codex: { enabled: true }, opencode: { enabled: true } },
+    engines: { codex: { enabled: true }, dsh: { enabled: true } },
     deviceOverrides: {},
     providers: [
       {

@@ -98,7 +98,6 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
       auth: { type: 'ssh' },
       defaultEngines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
         agy: { enabled: true },
       },
     }
@@ -168,7 +167,6 @@ describe('Broker skillRepoSync & Zero-Hub WorkspaceAgentConfigService integratio
             files: [],
             engines: {
               codex: { enabled: true },
-              opencode: { enabled: true },
             },
           },
         ],

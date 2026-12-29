@@ -105,7 +105,7 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     connectionOpen: props.connectionOpen,
     deviceOnline: props.deviceOnline,
     kind: props.subtaskReadOnly !== undefined ? 'subtask' : 'task',
-    interactive: props.subtaskReadOnly === undefined,
+    interactive: props.subtaskReadOnly === undefined && props.summary.retiredEngine === undefined,
     onNotice: props.onNotice,
   })
   const [changesScope, setChangesScope] = useState<'turn' | 'chat'>('chat')

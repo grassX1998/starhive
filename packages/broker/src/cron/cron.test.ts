@@ -238,7 +238,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
   it('uses default read-write mode per engine and writable homeDir for device-scope scheduled task', async () => {
     expect(defaultModeForEngine('codex')).toBe('full-access')
-    expect(defaultModeForEngine('opencode')).toBe('build')
+    expect(defaultModeForEngine('dsh')).toBe('bypassPermissions')
     expect(defaultModeForEngine('agy')).toBe('bypassPermissions')
 
     const samplePrompt = buildScoutPrompt({

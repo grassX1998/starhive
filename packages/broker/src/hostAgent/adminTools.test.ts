@@ -397,14 +397,14 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         id: string
         ref?: string
         autoSyncIntervalMin?: number
-        defaultEngines: { opencode: { enabled: boolean }; codex: { enabled: boolean } }
+        defaultEngines: { agy: { enabled: boolean }; codex: { enabled: boolean } }
         lastSync?: { skillCount: number }
       }
     }
     expect(upsert2Body.created).toBe(false)
     expect(upsert2Body.source.ref).toBe('release')
     expect(upsert2Body.source.autoSyncIntervalMin).toBeUndefined()
-    expect(upsert2Body.source.defaultEngines.opencode.enabled).toBe(true)
+    expect(upsert2Body.source.defaultEngines.agy.enabled).toBe(true)
     expect(upsert2Body.source.defaultEngines.codex.enabled).toBe(false)
     expect(upsert2Body.source.lastSync?.skillCount).toBe(1)
 

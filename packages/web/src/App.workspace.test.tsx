@@ -44,10 +44,9 @@ describe('项目布局持久化', () => {
       hostname: 'alpha',
       home: '/home/alpha',
       caps: ['fs', 'git', 'chat'],
-      tools: { codex: true, opencode: true, agy: true },
+      tools: { codex: true, agy: true },
       engines: {
         codex: { status: 'ready' },
-        opencode: { status: 'ready' },
         agy: { status: 'ready', activeVersion: '1.5.14' },
       },
     })

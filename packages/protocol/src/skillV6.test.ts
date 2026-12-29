@@ -22,7 +22,6 @@ import {
 
 const ENGINES_ALL: EngineUseMap = {
   codex: { enabled: true },
-  opencode: { enabled: true },
   agy: { enabled: true },
 }
 
@@ -42,7 +41,6 @@ function makeBaseConfig(): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     deviceOverrides: {},
   }

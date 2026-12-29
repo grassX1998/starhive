@@ -139,10 +139,8 @@ describe('EngineLoginManager', () => {
         codex: loggedIn
           ? { loggedIn: true, account: 'dev@openai.example', source: 'host-auth-json' }
           : { loggedIn: false },
-        opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
-        omo: { loggedIn: false },
       }),
     })
 
@@ -193,10 +191,8 @@ describe('EngineLoginManager', () => {
         loggedIn ? { loggedIn: true, account: 'ChatGPT 订阅', source: 'host-auth-json' } : { loggedIn: false },
       probeAllAuth: async () => ({
         codex: loggedIn ? { loggedIn: true, account: 'ChatGPT 订阅' } : { loggedIn: false },
-        opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
-        omo: { loggedIn: false },
       }),
     })
 
@@ -245,10 +241,8 @@ describe('EngineLoginManager', () => {
           : { loggedIn: false },
       probeAllAuth: async () => ({
         codex: { loggedIn: false },
-        opencode: { loggedIn: false },
         agy: loggedIn ? { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' } : { loggedIn: false },
         dsh: { loggedIn: false },
-        omo: { loggedIn: false },
       }),
     })
 
@@ -268,50 +262,6 @@ describe('EngineLoginManager', () => {
       const polled = await mgr.poll(started.sessionId)
       expect(polled.session.status).toBe('succeeded')
       expect(polled.session.auth?.account).toBe('Google 订阅')
-      expect(fakePty.killed).toBe(true)
-    } finally {
-      mgr.stopAll()
-    }
-  })
-
-  it('OpenCode：提取链接/设备码并支持取消清理', async () => {
-    const home = await tempHome()
-    let fakePty!: FakePty
-
-    const mgr = createEngineLoginManager({
-      home,
-      autoKeyDelayMs: 10,
-      authPollIntervalMs: 50,
-      spawnPty: (_file, args) => {
-        fakePty = new FakePty()
-        if (args[0] === 'auth' && args[1] === 'login' && args[2] === 'opencode') {
-          setTimeout(() => {
-            fakePty.emitData('Select login method\r\n● OpenCode account\r\n')
-          }, 10)
-          setTimeout(() => {
-            fakePty.emitData(
-              '● Enter code: JWBP-HHJW\r\n● https://opencode.ai/console/device?user_code=JWBP-HHJW\r\n',
-            )
-          }, 30)
-        }
-        return fakePty
-      },
-      probeAuth: async () => ({ loggedIn: false }),
-      probeAllAuth: async () => ({
-        codex: { loggedIn: false },
-        opencode: { loggedIn: false },
-        agy: { loggedIn: false },
-        dsh: { loggedIn: false },
-        omo: { loggedIn: false },
-      }),
-    })
-
-    try {
-      const opencodeSession = await mgr.start('opencode')
-      expect(opencodeSession.authUrl).toContain('https://opencode.ai/console/device')
-      expect(opencodeSession.userCode).toBe('JWBP-HHJW')
-      expect(opencodeSession.needsInput).toBe(false)
-      await mgr.cancel(opencodeSession.sessionId)
       expect(fakePty.killed).toBe(true)
     } finally {
       mgr.stopAll()
@@ -344,10 +294,8 @@ describe('EngineLoginManager', () => {
       },
       probeAllAuth: async () => ({
         codex: { loggedIn: false },
-        opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
-        omo: { loggedIn: false },
       }),
     })
 
@@ -365,7 +313,7 @@ describe('EngineLoginManager', () => {
 
       // 再验证 stopAll() 打断在途 start()：不会 spawn 新 PTY
       probeCalls = 0
-      const thirdPromise = mgr.start('opencode')
+      const thirdPromise = mgr.start('agy')
       mgr.stopAll()
       releaseFirstProbe()
       await expect(thirdPromise).rejects.toThrow(/登录服务已停止/)
@@ -403,10 +351,8 @@ describe('EngineLoginManager', () => {
       probeAuth: async () => ({ loggedIn: false }),
       probeAllAuth: async () => ({
         codex: { loggedIn: false },
-        opencode: { loggedIn: false },
         agy: { loggedIn: false },
         dsh: { loggedIn: false },
-        omo: { loggedIn: false },
       }),
     })
     try {

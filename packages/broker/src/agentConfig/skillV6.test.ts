@@ -14,7 +14,7 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildEngineEnv, renderAgy, renderCodex, renderOpencode } from './render.js'
+import { buildEngineEnv, renderAgy, renderCodex } from './render.js'
 import {
   SkillFetchSessionStore,
   shouldRunScheduledSkillSync,
@@ -28,7 +28,6 @@ import { WorkspaceRuntime } from '../workspace/runtime.js'
 
 const ENGINES_ALL: EngineUseMap = {
   codex: { enabled: true },
-  opencode: { enabled: true },
   agy: { enabled: true },
 }
 
@@ -398,7 +397,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
           files: [],
           engines: {
             codex: { enabled: true },
-            opencode: { enabled: false },
             agy: { enabled: false },
           },
           env: {
@@ -421,12 +419,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(codexEnv.SHARED_KEY).toBe('from-second')
     expect(codexEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
 
-    // OpenCode / Agy 仅启用了 sk-1，因此 SHARED_KEY 仍为 from-first 且不含 TOOL_EXTRA_ENDPOINT
-    const opencodeEnv = buildEngineEnv(effective, 'opencode', secrets).env
-    expect(opencodeEnv.SHARED_KEY).toBe('from-first')
-    expect(opencodeEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
-    expect(opencodeEnv.TOOL_EXTRA_ENDPOINT).toBeUndefined()
-
+    // Agy 仅启用了 sk-1，因此 SHARED_KEY 仍为 from-first 且不含 TOOL_EXTRA_ENDPOINT
     const agyEnv = buildEngineEnv(effective, 'agy', secrets).env
     expect(agyEnv.SHARED_KEY).toBe('from-first')
     expect(agyEnv.MY_TOOL_TOKEN).toBe(SECRET_VAL)
@@ -450,7 +443,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     // 安全红线：全部渲染文件严禁出现任何密钥明文
     for (const rendered of [
       renderedCodex,
-      renderOpencode({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/o' }),
       renderAgy({ config: effective, blobs: new Map(), secrets, configDir: '/tmp/a' }),
     ]) {
       for (const file of rendered.files) {

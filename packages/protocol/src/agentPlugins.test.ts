@@ -47,7 +47,7 @@ function baseConfig(): AgentConfig {
       name: 'magpie',
       baseUrl: 'https://example.invalid',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { codex: 'codex/main', opencode: 'group/main' },
+      defaultModels: { codex: 'codex/main', dsh: 'group/main' },
     },
     instructions: {
       text: 'Unified AGENTS.md body',
@@ -60,7 +60,7 @@ function baseConfig(): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {
       'dev-1': {
@@ -98,7 +98,7 @@ function baseConfig(): AgentConfig {
 describe('agentPlugins registry', () => {
   it('registers all known engines with consistent lifecycle metadata', () => {
     expect(AGENT_PLUGINS.map(p => p.id)).toEqual([...ENGINE_NAMES])
-    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['codex', 'opencode', 'dsh', 'omo'])
+    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['codex', 'dsh'])
     expect(SYSTEM_AGENT_PLUGINS.map(p => p.id)).toEqual(['agy'])
 
     for (const id of ENGINE_NAMES) {
@@ -113,19 +113,9 @@ describe('agentPlugins registry', () => {
       expect(plugin.capabilities.instructions.supportsPerAgentAppend).toBe(true)
     }
 
-    expect(getAgentPlugin('opencode').capabilities.extensions).toContain('opencode-plugins')
     expect(getAgentPlugin('dsh').protocols).toEqual(['openai-chat', 'anthropic-messages'])
     expect(getAgentPlugin('dsh').auth.modes).toEqual(['provider', 'subscription'])
     expect(getAgentPlugin('dsh').capabilities.mcp.delivery).toBe('acp-runtime')
-    expect(getAgentPlugin('omo').label).toBe('OmO Native')
-    expect(getAgentPlugin('omo').shortLabel).toBe('OmO')
-    expect(getAgentPlugin('omo').protocols).toEqual([
-      'openai-chat',
-      'openai-responses',
-      'anthropic-messages',
-    ])
-    expect(getAgentPlugin('omo').auth.modes).toEqual(['provider', 'subscription'])
-    expect(getAgentPlugin('omo').capabilities.mcp.delivery).toBe('file')
     expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('codex').capabilities.subagents.supportsToolRestriction).toBe(false)
@@ -156,12 +146,6 @@ describe('agentPlugins registry', () => {
     ).toBe('off')
     expect(
       pluginCompat('mcp', { transport: { type: 'http' } }, 'dsh').level,
-    ).toBe('full')
-    expect(
-      pluginCompat('mcp', { transport: { type: 'sse' } }, 'omo').level,
-    ).toBe('off')
-    expect(
-      pluginCompat('mcp', { transport: { type: 'http' } }, 'omo').level,
     ).toBe('full')
   })
 })
@@ -242,12 +226,10 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
     const dev2Eff = resolveAgentConfig(cfg, 'dev-2')
     expect(isBuiltinSkillEnabledInEffective(dev2Eff, 'starhive-cross-task', 'codex')).toBe(false)
 
-    // 全局开启自动更新且未显式覆盖单引擎时，仅默认纳入声明了 autoUpdateDefault 的插件（agy / omo / dsh）
+    // 全局开启自动更新且未显式覆盖单引擎时，仅默认纳入声明了 autoUpdateDefault 的插件（agy / dsh）
     expect(isDefaultAutoUpdateEngine('agy')).toBe(true)
-    expect(isDefaultAutoUpdateEngine('omo')).toBe(true)
     expect(isDefaultAutoUpdateEngine('dsh')).toBe(true)
     expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false) // 显式关闭
-    expect(isEngineAutoUpdateEnabled(cfg, 'omo')).toBe(true)
     expect(isEngineAutoUpdateEnabled(cfg, 'dsh')).toBe(true)
     expect(isEngineAutoUpdateEnabled(cfg, 'codex')).toBe(false)
     expect(resolveEngineAutoUpdateDistTag(cfg, 'dsh')).toBe('latest')
@@ -296,14 +278,12 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
           transport: { type: 'sse', url: 'https://mcp.example/sse' },
           engines: {
             codex: { enabled: false },
-            opencode: { enabled: false },
             dsh: { enabled: true },
           },
         },
       ],
       engines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
         dsh: { enabled: true },
       },
     })

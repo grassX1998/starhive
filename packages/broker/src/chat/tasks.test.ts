@@ -496,7 +496,7 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     const created = (await manager.dispatch('task.create', {
       opId: 'create-title-1',
       projectPath: repo,
-      engine: 'opencode',
+      engine: 'codex',
       baseRef: 'main',
       branch: 'task/65c9950e',
       initialInput: {

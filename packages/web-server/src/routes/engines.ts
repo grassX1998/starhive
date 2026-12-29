@@ -72,10 +72,8 @@ export interface AgentConfigEngineRouteContext {
 function missingEngines(): EngineStatusMap {
   return {
     codex: { status: 'missing' },
-    opencode: { status: 'missing' },
     dsh: { status: 'missing' },
     agy: { status: 'missing' },
-    omo: { status: 'missing' },
   }
 }
 

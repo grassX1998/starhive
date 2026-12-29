@@ -188,16 +188,12 @@ describe('chatId 与枚举', () => {
   })
 
   it('引擎与各引擎原生模式', () => {
-    expect(CHAT_ENGINES).toEqual(['agy', 'codex', 'opencode', 'dsh', 'omo'])
+    expect(CHAT_ENGINES).toEqual(['agy', 'codex', 'dsh'])
     expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
-    expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['orchestrator', 'build', 'plan'])
     expect(CHAT_ENGINE_MODES.dsh.modes).toEqual(['default', 'bypassPermissions'])
-    expect(CHAT_ENGINE_MODES.omo.modes).toEqual(['read-only', 'auto', 'full-access'])
     // 默认模式放宽限制。
     expect(defaultChatModeFor('codex')).toBe('full-access')
-    expect(defaultChatModeFor('opencode')).toBe('build')
     expect(defaultChatModeFor('dsh')).toBe('bypassPermissions')
-    expect(defaultChatModeFor('omo')).toBe('full-access')
   })
 
   it('isChatModeFor / chatModeSchemaFor 按引擎限制模式', () => {
@@ -205,17 +201,10 @@ describe('chatId 与枚举', () => {
     expect(isChatModeFor('agy', 'full-access')).toBe(false)
     expect(isChatModeFor('codex', 'full-access')).toBe(true)
     expect(isChatModeFor('codex', 'build')).toBe(false)
-    expect(isChatModeFor('opencode', 'orchestrator')).toBe(true)
-    expect(isChatModeFor('opencode', 'build')).toBe(true)
-    expect(isChatModeFor('opencode', 'acceptEdits')).toBe(false)
     expect(isChatModeFor('dsh', 'default')).toBe(true)
     expect(isChatModeFor('dsh', 'bypassPermissions')).toBe(true)
     expect(isChatModeFor('dsh', 'accept-edits')).toBe(false)
     expect(isChatModeFor('dsh', 'plan')).toBe(false)
-    expect(isChatModeFor('omo', 'read-only')).toBe(true)
-    expect(isChatModeFor('omo', 'auto')).toBe(true)
-    expect(isChatModeFor('omo', 'full-access')).toBe(true)
-    expect(isChatModeFor('omo', 'plan')).toBe(false)
 
     expect(chatModeSchemaFor('codex').safeParse('read-only').success).toBe(true)
     expect(chatModeSchemaFor('codex').safeParse('plan').success).toBe(false)
@@ -255,9 +244,6 @@ describe('chat.create 的 engine/mode 匹配', () => {
     )
     expect(
       chatCreateBodySchema.safeParse({ engine: 'codex', cwd: '/tmp', mode: 'acceptEdits' }).success,
-    ).toBe(false)
-    expect(
-      chatCreateBodySchema.safeParse({ engine: 'opencode', cwd: '/tmp', mode: 'full-access' }).success,
     ).toBe(false)
     expect(
       chatCreateBodySchema.safeParse({ engine: 'dsh', cwd: '/tmp', mode: 'accept-edits' }).success,

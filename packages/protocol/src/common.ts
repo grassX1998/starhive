@@ -229,29 +229,32 @@ export const metricsSchema = z
 export type Metrics = z.infer<typeof metricsSchema>
 
 /**
- * tmux 会话类型。opencode / agy 与 codex 并列，是托管在 tmux 里的 TUI 会话。
+ * tmux 会话类型。agy 与 codex 并列，是托管在 tmux 里的 TUI 会话。
  */
-export const SESSION_KINDS = ['shell', 'codex', 'opencode', 'agy'] as const
+export const SESSION_KINDS = ['shell', 'codex', 'agy'] as const
 
 export const sessionKindSchema = z.enum(SESSION_KINDS)
 
 export type SessionKind = z.infer<typeof sessionKindSchema>
 
 /**
- * 允许从 Web 新建的 tmux 会话类型：除 shell 外，同时支持 opencode / agy / codex
+ * 允许从 Web 新建的 tmux 会话类型：除 shell 外，同时支持 agy / codex
  * 的 TUI 会话作为图形对话的备用入口。
  */
-export const CREATABLE_SESSION_KINDS = ['shell', 'codex', 'opencode', 'agy'] as const
+export const CREATABLE_SESSION_KINDS = ['shell', 'codex', 'agy'] as const
 
 export const creatableSessionKindSchema = z.enum(CREATABLE_SESSION_KINDS)
 
 export type CreatableSessionKind = z.infer<typeof creatableSessionKindSchema>
 
-/** tmux 会话描述（broker 侧 tmux -L starhive2）。3 天滚动升级窗口内对旧节点 claude kind 归一为 shell。 */
+/** tmux 会话描述（broker 侧 tmux -L starhive2）。3 天滚动升级窗口内对旧节点 claude/opencode/omo kind 归一为 shell。 */
 export const sessionInfoSchema = z
   .object({
     name: nonEmptyStringSchema,
-    kind: z.preprocess(value => (value === 'claude' ? 'shell' : value), sessionKindSchema),
+    kind: z.preprocess(
+      value => (value === 'claude' || value === 'opencode' || value === 'omo' ? 'shell' : value),
+      sessionKindSchema,
+    ),
     cwd: nonEmptyStringSchema,
     createdAt: timestampSchema,
     pid: z.number().int().positive().nullable(),
@@ -393,10 +396,8 @@ export function deviceHasCap(caps: readonly DeviceCap[] | undefined, cap: Device
  */
 export const deviceToolsSchema = z.object({
   codex: z.boolean(),
-  opencode: z.boolean().optional(),
   agy: z.boolean().optional(),
   dsh: z.boolean().optional(),
-  omo: z.boolean().optional(),
 })
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>

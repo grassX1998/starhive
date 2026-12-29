@@ -52,7 +52,7 @@ function makeProps(overrides: Partial<ChatColumnProps> = {}): ChatColumnProps {
     projectPath: '/home/alpha/projects/starhive',
     device: makeDevice({
       caps: ['chat'],
-      tools: { codex: true, opencode: true },
+      tools: { codex: true, agy: true },
     }),
     projects: [
       {
@@ -412,10 +412,9 @@ describe('ChatColumn：对话列', () => {
     const connection = makeConnection([mine])
     const device = makeDevice({
       caps: ['chat'],
-      tools: { codex: true, opencode: true },
+      tools: { codex: true, agy: true },
       engines: {
         codex: { status: 'ready' },
-        opencode: { status: 'ready' },
         agy: { status: 'missing' },
       },
     })
@@ -430,39 +429,15 @@ describe('ChatColumn：对话列', () => {
     expect(screen.queryByRole('button', { name: CHAT_UI.openEngineSettings })).toBeNull()
   })
 
-  it('opencode 缺失时按对应命令提示，且不会误报 agy', async () => {
-    const mine = makeSummary({ chatId: 'occhat12345', engine: 'opencode', mode: 'default', title: 'oc 对话' })
-    const connection = makeConnection([mine])
-    const device = makeDevice({
-      caps: ['chat'],
-      tools: { codex: true, opencode: false, agy: true },
-      engines: {
-        codex: { status: 'ready', activeVersion: '0.162.1' },
-        opencode: { status: 'missing' },
-        agy: { status: 'ready', activeVersion: '1.5.18' },
-      },
-    })
-    const props = makeProps({
-      device,
-      connection: connection as unknown as ChatColumnProps['connection'],
-      activeChatId: mine.chatId,
-    })
-    render(<ChatColumn {...props} />)
-    const banner = await screen.findByText('在设备上安装 opencode 并登录后可用', { selector: '.cbreak span' })
-    expect(banner).toBeInTheDocument()
-    expect(screen.queryByText(/安装 agy/)).toBeNull()
-  })
-
   it('自更新失败但已有可用版本（activeVersion）时不弹警告且可继续对话；无版本失败才提示查看原因', async () => {
     const claudeChat = makeSummary({ chatId: 'clchat12345', engine: 'agy', mode: 'default', title: 'claude 对话' })
     const codexChat = makeSummary({ chatId: 'cxchat12345', engine: 'codex', mode: 'default', title: 'codex 对话' })
     const connection = makeConnection([claudeChat, codexChat])
     const device = makeDevice({
       caps: ['chat'],
-      tools: { codex: false, opencode: true },
+      tools: { codex: false, agy: true },
       engines: {
         codex: { status: 'failed', error: '网络不可达' },
-        opencode: { status: 'ready', activeVersion: '2.2.5' },
         agy: { status: 'failed', activeVersion: '1.5.18', error: '更新超时' },
       },
     })

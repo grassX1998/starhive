@@ -70,7 +70,6 @@ export function emptyWorkspaceAgentConfig(): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     deviceOverrides: {},
   }

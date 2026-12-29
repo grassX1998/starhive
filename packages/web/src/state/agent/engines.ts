@@ -261,7 +261,6 @@ export function changedKeys(saved: AgentConfig, draft: AgentConfig): string[] {
   if (!equal(saved.engines, draft.engines)) keys.add('engines')
   if (!equal(saved.engineVersions, draft.engineVersions)) keys.add('engineVersions')
   if (!equal(saved.engineAutoUpdate, draft.engineAutoUpdate)) keys.add('engineAutoUpdate')
-  if (!equal(saved.opencode, draft.opencode)) keys.add('opencode')
   if (!equal(saved.instructions, draft.instructions)) keys.add('instructions')
   if (!equal(saved.systemEngines, draft.systemEngines)) keys.add('systemEngines')
   if (!equal(saved.builtinSkills, draft.builtinSkills)) keys.add('builtinSkills')
@@ -297,7 +296,6 @@ export function isEmptyConfig(config: AgentConfig): boolean {
     config.engineAuth === undefined &&
     config.engineVersions === undefined &&
     config.engineAutoUpdate === undefined &&
-    config.opencode === undefined &&
     config.builtinSkills === undefined &&
     (config.skillSources === undefined || config.skillSources.length === 0) &&
     config.hostAgent === undefined &&

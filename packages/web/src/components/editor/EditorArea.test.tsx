@@ -177,7 +177,7 @@ describe('EditorArea 三种编辑状态', () => {
       name: '子代理：调研接口',
       chatId: 'chat-1',
       childRef: 'ses_child_1',
-      engine: 'opencode' as const,
+      engine: 'codex' as const,
     }
     const props = makeProps({
       docs: [makeDoc(), childDoc],
@@ -228,7 +228,7 @@ describe('EditorArea 三种编辑状态', () => {
       name: '子代理：失败重试',
       chatId: 'chat-1',
       childRef: 'ses_child_err',
-      engine: 'opencode' as const,
+      engine: 'codex' as const,
     }
     const props = makeProps({
       docs: [makeDoc(), childDoc],
@@ -351,7 +351,7 @@ describe('EditorArea 三种编辑状态', () => {
       name: 'fixer: 网关删 SpAuth 补 Scope',
       chatId: 'chat-1',
       childRef: 'ses_legacy',
-      engine: 'opencode' as const,
+      engine: 'codex' as const,
     }
     const { container } = render(
       <EditorArea
@@ -363,7 +363,7 @@ describe('EditorArea 三种编辑状态', () => {
           agentRuntime: {
             deviceId: 'dev-1',
             chatId: 'chat-1',
-            engine: 'opencode',
+            engine: 'codex',
             title: '主任务',
             turnState: 'running',
             mode: 'build',

@@ -609,7 +609,7 @@ describe('P1a 兼容底座', () => {
     await manager.start()
 
     const { chatId } = (await manager.dispatch('chat.create', {
-      engine: 'opencode',
+      engine: 'codex',
       cwd: root,
     })) as { chatId: string }
     const error = await waitFor(

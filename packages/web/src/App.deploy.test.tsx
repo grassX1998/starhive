@@ -39,11 +39,11 @@ afterEach(() => {
 })
 
 describe('终端入口', () => {
-  it('新建终端浮层提供 Shell / OpenCode / Antigravity / Codex，未安装的置灰并给出提示', async () => {
+  it('新建终端浮层提供 Shell / Antigravity / Codex，未安装的置灰并给出提示', async () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { codex: false, opencode: true, agy: true },
+      tools: { codex: false, agy: true },
     })
     const api = createFakeApi({ devices: [device] })
     const { sockets } = renderApp(api)
@@ -56,7 +56,6 @@ describe('终端入口', () => {
     const dialog = await screen.findByRole('dialog', { name: '新建终端' })
 
     expect(within(dialog).getByRole('button', { name: '新建终端' })).toBeEnabled()
-    expect(within(dialog).getByRole('button', { name: '新建 OpenCode 会话' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '新建 Antigravity 会话' })).toBeEnabled()
     expect(within(dialog).getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
     expect(within(dialog).getByText('这台设备上没有安装 Codex')).toBeInTheDocument()
@@ -66,10 +65,9 @@ describe('终端入口', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { codex: false, opencode: false, agy: true },
+      tools: { codex: false, agy: true },
       engines: {
         codex: { status: 'missing' },
-        opencode: { status: 'missing' },
         agy: { status: 'ready', activeVersion: '1.5.18' },
       },
     })

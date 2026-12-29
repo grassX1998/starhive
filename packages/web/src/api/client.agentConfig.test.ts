@@ -19,7 +19,7 @@ function validConfig(): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {},
   }
@@ -120,7 +120,7 @@ describe('Agent 配置 REST 客户端', () => {
             policy: 'auto',
             engines: {
               codex: { status: 'missing' },
-              opencode: { status: 'failed', error: '网络超时' },
+              dsh: { status: 'failed', error: '网络超时' },
             },
           },
         }
@@ -160,7 +160,7 @@ describe('Agent 配置 REST 客户端', () => {
             engines: [
               { engine: 'agy', lockedVersion: '2.1.330', configuredVersion: '2.1.330', latestVersion: '2.1.400' },
               { engine: 'codex', lockedVersion: '0.162.1', configuredVersion: '0.162.1', latestVersion: '0.162.1' },
-              { engine: 'opencode', lockedVersion: '1.2.15', configuredVersion: '1.2.15', error: 'upstream 503' },
+              { engine: 'dsh', lockedVersion: '1.2.15', configuredVersion: '1.2.15', error: 'upstream 503' },
             ],
           },
         }
@@ -182,7 +182,7 @@ describe('Agent 配置 REST 客户端', () => {
           body: {
             engines: {
               codex: { status: 'ready', activeVersion: '0.162.1', auth: { loggedIn: true } },
-              opencode: { status: 'ready', activeVersion: '1.2.15' },
+              dsh: { status: 'ready', activeVersion: '1.2.15' },
             },
           },
         }

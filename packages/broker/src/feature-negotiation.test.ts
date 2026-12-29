@@ -30,7 +30,6 @@ interface StubEngines {
 function stubEngines(): StubEngines {
   const map: EngineStatusMap = {
     codex: { status: 'missing' },
-    opencode: { status: 'missing' },
     // 系统引擎状态：只有协商 engines.v2 时才上报（A4）。
     agy: { status: 'ready', activeVersion: '1.5.14' },
   }
@@ -69,12 +68,11 @@ function makeConfig(): EffectiveAgentConfig {
       name: 'magpie',
       baseUrl: 'https://magpie.example',
       keySecret: { secretId: 'magpie-key' },
-      defaultModels: { codex: 'group/codex', opencode: 'group/opencode' },
+      defaultModels: { codex: 'group/codex' },
     },
     instructions: { text: 'hello' },
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     skills: [],
     mcp: [],
@@ -164,7 +162,6 @@ describe('broker feature negotiation', () => {
     expect(hello.caps).toContain('chat')
     expect(hello.engines).toMatchObject({
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
     })
 
     await connection.waitForHeartbeats(1)

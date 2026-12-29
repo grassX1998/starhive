@@ -73,7 +73,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -154,7 +154,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -197,7 +197,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -243,7 +243,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}
@@ -287,7 +287,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -368,7 +368,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -432,7 +432,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           deviceId: 'd-1',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -502,7 +502,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           home: '/home/alpha',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -608,7 +608,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
           home: '/home/alpha',
           caps: ['fs', 'git', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={onCreated}
@@ -1187,7 +1187,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
           deviceId: 'd-1',
           caps: ['fs', 'chat'],
           tools: { codex: false, agy: true },
-          engines: { codex: { status: 'missing' }, opencode: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
+          engines: { codex: { status: 'missing' }, agy: { status: 'ready', activeVersion: '1.5.18' } },
         })}
         onDismiss={vi.fn()}
         onCreated={vi.fn()}

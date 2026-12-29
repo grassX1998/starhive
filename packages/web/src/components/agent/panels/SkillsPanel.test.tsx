@@ -10,7 +10,7 @@ afterEach(cleanup)
 
 const ENGINES_ALL = {
   codex: { enabled: true },
-  opencode: { enabled: true },
+  dsh: { enabled: true },
   agy: { enabled: true },
 }
 

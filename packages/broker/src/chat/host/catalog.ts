@@ -144,7 +144,6 @@ export class HostCatalogState {
       ...(entry.label !== undefined ? { label: entry.label } : {}),
       ...(entry.thinking !== undefined ? { thinking: entry.thinking } : {}),
       ...(entry.efforts !== undefined ? { efforts: entry.efforts } : {}),
-      ...(entry.variants !== undefined ? { variants: entry.variants } : {}),
       ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
       ...(isDefault ? { default: true } : {}),
     })

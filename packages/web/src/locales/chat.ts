@@ -371,7 +371,7 @@ export const CHAT_UI = {
   listFailed: '对话列表读取失败，稍后会重试',
   busy: '对话正在生成，等这一轮结束再发送',
   oldDeviceTitle: '这台设备需要更新',
-  oldDeviceBody: '更新后就能在这里和 Antigravity、Codex、OpenCode 对话。文件、编辑和终端照常可用。',
+  oldDeviceBody: '更新后就能在这里和 Antigravity、Codex、DeepSeek Harness 对话。文件、编辑和终端照常可用。',
   updateTo: (version: string): string => `更新到 ${version}`,
   viewUpdates: '查看版本与更新',
   engineInstalling: '引擎准备中…',
@@ -523,14 +523,8 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     auto: '自动',
     'full-access': '完全访问',
   },
-  opencode: {
-    orchestrator: 'Orchestrator',
-    build: '构建',
-    plan: '规划',
-  },
   agy: ACP_MODE_LABELS,
   dsh: { default: '默认（逐项确认）', bypassPermissions: '全部放行' },
-  omo: { 'read-only': '只读', auto: '自动', 'full-access': '完全访问' },
 }
 
 const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
@@ -545,14 +539,8 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
     auto: '工作区内可写，按需审批命令',
     'full-access': '完全访问，无需审批',
   },
-  opencode: {
-    orchestrator: '主控编排，自动委派子代理',
-    build: '直接读写代码并执行命令',
-    plan: '只规划与分析，不修改代码',
-  },
   agy: ACP_MODE_DESCRIPTIONS,
   dsh: { default: '敏感操作逐项确认', bypassPermissions: '自动批准全部工具权限请求' },
-  omo: { 'read-only': '只读分析，禁止修改与写入', auto: '常规工作区操作，高风险确认', 'full-access': '放开全部工具与写入权限' },
 }
 
 /** Task / Worktree 隔离与延迟创建文案。 */
