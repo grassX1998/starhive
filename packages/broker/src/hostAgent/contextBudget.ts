@@ -7,6 +7,7 @@ import {
 import type { LlmMessage, LlmToolDefinition } from './types.js'
 
 export const IMAGE_TOKENS_ESTIMATE = 1_200
+export const DOCUMENT_TOKENS_ESTIMATE = 3_000
 export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 48_000
 export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 28_000
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
@@ -92,7 +93,8 @@ export function estimateTokens(text: string): number {
 export function estimateLlmMessageTokens(msg: LlmMessage): number {
   if (msg.role === 'user') {
     const imgTokens = (msg.images?.length ?? 0) * IMAGE_TOKENS_ESTIMATE
-    return estimateTokens(msg.content) + imgTokens
+    const docTokens = (msg.documents?.length ?? 0) * DOCUMENT_TOKENS_ESTIMATE
+    return estimateTokens(msg.content) + imgTokens + docTokens
   }
   if (msg.role === 'user_tool_results') {
     return msg.results.reduce((sum, item) => sum + estimateTokens(item.content) + 12, 0)

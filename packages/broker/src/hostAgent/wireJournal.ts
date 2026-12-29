@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import type {
@@ -10,14 +10,23 @@ import type {
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 
+import type { SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
-import { IMAGE_TOKENS_ESTIMATE, estimateTokens } from './contextBudget.js'
+import { HOST_ANTHROPIC_PDF_MAX_BYTES } from './attachments.js'
+import { DOCUMENT_TOKENS_ESTIMATE, IMAGE_TOKENS_ESTIMATE, estimateTokens } from './contextBudget.js'
 import type { CompactLiveBoardSnapshot } from './stateDelta.js'
 import { durableAppendJsonLine, safeSliceChars, type CompressionSpan } from './storeHelpers.js'
-import type { LlmImageBlock, LlmMessage, LlmToolCall, LlmToolResultBlock } from './types.js'
+import type {
+  LlmDocumentBlock,
+  LlmImageBlock,
+  LlmMessage,
+  LlmToolCall,
+  LlmToolResultBlock,
+  WireAttachmentRef,
+} from './types.js'
 
-/** 活跃窗口内允许原样重放的最大图片数；超限时提示推进锯齿压缩，避免上下文膨胀。 */
+/** 活跃窗口内允许原样重放的最大多模态媒体块数（图片 + PDF）；超限时提示推进锯齿压缩，避免上下文膨胀。 */
 export const MAX_ACTIVE_WIRE_IMAGES = 4
 
 export interface WireImageRef {
@@ -25,11 +34,12 @@ export interface WireImageRef {
   mimeType: ChatImageMimeType
 }
 
-/** 落盘的 Wire 消息：与 LlmMessage 一一对应，优先以磁盘路径引用图片避免 jsonl 膨胀。 */
+/** 落盘的 Wire 消息：与 LlmMessage 一一对应，优先以磁盘路径引用附件避免 jsonl 膨胀。 */
 export type StoredWireMessage =
   | {
       role: 'user'
       content: string
+      attachmentRefs?: WireAttachmentRef[]
       imageRefs?: WireImageRef[]
       inlineImages?: LlmImageBlock[]
       cacheBreakpoint?: boolean
@@ -75,8 +85,17 @@ export function estimateStoredWireTurnTokens(record: HostWireTurnRecord): number
   let total = 0
   for (const msg of record.messages) {
     if (msg.role === 'user') {
-      const imgCount = (msg.imageRefs?.length ?? 0) + (msg.inlineImages?.length ?? 0)
-      total += estimateTokens(msg.content) + imgCount * IMAGE_TOKENS_ESTIMATE
+      let mediaTokens = 0
+      if (msg.attachmentRefs !== undefined && msg.attachmentRefs.length > 0) {
+        for (const ref of msg.attachmentRefs) {
+          if (ref.kind === 'image') mediaTokens += IMAGE_TOKENS_ESTIMATE
+          else if (ref.mimeType === 'application/pdf') mediaTokens += DOCUMENT_TOKENS_ESTIMATE
+        }
+      } else {
+        const imgCount = (msg.imageRefs?.length ?? 0) + (msg.inlineImages?.length ?? 0)
+        mediaTokens = imgCount * IMAGE_TOKENS_ESTIMATE
+      }
+      total += estimateTokens(msg.content) + mediaTokens
     } else if (msg.role === 'user_tool_results') {
       for (const item of msg.results) {
         total += estimateTokens(item.content) + 12
@@ -217,20 +236,46 @@ export function extractReadableImageRefs(
   return refs.length === loadedBlocksCount ? refs : []
 }
 
-/** 将本轮实际发往 LLM 的 LlmMessage[] 转为可落盘的 StoredWireMessage[]。 */
+/** 将本轮实际发往 LLM 的 LlmMessage[] 转为可落盘的 StoredWireMessage[]（首条与 steer 附件均轻量化落盘）。 */
 export function toStoredWireMessages(
   messages: readonly LlmMessage[],
-  tailImageRefs?: readonly WireImageRef[],
+  tailRefs?: readonly (WireAttachmentRef | WireImageRef)[],
 ): StoredWireMessage[] {
   return messages.map((msg, idx) => {
     if (msg.role === 'user') {
+      if (msg.wireAttachmentRefs !== undefined && msg.wireAttachmentRefs.length > 0) {
+        return {
+          role: 'user',
+          content: msg.content,
+          attachmentRefs: msg.wireAttachmentRefs.map(ref => ({ ...ref })),
+          ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+        }
+      }
       const hasImages = msg.images !== undefined && msg.images.length > 0
-      const useRefs = idx === 0 && hasImages && tailImageRefs !== undefined && tailImageRefs.length === msg.images!.length
+      const hasDocs = msg.documents !== undefined && msg.documents.length > 0
+      const useTailRefs =
+        idx === 0 &&
+        tailRefs !== undefined &&
+        tailRefs.length > 0 &&
+        ((hasImages && !hasDocs && tailRefs.length === msg.images!.length) ||
+          tailRefs.length === (msg.images?.length ?? 0) + (msg.documents?.length ?? 0))
+      if (useTailRefs) {
+        const normalizedRefs: WireAttachmentRef[] = tailRefs.map(ref =>
+          'kind' in ref
+            ? { ...ref }
+            : { kind: 'image' as const, path: ref.path, mimeType: ref.mimeType },
+        )
+        return {
+          role: 'user',
+          content: msg.content,
+          attachmentRefs: normalizedRefs,
+          ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
+        }
+      }
       return {
         role: 'user',
         content: msg.content,
-        ...(useRefs ? { imageRefs: [...tailImageRefs] } : {}),
-        ...(!useRefs && hasImages ? { inlineImages: [...msg.images!] } : {}),
+        ...(hasImages ? { inlineImages: [...msg.images!] } : {}),
         ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
       }
     }
@@ -246,30 +291,77 @@ export function toStoredWireMessages(
   })
 }
 
-/** 从磁盘按引用还原活跃窗口 Wire 记录为字节级一致的 LlmMessage[]。 */
+/** 从磁盘按引用还原活跃窗口 Wire 记录为字节级一致的 LlmMessage[]（兼容旧 imageRefs）。 */
 export async function materializeWireTurns(
   records: readonly HostWireTurnRecord[],
-): Promise<{ turns: MaterializedWireTurn[]; totalImages: number; imageLimitExceeded: boolean }> {
+  routeProtocol: SupportedHostLlmProtocol = 'openai-chat',
+): Promise<{
+  turns: MaterializedWireTurn[]
+  totalImages: number
+  totalDocuments: number
+  imageLimitExceeded: boolean
+}> {
   let totalImages = 0
+  let totalDocuments = 0
   const turns: MaterializedWireTurn[] = []
   for (const rec of records) {
     const messages: LlmMessage[] = []
     for (const msg of rec.messages) {
       if (msg.role === 'user') {
         let images: LlmImageBlock[] | undefined
-        if (msg.imageRefs !== undefined && msg.imageRefs.length > 0) {
-          const loaded: LlmImageBlock[] = []
-          for (const ref of msg.imageRefs) {
-            try {
-              const base64Data = (await readFile(ref.path)).toString('base64')
-              loaded.push({ mimeType: ref.mimeType, base64Data })
-            } catch {
-              // 文件被外部删除时降级跳过该图片块，不阻断对话
+        let documents: LlmDocumentBlock[] | undefined
+        const restoredRefs: WireAttachmentRef[] = []
+        const rawRefs: readonly WireAttachmentRef[] | undefined =
+          msg.attachmentRefs !== undefined && msg.attachmentRefs.length > 0
+            ? msg.attachmentRefs
+            : msg.imageRefs !== undefined && msg.imageRefs.length > 0
+              ? msg.imageRefs.map(ref => ({
+                  kind: 'image' as const,
+                  path: ref.path,
+                  mimeType: ref.mimeType,
+                }))
+              : undefined
+
+        if (rawRefs !== undefined) {
+          const loadedImages: LlmImageBlock[] = []
+          const loadedDocs: LlmDocumentBlock[] = []
+          for (const ref of rawRefs) {
+            if (ref.kind === 'image') {
+              try {
+                const base64Data = (await readFile(ref.path)).toString('base64')
+                loadedImages.push({ mimeType: ref.mimeType as ChatImageMimeType, base64Data })
+                restoredRefs.push(ref)
+              } catch {
+                // 文件被外部删除时降级跳过，不阻断对话
+              }
+            } else if (
+              ref.kind === 'attachment' &&
+              ref.mimeType === 'application/pdf' &&
+              routeProtocol === 'anthropic-messages'
+            ) {
+              try {
+                const st = await stat(ref.path)
+                if (st.isFile() && st.size > 0 && st.size <= HOST_ANTHROPIC_PDF_MAX_BYTES) {
+                  const base64Data = (await readFile(ref.path)).toString('base64')
+                  loadedDocs.push({
+                    mimeType: 'application/pdf',
+                    base64Data,
+                    ...(ref.name !== undefined ? { name: ref.name } : {}),
+                  })
+                  restoredRefs.push(ref)
+                }
+              } catch {
+                // 文件被外部删除时降级跳过
+              }
             }
           }
-          if (loaded.length > 0) {
-            images = loaded
-            totalImages += loaded.length
+          if (loadedImages.length > 0) {
+            images = loadedImages
+            totalImages += loadedImages.length
+          }
+          if (loadedDocs.length > 0) {
+            documents = loadedDocs
+            totalDocuments += loadedDocs.length
           }
         } else if (msg.inlineImages !== undefined && msg.inlineImages.length > 0) {
           images = [...msg.inlineImages]
@@ -279,6 +371,8 @@ export async function materializeWireTurns(
           role: 'user',
           content: msg.content,
           ...(images !== undefined ? { images } : {}),
+          ...(documents !== undefined ? { documents } : {}),
+          ...(restoredRefs.length > 0 ? { wireAttachmentRefs: restoredRefs } : {}),
           ...(msg.cacheBreakpoint ? { cacheBreakpoint: true } : {}),
         })
       } else if (msg.role === 'user_tool_results') {
@@ -304,7 +398,8 @@ export async function materializeWireTurns(
   return {
     turns,
     totalImages,
-    imageLimitExceeded: totalImages > MAX_ACTIVE_WIRE_IMAGES,
+    totalDocuments,
+    imageLimitExceeded: totalImages + totalDocuments > MAX_ACTIVE_WIRE_IMAGES,
   }
 }
 

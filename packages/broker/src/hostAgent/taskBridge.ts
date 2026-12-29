@@ -25,6 +25,7 @@ import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
+import { validateHostForwardedAttachments } from './taskAttachments.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
@@ -88,21 +89,13 @@ export class HostTaskBridge {
   invalidateStateBoardCache(): void { this.sharedCache.invalidateBoard() }
   invalidateProjectVcsCache(projectPath?: string): void { this.sharedCache.invalidateVcs(projectPath) }
 
-  async resolveTaskRef(
-    chatId: string,
-    options?: { activeOnly?: boolean },
-  ): Promise<HostAgentTaskRef | null> {
+  async resolveTaskRef(chatId: string, options?: { activeOnly?: boolean }): Promise<HostAgentTaskRef | null> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    if (meta === null) return null
-    if (options?.activeOnly === true && (meta.archived === true || meta.closedAt !== undefined)) {
-      return null
-    }
+    if (meta === null || (options?.activeOnly === true && (meta.archived === true || meta.closedAt !== undefined))) return null
     const fallbackTitle = meta.title !== undefined ? undefined : deriveFallbackTitle((await loadChatState(this.deps.brokerRoot, meta).catch(() => null))?.state.messages ?? [])
     return {
-      chatId: meta.chatId,
-      title: safeSliceChars(meta.title ?? fallbackTitle ?? meta.chatId, 200),
-      projectPath: taskProjectOf(meta),
-      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      chatId: meta.chatId, title: safeSliceChars(meta.title ?? fallbackTitle ?? meta.chatId, 200),
+      projectPath: taskProjectOf(meta), ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
     }
   }
 
@@ -437,10 +430,14 @@ export class HostTaskBridge {
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
       clientProto: 3 as const,
     }
+    const validatedAttachments = await validateHostForwardedAttachments(input.attachments)
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
     const res = (await chat.dispatch('task.create', hasModel ? commonBody : {
       ...commonBody,
-      initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
+      initialInput: {
+        clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText,
+        ...(validatedAttachments !== undefined && validatedAttachments.length > 0 ? { attachments: validatedAttachments } : {}),
+      },
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
     if (this.deps.botOwnership !== undefined) {
       const bo = this.deps.botOwnership
@@ -463,7 +460,7 @@ export class HostTaskBridge {
       await chat.dispatch('chat.send', {
         chatId: res.chatId,
         clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`,
-        input: { kind: 'prompt', text: initialText },
+        input: { kind: 'prompt', text: initialText, ...(validatedAttachments !== undefined && validatedAttachments.length > 0 ? { attachments: validatedAttachments } : {}) },
         clientProto: 3,
       })
     }

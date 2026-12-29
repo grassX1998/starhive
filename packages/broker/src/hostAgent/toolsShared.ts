@@ -3,6 +3,7 @@ import {
   PROJECT_DELIVERY_MODES,
   type AgentConfigSkillSourceSyncResponse,
   type BotKind,
+  type ChatAttachment,
   type CronJob,
   type CronRunRecord,
   type EngineName,
@@ -207,6 +208,7 @@ export interface HostToolsBackend {
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
     blueprintRef?: TaskBlueprintRef
+    attachments?: readonly ChatAttachment[]
     autoEventChainDepth?: number
   }): Promise<{
     deviceId?: string
@@ -258,6 +260,7 @@ export interface HostToolsBackend {
     notifyOn?: TaskNotifyPolicy
     authorizeMissionStart?: boolean
     origin?: 'user' | 'event'
+    attachments?: readonly ChatAttachment[]
     autoEventChainDepth?: number
   }): Promise<{ ok: boolean }>
   promoteTaskWorkspace?(input: {
@@ -359,6 +362,7 @@ export interface HostToolsBackend {
     taskIntent?: TaskIntent
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
+    attachments?: readonly ChatAttachment[]
   }): Promise<{
     deviceId?: string
     deviceHostname?: string

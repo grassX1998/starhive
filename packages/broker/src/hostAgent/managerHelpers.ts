@@ -2,14 +2,14 @@ import {
   isTaskOwnedByBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { captureHostTranscriptDigest } from '../telemetry/sessionDigest.js'
 import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
-import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
+import { buildHostPreviewText, loadHostAttachmentsForTurn } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
@@ -515,35 +515,43 @@ export function appendDeviceAssistantSegment(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
 }
 
-/** 把排水出的插话条目组装为可注入 LLM 的文本与图片块。 */
-export async function buildDrainedSteerResult(drained: {
-  entries: readonly DrainedSteerEntry[]
-  segmented: boolean
-}): Promise<HostSteerDrainResult> {
+/** 把排水出的插话条目组装为可注入 LLM 的文本、多模态块与轻量附件引用。 */
+export async function buildDrainedSteerResult(
+  drained: { entries: readonly DrainedSteerEntry[]; segmented: boolean },
+  routeProtocol: SupportedHostLlmProtocol = 'openai-chat',
+): Promise<HostSteerDrainResult> {
   const texts: string[] = []
   let imagesByIndex: Map<number, readonly LlmImageBlock[]> | undefined
+  let documentsByIndex: Map<number, readonly import('./types.js').LlmDocumentBlock[]> | undefined
+  let attachmentRefsByIndex: Map<number, readonly import('./types.js').WireAttachmentRef[]> | undefined
   for (let i = 0; i < drained.entries.length; i += 1) {
     const entry = drained.entries[i]!
     const parts: string[] = []
     if (entry.replyTo !== undefined) {
-      const refPart =
-        entry.replyTo.taskRef !== undefined
-          ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）`
-          : ''
-      const lead =
-        entry.replyTo.replyToSeq !== undefined ? `引用回复 #${entry.replyTo.replyToSeq}` : '引用任务'
+      const refPart = entry.replyTo.taskRef !== undefined ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）` : ''
+      const lead = entry.replyTo.replyToSeq !== undefined ? `引用回复 #${entry.replyTo.replyToSeq}` : '引用任务'
       parts.push(`【${lead}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
     }
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {
-      const { blocks, missingNotes } = await loadHostImageBlocks(entry.attachments)
-      if (blocks.length > 0) { (imagesByIndex ??= new Map()).set(i, blocks) }
-      if (missingNotes.length > 0) parts.push(...missingNotes)
-      if (entry.text.trim().length === 0 && blocks.length > 0) parts.push('（请结合附带图片分析并答复）')
+      const loaded = await loadHostAttachmentsForTurn(entry.attachments, routeProtocol)
+      if (loaded.images.length > 0) (imagesByIndex ??= new Map()).set(i, loaded.images)
+      if (loaded.documents.length > 0) (documentsByIndex ??= new Map()).set(i, loaded.documents)
+      if (loaded.wireAttachmentRefs.length > 0) (attachmentRefsByIndex ??= new Map()).set(i, loaded.wireAttachmentRefs)
+      if (loaded.contextNotes.length > 0) parts.push(...loaded.contextNotes)
+      if (entry.text.trim().length === 0 && (loaded.images.length > 0 || loaded.documents.length > 0 || loaded.contextNotes.length > 0)) {
+        parts.push('（请结合附带附件分析并答复）')
+      }
     }
     texts.push(`${HOST_STEER_PREFIX}${parts.join('\n')}`)
   }
-  return { texts, ...(imagesByIndex !== undefined ? { imagesByIndex } : {}), segmented: drained.segmented }
+  return {
+    texts,
+    ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
+    ...(documentsByIndex !== undefined ? { documentsByIndex } : {}),
+    ...(attachmentRefsByIndex !== undefined ? { attachmentRefsByIndex } : {}),
+    segmented: drained.segmented,
+  }
 }
 
 export interface ExternalAutoArchivedTaskInput {
