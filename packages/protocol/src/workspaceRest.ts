@@ -46,24 +46,9 @@ export const pairingTailnetBootstrapSchema = z
 
 export type PairingTailnetBootstrap = z.infer<typeof pairingTailnetBootstrapSchema>
 
-/** `starhive-pair-v1:<base64url>` 解码后的结构化配对载荷（含 SPKI 公钥钉扎防 MITM）。 */
-export const workspacePairingTokenV1PayloadSchema = z
-  .object({
-    v: z.literal(1),
-    workspaceId: workspaceIdSchema,
-    endpoints: z.array(pairingEndpointSchema).min(1).max(8),
-    serverPin: spkiPinSchema,
-    webServerPin: spkiPinSchema.optional(),
-    inviteCode: boundedSecretSchema,
-    expiresAt: timestampSchema,
-  })
-  .strict()
-
-export type WorkspacePairingTokenV1Payload = z.infer<typeof workspacePairingTokenV1PayloadSchema>
-
 /**
  * `starhive-pair-v2:<base64url>` 解码后的紧凑配对载荷：
- * - 新增 `lanEndpoints` 局域网候选地址与可选 `tn` 私有 Tailnet 引导载荷；
+ * - 携带 `lanEndpoints` 局域网候选地址与可选 `tn` 私有 Tailnet 引导载荷；
  * - 若 `webServerPin === serverPin`，编码端省略 `webServerPin`（客户端默认回退 `serverPin`）。
  */
 export const workspacePairingTokenV2PayloadSchema = z
@@ -87,13 +72,10 @@ export const workspacePairingTokenV2PayloadSchema = z
 
 export type WorkspacePairingTokenV2Payload = z.infer<typeof workspacePairingTokenV2PayloadSchema>
 
-/** 统一配对载荷联合类型（兼容 `starhive-pair-v1` 与 `starhive-pair-v2`）。 */
-export const workspacePairingTokenPayloadSchema = z.union([
-  workspacePairingTokenV1PayloadSchema,
-  workspacePairingTokenV2PayloadSchema,
-])
+/** 统一配对载荷类型（仅支持 `starhive-pair-v2`）。 */
+export const workspacePairingTokenPayloadSchema = workspacePairingTokenV2PayloadSchema
 
-export type WorkspacePairingTokenPayload = z.infer<typeof workspacePairingTokenPayloadSchema>
+export type WorkspacePairingTokenPayload = WorkspacePairingTokenV2Payload
 
 /** Workspace 成员展示项（GET /api/workspace/status）。 */
 export const workspaceMemberViewSchema = z.object({
@@ -154,7 +136,7 @@ export const workspaceInviteResponseSchema = z.object({
   inviteCode: boundedSecretSchema,
   inviteHash: boundedSecretSchema,
   expiresAt: timestampSchema,
-  /** 一体化配对令牌（`starhive-pair-v2:<base64url>`，兼容 `v1`），可直接复制或渲染二维码供桌面/Android 配对。 */
+  /** 一体化配对令牌（`starhive-pair-v2:<base64url>`），可直接复制或渲染二维码供桌面/Android 配对。 */
   pairingToken: boundedTokenSchema.optional(),
   serverPin: spkiPinSchema.optional(),
   endpoints: z.array(pairingEndpointSchema).max(8).optional(),
@@ -201,7 +183,7 @@ export const workspacePairStatusResponseSchema = z.discriminatedUnion('status', 
   }),
   z.object({
     status: z.literal('approved'),
-    role: z.enum(['member', 'trusted', 'untrusted']),
+    role: z.literal('member'),
     snapshot: workspaceSnapshotSchema,
     trustKeys: z.array(nonEmptyStringSchema),
   }),
@@ -269,7 +251,7 @@ export type DesktopAttachLocalRequest = z.infer<typeof desktopAttachLocalRequest
 /** POST /api/workspace/join-requests/:requestId/approve */
 export const workspaceApproveJoinRequestSchema = z
   .object({
-    role: z.enum(['member', 'trusted', 'untrusted']).default('member'),
+    role: z.literal('member').default('member'),
     label: nonEmptyStringSchema.optional(),
   })
   .strict()

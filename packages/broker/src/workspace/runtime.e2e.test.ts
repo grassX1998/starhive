@@ -220,7 +220,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'hub-node',
     })
     WorkspaceRuntime.importSnapshot({

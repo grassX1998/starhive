@@ -92,7 +92,7 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         inviteCode: 'INV-999',
         inviteHash: 'c'.repeat(64),
         expiresAt: new Date(Date.now() + 600_000).toISOString(),
-        pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ0IjoiZGVtbyJ9',
+        pairingToken: 'starhive-pair-v2:eyJ2IjoyLCJ0IjoiZGVtbyJ9',
       })),
       approveWorkspaceJoin: vi.fn(async () => ({ ok: true })),
       rejectWorkspaceJoin: vi.fn(async () => ({ ok: true })),

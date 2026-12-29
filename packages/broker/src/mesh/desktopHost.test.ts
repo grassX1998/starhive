@@ -157,7 +157,7 @@ describe('createDesktopHost pairing atomicity & polling error separation', () =>
         res.end(
           JSON.stringify({
             status: 'approved',
-            role: 'untrusted',
+            role: 'member',
             snapshot: adminWs.store.getSnapshot(),
             trustKeys: [],
           }),
@@ -172,7 +172,7 @@ describe('createDesktopHost pairing atomicity & polling error separation', () =>
     const peerPort = (peerServer.address() as { port: number }).port
 
     const token = encodePairingToken({
-      v: 1,
+      v: 2,
       workspaceId: adminWs.workspaceId,
       inviteCode: 'INVITE123456',
       endpoints: [{ host: '127.0.0.1', port: peerPort }],

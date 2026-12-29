@@ -116,7 +116,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'worker-node',
     })
     const joined = WorkspaceRuntime.importSnapshot({

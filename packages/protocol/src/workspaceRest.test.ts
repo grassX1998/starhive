@@ -8,6 +8,7 @@ import {
   gatewayInfoResponseSchema,
   joinRequestDataSchema,
   memberRecordSchema,
+  workspaceApproveJoinRequestSchema,
   workspaceInviteRequestSchema,
   workspaceInviteResponseSchema,
   workspacePairStatusResponseSchema,
@@ -19,9 +20,9 @@ const VALID_WS_ID = 'ws_abcdefghijklmnopqrstuvwxyz'
 const VALID_PIN = `sha256//${'A'.repeat(43)}=`
 
 describe('workspaceRest & Phase 0 auth schemas', () => {
-  it('validates pairing token payload and rejects malformed serverPin', () => {
+  it('validates pairing token v2 payload and rejects legacy v1 and malformed serverPin', () => {
     const parsed = workspacePairingTokenPayloadSchema.parse({
-      v: 1,
+      v: 2,
       workspaceId: VALID_WS_ID,
       endpoints: [{ host: '100.64.0.10', port: 8445, webPort: 8443 }],
       serverPin: VALID_PIN,
@@ -30,10 +31,22 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
     })
     expect(parsed.endpoints[0]?.port).toBe(8445)
 
-    // All '=' must be rejected by strict spkiPinSchema
+    // Legacy v1 payload must be rejected
     expect(
       workspacePairingTokenPayloadSchema.safeParse({
         v: 1,
+        workspaceId: VALID_WS_ID,
+        endpoints: [{ host: '100.64.0.10', port: 8445, webPort: 8443 }],
+        serverPin: VALID_PIN,
+        inviteCode: 'invite-secret-1234',
+        expiresAt: '2026-12-02T12:00:00.000Z',
+      }).success,
+    ).toBe(false)
+
+    // All '=' must be rejected by strict spkiPinSchema
+    expect(
+      workspacePairingTokenPayloadSchema.safeParse({
+        v: 2,
         workspaceId: VALID_WS_ID,
         endpoints: [{ host: '100.64.0.10', port: 8445 }],
         serverPin: `sha256//${'='.repeat(44)}`,
@@ -41,6 +54,16 @@ describe('workspaceRest & Phase 0 auth schemas', () => {
         expiresAt: '2026-12-02T12:00:00.000Z',
       }).success,
     ).toBe(false)
+  })
+
+  it('restricts approve join request role to member and rejects legacy trusted/untrusted', () => {
+    expect(workspaceApproveJoinRequestSchema.parse({})).toEqual({ role: 'member' })
+    expect(workspaceApproveJoinRequestSchema.parse({ role: 'member', label: 'Node' })).toEqual({
+      role: 'member',
+      label: 'Node',
+    })
+    expect(workspaceApproveJoinRequestSchema.safeParse({ role: 'trusted' }).success).toBe(false)
+    expect(workspaceApproveJoinRequestSchema.safeParse({ role: 'untrusted' }).success).toBe(false)
   })
 
   it('supports optional deviceKind on memberRecord and joinRequestData while rejecting invalid values', () => {

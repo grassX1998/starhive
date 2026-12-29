@@ -1,10 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
 
 import {
+  normalizeWorkspaceRole,
   workspacePairStatusResponseSchema,
   workspacePairSubmitRequestSchema,
   workspacePairSubmitResponseSchema,
-  workspacePairingTokenV1PayloadSchema,
   workspacePairingTokenV2PayloadSchema,
   type PairingEndpoint,
   type WorkspacePairStatusResponse,
@@ -16,9 +16,8 @@ import {
 import { sha256Hex } from './canonical.js'
 import type { WorkspaceRuntime } from './runtime.js'
 
-export const PAIRING_TOKEN_V1_PREFIX = 'starhive-pair-v1:'
 export const PAIRING_TOKEN_V2_PREFIX = 'starhive-pair-v2:'
-export const PAIRING_TOKEN_PREFIX = PAIRING_TOKEN_V1_PREFIX
+export const PAIRING_TOKEN_PREFIX = PAIRING_TOKEN_V2_PREFIX
 const MAX_PAIR_POLL_SESSIONS = 64
 const PAIR_RATE_WINDOW_MS = 60_000
 const MAX_SUBMIT_REQS_PER_IP = 10
@@ -57,38 +56,26 @@ export function computeCertSpkiPin(certPemOrDer: string | Buffer): string {
   return `sha256//${createHash('sha256').update(spki).digest('base64')}`
 }
 
-/** 编码一体化配对邀请令牌（按 `payload.v` 自动输出 `starhive-pair-v2:` 或 `starhive-pair-v1:`）。 */
+/** 编码一体化配对邀请令牌（输出 `starhive-pair-v2:`）。 */
 export function encodePairingToken(payload: WorkspacePairingTokenPayload): string {
-  if (payload.v === 2) {
-    // 压缩二维码体积：当 webServerPin 与 serverPin 一致时省略 webServerPin（客户端默认回退 serverPin）。
-    const compact =
-      payload.webServerPin !== undefined && payload.webServerPin === payload.serverPin
-        ? { ...payload, webServerPin: undefined }
-        : payload
-    if (compact.webServerPin === undefined) delete compact.webServerPin
-    const validated = workspacePairingTokenV2PayloadSchema.parse(compact)
-    const encoded = Buffer.from(JSON.stringify(validated), 'utf8').toString('base64url')
-    return `${PAIRING_TOKEN_V2_PREFIX}${encoded}`
-  }
-  const validated = workspacePairingTokenV1PayloadSchema.parse(payload)
+  // 压缩二维码体积：当 webServerPin 与 serverPin 一致时省略 webServerPin（客户端默认回退 serverPin）。
+  const compact =
+    payload.webServerPin !== undefined && payload.webServerPin === payload.serverPin
+      ? { ...payload, webServerPin: undefined }
+      : payload
+  if (compact.webServerPin === undefined) delete compact.webServerPin
+  const validated = workspacePairingTokenV2PayloadSchema.parse(compact)
   const encoded = Buffer.from(JSON.stringify(validated), 'utf8').toString('base64url')
-  return `${PAIRING_TOKEN_V1_PREFIX}${encoded}`
+  return `${PAIRING_TOKEN_V2_PREFIX}${encoded}`
 }
 
-/** 解码并严格校验一体化配对邀请令牌（支持 `starhive-pair-v2:` 并向后兼容 `starhive-pair-v1:`）。 */
+/** 解码并严格校验一体化配对邀请令牌（仅支持 `starhive-pair-v2:`）。 */
 export function decodePairingToken(raw: string): WorkspacePairingTokenPayload {
   const trimmed = raw.trim()
-  let version: 1 | 2
-  let encoded: string
-  if (trimmed.startsWith(PAIRING_TOKEN_V2_PREFIX)) {
-    version = 2
-    encoded = trimmed.slice(PAIRING_TOKEN_V2_PREFIX.length)
-  } else if (trimmed.startsWith(PAIRING_TOKEN_V1_PREFIX)) {
-    version = 1
-    encoded = trimmed.slice(PAIRING_TOKEN_V1_PREFIX.length)
-  } else {
+  if (!trimmed.startsWith(PAIRING_TOKEN_V2_PREFIX)) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token prefix')
   }
+  const encoded = trimmed.slice(PAIRING_TOKEN_V2_PREFIX.length)
   if (encoded.length === 0 || encoded.length > 4096) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token length')
   }
@@ -98,17 +85,14 @@ export function decodePairingToken(raw: string): WorkspacePairingTokenPayload {
   } catch {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'malformed pairing token payload')
   }
-  const result =
-    version === 2
-      ? workspacePairingTokenV2PayloadSchema.safeParse(parsedJson)
-      : workspacePairingTokenV1PayloadSchema.safeParse(parsedJson)
+  const result = workspacePairingTokenV2PayloadSchema.safeParse(parsedJson)
   if (!result.success) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token schema')
   }
   return result.data
 }
 
-/** 提取配对载荷中的全部候选端点（v2 优先 LAN 直连，再去重合并 Tailnet 端点）。 */
+/** 提取配对载荷中的全部候选端点（优先 LAN 直连，再去重合并 Tailnet 端点）。 */
 export function collectPairingEndpoints(token: WorkspacePairingTokenPayload): PairingEndpoint[] {
   const out: PairingEndpoint[] = []
   const seen = new Set<string>()
@@ -119,7 +103,7 @@ export function collectPairingEndpoints(token: WorkspacePairingTokenPayload): Pa
       out.push(ep)
     }
   }
-  if (token.v === 2 && token.lanEndpoints !== undefined) {
+  if (token.lanEndpoints !== undefined) {
     for (const ep of token.lanEndpoints) push(ep)
   }
   for (const ep of token.endpoints) push(ep)
@@ -323,9 +307,7 @@ export class PairSessionRegistry {
       member !== undefined &&
       !input.workspace.isRevoked(entry.deviceId) &&
       member.data.signPubKey === entry.signPubKey &&
-      (member.data.role === 'member' ||
-        member.data.role === 'trusted' ||
-        member.data.role === 'untrusted')
+      normalizeWorkspaceRole(member.data.role) === 'member'
     ) {
       this.pollSessions.delete(input.requestId)
       const trustKeys = (await input.readTrustKeys().catch(() => [])).filter(k => k.trim() !== '')

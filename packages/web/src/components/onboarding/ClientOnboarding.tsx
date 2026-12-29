@@ -78,14 +78,11 @@ function normalizePairingToken(raw: string): string {
   if (lower.startsWith('starhive-pair-v2:')) {
     return `starhive-pair-v2:${compact.slice('starhive-pair-v2:'.length)}`
   }
-  if (lower.startsWith('starhive-pair-v1:')) {
-    return `starhive-pair-v1:${compact.slice('starhive-pair-v1:'.length)}`
-  }
   return compact
 }
 
 function hasValidPairingPrefix(normalized: string): boolean {
-  return normalized.startsWith('starhive-pair-v2:') || normalized.startsWith('starhive-pair-v1:')
+  return normalized.startsWith('starhive-pair-v2:')
 }
 
 /**
@@ -567,7 +564,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 rows={3}
                 value={pairingToken}
                 onChange={e => setPairingToken(e.target.value)}
-                placeholder="粘贴复制的配对码（以 starhive-pair-v2: 或 starhive-pair-v1: 开头）"
+                placeholder="粘贴复制的配对码（以 starhive-pair-v2: 开头）"
                 style={ONBOARDING_TEXTAREA_STYLE}
               />
             </label>

@@ -974,7 +974,7 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
       deviceId: workerIdentity.deviceId,
       signPubKey: workerIdentity.sign.pubKey,
       boxPubKey: workerIdentity.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'worker-node',
     })
     WorkspaceRuntime.importSnapshot({

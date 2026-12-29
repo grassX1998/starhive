@@ -294,20 +294,24 @@ describe('starhive-pair-v2 codec, LAN filtering & createWorkspaceInvite', () => 
       '100.64.0.2',
     ])
 
-    const v1Token = encodePairingToken({
-      v: 1,
-      workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
-      endpoints: [{ host: '100.64.0.2', port: 8445 }],
-      serverPin,
-      inviteCode: 'AbCdEf0123456789-_AbCd',
-      expiresAt: '2026-12-23T13:00:00.000Z',
-    })
-    expect(v1Token.startsWith('starhive-pair-v1:')).toBe(true)
-    expect(decodePairingToken(v1Token).v).toBe(1)
-
-    // 前缀与载荷版本不匹配时拒绝
-    const forged = `starhive-pair-v2:${v1Token.slice('starhive-pair-v1:'.length)}`
-    expect(() => decodePairingToken(forged)).toThrow()
+    // 彻底移除 starhive-pair-v1 后：v1 前缀与伪装 v2 前缀的 v1 载荷均须拒绝
+    const legacyV1Encoded = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
+        endpoints: [{ host: '100.64.0.2', port: 8445 }],
+        serverPin,
+        inviteCode: 'AbCdEf0123456789-_AbCd',
+        expiresAt: '2026-12-23T13:00:00.000Z',
+      }),
+      'utf8',
+    ).toString('base64url')
+    expect(() => decodePairingToken(`starhive-pair-v1:${legacyV1Encoded}`)).toThrow(
+      /invalid pairing token prefix/,
+    )
+    expect(() => decodePairingToken(`starhive-pair-v2:${legacyV1Encoded}`)).toThrow(
+      /invalid pairing token schema/,
+    )
   })
 
   it('filters loopback, tailnet 100.64/10, link-local and docker interfaces in collectLanIpv4Hosts', () => {

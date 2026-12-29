@@ -38,7 +38,7 @@ function setupCluster() {
     deviceId: trustedId.deviceId,
     signPubKey: trustedId.sign.pubKey,
     boxPubKey: trustedId.box.pubKey,
-    role: 'trusted',
+    role: 'member',
     label: 'Trusted-1',
   })
   const untrustedId = generateDeviceIdentity('dev-untrusted')
@@ -46,7 +46,7 @@ function setupCluster() {
     deviceId: untrustedId.deviceId,
     signPubKey: untrustedId.sign.pubKey,
     boxPubKey: untrustedId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'Worker-1',
   })
   const trustedStore = new WorkspaceStore({
@@ -158,12 +158,12 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     expect(res.rejectedReasons).toContain(`ns1.revoke:${futureTrustedId.deviceId}:invalid_sig`)
     expect(rootStore.isRevoked(futureTrustedId.deviceId)).toBe(false)
 
-    // 2. Root legitimately approves futureTrustedId as trusted -> NS1 integrity passes on reload
+    // 2. Root legitimately approves futureTrustedId as member -> NS1 integrity passes on reload
     const { delta: approveDelta } = rootStore.approveDevice({
       deviceId: futureTrustedId.deviceId,
       signPubKey: futureTrustedId.sign.pubKey,
       boxPubKey: futureTrustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Trusted-2',
     })
     trustedStore.mergeDelta(approveDelta)
@@ -223,7 +223,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       deviceId: victimWorker.deviceId,
       signPubKey: victimWorker.sign.pubKey,
       boxPubKey: victimWorker.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Victim',
     })
     const snapBeforeRevoke = rootStore.getSnapshot()
@@ -258,7 +258,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       deviceId: trusted2.deviceId,
       signPubKey: trusted2.sign.pubKey,
       boxPubKey: trusted2.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'T2',
     })
     rootStore.revokeDevice({ deviceId: trusted2.deviceId, reason: 'bump epoch' })
@@ -349,13 +349,13 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const { rootStore, trustedStore, untrustedId, trustedId } = setupCluster()
     const rotatedWorkerId = generateDeviceIdentity(untrustedId.deviceId)
 
-    // Non-root Trusted cannot rotate an existing member's pubkey or downgrade a trusted member
+    // Non-root Trusted cannot rotate an existing member's pubkey or re-approve another member
     expect(() =>
       trustedStore.approveDevice({
         deviceId: rotatedWorkerId.deviceId,
         signPubKey: rotatedWorkerId.sign.pubKey,
         boxPubKey: rotatedWorkerId.box.pubKey,
-        role: 'untrusted',
+        role: 'member',
         label: 'Rotated Worker',
       }),
     ).toThrow(/WorkspaceRootKey/)
@@ -364,17 +364,17 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
         deviceId: trustedId.deviceId,
         signPubKey: trustedId.sign.pubKey,
         boxPubKey: trustedId.box.pubKey,
-        role: 'untrusted',
+        role: 'member',
         label: 'Downgraded Trusted',
       }),
     ).toThrow(/WorkspaceRootKey/)
 
-    // Root rotating an existing untrusted member's pubkey signs with WorkspaceRootKey -> replica accepts
+    // Root rotating an existing member's pubkey signs with WorkspaceRootKey -> replica accepts
     const { delta: rotateDelta } = rootStore.approveDevice({
       deviceId: rotatedWorkerId.deviceId,
       signPubKey: rotatedWorkerId.sign.pubKey,
       boxPubKey: rotatedWorkerId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Rotated Worker',
     })
     const mergedRotate = trustedStore.mergeDelta(rotateDelta)
@@ -384,12 +384,12 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       rotatedWorkerId.sign.pubKey,
     )
 
-    // Root downgrading a trusted member to untrusted also signs with WorkspaceRootKey -> replica accepts
+    // Root re-signing a member also signs with WorkspaceRootKey -> replica accepts
     const { delta: downgradeDelta } = rootStore.approveDevice({
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Downgraded Trusted',
     })
     const mergedDowngrade = trustedStore.mergeDelta(downgradeDelta)
@@ -421,9 +421,9 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const trusted2Id = generateDeviceIdentity('dev-trusted-2')
     const untrustedId = generateDeviceIdentity('dev-untrusted')
     for (const [id, role, label] of [
-      [trusted1Id, 'trusted', 'Trusted-1'],
-      [trusted2Id, 'trusted', 'Trusted-2'],
-      [untrustedId, 'untrusted', 'Worker-1'],
+      [trusted1Id, 'member', 'Trusted-1'],
+      [trusted2Id, 'member', 'Trusted-2'],
+      [untrustedId, 'member', 'Worker-1'],
     ] as const) {
       rootStore.approveDevice({
         deviceId: id.deviceId,

@@ -335,7 +335,7 @@ class CryptoAndContractTest {
         val pin = "sha256//${"A".repeat(43)}="
         val json = """
             {
-              "v": 1,
+              "v": 2,
               "workspaceId": "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa",
               "inviteCode": "inv_123456",
               "serverPin": "$pin",
@@ -345,7 +345,7 @@ class CryptoAndContractTest {
             }
         """.trimIndent()
         val b64Url = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
-        val noisyToken = "  STARHIVE-PAIR-V1:${b64Url.chunked(32).joinToString("\n ")}  "
+        val noisyToken = "  STARHIVE-PAIR-V2:${b64Url.chunked(32).joinToString("\n ")}  "
 
         val parsed = PairingClient.decodePairingTokenPayload(noisyToken, now)
         assertEquals("ws_aaaaaaaaaaaaaaaaaaaaaaaaaa", parsed.workspaceId)
@@ -357,11 +357,11 @@ class CryptoAndContractTest {
 
         // Standard base64 with padding should also decode cleanly
         val stdB64 = Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
-        val parsedStd = PairingClient.decodePairingTokenPayload("starhive-pair-v1:$stdB64", now)
+        val parsedStd = PairingClient.decodePairingTokenPayload("starhive-pair-v2:$stdB64", now)
         assertEquals("inv_123456", parsedStd.inviteCode)
 
-        // Invalid prefix, corrupt base64, and expired token must fail with readable Chinese messages
-        for (bad in listOf("https://example.com", "starhive-pair-v1:!!!not-base64!!!")) {
+        // Invalid prefix (including removed v1), corrupt base64, and expired token must fail with readable Chinese messages
+        for (bad in listOf("https://example.com", "starhive-pair-v1:$b64Url", "starhive-pair-v2:!!!not-base64!!!")) {
             try {
                 PairingClient.decodePairingTokenPayload(bad, now)
                 fail("expected IllegalArgumentException for: $bad")
@@ -370,7 +370,7 @@ class CryptoAndContractTest {
             }
         }
         try {
-            PairingClient.decodePairingTokenPayload("starhive-pair-v1:$b64Url", Instant.parse("2026-12-23T02:00:00Z"))
+            PairingClient.decodePairingTokenPayload("starhive-pair-v2:$b64Url", Instant.parse("2026-12-23T02:00:00Z"))
             fail("expected expired token error")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message?.contains("已过期") == true)
@@ -422,7 +422,7 @@ class CryptoAndContractTest {
     }
 
     @Test
-    fun decodePairingTokenSupportsPairV2WithLanAndTailnetBootstrapAndLegacyV1() {
+    fun decodePairingTokenSupportsPairV2WithLanAndTailnetBootstrapAndRejectsLegacyV1() {
         val futureIso = Instant.now().plusSeconds(600).toString()
         val serverPin = "sha256//${"A".repeat(43)}="
         val controlPin = "sha256//${"B".repeat(43)}="
@@ -464,7 +464,7 @@ class CryptoAndContractTest {
         assertEquals(caSha, decodedV2.tailnetBootstrap?.caSha256)
         assertEquals("hskey-test-one-time", decodedV2.tailnetBootstrap?.preAuthKey)
 
-        // Legacy v1 compatibility
+        // Legacy v1 token must be rejected
         val v1Json = JSONObject()
             .put("v", 1)
             .put("workspaceId", "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -472,13 +472,21 @@ class CryptoAndContractTest {
             .put("serverPin", serverPin)
             .put("inviteCode", "inv_v1_secret")
             .put("expiresAt", futureIso)
-        val v1Token = "starhive-pair-v1:" +
-            Base64.getUrlEncoder().withoutPadding().encodeToString(v1Json.toString().toByteArray(Charsets.UTF_8))
-        val decodedV1 = PairingClient.decodePairingToken(v1Token)
-        assertEquals(1, decodedV1.version)
-        assertTrue(decodedV1.lanEndpoints.isEmpty())
-        assertNull(decodedV1.tailnetBootstrap)
-        assertEquals("100.64.0.9", decodedV1.endpoints[0].host)
+        val v1B64 = Base64.getUrlEncoder().withoutPadding().encodeToString(v1Json.toString().toByteArray(Charsets.UTF_8))
+        try {
+            PairingClient.decodePairingToken("starhive-pair-v1:$v1B64")
+            fail("expected IllegalArgumentException for removed starhive-pair-v1 prefix")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message?.contains("starhive-pair-v2:") == true)
+        }
+
+        // Forged v2 prefix with v1 payload version must also be rejected
+        try {
+            PairingClient.decodePairingToken("starhive-pair-v2:$v1B64")
+            fail("expected IllegalArgumentException for v1 payload under v2 prefix")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message?.contains("版本") == true)
+        }
 
         // Invalid prefix rejected
         try {

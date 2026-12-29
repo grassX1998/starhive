@@ -442,7 +442,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: laggingId.deviceId,
       signPubKey: laggingId.sign.pubKey,
       boxPubKey: laggingId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Lagging',
     })
     const laggingWs = WorkspaceRuntime.importSnapshot({
@@ -459,7 +459,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       deviceId: clientId.deviceId,
       signPubKey: clientId.sign.pubKey,
       boxPubKey: clientId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       deviceKind: 'client',
       label: 'Client',
     })

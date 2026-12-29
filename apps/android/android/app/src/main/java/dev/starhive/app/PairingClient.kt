@@ -84,7 +84,6 @@ class PairingClient(
     private val onApproved: (workspaceId: String) -> Unit,
 ) {
     companion object {
-        private const val TOKEN_V1_PREFIX = "starhive-pair-v1:"
         private const val TOKEN_V2_PREFIX = "starhive-pair-v2:"
         private const val MAX_TOKEN_CHARS = 4096
         private val WHITESPACE_REGEX = Regex("\\s+")
@@ -123,10 +122,8 @@ class PairingClient(
             return when {
                 compact.startsWith(TOKEN_V2_PREFIX, ignoreCase = true) ->
                     TOKEN_V2_PREFIX + compact.substring(TOKEN_V2_PREFIX.length)
-                compact.startsWith(TOKEN_V1_PREFIX, ignoreCase = true) ->
-                    TOKEN_V1_PREFIX + compact.substring(TOKEN_V1_PREFIX.length)
                 else -> throw IllegalArgumentException(
-                    "配对令牌格式无效（必须以 starhive-pair-v2: 或 starhive-pair-v1: 开头）",
+                    "配对令牌格式无效（必须以 starhive-pair-v2: 开头）",
                 )
             }
         }
@@ -164,19 +161,15 @@ class PairingClient(
         }
 
         /**
-         * Parses both `starhive-pair-v2:<base64url>` and legacy `starhive-pair-v1:<base64url>`,
-         * tolerating whitespace, mixed-case prefix, standard base64 padding, and explicit JSON nulls.
+         * Parses `starhive-pair-v2:<base64url>`, tolerating whitespace, mixed-case prefix,
+         * standard base64 padding, and explicit JSON nulls.
          */
         internal fun decodePairingTokenPayload(
             rawToken: String,
             now: Instant = Instant.now(),
         ): PairingTokenPayload {
             val normalized = normalizePairingToken(rawToken)
-            val (expectedVersion, b64) = if (normalized.startsWith(TOKEN_V2_PREFIX)) {
-                2 to normalized.removePrefix(TOKEN_V2_PREFIX)
-            } else {
-                1 to normalized.removePrefix(TOKEN_V1_PREFIX)
-            }
+            val b64 = normalized.removePrefix(TOKEN_V2_PREFIX)
             val jsonText = String(decodeBase64UrlFlexible(b64), Charsets.UTF_8)
             val obj = try {
                 JSONObject(jsonText)
@@ -184,7 +177,7 @@ class PairingClient(
                 throw IllegalArgumentException("配对令牌内容格式错误，请重新扫描或复制")
             }
             val version = obj.optInt("v", 0)
-            require(version == expectedVersion) { "不支持的配对令牌版本" }
+            require(version == 2) { "不支持的配对令牌版本" }
 
             val workspaceId = if (obj.isNull("workspaceId")) "" else obj.optString("workspaceId").trim()
             val inviteCode = if (obj.isNull("inviteCode")) "" else obj.optString("inviteCode").trim()
@@ -207,10 +200,10 @@ class PairingClient(
             require(expiryInstant.isAfter(now)) { "配对令牌已过期，请在主节点重新生成" }
 
             val endpoints = parseEndpointsArray(obj.optJSONArray("endpoints"))
-            val lanEndpoints = if (version == 2) parseEndpointsArray(obj.optJSONArray("lanEndpoints")) else emptyList()
+            val lanEndpoints = parseEndpointsArray(obj.optJSONArray("lanEndpoints"))
             require(endpoints.isNotEmpty() || lanEndpoints.isNotEmpty()) { "配对令牌缺少可用节点地址" }
 
-            val tnObj = if (version == 2 && !obj.isNull("tn")) obj.optJSONObject("tn") else null
+            val tnObj = if (!obj.isNull("tn")) obj.optJSONObject("tn") else null
             val tailnetBootstrap = if (tnObj != null) {
                 val h = if (tnObj.isNull("h")) "" else tnObj.optString("h").trim()
                 val ip = if (tnObj.isNull("ip")) "" else tnObj.optString("ip").trim()
