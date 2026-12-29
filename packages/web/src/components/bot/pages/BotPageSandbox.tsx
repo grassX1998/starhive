@@ -20,6 +20,8 @@ import {
   subscribePageVisibility,
   subscribeTrimMemory,
 } from '../../../lib/pageLifecycle'
+import { triggerBrowserDownload } from '../../editor/fileDownload'
+import { BotAssetPreviewOverlay, type BotAssetPreviewState } from './BotAssetPreviewOverlay'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import {
   BotPageErrorBoundary,
@@ -28,8 +30,11 @@ import {
   type SandboxErrorState,
 } from './BotPageFallback'
 import {
+  classifyAssetPreviewKind,
   createBotPageBridge,
   createChannelToken,
+  decodeBundleFileBytes,
+  resolveBundleAssetFile,
   type BotPageBridge,
   type BotPageConfirmRequest,
   type BotPageSwipeEvent,
@@ -107,6 +112,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
   const [ready, setReady] = useState(false)
   const [runtimeError, setRuntimeError] = useState<SandboxErrorState | null>(null)
   const [rollingBack, setRollingBack] = useState(false)
+  const [previewAsset, setPreviewAsset] = useState<BotAssetPreviewState | null>(null)
   const [confirmQueue, setConfirmQueue] = useState<PendingConfirmItem[]>([])
   const confirmQueueRef = useRef<PendingConfirmItem[]>([])
   confirmQueueRef.current = confirmQueue
@@ -193,8 +199,15 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
   }, [])
 
   useEffect(() => {
+    if (hidden) {
+      setPreviewAsset(null)
+    }
+  }, [hidden])
+
+  useEffect(() => {
     setReady(false)
     setRuntimeError(null)
+    setPreviewAsset(null)
 
     if (recycled || compiled.result === null) return
 
@@ -213,6 +226,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       channelToken,
       pageId: bundle.page.id,
       pageTitle: bundle.page.title,
+      bundle,
       handlers: {
         getHostState: () => propsRef.current.hostState,
         readData: key => propsRef.current.readData(key),
@@ -232,6 +246,17 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
           } else {
             void getClientBridge().openExternal(url)
           }
+        },
+        openAsset: ({ file, path, mode, filename }) => {
+          const targetFile = file ?? resolveBundleAssetFile(bundle, path)
+          const previewKind = classifyAssetPreviewKind(targetFile)
+          if (mode === 'download' || previewKind === 'download') {
+            const bytes = decodeBundleFileBytes(targetFile)
+            triggerBrowserDownload([bytes], filename)
+            return { opened: true, mode: 'download', path: targetFile.path, filename }
+          }
+          setPreviewAsset({ file: targetFile, filename, previewKind })
+          return { opened: true, mode: 'preview', path: targetFile.path, filename }
         },
         onReady: () => {
           isReady = true
@@ -352,6 +377,11 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         request={currentConfirm}
         onConfirm={() => settleCurrentConfirm(true)}
         onCancel={() => settleCurrentConfirm(false)}
+      />
+
+      <BotAssetPreviewOverlay
+        asset={previewAsset}
+        onClose={() => setPreviewAsset(null)}
       />
     </div>
   )

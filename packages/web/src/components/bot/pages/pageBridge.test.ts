@@ -5,7 +5,10 @@ import type { ConnChannelHost } from '../../../conn/types'
 import { BUILTIN_THEMES } from '../../../theme'
 import {
   BOT_PAGE_INTERACTION_LIMIT,
+  classifyAssetPreviewKind,
   createBotPageBridge,
+  decodeBundleFileBytes,
+  resolveBundleAssetFile,
   validateExternalHttpsUrl,
   type HostBridgeSnapshot,
   type PageBridgeHandlers,
@@ -438,5 +441,94 @@ describe('pageBridge', () => {
     // 拖拽进行中 dispose 自动补发 cancel 防止宿主卡死
     bridge.dispose()
     expect(onSwipe).toHaveBeenLastCalledWith({ phase: 'cancel' })
+  })
+
+  it('ui.openAsset 严格校验 bundle 白名单、免弹窗确认、反 XSS 降级下载并受 4A 限频保护', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    const confirmAction = vi.fn(async () => true)
+    const openAsset = vi.fn(req => ({
+      opened: true,
+      mode: req.mode,
+      path: req.path,
+      filename: req.filename,
+    }))
+    const bundle = {
+      entry: 'pages/index.html',
+      files: [
+        { path: 'pages/index.html', mimeType: 'text/html;charset=utf-8', encoding: 'utf8' as const, content: '<h1>hi</h1>', sizeBytes: 11 },
+        { path: 'pages/handbook.pdf', mimeType: 'application/pdf', encoding: 'base64' as const, content: btoa('%PDF-1.4'), sizeBytes: 8 },
+        { path: 'pages/pic.png', mimeType: 'image/png', encoding: 'base64' as const, content: btoa('PNG'), sizeBytes: 3 },
+        { path: 'pages/xss.svg', mimeType: 'image/svg+xml', encoding: 'utf8' as const, content: '<svg onload="alert(1)"/>', sizeBytes: 24 },
+        { path: 'pages/evil.html', mimeType: 'text/html;charset=utf-8', encoding: 'utf8' as const, content: '<script>alert(1)</script>', sizeBytes: 25 },
+        { path: 'pages/pack.zip', mimeType: 'application/zip', encoding: 'base64' as const, content: btoa('PK'), sizeBytes: 2 },
+      ],
+    }
+
+    expect(classifyAssetPreviewKind(bundle.files[1]!)).toBe('pdf')
+    expect(classifyAssetPreviewKind(bundle.files[2]!)).toBe('image')
+    expect(classifyAssetPreviewKind(bundle.files[3]!)).toBe('download')
+    expect(classifyAssetPreviewKind(bundle.files[4]!)).toBe('download')
+    expect(classifyAssetPreviewKind(bundle.files[5]!)).toBe('download')
+    expect(new TextDecoder().decode(decodeBundleFileBytes(bundle.files[1]!))).toBe('%PDF-1.4')
+    expect(resolveBundleAssetFile(bundle, './handbook.pdf').path).toBe('pages/handbook.pdf')
+    expect(() => resolveBundleAssetFile(bundle, '../../etc/passwd')).toThrow(/非法或超出/)
+    expect(() => resolveBundleAssetFile(bundle, './missing.pdf')).toThrow(/不存在资源/)
+
+    let clock = 50_000
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_asset',
+      pageId: 'handbook',
+      pageTitle: '手册',
+      bundle,
+      handlers: makeHandlers({ confirmAction, openAsset }),
+      now: () => clock,
+    })
+
+    const sendAsset = (reqId: string, params: Record<string, unknown>) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWindow,
+          data: { type: 'starhive:rpc', channelToken: 'tok_asset', reqId, method: 'ui.openAsset', params },
+        }),
+      )
+    }
+
+    sendAsset('a1', { path: './handbook.pdf', mode: 'preview' })
+    sendAsset('a2', { path: './xss.svg', mode: 'preview', filename: '../evil/xss.svg' })
+    sendAsset('a3', { path: './evil.html', mode: 'preview' })
+    sendAsset('a4', { path: '../../secret.pdf', mode: 'preview' })
+    sendAsset('a5', { path: './not-found.pdf', mode: 'preview' })
+    await flushPromises()
+
+    // 免弹窗确认
+    expect(confirmAction).not.toHaveBeenCalled()
+    expect(posted.find(p => p.data.reqId === 'a1')?.data).toMatchObject({
+      ok: true,
+      result: { opened: true, mode: 'preview', path: 'pages/handbook.pdf', filename: 'handbook.pdf' },
+    })
+    // SVG / HTML 强制降级为 download 且文件名已清洗
+    expect(posted.find(p => p.data.reqId === 'a2')?.data).toMatchObject({
+      ok: true,
+      result: { opened: true, mode: 'download', path: 'pages/xss.svg', filename: 'xss.svg' },
+    })
+    expect(posted.find(p => p.data.reqId === 'a3')?.data).toMatchObject({
+      ok: true,
+      result: { opened: true, mode: 'download', path: 'pages/evil.html', filename: 'evil.html' },
+    })
+    // 越界与不存在资源被拒
+    expect(posted.find(p => p.data.reqId === 'a4')?.data.ok).toBe(false)
+    expect(posted.find(p => p.data.reqId === 'a5')?.data.ok).toBe(false)
+
+    // 4A 限频：已消费 5 次，再发 6 次则第 11 次被限频
+    for (let i = 0; i < 6; i += 1) {
+      sendAsset(`rl_${i}`, { path: './handbook.pdf', mode: 'preview' })
+    }
+    await flushPromises()
+    expect(posted.find(p => p.data.reqId === 'rl_4')?.data.ok).toBe(true)
+    expect(posted.find(p => p.data.reqId === 'rl_5')?.data.ok).toBe(false)
+    expect(String(posted.find(p => p.data.reqId === 'rl_5')?.data.error)).toContain('过于频繁')
+
+    bridge.dispose()
   })
 })
