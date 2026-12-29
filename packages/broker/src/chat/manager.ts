@@ -13,6 +13,7 @@ import {
 import { createAttachmentGcController } from './attachmentGc.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName } from './launcher.js'
+import { createOrphanReaperController } from './orphanReaper.js'
 import {
   appendChatEvent,
   chatPaths,
@@ -277,6 +278,14 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     now: () => now().getTime(),
     logger,
   })
+  const orphanReaper = createOrphanReaperController({
+    root,
+    worktreesDir,
+    logger,
+    now: () => now().getTime(),
+    isChatActive: chatId =>
+      runtimes.get(chatId)?.connected === true || knownTurnStates.get(chatId) === 'running',
+  })
 
   const runOrphanReadonlyPrune = (): void => {
     const nowMs = now().getTime()
@@ -323,6 +332,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     await hostPool.start()
     stallWatchdog.start()
     attachmentGc.start()
+    orphanReaper.start()
     runOrphanReadonlyPrune()
     if (orphanPruneTimer === undefined) {
       orphanPruneTimer = setInterval(runOrphanReadonlyPrune, 30 * 60 * 1000)
@@ -333,6 +343,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   async function stop(): Promise<void> {
     stallWatchdog.stop()
     attachmentGc.stop()
+    orphanReaper.stop()
     if (orphanPruneTimer !== undefined) {
       clearInterval(orphanPruneTimer)
       orphanPruneTimer = undefined

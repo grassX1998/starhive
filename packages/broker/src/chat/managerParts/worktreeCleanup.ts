@@ -24,7 +24,7 @@ export interface CleanupWorktreeOrphansOptions {
   killWaitMs?: number
 }
 
-const PROTECTED_COMM_NAMES = new Set([
+export const PROTECTED_COMM_NAMES = new Set([
   'init',
   'systemd',
   'tmux',
@@ -38,13 +38,21 @@ const PROTECTED_COMM_NAMES = new Set([
   'dbus-daemon',
 ])
 
-const PROTECTED_CMDLINE_TOKENS = [
+export const PROTECTED_CMDLINE_TOKENS = [
   'starhive-broker',
   'starhive-launcher',
   'starhive-net-front',
   'starhive-net-tunnel',
   'gluttonous-agent',
 ]
+
+export function isProtectedCommOrCmdline(comm: string, cmdline: string): boolean {
+  if (PROTECTED_COMM_NAMES.has(comm.trim())) return true
+  for (const token of PROTECTED_CMDLINE_TOKENS) {
+    if (cmdline.includes(token)) return true
+  }
+  return false
+}
 
 function readProcStat(pid: number): LinuxProcessInfo | null {
   try {
@@ -54,7 +62,7 @@ function readProcStat(pid: number): LinuxProcessInfo | null {
   }
 }
 
-function collectAncestorPids(startPid: number): Set<number> {
+export function collectAncestorPids(startPid: number): Set<number> {
   const ancestors = new Set<number>([startPid])
   let current = startPid
   for (let depth = 0; depth < 64 && current > 1; depth += 1) {
@@ -67,22 +75,20 @@ function collectAncestorPids(startPid: number): Set<number> {
 }
 
 function isProtectedProcess(pid: number): boolean {
+  let comm: string
   try {
-    const comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim()
-    if (PROTECTED_COMM_NAMES.has(comm)) return true
+    comm = readFileSync(`/proc/${pid}/comm`, 'utf8').trim()
   } catch {
     return true
   }
+  let cmdline: string
   try {
-    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ')
-    for (const token of PROTECTED_CMDLINE_TOKENS) {
-      if (cmdline.includes(token)) return true
-    }
+    cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' ')
   } catch {
     // cmdline 不可读时按已退出或内核线程保守跳过
     return true
   }
-  return false
+  return isProtectedCommOrCmdline(comm, cmdline)
 }
 
 function resolveSafeTargetDir(worktreePath: string): string | null {
