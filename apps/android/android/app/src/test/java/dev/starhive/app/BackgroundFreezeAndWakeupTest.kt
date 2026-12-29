@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  */
 class BackgroundFreezeAndWakeupTest {
     @Test
-    fun webViewFreezeDelaysFiveSecondsCancelsOnQuickReturnAndRestoresAfterFreeze() {
+    fun webViewFreezeDecouplesFiveSecondFreezeAndNinetySecondWsDisconnect() {
         var bgNotifyCount = 0
         var fgNotifyCount = 0
         val events = ArrayList<String>()
@@ -24,17 +24,17 @@ class BackgroundFreezeAndWakeupTest {
         var unfreezeCount = 0
         val trimLevels = ArrayList<Int>()
         var closeIdleCount = 0
-        var scheduledDelayMs: Long? = null
-        var pendingTask: Runnable? = null
+        data class Scheduled(val delayMs: Long, val task: Runnable, var cancelled: Boolean = false)
+        val scheduled = ArrayList<Scheduled>()
         var cancelledCount = 0
 
         val controller = WebViewBackgroundFreezeController(
             scheduleDelayed = { delayMs, task ->
-                scheduledDelayMs = delayMs
-                pendingTask = task
+                val item = Scheduled(delayMs, task)
+                scheduled.add(item)
                 Runnable {
-                    if (pendingTask === task) {
-                        pendingTask = null
+                    if (!item.cancelled) {
+                        item.cancelled = true
                         cancelledCount += 1
                     }
                 }
@@ -47,7 +47,10 @@ class BackgroundFreezeAndWakeupTest {
                 fgNotifyCount += 1
                 events.add("fg")
             },
-            onDisconnectWebSockets = { disconnectCount += 1 },
+            onDisconnectWebSockets = {
+                disconnectCount += 1
+                events.add("ws-disconnect")
+            },
             onFreezeWebView = {
                 freezeCount += 1
                 events.add("freeze")
@@ -60,46 +63,46 @@ class BackgroundFreezeAndWakeupTest {
             onCloseIdleConnections = { closeIdleCount += 1 },
         )
 
-        // 1. Quick background -> foreground (< 5s): cancels pending freeze without pausing WebView
+        fun runActiveWithDelay(delayMs: Long) {
+            val item = scheduled.last { !it.cancelled && it.delayMs == delayMs }
+            item.cancelled = true
+            item.task.run()
+        }
+
+        // 1. Quick background -> foreground (< 5s): cancels both 5s freeze & 90s WS timers
         controller.onBackground()
         assertEquals(1, bgNotifyCount)
-        assertEquals(5_000L, scheduledDelayMs)
+        assertEquals(listOf(5_000L, 90_000L), scheduled.filter { !it.cancelled }.map { it.delayMs })
         assertTrue(controller.hasPendingFreeze)
+        assertTrue(controller.hasPendingWsDisconnect)
         assertFalse(controller.isFrozen)
+        assertFalse(controller.isWebSocketsDisconnected)
         assertEquals(0, disconnectCount)
         assertEquals(0, freezeCount)
 
         controller.onForeground()
-        assertEquals(1, cancelledCount)
+        assertEquals(2, cancelledCount)
         assertEquals(1, fgNotifyCount)
         assertFalse(controller.hasPendingFreeze)
+        assertFalse(controller.hasPendingWsDisconnect)
         assertFalse(controller.isFrozen)
+        assertFalse(controller.consumeWebSocketsDisconnected())
         assertEquals(0, disconnectCount)
         assertEquals(0, freezeCount)
         assertEquals(0, unfreezeCount)
 
-        // 2. Stay in background past 5s: disconnects WS and freezes WebView
+        // 2. Stay in background past 5s but < 90s: freezes WebView ONLY, keeps WS alive!
         controller.onBackground()
         assertEquals(2, bgNotifyCount)
-        val task = pendingTask
-        assertTrue(task != null)
-        task!!.run()
+        runActiveWithDelay(5_000L)
         assertTrue(controller.isFrozen)
         assertFalse(controller.hasPendingFreeze)
-        assertEquals(1, disconnectCount)
+        assertTrue(controller.hasPendingWsDisconnect)
+        assertFalse(controller.isWebSocketsDisconnected)
         assertEquals(1, freezeCount)
+        assertEquals(0, disconnectCount)
 
-        // 3. Return to foreground after freeze: unfreezes first, then notifies JS foreground
-        controller.onForeground()
-        assertFalse(controller.isFrozen)
-        assertEquals(1, unfreezeCount)
-        assertEquals(2, fgNotifyCount)
-        assertEquals(listOf("bg", "fg", "bg", "freeze", "unfreeze", "fg"), events)
-        controller.onForeground()
-        assertEquals(1, unfreezeCount)
-        assertEquals(3, fgNotifyCount)
-
-        // 4. onTrimMemory ignores RUNNING_MODERATE (5) and releases on RUNNING_LOW (10) & UI_HIDDEN (20)
+        // Routine UI_HIDDEN & RUNNING_LOW trim do NOT tear down WS prematurely
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_MODERATE)
         assertTrue(trimLevels.isEmpty())
         assertEquals(0, closeIdleCount)
@@ -108,15 +111,101 @@ class BackgroundFreezeAndWakeupTest {
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_UI_HIDDEN)
         assertEquals(listOf(10, 20), trimLevels)
         assertEquals(2, closeIdleCount)
+        assertEquals(0, disconnectCount)
+        assertTrue(controller.hasPendingWsDisconnect)
 
-        // 5. onDestroy cancels any pending freeze task
+        // Returning before 90s unfreezes WebView and cancels 90s WS timer without disconnecting WS
+        controller.onForeground()
+        assertFalse(controller.isFrozen)
+        assertFalse(controller.hasPendingWsDisconnect)
+        assertFalse(controller.consumeWebSocketsDisconnected())
+        assertEquals(1, unfreezeCount)
+        assertEquals(0, disconnectCount)
+        assertEquals(listOf("bg", "fg", "bg", "freeze", "unfreeze", "fg"), events)
+
+        // 3. Stay in background past 90s: disconnects WS after 90s and records flag for onResume
         controller.onBackground()
-        val destroyedTask = pendingTask
+        runActiveWithDelay(5_000L)
+        runActiveWithDelay(90_000L)
+        assertTrue(controller.isFrozen)
+        assertTrue(controller.isWebSocketsDisconnected)
+        assertFalse(controller.hasPendingWsDisconnect)
+        assertEquals(1, disconnectCount)
+
+        controller.onForeground()
+        assertTrue(controller.consumeWebSocketsDisconnected())
+        assertFalse(controller.consumeWebSocketsDisconnected())
+
+        // 4. RUNNING_CRITICAL in background disconnects WS ahead of 90s timer
+        controller.onBackground()
+        assertTrue(controller.hasPendingWsDisconnect)
+        controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_CRITICAL)
+        assertTrue(controller.isWebSocketsDisconnected)
+        assertFalse(controller.hasPendingWsDisconnect)
+        assertEquals(2, disconnectCount)
+        // Subsequent critical trim is idempotent
+        controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_BACKGROUND)
+        assertEquals(2, disconnectCount)
+
+        // 5. onDestroy cancels any pending freeze & WS disconnect timers
+        controller.onForeground()
+        controller.onBackground()
+        val pendingTasks = scheduled.filter { !it.cancelled }.map { it.task }
         controller.onDestroy()
         assertFalse(controller.hasPendingFreeze)
-        destroyedTask?.run()
-        assertEquals(1, disconnectCount)
-        assertEquals(1, freezeCount)
+        assertFalse(controller.hasPendingWsDisconnect)
+        pendingTasks.forEach { it.run() }
+        assertEquals(2, disconnectCount)
+        assertEquals(2, freezeCount)
+    }
+
+    @Test
+    fun mainActivityResumeOnlyRebindsOnNetworkChangeOrNinetySecondWsDisconnect() {
+        assertEquals(90_000L, MainActivity.HARD_RESUME_BACKGROUND_THRESHOLD_MS)
+        // No network change + WS still warm -> never hard-rebind even past 90s
+        assertFalse(
+            MainActivity.shouldHardResetOnResume(
+                pausedAtElapsedMs = 10_000L,
+                nowElapsedMs = 120_000L,
+                networkChangedWhilePaused = false,
+                webSocketsDisconnected = false,
+            ),
+        )
+        // WS disconnected early (< 90s) without network change -> no rebind needed
+        assertFalse(
+            MainActivity.shouldHardResetOnResume(
+                pausedAtElapsedMs = 10_000L,
+                nowElapsedMs = 99_999L,
+                networkChangedWhilePaused = false,
+                webSocketsDisconnected = true,
+            ),
+        )
+        // >= 90s AND WS disconnected -> rebind
+        assertTrue(
+            MainActivity.shouldHardResetOnResume(
+                pausedAtElapsedMs = 10_000L,
+                nowElapsedMs = 100_000L,
+                networkChangedWhilePaused = false,
+                webSocketsDisconnected = true,
+            ),
+        )
+        // Substantive network change while paused -> always rebind regardless of duration
+        assertTrue(
+            MainActivity.shouldHardResetOnResume(
+                pausedAtElapsedMs = 10_000L,
+                nowElapsedMs = 10_500L,
+                networkChangedWhilePaused = true,
+                webSocketsDisconnected = false,
+            ),
+        )
+        assertTrue(
+            MainActivity.shouldHardResetOnResume(
+                pausedAtElapsedMs = null,
+                nowElapsedMs = 10_500L,
+                networkChangedWhilePaused = true,
+                webSocketsDisconnected = false,
+            ),
+        )
     }
 
     @Test

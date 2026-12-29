@@ -353,7 +353,11 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
         signature: 'sig',
       }).success,
     ).toBe(true)
-    expect(proxyKt).toContain('.put("challengeId", challengeId)')
+    const sessionStoreKt = readFileSync(join(kotlinDir, 'UpstreamSessionStore.kt'), 'utf8')
+    expect(sessionStoreKt).toContain('.put("challengeId", challengeId)')
+    expect(sessionStoreKt).toContain('fun getOrLoginCookie(')
+    expect(sessionStoreKt).toContain('prewarmPreferredNodeAsync(')
+    expect(proxyKt).toContain('sessionStore.ensureUpstreamCookie(')
     expect(proxyKt).toContain('pathOnly == "/api/devices"')
     expect(proxyKt).toContain('pathOnly == "/api/gateway"')
     expect(proxyKt).toContain('headers["origin"] != expectedOrigin')
@@ -881,6 +885,14 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('__starhiveAndroidOnBackground')
     expect(mainKt).toContain('override fun onTrimMemory(')
     expect(mainKt).toContain('tsnetController.closeIdleConnections()')
+
+    const freezeKt = readFileSync(join(kotlinDir, 'WebViewBackgroundFreezeController.kt'), 'utf8')
+    expect(freezeKt).toContain('DEFAULT_FREEZE_DELAY_MS = 5_000L')
+    expect(freezeKt).toContain('DEFAULT_WS_DISCONNECT_DELAY_MS = 90_000L')
+    expect(freezeKt).toContain('shouldDisconnectWebSocketsOnTrim(')
+
+    const classifierKt = readFileSync(join(kotlinDir, 'NetworkAddressClassifier.kt'), 'utf8')
+    expect(classifierKt).toContain('LAN_PROBE_TIMEOUT_MS = 500L')
 
     const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
     expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1,chat.v2&mode=bg')
