@@ -129,7 +129,7 @@ describe('ShellPanel：底部终端', () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
-      tools: { opencode: true, agy: true, codex: false },
+      tools: { agy: true, codex: false },
     })
     const props = makeProps({ device })
     render(<ShellPanel {...props} />)

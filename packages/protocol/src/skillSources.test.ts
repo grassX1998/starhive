@@ -31,7 +31,6 @@ function baseConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     deviceOverrides: {},
     ...overrides,
@@ -48,7 +47,6 @@ function sampleSource(overrides: Partial<SkillRepoSource> = {}): SkillRepoSource
     auth: { type: 'ssh' },
     defaultEngines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
       agy: { enabled: true },
     },
     ...overrides,
@@ -116,7 +114,6 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
       files: [],
       engines: {
         codex: { enabled: true },
-        opencode: { enabled: true },
       },
     }
     const cfg0 = baseConfig({
@@ -276,7 +273,6 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
           files: [],
           engines: {
             codex: { enabled: true },
-            opencode: { enabled: true },
           },
         },
       ],

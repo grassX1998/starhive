@@ -33,7 +33,6 @@ import {
   appendChatEvents,
   compactLoggedEventsForLazy,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   patchChatMeta,
@@ -128,10 +127,8 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       hostInstances: [],
       pendingNativeConfirms: [],
       ...(body.cronScout === true ? { cronScout: true } : {}),
-      ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
-    if (engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
     await writeChatMeta(root, meta)
     await ctx.ensureHost(chatId)
     notifyChatsChanged()

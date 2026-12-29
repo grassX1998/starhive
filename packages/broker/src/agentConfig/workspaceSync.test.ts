@@ -55,7 +55,6 @@ function makeSource(overrides: Partial<SkillRepoSource> = {}): SkillRepoSource {
     auth: { type: 'ssh' },
     defaultEngines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
       agy: { enabled: true },
     },
     ...overrides,
@@ -317,7 +316,6 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
             files: [],
             engines: {
               codex: { enabled: true },
-              opencode: { enabled: true },
             },
           },
         ],
@@ -488,7 +486,7 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
       id: 'src-1',
       name: 'Demo',
       url: 'https://github.com/org/skills.git',
-      defaultEngines: { codex: { enabled: true }, opencode: { enabled: true } },
+      defaultEngines: { codex: { enabled: true } },
     }
     let storedConfig: AgentConfig = {
       rev: 1,
@@ -504,7 +502,7 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
       skillSources: [source],
       mcp: [],
       agents: [],
-      engines: { codex: { enabled: true }, opencode: { enabled: true } },
+      engines: { codex: { enabled: true } },
       deviceOverrides: {},
     }
     const workspace = {

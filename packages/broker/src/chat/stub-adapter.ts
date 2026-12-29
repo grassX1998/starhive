@@ -109,14 +109,6 @@ export class StubEngineAdapter implements EngineAdapter {
   }
 
   prepareUserAnchor(_payload: SendPayload) {
-    const nativeSession = this.resumeId ?? ''
-    if (this.engine === 'opencode') {
-      const messageId = `stub-oc-${++this.msgCounter}`
-      return {
-        nativeSession,
-        opencode: { messageId },
-      }
-    }
     return undefined
   }
 
@@ -156,8 +148,7 @@ export class StubEngineAdapter implements EngineAdapter {
         delivery: payload.delivery,
         state: 'queued',
         version: 1,
-        actions:
-          this.engine === 'opencode' ? ['cancel', 'steer', 'replace'] : ['cancel', 'steer'],
+        actions: ['cancel', 'steer'],
       }
       this.queueItems = this.turn !== null ? [...this.queueItems, item] : [item]
       this.queue.push({ type: 'queue', items: this.queueItems })

@@ -54,7 +54,7 @@ function makeProps(overrides: Partial<ProjectWorkspaceProps> = {}): ProjectWorks
     name: 'starhive',
     device: makeDevice({
       caps: ['fs', 'git', 'chat'],
-      tools: { codex: true, opencode: true },
+      tools: { codex: true, agy: true },
     }),
     scene: createWorkspaceState(),
     sessions: [],

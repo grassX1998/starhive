@@ -152,7 +152,7 @@ export function selectPreferredPtyUrl(engine: EngineName, urls: readonly string[
     urls.find(u => {
       if (engine === 'agy') return u.includes('accounts.google.com/o/oauth2')
       if (engine === 'codex') return u.includes('auth.openai.com')
-      return u.includes('opencode.ai') || u.includes('auth.openai.com')
+      return u.includes('auth.openai.com')
     }) ?? urls[0]
   )
 }

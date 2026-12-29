@@ -17,7 +17,7 @@ function makeSkill(id: string, sourceId?: string): Skill {
     files: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
+      dsh: { enabled: true },
       agy: { enabled: true },
     },
     ...(sourceId !== undefined ? { source: { sourceId, relDir: id } } : {}),
@@ -35,7 +35,7 @@ describe('withoutSkillSource', () => {
           url: 'https://git.example.com/a/skills.git',
           defaultEngines: {
             codex: { enabled: true },
-            opencode: { enabled: true },
+            dsh: { enabled: true },
             agy: { enabled: true },
           },
         },
@@ -45,7 +45,7 @@ describe('withoutSkillSource', () => {
           url: 'https://git.example.com/b/skills.git',
           defaultEngines: {
             codex: { enabled: true },
-            opencode: { enabled: true },
+            dsh: { enabled: true },
             agy: { enabled: true },
           },
         },
@@ -95,10 +95,8 @@ describe('withNewSkillSource & isDeviceExclusiveSkillSource', () => {
     expect(exclusiveSource?.syncDeviceId).toBe('dev-a')
     expect(exclusiveSource?.defaultEngines).toEqual({
       codex: { enabled: true },
-      opencode: { enabled: true },
       dsh: { enabled: true },
       agy: { enabled: true },
-      omo: { enabled: true },
     })
     expect(isDeviceExclusiveSkillSource(exclusiveSource!, 'dev-a')).toBe(true)
     expect(isDeviceExclusiveSkillSource(exclusiveSource!, 'dev-b')).toBe(false)

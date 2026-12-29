@@ -34,7 +34,7 @@ const device = {
 
 const engines = {
   codex: { status: 'missing' },
-  opencode: { status: 'failed', error: '下载超时' },
+  dsh: { status: 'failed', error: '下载超时' },
 }
 
 const chatSummary = {

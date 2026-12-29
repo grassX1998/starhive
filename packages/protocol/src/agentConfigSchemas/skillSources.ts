@@ -165,8 +165,8 @@ function safeSlug(raw: string): string {
 function normalizeDefaultEngines(engines: EngineUseMap): EngineUseMap {
   return {
     codex: { ...engines.codex },
-    opencode: { ...engines.opencode },
     agy: engines.agy !== undefined ? { ...engines.agy } : { enabled: true },
+    ...(engines.dsh !== undefined ? { dsh: { ...engines.dsh } } : {}),
   }
 }
 

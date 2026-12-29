@@ -232,9 +232,7 @@ export function UserMessage({
                       onClick={() => triggerAction('fork')}
                     >
                       <b>{CHAT_UI.msgFork}</b>
-                      <span>
-                        {engine === 'opencode' ? CHAT_UI.msgForkOcDesc : CHAT_UI.msgForkDesc}
-                      </span>
+                      <span>{CHAT_UI.msgForkDesc}</span>
                     </button>
                   ) : null}
                   {allowedActions.includes('rewindFiles') ? (

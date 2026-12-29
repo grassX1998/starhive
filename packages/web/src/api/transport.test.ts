@@ -68,7 +68,7 @@ describe('ApiTransport forward-compatible response parsing', () => {
         agents: [],
         engines: {
           codex: { enabled: true, futureEngineFlag: true },
-          opencode: { enabled: true },
+          dsh: { enabled: true },
         },
         deviceOverrides: {},
       },
@@ -139,7 +139,7 @@ describe('ApiTransport forward-compatible response parsing', () => {
         skills: [],
         mcp: [],
         agents: [],
-        engines: { codex: { enabled: true }, opencode: { enabled: true } },
+        engines: { codex: { enabled: true }, dsh: { enabled: true } },
         deviceOverrides: {},
       },
       secrets: { 'model.key': { set: true, value: 'PLAINTEXT-LEAK' } },

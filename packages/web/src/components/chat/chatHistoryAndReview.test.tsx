@@ -243,8 +243,8 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     let state = createChatState({
       deviceId: 'd-1',
       chatId: 'abc123def456',
-      engine: 'opencode',
-      mode: 'build',
+      engine: 'codex',
+      mode: 'auto',
     })
     state = chatReducer(state, {
       type: 'event',
@@ -375,9 +375,9 @@ describe('chat.v3 第三批：排队项 replace、主动压缩、MCP 控制与�
     render(
       <ChatComposer
         {...makeComposerProps(catalog, {
-          engine: 'opencode',
-          mode: 'build',
-          modes: ['build', 'plan'],
+          engine: 'codex',
+          mode: 'auto',
+          modes: ['read-only', 'auto', 'full-access'],
           busy: true,
           features: features('queue', 'queueCancel', 'steer', 'compact', 'usage'),
           usage: {

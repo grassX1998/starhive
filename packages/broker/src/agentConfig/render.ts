@@ -16,7 +16,6 @@ import {
   codexBrokerPlugin,
   dshBrokerPlugin,
   getBrokerAgentPlugin,
-  opencodeBrokerPlugin,
   providerEnvKey,
   resolveEngineProvider,
   secretEnvName,
@@ -74,10 +73,6 @@ export function renderSystemInstructions(
 
 export function renderCodex(context: RenderContext): RenderedEngine {
   return codexBrokerPlugin.renderConfig!(context)
-}
-
-export function renderOpencode(context: RenderContext): RenderedEngine {
-  return opencodeBrokerPlugin.renderConfig!(context)
 }
 
 export function renderAgy(context: RenderContext): RenderedEngine {

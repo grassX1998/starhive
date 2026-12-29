@@ -310,7 +310,7 @@ describe('ChatComposer', () => {
     expect(props.onSetMode).toHaveBeenCalledWith('plan')
   })
 
-  it('模式选择按引擎列出原生模式（含 OpenCode Orchestrator）', () => {
+  it('模式选择按引擎列出原生模式', () => {
     const props = renderComposer({ engine: 'codex', mode: 'full-access', modes: ['read-only', 'auto', 'full-access'] })
     const btn = screen.getByRole('button', { name: CHAT_UI.modeLabel })
     expect(btn).toHaveTextContent('完全访问')
@@ -321,23 +321,6 @@ describe('ChatComposer', () => {
     expect(screen.getByRole('menuitemradio', { name: /完全访问/ })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(autoItem)
     expect(props.onSetMode).toHaveBeenCalledWith('auto')
-  })
-
-  it('OpenCode 模式弹出菜单支持 Orchestrator / 构建 / 规划', () => {
-    const props = renderComposer({
-      engine: 'opencode',
-      mode: 'orchestrator',
-      modes: ['orchestrator', 'build', 'plan'],
-    })
-    const btn = screen.getByRole('button', { name: CHAT_UI.modeLabel })
-    expect(btn).toHaveTextContent('Orchestrator')
-    fireEvent.click(btn)
-    expect(screen.getByRole('menuitemradio', { name: /Orchestrator/ })).toHaveAttribute('aria-checked', 'true')
-    const buildItem = screen.getByRole('menuitemradio', { name: /构建/ })
-    expect(buildItem).toBeInTheDocument()
-    expect(screen.getByRole('menuitemradio', { name: /规划/ })).toBeInTheDocument()
-    fireEvent.click(buildItem)
-    expect(props.onSetMode).toHaveBeenCalledWith('build')
   })
 
   it('生成中显示停止按钮，模式选择禁用', () => {
@@ -725,4 +708,59 @@ describe('ChatView / MessageList', () => {
     expect(container.querySelectorAll('time.cmsg-time')).toHaveLength(0)
     expect(screen.getByText('读取 2 个文件')).toBeInTheDocument()
   })
+
+  it.each(['opencode', 'omo'] as const)(
+    '已下线引擎（%s）历史对话保持只读可浏览，隐藏输入区并展示下线提示',
+    retiredEngine => {
+      const state = createChatState({
+        deviceId: 'd-1',
+        chatId: `retired-${retiredEngine}`,
+        engine: 'codex',
+        mode: 'auto',
+        summary: {
+          chatId: `retired-${retiredEngine}`,
+          engine: 'codex',
+          retiredEngine,
+          cwd: '/repo/starhive',
+          mode: 'auto',
+          title: `历史 ${retiredEngine} 会话`,
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-11-25T10:00:00.000Z',
+          updatedAt: '2026-11-25T11:00:00.000Z',
+          lastSeq: 2,
+        },
+      })
+      state.items = [
+        { kind: 'user', id: 'u-1', text: '请排查构建失败原因' },
+        { kind: 'assistant', id: 'a-1', text: '已定位到依赖版本冲突。', draft: false },
+      ]
+
+      const { container } = render(
+        <ChatView
+          state={state}
+          connectionOpen
+          deviceOnline
+          synced
+          attachments={[]}
+          submittingApproval={null}
+          onAttach={vi.fn()}
+          onRemoveAttachment={vi.fn()}
+          onSend={vi.fn()}
+          onInterrupt={vi.fn()}
+          onDecide={vi.fn()}
+          onSetMode={vi.fn()}
+          onOpenDiff={vi.fn()}
+        />,
+      )
+
+      expect(screen.getByText('请排查构建失败原因')).toBeInTheDocument()
+      expect(screen.getByText('已定位到依赖版本冲突。')).toBeInTheDocument()
+      expect(container.querySelector('textarea')).toBeNull()
+      expect(screen.queryByRole('button', { name: CHAT_UI.send })).toBeNull()
+      const notice = screen.getByRole('status')
+      expect(notice.textContent).toContain('已下线')
+      expect(notice.textContent).toContain(retiredEngine)
+    },
+  )
 })

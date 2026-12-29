@@ -9,7 +9,13 @@ import {
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { chatAttachmentSchema } from './attachments.js'
-import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
+import {
+  ENGINE_NAMES,
+  engineNameSchema,
+  retiredEngineNameSchema,
+  type EngineName,
+  type RetiredEngineName,
+} from '../engines.js'
 import { flowStagingDraftSchema } from '../flow.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
@@ -59,24 +65,15 @@ export type ChatEngine = EngineName
  *   `auto` = `on-request` + `workspace-write`
  *   `full-access` = `never` + `danger-full-access`
  *   approvalsReviewer 固定 `user`。
- * - opencode：OpenCode 原生 primary agent。
- * - agy：ACP `session/set_mode` 原生同名（A6）；`auto` 需要 OS 终端沙箱，不公布。
- *   `bypassPermissions` 是适配层模式：引擎无原生对应，不发 `session/set_mode`，
- *   由适配器对 `session/request_permission` 直接回 allow（等价 CLI
- *   `--dangerously-skip-permissions` 的"自动批准全部工具权限请求"）。
  * - dsh：`@deepseek-ai/dsh-acp` 未实现 `session/set_mode`，仅支持 `default`（逐项弹窗确认）
  *   与 `bypassPermissions`（适配层自动放行 `session/request_permission`，默认），不发模式 RPC。
  *
- * 默认值：Codex `full-access`、OpenCode `build`、agy `bypassPermissions`、dsh `bypassPermissions`、omo `full-access`。
+ * 默认值：Codex `full-access`、agy `bypassPermissions`、dsh `bypassPermissions`。
  */
 export const CHAT_ENGINE_MODES = {
   codex: {
     modes: ['read-only', 'auto', 'full-access'],
     default: 'full-access',
-  },
-  opencode: {
-    modes: ['orchestrator', 'build', 'plan'],
-    default: 'build',
   },
   agy: {
     modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
@@ -85,10 +82,6 @@ export const CHAT_ENGINE_MODES = {
   dsh: {
     modes: ['default', 'bypassPermissions'],
     default: 'bypassPermissions',
-  },
-  omo: {
-    modes: ['read-only', 'auto', 'full-access'],
-    default: 'full-access',
   },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
@@ -461,6 +454,8 @@ const chatSummaryObjectSchema = z
   .object({
     chatId: chatIdSchema,
     engine: chatEngineSchema,
+    /** 3 天滚动升级窗口：历史已下线引擎（opencode / omo）标记，前端据此以只读态展示并禁用输入。 */
+    retiredEngine: retiredEngineNameSchema.optional(),
     cwd: filePathSchema,
     mode: chatModeSchema,
     title: z.string().max(200).optional(),

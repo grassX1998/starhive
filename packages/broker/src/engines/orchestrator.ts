@@ -46,10 +46,8 @@ export function deviceEnginePolicyConfigKey(deviceId: string): string {
 function missingEngines(): EngineStatusMap {
   return {
     codex: { status: 'missing' },
-    opencode: { status: 'missing' },
     agy: { status: 'missing' },
     dsh: { status: 'missing' },
-    omo: { status: 'missing' },
   }
 }
 

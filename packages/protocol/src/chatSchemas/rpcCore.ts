@@ -202,7 +202,6 @@ export const chatCatalogModelSchema = z
     note: z.string().max(2000).optional(),
     thinking: z.boolean().optional(),
     efforts: z.array(nonEmptyStringSchema.max(64)).max(16).optional(),
-    variants: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
     contextWindow: z.number().int().positive().optional(),
     default: z.boolean().optional(),
   })

@@ -23,7 +23,7 @@ describe('projectHostMetaDevice / buildBotUiHostMeta', () => {
       linkMode: 'direct',
       engines: {
         codex: { status: 'ready', activeVersion: '0.1.0' },
-        opencode: { status: 'missing' },
+        dsh: { status: 'missing' },
       },
       metrics: {
         cpuLoad: { load1: 0.7, load5: 0.5, load15: 0.4 },
@@ -49,7 +49,7 @@ describe('projectHostMetaDevice / buildBotUiHostMeta', () => {
       tailnet: { ip: '100.64.0.9', dnsName: 'gpu-node.ts.net', online: true },
       engines: {
         codex: { status: 'ready', activeVersion: '0.1.0' },
-        opencode: { status: 'missing' },
+        dsh: { status: 'missing' },
       },
       linkMode: 'direct',
       metrics: dev.metrics,

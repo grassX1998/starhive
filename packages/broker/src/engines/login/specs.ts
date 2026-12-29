@@ -43,31 +43,6 @@ export function resolveLoginSpec(
         completeViaAuthProbe: false,
       }
     }
-    case 'opencode': {
-      const method: EngineLoginMethod = requestedMethod === 'openai' ? 'openai' : 'opencode'
-      if (method === 'openai') {
-        return {
-          method,
-          args: ['auth', 'login', 'openai'],
-          needsInput: true,
-          inputHint: '粘贴浏览器跳转后的 http://127.0.0.1:... 回调链接',
-          initialMessage: '正在启动 OpenCode (ChatGPT / OpenAI) 网页登录…',
-          awaitingMessage:
-            '请在网页完成授权；如浏览器无法直连目标设备，请复制跳转后的回调链接粘贴到下方',
-          preferPtyUrl: false,
-          completeViaAuthProbe: false,
-        }
-      }
-      return {
-        method,
-        args: ['auth', 'login', 'opencode'],
-        needsInput: false,
-        initialMessage: '正在启动 OpenCode 账号网页登录…',
-        awaitingMessage: '请打开下方网页确认授权码，完成后此处会自动检测登录成功',
-        preferPtyUrl: false,
-        completeViaAuthProbe: false,
-      }
-    }
     case 'agy':
       return {
         method: 'google',
@@ -89,44 +64,20 @@ export function resolveLoginSpec(
         preferPtyUrl: false,
         completeViaAuthProbe: true,
       }
-    case 'omo':
-      return {
-        method: requestedMethod ?? 'device',
-        args: ['login', '--device', '--no-browser'],
-        needsInput: false,
-        initialMessage: '正在向 OmO 申请设备登录码…',
-        awaitingMessage: '请打开下方网页并输入一次性设备验证码，完成后此处会自动检测登录成功',
-        preferPtyUrl: true,
-        completeViaAuthProbe: false,
-      }
   }
 }
 
 export function shouldAutoSendEnter(
   engine: EngineName,
-  method: EngineLoginMethod,
+  _method: EngineLoginMethod,
   plainOutput: string,
 ): boolean {
-  return (
-    (engine === 'agy' && /Select login method|1\.\s*Google OAuth/i.test(plainOutput)) ||
-    (engine === 'opencode' &&
-      method === 'opencode' &&
-      /Select login method/i.test(plainOutput) &&
-      /OpenCode account/i.test(plainOutput)) ||
-    (engine === 'opencode' &&
-      method === 'openai' &&
-      /Select login method/i.test(plainOutput) &&
-      /Sign in with ChatGPT/i.test(plainOutput))
-  )
+  return engine === 'agy' && /Select login method|1\.\s*Google OAuth/i.test(plainOutput)
 }
 
 export function needsDeviceCodeBeforeReady(
   engine: EngineName,
   method: EngineLoginMethod,
 ): boolean {
-  return (
-    (engine === 'codex' && method === 'device') ||
-    (engine === 'opencode' && method === 'opencode') ||
-    (engine === 'omo' && method === 'device')
-  )
+  return engine === 'codex' && method === 'device'
 }

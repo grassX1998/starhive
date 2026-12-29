@@ -54,7 +54,6 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
     },
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
       dsh: { enabled: true },
     },
     skills: [
@@ -66,7 +65,6 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
         files: [],
         engines: {
           codex: { enabled: false },
-          opencode: { enabled: false },
           dsh: { enabled: true },
         },
         env: {

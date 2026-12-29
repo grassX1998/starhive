@@ -20,7 +20,7 @@ export const STARHIVE_PLAN_SKILL: SystemSkillDefinition = {
 
 ## 2. 无原生目录（或普通模式）时写入会话共享计划目录
 
-OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方案或拆解执行计划时，统一写入本会话专属的环境变量目录：
+Codex、DSH，以及未处于原生 Plan 模式的对话，在需要定方案或拆解执行计划时，统一写入本会话专属的环境变量目录：
 
 - 目录：\`$STARHIVE_PLAN_DIR\`（与当前会话一对一绑定，随会话清理）
 - 主方案 / 设计文档：\`$STARHIVE_PLAN_FILE\`（即 \`$STARHIVE_PLAN_DIR/plan.md\`；如有多份文档，可按主题新建 \`$STARHIVE_PLAN_DIR/<topic>.md\`）
@@ -137,7 +137,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 ## 2. 安全交付步骤（禁止索要令牌，禁止轮询等待 CI）
 
 \`autopilot\` 模式下直接执行，\`prompt\` 模式下待用户确认后按顺序执行：
-1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <codex|opencode|agy|dsh|omo>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
+1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <codex|agy|dsh>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
 3. 创建 PR 并写入托管策略（\`autopilot\` 自动继承；外部触发命中高危路径或体量超限时降级 Draft；多行描述推荐 \`--body-file <path|->\`）：

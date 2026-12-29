@@ -37,14 +37,8 @@ function methodOptionsFor(engine: EngineName): readonly LoginMethodOption[] {
         { value: 'device', label: '设备码网页登录（推荐）' },
         { value: 'browser', label: '浏览器回调登录' },
       ]
-    case 'opencode':
-      return [
-        { value: 'opencode', label: 'OpenCode 账号' },
-        { value: 'openai', label: 'ChatGPT / OpenAI' },
-      ]
     case 'agy':
     case 'dsh':
-    case 'omo':
       return []
   }
 }
@@ -53,12 +47,9 @@ function defaultMethodFor(engine: EngineName): EngineLoginMethod {
   switch (engine) {
     case 'codex':
       return 'device'
-    case 'opencode':
-      return 'opencode'
     case 'agy':
       return 'google'
     case 'dsh':
-    case 'omo':
       return 'browser'
   }
 }

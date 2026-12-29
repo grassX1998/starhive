@@ -162,23 +162,23 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
   it('热更新安装动态 lockEntry 时通过 retain 保护旧版本，失败时保留旧 activeVersion', async () => {
     const root = await tempDir()
     const v1 = await makeTarball({
-      'package/bin/opencode': { content: '#!/bin/sh\necho 2.4.2\n', mode: 0o755 },
+      'package/bin/codex': { content: '#!/bin/sh\necho 2.4.2\n', mode: 0o755 },
     })
     const v2 = await makeTarball({
-      'package/bin/opencode': { content: '#!/bin/sh\necho 2.5.0\n', mode: 0o755 },
+      'package/bin/codex': { content: '#!/bin/sh\necho 2.5.0\n', mode: 0o755 },
     })
     const { baseUrl } = await serveTarballs({
-      '/opencode-2.4.2.tgz': v1.tgz,
-      '/opencode-2.5.0.tgz': v2.tgz,
+      '/codex-2.4.2.tgz': v1.tgz,
+      '/codex-2.5.0.tgz': v2.tgz,
     })
 
     const lock = {
-      opencode: {
+      codex: {
         'linux-x64': {
           version: '2.4.2',
-          tarballUrl: `${baseUrl}/opencode-2.4.2.tgz`,
+          tarballUrl: `${baseUrl}/codex-2.4.2.tgz`,
           integrity: v1.integrity,
-          bin: 'package/bin/opencode',
+          bin: 'package/bin/codex',
           unpackedSize: v1.unpackedSize,
         },
       },
@@ -192,42 +192,42 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       logger: silentLogger,
     })
 
-    await manager.ensure('opencode', '2.4.2')
+    await manager.ensure('codex', '2.4.2')
     await manager.waitForIdle()
-    manager.retain('opencode', '2.4.2')
+    manager.retain('codex', '2.4.2')
 
     // 坏摘要升级失败：保留旧 activeVersion
     const badEntry: EngineLockEntry = {
       version: '2.5.0',
-      tarballUrl: `${baseUrl}/opencode-2.5.0.tgz`,
+      tarballUrl: `${baseUrl}/codex-2.5.0.tgz`,
       integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}`,
-      bin: 'package/bin/opencode',
+      bin: 'package/bin/codex',
       unpackedSize: v2.unpackedSize,
     }
-    await manager.ensure('opencode', '2.5.0', badEntry)
+    await manager.ensure('codex', '2.5.0', badEntry)
     await manager.waitForIdle()
-    expect(manager.statusOf('opencode')).toMatchObject({
+    expect(manager.statusOf('codex')).toMatchObject({
       status: 'failed',
       activeVersion: '2.4.2',
       targetVersion: '2.5.0',
     })
-    expect(manager.installed('opencode')?.version).toBe('2.4.2')
+    expect(manager.installed('codex')?.version).toBe('2.4.2')
 
     // 正确摘要升级成功，且旧版本受 retain 保护暂不被 gc 删除
     const goodEntry: EngineLockEntry = {
       ...badEntry,
       integrity: v2.integrity,
     }
-    await manager.ensure('opencode', '2.5.0', goodEntry)
+    await manager.ensure('codex', '2.5.0', goodEntry)
     await manager.waitForIdle()
-    expect(manager.statusOf('opencode')).toEqual({ status: 'ready', activeVersion: '2.5.0' })
-    expect(manager.installed('opencode')?.version).toBe('2.5.0')
-    expect((await stat(join(root, 'engines', 'opencode', '2.4.2'))).isDirectory()).toBe(true)
+    expect(manager.statusOf('codex')).toEqual({ status: 'ready', activeVersion: '2.5.0' })
+    expect(manager.installed('codex')?.version).toBe('2.5.0')
+    expect((await stat(join(root, 'engines', 'codex', '2.4.2'))).isDirectory()).toBe(true)
 
     // 释放 retain 并重跑 gc 后，非锁定旧版本可被清理（2.4.2 在 lock 中保留，验证 2.5.0 仍存在）
-    manager.release('opencode', '2.4.2')
+    manager.release('codex', '2.4.2')
     await manager.gc()
-    expect((await stat(join(root, 'engines', 'opencode', '2.5.0'))).isDirectory()).toBe(true)
+    expect((await stat(join(root, 'engines', 'codex', '2.5.0'))).isDirectory()).toBe(true)
   })
 
   it('严格校验非测试模式下的 URL 白名单、版本号与 bin 路径，并合并登录态', async () => {
@@ -409,20 +409,20 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
 
   it('支持 sha256- SRI 校验与非 .exe POSIX 单文件原生二进制（chmod 0o755）', async () => {
     const root = await tempDir()
-    const payload = Buffer.from('#!/bin/sh\necho "omo 5.1.193"\n', 'utf8')
+    const payload = Buffer.from('#!/bin/sh\necho "agy 5.1.193"\n', 'utf8')
     const sha256Sri = `sha256-${createHash('sha256').update(payload).digest('base64')}`
 
     const { baseUrl } = await serveTarballs({
-      '/omo-linux-x64': payload,
+      '/agy-linux-x64': payload,
     })
 
     const lock = {
-      omo: {
+      agy: {
         'linux-x64': {
           version: '5.1.193',
-          tarballUrl: `${baseUrl}/omo-linux-x64`,
+          tarballUrl: `${baseUrl}/agy-linux-x64`,
           integrity: sha256Sri,
-          bin: 'omo',
+          bin: 'agy',
           unpackedSize: payload.byteLength,
         },
       },
@@ -436,12 +436,12 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       logger: silentLogger,
     })
 
-    await manager.ensure('omo', '5.1.193')
+    await manager.ensure('agy', '5.1.193')
     await manager.waitForIdle()
-    expect(manager.statusOf('omo')).toEqual({ status: 'ready', activeVersion: '5.1.193' })
-    const installed = manager.installed('omo')
+    expect(manager.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '5.1.193' })
+    const installed = manager.installed('agy')
     expect(installed?.version).toBe('5.1.193')
-    expect(installed?.binPath.endsWith('/omo')).toBe(true)
+    expect(installed?.binPath.endsWith('/agy')).toBe(true)
     expect(await isExecutable(installed!.binPath)).toBe(true)
   })
 

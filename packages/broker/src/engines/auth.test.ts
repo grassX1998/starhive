@@ -32,10 +32,8 @@ describe('probeLocalEngineAuth', () => {
     const all = await probeAllLocalEngineAuth(home, {})
     expect(all).toEqual({
       codex: { loggedIn: false },
-      opencode: { loggedIn: false },
       agy: { loggedIn: false },
       dsh: { loggedIn: false },
-      omo: { loggedIn: false },
     })
   })
 
@@ -72,28 +70,6 @@ describe('probeLocalEngineAuth', () => {
       source: 'host-auth-json',
     })
     expect(JSON.stringify(apiKeyStatus)).not.toContain('sk-openai-secret')
-  })
-
-  it('OpenCode 优先读取 XDG_DATA_HOME 再回退 ~/.local/share，仅返回 provider 名称', async () => {
-    const home = await tempHome()
-    const xdg = join(home, 'custom-xdg')
-    await mkdir(join(xdg, 'opencode'), { recursive: true })
-    await writeFile(
-      join(xdg, 'opencode', 'auth.json'),
-      JSON.stringify({
-        anthropic: { type: 'oauth', access: 'SECRET-OPENCODE-ACCESS' },
-        openai: { type: 'api', key: 'SECRET-OPENCODE-KEY' },
-      }),
-    )
-
-    const status = await probeLocalEngineAuth(home, 'opencode', { XDG_DATA_HOME: xdg })
-    expect(status).toEqual({
-      loggedIn: true,
-      account: 'anthropic, openai',
-      source: 'host-auth-json',
-    })
-    expect(JSON.stringify(status)).not.toContain('SECRET-OPENCODE-ACCESS')
-    expect(JSON.stringify(status)).not.toContain('SECRET-OPENCODE-KEY')
   })
 
   it('Antigravity 检测 ~/.gemini oauth 与活跃账号', async () => {

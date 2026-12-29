@@ -13,7 +13,7 @@ import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { prepareChatAttachments } from '../attachments.js'
 import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { ensureChatDir, ensureOpencodeFamilyDir, removeChatFiles, writeChatMeta, type ChatMeta } from '../log.js'
+import { ensureChatDir, removeChatFiles, writeChatMeta, type ChatMeta } from '../log.js'
 import { createCopyWorkspace, removeCopyWorkspace, saveCopyBaseManifest } from '../storage/copyWorkspace.js'
 import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, DEFAULT_PENDING_META_GRACE_MS, releaseInplaceLease } from '../storage/workspaceLease.js'
@@ -430,10 +430,8 @@ export function createTaskOpHandlers(
             (input.cronScout === true && input.cronActionMode !== 'task'
               ? 'on_idle_grace'
               : deriveDefaultRecyclePolicy(effectiveIntent)),
-          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
         if (resolvedMode === 'inplace' && !effectiveReadonly) {
           await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
             logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)

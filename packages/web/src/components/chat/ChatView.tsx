@@ -176,7 +176,9 @@ export interface ChatViewProps {
 export function ChatView(props: ChatViewProps): ReactNode {
   const { state } = props
   const v3 = props.v3 === true
-  const closedChat = state.summary?.closedAt !== undefined
+  const retiredEngine = state.summary?.retiredEngine
+  const closedChat = state.summary?.closedAt !== undefined || retiredEngine !== undefined
+  const readOnlyChat = props.subtaskReadOnly !== undefined || retiredEngine !== undefined
   const features = catalogFeatureSet(props.catalog, v3)
   const listV3 = v3 || closedChat
   const listFeatures = v3 ? features : closedChat ? CLOSED_REPLAY_FEATURES : features
@@ -549,42 +551,35 @@ export function ChatView(props: ChatViewProps): ReactNode {
         {...(props.onOpenChildSession === undefined
           ? {}
           : { onOpenChildSession: props.onOpenChildSession })}
-        canStopTask={
-          v3 &&
-          features.has('stopTask') &&
-          props.subtaskReadOnly === undefined &&
-          props.onStopTask !== undefined
-        }
-        {...(props.stoppingToolIds === undefined
-          ? {}
-          : { stoppingToolIds: props.stoppingToolIds })}
+        canStopTask={v3 && features.has('stopTask') && !readOnlyChat && props.onStopTask !== undefined}
+        {...(props.stoppingToolIds === undefined ? {} : { stoppingToolIds: props.stoppingToolIds })}
         {...(props.onStopTask === undefined ? {} : { onStopTask: props.onStopTask })}
         onFocusTool={focusTool}
         {...(props.onAnswer === undefined ? {} : { onAnswer: props.onAnswer })}
-        {...(props.onCancelQuestion === undefined
-          ? {}
-          : { onCancelQuestion: props.onCancelQuestion })}
-        {...(props.onDecideProposal === undefined
-          ? {}
-          : { onDecideProposal: props.onDecideProposal })}
+        {...(props.onCancelQuestion === undefined ? {} : { onCancelQuestion: props.onCancelQuestion })}
+        {...(props.onDecideProposal === undefined ? {} : { onDecideProposal: props.onDecideProposal })}
         {...(props.onDecidePlan === undefined ? {} : { onDecidePlan: props.onDecidePlan })}
         onDecide={props.onDecide}
         onOpenDiff={props.onOpenDiff}
       />}
       footer={
-        props.subtaskReadOnly !== undefined ? (
+        retiredEngine !== undefined ? (
+          <div className="subtask-ro-bar" role="status" aria-label={`已下线引擎 ${retiredEngine} 只读历史对话`}>
+            <Icon name="info" />
+            <div className="subtask-ro-copy">
+              <strong>该引擎（{retiredEngine}）已下线，历史对话仅支持只读查看</strong>
+              <span className="muted small">可继续浏览历史消息与改动记录；如需继续开发，请使用 Antigravity / Codex / DeepSeek Harness 新建对话。</span>
+            </div>
+          </div>
+        ) : props.subtaskReadOnly !== undefined ? (
           <div className="subtask-ro-bar" role="status" aria-label="严格只读跨项目 Subtask">
             <Icon name="worktree" />
             <div className="subtask-ro-copy">
               <strong>严格只读 Subtask（由 {props.subtaskReadOnly.parentProjectName} 托管）</strong>
-              <span className="muted small">
-                仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。
-              </span>
+              <span className="muted small">仅用于追踪进展与审阅变更；如需调整，请回到父 Task 对话下达指令。</span>
             </div>
             {props.subtaskReadOnly.onOpenParent !== undefined ? (
-              <button type="button" className="btn sm" onClick={props.subtaskReadOnly.onOpenParent}>
-                返回父 Task
-              </button>
+              <button type="button" className="btn sm" onClick={props.subtaskReadOnly.onOpenParent}>返回父 Task</button>
             ) : null}
           </div>
         ) : (

@@ -466,7 +466,6 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         engines: {
           agy: { status: 'ready', activeVersion: '1.0.0' },
           codex: { status: 'missing' },
-          opencode: { status: 'missing' },
           dsh: { status: 'missing' },
         },
         lastSeenAt: '2026-12-02T00:00:00.000Z',
@@ -480,7 +479,6 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
         status: 'online',
         engines: {
           codex: { status: 'ready', activeVersion: '1.0.0' },
-          opencode: { status: 'missing' },
           dsh: { status: 'missing' },
         },
         lastSeenAt: '2026-12-02T00:00:00.000Z',

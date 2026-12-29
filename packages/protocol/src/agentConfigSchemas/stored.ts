@@ -11,6 +11,114 @@ import {
 const MAX_STRIP_PASSES = 32
 const ID_ARRAY_ROOTS = new Set(['providers', 'skills', 'mcp', 'agents', 'skillSources'])
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const RETIRED_ENGINE_KEYS = ['opencode', 'omo'] as const
+const RETIRED_DEVICE_OVERRIDE_KEYS = new Set(['engineAuth:opencode', 'engineAuth:omo'])
+
+function deleteRetiredEngineKeys(obj: unknown): void {
+  if (!isPlainObject(obj)) return
+  for (const key of RETIRED_ENGINE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      delete obj[key]
+    }
+  }
+}
+
+function stripRetiredModelCatalog(catalog: unknown): void {
+  if (!isPlainObject(catalog)) return
+  deleteRetiredEngineKeys(catalog)
+  for (const entries of Object.values(catalog)) {
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries) {
+      if (isPlainObject(entry) && Object.prototype.hasOwnProperty.call(entry, 'variants')) {
+        delete entry['variants']
+      }
+    }
+  }
+}
+
+/**
+ * 3 天滚动升级窗口最小容错：静默剥离存量 config.opencode、opencode/omo 引擎键、
+ * modelEntry.variants 及 deviceOverrides 中的 engineAuth:opencode / engineAuth:omo，
+ * 绝不作为未来未知字段复活写回。
+ */
+function stripRetiredEngineConfigFields(candidate: Record<string, unknown>): void {
+  delete candidate['opencode']
+  deleteRetiredEngineKeys(candidate['engines'])
+  deleteRetiredEngineKeys(candidate['engineAuth'])
+  deleteRetiredEngineKeys(candidate['engineVersions'])
+
+  const autoUpdate = candidate['engineAutoUpdate']
+  if (isPlainObject(autoUpdate)) {
+    deleteRetiredEngineKeys(autoUpdate['byEngine'])
+  }
+
+  const instructions = candidate['instructions']
+  if (isPlainObject(instructions)) {
+    deleteRetiredEngineKeys(instructions['byEngine'])
+  }
+
+  const model = candidate['model']
+  if (isPlainObject(model)) {
+    deleteRetiredEngineKeys(model['defaultModels'])
+    stripRetiredModelCatalog(model['models'])
+  }
+
+  if (Array.isArray(candidate['providers'])) {
+    for (const provider of candidate['providers']) {
+      if (isPlainObject(provider)) {
+        stripRetiredModelCatalog(provider['models'])
+      }
+    }
+  }
+
+  for (const listKey of ['skills', 'mcp', 'agents'] as const) {
+    const list = candidate[listKey]
+    if (!Array.isArray(list)) continue
+    for (const item of list) {
+      if (!isPlainObject(item)) continue
+      deleteRetiredEngineKeys(item['engines'])
+      if (listKey === 'agents') {
+        deleteRetiredEngineKeys(item['modelByEngine'])
+      }
+    }
+  }
+
+  if (Array.isArray(candidate['skillSources'])) {
+    for (const source of candidate['skillSources']) {
+      if (isPlainObject(source)) {
+        deleteRetiredEngineKeys(source['defaultEngines'])
+      }
+    }
+  }
+
+  const builtinSkills = candidate['builtinSkills']
+  if (isPlainObject(builtinSkills)) {
+    for (const setting of Object.values(builtinSkills)) {
+      if (isPlainObject(setting)) {
+        deleteRetiredEngineKeys(setting['engines'])
+      }
+    }
+  }
+
+  const overridesRoot = candidate['deviceOverrides']
+  if (isPlainObject(overridesRoot)) {
+    for (const rawMap of Object.values(overridesRoot)) {
+      if (!isPlainObject(rawMap)) continue
+      for (const itemKey of Object.keys(rawMap)) {
+        if (RETIRED_DEVICE_OVERRIDE_KEYS.has(itemKey)) {
+          delete rawMap[itemKey]
+          continue
+        }
+        const rawOverride = rawMap[itemKey]
+        if (!isPlainObject(rawOverride) || !isPlainObject(rawOverride['fields'])) continue
+        const fields = rawOverride['fields']
+        deleteRetiredEngineKeys(fields['engines'])
+        deleteRetiredEngineKeys(fields['defaultModels'])
+        deleteRetiredEngineKeys(fields['modelByEngine'])
+      }
+    }
+  }
+}
 
 interface PreservedUnknownField {
   readonly path: ReadonlyArray<string | number>
@@ -164,6 +272,7 @@ function parseAndCollectUnknown(
   }
 
   const candidate = structuredClone(raw) as Record<string, unknown>
+  stripRetiredEngineConfigFields(candidate)
   const stripped: PreservedUnknownField[] = []
   stripUnknownDeviceOverrides(candidate, stripped)
 

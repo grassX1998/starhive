@@ -75,7 +75,6 @@ function extractFrontendRoutes(): Array<{ file: string; method: string; rawPath:
 function makeEngineStatusMap(): EngineStatusMap {
   return {
     codex: { status: 'ready', activeVersion: ENGINE_LOCK.codex['linux-x64'].version },
-    opencode: { status: 'missing' },
     agy: { status: 'ready', activeVersion: ENGINE_LOCK.agy['linux-x64'].version },
   }
 }
@@ -110,7 +109,6 @@ function makeAgentConfig(): AgentConfig {
     agents: [],
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     deviceOverrides: {},
   }

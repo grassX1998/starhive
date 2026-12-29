@@ -61,7 +61,6 @@ export const modelEntrySchema = z
   .object({
     id: nonEmptyStringSchema.max(200),
     label: z.string().max(200).optional(),
-    variants: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
     efforts: z.array(nonEmptyStringSchema.max(64)).max(16).optional(),
     thinking: z.boolean().optional(),
     contextWindow: z.number().int().positive().optional(),
@@ -76,9 +75,7 @@ export type ModelEntry = z.infer<typeof modelEntrySchema>
 export const modelCatalogSchema = z
   .object({
     codex: z.array(modelEntrySchema).max(256).optional(),
-    opencode: z.array(modelEntrySchema).max(256).optional(),
     dsh: z.array(modelEntrySchema).max(256).optional(),
-    omo: z.array(modelEntrySchema).max(256).optional(),
   })
   .strict()
 
@@ -131,9 +128,7 @@ export type EngineAuthConfig = z.infer<typeof engineAuthConfigSchema>
 export const engineAuthMapSchema = z
   .object({
     codex: engineAuthConfigSchema.optional(),
-    opencode: engineAuthConfigSchema.optional(),
     dsh: engineAuthConfigSchema.optional(),
-    omo: engineAuthConfigSchema.optional(),
   })
   .strict()
 
@@ -159,10 +154,8 @@ export type EngineVersionTarget = z.infer<typeof engineVersionTargetSchema>
 export const engineVersionTargetMapSchema = z
   .object({
     codex: engineVersionTargetSchema.optional(),
-    opencode: engineVersionTargetSchema.optional(),
     agy: engineVersionTargetSchema.optional(),
     dsh: engineVersionTargetSchema.optional(),
-    omo: engineVersionTargetSchema.optional(),
   })
   .strict()
 
@@ -196,10 +189,8 @@ export const instructionsObjectSchema = z
     byEngine: z
       .object({
         codex: engineAppendSchema.optional(),
-        opencode: engineAppendSchema.optional(),
         agy: engineAppendSchema.optional(),
         dsh: engineAppendSchema.optional(),
-        omo: engineAppendSchema.optional(),
       })
       .strict()
       .optional(),
@@ -344,8 +335,8 @@ export const builtinSkillEngineSettingSchema = z.object({ enabled: z.boolean() }
 
 export const builtinSkillEnginesMapSchema = z.object({
   codex: builtinSkillEngineSettingSchema.optional(),
-  opencode: builtinSkillEngineSettingSchema.optional(), agy: builtinSkillEngineSettingSchema.optional(),
-  dsh: builtinSkillEngineSettingSchema.optional(), omo: builtinSkillEngineSettingSchema.optional(),
+  agy: builtinSkillEngineSettingSchema.optional(),
+  dsh: builtinSkillEngineSettingSchema.optional(),
 }).strict()
 
 export const builtinSkillSettingSchema = z
@@ -361,8 +352,9 @@ export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
 export const effectiveBuiltinSkillSchema = z.object({
   enabled: z.boolean(),
   engines: z.object({
-    codex: z.boolean().optional(), opencode: z.boolean().optional(),
-    agy: z.boolean().optional(), dsh: z.boolean().optional(), omo: z.boolean().optional(),
+    codex: z.boolean().optional(),
+    agy: z.boolean().optional(),
+    dsh: z.boolean().optional(),
   }).strict(),
 }).strict()
 
@@ -391,10 +383,8 @@ export const engineAutoUpdateConfigSchema = z
     byEngine: z
       .object({
         codex: engineAutoUpdateEngineSchema.optional(),
-        opencode: engineAutoUpdateEngineSchema.optional(),
         agy: engineAutoUpdateEngineSchema.optional(),
         dsh: engineAutoUpdateEngineSchema.optional(),
-        omo: engineAutoUpdateEngineSchema.optional(),
       })
       .strict()
       .optional(),
@@ -508,64 +498,6 @@ export const effectiveSystemEnginesSchema = z
 
 export type EffectiveSystemEngines = z.infer<typeof effectiveSystemEnginesSchema>
 
-/** oh-my-opencode-slim 单角色附加选项（skills/mcps 白名单、只读禁编辑、orchestrator 提示）。 */
-export const opencodeOmoAgentOverrideSchema = z
-  .object({
-    skills: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
-    mcps: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
-    editDeny: z.boolean().optional(),
-    orchestratorPrompt: z.string().max(4000).optional(),
-  })
-  .strict()
-
-export type OpencodeOmoAgentOverride = z.infer<typeof opencodeOmoAgentOverrideSchema>
-
-/** OpenCode oh-my-opencode-slim 插件配置。 */
-export const opencodeOmoSlimConfigSchema = z
-  .object({
-    enabled: z.boolean(),
-    version: nonEmptyStringSchema.max(64).optional(),
-    orchestratorAppend: agentTextSchema.optional(),
-    disabledAgents: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
-    orchestratorMcps: z.array(nonEmptyStringSchema.max(128)).max(64).optional(),
-    agentOverrides: z.record(nonEmptyStringSchema.max(128), opencodeOmoAgentOverrideSchema).optional(),
-  })
-  .strict()
-
-export type OpencodeOmoSlimConfig = z.infer<typeof opencodeOmoSlimConfigSchema>
-
-/** OpenCode @tarquinen/opencode-dcp 动态上下文裁剪插件配置。 */
-export const opencodeDcpConfigSchema = z
-  .object({
-    enabled: z.boolean(),
-    version: nonEmptyStringSchema.max(64).optional(),
-    allowSubAgents: z.boolean().optional(),
-    minContextLimit: z.number().int().positive().max(10_000_000).optional(),
-    maxContextLimit: z.number().int().positive().max(10_000_000).optional(),
-  })
-  .strict()
-
-export type OpencodeDcpConfig = z.infer<typeof opencodeDcpConfigSchema>
-
-/** OpenCode 权限策略：auto 默认给所有 agent 写入 `"*": "allow"`（显式 deny 保持不变）；ask 保留默认询问。 */
-export const OPENCODE_PERMISSION_MODES = ['auto', 'ask'] as const
-
-export const opencodePermissionModeSchema = z.enum(OPENCODE_PERMISSION_MODES)
-
-export type OpencodePermissionMode = z.infer<typeof opencodePermissionModeSchema>
-
-/** OpenCode 引擎扩展配置（small_model、权限模式、oh-my-opencode-slim、opencode-dcp）。 */
-export const opencodePluginConfigSchema = z
-  .object({
-    smallModel: nonEmptyStringSchema.max(128).optional(),
-    permissionMode: opencodePermissionModeSchema.optional(),
-    omoSlim: opencodeOmoSlimConfigSchema.optional(),
-    dcp: opencodeDcpConfigSchema.optional(),
-  })
-  .strict()
-
-export type OpencodePluginConfig = z.infer<typeof opencodePluginConfigSchema>
-
 /** agentConfig.v7：Host Agent 全局默认模型配置（各 Host Agent 未显式选择模型时默认走此路由）。 */
 export const hostAgentDefaultModelSchema = z
   .object({
@@ -599,11 +531,10 @@ const agentConfigObjectSchema = z
     deviceOverrides: deviceOverridesSchema,
     /** engines.v2：系统引擎开关；未协商的 Web GET 时投影掉、PUT 时从磁盘保留（A3）。 */
     systemEngines: systemEnginesConfigSchema.optional(),
-    /** agentConfig.v3：多 Provider 列表、按引擎接入方式、动态版本目标与 OpenCode 插件配置。 */
+    /** agentConfig.v3：多 Provider 列表、按引擎接入方式与动态版本目标。 */
     providers: z.array(providerConfigSchema).max(32).optional(),
     engineAuth: engineAuthMapSchema.optional(),
     engineVersions: engineVersionTargetMapSchema.optional(),
-    opencode: opencodePluginConfigSchema.optional(),
     /** agentConfig.v4：内置 Skills 启停与按插件开关、Agent 版本自动热更新策略。 */
     builtinSkills: builtinSkillsConfigSchema.optional(),
     engineAutoUpdate: engineAutoUpdateConfigSchema.optional(),

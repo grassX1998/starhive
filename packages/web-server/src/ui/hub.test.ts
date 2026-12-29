@@ -53,7 +53,7 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     version: '0.24.0',
     lastSeenAt: null,
     caps: ['fs', 'git', 'chat'],
-    tools: { codex: true, opencode: true, agy: true },
+    tools: { codex: true, agy: true },
   }
   return {
     selfDeviceId: 'dev-1',

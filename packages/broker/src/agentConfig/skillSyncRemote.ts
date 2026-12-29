@@ -334,7 +334,6 @@ export function collectConfigBlobSha256s(config: AgentConfig): string[] {
     for (const file of skill.files) hashes.add(file.sha256)
   }
   for (const agent of config.agents) visitText(agent.prompt)
-  visitText(config.opencode?.omoSlim?.orchestratorAppend)
   for (const deviceMap of Object.values(config.deviceOverrides)) {
     for (const override of Object.values(deviceMap)) {
       if (override.fields === undefined) continue
@@ -373,7 +372,6 @@ export function buildReadOnlyFetchSource(body: AgentConfigFetchSkillSourceBody):
         : {}),
     defaultEngines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
   }
 }

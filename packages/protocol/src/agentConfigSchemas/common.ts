@@ -62,11 +62,9 @@ export const RESERVED_SKILL_ENV_PREFIXES = [
   'LC_',
   'ANTHROPIC_',
   'CODEX_',
-  'OPENCODE_',
   'GEMINI_',
   'AGY_',
   'DSH_',
-  'OMO_',
   'STARHIVE_',
   'NODE_',
 ] as const
@@ -156,10 +154,8 @@ export type EngineUse = z.infer<typeof engineUseSchema>
 const engineUseMapObjectSchema = z
   .object({
     codex: engineUseSchema,
-    opencode: engineUseSchema,
     agy: engineUseSchema.optional(),
     dsh: engineUseSchema.optional(),
-    omo: engineUseSchema.optional(),
   })
   .strict()
 
@@ -173,10 +169,8 @@ export const engineUsePatchSchema = engineUseSchema.partial()
 export const engineUseMapPatchSchema = z
   .object({
     codex: engineUsePatchSchema.optional(),
-    opencode: engineUsePatchSchema.optional(),
     agy: engineUsePatchSchema.optional(),
     dsh: engineUsePatchSchema.optional(),
-    omo: engineUsePatchSchema.optional(),
   })
   .strict()
 

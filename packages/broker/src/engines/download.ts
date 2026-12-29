@@ -20,7 +20,6 @@ const ALLOWED_REDIRECT_HOSTS = new Set([
   'github.com',
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
-  'get.omo.dev',
 ])
 
 export interface EngineDownloadOptions {

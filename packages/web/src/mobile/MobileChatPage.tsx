@@ -480,7 +480,11 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         </div>
       ) : null}
 
-      {readOnlySubtask ? (
+      {props.summary.retiredEngine !== undefined ? (
+        <div className="m-composer muted small" role="status" data-testid="mobile-retired-engine-readonly-banner" style={{ justifyContent: 'center', padding: '10px 12px', textAlign: 'center' }}>
+          该引擎（{props.summary.retiredEngine}）已下线，历史对话仅支持只读查看，请新建对话继续
+        </div>
+      ) : readOnlySubtask ? (
         <div className="m-composer muted small" data-testid="mobile-subtask-readonly-banner" style={{ justifyContent: 'center', padding: '10px 12px', textAlign: 'center' }}>
           跨项目只读子任务（由父任务托管），不支持直接输入或审批操作
         </div>

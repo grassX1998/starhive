@@ -223,8 +223,8 @@ export async function loadChatState(
   })
   if (meta.engine === 'dsh' && !isChatModeFor('dsh', state.mode)) {
     state.mode = 'default'
-  } else if (meta.engine === 'omo' && !isChatModeFor('omo', state.mode)) {
-    state.mode = 'full-access'
+  } else if (!isChatModeFor(meta.engine, state.mode)) {
+    state.mode = defaultChatModeFor(meta.engine)
   }
   state.lastSeq = Math.max(state.lastSeq, baseSeq)
   return { state, log, base, baseSeq }
@@ -336,9 +336,10 @@ export function buildChatSummary(
   const summary: ChatSummary = {
     chatId: meta.chatId,
     engine: meta.engine,
+    ...(meta.retiredEngine !== undefined ? { retiredEngine: meta.retiredEngine } : {}),
     cwd: meta.cwd,
     mode,
-    turnState,
+    turnState: meta.retiredEngine !== undefined ? 'idle' : turnState,
     pendingApprovals: Math.min(MAX_PENDING_APPROVALS, state.pending.size + state.questions.size),
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,

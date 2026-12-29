@@ -18,6 +18,7 @@ import {
   type FlowStagingDraft,
   type LinkedSubtaskRef,
   type ParentTaskLink,
+  type RetiredEngineName,
   type SourceTrust,
   type TaskBlueprintRef,
   type TaskDeliveryOverride,
@@ -83,6 +84,8 @@ export interface PendingMissionStartAuth {
 export interface ChatMeta {
   chatId: string
   engine: ChatEngine
+  /** 3 天滚动升级窗口：磁盘历史对话为已下线引擎（opencode/omo）时记录原始引擎名，仅允许只读查看。 */
+  retiredEngine?: RetiredEngineName
   cwd: string
   mode: ChatMode
   title?: string

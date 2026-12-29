@@ -31,7 +31,6 @@ import { ChatOpError } from '../errors.js'
 import {
   buildChatSummary,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   patchChatMeta,
@@ -259,13 +258,9 @@ export function createSubtaskOpHandlers(
           baseSeq: 0,
           hostInstances: [],
           pendingNativeConfirms: [],
-          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
 
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') {
-          await ensureOpencodeFamilyDir(root, chatId)
-        }
         await writeChatMeta(root, meta)
         await ctx.ensureHost(chatId)
 

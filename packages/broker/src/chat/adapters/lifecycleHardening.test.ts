@@ -7,8 +7,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createAgyAdapter } from './agy.js'
 import { createCodexAdapter } from './codex.js'
 import { createDshAdapter } from './dsh.js'
-import { createOmoAdapter } from './omo.js'
-import { createOpenCodeAdapter } from './opencode.js'
 
 const dirs: string[] = []
 
@@ -79,8 +77,6 @@ describe('adapter lifecycle hardening', () => {
     ['agy', () => createAgyAdapter()],
     ['codex', () => createCodexAdapter()],
     ['dsh', () => createDshAdapter()],
-    ['omo', () => createOmoAdapter()],
-    ['opencode', () => createOpenCodeAdapter()],
   ] as const)(
     '%s adapter cleans up detached POSIX process group on abnormal child exit',
     async (engine, factory) => {
@@ -105,7 +101,7 @@ setTimeout(() => process.exit(1), 30)
         adapter.start({
           chatId: `chat-${engine}-pgroup`,
           cwd: dir,
-          mode: engine === 'opencode' ? 'build' : 'full-access',
+          mode: 'full-access',
           signal: new AbortController().signal,
           runtime: {
             engine,

@@ -25,7 +25,7 @@ async function newDir(prefix: string): Promise<string> {
 
 /** 受控环境：HOME 为空目录，登录 shell 不会找回用户级 ~/.local/bin。 */
 async function fakeToolEnv(
-  ...tools: Array<'codex' | 'claude' | 'opencode' | 'agy'>
+  ...tools: Array<'codex' | 'agy'>
 ): Promise<NodeJS.ProcessEnv> {
   const bin = await newDir('starhive-broker-tools-bin-')
   const home = await newDir('starhive-broker-tools-home-')
@@ -49,11 +49,10 @@ afterEach(async () => {
 })
 
 describe('detectTools', () => {
-  it('用登录 shell 的 PATH 检测 codex/claude/opencode/agy', async () => {
+  it('用登录 shell 的 PATH 检测 codex/agy', async () => {
     const env = await fakeToolEnv('codex', 'agy')
     expect(await detectTools({ env })).toEqual({
       codex: true,
-      opencode: false,
       agy: true,
     })
   })
@@ -69,7 +68,6 @@ describe('detectTools', () => {
     }
     expect(await detectTools({ env })).toEqual({
       codex: false,
-      opencode: false,
       agy: false,
     })
   })
@@ -84,7 +82,6 @@ describe('detectTools', () => {
     }
     expect(await detectTools({ env, platform: 'win32' })).toEqual({
       codex: true,
-      opencode: false,
       agy: true,
     })
   })
@@ -113,6 +110,6 @@ describe('hello.tools', () => {
 
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
-    expect(hello.tools).toEqual({ codex: true, opencode: false, agy: true })
+    expect(hello.tools).toEqual({ codex: true, agy: true })
   })
 })

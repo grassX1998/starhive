@@ -64,10 +64,10 @@ function makeRuntimeProvider(available: ReadonlySet<ChatEngine>): AgentRuntimePr
 
 describe('selectReviewerEngine', () => {
   it.each<{ author: ChatEngine; available: ChatEngine[]; expected: ChatEngine }>([
-    { author: 'agy', available: ['agy', 'codex', 'agy'], expected: 'codex' },
+    { author: 'agy', available: ['agy', 'codex'], expected: 'codex' },
     { author: 'codex', available: ['agy', 'codex'], expected: 'agy' },
-    { author: 'agy', available: ['agy', 'opencode', 'codex'], expected: 'codex' },
-    { author: 'opencode', available: ['opencode', 'agy'], expected: 'agy' },
+    { author: 'agy', available: ['agy', 'dsh', 'codex'], expected: 'codex' },
+    { author: 'dsh', available: ['dsh', 'agy'], expected: 'agy' },
   ])('selects heterogeneous reviewer ($expected) for author $author', async ({ author, available, expected }) => {
     const selected = await selectReviewerEngine(author, makeRuntimeProvider(new Set(available)))
     expect(selected.engine).toBe(expected)

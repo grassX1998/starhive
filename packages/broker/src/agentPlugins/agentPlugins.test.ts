@@ -16,7 +16,7 @@ function makeEffectiveConfig(overrides?: Partial<EffectiveAgentConfig>): Effecti
       name: 'magpie',
       baseUrl: 'https://example.invalid',
       keySecret: { secretId: 'model.key' },
-      defaultModels: { codex: 'codex/main', opencode: 'group/main' },
+      defaultModels: { codex: 'codex/main' },
     },
     instructions: {
       text: 'Unified AGENTS.md core',
@@ -26,7 +26,6 @@ function makeEffectiveConfig(overrides?: Partial<EffectiveAgentConfig>): Effecti
     },
     engines: {
       codex: { enabled: true },
-      opencode: { enabled: true },
     },
     skills: [],
     mcp: [],
@@ -102,7 +101,6 @@ describe('broker agentPlugins', () => {
           prompt: 'SECRET_SUBAGENT_SYSTEM_PROMPT_SHOULD_NOT_INLINE',
           engines: {
             codex: { enabled: true },
-            opencode: { enabled: true },
             agy: { enabled: true },
           },
         },

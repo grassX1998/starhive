@@ -27,7 +27,6 @@ function makeDevice(): DeviceSummary {
     tools: { codex: false, agy: true },
     engines: {
       codex: { status: 'missing' },
-      opencode: { status: 'missing' },
       agy: { status: 'ready', activeVersion: '1.5.18' },
     },
   }

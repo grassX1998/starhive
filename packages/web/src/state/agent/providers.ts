@@ -190,12 +190,10 @@ export function withProviderModelsSynced(
     mergedCatalog[engine] = fetched.map(item => {
       const prev = enginePrevById.get(item.id) ?? anyPrevById.get(item.id)
       const pricing = item.pricing ?? prev?.pricing
-      const variants = item.variants ?? prev?.variants
       const protocols = item.protocols ?? prev?.protocols
       return {
         ...item,
         ...(pricing !== undefined ? { pricing } : {}),
-        ...(variants !== undefined ? { variants } : {}),
         ...(protocols !== undefined ? { protocols } : {}),
       }
     })

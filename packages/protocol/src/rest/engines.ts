@@ -168,10 +168,8 @@ export const engineVersionsPutRequestSchema = z
     targets: z
       .object({
         codex: z.string().min(1).max(64).nullable().optional(),
-        opencode: z.string().min(1).max(64).nullable().optional(),
         agy: z.string().min(1).max(64).nullable().optional(),
         dsh: z.string().min(1).max(64).nullable().optional(),
-        omo: z.string().min(1).max(64).nullable().optional(),
       })
       .strict(),
     applyOnline: z.boolean().optional(),

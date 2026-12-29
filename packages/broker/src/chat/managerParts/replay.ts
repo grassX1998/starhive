@@ -66,7 +66,12 @@ export function buildSummaryFromCached(
   hostAlive: boolean,
   options?: { autoRecycleAt?: string; nowMs?: number; runtime?: ChatRuntime },
 ): ChatSummary {
-  const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
+  const turnState =
+    meta.retiredEngine !== undefined
+      ? 'idle'
+      : !hostAlive && meta.closedAt === undefined
+        ? 'unknown'
+        : cached.turnState
   const mode = isChatModeFor(meta.engine, cached.mode)
     ? cached.mode
     : isChatModeFor(meta.engine, meta.mode)
@@ -75,6 +80,7 @@ export function buildSummaryFromCached(
   const summary: ChatSummary = {
     chatId: meta.chatId,
     engine: meta.engine,
+    ...(meta.retiredEngine !== undefined ? { retiredEngine: meta.retiredEngine } : {}),
     cwd: meta.cwd,
     mode,
     turnState,

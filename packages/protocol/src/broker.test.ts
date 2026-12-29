@@ -35,12 +35,10 @@ const session = {
 
 const engines = {
   codex: { status: 'missing' },
-  opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
 }
 
 const engineUse = {
   codex: { enabled: true },
-  opencode: { enabled: true },
 }
 
 const effectiveConfig = {

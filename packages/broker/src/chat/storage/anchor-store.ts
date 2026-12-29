@@ -145,12 +145,7 @@ export function computeMessageActions(
     return undefined
   }
   const actions: ChatMessageAction[] = []
-  if (context.engine === 'opencode') {
-    const opencode = anchor.opencode
-    if (opencode === undefined || opencode.messageId.length === 0) return undefined
-    if (context.features.has('fork')) actions.push('fork')
-    if (context.features.has('revert')) actions.push('revert')
-  } else if (context.engine === 'codex') {
+  if (context.engine === 'codex') {
     const codex = anchor.codex
     if (codex === undefined || codex.turnId.length === 0) return undefined
     if (context.features.has('fork')) actions.push('fork')

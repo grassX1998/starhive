@@ -325,9 +325,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     const override =
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
-        : kind === 'opencode'
-          ? (commands.opencode ?? env.STARHIVE_BROKER_OPENCODE_CMD ?? 'opencode')
-          : (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
+        : (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
     let parts = splitCommand(override)
     if (kind === 'agy') {
       parts = appendDefaultAgyModelArgs(parts)

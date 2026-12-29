@@ -7,7 +7,6 @@ import type { AdapterHostApi, EngineRuntime, EngineStartOptions } from '../contr
 import { ChatOpError } from '../errors.js'
 import {
   chatPaths,
-  ensureOpencodeFamilyDir,
   readChatLog,
   type ChatMeta,
   type ReconstructedChat,
@@ -212,15 +211,6 @@ export async function prepareAdapterStartOptions(params: {
   if (!cwdStat.isDirectory()) {
     throw new MissingCwdStartError(meta.cwd, '工作目录不是有效目录')
   }
-  let familyDir: string | undefined
-  if (meta.engine === 'opencode') {
-    const familyRoot = meta.familyRoot ?? meta.chatId
-    if (meta.familyRoot === undefined) {
-      meta.familyRoot = familyRoot
-      await persistMetaInBarrier()
-    }
-    familyDir = await ensureOpencodeFamilyDir(root, familyRoot)
-  }
   const planDir = chatPaths(root, meta.chatId).planDir
   await mkdir(planDir, { recursive: true, mode: 0o700 })
   const tainted = meta.sourceTrust === 'untrusted' || (meta.taintSources?.length ?? 0) > 0
@@ -231,7 +221,6 @@ export async function prepareAdapterStartOptions(params: {
     runtime,
     planDir,
     ...(meta.resumeId !== undefined ? { resumeId: meta.resumeId } : {}),
-    ...(familyDir !== undefined ? { familyDir } : {}),
     ...(meta.forkFrom !== undefined ? { forkFrom: meta.forkFrom } : {}),
     ...(state.model?.model !== undefined ? { model: state.model.model } : {}),
     ...(meta.title !== undefined && meta.title.trim().length > 0 ? { initialTitle: meta.title } : {}),
