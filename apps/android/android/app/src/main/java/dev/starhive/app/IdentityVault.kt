@@ -543,22 +543,24 @@ class IdentityVault(private val context: Context) {
         return CryptoUtils.signEd25519Base64Url(payload, id.signPrivKey)
     }
 
-    fun saveLastConnectedEndpoint(endpoint: LastConnectedEndpoint) = synchronized(lock) {
-        if (endpoint.deviceId.isBlank() || endpoint.host.isBlank() || endpoint.webPort !in 1..65535) return
-        val normalized = endpoint.copy(
-            deviceId = endpoint.deviceId.trim(),
-            host = endpoint.host.trim(),
-            isLan = NetworkAddressClassifier.isEffectiveLanHost(endpoint.host, endpoint.isLan),
-            networkSignature = endpoint.networkSignature.trim(),
-        )
-        if (lastEndpointLoaded && cachedLastEndpoint == normalized) return
-        cachedLastEndpoint = normalized
-        lastEndpointLoaded = true
-        runCatching {
-            atomicWrite(
-                lastEndpointFile,
-                serializeLastConnectedEndpoint(normalized).toByteArray(Charsets.UTF_8),
+    fun saveLastConnectedEndpoint(endpoint: LastConnectedEndpoint) {
+        synchronized(lock) {
+            if (endpoint.deviceId.isBlank() || endpoint.host.isBlank() || endpoint.webPort !in 1..65535) return
+            val normalized = endpoint.copy(
+                deviceId = endpoint.deviceId.trim(),
+                host = endpoint.host.trim(),
+                isLan = NetworkAddressClassifier.isEffectiveLanHost(endpoint.host, endpoint.isLan),
+                networkSignature = endpoint.networkSignature.trim(),
             )
+            if (lastEndpointLoaded && cachedLastEndpoint == normalized) return
+            cachedLastEndpoint = normalized
+            lastEndpointLoaded = true
+            runCatching {
+                atomicWrite(
+                    lastEndpointFile,
+                    serializeLastConnectedEndpoint(normalized).toByteArray(Charsets.UTF_8),
+                )
+            }
         }
     }
 
