@@ -1,5 +1,5 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { createReadStream, watch, type FSWatcher, type Stats } from 'node:fs'
+import { constants as fsConstants, watch, type FSWatcher, type Stats } from 'node:fs'
 import {
   chmod,
   lstat,
@@ -76,14 +76,25 @@ export function mapFsError(error: unknown, target?: string): FsError {
   }
 }
 
-export function hashFile(path: string): Promise<string> {
-  return new Promise((resolvePromise, reject) => {
+const HASH_OPEN_FLAGS: number | string =
+  typeof fsConstants.O_NOFOLLOW === 'number' && fsConstants.O_NOFOLLOW !== 0
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+    : 'r'
+
+export async function hashFile(path: string): Promise<string> {
+  const handle = await open(path, HASH_OPEN_FLAGS)
+  try {
     const hash = createHash('sha256')
-    const stream = createReadStream(path)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('error', reject)
-    stream.on('end', () => resolvePromise(hash.digest('hex')))
-  })
+    const buffer = Buffer.allocUnsafe(64 * 1024)
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+    return hash.digest('hex')
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
 }
 
 async function writeFully(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
@@ -103,6 +114,7 @@ async function writeFully(handle: FileHandle, buffer: Buffer, position: number):
 interface UploadRecord {
   id: string
   path: string
+  dirRealpath: string
   baseSha256: string | null
   size: number
   written: number
@@ -202,6 +214,13 @@ export function createFsUploadController(deps: {
       if (target.stats !== null && target.stats.isDirectory()) {
         throw new FsError('BAD_REQUEST', `目标是目录：${requested}`)
       }
+      let dirRealpath: string
+      try {
+        dirRealpath = await realpath(dirname(target.path))
+      } catch (error) {
+        throw mapFsError(error, dirname(target.path))
+      }
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
 
       const uploadId = `u-${randomUUID()}`
       const tempPath = join(dirname(target.path), `.starhive-upload-${uploadId}.tmp`)
@@ -221,6 +240,7 @@ export function createFsUploadController(deps: {
       const record: UploadRecord = {
         id: uploadId,
         path: target.path,
+        dirRealpath,
         baseSha256: input.baseSha256,
         size: input.size,
         written: 0,
@@ -275,6 +295,32 @@ export function createFsUploadController(deps: {
     }
   }
 
+  async function lstatNonSymlink(target: string): Promise<Stats | null> {
+    let stats: Stats
+    try {
+      stats = await lstat(target)
+    } catch (error) {
+      if (isMissing(error)) return null
+      throw mapFsError(error, target)
+    }
+    if (stats.isSymbolicLink()) {
+      throw new FsError('CONFLICT', '目标路径已变为符号链接，请刷新后重试')
+    }
+    return stats
+  }
+
+  async function assertDirRealpathUnchanged(record: UploadRecord): Promise<void> {
+    let currentDirRealpath: string
+    try {
+      currentDirRealpath = await realpath(dirname(record.path))
+    } catch (error) {
+      throw mapFsError(error, dirname(record.path))
+    }
+    if (currentDirRealpath !== record.dirRealpath) {
+      throw new FsError('CONFLICT', '目标目录已变更，请刷新后重试')
+    }
+  }
+
   async function writeCommit(
     input: BrokerReqBody<'fs.writeCommit'>,
   ): Promise<BrokerResBody<'fs.writeCommit'>> {
@@ -293,13 +339,12 @@ export function createFsUploadController(deps: {
     try {
       let existing: Stats | null
       try {
-        existing = await stat(record.path)
+        existing = await lstatNonSymlink(record.path)
+        await assertPathAllowed(record.path)
+        await assertDirRealpathUnchanged(record)
       } catch (error) {
-        if (isMissing(error)) existing = null
-        else {
-          await discardUpload(record)
-          throw mapFsError(error, record.path)
-        }
+        await discardUpload(record)
+        throw mapFsError(error, record.path)
       }
 
       if (record.baseSha256 === null) {
@@ -317,6 +362,9 @@ export function createFsUploadController(deps: {
           currentSha = await hashFile(record.path)
         } catch (error) {
           await discardUpload(record)
+          if ((error as NodeJS.ErrnoException).code === 'ELOOP') {
+            throw new FsError('CONFLICT', '目标路径已变为符号链接，请刷新后重试')
+          }
           throw mapFsError(error, record.path)
         }
         if (currentSha !== record.baseSha256) {
@@ -332,6 +380,8 @@ export function createFsUploadController(deps: {
         await record.handle.sync()
         await record.handle.close()
         record.handleClosed = true
+        await lstatNonSymlink(record.path)
+        await assertDirRealpathUnchanged(record)
         await rename(record.tempPath, record.path)
       } catch (error) {
         await discardUpload(record)

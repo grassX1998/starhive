@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, hasChatLazyV1, hasEnginesV2, hasScmV1, hasSubtasksV1, hasTasksV1,
+  hasChatLazyV1, hasEnginesV2, hasScmV1, hasSubtasksV1, hasTasksV1,
   isEnginePlatform, normalizePlatform,
   type BrokerEvtBody, type BrokerEvtOp, type BrokerFeature, type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
 } from '@starhive/protocol'
@@ -629,12 +629,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     onWakeControlEvent: ev => {
-      if (botManagerRef === null) return
-      try {
-        botManagerRef.getOrCreateRuntime(STARHIVE_BOT_ID).publishControlEvent(ev)
-      } catch {
-        // 非 Root 节点未宿主 bot:starhive 时静默忽略
-      }
+      void botManagerRef?.routeControlEvent(ev).catch(() => undefined)
     },
     logger,
   })
