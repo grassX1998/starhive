@@ -439,14 +439,24 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const notifKt = readFileSync(join(kotlinDir, 'LocalNotificationHelper.kt'), 'utf8')
     expect(notifKt).toContain('CHANNEL_CONFIRMATIONS_ID = "starhive_confirmations"')
     expect(notifKt).toContain('CHANNEL_DECISIONS_ID = "starhive_decisions"')
-    expect(notifKt).toContain('CHANNEL_URGENT_ID = "starhive_urgent_v2"')
+    expect(notifKt).toContain('CHANNEL_URGENT_ID = "starhive_urgent_v3"')
     expect(notifKt).toContain('IMPORTANCE_HIGH')
+    expect(notifKt).toContain('deleteNotificationChannel(')
+    expect(notifKt).toContain('URGENT_VIBRATION_PATTERN')
+    expect(notifKt).toContain('AudioAttributes.USAGE_NOTIFICATION')
+    expect(notifKt).toContain('getUrgentChannelDiagnostics(')
     expect(notifKt).toContain('CHANNEL_BG_SYNC_ID = "starhive_bg_sync"')
     expect(notifKt).toContain('cancelAttentionNotification(')
     expect(notifKt).toContain('buildForegroundServiceNotification(')
     expect(notifKt).toContain('EXTRA_NOTIFICATION_TARGET_JSON')
     expect(notifKt).toContain('POST_NOTIFICATIONS')
     expect(notifKt).not.toContain('firebase')
+
+    const manifestXml = readFileSync(
+      join(repoRoot, 'apps/android/android/app/src/main/AndroidManifest.xml'),
+      'utf8',
+    )
+    expect(manifestXml).toContain('android.permission.VIBRATE')
 
     const syncSvcKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
     expect(syncSvcKt).toContain('FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING')

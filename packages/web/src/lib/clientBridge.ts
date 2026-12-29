@@ -49,6 +49,9 @@ export interface DesktopAttentionNotificationPayload {
 
 export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'replies' | 'urgent' | 'bg_sync'
 
+export type AndroidOemRomFamily = 'hyperos' | 'coloros' | 'originos' | 'harmonyos' | 'other'
+export type DeviceRingerMode = 'normal' | 'vibrate' | 'silent'
+
 export interface NativeNotificationSettings {
   backgroundSyncEnabled: boolean
   confirmationsEnabled: boolean
@@ -56,8 +59,15 @@ export interface NativeNotificationSettings {
   repliesEnabled?: boolean
   permissionGranted: boolean
   notificationsEnabled?: boolean
+  urgentChannelId?: string
   urgentChannelImportance?: number
+  urgentChannelCanHeadsUp?: boolean
   urgentChannelMuted?: boolean
+  urgentChannelVibrationEnabled?: boolean
+  urgentChannelSoundEnabled?: boolean
+  deviceRingerMode?: DeviceRingerMode
+  dndActive?: boolean
+  oemRomFamily?: AndroidOemRomFamily
   batteryOptimizationIgnored: boolean
   serviceRunning: boolean
   wsState?: 'connected' | 'connecting' | 'disconnected' | 'offline'
@@ -76,9 +86,14 @@ export interface NativeNotificationSettingsPatch {
   repliesEnabled?: boolean
 }
 
+export interface TestNotificationOptions {
+  delayMs?: number
+}
+
 export interface TestNotificationResult {
   sent: boolean
   reason?: string
+  scheduledDelayMs?: number
 }
 
 export type AndroidPowerMode = 'smart' | 'extreme' | 'realtime'
@@ -143,7 +158,7 @@ interface RawDesktopBridge {
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   getNotificationSettings?(): Promise<NativeNotificationSettings>
   setNotificationSettings?(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
-  sendTestNotification?(): Promise<TestNotificationResult>
+  sendTestNotification?(options?: TestNotificationOptions): Promise<TestNotificationResult>
   getPowerMode?(): Promise<NativePowerModeState>
   setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
@@ -179,7 +194,7 @@ interface RawAndroidBridge {
   cancelAttentionNotification?(id: string): Promise<{ cancelled: boolean } | boolean>
   getNotificationSettings?(): Promise<NativeNotificationSettings>
   setNotificationSettings?(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
-  sendTestNotification?(): Promise<TestNotificationResult>
+  sendTestNotification?(options?: TestNotificationOptions): Promise<TestNotificationResult>
   getPowerMode?(): Promise<NativePowerModeState>
   setPowerMode?(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings?(): Promise<boolean>
@@ -232,7 +247,7 @@ export interface ClientBridge {
   cancelAttentionNotification(id: string): void
   getNotificationSettings(): Promise<NativeNotificationSettings>
   setNotificationSettings(patch: NativeNotificationSettingsPatch): Promise<NativeNotificationSettings>
-  sendTestNotification(): Promise<TestNotificationResult>
+  sendTestNotification(options?: TestNotificationOptions): Promise<TestNotificationResult>
   getPowerMode(): Promise<NativePowerModeState>
   setPowerMode(mode: AndroidPowerMode): Promise<NativePowerModeState>
   openBatteryOptimizationSettings(): Promise<boolean>
@@ -582,9 +597,11 @@ export function getClientBridge(): ClientBridge {
       if (android?.setNotificationSettings !== undefined) return android.setNotificationSettings(patch)
       return writeWebNotificationSettings(patch)
     },
-    async sendTestNotification(): Promise<TestNotificationResult> {
+    async sendTestNotification(options?: TestNotificationOptions): Promise<TestNotificationResult> {
       if (android !== undefined) {
-        if (typeof android.sendTestNotification === 'function') return android.sendTestNotification()
+        if (typeof android.sendTestNotification === 'function') {
+          return options ? android.sendTestNotification(options) : android.sendTestNotification()
+        }
         return { sent: false, reason: 'shell_outdated' }
       }
       if (typeof Notification === 'undefined') return { sent: false, reason: 'unsupported' }

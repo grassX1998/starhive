@@ -282,7 +282,9 @@ class StarhiveBridgePlugin(
             cancelAttentionNotification: function(id) { return callAsync('cancelAttentionNotification', { id: String(id || '') }); },
             getNotificationSettings: function() { return callAsync('getNotificationSettings'); },
             setNotificationSettings: function(patch) { return callAsync('setNotificationSettings', patch || {}); },
-            sendTestNotification: function() { return callAsync('sendTestNotification'); },
+            sendTestNotification: function(opts) {
+              return callAsync('sendTestNotification', opts && typeof opts === 'object' ? opts : {});
+            },
             getPowerMode: function() { return callAsync('getPowerMode'); },
             setPowerMode: function(mode) { return callAsync('setPowerMode', { mode: String(mode || '') }); },
             openBatteryOptimizationSettings: function() { return callAsync('openBatteryOptimizationSettings'); },
@@ -529,10 +531,14 @@ class StarhiveBridgePlugin(
                 }
             }
             "sendTestNotification" -> {
+                val delayMs = runCatching {
+                    if (argJson.isNullOrBlank()) 0L else JSONObject(argJson).optLong("delayMs", 0L)
+                }.getOrDefault(0L).coerceIn(0L, LocalNotificationHelper.MAX_TEST_NOTIFICATION_DELAY_MS)
                 val respondTest = {
-                    val (sent, reason) = LocalNotificationHelper.sendTestNotification(activity)
+                    val (sent, reason) = LocalNotificationHelper.sendTestNotification(activity, delayMs)
                     val res = JSONObject().put("sent", sent)
                     if (reason != null) res.put("reason", reason)
+                    if (delayMs > 0L) res.put("scheduledDelayMs", delayMs)
                     resolveJs(callId, true, res.toString())
                 }
                 if (!LocalNotificationHelper.canPostNotifications(activity) &&

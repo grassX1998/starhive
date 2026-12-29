@@ -53,7 +53,11 @@ object NotificationSettingsController {
         if (argJson.isNullOrBlank()) return null
         return runCatching {
             val raw = JSONObject(argJson).optString("channel").trim()
-            if (raw.isEmpty()) null else LocalNotificationHelper.resolveChannelId(raw)
+            if (raw.isEmpty()) {
+                null
+            } else {
+                LocalNotificationHelper.effectivePostChannelId(LocalNotificationHelper.resolveChannelId(raw))
+            }
         }.getOrNull()
     }
 
@@ -78,9 +82,17 @@ object NotificationSettingsController {
         val fcmHealthy = runCatching {
             StarhiveApplication.from(context.applicationContext).fcmPushRegistrar.isHealthyRegistered()
         }.getOrDefault(false)
-        base.put("notificationsEnabled", LocalNotificationHelper.areNotificationsEnabled(context))
-        base.put("urgentChannelImportance", LocalNotificationHelper.getUrgentChannelImportance(context))
-        base.put("urgentChannelMuted", LocalNotificationHelper.isUrgentChannelMuted(context))
+        val diag = LocalNotificationHelper.getUrgentChannelDiagnostics(context)
+        base.put("notificationsEnabled", diag.notificationsEnabled)
+        base.put("urgentChannelId", diag.channelId)
+        base.put("urgentChannelImportance", diag.importance)
+        base.put("urgentChannelCanHeadsUp", diag.canHeadsUp)
+        base.put("urgentChannelMuted", diag.muted)
+        base.put("urgentChannelVibrationEnabled", diag.vibrationEnabled)
+        base.put("urgentChannelSoundEnabled", diag.soundEnabled)
+        base.put("deviceRingerMode", diag.deviceRingerMode)
+        base.put("dndActive", diag.dndActive)
+        base.put("oemRomFamily", diag.oemRomFamily)
         return NotificationDiagnostics.appendToJson(
             target = base,
             fallbackLastSyncAtMs = dedupeStore.lastReconciledAtMs(),
