@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter } from '../contracts.js'
@@ -19,7 +18,7 @@ import { ENGINE_CONTRACT_ENABLED } from './engine-fixtures.js'
 
 const AGY_BIN = process.env['STARHIVE_AGY_BIN'] ?? join(homedir(), '.local/bin/agy')
 const suite = describe.skipIf(!ENGINE_CONTRACT_ENABLED || !existsSync(AGY_BIN))
-const CHEAP_MODEL = process.env['STARHIVE_AGY_MODEL'] ?? DEFAULT_AGY_MODEL
+const CHEAP_MODEL = process.env['STARHIVE_AGY_MODEL']
 
 const dirs: string[] = []
 const adapters: EngineAdapter[] = []
@@ -64,7 +63,7 @@ suite('agy acp 真实契约', () => {
         env: proxy,
         mcpServers: [],
       },
-      model: CHEAP_MODEL,
+      ...(CHEAP_MODEL !== undefined ? { model: CHEAP_MODEL } : {}),
       signal: new AbortController().signal,
     })
     await collectUntil(adapter, 'catalog')

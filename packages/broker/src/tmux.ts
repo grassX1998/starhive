@@ -6,7 +6,6 @@ import { SESSION_KINDS, type ChatEngine, type SessionInfo, type SessionKind } fr
 
 import { silentLogger, type Logger } from './log.js'
 import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
-import { appendDefaultAgyModelArgs } from './shared/agyLaunch.js'
 import {
   collectSensitiveEnvValues,
   execTmuxScript,
@@ -328,10 +327,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
         : (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
-    let parts = splitCommand(override)
-    if (kind === 'agy') {
-      parts = appendDefaultAgyModelArgs(parts)
-    }
+    const parts = splitCommand(override)
     if (
       kind === 'agy' &&
       agyConfigDir !== undefined &&

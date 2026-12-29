@@ -1,12 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { homedir } from 'node:os'
+import { dirname } from 'node:path'
 
 import type {
   ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatCatalogModel,
   ChatCatalogSkill, ChatChildHistoryResponse, ChatEngine, ChatMode,
 } from '@starhive/protocol'
 
-import { AGY_FORCE_FILE_STORAGE_ENV, shouldForceAgyFileStorage } from '../../shared/agyAuth.js'
 import { AsyncQueue } from '../async-queue.js'
 import type {
   AdapterCatalog, AdapterEvent, AdapterQuestionAnswer, EngineAdapter,
@@ -14,13 +14,15 @@ import type {
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import {
+  buildAgyRuntimeEnv, cleanupAgyLogFile, createAgyLogFilePath, supportsAgyLazyMcp,
+} from './agy/diagnostics.js'
+import {
   AGY_FEATURES, AGY_SLASH_ESCAPE, AgyStartError, CLOSE_GRACE_MS, INTERRUPT_HARD_TIMEOUT_MS,
   INTERRUPT_TIMEOUT_MS, QUEUE_PREVIEW_LIMIT, REQUEST_TIMEOUT_MS, SESSION_INIT_TIMEOUT_MS,
-  SIGTERM_GRACE_MS, STDERR_TAIL_CHARS, buildAgyLaunchArgs, buildAgyMcpCatalog,
-  buildAgyPromptBlocks, buildAgySendText, escapeLeadingSlash, formatAgyRpcTimeoutError,
-  isAgyMode, isAgyNativeMode, readAgyChildHistory, scanAgyDirectorySkills, type ActiveTurn,
+  SIGTERM_GRACE_MS, STDERR_TAIL_CHARS, buildAgyLaunchArgs, buildAgyPromptBlocks,
+  buildAgySendText, escapeLeadingSlash, formatAgyRpcTimeoutError, isAgyMode, isAgyNativeMode,
+  readAgyChildHistory, scanAgyDirectorySkills, type ActiveTurn,
 } from './agy/helpers.js'
-import { AgyInteractionStore } from './agy/interactions.js'
 import { classifyWarning, parseAgyPlanEntries, usageFromResult } from './agy/protocol.js'
 import {
   editAgyQueue, finishAgyTurn, handleAgyNotification, initializeAgySession, switchAgyModel,
@@ -28,6 +30,8 @@ import {
 } from './agy/sessionOps.js'
 import { AgyToolTracker } from './agy/tools.js'
 import { AgyWakeupController } from './agy/wakeup.js'
+import { AcpInteractionStore } from './shared/acp/acpInteractionStore.js'
+import { buildAcpMcpCatalog } from './shared/acp/acpMcp.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
@@ -62,7 +66,8 @@ class AgyEngineAdapter implements EngineAdapter {
   private readonly interruptHardTimeoutMs: number
   private readonly tools: AgyToolTracker
   private readonly wakeup: AgyWakeupController
-  private readonly interactions = new AgyInteractionStore({
+  private readonly interactions = new AcpInteractionStore({
+    engineLabel: 'agy',
     getMode: () => this.mode,
     getSessionId: () => this.sessionId,
     isActive: () => !this.closed && !this.exitEmitted,
@@ -108,6 +113,9 @@ class AgyEngineAdapter implements EngineAdapter {
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
+  private logFilePath: string | undefined
+  private agentVersion: string | undefined
+  private lazyMcpSupported = false
   private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.redact(t))
 
   constructor(private readonly options: AgyAdapterOptions = {}) {
@@ -126,8 +134,7 @@ class AgyEngineAdapter implements EngineAdapter {
     )
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
-    this.interruptHardTimeoutMs =
-      options.interruptHardTimeoutMs ??
+    this.interruptHardTimeoutMs = options.interruptHardTimeoutMs ??
       (options.interruptTimeoutMs !== undefined ? options.interruptTimeoutMs * 2 : INTERRUPT_HARD_TIMEOUT_MS)
     this.tools = new AgyToolTracker(options.subagentPollMs)
     this.wakeup = new AgyWakeupController(options.wakeupIdleMs)
@@ -136,58 +143,44 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async start(options: EngineStartOptions): Promise<void> {
     if (this.child !== null) throw new Error('agy adapter already started')
-    if (this.closed || this.closing || options.signal.aborted) {
-      throw new Error('agy adapter aborted before start')
-    }
-
+    if (this.closed || this.closing || options.signal.aborted) throw new Error('agy adapter aborted before start')
     const onAbort = (): void => { void this.close() }
     options.signal.addEventListener('abort', onAbort, { once: true })
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
-
     this.mode = options.mode
     this.tainted = options.tainted === true
     this.turnRetryBudget.reset()
     this.secretValues = collectSecretValues(options.runtime.env, [], { proxyUrls: [options.runtime.providerProxyUrl] })
     this.redactionGuard.reset()
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
-    this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
+    this.mcpServers = buildAcpMcpCatalog(options.runtime.mcpServers)
     this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
-
-    const agyEnv: NodeJS.ProcessEnv = { ...process.env, ...options.runtime.env, ...buildPlanEnv(options.chatId, options.planDir) }
-    const agyHome = agyEnv.HOME ?? homedir()
-    if (await shouldForceAgyFileStorage(agyHome, agyEnv)) {
-      agyEnv[AGY_FORCE_FILE_STORAGE_ENV] = '1'
-    }
-    const args = await buildAgyLaunchArgs(options.runtime.configDir, agyHome)
+    const { env: agyEnv, home: agyHome } = await buildAgyRuntimeEnv({
+      runtimeEnv: options.runtime.env, planEnv: buildPlanEnv(options.chatId, options.planDir), fallbackHome: homedir(),
+    })
+    const logDir = options.planDir !== undefined && options.planDir.length > 0 ? dirname(options.planDir) : undefined
+    this.logFilePath = options.runtime.authMode !== 'provider' ? createAgyLogFilePath(logDir) : undefined
+    const args = await buildAgyLaunchArgs(
+      options.runtime.configDir, agyHome,
+      this.logFilePath !== undefined ? { logFilePath: this.logFilePath } : undefined,
+    )
     if (this.closed || this.closing || options.signal.aborted) {
-      this.abortCleanup?.()
-      this.abortCleanup = null
+      this.abortCleanup?.(); this.abortCleanup = null
       throw new Error('agy adapter closed before spawn')
     }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
     const child = spawn(options.runtime.binPath, args, {
-      cwd: options.cwd,
-      env: agyEnv,
-      stdio: 'pipe',
-      windowsHide: true,
+      cwd: options.cwd, env: agyEnv, stdio: 'pipe', windowsHide: true,
       ...(process.platform !== 'win32' ? { detached: true } : {}),
     })
     this.child = child
     this.rpc.attach(child.stdin)
     child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
-    child.stderr.on('data', (chunk: Buffer) => {
-      this.stderrTail = appendTail(this.stderrTail, chunk.toString('utf8'), STDERR_TAIL_CHARS)
-    })
+    child.stderr.on('data', (chunk: Buffer) => { this.stderrTail = appendTail(this.stderrTail, chunk.toString('utf8'), STDERR_TAIL_CHARS) })
     child.stdin.on('error', () => undefined)
     child.on('error', (error: Error) => this.onProcessError(error))
     child.on('close', (code: number | null) => this.onProcessClose(code))
-
-    try {
-      await this.initializeSession(options)
-    } catch (error) {
-      await this.close().catch(() => undefined)
-      throw error
-    }
+    try { await this.initializeSession(options) } catch (error) { await this.close().catch(() => undefined); throw error }
   }
 
   events(): AsyncIterable<AdapterEvent> { return this.queue.iterator() }
@@ -563,6 +556,9 @@ class AgyEngineAdapter implements EngineAdapter {
     }
     this.queue.push({ type: 'exited', code })
     this.queue.close()
+    const logToClean = this.logFilePath
+    this.logFilePath = undefined
+    void cleanupAgyLogFile(logToClean)
   }
 
   private handleNotification(method: string, params: unknown): void { handleAgyNotification(this.sessionOpsHost(), method, params) }
@@ -594,6 +590,10 @@ class AgyEngineAdapter implements EngineAdapter {
       getRetryDelaysMs: () => this.options.retryDelaysMs,
       getTurnRetryDelaysMs: () => this.options.turnRetryDelaysMs,
       getColdStartRetryDelaysMs: () => this.options.coldStartRetryDelaysMs,
+      getLogFilePath: () => this.logFilePath,
+      setAgentVersion: version => { this.agentVersion = version; this.lazyMcpSupported = supportsAgyLazyMcp(version) },
+      isLazyMcpSupported: () => this.lazyMcpSupported,
+      getAgentVersion: () => this.agentVersion,
       startTurn: payload => this.startTurn(payload),
       continueActiveTurn: (turn, promptGen, prompt) => this.continueActiveTurn(turn, promptGen, prompt),
       steerActiveTurn: payload => this.steerActiveTurn(payload),
