@@ -1,7 +1,4 @@
 import {
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
-  MANAGED_ENGINES,
   MAX_HOST_AGENT_MODELS,
   type EffectiveAgentConfig,
   type HostAgentModelOption,
@@ -26,55 +23,24 @@ export interface ResolvedHostLlmRoute {
   proxyUrl?: string
 }
 
-const UNCONFIGURED_FALLBACK_MODEL = {
-  name: '未配置',
-  baseUrl: 'https://unused.invalid',
-  keySecret: { secretId: 'unused' },
-  defaultModels: {},
-} as const
-
-function toResolveInput(config: EffectiveAgentConfig) {
-  return {
-    model: config.model ?? UNCONFIGURED_FALLBACK_MODEL,
-    ...(config.providers !== undefined ? { providers: config.providers } : {}),
-    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
-  }
-}
-
 function collectProviderModelEntries(provider: ProviderConfig): ModelEntry[] {
   const seen = new Set<string>()
   const entries: ModelEntry[] = []
-  const catalogs = [
-    provider.models?.dsh,
-    provider.models?.codex,
-  ]
-  for (const list of catalogs) {
-    if (list === undefined) continue
-    for (const item of list) {
-      if (seen.has(item.id)) continue
-      seen.add(item.id)
-      entries.push(item)
-    }
+  for (const item of provider.models ?? []) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    entries.push(item)
   }
   return entries
 }
 
-function pickSupportedProtocol(
-  provider: ProviderConfig,
-  modelEntry?: ModelEntry,
-): SupportedHostLlmProtocol | null {
+function pickSupportedProtocol(provider: ProviderConfig): SupportedHostLlmProtocol | null {
   const providerProtos: readonly ModelProtocol[] =
     provider.protocols !== undefined && provider.protocols.length > 0
       ? provider.protocols
       : ['anthropic-messages', 'openai-chat']
-  const modelProtos =
-    modelEntry?.protocols !== undefined && modelEntry.protocols.length > 0
-      ? modelEntry.protocols
-      : providerProtos
-  const candidates = modelProtos.filter(proto => providerProtos.includes(proto))
-  const effective = candidates.length > 0 ? candidates : modelProtos
-  if (effective.includes('anthropic-messages')) return 'anthropic-messages'
-  if (effective.includes('openai-chat')) return 'openai-chat'
+  if (providerProtos.includes('anthropic-messages')) return 'anthropic-messages'
+  if (providerProtos.includes('openai-chat')) return 'openai-chat'
   return null
 }
 
@@ -82,13 +48,9 @@ function buildEndpointUrl(
   provider: ProviderConfig,
   protocol: SupportedHostLlmProtocol,
 ): string | null {
-  const rawBase =
-    protocol === 'anthropic-messages'
-      ? (provider.anthropicBaseUrl ?? provider.baseUrl)
-      : (provider.openaiBaseUrl ?? provider.baseUrl)
   let url: URL
   try {
-    url = new URL(rawBase.trim())
+    url = new URL(provider.baseUrl.trim())
   } catch {
     return null
   }
@@ -122,27 +84,25 @@ function defaultModelForProvider(
   provider: ProviderConfig,
   entries: readonly ModelEntry[],
 ): { model: string; entry?: ModelEntry } | null {
-  const authMap = effectiveEngineAuthOf(toResolveInput(config))
-  for (const engine of MANAGED_ENGINES) {
-    const auth = authMap[engine]
-    if (auth.mode === 'provider' && auth.providerId === provider.id && auth.defaultModel) {
-      const matched = entries.find(item => item.id === auth.defaultModel)
-      if (pickSupportedProtocol(provider, matched) !== null) {
-        return { model: auth.defaultModel, ...(matched !== undefined ? { entry: matched } : {}) }
+  if (pickSupportedProtocol(provider) === null) return null
+  for (const engine of ['dsh', 'codex'] as const) {
+    const engineCfg = config.engines[engine]
+    if (
+      engineCfg.authMode === 'provider' &&
+      engineCfg.providerId === provider.id &&
+      engineCfg.defaultModel !== undefined &&
+      engineCfg.defaultModel.trim().length > 0
+    ) {
+      const matched = entries.find(item => item.id === engineCfg.defaultModel)
+      return {
+        model: engineCfg.defaultModel,
+        ...(matched !== undefined ? { entry: matched } : {}),
       }
     }
   }
-  const firstSupported = entries.find(item => pickSupportedProtocol(provider, item) !== null)
-  if (firstSupported !== undefined) {
-    return { model: firstSupported.id, entry: firstSupported }
-  }
-  if (provider.id === 'magpie' || config.providers === undefined || config.providers.length === 0) {
-    const legacyDefault =
-      config.model?.defaultModels.dsh ??
-      config.model?.defaultModels.codex
-    if (legacyDefault !== undefined && legacyDefault.trim().length > 0) {
-      return { model: legacyDefault.trim() }
-    }
+  const first = entries[0]
+  if (first !== undefined) {
+    return { model: first.id, entry: first }
   }
   return null
 }
@@ -153,7 +113,7 @@ export function listHostLlmModels(
   secrets: ReadonlyMap<string, string>,
 ): HostAgentModelOption[] {
   if (config === null) return []
-  const providers = effectiveProvidersOf(toResolveInput(config))
+  const providers = config.providers ?? []
   const ordered = [...providers].sort((a, b) => {
     if (a.id === 'magpie' && b.id !== 'magpie') return -1
     if (b.id === 'magpie' && a.id !== 'magpie') return 1
@@ -164,12 +124,12 @@ export function listHostLlmModels(
     if (result.length >= MAX_HOST_AGENT_MODELS) break
     const key = secrets.get(provider.keySecret.secretId)
     if (key === undefined || key.length === 0) continue
+    const protocol = pickSupportedProtocol(provider)
+    if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
     const entries = collectProviderModelEntries(provider)
     if (entries.length > 0) {
       for (const entry of entries) {
         if (result.length >= MAX_HOST_AGENT_MODELS) break
-        const protocol = pickSupportedProtocol(provider, entry)
-        if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
         result.push({
           providerId: provider.id,
           providerName: provider.name,
@@ -181,8 +141,6 @@ export function listHostLlmModels(
       }
       continue
     }
-    const protocol = pickSupportedProtocol(provider)
-    if (protocol === null || buildEndpointUrl(provider, protocol) === null) continue
     const fallback = defaultModelForProvider(config, provider, entries)
     if (fallback !== null && result.length < MAX_HOST_AGENT_MODELS) {
       result.push({
@@ -224,7 +182,7 @@ function resolveForProvider(
     model = fallback.model
     entry = fallback.entry
   }
-  const protocol = pickSupportedProtocol(provider, entry)
+  const protocol = pickSupportedProtocol(provider)
   if (protocol === null) {
     return {
       ok: false,
@@ -259,7 +217,7 @@ function resolveRouteInternal(
   secrets: ReadonlyMap<string, string>,
   selection?: HostAgentModelSelection,
 ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
-  const providers = effectiveProvidersOf(toResolveInput(config))
+  const providers = config.providers ?? []
   if (providers.length === 0) {
     return { ok: false, reason: '未配置任何可用的模型 Provider' }
   }
@@ -337,7 +295,7 @@ export function resolveHostLlmRoute(
 
 /**
  * 解析后台 Dreaming 巩固引擎使用的模型路由：
- * - 优先使用全局 `hostAgent.dreamModelSelection`（可选低成本模型覆盖项，若可用）；
+ * - 优先使用全局 `hostAgent.dreamModel`（可选低成本模型覆盖项，若可用）；
  * - 若未配置或覆盖项不可用，则无缝回退复用当前 HostAgent / Bot 自身模型路由。
  */
 export function resolveDreamLlmRoute(
@@ -346,7 +304,7 @@ export function resolveDreamLlmRoute(
   agentSelection?: HostAgentModelSelection,
 ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
   if (config !== null) {
-    const dreamOverride = config.hostAgent?.dreamModelSelection
+    const dreamOverride = config.hostAgent?.dreamModel
     const hasOverride =
       dreamOverride?.providerId !== undefined || (dreamOverride?.model?.trim().length ?? 0) > 0
     if (hasOverride) {

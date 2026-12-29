@@ -299,7 +299,6 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   const id = plugin.descriptor.id
                   const targetVer =
                     props.targetVersions?.[id] ??
-                    ctx.config.engineVersions?.[id]?.version ??
                     ENGINE_LOCK[id]?.['linux-x64'].version ?? 'system'
                   const eff =
                     props.probedEngines[device.deviceId]?.[id] ??
@@ -356,7 +355,6 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
     const busy = props.updatingAll[engine] === true || summary.updatingCount > 0
     const targetVersion =
       props.targetVersions?.[engine] ??
-      ctx.config.engineVersions?.[engine]?.version ??
       ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
     const latestVersion = props.latestVersions?.[engine]
     const hasNewerVersion =

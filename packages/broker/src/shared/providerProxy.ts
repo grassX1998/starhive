@@ -1,5 +1,4 @@
 import {
-  effectiveProvidersOf,
   type EffectiveAgentConfig,
   type ProviderConfig,
   type ProviderProxyMode,
@@ -274,17 +273,7 @@ export function overlayLiveProviderProxy(
 ): { proxyMode?: ProviderProxyMode; proxyUrl?: string } {
   let effective = pinnedProvider
   if (currentConfig !== null) {
-    const liveProviders = effectiveProvidersOf({
-      model: currentConfig.model ?? {
-        name: '未配置',
-        baseUrl: 'https://unused.invalid',
-        keySecret: { secretId: 'unused' },
-        defaultModels: {},
-      },
-      ...(currentConfig.providers !== undefined ? { providers: currentConfig.providers } : {}),
-      ...(currentConfig.engineAuth !== undefined ? { engineAuth: currentConfig.engineAuth } : {}),
-    })
-    const matched = liveProviders.find(item => item.id === pinnedProvider.id)
+    const matched = (currentConfig.providers ?? []).find(item => item.id === pinnedProvider.id)
     if (matched !== undefined) effective = matched
   }
   return {

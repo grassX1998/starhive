@@ -1,7 +1,6 @@
 import {
   MODEL_PROTOCOLS,
   type AgentConfigModelTestCheck,
-  type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
   type ProviderProxyMode,
@@ -12,7 +11,6 @@ import { AGENT_UI } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
   defaultProviderSecretId,
-  ENGINES,
   nextProviderId,
   providerProtocolsOf,
   providersOf,
@@ -50,35 +48,20 @@ function endpointUrlForProtocol(baseUrl: string, proto: ModelProtocol): string {
   return `${trimmed}${path}`
 }
 
-function nativeProtocolCounts(provider: ProviderConfig): Record<ModelProtocol, number> {
-  const seen = new Map<string, ModelEntry>()
-  for (const engine of ENGINES) {
-    for (const entry of provider.models?.[engine] ?? []) {
-      const id = entry.id.trim()
-      if (id !== '' && !seen.has(id)) seen.set(id, entry)
-    }
-  }
-  const counts: Record<ModelProtocol, number> = {
+function nativeProtocolCounts(_provider: ProviderConfig): Record<ModelProtocol, number> {
+  return {
     'anthropic-messages': 0,
     'openai-responses': 0,
     'openai-chat': 0,
   }
-  for (const entry of seen.values()) {
-    for (const proto of entry.protocols ?? []) {
-      counts[proto] += 1
-    }
-  }
-  return counts
 }
 
 function modelTotal(provider: ProviderConfig): number {
   if (provider.models === undefined) return 0
   const ids = new Set<string>()
-  for (const engine of ENGINES) {
-    for (const entry of provider.models[engine] ?? []) {
-      const id = entry.id.trim()
-      if (id !== '') ids.add(id)
-    }
+  for (const entry of provider.models) {
+    const id = entry.id.trim()
+    if (id !== '') ids.add(id)
   }
   return ids.size
 }

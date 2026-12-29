@@ -37,25 +37,26 @@ const engines = {
   codex: { status: 'missing' },
 }
 
-const engineUse = {
-  codex: { enabled: true },
-}
-
 const effectiveConfig = {
   rev: 3,
   updatedAt: createdAt,
   deviceId: 'dev-1',
-  model: {
-    name: 'magpie',
-    baseUrl: 'http://192.0.2.23:3425',
-    keySecret: { secretId: 'magpie-key' },
-    defaultModels: { codex: 'main' },
+  engines: {
+    agy: { enabled: true, authMode: 'subscription' as const },
+    codex: { enabled: true, authMode: 'provider' as const, providerId: 'magpie', defaultModel: 'main' },
+    dsh: { enabled: true, authMode: 'provider' as const, providerId: 'magpie' },
   },
+  providers: [
+    {
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'http://192.0.2.23:3425',
+      keySecret: { secretId: 'magpie-key' },
+    },
+  ],
   instructions: { text: '全局指令' },
-  engines: engineUse,
   skills: [],
   mcp: [],
-  agents: [],
 }
 
 const importScan = {
@@ -265,7 +266,7 @@ const brokerEvtCases: EvtCase[] = [
     op: 'engines.status',
     body: { engines },
     invalid: {
-      engines: { claude: { status: 'ready' } },
+      engines: { codex: { status: 'bad' } },
     },
   },
   {

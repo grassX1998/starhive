@@ -23,38 +23,26 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
     rev: 1,
     updatedAt: '2026-12-17T00:00:00.000Z',
     deviceId: 'dev-1',
-    model: {
-      name: 'magpie',
-      baseUrl: 'https://magpie.example',
-      keySecret: { secretId: 'sec-magpie' },
-      defaultModels: { dsh: 'group/ds' },
-    },
     providers: [
       {
         id: 'magpie',
         name: 'Magpie',
         baseUrl: 'https://magpie.example',
-        openaiBaseUrl: 'https://magpie.example/v1',
         keySecret: { secretId: 'sec-magpie' },
         protocols: ['openai-chat', 'anthropic-messages'],
-        models: {
-          dsh: [
-            { id: 'group/ds', label: 'DeepSeek', contextWindow: 128000 },
-            { id: 'group/ds-r1', label: 'DeepSeek R1' },
-          ],
-        },
+        models: [
+          { id: 'group/ds', label: 'DeepSeek', contextWindow: 128000 },
+          { id: 'group/ds-r1', label: 'DeepSeek R1' },
+        ],
       },
     ],
-    engineAuth: {
-      dsh: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/ds' },
-    },
     instructions: {
       text: 'Base instructions',
-      byEngine: { dsh: { append: 'DSH specific rules' } },
     },
     engines: {
-      codex: { enabled: true },
-      dsh: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/ds' },
     },
     skills: [
       {
@@ -73,7 +61,6 @@ function makeConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
       },
     ],
     mcp: [],
-    agents: [],
     ...overrides,
   }
 }
@@ -123,7 +110,6 @@ describe('dshBrokerPlugin', () => {
 
     const instructionsFile = rendered.files.find(file => file.path === 'instructions.md')
     expect(instructionsFile?.data.toString('utf8')).toContain('Base instructions')
-    expect(instructionsFile?.data.toString('utf8')).toContain('DSH specific rules')
     expect(rendered.files.some(file => file.path === 'skills/my-skill/SKILL.md')).toBe(true)
   })
 
@@ -131,39 +117,38 @@ describe('dshBrokerPlugin', () => {
     {
       name: 'anthropic-only custom provider',
       protocols: ['anthropic-messages' as const],
-      anthropicBaseUrl: 'https://acme.example/anthropic',
+      baseUrl: 'https://acme.example/anthropic',
       expectedApi: 'anthropic-messages',
       expectedBaseUrl: 'https://acme.example/anthropic',
     },
     {
       name: 'openai-responses-only custom provider',
       protocols: ['openai-responses' as const],
-      anthropicBaseUrl: undefined,
+      baseUrl: 'https://acme.example',
       expectedApi: 'openai-responses',
       expectedBaseUrl: 'https://acme.example/v1',
     },
   ])(
     'uses $expectedApi protocol and STARHIVE_PROVIDER_KEY_<ID> for $name',
-    ({ protocols, anthropicBaseUrl, expectedApi, expectedBaseUrl }) => {
+    ({ protocols, baseUrl, expectedApi, expectedBaseUrl }) => {
       const provider = {
         id: 'acme-custom',
         name: 'Acme',
-        baseUrl: 'https://acme.example',
-        ...(anthropicBaseUrl !== undefined ? { anthropicBaseUrl } : {}),
+        baseUrl,
         keySecret: { secretId: 'sec-acme' },
         protocols,
-        models: { dsh: [{ id: 'custom-model' }] },
+        models: [{ id: 'custom-model' }],
       }
       expect(providerEnvKey('acme-custom', 'dsh')).toBe('STARHIVE_PROVIDER_KEY_ACME_CUSTOM')
-      expect(resolveProviderBaseUrl(provider, 'dsh')).toBe(
-        anthropicBaseUrl ?? 'https://acme.example',
-      )
+      expect(resolveProviderBaseUrl(provider, 'dsh')).toBe(baseUrl)
 
       const rendered = dshBrokerPlugin.renderConfig!({
         config: makeConfig({
           providers: [provider],
-          engineAuth: {
-            dsh: { mode: 'provider', providerId: 'acme-custom' },
+          engines: {
+            agy: { enabled: true, authMode: 'subscription' },
+            codex: { enabled: true, authMode: 'provider', providerId: 'acme-custom' },
+            dsh: { enabled: true, authMode: 'provider', providerId: 'acme-custom' },
           },
         }),
         blobs: new Map(),
@@ -188,10 +173,15 @@ describe('dshBrokerPlugin', () => {
   )
 
   it('sets deepseek-official provider for both agent-default-model and acp in subscription mode with defaultModel', () => {
+    const base = makeConfig()
     const rendered = dshBrokerPlugin.renderConfig!({
-      config: makeConfig({
-        engineAuth: { dsh: { mode: 'subscription', defaultModel: 'deepseek-reasoner' } },
-      }),
+      config: {
+        ...base,
+        engines: {
+          ...base.engines,
+          dsh: { enabled: true, authMode: 'subscription', defaultModel: 'deepseek-reasoner' },
+        },
+      },
       blobs: new Map(),
       secrets: () => undefined,
       configDir: '/tmp/rev-1/dsh',
@@ -209,10 +199,15 @@ describe('dshBrokerPlugin', () => {
   })
 
   it('omits starhive.patch.yml in subscription mode when no defaultModel is set', () => {
+    const base = makeConfig()
     const rendered = dshBrokerPlugin.renderConfig!({
-      config: makeConfig({
-        engineAuth: { dsh: { mode: 'subscription' } },
-      }),
+      config: {
+        ...base,
+        engines: {
+          ...base.engines,
+          dsh: { enabled: true, authMode: 'subscription' },
+        },
+      },
       blobs: new Map(),
       secrets: () => undefined,
       configDir: '/tmp/rev-1/dsh',

@@ -3,7 +3,6 @@ import {
   ENGINE_NAMES,
   engineStatusOf as protocolEngineStatusOf,
   getAgentPlugin,
-  isManagedEngine,
   type DeviceSummary,
   type EngineAutoUpdateStatusResponse,
   type EngineInstallPolicy,
@@ -11,7 +10,6 @@ import {
   type EngineStatus,
   type EngineVersionCheckItem,
   type ProviderConfig,
-  type SystemEngine,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -19,12 +17,10 @@ import { isApiError } from '../../../api/transport'
 import { AGENT_UI, formatEngineVersionLabel } from '../../../copy'
 import { Icon } from '../../../icons'
 import {
-  engineAuthInScope,
+  deviceEngineEnabled,
   engineAutoUpdateSummary,
   isGlobalScope,
   providersOf,
-  subagentsForPlugin,
-  systemEngineEnabledIn,
   withProviderModelsSynced,
 } from '../../../state/agent'
 import { WEB_AGENT_PLUGINS } from '../plugins/registry'
@@ -144,13 +140,10 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
   const targetVersions = useMemo(() => {
     const map = {} as Record<EngineName, string>
     for (const engine of ENGINE_NAMES) {
-      map[engine] =
-        ctx.config.engineVersions?.[engine]?.version ??
-        ENGINE_LOCK[engine]?.['linux-x64'].version ??
-        'system'
+      map[engine] = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
     }
     return map
-  }, [ctx.config.engineVersions])
+  }, [])
 
   const latestVersions = useMemo(() => {
     const map: Partial<Record<EngineName, string>> = {}
@@ -468,17 +461,13 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
 
           {WEB_AGENT_PLUGINS.map(plugin => {
             const id = plugin.descriptor.id
-            const enabled = isManagedEngine(id)
-              ? engineAuthInScope(ctx.config, ctx.scope, id).enabled
-              : systemEngineEnabledIn(ctx.config, id as SystemEngine, ctx.scope)
+            const enabled = deviceEngineEnabled(ctx.config, ctx.scope, id)
             const readyCount = readyCountFor(id)
             const failedCount = failedCountFor(id)
-            const subCount = subagentsForPlugin(ctx.config, ctx.scope, id).length
             const autoEnabled = autoUpdate.effectiveFor(id)
             const descParts = [
               formatEngineVersionLabel(targetVersions[id]),
               `${readyCount}/${devices.length} 就绪`,
-              `${subCount} Subagents`,
             ]
             return (
               <button

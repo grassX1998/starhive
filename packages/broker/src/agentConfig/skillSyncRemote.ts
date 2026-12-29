@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
 import {
-  ENGINE_NAMES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   MAX_BASE64_CHUNK_CHARS,
   type AgentConfig,
@@ -326,20 +325,15 @@ export function collectConfigBlobSha256s(config: AgentConfig): string[] {
     }
   }
   visitText(config.instructions.text)
-  for (const engine of ENGINE_NAMES) {
-    visitText(config.instructions.byEngine?.[engine]?.append)
-  }
   for (const skill of config.skills) {
     visitText(skill.body)
     for (const file of skill.files) hashes.add(file.sha256)
   }
-  for (const agent of config.agents) visitText(agent.prompt)
   for (const deviceMap of Object.values(config.deviceOverrides)) {
     for (const override of Object.values(deviceMap)) {
       if (override.fields === undefined) continue
       visitText(override.fields.text)
       visitText(override.fields.body)
-      visitText(override.fields.prompt)
       if (Array.isArray(override.fields.files)) {
         for (const file of override.fields.files) {
           if (
@@ -371,7 +365,9 @@ export function buildReadOnlyFetchSource(body: AgentConfigFetchSkillSourceBody):
         ? { auth: { type: 'token' as const, secret: { secretId: 'ephemeral' } } }
         : {}),
     defaultEngines: {
+      agy: { enabled: true },
       codex: { enabled: true },
+      dsh: { enabled: true },
     },
   }
 }

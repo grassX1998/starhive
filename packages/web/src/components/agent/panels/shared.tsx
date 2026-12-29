@@ -58,8 +58,8 @@ export interface AgentPanelContext {
   deviceStatus: Record<string, AgentConfigDeviceStatus>
   deviceRoles?: Record<string, WorkspaceRole>
   liveEngines: Record<string, EngineStatusMap>
-  selection: Partial<Record<'skill' | 'mcp' | 'agent', string>>
-  onSelect: (kind: 'skill' | 'mcp' | 'agent', id: string) => void
+  selection: Partial<Record<'skill' | 'mcp', string>>
+  onSelect: (kind: 'skill' | 'mcp', id: string) => void
   onChangeScope?: (scope: Scope) => void
   patch: (mutate: (draft: AgentConfig) => AgentConfig | void) => void
   saveSecret: (secretId: string, value: string) => Promise<boolean>
@@ -79,7 +79,9 @@ export function overrideOf(ctx: AgentPanelContext, key: string): DeviceOverride 
 export function itemEditable(ctx: AgentPanelContext, item: AgentItem, key: string): boolean {
   if (!ctx.canWrite) return false
   if (isGlobalScope(ctx.scope)) return true
-  if (item.onlyDevice !== undefined) return item.onlyDevice === ctx.scope
+  if (item.onlyDevices !== undefined && item.onlyDevices.length > 0) {
+    return item.onlyDevices.includes(ctx.scope)
+  }
   return overrideOf(ctx, key)?.mode === 'custom'
 }
 
@@ -88,12 +90,12 @@ export function itemMode(
   item: AgentItem,
   key: string,
 ): EffectiveMode {
-  if (item.onlyDevice !== undefined) return 'only'
+  if (item.onlyDevices !== undefined && item.onlyDevices.length > 0) return 'only'
   return overrideOf(ctx, key)?.mode ?? 'global'
 }
 
 export function compatFor(
-  kind: 'skill' | 'mcp' | 'agent',
+  kind: 'skill' | 'mcp',
   item: AgentItem,
   override: DeviceOverride | undefined,
 ): Record<EngineName, CompatView> {
@@ -124,7 +126,7 @@ export function deviceHost(ctx: AgentPanelContext, deviceId: string): string {
 
 function itemTags(
   ctx: AgentPanelContext,
-  kind: 'skill' | 'mcp' | 'agent',
+  kind: 'skill' | 'mcp',
   item: AgentItem,
 ): ReactNode {
   const key = `${kind}:${item.id}`
@@ -138,10 +140,11 @@ function itemTags(
       </span>,
     )
   }
-  if (item.onlyDevice !== undefined) {
+  const firstOnlyDevice = item.onlyDevices?.[0]
+  if (firstOnlyDevice !== undefined) {
     tags.push(
       <span className="ovtag only" key="only">
-        {AGENT_UI.override.onlyTag(deviceHost(ctx, item.onlyDevice))}
+        {AGENT_UI.override.onlyTag(deviceHost(ctx, firstOnlyDevice))}
       </span>,
     )
   } else if (mode === 'custom') {
@@ -181,7 +184,7 @@ function itemTags(
 
 function missingSecret(
   ctx: AgentPanelContext,
-  kind: 'skill' | 'mcp' | 'agent',
+  kind: 'skill' | 'mcp',
   item: AgentItem,
 ): boolean {
   if (kind !== 'mcp') return false
@@ -199,13 +202,14 @@ function titleWithOnly(
   key: string,
   title: string,
 ): ReactNode {
+  const firstOnlyDevice = item.onlyDevices?.[0]
   return (
     <>
       {title}
-      {item.onlyDevice !== undefined && isGlobalScope(ctx.scope) ? (
+      {firstOnlyDevice !== undefined && isGlobalScope(ctx.scope) ? (
         <div className="ovbar">
           <div className="l">
-            {AGENT_UI.override.onlyLead(deviceHost(ctx, item.onlyDevice))}
+            {AGENT_UI.override.onlyLead(deviceHost(ctx, firstOnlyDevice))}
             <small>{AGENT_UI.override.onlySub}</small>
           </div>
           <button
@@ -224,7 +228,7 @@ function titleWithOnly(
 
 export function engineSection(
   ctx: AgentPanelContext,
-  kind: 'skill' | 'mcp' | 'agent',
+  kind: 'skill' | 'mcp',
   item: AgentItem,
 ): ReactNode {
   const key = `${kind}:${item.id}`
@@ -281,11 +285,12 @@ function withPanelEditor(
   body: ReactNode,
 ): ReactNode {
   const mode = itemMode(ctx, item, key)
+  const hasOnlyDevices = item.onlyDevices !== undefined && item.onlyDevices.length > 0
   return (
     <>
       <h2>{title}</h2>
       {titleWithOnly(ctx, item, key, '')}
-      {!isGlobalScope(ctx.scope) && item.onlyDevice === undefined ? (
+      {!isGlobalScope(ctx.scope) && !hasOnlyDevices ? (
         <OverrideBar
           title={name}
           host={ctx.host}
@@ -310,11 +315,13 @@ function withPanelEditor(
 
 export function deleteButton(
   ctx: AgentPanelContext,
-  kind: 'skill' | 'mcp' | 'agent',
+  kind: 'skill' | 'mcp',
   item: AgentItem,
 ): ReactNode {
+  const hasOnlyDevices = item.onlyDevices !== undefined && item.onlyDevices.length > 0
   const allowed =
-    ctx.canWrite && (isGlobalScope(ctx.scope) || item.onlyDevice === ctx.scope)
+    ctx.canWrite &&
+    (isGlobalScope(ctx.scope) || (hasOnlyDevices && item.onlyDevices!.includes(ctx.scope)))
   return (
     <div style={{ marginTop: 26, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
       <button
@@ -329,7 +336,7 @@ export function deleteButton(
       >
         <Icon name="trash" />
         {AGENT_UI.common.delete}
-        {isGlobalScope(ctx.scope) && item.onlyDevice === undefined
+        {isGlobalScope(ctx.scope) && !hasOnlyDevices
           ? AGENT_UI.common.deleteAll
           : ''}
       </button>
@@ -339,7 +346,7 @@ export function deleteButton(
 
 export function ListPanel(props: {
   ctx: AgentPanelContext
-  kind: 'skill' | 'mcp' | 'agent'
+  kind: 'skill' | 'mcp'
   title: string
   newLabel: string
   baseId: string
@@ -356,9 +363,10 @@ export function ListPanel(props: {
   const items = listFor(ctx.config, kind)
   const visible = items.filter(
     item =>
-      item.onlyDevice === undefined ||
+      item.onlyDevices === undefined ||
+      item.onlyDevices.length === 0 ||
       isGlobalScope(ctx.scope) ||
-      item.onlyDevice === ctx.scope,
+      item.onlyDevices.includes(ctx.scope),
   )
   const prependRows = props.prependRows ?? []
   const rawSelection = ctx.selection[kind]

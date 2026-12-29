@@ -1,7 +1,6 @@
 import {
   CHAT_CATALOG_FEATURES,
   isChatCommandDenied,
-  isSystemEngine,
   type ChatCatalogCurrent,
   type ChatCatalogMcp,
   type ChatCatalogModel,
@@ -142,8 +141,6 @@ export class HostCatalogState {
     ): ChatCatalogModel => ({
       id: entry.id,
       ...(entry.label !== undefined ? { label: entry.label } : {}),
-      ...(entry.thinking !== undefined ? { thinking: entry.thinking } : {}),
-      ...(entry.efforts !== undefined ? { efforts: entry.efforts } : {}),
       ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
       ...(isDefault ? { default: true } : {}),
     })
@@ -161,7 +158,7 @@ export class HostCatalogState {
       seen.add(entry.id)
       result.push(toCatalogModel(entry, false))
     }
-    if (meta !== null && isSystemEngine(meta.engine)) {
+    if (meta !== null && meta.engine === 'agy') {
       for (const entry of this.adapterCatalog?.models ?? []) {
         if (seen.has(entry.id)) continue
         seen.add(entry.id)

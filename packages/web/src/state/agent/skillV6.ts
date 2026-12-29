@@ -5,7 +5,6 @@ import {
   type AgentConfig,
   type DeviceOverride,
   type Skill,
-  type SkillEnvOverrideValue,
   type SkillEnvValue,
 } from '@starhive/protocol'
 
@@ -91,7 +90,7 @@ export function withSkillOnlyDevices(
     ...config,
     skills: config.skills.map(skill => {
       if (skill.id !== skillId) return skill
-      const { onlyDevice: _oldSingle, onlyDevices: _oldMulti, ...rest } = skill
+      const { onlyDevices: _oldMulti, ...rest } = skill
       if (onlyDevices === undefined || onlyDevices.length === 0) return rest
       return { ...rest, onlyDevices: [...new Set(onlyDevices)] }
     }),
@@ -150,7 +149,7 @@ export function withDeviceSkillEnvKey(
   deviceId: string,
   skillId: string,
   envKey: string,
-  value: SkillEnvOverrideValue | undefined,
+  value: SkillEnvValue | undefined,
 ): AgentConfig {
   const itemKey = `skill:${skillId}`
   const deviceMap = config.deviceOverrides[deviceId] ?? {}
@@ -158,8 +157,8 @@ export function withDeviceSkillEnvKey(
   const baseFields: Record<string, unknown> =
     current?.mode === 'custom' && current.fields !== undefined ? { ...current.fields } : {}
   const prevEnv =
-    (baseFields.env as Record<string, SkillEnvOverrideValue> | undefined) ?? {}
-  const nextEnv: Record<string, SkillEnvOverrideValue> = { ...prevEnv }
+    (baseFields.env as Record<string, SkillEnvValue> | undefined) ?? {}
+  const nextEnv: Record<string, SkillEnvValue> = { ...prevEnv }
   if (value === undefined) {
     delete nextEnv[envKey]
   } else {
@@ -175,7 +174,6 @@ export function withDeviceSkillEnvKey(
   if (Object.keys(baseFields).length === 0 && current?.mode !== 'custom') {
     delete nextDeviceMap[itemKey]
   } else if (Object.keys(baseFields).length === 0 && value === undefined) {
-    // 复原最后一个覆写键且没有其他 custom 字段时，自动回到 inherit，避免留下空壳覆写。
     delete nextDeviceMap[itemKey]
   } else {
     nextDeviceMap[itemKey] = { mode: 'custom', fields: baseFields }
@@ -201,26 +199,25 @@ export function withRenamedDeviceSkillEnvKey(
   if (oldKey === newKey) return config
   const itemKey = `skill:${skillId}`
   const override = config.deviceOverrides[deviceId]?.[itemKey]
-  const prevEnv = (override?.fields?.env as Record<string, SkillEnvOverrideValue> | undefined) ?? {}
+  const prevEnv = (override?.fields?.env as Record<string, SkillEnvValue> | undefined) ?? {}
   if (!(oldKey in prevEnv)) return config
   const val = prevEnv[oldKey]
   const withoutOld = withDeviceSkillEnvKey(config, deviceId, skillId, oldKey, undefined)
   return withDeviceSkillEnvKey(withoutOld, deviceId, skillId, newKey, val)
 }
 
-export type SkillEnvRowState = 'inherit' | 'override' | 'masked' | 'added'
+export type SkillEnvRowState = 'inherit' | 'override' | 'added'
 
 export interface MergedSkillEnvRow {
   key: string
   state: SkillEnvRowState
-  /** 生效值（masked 时展示被屏蔽的全局原值便于参考）。 */
   value: SkillEnvValue
 }
 
-/** 构造单设备视角下的 Skill 环境变量行视图（区分继承 / 覆写 / 已屏蔽 / 本机新增）。 */
+/** 构造单设备视角下的 Skill 环境变量行视图（平面键值覆盖：继承 / 覆写 / 本机新增）。 */
 export function buildDeviceSkillEnvRows(
   globalEnv: Record<string, SkillEnvValue> | undefined,
-  overrideEnv: Record<string, SkillEnvOverrideValue> | undefined,
+  overrideEnv: Record<string, SkillEnvValue> | undefined,
 ): MergedSkillEnvRow[] {
   const rows: MergedSkillEnvRow[] = []
   const seen = new Set<string>()
@@ -228,17 +225,15 @@ export function buildDeviceSkillEnvRows(
     seen.add(key)
     if (overrideEnv !== undefined && Object.prototype.hasOwnProperty.call(overrideEnv, key)) {
       const ov = overrideEnv[key]
-      if (ov === null || ov === undefined) {
-        rows.push({ key, state: 'masked', value: globalVal })
-      } else {
+      if (ov !== undefined) {
         rows.push({ key, state: 'override', value: ov })
+        continue
       }
-    } else {
-      rows.push({ key, state: 'inherit', value: globalVal })
     }
+    rows.push({ key, state: 'inherit', value: globalVal })
   }
   for (const [key, ov] of Object.entries(overrideEnv ?? {})) {
-    if (seen.has(key) || ov === null) continue
+    if (seen.has(key)) continue
     rows.push({ key, state: 'added', value: ov })
   }
   return rows

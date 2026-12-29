@@ -1,6 +1,5 @@
 import { z } from 'zod'
 
-import { engineVersionTargetMapSchema } from '../agentConfig.js'
 import {
   emptyObjectSchema,
   nonEmptyStringSchema,
@@ -9,11 +8,39 @@ import {
 } from '../common.js'
 import {
   engineInstallPolicySchema,
+  engineLockEntrySchema,
   engineLoginMethodSchema,
   engineLoginSessionSnapshotSchema,
   engineNameSchema,
   engineStatusMapSchema,
 } from '../engines.js'
+
+/** 运行时解析的动态引擎版本锁定条目（不落入 AgentConfig）。 */
+export const engineVersionTargetSchema = z
+  .object({
+    version: z.string().min(1).max(64),
+    entries: z
+      .object({
+        'linux-x64': engineLockEntrySchema.optional(),
+        'darwin-arm64': engineLockEntrySchema.optional(),
+        'darwin-x64': engineLockEntrySchema.optional(),
+        'win32-x64': engineLockEntrySchema.optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+export type EngineVersionTarget = z.infer<typeof engineVersionTargetSchema>
+
+export const engineVersionTargetMapSchema = z
+  .object({
+    codex: engineVersionTargetSchema.optional(),
+    agy: engineVersionTargetSchema.optional(),
+    dsh: engineVersionTargetSchema.optional(),
+  })
+  .strict()
+
+export type EngineVersionTargetMap = z.infer<typeof engineVersionTargetMapSchema>
 
 /** GET /api/devices/:id/engines。 */
 export const deviceEnginesResponseSchema = z.object({

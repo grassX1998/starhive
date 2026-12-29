@@ -3,7 +3,7 @@ import type { Socket } from 'node:net'
 import { join } from 'node:path'
 
 import {
-  HOST_PROTO, chatMuteStallBodySchema, chatRestartEngineBodySchema, isSystemEngine,
+  HOST_PROTO, chatMuteStallBodySchema, chatRestartEngineBodySchema,
   type ChatMuteStallResponse, type ChatRestartEngineResponse, type ChatStreamEvent, type ChatSummary, type ChatTurnState,
 } from '@starhive/protocol'
 
@@ -213,7 +213,7 @@ export async function reportHostUsageEvent(
   if (meta === null) return
   const rt = cachedRuntime !== null && !('unavailable' in cachedRuntime) ? cachedRuntime : null
   const authMode =
-    meta.authMode ?? rt?.authMode ?? (isSystemEngine(meta.engine) ? 'subscription' : 'unknown')
+    meta.authMode ?? rt?.authMode ?? (meta.engine === 'agy' ? 'subscription' : 'unknown')
   const providerId = authMode === 'provider' ? (meta.providerId ?? rt?.providerId) : undefined
   const turn = event.turn
   const inputTokens = Math.max(0, Math.floor(turn.inputTokens ?? 0))

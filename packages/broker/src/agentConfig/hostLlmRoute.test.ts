@@ -13,16 +13,14 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
     rev: 1,
     updatedAt: '2026-12-02T00:00:00.000Z',
     deviceId: 'dev-1',
-    model: null,
     instructions: { text: '' },
     engines: {
-      codex: { enabled: true },
-      dsh: { enabled: true },
-      agy: { enabled: false },
+      agy: { enabled: false, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
     },
     skills: [],
     mcp: [],
-    agents: [],
     providers: [
       {
         id: 'other',
@@ -30,34 +28,18 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
         baseUrl: 'https://other.example',
         keySecret: { secretId: 'other-key' },
         protocols: ['openai-chat'],
-        models: {
-          dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'], contextWindow: 128_000 }],
-        },
+        models: [{ id: 'gpt-4o-mini', contextWindow: 128_000 }],
       },
       {
         id: 'magpie',
         name: 'magpie',
         baseUrl: 'https://magpie.example',
-        anthropicBaseUrl: 'https://magpie.example/anthropic',
-        openaiBaseUrl: 'https://magpie.example/openai/v1',
         keySecret: { secretId: 'magpie-key' },
         protocols: ['anthropic-messages', 'openai-chat'],
-        models: {
-          dsh: [
-            {
-              id: 'group/main',
-              label: 'Main Router',
-              protocols: ['anthropic-messages'],
-              contextWindow: 200_000,
-            },
-            {
-              id: 'group/fast',
-              label: 'Fast Router',
-              protocols: ['openai-chat'],
-              contextWindow: 128_000,
-            },
-          ],
-        },
+        models: [
+          { id: 'group/main', label: 'Main Router', contextWindow: 200_000 },
+          { id: 'group/fast', label: 'Fast Router', contextWindow: 128_000 },
+        ],
       },
     ],
     ...overrides,
@@ -65,7 +47,7 @@ function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAge
 }
 
 describe('hostLlmRoute', () => {
-  it('prefers magpie provider by default and routes anthropic-messages vs openai-chat by model protocol', () => {
+  it('prefers magpie provider by default and routes anthropic-messages vs openai-chat by provider protocol', () => {
     const secrets = new Map<string, string>([
       ['magpie-key', 'sk-test-magpie-key'],
       ['other-key', 'sk-test-other-key'],
@@ -76,27 +58,27 @@ describe('hostLlmRoute', () => {
       expect(defaultResolved.route.providerId).toBe('magpie')
       expect(defaultResolved.route.model).toBe('group/main')
       expect(defaultResolved.route.protocol).toBe('anthropic-messages')
-      expect(defaultResolved.route.endpointUrl).toBe('https://magpie.example/anthropic/v1/messages')
+      expect(defaultResolved.route.endpointUrl).toBe('https://magpie.example/v1/messages')
       expect(defaultResolved.route.apiKey).toBe('sk-test-magpie-key')
     }
 
-    const fastResolved = resolveHostLlmRoute(baseConfig(), secrets, {
-      providerId: 'magpie',
-      model: 'group/fast',
+    const otherResolved = resolveHostLlmRoute(baseConfig(), secrets, {
+      providerId: 'other',
+      model: 'gpt-4o-mini',
     })
-    expect(fastResolved.ok).toBe(true)
-    if (fastResolved.ok) {
-      expect(fastResolved.route.protocol).toBe('openai-chat')
-      expect(fastResolved.route.endpointUrl).toBe('https://magpie.example/openai/v1/chat/completions')
+    expect(otherResolved.ok).toBe(true)
+    if (otherResolved.ok) {
+      expect(otherResolved.route.protocol).toBe('openai-chat')
+      expect(otherResolved.route.endpointUrl).toBe('https://other.example/v1/chat/completions')
     }
   })
 
-  it('lists models with magpie prioritized and hides providers missing secrets', () => {
+  it('lists flattened provider models with magpie prioritized and hides providers missing secrets', () => {
     const secrets = new Map<string, string>([['magpie-key', 'sk-test-magpie-key']])
     const models = listHostLlmModels(baseConfig(), secrets)
     expect(models.map(item => `${item.providerId}:${item.model}:${item.protocol}`)).toEqual([
       'magpie:group/main:anthropic-messages',
-      'magpie:group/fast:openai-chat',
+      'magpie:group/fast:anthropic-messages',
     ])
   })
 
@@ -108,10 +90,11 @@ describe('hostLlmRoute', () => {
     }
   })
 
-  it('avoids duplicate /v1/v1/messages, rejects responses-only models, and resolves provider by model id', () => {
+  it('avoids duplicate /v1/v1/messages, rejects responses-only providers, and resolves provider by model id', () => {
     const secrets = new Map<string, string>([
       ['magpie-key', 'sk-test-magpie-key'],
       ['other-key', 'sk-test-other-key'],
+      ['codex-key', 'sk-test-codex-key'],
     ])
     const cfg = baseConfig({
       providers: [
@@ -120,13 +103,16 @@ describe('hostLlmRoute', () => {
           name: 'magpie',
           baseUrl: 'https://magpie.example/v1',
           keySecret: { secretId: 'magpie-key' },
-          protocols: ['anthropic-messages', 'openai-responses'],
-          models: {
-            dsh: [
-              { id: 'group/claude', protocols: ['anthropic-messages'] },
-              { id: 'group/responses-only', protocols: ['openai-responses'] },
-            ],
-          },
+          protocols: ['anthropic-messages'],
+          models: [{ id: 'group/claude' }],
+        },
+        {
+          id: 'codex-only',
+          name: 'Codex Only',
+          baseUrl: 'https://codex.example/v1',
+          keySecret: { secretId: 'codex-key' },
+          protocols: ['openai-responses'],
+          models: [{ id: 'group/responses-only' }],
         },
         {
           id: 'other',
@@ -134,9 +120,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://other.example',
           keySecret: { secretId: 'other-key' },
           protocols: ['openai-chat'],
-          models: {
-            dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
-          },
+          models: [{ id: 'gpt-4o-mini' }],
         },
       ],
     })
@@ -146,7 +130,7 @@ describe('hostLlmRoute', () => {
     if (r1.ok) expect(r1.route.endpointUrl).toBe('https://magpie.example/v1/messages')
 
     const r2 = resolveHostLlmRoute(cfg, secrets, {
-      providerId: 'magpie',
+      providerId: 'codex-only',
       model: 'group/responses-only',
     })
     expect(r2.ok).toBe(false)
@@ -173,7 +157,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'file:///etc/passwd',
           keySecret: { secretId: 'bad-file-key' },
           protocols: ['anthropic-messages'],
-          models: { dsh: [{ id: 'm1', protocols: ['anthropic-messages'] }] },
+          models: [{ id: 'm1' }],
         },
         {
           id: 'bad-js',
@@ -181,7 +165,7 @@ describe('hostLlmRoute', () => {
           baseUrl: 'javascript:alert(1)',
           keySecret: { secretId: 'bad-js-key' },
           protocols: ['openai-chat'],
-          models: { dsh: [{ id: 'm2', protocols: ['openai-chat'] }] },
+          models: [{ id: 'm2' }],
         },
         {
           id: 'ok-query',
@@ -189,15 +173,13 @@ describe('hostLlmRoute', () => {
           baseUrl: 'https://proxy.example/custom/?api-version=2025',
           keySecret: { secretId: 'ok-query-key' },
           protocols: ['openai-chat'],
-          models: { dsh: [{ id: 'm3', protocols: ['openai-chat'] }] },
+          models: [{ id: 'm3' }],
         },
       ],
     })
 
-    const rFile = resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-file', model: 'm1' })
-    expect(rFile.ok).toBe(false)
-    const rJs = resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-js', model: 'm2' })
-    expect(rJs.ok).toBe(false)
+    expect(resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-file', model: 'm1' }).ok).toBe(false)
+    expect(resolveHostLlmRoute(cfg, secrets, { providerId: 'bad-js', model: 'm2' }).ok).toBe(false)
 
     const rOk = resolveHostLlmRoute(cfg, secrets, { providerId: 'ok-query', model: 'm3' })
     expect(rOk.ok).toBe(true)
@@ -216,23 +198,18 @@ describe('hostLlmRoute', () => {
       ['other-key', 'sk-test-other-key'],
     ])
     const cfg = baseConfig({
-      engineAuth: {
-      },
       hostAgent: {
         defaultModel: { providerId: 'magpie', model: 'group/fast' },
       },
     })
 
-    // 未显式选择（空对象或 undefined）时优先走全局 hostAgent.defaultModel，不影响 Claude 的 group/main
     const autoResolved = resolveHostLlmRoute(cfg, secrets, {})
     expect(autoResolved.ok).toBe(true)
     if (autoResolved.ok) {
       expect(autoResolved.route.providerId).toBe('magpie')
       expect(autoResolved.route.model).toBe('group/fast')
-      expect(autoResolved.route.protocol).toBe('openai-chat')
     }
 
-    // 单个 Host Agent 显式选择覆盖全局默认
     const explicitResolved = resolveHostLlmRoute(cfg, secrets, {
       providerId: 'other',
       model: 'gpt-4o-mini',
@@ -243,7 +220,6 @@ describe('hostLlmRoute', () => {
       expect(explicitResolved.route.model).toBe('gpt-4o-mini')
     }
 
-    // 全局默认指向已失效 Provider 时平滑回退到可用 Provider
     const staleCfg = baseConfig({
       hostAgent: {
         defaultModel: { providerId: 'removed-provider', model: 'group/neon' },
@@ -257,25 +233,18 @@ describe('hostLlmRoute', () => {
     }
   })
 
-  it('listHostLlmModels 截断至 512 以通过协议校验，默认路由自动跳过仅支持 openai-responses 的 Provider', () => {
+  it('listHostLlmModels 截断至 512 以通过协议校验，默认路由自动跳过仅支持 openai-responses 的 Provider 并覆盖 dsh', () => {
     const manyModels = Array.from({ length: 600 }, (_, i) => ({
       id: `model-${i}`,
-      protocols: ['openai-chat' as const],
     }))
     const cfg = baseConfig({
-      model: {
-        name: 'CodexOnly',
-        baseUrl: 'https://codex-only.example.com',
-        keySecret: { secretId: 'k-codex' },
-        defaultModels: { codex: 'gpt-5-codex' },
-      },
       providers: [
         {
           id: 'codex-only',
           name: 'CodexOnly',
           baseUrl: 'https://codex-only.example.com',
           protocols: ['openai-responses'],
-          models: { codex: [{ id: 'gpt-5-codex', protocols: ['openai-responses'] }] },
+          models: [{ id: 'gpt-5-codex' }],
           keySecret: { secretId: 'k-codex' },
         },
         {
@@ -283,13 +252,14 @@ describe('hostLlmRoute', () => {
           name: 'FallbackChat',
           baseUrl: 'https://chat.example.com',
           protocols: ['openai-chat'],
-          models: { dsh: manyModels },
+          models: manyModels,
           keySecret: { secretId: 'k-chat' },
         },
       ],
-      engineAuth: {
-        codex: { mode: 'provider', providerId: 'codex-only', defaultModel: 'gpt-5-codex' },
-        dsh: { mode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'codex-only', defaultModel: 'gpt-5-codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'fallback-chat', defaultModel: 'model-0' },
       },
     })
     const secrets = new Map([
@@ -308,7 +278,7 @@ describe('hostLlmRoute', () => {
     }
   })
 
-  it('resolveDreamLlmRoute defaults to agent route, prefers global dreamModelSelection override, and falls back when override is invalid', () => {
+  it('resolveDreamLlmRoute defaults to agent route, prefers global dreamModel override, and falls back when override is invalid', () => {
     const secrets = new Map([
       ['k-magpie', 'sk-magpie'],
       ['k-alt', 'sk-alt'],
@@ -320,26 +290,19 @@ describe('hostLlmRoute', () => {
           name: 'Magpie',
           baseUrl: 'https://magpie.example.com',
           keySecret: { secretId: 'k-magpie' },
-          models: {
-            dsh: [
-              { id: 'group/main', protocols: ['anthropic-messages'] },
-              { id: 'group/fast-dream', protocols: ['anthropic-messages'] },
-            ],
-          },
+          models: [{ id: 'group/main' }, { id: 'group/fast-dream' }],
         },
         {
           id: 'alt',
           name: 'Alt',
           baseUrl: 'https://alt.example.com',
           keySecret: { secretId: 'k-alt' },
-          models: {
-            dsh: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
-          },
+          protocols: ['openai-chat'],
+          models: [{ id: 'gpt-4o-mini' }],
         },
       ],
     })
 
-    // 1. 未配置 dreamModelSelection 时默认复用当前 Agent 显式路由
     const defaultDream = resolveDreamLlmRoute(base, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })
     expect(defaultDream.ok).toBe(true)
     if (defaultDream.ok) {
@@ -347,11 +310,10 @@ describe('hostLlmRoute', () => {
       expect(defaultDream.route.model).toBe('gpt-4o-mini')
     }
 
-    // 2. 配置全局 dreamModelSelection 后优先走低成本 Dream 模型覆盖项
     const withOverride = baseConfig({
       ...base,
       hostAgent: {
-        dreamModelSelection: { providerId: 'magpie', model: 'group/fast-dream' },
+        dreamModel: { providerId: 'magpie', model: 'group/fast-dream' },
       },
     })
     const overrideDream = resolveDreamLlmRoute(withOverride, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })
@@ -361,11 +323,10 @@ describe('hostLlmRoute', () => {
       expect(overrideDream.route.model).toBe('group/fast-dream')
     }
 
-    // 3. 覆盖项指向失效 Provider 时平滑回退复用当前 Agent 自身模型路由
     const brokenOverride = baseConfig({
       ...base,
       hostAgent: {
-        dreamModelSelection: { providerId: 'missing-provider', model: 'cheap-model' },
+        dreamModel: { providerId: 'missing-provider', model: 'cheap-model' },
       },
     })
     const fallbackDream = resolveDreamLlmRoute(brokenOverride, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })

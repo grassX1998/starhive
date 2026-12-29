@@ -276,7 +276,7 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
       },
     })
 
-    // 2. 屏蔽另一条继承键 MASK_KEY -> 写入 null
+    // 2. 复原已覆写键（平面键值覆盖，不再支持 null 屏蔽）
     const patch2 = vi.fn()
     rerender(
       <SkillsPanel
@@ -287,43 +287,8 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
         })}
       />,
     )
-    const maskButtons = screen.getAllByRole('button', { name: '屏蔽' })
-    fireEvent.click(maskButtons[1]!)
-    const afterMask = runPatched(patch2, afterOverride)
-    expect(afterMask.deviceOverrides['dev-a']?.['skill:repo-sk']?.fields?.env).toEqual({
-      ENDPOINT_URL: { literal: 'https://local.example.com' },
-      MASK_KEY: null,
-    })
-
-    // 3. 恢复被屏蔽键与复原已覆写键
-    const patch3 = vi.fn()
-    rerender(
-      <SkillsPanel
-        {...makeCtx(afterMask, 'repo-sk', {
-          scope: 'dev-a',
-          host: 'alpha-host',
-          patch: patch3,
-        })}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
-    const afterUnmask = runPatched(patch3, afterMask)
-    expect(afterUnmask.deviceOverrides['dev-a']?.['skill:repo-sk']?.fields?.env).toEqual({
-      ENDPOINT_URL: { literal: 'https://local.example.com' },
-    })
-
-    const patch4 = vi.fn()
-    rerender(
-      <SkillsPanel
-        {...makeCtx(afterUnmask, 'repo-sk', {
-          scope: 'dev-a',
-          host: 'alpha-host',
-          patch: patch4,
-        })}
-      />,
-    )
     fireEvent.click(screen.getByRole('button', { name: '复原' }))
-    const afterRestore = runPatched(patch4, afterUnmask)
+    const afterRestore = runPatched(patch2, afterOverride)
     expect(afterRestore.deviceOverrides['dev-a']).toBeUndefined()
   })
 

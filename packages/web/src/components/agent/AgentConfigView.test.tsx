@@ -40,12 +40,14 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
     rev: 5,
     updatedAt: NOW,
-    model: {
-      name: 'magpie',
-      baseUrl: 'http://10.0.0.1:3425',
-      keySecret: { secretId: 'model.key' },
-      defaultModels: { codex: 'main' },
-    },
+    providers: [
+      {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.1:3425',
+        keySecret: { secretId: 'model.key' },
+      },
+    ],
     instructions: { text: '全局说明' },
     skills: [
       {
@@ -71,19 +73,10 @@ function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
         engines,
       },
     ],
-    agents: [
-      {
-        id: 'fixer',
-        name: 'fixer',
-        description: '有界实现',
-        prompt: '先写测试',
-        tools: ['read', 'edit'],
-        engines,
-      },
-    ],
     engines: {
-      codex: { enabled: true },
-      dsh: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
     },
     deviceOverrides: {},
     ...overrides,
@@ -704,7 +697,7 @@ describe('AgentConfigView', () => {
     ).toBeInTheDocument()
   })
 
-  it('Antigravity 插件全局开关与设备覆盖随保存写入 systemEngines，且支持 Subagents 标签页', async () => {
+  it('Antigravity 插件全局开关与设备覆盖随保存写入 engines.agy 与 deviceOverrides', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
@@ -712,15 +705,15 @@ describe('AgentConfigView', () => {
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
     fireEvent.click(within(pluginList).getByRole('button', { name: /Antigravity/ }))
 
-    // Antigravity 已拉齐为一等公民插件，支持独立 Subagents 标签页
-    expect(screen.getByRole('tab', { name: /Subagents/ })).toBeInTheDocument()
+    // 全局 Subagents 配置已移除
+    expect(screen.queryByRole('tab', { name: /Subagents/ })).toBeNull()
 
     const global = await screen.findByRole('group', { name: 'Antigravity 启用状态' })
     expect(within(global).getByRole('button', { name: '启用' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(within(global).getByRole('button', { name: '停用' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.systemEngines).toEqual({ agy: { enabled: false } })
+    expect(api.lastPut?.engines.agy).toEqual({ enabled: false, authMode: 'subscription' })
 
     fireEvent.click(screen.getByRole('button', { name: '范围' }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: /alpha/ }))
@@ -732,25 +725,26 @@ describe('AgentConfigView', () => {
     fireEvent.click(within(device).getByRole('button', { name: '启用' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(2))
-    expect(api.lastPut?.systemEngines).toEqual({
-      agy: { enabled: false, devices: { 'd-1': { enabled: true } } },
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engine:agy']).toEqual({
+      mode: 'custom',
+      fields: { enabled: true },
     })
 
     fireEvent.click(within(device).getByRole('button', { name: '跟随全局（停用）' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(3))
-    expect(api.lastPut?.systemEngines).toEqual({ agy: { enabled: false } })
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engine:agy']).toBeUndefined()
   })
 
-  it('读到的 systemEngines 在修改别处后原样保存', async () => {
-    const stored = { agy: { enabled: true, devices: { 'd-2': { enabled: false } } } }
-    const api = makeFakeApi(makeConfig({ systemEngines: stored }))
+  it('读到的 engines.agy 设备覆盖在修改别处后原样保存', async () => {
+    const stored = { 'd-2': { 'engine:agy': { mode: 'off' as const } } }
+    const api = makeFakeApi(makeConfig({ deviceOverrides: stored }))
     renderView(api)
     await waitForView()
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'magpie2' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.systemEngines).toEqual(stored)
+    expect(api.lastPut?.deviceOverrides).toEqual(stored)
   })
 
   it('MCP 条目中 Antigravity 具备独立引擎开关；SSE 时在兼容卡提示不可用并禁用开关', async () => {
@@ -794,16 +788,16 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: '新增 Provider' }))
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'anthropic-direct' } })
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://api.anthropic.com' } })
-    fireEvent.click(screen.getByRole('button', { name: /为 Codex 添加模型/ }))
-    fireEvent.change(screen.getByLabelText('Codex 模型 ID 1'), { target: { value: 'claude-sonnet-4-6' } })
-    fireEvent.change(screen.getByLabelText('Codex 输入 $/1M 1'), { target: { value: '3' } })
-    fireEvent.change(screen.getByLabelText('Codex 输出 $/1M 1'), { target: { value: '15' } })
+    fireEvent.click(screen.getByRole('button', { name: /添加模型/ }))
+    fireEvent.change(screen.getByPlaceholderText('模型 ID'), { target: { value: 'claude-sonnet-4-6' } })
+    fireEvent.change(screen.getByPlaceholderText('输入 $/1M'), { target: { value: '3' } })
+    fireEvent.change(screen.getByPlaceholderText('输出 $/1M'), { target: { value: '15' } })
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
     const savedProviders = api.lastPut?.providers ?? []
     expect(savedProviders.map(p => p.name)).toEqual(['magpie', 'anthropic-direct'])
-    expect(savedProviders[1]?.models?.codex?.[0]?.pricing).toEqual({
+    expect(savedProviders[1]?.models?.[0]?.pricing).toEqual({
       inputPer1M: 3,
       outputPer1M: 15,
     })
@@ -837,7 +831,7 @@ describe('AgentConfigView', () => {
       fireEvent.click(within(codexMode).getByRole('button', { name: '官方订阅登录' }))
       fireEvent.click(screen.getByRole('button', { name: '保存' }))
       await waitFor(() => expect(api.calls.put).toBe(1))
-      expect(api.lastPut?.engineAuth?.codex?.mode).toBe('subscription')
+      expect(api.lastPut?.engines.codex.authMode).toBe('subscription')
 
       // 3. 切到「设备状态」探测登录态并点开未登录 Codex 的「网页登录」弹窗
       fireEvent.click(screen.getByRole('tab', { name: '设备状态' }))
@@ -869,19 +863,30 @@ describe('AgentConfigView', () => {
     }
   })
 
-  it('v2 引擎默认模型走下拉选择：展示 Provider 目录、空目录提示跳转、切换官方订阅预设并可清空', async () => {
+  it('v2 引擎默认模型走下拉选择：展示 Provider 拍平目录、空目录提示跳转、切换官方订阅预设并可清空', async () => {
     const cfg = makeConfig({
-      model: {
-        name: 'magpie',
-        baseUrl: 'http://10.0.0.1:3425',
-        keySecret: { secretId: 'model.key' },
-        defaultModels: { codex: 'group/main', dsh: 'group/main' },
-        models: {
-          dsh: [
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'http://10.0.0.1:3425',
+          keySecret: { secretId: 'model.key' },
+          models: [
             { id: 'group/main', label: '主力模型' },
             { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
           ],
         },
+        {
+          id: 'empty-prov',
+          name: 'empty-prov',
+          baseUrl: 'http://10.0.0.2:3425',
+          keySecret: { secretId: 'empty.key' },
+        },
+      ],
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'empty-prov', defaultModel: 'group/main' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
       },
     })
     const api = makeFakeApi(cfg)
@@ -891,7 +896,7 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
 
-    // 选 DeepSeek Harness 插件：默认模型应为 <select>（combobox）且包含 Provider 目录项
+    // 选 DeepSeek Harness 插件：默认模型应为 <select>（combobox）且包含 Provider 拍平目录项
     fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
     const dshSelect = (await screen.findByRole('combobox', {
       name: 'DeepSeek Harness 默认模型',
@@ -908,7 +913,7 @@ describe('AgentConfigView', () => {
     fireEvent.change(dshSelect, { target: { value: '' } })
     expect(dshSelect.value).toBe('')
 
-    // 切 Codex 插件：无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
+    // 切 Codex 插件（绑定 empty-prov）：无目录但保留原值 group/main，并显示「去 Provider 添加」跳转入口
     fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
     const codexSelect = (await screen.findByRole('combobox', {
       name: 'Codex 默认模型',
@@ -928,11 +933,14 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.dsh).toEqual({ mode: 'provider', providerId: 'magpie' })
-    expect(api.lastPut?.engineAuth?.codex).toEqual({ mode: 'subscription', defaultModel: 'gpt-5.4' })
+    expect(api.lastPut?.engines.dsh).toEqual({ enabled: true, authMode: 'provider', providerId: 'magpie' })
+    expect(api.lastPut?.engines.codex).toEqual({ enabled: true, authMode: 'subscription', defaultModel: 'gpt-5.4' })
 
-    // 切回 Codex 的 Provider 通道并点「去 Provider 添加」跳回 Provider 页
+    // 切回 Codex 的 Provider 通道、选回 empty-prov 并点「去 Provider 添加」跳回 Provider 页
     fireEvent.click(within(codexMode).getByRole('button', { name: '走 Provider' }))
+    fireEvent.change(await screen.findByRole('combobox', { name: /Codex.*Provider/ }), {
+      target: { value: 'empty-prov' },
+    })
     fireEvent.click(await screen.findByRole('button', { name: '去 Provider 添加' }))
     expect(await screen.findByLabelText('Base URL')).toBeInTheDocument()
   })
@@ -962,28 +970,24 @@ describe('AgentConfigView', () => {
     )
   })
 
-  it('ProvidersPanel 点「同步模型」直接展示模型与支持协议，可勾选协议与展开编辑保存', async () => {
+  it('ProvidersPanel 点「同步模型」直接展示拍平模型列表与支持协议，可勾选协议与展开编辑保存', async () => {
     let current = makeConfig()
     const syncedModels = [
       {
         id: 'group/main',
         label: 'main',
         contextWindow: 1000000,
-        thinking: true,
-        efforts: ['high'],
         pricing: { inputPer1M: 4, outputPer1M: 20 },
       },
       {
         id: 'vm2apicc/claude-fable-5-2',
         label: 'Claude Fable 5.2',
         contextWindow: 1000000,
-        protocols: ['anthropic-messages' as const],
         pricing: { inputPer1M: 8, outputPer1M: 40 },
       },
       {
         id: 'deepseek/deepseek-flash',
         label: 'DeepSeek-V4.1-Flash',
-        protocols: ['anthropic-messages' as const, 'openai-responses' as const],
         pricing: { inputPer1M: 0.15, outputPer1M: 0.6 },
       },
     ]
@@ -1001,10 +1005,10 @@ describe('AgentConfigView', () => {
           {
             id: 'magpie',
             name: 'magpie',
-            baseUrl: current.model.baseUrl,
-            keySecret: current.model.keySecret,
+            baseUrl: current.providers![0]!.baseUrl,
+            keySecret: current.providers![0]!.keySecret,
             protocols: ['anthropic-messages', 'openai-responses', 'openai-chat'],
-            models: { codex: syncedModels, dsh: syncedModels },
+            models: syncedModels,
           },
         ],
       }
@@ -1026,7 +1030,7 @@ describe('AgentConfigView', () => {
     expect(within(protoGroup).getByText('http://10.0.0.1:3425/v1/responses')).toBeInTheDocument()
     expect(within(protoGroup).getByText('http://10.0.0.1:3425/v1/chat/completions')).toBeInTheDocument()
 
-    // 点「同步模型」后直接在摘要列表展示模型名、ID、协议标签与单价
+    // 点「同步模型」后直接在摘要列表展示模型名、ID 与单价
     fireEvent.click(screen.getAllByRole('button', { name: '同步模型' })[0]!)
     await waitFor(() =>
       expect(api.syncAgentConfigProviderModels).toHaveBeenCalledWith({
@@ -1037,14 +1041,11 @@ describe('AgentConfigView', () => {
     expect(await screen.findByText('DeepSeek-V4.1-Flash')).toBeInTheDocument()
     expect(screen.getByText('deepseek/deepseek-flash')).toBeInTheDocument()
     expect(screen.getByText('$0.15 / $0.6')).toBeInTheDocument()
-    expect(screen.getAllByText('Messages').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Responses').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('全协议').length).toBeGreaterThan(0)
     expect(onToast).toHaveBeenCalledWith('已从接口同步 3 个模型')
 
     // 点「编辑」可展开表单修改，取消勾选 OpenAI Chat 并保存
     fireEvent.click(screen.getAllByRole('button', { name: '编辑' })[0]!)
-    expect(screen.getByLabelText('Codex 模型 ID 1')).toHaveValue('group/main')
+    expect(screen.getByPlaceholderText('模型 ID')).toHaveValue('group/main')
     fireEvent.click(within(protoGroup).getByLabelText('OpenAI Chat'))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
@@ -1083,7 +1084,7 @@ describe('AgentConfigView', () => {
         providers: [
           {
             ...stored.providers![0]!,
-            models: { codex: syncedModels, dsh: syncedModels },
+            models: syncedModels,
           },
         ],
       }
@@ -1114,66 +1115,10 @@ describe('AgentConfigView', () => {
     fireEvent.change(codexSelect, { target: { value: 'zhipu/glm-5.4' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('zhipu/glm-5.4')
+    expect(api.lastPut?.engines.codex.defaultModel).toBe('zhipu/glm-5.4')
   })
 
-  it('各插件独立 Subagents 面板：DeepSeek Harness 加载目录模型，Codex 仅展示 TOML 字段', async () => {
-    const api = makeFakeApi(
-      makeConfig({
-        providers: [
-          {
-            id: 'magpie',
-            name: 'magpie',
-            baseUrl: 'https://magpie.example',
-            keySecret: { secretId: 'magpie-key' },
-            models: {
-              dsh: [
-                { id: 'group/explorer', label: 'explorer' },
-                { id: 'group/fixer', label: 'fixer' },
-              ],
-            },
-          },
-        ],
-        agents: [
-          {
-            id: 'explorer',
-            name: 'explorer',
-            description: '探索代理',
-            prompt: 'read only',
-            model: 'group/explorer',
-            modelByEngine: { dsh: 'custom/special-model' },
-            tools: ['read'],
-            engines: {
-              codex: { enabled: true },
-              dsh: { enabled: true },
-            },
-          },
-        ],
-      }),
-    )
-    renderView(api)
-    await waitForView()
-
-    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
-    const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
-
-    // DeepSeek Harness Subagents
-    fireEvent.click(within(pluginList).getByRole('button', { name: /DeepSeek Harness/ }))
-    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
-    const dshSelect = (await screen.findByRole('combobox', {
-      name: 'DeepSeek Harness Subagent 模型',
-    })) as HTMLSelectElement
-    expect(dshSelect.value).toBe('custom/special-model')
-    expect(Array.from(dshSelect.options).map(o => o.value)).toContain('group/fixer')
-
-    // Codex Subagents（不出现工具权限限制）
-    fireEvent.click(within(pluginList).getByRole('button', { name: /Codex/ }))
-    fireEvent.click(await screen.findByRole('tab', { name: /Subagents/ }))
-    expect(await screen.findByText(/Codex 专属 Subagents/)).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: '工具与权限' })).toBeNull()
-  })
-
-  it('v4 新能力：内置 Skills 支持全局/按插件启停，统一 AGENTS.md 支持 Antigravity 追加与实时预览，版本支持自动热更新下发', async () => {
+  it('极简配置能力：全局自动热更新、统一 AGENTS.md 预览与保存', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
@@ -1185,34 +1130,20 @@ describe('AgentConfigView', () => {
     fireEvent.click(screen.getByRole('button', { name: '立即检查并热更新' }))
     await waitFor(() => expect(api.runEngineAutoUpdate).toHaveBeenCalledWith({}))
 
-    // 2. Skills 面板内置 starhive-plan 支持按插件停用（如停用 Antigravity）
-    fireEvent.click(screen.getByRole('button', { name: /^Skills/ }))
-    const builtinBtn = await screen.findByRole('button', { name: /starhive-plan/ })
-    expect(within(builtinBtn).getByText('系统内置')).toBeInTheDocument()
-    fireEvent.click(builtinBtn)
-    expect(await screen.findByText('各 Agent 插件投递与启停')).toBeInTheDocument()
-    const agySkillToggle = screen.getByRole('group', {
-      name: 'starhive-plan 在 Antigravity 的开关',
-    })
-    fireEvent.click(within(agySkillToggle).getByRole('button', { name: '停用' }))
-
-    // 3. 统一 AGENTS.md 支持 Antigravity 追加，且预览实时反映内置 Skill 停用结果
+    // 2. 统一 AGENTS.md 编辑全局指令并实时预览内置 Skill 引导
     fireEvent.click(screen.getByRole('button', { name: /^统一 AGENTS\.md/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /Antigravity 追加/ }))
     const editor = await screen.findByLabelText('markdown')
-    fireEvent.change(editor, { target: { value: 'Agy 专属指令内容' } })
+    fireEvent.change(editor, { target: { value: '统一全局指令内容' } })
     const previewText = document.querySelector('.preview-box')?.textContent ?? ''
-    expect(previewText).toContain('Agy 专属指令内容')
-    expect(previewText).not.toContain('starhive-plan')
-    expect(previewText).not.toContain('starhive-cross-task')
+    expect(previewText).toContain('统一全局指令内容')
+    expect(previewText).toContain('starhive-plan')
     expect(previewText).toContain('starhive-task-delivery')
 
-    // 4. 保存后核对 v4 配置字段完整落盘
+    // 3. 保存后核对极简配置字段完整落盘
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAutoUpdate?.enabled).toBe(true)
-    expect(api.lastPut?.builtinSkills?.['starhive-plan']?.engines?.agy?.enabled).toBe(false)
-    expect(api.lastPut?.instructions.byEngine?.agy?.append).toBe('Agy 专属指令内容')
+    expect(api.lastPut?.engineUpdate?.autoUpdate).toBe(true)
+    expect(api.lastPut?.instructions.text).toBe('统一全局指令内容')
   })
 
   it('Skills 面板置顶展示只读系统内置 starhive-plan，不显示删除且支持预览正文', async () => {
@@ -1293,11 +1224,8 @@ describe('AgentConfigView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.deviceOverrides['d-1']?.['engineAuth:codex']).toEqual({ mode: 'off' })
-    expect(api.lastPut?.systemEngines?.agy).toEqual({
-      enabled: true,
-      devices: { 'd-1': { enabled: false } },
-    })
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engine:codex']).toEqual({ mode: 'off' })
+    expect(api.lastPut?.deviceOverrides['d-1']?.['engine:agy']).toEqual({ mode: 'off' })
   })
 
   it('Skills 面板支持管理 Git 仓库源、一键同步，并展示仓库托管 Skill 来源标记与只读提示', async () => {
@@ -1420,16 +1348,16 @@ describe('AgentConfigView', () => {
             baseUrl: 'https://magpie.example',
             keySecret: { secretId: 'model.key' },
             protocols: ['anthropic-messages', 'openai-chat'],
-            models: {
-              codex: [
-                { id: 'group/main', label: 'main', protocols: ['anthropic-messages'] },
-                { id: 'group/neon', label: 'neon', protocols: ['anthropic-messages'] },
-              ],
-            },
+            models: [
+              { id: 'group/main', label: 'main' },
+              { id: 'group/neon', label: 'neon' },
+            ],
           },
         ],
-        engineAuth: {
-          codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+        engines: {
+          agy: { enabled: true, authMode: 'subscription' },
+          codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+          dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
         },
       }),
     )
@@ -1449,7 +1377,7 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.hostAgent).toEqual({
       defaultModel: { providerId: 'magpie', model: 'group/neon' },
     })
-    expect(api.lastPut?.engineAuth?.codex?.defaultModel).toBe('group/main')
+    expect(api.lastPut?.engines.codex.defaultModel).toBe('group/main')
 
     fireEvent.change(hostSelect, { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
@@ -1650,18 +1578,15 @@ describe('AgentConfigView', () => {
     )
   })
 
-  it('DeepSeek Harness 插件支持绑定 Provider、选择模型、展示设备探活状态并管理专属 Subagents', async () => {
+  it('DeepSeek Harness 插件支持绑定 Provider、选择模型并展示设备探活状态', async () => {
     const base = makeConfig({
-      agents: [],
       providers: [
         {
           id: 'magpie',
           name: 'magpie',
           baseUrl: 'https://gateway.example.com',
           keySecret: { secretId: 'model.key' },
-          models: {
-            dsh: [{ id: 'group/ds', label: 'DeepSeek Group' }],
-          },
+          models: [{ id: 'group/ds', label: 'DeepSeek Group' }],
         },
       ],
     })
@@ -1705,12 +1630,6 @@ describe('AgentConfigView', () => {
     expect(screen.getByText(/当前目标 本机自管/)).toBeInTheDocument()
     expect(document.body.textContent ?? '').not.toMatch(/vsystem/i)
 
-    // 切到 Subagents 子标签并新建专属 Subagent
-    fireEvent.click(screen.getByRole('tab', { name: /Subagents/ }))
-    fireEvent.click(await screen.findByRole('button', { name: /新建 DeepSeek Harness Subagent/ }))
-    const nameInput = await screen.findByLabelText('DeepSeek Harness Subagent 名称')
-    expect((nameInput as HTMLInputElement).value).toBe('dsh-agent')
-
     // 切到设备状态子标签验证探活版本展示
     fireEvent.click(screen.getByRole('tab', { name: /设备状态/ }))
     expect(await screen.findByText(/WIN-NODE/)).toBeInTheDocument()
@@ -1719,11 +1638,11 @@ describe('AgentConfigView', () => {
     // 保存并校验落盘内容
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(api.calls.put).toBe(1))
-    expect(api.lastPut?.engineAuth?.dsh).toMatchObject({
-      mode: 'provider',
+    expect(api.lastPut?.engines.dsh).toMatchObject({
+      enabled: true,
+      authMode: 'provider',
       providerId: 'magpie',
       defaultModel: 'group/ds',
     })
-    expect(api.lastPut?.agents.some(item => item.id === 'dsh-agent' && item.engines.dsh?.enabled)).toBe(true)
   })
 })

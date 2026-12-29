@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 
 import {
   hasEnginesV2,
-  isSystemEngine,
   protocolError,
   type BrokerEvtBody,
   type BrokerResBody,
@@ -164,7 +163,7 @@ export class UiSubscriptionManager {
         }
         throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during chat.subscribe')
       }
-      if (isSystemEngine(response.summary.engine) && !hasEnginesV2(conn.features)) {
+      if (response.summary.engine === 'agy' && !hasEnginesV2(conn.features)) {
         this.removeChatOwner(conn, key, true)
         throw protocolError(
           'PROTOCOL_UNSUPPORTED',

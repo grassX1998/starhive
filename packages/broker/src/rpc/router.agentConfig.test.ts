@@ -15,26 +15,8 @@ function makeFullConfig(): AgentConfig {
   return {
     rev: 2,
     updatedAt: '2026-06-01T00:00:00.000Z',
-    model: {
-      name: 'Primary',
-      baseUrl: 'https://api.example.com',
-      keySecret: { secretId: 'k1' },
-      defaultModels: { dsh: 'claude-4' },
-      models: {
-        dsh: [
-          {
-            id: 'claude-4',
-            pricing: { inputPer1M: 3, outputPer1M: 15 },
-            protocols: ['anthropic-messages'],
-          },
-        ],
-      },
-    },
     instructions: {
       text: 'global',
-      byEngine: {
-        agy: { append: 'a' },
-      },
     },
     skills: [
       {
@@ -51,25 +33,29 @@ function makeFullConfig(): AgentConfig {
       },
     ],
     mcp: [],
-    agents: [],
     engines: {
-      codex: { enabled: true },
-      agy: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'p1' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'p1', defaultModel: 'claude-4' },
     },
     deviceOverrides: {},
-    systemEngines: { agy: { enabled: true } },
     providers: [
       {
         id: 'p1',
         name: 'Primary',
         baseUrl: 'https://api.example.com',
         keySecret: { secretId: 'k1' },
+        protocols: ['anthropic-messages'],
+        models: [
+          {
+            id: 'claude-4',
+            pricing: { inputPer1M: 3, outputPer1M: 15 },
+          },
+        ],
         proxyMode: 'proxy',
         proxyUrl: 'http://127.0.0.1:7890',
       },
     ],
-    engineAuth: { dsh: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
-    builtinSkills: { 'starhive-plan': { enabled: false } },
     hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
   }
 }

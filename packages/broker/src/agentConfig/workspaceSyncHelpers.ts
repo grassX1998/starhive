@@ -58,19 +58,17 @@ export function emptyWorkspaceAgentConfig(): AgentConfig {
   return {
     rev: 0,
     updatedAt: EMPTY_UPDATED_AT,
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.anthropic.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: {},
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider' },
+      dsh: { enabled: true, authMode: 'provider' },
+    },
+    engineUpdate: {
+      autoUpdate: true,
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      codex: { enabled: true },
-    },
     deviceOverrides: {},
   }
 }

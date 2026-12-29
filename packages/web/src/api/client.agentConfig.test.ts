@@ -7,19 +7,21 @@ function validConfig(): AgentConfig {
   return {
     rev: 3,
     updatedAt: '2026-11-21T10:00:00.000Z',
-    model: {
-      name: 'magpie',
-      baseUrl: 'http://10.0.0.1:3425',
-      keySecret: { secretId: 'model.key' },
-      defaultModels: { codex: 'main' },
-    },
+    providers: [
+      {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'http://10.0.0.1:3425',
+        keySecret: { secretId: 'model.key' },
+      },
+    ],
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
     engines: {
-      codex: { enabled: true },
-      dsh: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
     },
     deviceOverrides: {},
   }
@@ -269,7 +271,7 @@ describe('Agent 配置 REST 客户端', () => {
     const putVer = await client.updateEngineVersions({ targets: { codex: '2.1.400' }, applyOnline: true })
     expect(putVer.rev).toBe(6)
     const probed = await client.probeDeviceEngineAuth('d-1')
-    expect(probed.engines.codex.auth?.loggedIn).toBe(true)
+    expect(probed.engines.codex?.auth?.loggedIn).toBe(true)
     const sysOne = await client.updateDeviceSystemEngine('d-1', 'agy')
     expect(sysOne).toEqual({ engine: 'agy', accepted: true })
     const sysAll = await client.updateSystemEngineAll({ engine: 'agy' })

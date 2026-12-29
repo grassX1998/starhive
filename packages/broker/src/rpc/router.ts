@@ -10,7 +10,6 @@ import {
   isChatV3OnlyOp,
   isHostAgentQueueV1Request,
   isHostAgentRemoteOp,
-  isSystemEngine,
   isTasksV1DiffBaseBody,
   protocolError,
   type BrokerEvtBody,
@@ -393,7 +392,7 @@ export async function dispatchBrokerRequest(
       return requireCodeReviewService(ctx.codeReview, frame.op).getReviews(frame.body.chatId)
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
@@ -401,7 +400,7 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.updateSystem': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.systemEngines === null) {
@@ -422,7 +421,7 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.engineLogin === null || ctx.engineLogin === undefined) {

@@ -43,7 +43,7 @@ export function AgentPluginVersionSection(props: AgentPluginVersionSectionProps)
   }, [engine, props.targetVersion])
 
   const builtinLockedVersion = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
-  const hasCustomTarget = ctx.config.engineVersions?.[engine] !== undefined
+  const hasCustomTarget = false
   const latestVersion = props.versionCheckItem?.latestVersion
   const hasNewerVersion =
     latestVersion !== undefined &&

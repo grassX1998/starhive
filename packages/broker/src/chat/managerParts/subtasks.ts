@@ -7,7 +7,6 @@ import {
   MAX_SUBTASKS_PER_TASK,
   defaultChatModeFor,
   isChatModeFor,
-  isSystemEngine,
   subtaskArchiveBodySchema,
   subtaskCreateBodySchema,
   subtaskDetailBodySchema,
@@ -108,7 +107,7 @@ export function createSubtaskOpHandlers(
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.create engine')
     }
-    if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
+    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     if (ctx.git === undefined && input.workspaceMode === 'worktree') {
