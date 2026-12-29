@@ -7,16 +7,20 @@ import {
   ENGINE_LOCK,
   ENGINE_NAMES,
   ENGINE_PLATFORMS,
-  engineStatusOf,
-  getEngineLockEntry,
-  isAllowedEngineTarballUrl,
+  engineIdentifierSchema,
   engineInstallPolicySchema,
   engineLockEntrySchema,
   engineStatusMapSchema,
+  engineStatusOf,
   engineStatusSchema,
   enginesEnsureBodySchema,
+  enginesLoginStartBodySchema,
   enginesStatusBodySchema,
   enginesUpdateSystemBodySchema,
+  getEngineLockEntry,
+  isAllowedEngineTarballUrl,
+  isEngineName,
+  wireEngineLockEntrySchema,
   type EnginePlatform,
 } from './index.js'
 
@@ -81,12 +85,20 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
     expect(isAllowedEngineTarballUrl('agy', ENGINE_LOCK.agy['linux-x64'].tarballUrl)).toBe(true)
   })
 
-  it('拒绝非 registry URL、错误 integrity、绝对/含 .. 的 bin', () => {
+  it('拒绝非 registry/官方 URL（含历史 GitHub URL）、错误 integrity、绝对/含 .. 的 bin 及多余键', () => {
     const entry = ENGINE_LOCK.codex['linux-x64']
     expect(
       engineLockEntrySchema.safeParse({ ...entry, tarballUrl: 'https://evil.example/x.tgz' })
         .success,
     ).toBe(false)
+    expect(
+      engineLockEntrySchema.safeParse({
+        ...entry,
+        tarballUrl:
+          'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-linux-x64',
+      }).success,
+    ).toBe(false)
+    expect(engineLockEntrySchema.safeParse({ ...entry, extraField: true }).success).toBe(false)
     expect(engineLockEntrySchema.safeParse({ ...entry, integrity: 'sha1-abc' }).success).toBe(false)
     expect(
       engineLockEntrySchema.safeParse({
@@ -158,7 +170,31 @@ describe('引擎安装状态与策略', () => {
     expect(engineStatusOf(undefined, 'agy')).toBeUndefined()
   })
 
-  it('engines.ensure 支持全部四个托管引擎，并拒绝未知字段或未知引擎', () => {
+  it('engineIdentifierSchema 与 isEngineName 支持前向兼容标识串并拒绝非法字符', () => {
+    for (const known of ['agy', 'codex', 'dsh']) {
+      expect(engineIdentifierSchema.safeParse(known).success).toBe(true)
+      expect(isEngineName(known)).toBe(true)
+    }
+    for (const forwardCompat of ['omo', 'opencode', 'gemini', 'claude-code', 'engine_v2.1']) {
+      expect(engineIdentifierSchema.safeParse(forwardCompat).success).toBe(true)
+      expect(isEngineName(forwardCompat)).toBe(false)
+    }
+    for (const invalid of ['', '../omo', 'a..b', 'a/b', 'BAD ENGINE', 'Agy', '-lead', 'a'.repeat(65)]) {
+      expect(engineIdentifierSchema.safeParse(invalid).success).toBe(false)
+    }
+  })
+
+  it('engines.ensure 接受已知与前向兼容引擎（含历史/扩展 lockEntry），仍拒绝顶层未知键与非法 engine', () => {
+    const legacyOmoLock = {
+      version: '5.1.193',
+      tarballUrl:
+        'https://github.com/code-yeongyu/oh-my-openagent/releases/download/v5.1.193/omo-linux-x64',
+      integrity: `sha256-${Buffer.alloc(32, 1).toString('base64')}`,
+      bin: 'omo',
+      unpackedSize: 1024,
+      futureField: 'v99',
+    }
+    expect(wireEngineLockEntrySchema.safeParse(legacyOmoLock).success).toBe(true)
     expect(enginesEnsureBodySchema.safeParse({ engine: 'codex', version: '0.172.0' }).success).toBe(
       true,
     )
@@ -174,12 +210,28 @@ describe('引擎安装状态与策略', () => {
     ).toBe(true)
     expect(
       enginesEnsureBodySchema.safeParse({
+        engine: 'omo',
+        version: '5.1.193',
+        lockEntry: legacyOmoLock,
+      }).success,
+    ).toBe(true)
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'opencode', version: '1.0.0' }).success).toBe(
+      true,
+    )
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'gemini', version: '1' }).success).toBe(true)
+    expect(
+      enginesEnsureBodySchema.safeParse({
         engine: 'codex',
         version: '0.172.0',
         lock: ENGINE_LOCK.codex['linux-x64'],
       }).success,
     ).toBe(false)
-    expect(enginesEnsureBodySchema.safeParse({ engine: 'gemini', version: '1' }).success).toBe(false)
+    expect(enginesEnsureBodySchema.safeParse({ engine: '../omo', version: '1' }).success).toBe(
+      false,
+    )
+    expect(enginesEnsureBodySchema.safeParse({ engine: 'BAD ENGINE', version: '1' }).success).toBe(
+      false,
+    )
   })
 
   it('engines.status 事件 body', () => {
@@ -192,14 +244,19 @@ describe('引擎安装状态与策略', () => {
     expect(enginesStatusBodySchema.safeParse({ engines: { codex: { status: 'bad' } } }).success).toBe(false)
   })
 
-  it('engines.updateSystem 接受全部三个统一引擎并拒绝已下线或未知引擎', () => {
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy' }).success).toBe(true)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'codex' }).success).toBe(true)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'dsh' }).success).toBe(true)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'opencode' }).success).toBe(false)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'omo' }).success).toBe(false)
-    expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'unknown' }).success).toBe(false)
+  it('engines.updateSystem 与 engines.loginStart 接受前向兼容标识串，仍拒绝非法字符与顶层未知键', () => {
+    for (const engine of ['agy', 'codex', 'dsh', 'opencode', 'omo', 'future-engine']) {
+      expect(enginesUpdateSystemBodySchema.safeParse({ engine }).success).toBe(true)
+      expect(enginesLoginStartBodySchema.safeParse({ engine }).success).toBe(true)
+    }
+    for (const invalid of ['', '../omo', 'BAD ENGINE']) {
+      expect(enginesUpdateSystemBodySchema.safeParse({ engine: invalid }).success).toBe(false)
+      expect(enginesLoginStartBodySchema.safeParse({ engine: invalid }).success).toBe(false)
+    }
     expect(enginesUpdateSystemBodySchema.safeParse({ engine: 'agy', extra: true }).success).toBe(
+      false,
+    )
+    expect(enginesLoginStartBodySchema.safeParse({ engine: 'agy', extra: true }).success).toBe(
       false,
     )
   })

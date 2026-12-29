@@ -1,4 +1,5 @@
 import {
+  engineLockEntrySchema,
   hasBotV1,
   hasHostAgentRemoteV1,
   hasHostAgentV1,
@@ -6,7 +7,9 @@ import {
   hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
+  isEngineName,
   isHostAgentRemoteOp,
+  isRetiredEngine,
   isTasksV1DiffBaseBody,
   protocolError,
   type BrokerEvtBody,
@@ -15,6 +18,8 @@ import {
   type BrokerRequestFrame,
   type BrokerResBody,
   type ChatListResponse,
+  type EngineLockEntry,
+  type EngineName,
   type ErrorCode,
   type ProtocolError,
 } from '@starhive/protocol'
@@ -92,6 +97,23 @@ async function assertCwdAllowed(ctx: BrokerDispatchContext, rawCwd: string): Pro
     createError: msg => new BrokerRequestError('UNAUTHORIZED', msg),
   })
   return resolved
+}
+
+function assertSupportedEngine(
+  ctx: BrokerDispatchContext,
+  op: 'engines.ensure' | 'engines.updateSystem' | 'engines.loginStart',
+  engine: string,
+): EngineName {
+  if (isEngineName(engine)) return engine
+  const peerId = ctx.peer?.deviceId ?? 'local'
+  const kind = isRetiredEngine(engine) ? 'retired' : 'unknown'
+  ctx.logger.warn(
+    `peer ${peerId} requested ${op} for ${kind} engine '${engine}'; replying UNSUPPORTED_BY_DEVICE without closing ws`,
+  )
+  throw new BrokerRequestError(
+    'UNSUPPORTED_BY_DEVICE',
+    `engine '${engine}' is ${kind === 'retired' ? 'retired and no longer supported' : 'not supported'} on this device`,
+  )
 }
 
 /**
@@ -389,15 +411,29 @@ export async function dispatchBrokerRequest(
       return requireCodeReviewService(ctx.codeReview, frame.op).getReviews(frame.body.chatId)
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      if (frame.body.engine === 'agy') {
+      const engine = assertSupportedEngine(ctx, 'engines.ensure', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
-      await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
+      let lockEntry: EngineLockEntry | undefined
+      if (frame.body.lockEntry !== undefined) {
+        const parsed = engineLockEntrySchema.safeParse(frame.body.lockEntry)
+        if (!parsed.success) {
+          const issue = parsed.error.issues[0]
+          throw new BrokerRequestError(
+            'BAD_REQUEST',
+            `invalid engines.ensure lockEntry: ${issue?.message ?? parsed.error.message}`,
+          )
+        }
+        lockEntry = parsed.data
+      }
+      await ctx.requireEngines().ensure(engine, frame.body.version, lockEntry)
       return {}
     }
     case 'engines.updateSystem': {
       ctx.requireFeature('engines.v1')
-      if (frame.body.engine === 'agy') {
+      const engine = assertSupportedEngine(ctx, 'engines.updateSystem', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.systemEngines === null) {
@@ -406,7 +442,7 @@ export async function dispatchBrokerRequest(
           'system engine management is not enabled on this broker',
         )
       }
-      await ctx.systemEngines.update(frame.body.engine)
+      await ctx.systemEngines.update(engine)
       return {}
     }
     case 'engines.probeAuth': {
@@ -418,7 +454,8 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
-      if (frame.body.engine === 'agy') {
+      const engine = assertSupportedEngine(ctx, 'engines.loginStart', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
@@ -427,7 +464,7 @@ export async function dispatchBrokerRequest(
           'engine web login is not enabled on this broker',
         )
       }
-      const session = await ctx.engineLogin.start(frame.body.engine, frame.body.method)
+      const session = await ctx.engineLogin.start(engine, frame.body.method)
       return { session }
     }
     case 'engines.loginPoll': {

@@ -19,6 +19,25 @@ export const engineNameSchema = z.enum(ENGINE_NAMES)
 
 export type EngineName = z.infer<typeof engineNameSchema>
 
+export function isEngineName(value: string): value is EngineName {
+  return (ENGINE_NAMES as readonly string[]).includes(value)
+}
+
+/**
+ * 线协议层前向兼容的引擎标识符：允许已下线引擎（opencode/omo）与未来新引擎通过帧解析，
+ * 交由路由层按本机能力返回 UNSUPPORTED_BY_DEVICE，避免触发 1002 BAD_REQUEST 踢断连接。
+ */
+export const engineIdentifierSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9._-]*$/, 'engine identifier must match ^[a-z0-9][a-z0-9._-]*$')
+  .refine(value => !value.includes('..'), {
+    message: 'engine identifier must not contain ..',
+  })
+
+export type EngineIdentifier = z.infer<typeof engineIdentifierSchema>
+
 /** 3 天滚动升级窗口内已下线引擎集合（历史对话只读查看与配置剥离使用）。 */
 export const RETIRED_ENGINE_NAMES = ['opencode', 'omo'] as const
 
@@ -197,6 +216,33 @@ export const engineLockEntrySchema = z
 
 export type EngineLock = EngineLockEntry
 
+/**
+ * `engines.ensure` 帧传输层宽松 lockEntry 类型与 schema：仅校验基础字段类型与长度并允许未来扩展键，
+ * 不在帧解析层执行官方下载源白名单拦截，避免旧节点历史引擎或未来新引擎触发 1002 断链；
+ * 已知引擎真正执行安装前由路由层用严格的 `engineLockEntrySchema` 收窄校验。
+ */
+export interface WireEngineLockEntry {
+  version: string
+  tarballUrl: string
+  integrity: string
+  bin: string
+  unpackedSize: number
+  installKind?: string | undefined
+  npmPackage?: string | undefined
+}
+
+export const wireEngineLockEntrySchema: z.ZodType<WireEngineLockEntry> = z
+  .object({
+    version: z.string().min(1).max(64),
+    tarballUrl: z.string().min(1).max(2048),
+    integrity: z.string().min(1).max(256),
+    bin: z.string().min(1).max(512),
+    unpackedSize: z.number().int().positive(),
+    installKind: z.string().min(1).max(64).optional(),
+    npmPackage: z.string().min(1).max(214).optional(),
+  })
+  .passthrough()
+
 /** 单个引擎按平台索引的锁表（三 POSIX 平台必填，win32-x64 等按引擎按需补齐）。 */
 export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
   Partial<Record<EnginePlatform, EngineLockEntry>>
@@ -300,10 +346,10 @@ export function getEngineLockEntry(
  */
 export const enginesEnsureBodySchema = z
   .object({
-    engine: engineNameSchema,
+    engine: engineIdentifierSchema,
     version: z.string().min(1).max(64),
     /** agentConfig.v3：Hub 在线解析的三平台校验条目，供动态版本升级使用。 */
-    lockEntry: engineLockEntrySchema.optional(),
+    lockEntry: wireEngineLockEntrySchema.optional(),
   })
   .strict()
 
@@ -321,7 +367,7 @@ export type EnginesStatusBody = z.infer<typeof enginesStatusBodySchema>
  */
 export const enginesUpdateSystemBodySchema = z
   .object({
-    engine: engineNameSchema,
+    engine: engineIdentifierSchema,
   })
   .strict()
 
@@ -385,7 +431,7 @@ export type EngineLoginSessionSnapshot = z.infer<typeof engineLoginSessionSnapsh
 
 export const enginesLoginStartBodySchema = z
   .object({
-    engine: engineNameSchema,
+    engine: engineIdentifierSchema,
     method: engineLoginMethodSchema.optional(),
   })
   .strict()
