@@ -44,6 +44,7 @@ import { MobileUpdateBanner } from './MobileUpdateBanner'
 import { buildMobileUrgentInbox } from './mobileUrgentInbox'
 import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
+import { useMobileViewportSync } from './useMobileViewportHeight'
 import './mobile.css'
 
 type MobileRoute =
@@ -92,6 +93,7 @@ export interface MobileShellProps {
 
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
+  useMobileViewportSync()
   const bridge = useMemo(() => getClientBridge(), [])
   const nativeUpdate = useNativeClientUpdate()
   const [selectedBotId, setSelectedBotId] = useState<string | undefined>(readStoredMobileActiveBotId)
