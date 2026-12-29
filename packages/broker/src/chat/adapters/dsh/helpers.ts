@@ -178,7 +178,8 @@ export async function buildDshArgs(configDir: string): Promise<string[]> {
 }
 
 export function buildDshSendText(payload: SendPayload): string {
-  const text = formatPrompt(payload.text, payload.attachments ?? [], 'agy')
+  const nonImageAttachments = (payload.attachments ?? []).filter(item => item.kind !== 'image')
+  const text = formatPrompt(payload.text, nonImageAttachments, 'agy')
   if (payload.command === undefined) return text
   const parts = [`/${payload.command.name}`]
   if (payload.command.args !== undefined && payload.command.args.length > 0) {
@@ -194,9 +195,9 @@ export async function buildDshPromptBlocks(
   const blocks: Array<Record<string, unknown>> = []
   const text = buildDshSendText(payload)
   if (text.length > 0) blocks.push({ type: 'text', text })
-  const images = await readImageBlocks(payload.attachments ?? [], 'acp')
+  const images = await readImageBlocks(payload.attachments ?? [])
   for (const image of images) {
-    blocks.push(image as Record<string, unknown>)
+    blocks.push({ ...image })
   }
   return blocks
 }

@@ -130,7 +130,8 @@ export async function buildOmoLaunchArgs(options: {
 }
 
 export function buildOmoSendText(payload: SendPayload): string {
-  const text = formatPrompt(payload.text, payload.attachments ?? [], 'agy')
+  const nonImageAttachments = (payload.attachments ?? []).filter(item => item.kind !== 'image')
+  const text = formatPrompt(payload.text, nonImageAttachments, 'agy')
   if (payload.command === undefined) return text
   const parts = [`/${payload.command.name}`]
   if (payload.command.args !== undefined && payload.command.args.length > 0) {
@@ -143,19 +144,7 @@ export function buildOmoSendText(payload: SendPayload): string {
 export async function buildOmoImages(
   payload: SendPayload,
 ): Promise<Array<{ type: 'image'; data: string; mimeType: string }>> {
-  const blocks = await readImageBlocks(payload.attachments ?? [], 'acp')
-  const images: Array<{ type: 'image'; data: string; mimeType: string }> = []
-  for (const block of blocks) {
-    if (
-      isRecord(block) &&
-      block.type === 'image' &&
-      typeof block.data === 'string' &&
-      typeof block.mimeType === 'string'
-    ) {
-      images.push({ type: 'image', data: block.data, mimeType: block.mimeType })
-    }
-  }
-  return images
+  return readImageBlocks(payload.attachments ?? [])
 }
 
 export function parseOmoAvailableModels(
