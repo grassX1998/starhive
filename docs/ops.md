@@ -59,6 +59,7 @@
   node ~/.local/share/starhive-broker2/current/main.mjs web status
   node ~/.local/share/starhive-broker2/current/main.mjs web open
   ```
+- **本机 `control.sock` 只读节点汇总查询（`peer.devices`）**：常驻 Broker 监听 `<root>/state/control.sock`（POSIX `0o600`）或带 Token 校验的随机 Named Pipe（Windows `<root>/state/control.endpoint.json`），支持 NDJSON 只读动作 `{"id":"1","action":"peer.devices","params":{"includeOffline":true}}`（`includeOffline` 默认 `true`，传 `false` 仅返回在线节点）。该动作仅读取本机内存态设备摘要（零网络 I/O、不发起跨机 RPC），返回 `{ generatedAt, selfDeviceId, devices }`，每项按白名单仅暴露 `deviceId`/`hostname`/`isSelf`/`os`/`arch`/`version`/`status`/`linkMode?`/`lastSeenAt`/`tailnet?{ip,name}`（仅 `100.64.0.0/10` 等 Tailnet 内网标识）/`peerPort?`/`webEnabled?`/`metrics?`，显式剔除 `home`、`engines`（含 `auth.account`/`error`）、`tools`、`configRev`、公钥/证书/局域网端点与公网 IP，供本机运维巡检脚本零 Token 复用。
 - **服务重启影响**：重启 `starhive-broker.service` 不影响会话（会话由 `starhive-tmux.service` 托管）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - **排障访问**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
 - **Zero-Hub 极简三层权限架构**：
