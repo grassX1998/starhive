@@ -28,7 +28,7 @@ import {
 } from '@starhive/protocol'
 
 import type { PeerRouter, WebLogger } from '../types.js'
-import { dispatchUiRequest } from './dispatch.js'
+import { dispatchUiRequest, shouldPushBotsSnapshot } from './dispatch.js'
 import { UiSubscriptionManager } from './subscriptions.js'
 import { UiTerminalManager } from './terminals.js'
 import {
@@ -530,6 +530,9 @@ export class MeshUiHub {
         frame,
       )
       this.sendResponse(conn, frame.id, { ok: true, body })
+      if (this.listBots !== undefined && shouldPushBotsSnapshot(frame.op, conn)) {
+        this.sendEvent(conn, 'bots.changed', { bots: this.listBots().filter(b => b.archived !== true) })
+      }
     } catch (error) {
       this.sendResponse(conn, frame.id, { ok: false, error: asProtocolError(error) })
     }
