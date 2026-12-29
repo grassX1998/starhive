@@ -730,10 +730,11 @@ class CryptoAndContractTest {
         assertEquals(90_000, goBgWsClient.pingIntervalMillis)
         assertEquals(0, goHttpClient.pingIntervalMillis)
 
-        // Hard resume policy: >= 15s background or network change while paused
-        assertFalse(MainActivity.shouldHardResetOnResume(null, 20_000L, false))
-        assertFalse(MainActivity.shouldHardResetOnResume(10_000L, 24_999L, false))
-        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 25_000L, false))
+        // Hard resume policy: >= 90s background with WS disconnected, or substantive network change
+        assertFalse(MainActivity.shouldHardResetOnResume(null, 20_000L, false, webSocketsDisconnected = true))
+        assertFalse(MainActivity.shouldHardResetOnResume(10_000L, 99_999L, false, webSocketsDisconnected = true))
+        assertFalse(MainActivity.shouldHardResetOnResume(10_000L, 100_000L, false, webSocketsDisconnected = false))
+        assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 100_000L, false, webSocketsDisconnected = true))
         assertTrue(MainActivity.shouldHardResetOnResume(10_000L, 10_500L, true))
         assertTrue(MainActivity.shouldHardResetOnResume(null, 10_500L, true))
 
