@@ -535,6 +535,7 @@ export class BrokerClient {
       workspace: this.workspace,
       webController: this.webController,
       localWebService: this.localWebService, sudoDispatcher: this.services.sudo?.sudoDispatcher ?? null,
+      listDeviceSummaries: () => this.localWebService?.peerRouter.listSummaries() ?? [{ ...this.buildLocalSummary(), status: 'online', linkMode: 'local' }, ...(this.activePeerPool?.listSummaries() ?? [])],
     })
   }
 

@@ -7,6 +7,7 @@ import type { DiskMetric, Metrics } from '@starhive/protocol'
 export const DEFAULT_METRICS_INTERVAL_MS = 10_000
 export const DEFAULT_DISK_CACHE_TTL_MS = 60_000
 const DISK_PROBE_TIMEOUT_MS = 2_000
+const VM_STAT_TIMEOUT_MS = 1_500
 const MAX_DISKS = 8
 
 const PSEUDO_FS_PREFIXES = [
@@ -24,6 +25,9 @@ const PSEUDO_FS_PREFIXES = [
   'shm',
   'nsfs',
   'fuse.lxcfs',
+  'fuse.portal',
+  'drvfs',
+  'rootfs',
   'efivarfs',
   'tracefs',
   'debugfs',
@@ -42,6 +46,12 @@ const IGNORED_MOUNT_PREFIXES = [
   '/sys',
   '/run',
   '/snap',
+  '/var/lib/docker',
+  '/var/lib/containerd',
+  '/rootfs',
+  '/ugreen',
+  '/mnt/factory',
+  '/usr/lib/wsl',
   '/System/Volumes/VM',
   '/System/Volumes/Preboot',
   '/System/Volumes/Update',
@@ -50,6 +60,10 @@ const IGNORED_MOUNT_PREFIXES = [
   '/System/Volumes/Hardware',
   '/private/var/vm',
 ] as const
+
+const LOOP_DEVICE_RE = /^\/dev\/loop\d*(?:p\d+)?$/i
+const WSL_DRIVE_MOUNT_RE = /^\/mnt\/[a-z]$/i
+const DARWIN_VOLUMES_RE = /^\/Volumes\/.+/
 
 const WINDOWS_DRIVE_LETTERS = 'CDEFGHIJKLMNOPQRSTUVWXYZAB'.split('')
 
@@ -71,6 +85,7 @@ export interface MetricsCollectorDeps {
   readCpus?: () => CpuInfo[]
   readLoadavg?: () => number[]
   readMeminfo?: () => Promise<string>
+  execVmStat?: (timeoutMs: number) => Promise<string>
   readTotalmem?: () => number
   readFreemem?: () => number
   readUptime?: () => number
@@ -143,20 +158,94 @@ export function parseLinuxMeminfo(
   }
 }
 
-function isIgnoredPseudoFs(filesystem: string, mount: string): boolean {
-  const fsLower = filesystem.trim().toLowerCase()
-  if (fsLower === '' || PSEUDO_FS_PREFIXES.some(p => fsLower === p || fsLower.startsWith(p))) {
-    return true
+/**
+ * 解析 macOS `vm_stat` 输出，对齐 Activity Monitor「Memory Used」与 Linux `MemTotal - MemAvailable` 口径：
+ * - 动态从首行提取 page size（Apple Silicon 为 16384B、Intel 为 4096B，严禁硬编码）；
+ * - 主公式：`(max(0, anonymous - purgeable) + wired + occupiedByCompressor) * pageSize`，排除可随时回收的文件页缓存；
+ * - 次级回退：缺少 `Anonymous pages` 但存在 `Pages free` 与 `Pages inactive` 时按 `totalBytes - availPages * pageSize` 估算；
+ * - 残缺或非法输入返回 `null`，由调用方回退 `os.totalmem() - os.freemem()`。
+ */
+export function parseDarwinVmStat(
+  stdout: string,
+  totalBytes: number,
+): { totalBytes: number; usedBytes: number } | null {
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null
+  const normTotal = nonNegativeInt(totalBytes)
+  const pageSizeMatch = /page size of\s+(\d+)\s+bytes/i.exec(stdout)
+  const pageSize = pageSizeMatch !== null ? Number(pageSizeMatch[1]) : Number.NaN
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null
+
+  const fields = new Map<string, number>()
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = /^\s*"?([^":]+)"?\s*:\s*(\d+)\.?\s*$/.exec(line)
+    if (m === null) continue
+    const key = m[1]!.trim().toLowerCase()
+    const val = Number(m[2])
+    if (Number.isFinite(val) && val >= 0) fields.set(key, val)
   }
-  const normMount = mount.trim()
-  if (normMount === '') return true
-  return IGNORED_MOUNT_PREFIXES.some(
-    prefix => normMount === prefix || normMount.startsWith(`${prefix}/`),
-  )
+
+  const anonymous = fields.get('anonymous pages')
+  const wired = fields.get('pages wired down')
+  const purgeable = fields.get('pages purgeable') ?? 0
+  const compressor = fields.get('pages occupied by compressor') ?? 0
+  if (anonymous !== undefined && wired !== undefined) {
+    const appPages = Math.max(0, anonymous - purgeable)
+    const usedPages = appPages + wired + compressor
+    return {
+      totalBytes: normTotal,
+      usedBytes: Math.min(normTotal, nonNegativeInt(usedPages * pageSize)),
+    }
+  }
+
+  const free = fields.get('pages free')
+  const inactive = fields.get('pages inactive')
+  if (free !== undefined && inactive !== undefined) {
+    const speculative = fields.get('pages speculative') ?? 0
+    const availPages = free + inactive + speculative + purgeable
+    const availBytes = nonNegativeInt(availPages * pageSize)
+    return {
+      totalBytes: normTotal,
+      usedBytes: Math.min(normTotal, Math.max(0, normTotal - availBytes)),
+    }
+  }
+
+  return null
 }
 
-/** 解析 POSIX `df -kP` 输出，去重、过滤伪文件系统，按 `/` 优先与容量降序取前 8 个。 */
-export function parsePosixDfOutput(stdout: string): DiskMetric[] {
+function isIgnoredPseudoFs(
+  filesystem: string,
+  mount: string,
+  platform: NodeJS.Platform,
+): boolean {
+  const fsLower = filesystem.trim().toLowerCase()
+  const normMount = mount.trim()
+  if (fsLower === '' || normMount === '') return true
+  if (LOOP_DEVICE_RE.test(fsLower)) return true
+  const isRootOverlay =
+    normMount === '/' && (fsLower === 'overlay' || fsLower === 'overlayfs')
+  if (
+    !isRootOverlay &&
+    (fsLower === '9p' || PSEUDO_FS_PREFIXES.some(p => fsLower === p || fsLower.startsWith(p)))
+  ) {
+    return true
+  }
+  if (
+    IGNORED_MOUNT_PREFIXES.some(
+      prefix => normMount === prefix || normMount.startsWith(`${prefix}/`),
+    )
+  ) {
+    return true
+  }
+  if (WSL_DRIVE_MOUNT_RE.test(normMount)) return true
+  if (platform === 'darwin' && DARWIN_VOLUMES_RE.test(normMount)) return true
+  return false
+}
+
+/** 解析 POSIX `df -kP` 输出，去重、过滤伪文件系统与噪声卷，按 `/` 优先与容量降序取前 8 个。 */
+export function parsePosixDfOutput(
+  stdout: string,
+  platform: NodeJS.Platform = process.platform,
+): DiskMetric[] {
   const lines = stdout.split(/\r?\n/)
   const byMount = new Map<string, DiskMetric>()
   for (let i = 1; i < lines.length; i += 1) {
@@ -169,7 +258,7 @@ export function parsePosixDfOutput(stdout: string): DiskMetric[] {
     const used1k = Number(parts[2])
     const mount = parts.slice(5).join(' ').trim()
     if (!Number.isFinite(blocks1k) || !Number.isFinite(used1k) || blocks1k <= 0) continue
-    if (isIgnoredPseudoFs(filesystem, mount)) continue
+    if (isIgnoredPseudoFs(filesystem, mount, platform)) continue
     const totalBytes = nonNegativeInt(blocks1k * 1024)
     const usedBytes = Math.min(totalBytes, nonNegativeInt(used1k * 1024))
     if (totalBytes <= 0) continue
@@ -204,13 +293,34 @@ function defaultExecDf(timeoutMs: number): Promise<string> {
   })
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function defaultExecVmStat(timeoutMs: number): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    execFile(
+      'vm_stat',
+      [],
+      { timeout: timeoutMs, maxBuffer: 64 * 1024, encoding: 'utf8' },
+      (error, stdout) => {
+        if (error !== null) {
+          reject(error)
+          return
+        }
+        resolve(stdout)
+      },
+    )
+  })
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label = 'probe timeout',
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null
   try {
     return await Promise.race([
       promise,
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('disk probe timeout')), timeoutMs)
+        timer = setTimeout(() => reject(new Error(label)), timeoutMs)
         timer.unref?.()
       }),
     ])
@@ -262,8 +372,8 @@ export async function collectDisks(
       return disks.length > 0 ? disks : undefined
     }
     const execDf = options.deps?.execDf ?? defaultExecDf
-    const stdout = await withTimeout(execDf(timeoutMs), timeoutMs)
-    const disks = parsePosixDfOutput(stdout)
+    const stdout = await withTimeout(execDf(timeoutMs), timeoutMs, 'disk probe timeout')
+    const disks = parsePosixDfOutput(stdout, platform)
     return disks.length > 0 ? disks : undefined
   } catch {
     return undefined
@@ -273,7 +383,7 @@ export async function collectDisks(
 /**
  * 采集单次设备 metrics：
  * - CPU：保留 loadavg，并基于 prevCpus 差分计算跨平台 cpuPercent（0..100）与 cpuCores；
- * - 内存：Linux 优先解析 `/proc/meminfo` 的 MemAvailable，失败回退 os.totalmem/freemem；
+ * - 内存：Linux 优先解析 `/proc/meminfo` 的 MemAvailable，macOS 优先解析 `vm_stat`，失败回退 os.totalmem/freemem；
  * - 磁盘：主分区 statfs(homedir) + 可选多分区 disks[]；
  * - sampledAt：ISO 8601 采样时间戳。
  */
@@ -304,6 +414,15 @@ export async function collectMetrics(options: MetricsOptions = {}): Promise<Metr
           ? await deps.readMeminfo()
           : await readFile('/proc/meminfo', 'utf8')
       mem = parseLinuxMeminfo(raw)
+    } catch {
+      // 回退到 os.totalmem / os.freemem
+    }
+  } else if (platform === 'darwin') {
+    try {
+      const memTotal = nonNegativeInt((deps.readTotalmem ?? totalmem)())
+      const execVmStat = deps.execVmStat ?? defaultExecVmStat
+      const raw = await withTimeout(execVmStat(VM_STAT_TIMEOUT_MS), VM_STAT_TIMEOUT_MS, 'vm_stat timeout')
+      mem = parseDarwinVmStat(raw, memTotal)
     } catch {
       // 回退到 os.totalmem / os.freemem
     }
