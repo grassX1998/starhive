@@ -184,6 +184,8 @@ export function buildMobileBotMessageListProps(params: {
   onTriggerLoadOlder: () => void
   activeTaskIds: ReadonlySet<string> | undefined
   triggerContext: HostAgentTriggerContext
+  sessionKey?: string
+  restoreAnchorSeq?: number | null
   confirmationActions?: HostAgentConfirmationActionsBundle
   queuedIds?: ReadonlySet<string>
   highlightedSeq: number | null
@@ -210,6 +212,8 @@ export function buildMobileBotMessageListProps(params: {
     onTriggerLoadOlder,
     activeTaskIds,
     triggerContext,
+    sessionKey,
+    restoreAnchorSeq,
     confirmationActions,
     queuedIds,
     highlightedSeq,
@@ -262,6 +266,8 @@ export function buildMobileBotMessageListProps(params: {
     ...(activeTaskIds !== undefined ? { activeTaskIds } : {}),
     ...(session.board != null ? { activeTasks: session.board.activeTasks } : {}),
     triggerContext,
+    ...(sessionKey !== undefined ? { sessionKey } : {}),
+    ...(restoreAnchorSeq !== undefined ? { restoreAnchorSeq } : {}),
     ...(confirmationActions !== undefined ? { confirmationActions } : {}),
     highlightedSeq,
     ...(onReplyToEntry !== undefined ? { onReplyToEntry } : {}),

@@ -483,14 +483,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   }, [bridge, focusComposer, onToast, reply])
 
   const messageListProps = buildMobileBotMessageListProps({
-    title: bot?.name ?? botId,
-    hostDevice,
-    hostDeviceId,
-    online,
-    ready,
-    isRunning,
-    connection,
-    session,
+    title: bot?.name ?? botId, sessionKey: `bot:${botId}`, restoreAnchorSeq: scroll.restoreAnchorSeq,
+    hostDevice, hostDeviceId, online, ready, isRunning, connection, session,
     olderSentinelRef: scroll.olderSentinelRef,
     onTriggerLoadOlder: scroll.triggerLoadOlder,
     activeTaskIds,

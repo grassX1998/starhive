@@ -512,6 +512,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
               {...(state.board !== null ? { activeTasks: state.board.activeTasks } : {})}
               triggerContext={triggerContext}
+              sessionKey={viewKey} restoreAnchorSeq={scroll.restoreAnchorSeq}
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}

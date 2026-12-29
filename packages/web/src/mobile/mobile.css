@@ -112,6 +112,7 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   -webkit-overflow-scrolling: touch;
   padding: 12px;
 }
