@@ -560,9 +560,23 @@
   border-radius: 10px;
   background: var(--warnbg);
   color: var(--warn-tx);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 7px;
+  max-height: min(280px, 36dvh);
+  overflow: hidden;
+}
+.cdock .capprove {
+  margin: 2px 0 8px;
+}
+.capprove-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .capprove.expired {
   display: flex;
@@ -572,6 +586,7 @@
   font-size: 12.5px;
 }
 .capprove-title {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -604,6 +619,7 @@
   overflow: auto;
 }
 .capprove-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -658,10 +674,10 @@
   border-top: 1px solid var(--line);
   background: var(--card);
   padding: 8px 12px 10px;
-  display: grid;
-  /* 隐式列默认按 max-content 撑开，底栏按钮不换行时会把整个输入区顶出对话列。 */
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 7px;
+  max-height: min(320px, 40%);
   container-type: inline-size;
 }
 /* 窄列（含移动端）时发送类按钮只留图标，把宽度让给模式与模型；文字仍在 title/aria 里。 */
@@ -677,9 +693,13 @@
   }
 }
 .cchips {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  max-height: min(112px, 16dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cchip {
   display: inline-flex;
@@ -697,9 +717,13 @@
   height: 18px;
 }
 .cimages {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  max-height: min(112px, 16dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cmsg.user .cimages {
   justify-content: flex-end;
@@ -769,7 +793,9 @@
   opacity: 0.9;
 }
 .cinput {
+  flex: 0 1 auto;
   min-width: 0;
+  min-height: 0;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--card);
@@ -786,7 +812,7 @@
   min-width: 0;
   max-width: 100%;
   min-height: 22px;
-  max-height: 132px;
+  max-height: min(132px, 22dvh);
   margin: 0;
   padding: 0;
   resize: none;
@@ -798,6 +824,7 @@
   line-height: 1.5;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;

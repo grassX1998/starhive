@@ -60,7 +60,6 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const [reopenedLocally, setReopenedLocally] = useState(false)
   const [locallyMuted, setLocallyMuted] = useState(false)
   const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
-  const [keyboardOffset, setKeyboardOffset] = useState(0)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [inlinePreview, setInlinePreview] = useState<MobileInlinePreviewDoc | null>(null)
@@ -151,21 +150,6 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }, [props.summary, state.turnState])
   const stallVisible = !locallyMuted && isStallBannerVisible(stallSummary)
-
-  useEffect(() => {
-    const vv = window.visualViewport
-    if (!vv) return
-    const sync = (): void => {
-      const gap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
-      setKeyboardOffset(gap)
-    }
-    vv.addEventListener('resize', sync)
-    vv.addEventListener('scroll', sync)
-    return () => {
-      vv.removeEventListener('resize', sync)
-      vv.removeEventListener('scroll', sync)
-    }
-  }, [])
 
   const handleScroll = (): void => {
     const el = scrollRef.current
@@ -423,7 +407,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const stallTool = stallSummary.activeToolSummary?.trim()
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, paddingBottom: keyboardOffset }} data-testid="mobile-chat-page">
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-chat-page">
       <header className="m-appbar">
         <button type="button" className="m-icon-btn" aria-label="返回" data-testid="mobile-chat-back-btn" onClick={props.onBack}>←</button>
         <div className="m-appbar-title">

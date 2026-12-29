@@ -15,6 +15,7 @@ import { basename, CHAT_UI } from '../copy'
 import { Icon } from '../icons'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatLightbox } from './MobileChatMessageItem'
+import { useMobileTextareaMaxHeight } from './useMobileViewportHeight'
 
 const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
@@ -129,7 +130,8 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     [props.textareaRef],
   )
 
-  useAutoResizeTextarea(innerTextareaRef, draft, { minHeight: 36, maxHeight: 112 })
+  const textareaMaxHeight = useMobileTextareaMaxHeight()
+  useAutoResizeTextarea(innerTextareaRef, draft, { minHeight: 36, maxHeight: textareaMaxHeight })
 
   const ready = online && canWrite
   const uploading = images.some(img => img.status === 'uploading')
@@ -188,6 +190,7 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
       placeholder={effectivePlaceholder}
       value={draft}
       disabled={disableInputWhenOffline && !online}
+      style={{ maxHeight: `min(${textareaMaxHeight}px, 100%)` }}
       onChange={event => {
         pendingSendRef.current = null
         onDraftChange(event.target.value)

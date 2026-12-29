@@ -284,13 +284,15 @@ export function ChatInteractionDock({
         </div>
       ) : null}
       {focusedSlot?.kind === 'approval' ? (
-        <ApprovalBar
-          approvals={pendingApprovals}
-          disabled={offline || !synced}
-          reconnected={reconnected && synced}
-          submittingRequestId={submittingApproval}
-          onDecide={onDecide}
-        />
+        <div className="cdock">
+          <ApprovalBar
+            approvals={pendingApprovals}
+            disabled={offline || !synced}
+            reconnected={reconnected && synced}
+            submittingRequestId={submittingApproval}
+            onDecide={onDecide}
+          />
+        </div>
       ) : null}
       {focusedSlot === undefined ? (
         expiredProposal !== undefined ? (

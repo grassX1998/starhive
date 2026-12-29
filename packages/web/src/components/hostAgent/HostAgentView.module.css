@@ -1196,9 +1196,10 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  max-height: 220px;
+  max-height: min(200px, 24dvh);
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .pendingRow {

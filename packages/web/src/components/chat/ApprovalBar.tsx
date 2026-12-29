@@ -157,11 +157,13 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
           <span className="capprove-count">+{props.approvals.length - 1}</span>
         ) : null}
       </div>
-      <div className="capprove-summary">{request.summary}</div>
-      {request.command === undefined ? null : <pre className="capprove-pre">{request.command}</pre>}
-      {request.command === undefined && request.target !== undefined ? (
-        <pre className="capprove-pre">{request.target}</pre>
-      ) : null}
+      <div className="capprove-body">
+        <div className="capprove-summary">{request.summary}</div>
+        {request.command === undefined ? null : <pre className="capprove-pre">{request.command}</pre>}
+        {request.command === undefined && request.target !== undefined ? (
+          <pre className="capprove-pre">{request.target}</pre>
+        ) : null}
+      </div>
       <div className="capprove-actions">
         {request.choices.map(choice => (
           <button

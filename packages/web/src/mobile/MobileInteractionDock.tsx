@@ -117,10 +117,10 @@ function MobilePlanApprovalCard(props: {
 
   return (
     <div
+      className="m-interaction-card"
       data-testid={`mobile-plan-approval-${req.requestId}`}
-      style={{ marginBottom: 10 }}
     >
-      <div className="m-card-row" style={{ marginBottom: 6 }}>
+      <div className="m-interaction-card-head m-card-row">
         <span style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0 }}>
           📋 审阅执行计划
         </span>
@@ -136,85 +136,89 @@ function MobilePlanApprovalCard(props: {
         ) : null}
       </div>
 
-      <div
-        className="m-plan-approval-preview m-md"
-        data-testid={`mobile-plan-approval-body-${req.requestId}`}
-      >
-        <MarkdownView text={displayText} />
-        {loadingFull ? <div className="muted small">正在加载完整计划…</div> : null}
+      <div className="m-interaction-card-body">
+        <div
+          className="m-plan-approval-preview m-md"
+          data-testid={`mobile-plan-approval-body-${req.requestId}`}
+        >
+          <MarkdownView text={displayText} />
+          {loadingFull ? <div className="muted small">正在加载完整计划…</div> : null}
+        </div>
       </div>
 
-      {revising ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-          <textarea
-            rows={2}
-            value={reviseNote}
-            disabled={busy}
-            placeholder="告诉 Agent 需要调整哪些部分…"
-            data-testid={`mobile-plan-revise-input-${req.requestId}`}
-            style={{ width: '100%', padding: 8, borderRadius: 8, fontSize: 13 }}
-            onChange={e => setReviseNote(e.target.value)}
-          />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => setRevising(false)}>
-              返回
-            </Button>
-            <Button
-              variant="primary"
-              style={{ minHeight: 44, flex: 1 }}
+      <div className="m-interaction-card-foot">
+        {revising ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <textarea
+              rows={2}
+              value={reviseNote}
               disabled={busy}
-              data-testid={`mobile-plan-revise-submit-${req.requestId}`}
-              onClick={submitRevise}
-            >
-              退回修改
-            </Button>
+              placeholder="告诉 Agent 需要调整哪些部分…"
+              data-testid={`mobile-plan-revise-input-${req.requestId}`}
+              style={{ width: '100%', padding: 8, borderRadius: 8, fontSize: 13 }}
+              onChange={e => setReviseNote(e.target.value)}
+            />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Button style={{ minHeight: 44 }} disabled={busy} onClick={() => setRevising(false)}>
+                返回
+              </Button>
+              <Button
+                variant="primary"
+                style={{ minHeight: 44, flex: 1 }}
+                disabled={busy}
+                data-testid={`mobile-plan-revise-submit-${req.requestId}`}
+                onClick={submitRevise}
+              >
+                退回修改
+              </Button>
+            </div>
           </div>
-        </div>
-      ) : (
-        <>
-          <div className="m-chips" style={{ padding: '6px 0' }}>
-            <button
-              type="button"
-              className={`m-chip${nextMode === 'acceptEdits' ? ' active' : ''}`}
-              style={{ minHeight: 30, fontSize: 12 }}
-              disabled={busy}
-              data-testid={`mobile-plan-mode-accept-${req.requestId}`}
-              onClick={() => setNextMode('acceptEdits')}
-            >
-              自动编辑（推荐）
-            </button>
-            <button
-              type="button"
-              className={`m-chip${nextMode === 'default' ? ' active' : ''}`}
-              style={{ minHeight: 30, fontSize: 12 }}
-              disabled={busy}
-              data-testid={`mobile-plan-mode-default-${req.requestId}`}
-              onClick={() => setNextMode('default')}
-            >
-              逐步确认
-            </button>
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button
-              variant="primary"
-              style={{ minHeight: 44, flex: 1 }}
-              disabled={busy}
-              data-testid={`mobile-plan-approve-${req.requestId}`}
-              onClick={submitApprove}
-            >
-              批准进入编辑模式
-            </Button>
-            <Button
-              style={{ minHeight: 44 }}
-              disabled={busy}
-              data-testid={`mobile-plan-revise-${req.requestId}`}
-              onClick={() => setRevising(true)}
-            >
-              退回修改
-            </Button>
-          </div>
-        </>
-      )}
+        ) : (
+          <>
+            <div className="m-chips" style={{ padding: '0 0 6px' }}>
+              <button
+                type="button"
+                className={`m-chip${nextMode === 'acceptEdits' ? ' active' : ''}`}
+                style={{ minHeight: 30, fontSize: 12 }}
+                disabled={busy}
+                data-testid={`mobile-plan-mode-accept-${req.requestId}`}
+                onClick={() => setNextMode('acceptEdits')}
+              >
+                自动编辑（推荐）
+              </button>
+              <button
+                type="button"
+                className={`m-chip${nextMode === 'default' ? ' active' : ''}`}
+                style={{ minHeight: 30, fontSize: 12 }}
+                disabled={busy}
+                data-testid={`mobile-plan-mode-default-${req.requestId}`}
+                onClick={() => setNextMode('default')}
+              >
+                逐步确认
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button
+                variant="primary"
+                style={{ minHeight: 44, flex: 1 }}
+                disabled={busy}
+                data-testid={`mobile-plan-approve-${req.requestId}`}
+                onClick={submitApprove}
+              >
+                批准进入编辑模式
+              </Button>
+              <Button
+                style={{ minHeight: 44 }}
+                disabled={busy}
+                data-testid={`mobile-plan-revise-${req.requestId}`}
+                onClick={() => setRevising(true)}
+              >
+                退回修改
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -242,9 +246,11 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
     }))
   }
 
+  const totalCards = pendingApprovals.length + pendingQuestions.length
+
   return (
     <div
-      className="m-interaction-dock"
+      className={`m-interaction-dock${totalCards === 1 ? ' is-single' : ''}`}
       data-testid="mobile-interaction-dock"
       role="region"
       aria-label="待处理审批与提问"
@@ -276,10 +282,10 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
         return (
           <div
             key={req.requestId}
+            className="m-interaction-card"
             data-testid={`mobile-approval-card-${req.requestId}`}
-            style={{ marginBottom: 10 }}
           >
-            <div className="m-card-row" style={{ marginBottom: 4 }}>
+            <div className="m-interaction-card-head m-card-row">
               <span style={{ fontWeight: 600, fontSize: 13, flex: 1, minWidth: 0 }}>
                 待审批 · {req.tool || '工具执行'}
               </span>
@@ -290,29 +296,29 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
                 {RISK_LABEL[risk]}
               </span>
             </div>
-            {req.summary ? (
-              <div className="muted small" style={{ marginBottom: 6, wordBreak: 'break-word' }}>
-                {req.summary}
-              </div>
-            ) : null}
-            {req.command ? (
-              <pre
-                className="m-decision-code"
-                data-testid={`mobile-approval-command-${req.requestId}`}
-                style={{ marginBottom: 8 }}
-              >
-                {req.command}
-              </pre>
-            ) : req.target ? (
-              <div
-                className="m-decision-code"
-                data-testid={`mobile-approval-target-${req.requestId}`}
-                style={{ marginBottom: 8 }}
-              >
-                {req.target}
-              </div>
-            ) : null}
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div className="m-interaction-card-body">
+              {req.summary ? (
+                <div className="muted small" style={{ marginBottom: 6, wordBreak: 'break-word' }}>
+                  {req.summary}
+                </div>
+              ) : null}
+              {req.command ? (
+                <pre
+                  className="m-decision-code"
+                  data-testid={`mobile-approval-command-${req.requestId}`}
+                >
+                  {req.command}
+                </pre>
+              ) : req.target ? (
+                <div
+                  className="m-decision-code"
+                  data-testid={`mobile-approval-target-${req.requestId}`}
+                >
+                  {req.target}
+                </div>
+              ) : null}
+            </div>
+            <div className="m-interaction-card-foot" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {choices.includes('once') ? (
                 <Button
                   variant={risk === 'high' ? 'danger' : 'primary'}
@@ -392,11 +398,11 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
         return (
           <div
             key={reqId}
+            className="m-interaction-card"
             data-testid={`mobile-question-card-${reqId}`}
-            style={{ marginBottom: 10 }}
           >
             {questions.length > 1 ? (
-              <div className="m-chips" style={{ paddingBottom: 6 }}>
+              <div className="m-interaction-card-head m-chips" style={{ paddingBottom: 4 }}>
                 {questions.map((item, idx) => {
                   const done = isQuestionAnswered(item, draft)
                   return (
@@ -419,7 +425,10 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
               </div>
             ) : null}
 
-            <div style={{ marginBottom: 8 }}>
+            <div
+              className="m-interaction-card-body"
+              data-testid={`mobile-question-body-${reqId}`}
+            >
               <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>
                 {questions.length > 1 ? `(${safeStep + 1}/${questions.length}) ` : 'Agent 提问：'}
                 {current.question}
@@ -488,7 +497,7 @@ export function MobileInteractionDock(props: MobileInteractionDockProps): ReactN
               ) : null}
             </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div className="m-interaction-card-foot" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {questions.length > 1 && safeStep > 0 ? (
                 <Button
                   style={{ minHeight: 44 }}

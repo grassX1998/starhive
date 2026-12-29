@@ -175,4 +175,47 @@ describe('MobileInteractionDock (AC-1)', () => {
       answers: { checks: ['unit', 'e2e', 'lint'] },
     })
   })
+
+  it('单卡态采用 is-single 三段式结构（内容区独立滚动 + 底部操作栏吸底）', () => {
+    const questions: ChatQuestionState[] = [
+      {
+        status: 'pending',
+        request: {
+          type: 'question_req',
+          requestId: 'q-many',
+          ownerRef: 'tool-3',
+          questions: [
+            {
+              key: 'choice',
+              question: '请从 10 个选项中选择',
+              multiSelect: false,
+              allowOther: false,
+              required: true,
+              options: Array.from({ length: 10 }, (_, idx) => ({
+                label: `选项 ${idx + 1}`,
+                value: `opt_${idx + 1}`,
+                description: `详细说明 ${idx + 1}`,
+              })),
+            },
+          ],
+        },
+      },
+    ]
+
+    render(
+      <MobileInteractionDock
+        approvals={[]}
+        questions={questions}
+        busy={false}
+        onApprove={vi.fn()}
+        onAnswer={vi.fn()}
+      />,
+    )
+
+    const dock = screen.getByTestId('mobile-interaction-dock')
+    expect(dock.className).toContain('is-single')
+    expect(screen.getByTestId('mobile-question-body-q-many').className).toContain('m-interaction-card-body')
+    const submitBtn = screen.getByTestId('mobile-question-submit-q-many')
+    expect(submitBtn.closest('.m-interaction-card-foot')).not.toBeNull()
+  })
 })
