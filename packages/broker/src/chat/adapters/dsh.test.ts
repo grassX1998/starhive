@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { DSH_PATCH_FILENAME } from '../../agentPlugins/dsh.js'
-import type { AdapterEvent, EngineStartOptions } from '../contracts.js'
+import type { AdapterEvent, EngineAdapter, EngineStartOptions } from '../contracts.js'
 import {
   createDshAdapter,
   resolveDshSpawnSpec,
@@ -18,9 +18,19 @@ import {
 } from './dsh/helpers.js'
 import { failRunningDshTools, finishDshTurn, handleDshNotification, type DshSessionHost } from './dsh/sessionOps.js'
 
+const adapters: EngineAdapter[] = []
 const temps: string[] = []
 
+function createTrackedDshAdapter(
+  options?: Parameters<typeof createDshAdapter>[0],
+): EngineAdapter {
+  const adapter = createDshAdapter(options)
+  adapters.push(adapter)
+  return adapter
+}
+
 afterEach(async () => {
+  await Promise.allSettled(adapters.splice(0).map(adapter => adapter.close()))
   while (temps.length > 0) {
     const dir = temps.pop()!
     await rm(dir, { recursive: true, force: true })
@@ -319,7 +329,7 @@ describe('DshEngineAdapter ACP flow', () => {
     const patchPath = join(dir, DSH_PATCH_FILENAME)
     await writeFile(patchPath, '- id: llm-pi-ai\n', 'utf8')
 
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const collected: AdapterEvent[] = []
     const reader = (async () => {
       for await (const event of adapter.events()) {
@@ -407,7 +417,7 @@ describe('DshEngineAdapter ACP flow', () => {
     }
 
     // 1) 初始化 defaultModel === currentModel：免发切换 RPC，无告警，且 config_option_update 可刷新模型
-    const matched = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const matched = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const matchedEvents: AdapterEvent[] = []
     const r1 = (async () => { for await (const e of matched.events()) matchedEvents.push(e) })()
     await matched.start({
@@ -427,7 +437,7 @@ describe('DshEngineAdapter ACP flow', () => {
     expect(m1Payload.setModelCalls).toBe(0)
 
     // 2) session/resume 返回模型与目标模型不一致：通过 session/set_config_option 恢复并刷新 catalog
-    const restored = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const restored = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const restoredEvents: AdapterEvent[] = []
     const r2 = (async () => { for await (const e of restored.events()) restoredEvents.push(e) })()
     await restored.start({
@@ -452,7 +462,7 @@ describe('DshEngineAdapter ACP flow', () => {
     temps.push(dir)
     const binPath = await writeFakeDshScript(dir)
 
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const collected: AdapterEvent[] = []
     const reader = (async () => {
       for await (const event of adapter.events()) {
@@ -504,7 +514,7 @@ describe('DshEngineAdapter ACP flow', () => {
     )
     await chmod(binPath, 0o755)
 
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const ac = new AbortController()
     let caught: Error | undefined
     try {
@@ -537,7 +547,7 @@ describe('DshEngineAdapter ACP flow', () => {
     const binPath = await writeFakeDshScript(dir)
 
     const runCase = async (ignoreCancel: boolean) => {
-      const adapter = createDshAdapter({
+      const adapter = createTrackedDshAdapter({
         requestTimeoutMs: 5_000,
         sessionInitTimeoutMs: 5_000,
         interruptTimeoutMs: 80,
@@ -650,7 +660,7 @@ rl.on('line', line => {
     await chmod(binPath, 0o755)
 
     // 1) 无 initialTitle：首轮后触发兜底标题生成
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
     const collected: AdapterEvent[] = []
     const reader = (async () => { for await (const e of adapter.events()) collected.push(e) })()
     await adapter.start({
@@ -668,7 +678,7 @@ rl.on('line', line => {
     expect(collected.filter(e => e.type === 'assistant_message')).toEqual([{ type: 'assistant_message', text: 'main answer' }])
 
     // 2) 有 initialTitle：跳过兜底标题生成
-    const preNamed = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
+    const preNamed = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, titleFallbackDelayMs: 10 })
     const preEvents: AdapterEvent[] = []
     const preReader = (async () => { for await (const e of preNamed.events()) preEvents.push(e) })()
     await preNamed.start({
@@ -699,7 +709,7 @@ rl.on('line', line => {
 
     // 1) 历史残留 accept-edits / plan 启动时静默保守回退为 default，0 次 session/set_mode
     for (const legacyMode of ['accept-edits', 'plan'] as const) {
-      const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+      const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
       const events: AdapterEvent[] = []
       const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
       await adapter.start({
@@ -714,7 +724,7 @@ rl.on('line', line => {
     }
 
     // 2) 运行时 default ↔ bypassPermissions 切换不发 session/set_mode，并直接控制审批放行/拦截
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const events: AdapterEvent[] = []
     const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
     await adapter.start({
@@ -770,7 +780,7 @@ rl.on('line', line => {
       prompt: string
       interruptOnNotice?: boolean
     }) => {
-      const adapter = createDshAdapter({
+      const adapter = createTrackedDshAdapter({
         requestTimeoutMs: 5_000,
         sessionInitTimeoutMs: 5_000,
         turnRetryDelaysMs: opts.turnRetryDelaysMs ?? [10, 20],
@@ -905,7 +915,7 @@ rl.on('line', line => {
     await chmod(binPath, 0o755)
 
     // 1) steer 成功提前冲刷正文后置位 hasEmittedAssistantMessage，后续瞬态重试改发 continue 提示词
-    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, turnRetryDelaysMs: [10] })
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000, turnRetryDelaysMs: [10] })
     const events: AdapterEvent[] = []
     const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
     await adapter.start({
