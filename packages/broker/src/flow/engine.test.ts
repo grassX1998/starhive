@@ -893,15 +893,78 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       'parsed',
       1,
     ],
+    [
+      '内嵌 ```ts 代码围栏与括号/转义引号',
+      [
+        '```json-findings',
+        JSON.stringify([
+          {
+            title: '修复解析截断',
+            summary: '字段含代码块与转义引号',
+            proposedPlan:
+              '修改如下：\n```ts\nconst arr = [{ k: "v", raw: "\\\\\\"" }];\n```\n结束',
+          },
+        ]),
+        '```',
+      ].join('\n'),
+      'parsed',
+      1,
+    ],
+    [
+      '四反引号外层围栏内嵌三反引号',
+      '````json-findings\n[{"title":"长围栏","summary":"兼容四反引号","proposedPlan":"```bash\\necho ok\\n```"}]\n````',
+      'parsed',
+      1,
+    ],
+    [
+      '多代码块共存且倒序命中末尾合法块',
+      [
+        '参考代码：\n```ts\nconst a = 1\n```',
+        '前段不完整示例：\n```json-findings\n[{"title":"broken"\n```',
+        '正式输出：\n```json-findings\n[{"title":"最终结论","summary":"命中末尾合法块"}]\n```',
+        '附注：\n```bash\npnpm test\n```',
+      ].join('\n\n'),
+      'parsed',
+      1,
+    ],
+    [
+      '字符串内嵌 ```json-findings``` 仍完整提取外层',
+      `\`\`\`json-findings\n${JSON.stringify([
+        {
+          title: '协议示例字段',
+          summary: '不被字符串内同名围栏劫持',
+          proposedPlan: '请输出：\n```json-findings\n[]\n```',
+        },
+      ])}\n\`\`\``,
+      'parsed',
+      1,
+    ],
     ['旧 json-proposals 不再兼容解析（3B 拍板）', '```json-proposals\n[{"title":"旧提案","summary":"摘要"}]\n```', 'missing_block', 0],
     ['自由文本报告缺少 json-findings', '发现 3 项 P0 问题，详见 plan.md。', 'missing_block', 0],
+    ['行内提及 ```json-findings``` 无实际块', '未在回复中附带 ```json-findings``` 代码块。', 'missing_block', 0],
     ['仅含普通 JSON 块', '配置示例：\n```json\n{"foo": 1}\n```', 'missing_block', 0],
     ['损坏 json-findings 语法', '```json-findings\n[{bad json\n```', 'invalid_json', 0],
+    ['括号错配', '```json-findings\n[{"title":"a","summary":"b"}}\n```', 'invalid_json', 0],
+    ['闭合数组后存在非法尾随文本', '```json-findings\n[{"title":"a","summary":"b"}] trailing\n```', 'invalid_json', 0],
     ['条目缺少必填 title/summary', '```json-findings\n[{"severity":"high"}]\n```', 'invalid_json', 0],
   ] as const)('extractFindingsWithStatus handles %s', (_label, text, expectedStatus, expectedLen) => {
     const res = extractFindingsWithStatus(text)
     expect(res.status).toBe(expectedStatus)
     expect(res.findings).toHaveLength(expectedLen)
+  })
+
+  it('preserves embedded fenced code block content inside json-findings fields', () => {
+    const embeddedPlan = '步骤：\n```ts\nconst cfg = { list: [1, 2], quote: "a\\\\" };\n```\n验证通过。'
+    const reply = `巡检完成。\n\`\`\`json-findings\n${JSON.stringify([
+      {
+        title: '加固解析器',
+        summary: '保留内嵌代码围栏内容',
+        proposedPlan: embeddedPlan,
+      },
+    ])}\n\`\`\``
+    const res = extractFindingsWithStatus(reply)
+    expect(res.status).toBe('parsed')
+    expect(res.findings[0]?.proposedPlan).toBe(embeddedPlan)
   })
 
   it('injects finding protocol for cron_migration readonly_scout, materializes Plan Task & penetrates quietHours on critical', async () => {
