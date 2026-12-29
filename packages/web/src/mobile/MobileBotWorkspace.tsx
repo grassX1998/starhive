@@ -27,10 +27,9 @@ import {
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { downloadRemoteAttachment, useChatAttachments } from '../components/chat/chatAttachments'
-import { formatTokenCount } from '../components/chat/formatTokens'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
 import { useHostAgentFilePreview } from '../components/hostAgent/HostAgentFilePreviewModal'
-import { buildQuickQueueSendOptions, continueQueueKey } from '../components/hostAgent/hostAgentQuickSend'
+import { buildQuickQueueSendOptions, continueQueueKey, formatHostCompressToast } from '../components/hostAgent/hostAgentQuickSend'
 import { continuePromptForStopKind } from '../components/hostAgent/HostAgentStopBanner'
 import { useHostAgentReply } from '../components/hostAgent/useHostAgentReply'
 import { useHostAgentScrollWindow } from '../components/hostAgent/useHostAgentScrollWindow'
@@ -382,7 +381,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       const res = await adaptedConn.hostAgent.compress(hostDeviceId, BOT_DEVICE_SCOPE)
       if (!isStillCurrent()) return
       session.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
-      onToast(`已压缩上下文，当前约 ${formatTokenCount(res.compression.estimatedTokens)} tokens`)
+      onToast(formatHostCompressToast(res))
     })
   }, [adaptedConn, hostDeviceId, onToast, session])
 

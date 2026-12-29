@@ -299,7 +299,7 @@ export async function executeHostTurn(
     excludeSeqs.add(currentSeq)
 
     const rawWireTurns = deps.store.readWireJournal(hostId).filter(
-      t => t.turnSeq > skipCompressedSeq && t.turnSeq > contextStartSeq && !excludeSeqs.has(t.turnSeq),
+      t => t.endSeq > skipCompressedSeq && t.endSeq > contextStartSeq && !excludeSeqs.has(t.turnSeq),
     )
     const { turns: materializedWireTurns, imageLimitExceeded } = await materializeWireTurns(rawWireTurns, routeRes.route.protocol)
     const compactSnapshot = extractCompactLiveBoardSnapshot(board, pendingTriggers)

@@ -1,8 +1,22 @@
-import type { HostAgentQueueItem, HostAgentSendOutcome } from '@starhive/protocol'
+import type {
+  HostAgentCompressResponse,
+  HostAgentQueueItem,
+  HostAgentSendOutcome,
+} from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { newClientMessageId } from '../chat/composerUtils'
+import { formatTokenCount } from '../chat/formatTokens'
+
+/** 按后端返回的 `compressedCount` 与 `estimatedTokens` 统一格式化手动压缩 Toast 文案。 */
+export function formatHostCompressToast(res: HostAgentCompressResponse): string {
+  if (res.compressedCount === 0) return '当前已是最新压缩状态，无需压缩'
+  if (res.compressedCount !== undefined && res.compressedCount > 0) {
+    return `已压缩上下文（新增 ${res.compressedCount} 段），当前约 ${formatTokenCount(res.compression.estimatedTokens)} tokens`
+  }
+  return `已压缩上下文，当前约 ${formatTokenCount(res.compression.estimatedTokens)} tokens`
+}
 
 export interface QuickQueueSendOptions {
   delivery: 'queue'

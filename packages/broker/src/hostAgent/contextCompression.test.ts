@@ -37,9 +37,12 @@ import {
   resolveAdaptiveSoftBudgetTokens,
 } from './store.js'
 import { readTranscriptTailPage, updateHostCacheDiagnostics } from './storeHelpers.js'
+import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
+import { finalizeTurnCompression, selectManualCompressTargetEndSeq } from './turnCompression.js'
 import { useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 
 const makeRoot = useTempRoots('starhive-host-comp-')
 
@@ -870,6 +873,150 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(
       searchTranscriptHistory(manager.store.readAllTranscript(DEVICE_HOST_ID), '简短提问'),
     ).toHaveLength(1)
+    manager.stop()
+  })
+
+  it('aligns manual compressNow to turn boundaries (including 2-turn/4-entry wireTurns), reports compressedCount, preserves overlapping wireTurns, and skips aborted spans', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'device' }
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-29T07:00:00.000Z',
+      scope,
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+
+    // 1. 仅 2 轮（4 条记录）大 wireTurn 场景：compressNow 应压缩第 1 轮并返回 compressedCount=1，再次点击返回 0
+    const llmCalls: string[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      streamImpl: async (_route, req) => {
+        llmCalls.push(req.messages[0]?.role === 'user' ? req.messages[0].content : '')
+        return {
+          text: 'LLM语义摘要：已完成首轮排查并记录结论，第二轮保留活跃上下文。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 24 },
+        }
+      },
+    })
+    const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-29T07:00:00.000Z')
+    manager.store.appendTranscriptEntry(meta, { at: '2026-12-29T07:00:01.000Z', kind: 'user', text: '第 1 轮问题' })
+    manager.store.appendTranscriptEntry(meta, { at: '2026-12-29T07:00:02.000Z', kind: 'assistant', text: '第 1 轮详细回复', origin: 'user' })
+    manager.store.appendTranscriptEntry(meta, { at: '2026-12-29T07:01:01.000Z', kind: 'user', text: '第 2 轮问题' })
+    manager.store.appendTranscriptEntry(meta, { at: '2026-12-29T07:01:02.000Z', kind: 'assistant', text: '第 2 轮详细回复', origin: 'user' })
+    manager.store.appendWireTurn(DEVICE_HOST_ID, {
+      turnSeq: 1,
+      endSeq: 2,
+      epoch: 1,
+      at: '2026-12-29T07:00:02.000Z',
+      isBaseline: true,
+      boardSnapshot: emptyBoard,
+      messages: [
+        { role: 'user', content: '第 1 轮问题' },
+        { role: 'assistant', text: '第 1 轮详细回复'.repeat(200), toolCalls: [] },
+      ],
+    })
+    manager.store.appendWireTurn(DEVICE_HOST_ID, {
+      turnSeq: 3,
+      endSeq: 4,
+      epoch: 1,
+      at: '2026-12-29T07:01:02.000Z',
+      isBaseline: false,
+      boardSnapshot: emptyBoard,
+      messages: [
+        { role: 'user', content: '第 2 轮问题' },
+        { role: 'assistant', text: '第 2 轮详细回复', toolCalls: [] },
+      ],
+    })
+
+    const first = await manager.compressNow(scope)
+    expect(first.compressedCount).toBe(1)
+    expect(manager.store.readCompressions(DEVICE_HOST_ID).map(s => [s.startSeq, s.endSeq])).toEqual([[1, 2]])
+    expect(manager.store.readWireJournal(DEVICE_HOST_ID).map(w => [w.turnSeq, w.endSeq])).toEqual([[3, 4]])
+
+    const second = await manager.compressNow(scope)
+    expect(second.compressedCount).toBe(0)
+    expect(llmCalls).toHaveLength(1)
+
+    // 2. 不劈裂单轮边界（含 system_event + assistant 组合）
+    const sixEntries: HostAgentTranscriptEntry[] = [
+      { seq: 414, at: '2026-12-29T07:19:00.000Z', kind: 'assistant', text: '旧回复', origin: 'user' },
+      { seq: 415, at: '2026-12-29T07:19:10.000Z', kind: 'system_event', source: 'task.done', summary: '事件' },
+      { seq: 416, at: '2026-12-29T07:19:20.000Z', kind: 'assistant', text: '事件回复', origin: 'event' },
+      { seq: 417, at: '2026-12-29T07:20:00.000Z', kind: 'user', text: '追问' },
+      { seq: 418, at: '2026-12-29T07:20:10.000Z', kind: 'assistant', text: '追问回复', origin: 'user' },
+      { seq: 419, at: '2026-12-29T07:20:20.000Z', kind: 'system_event', source: 'task.done', summary: '新事件' },
+    ]
+    const cutSeq = selectManualCompressTargetEndSeq(sixEntries, [], [
+      { turnSeq: 415, endSeq: 416, epoch: 7, at: '2026-12-29T07:19:20.000Z', isBaseline: false, boardSnapshot: emptyBoard, messages: [{ role: 'user', content: '事件' }] },
+      { turnSeq: 417, endSeq: 418, epoch: 7, at: '2026-12-29T07:20:10.000Z', isBaseline: false, boardSnapshot: emptyBoard, messages: [{ role: 'user', content: '追问' }] },
+    ])
+    expect(cutSeq).toBe(416)
+
+    // 3. 并发重叠 wireTurn 裁剪：覆盖 [411..413] 时保留重叠基线 [412..414]，全覆盖后再移除
+    const store2 = new HostAgentStore(makeRoot())
+    store2.appendWireTurn(DEVICE_HOST_ID, {
+      turnSeq: 411, endSeq: 413, epoch: 6, at: '2026-12-29T07:18:47.000Z', isBaseline: false, boardSnapshot: emptyBoard,
+      messages: [{ role: 'user', content: 'u411' }],
+    })
+    store2.appendWireTurn(DEVICE_HOST_ID, {
+      turnSeq: 412, endSeq: 414, epoch: 7, at: '2026-12-29T07:19:34.000Z', isBaseline: true, boardSnapshot: emptyBoard,
+      messages: [{ role: 'user', content: 'u412' }],
+    })
+    const partialPrune = store2.pruneWireJournalForCompressions(DEVICE_HOST_ID, [
+      { startSeq: 411, endSeq: 413, summary: 's1', createdAt: '2026-12-29T07:23:57.000Z' },
+    ])
+    expect(partialPrune).toEqual({ removed: 1, remaining: 1 })
+    expect(store2.readWireJournal(DEVICE_HOST_ID)[0]).toMatchObject({ turnSeq: 412, endSeq: 414, isBaseline: true })
+    const fullPrune = store2.pruneWireJournalForCompressions(DEVICE_HOST_ID, [
+      { startSeq: 411, endSeq: 413, summary: 's1', createdAt: '2026-12-29T07:23:57.000Z' },
+      { startSeq: 414, endSeq: 416, summary: 's2', createdAt: '2026-12-29T07:24:10.000Z' },
+    ])
+    expect(fullPrune).toEqual({ removed: 1, remaining: 0 })
+
+    // 4. finalizeTurnCompression 遇 AbortSignal 中止时不将 aborted 降级摘要落盘
+    const abortCtrl = new AbortController()
+    const abortRoot = makeRoot()
+    const store3 = new HostAgentStore(abortRoot)
+    const meta3 = store3.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-29T07:00:00.000Z')
+    store3.appendTranscriptEntry(meta3, { at: '2026-12-29T07:00:01.000Z', kind: 'user', text: '消息 A' })
+    store3.appendTranscriptEntry(meta3, { at: '2026-12-29T07:00:02.000Z', kind: 'assistant', text: '回复 A', origin: 'user' })
+    await finalizeTurnCompression({
+      hostId: DEVICE_HOST_ID,
+      scope,
+      store: store3,
+      memoryStore: new HierarchicalMemoryStore(abortRoot),
+      now: () => new Date('2026-12-29T07:05:00.000Z'),
+      listManagedProjects: () => [],
+      listCrons: () => [],
+      latestBoard: { generatedAt: '2026-12-29T07:05:00.000Z', scope, activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
+      route: BASE_ROUTE,
+      pruned: {
+        messages: [],
+        stats: meta3.compression,
+        shouldAutoCompress: true,
+        suggestedCompressRange: { startSeq: 1, endSeq: 2 },
+      },
+      exposedToolSchemas: [],
+      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+      hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
+      priorMemory: '',
+      loopToolCalls: [],
+      aborted: false,
+      signal: abortCtrl.signal,
+      streamImpl: async () => {
+        abortCtrl.abort()
+        throw new Error('aborted by user')
+      },
+    })
+    expect(store3.readCompressions(DEVICE_HOST_ID)).toEqual([])
     manager.stop()
   })
 })

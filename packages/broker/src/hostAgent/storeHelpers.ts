@@ -37,8 +37,8 @@ export {
 
 export const DEVICE_HOST_ID = 'device:self'
 export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
-export const DEFAULT_SOFT_BUDGET_TOKENS = 28_000
-export const DEFAULT_HARD_BUDGET_TOKENS = 48_000
+export const DEFAULT_SOFT_BUDGET_TOKENS = 36_000
+export const DEFAULT_HARD_BUDGET_TOKENS = 60_000
 export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER2_ARCHIVE_DIGEST_COUNT = 8
 export const LAYER0_ARCHIVE_DIGEST_COUNT = LAYER2_ARCHIVE_DIGEST_COUNT

@@ -27,7 +27,7 @@ import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentF
 import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
-import { buildQuickQueueSendOptions, continueQueueKey, useQueuedConfirmations } from './hostAgentQuickSend'
+import { buildQuickQueueSendOptions, continueQueueKey, formatHostCompressToast, useQueuedConfirmations } from './hostAgentQuickSend'
 import { continuePromptForStopKind } from './HostAgentStopBanner'
 import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './hostDeviceTypes'
@@ -69,11 +69,6 @@ export interface HostAgentViewProps {
   onToast: (message: string) => void
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`
-  return String(tokens)
-}
-
 function sanitizeImageBucket(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
   return cleaned.length > 0 ? `host-${cleaned.slice(-48)}` : 'host-agent'
@@ -96,6 +91,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const [deckCollapsed, setDeckCollapsed] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -369,11 +365,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }
 
   const handleCompress = (): void => {
-    if (!conn) return
+    if (!conn || compacting) return
+    setCompacting(true)
     void state.runAction(async isStillCurrent => {
       const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-      if (isStillCurrent()) { state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev)); props.onToast(`已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`) }
-    })
+      if (isStillCurrent()) { state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev)); props.onToast(formatHostCompressToast(res)) }
+    }).finally(() => setCompacting(false))
   }
   const hasContextToClear = state.entries.length > 0 || isRunning || state.queue.length > 0 || state.streamingText.length > 0
   const handleRequestClear = (): void => {
@@ -595,6 +592,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onQueueEdit={state.queueEdit}
           onAbort={() => void state.abortTurn()}
           onSelectModel={handleSelectModel}
+          compacting={compacting}
           onCompress={handleCompress}
           clearing={state.clearing}
           onClear={handleRequestClear}

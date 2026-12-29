@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CHAT_UI } from '../../copy'
 import { HostAgentComposer } from './HostAgentComposer'
+import { formatHostCompressToast } from './hostAgentQuickSend'
 import { computeHostTurnStats, resolveHostModelProtocol } from './hostAgentUsage'
 
 afterEach(() => {
@@ -32,6 +33,7 @@ function renderComposer(opts: {
   resolvedProviderId: string
   resolvedModel: string
   lastUsage: HostAgentUsage
+  compacting?: boolean
 }) {
   return render(
     <HostAgentComposer
@@ -52,8 +54,8 @@ function renderComposer(opts: {
       resolvedModel={opts.resolvedModel}
       compression={{
         estimatedTokens: 32_000,
-        softBudgetTokens: 48_000,
-        hardBudgetTokens: 80_000,
+        softBudgetTokens: 36_000,
+        hardBudgetTokens: 60_000,
         compressedSpans: 2,
         prunedToolResults: 5,
         archiveDigestCount: 1,
@@ -66,6 +68,7 @@ function renderComposer(opts: {
       onSend={vi.fn()}
       onAbort={vi.fn()}
       onSelectModel={vi.fn()}
+      compacting={opts.compacting === true}
       onCompress={vi.fn()}
     />,
   )
@@ -165,5 +168,34 @@ describe('HostAgentComposer ContextRing 观测口径展示', () => {
     const compactBtn = screen.getByTestId('context-ring-compact-btn')
     expect(foot.contains(compactBtn)).toBe(true)
     expect(document.querySelector('.cctx-pop.cctx-ring-pop .cctx-pop-body')).not.toBeNull()
+  })
+
+  it('向 ContextRing 透传 compacting 加载态并按 compressedCount 区分压缩提示文案', () => {
+    renderComposer({
+      resolvedProviderId: 'anthropic',
+      resolvedModel: 'claude-sonnet-4-5',
+      compacting: true,
+      lastUsage: { inputTokens: 1_000, outputTokens: 200 },
+    })
+    fireEvent.click(screen.getByTestId('context-ring-trigger'))
+    const compactBtn = screen.getByTestId('context-ring-compact-btn')
+    expect(compactBtn).toBeDisabled()
+    expect(compactBtn).toHaveTextContent(CHAT_UI.contextCompactRunning)
+
+    const baseStats = {
+      estimatedTokens: 18_500,
+      softBudgetTokens: 36_000,
+      hardBudgetTokens: 60_000,
+      compressedSpans: 3,
+      prunedToolResults: 0,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    }
+    expect(formatHostCompressToast({ hostId: 'device:self', compression: baseStats, compressedCount: 0 })).toBe(
+      '当前已是最新压缩状态，无需压缩',
+    )
+    expect(formatHostCompressToast({ hostId: 'device:self', compression: baseStats, compressedCount: 2 })).toBe(
+      '已压缩上下文（新增 2 段），当前约 18.5k tokens',
+    )
   })
 })
