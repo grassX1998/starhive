@@ -84,26 +84,36 @@ function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
   }
 }
 
+/** 按单一归属原则解析 Mission 宿主 Bot 运行时：独立 Mission 与远端活跃 Bot 返回 null，绝不回落至本机 `bot:starhive`。 */
+function resolveMissionOwnerHost(
+  botMgr: BotManager | null,
+  getHostAgent: (() => HostAgentManager | null) | undefined,
+  ownerBotId?: string,
+): HostAgentManager | null {
+  const trimmed = ownerBotId?.trim()
+  if (trimmed === undefined || trimmed.length === 0) {
+    return botMgr === null ? (getHostAgent?.() ?? null) : null
+  }
+  if (botMgr !== null) {
+    const hosted = botMgr.listHostedBots()
+    if (hosted.some(b => b.id === trimmed)) {
+      try { return botMgr.getOrCreateRuntime(trimmed) } catch { return null }
+    }
+    if (trimmed === STARHIVE_BOT_ID || botMgr.listActiveScenarioBotIds?.().has(trimmed) === true) {
+      return null
+    }
+    if (hosted.some(b => b.id === STARHIVE_BOT_ID)) {
+      try { return botMgr.getOrCreateRuntime(STARHIVE_BOT_ID) } catch { return null }
+    }
+    return null
+  }
+  return getHostAgent?.() ?? null
+}
+
 /** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务与自动安全回收）。 */
 export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
-  const resolveOwnerHost = (ownerBotId?: string): HostAgentManager | null => {
-    const botMgr = input.getBotManager()
-    if (botMgr !== null) {
-      const targetId = ownerBotId ?? STARHIVE_BOT_ID
-      try {
-        return botMgr.getOrCreateRuntime(targetId)
-      } catch {
-        if (targetId !== STARHIVE_BOT_ID) {
-          try {
-            return botMgr.getOrCreateRuntime(STARHIVE_BOT_ID)
-          } catch {
-            // fallback below
-          }
-        }
-      }
-    }
-    return input.getHostAgent?.() ?? null
-  }
+  const resolveOwnerHost = (ownerBotId?: string): HostAgentManager | null =>
+    resolveMissionOwnerHost(input.getBotManager(), input.getHostAgent, ownerBotId)
 
   const resolveTaskBridge = () =>
     input.getDeviceRuntime?.()?.getTaskBridge() ?? input.getHostAgent?.()?.getTaskBridge() ?? null
@@ -562,25 +572,7 @@ export function createBrokerMissionService(
       ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
       : {}),
     onPlanDecisionEscalated: payload => {
-      const botMgr = input.getBotManager()
-      const resolveEscalateHost = (): HostAgentManager | null => {
-        if (botMgr !== null) {
-          const targetId = payload.ownerBotId ?? STARHIVE_BOT_ID
-          try {
-            return botMgr.getOrCreateRuntime(targetId)
-          } catch {
-            if (targetId !== STARHIVE_BOT_ID) {
-              try {
-                return botMgr.getOrCreateRuntime(STARHIVE_BOT_ID)
-              } catch {
-                // fallback
-              }
-            }
-          }
-        }
-        return input.getHostAgent?.() ?? null
-      }
-      resolveEscalateHost()?.publishControlEvent({
+      resolveMissionOwnerHost(input.getBotManager(), input.getHostAgent, payload.ownerBotId)?.publishControlEvent({
         scope: DEVICE_HOST_SCOPE,
         source: 'trigger.fired',
         summary: payload.summary,
