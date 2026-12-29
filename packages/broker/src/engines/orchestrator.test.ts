@@ -261,10 +261,10 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     expect(byId.get('dev-aligned')?.status).toBe('skipped')
     expect(byId.get('dev-fail')).toMatchObject({ status: 'failed', reason: 'disk full' })
 
-    // claude 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
-    const claudeBulk = await orch.updateSystemAllOnline('codex')
-    const claudeById = new Map(claudeBulk.results.map(item => [item.deviceId, item]))
-    expect(claudeById.get('dev-win')?.status).toBe('skipped')
+    // codex 尚未配置 win32-x64 锁表时仍跳过 Windows 节点
+    const codexBulk = await orch.updateSystemAllOnline('codex')
+    const codexById = new Map(codexBulk.results.map(item => [item.deviceId, item]))
+    expect(codexById.get('dev-win')?.status).toBe('skipped')
 
     // Active member workspace can write; revoked workspace cannot write
     const memberWs = createWorkspace('untrusted')
@@ -338,9 +338,9 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
 
     const autoRes = await delegating.runEngineAutoUpdate!()
     const agyItem = autoRes.items.find(i => i.engine === 'agy')
-    const claudeItem = autoRes.items.find(i => i.engine === 'codex')
+    const codexItem = autoRes.items.find(i => i.engine === 'codex')
     expect(agyItem).toMatchObject({ status: 'updated', toVersion: '9.9.9', dispatchedDevices: 1 })
-    expect(claudeItem).toMatchObject({ status: 'up-to-date' })
+    expect(codexItem).toMatchObject({ status: 'up-to-date' })
     expect(delegating.getEngineAutoUpdateStatus!().items.find(i => i.engine === 'agy')?.status).toBe(
       'updated',
     )

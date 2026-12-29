@@ -226,13 +226,13 @@ describe('ProjectWorkspace：布局与折叠', () => {
 
   it('项目下的全部终端会话（含非 shell 类型）都归入底部终端，不在左侧对话列显示', async () => {
     const shell = makeSession({ name: 'shell-1', kind: 'shell', createdAt: iso(-2000) })
-    const claudeTerm = makeSession({ name: 'claude-1', kind: 'codex', createdAt: iso(-1000) })
+    const codexTerm = makeSession({ name: 'codex-1', kind: 'codex', createdAt: iso(-1000) })
     const connection = makeConnection()
     render(
       <ProjectWorkspace
         {...makeProps({
           connection,
-          sessions: [shell, claudeTerm],
+          sessions: [shell, codexTerm],
           scene: createWorkspaceState({
             activeShell: { name: shell.name, createdAt: shell.createdAt },
           }),
@@ -243,7 +243,7 @@ describe('ProjectWorkspace：布局与折叠', () => {
 
     const shellTabs = screen.getByRole('tablist', { name: '项目终端' })
     expect(shellTabs.textContent).toContain('shell-1')
-    expect(shellTabs.textContent).toContain('claude-1')
+    expect(shellTabs.textContent).toContain('codex-1')
 
     const chatCol = screen.getByRole('complementary', { name: '对话' })
     expect(chatCol.textContent).not.toContain('或使用终端模式')

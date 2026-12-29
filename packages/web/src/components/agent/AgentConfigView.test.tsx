@@ -468,7 +468,7 @@ describe('AgentConfigView', () => {
     expect(api.lastPut?.deviceOverrides['d-1']?.['skill:commit-zh']?.mode).toBe('custom')
   })
 
-  it('兼容卡：Claude MCP 工作目录部分生效、SSE 不可用；Subagents 已按插件独立设计', async () => {
+  it('兼容卡：Codex MCP 工作目录部分生效、SSE 不可用；Subagents 已按插件独立设计', async () => {
     const api = makeFakeApi(makeConfig())
     renderView(api)
     await waitForView()
@@ -548,11 +548,11 @@ describe('AgentConfigView', () => {
     expect(screen.getByRole('button', { name: '复制错误' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
 
-    // 展开 Claude 插件卡片：设备版本低于目标版本时显示「同步」按钮，点击调用 ensureDeviceEngine
+    // 展开 Codex 插件卡片：设备版本低于目标版本时显示「同步」按钮，点击调用 ensureDeviceEngine
     fireEvent.click(screen.getByRole('button', { name: /Codex.*目标 v/ }))
     expect(await screen.findByText(/已安装 · v/)).toBeInTheDocument()
-    const syncClaudeBtn = screen.getByRole('button', { name: '同步 alpha 上的 Codex' })
-    fireEvent.click(syncClaudeBtn)
+    const syncCodexBtn = screen.getByRole('button', { name: '同步 alpha 上的 Codex' })
+    fireEvent.click(syncCodexBtn)
     await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'codex'))
     expect(onToast).toHaveBeenCalledWith(expect.stringContaining('已向 alpha 下发 Codex'))
 
@@ -630,11 +630,11 @@ describe('AgentConfigView', () => {
 
     // 触发非 Antigravity 引擎同步同样走 ensureDeviceEngine
     fireEvent.click(screen.getByRole('button', { name: /Codex.*目标 v/ }))
-    const claudeCard = screen
+    const codexCard = screen
       .getByRole('button', { name: /Codex.*目标 v/ })
       .closest('.rt-card') as HTMLElement
     fireEvent.click(
-      within(claudeCard).getByRole('button', { name: '同步 alpha 上的 Codex' }),
+      within(codexCard).getByRole('button', { name: '同步 alpha 上的 Codex' }),
     )
     await waitFor(() => expect(api.ensureDeviceEngine).toHaveBeenCalledWith('d-1', 'codex'))
   })
@@ -681,7 +681,7 @@ describe('AgentConfigView', () => {
     expect(within(codexCard).getByRole('button', { name: '复制错误' })).toBeInTheDocument()
     expect(within(codexCard).getAllByText('download failed with HTTP 503').length).toBeGreaterThan(0)
 
-    // 切换到「按设备」并展开未安装项，验证 Claude / Antigravity 均提供「安装」按钮
+    // 切换到「按设备」并展开未安装项，验证 Codex / Antigravity 均提供「安装」按钮
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
     fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
     fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
@@ -1196,7 +1196,7 @@ describe('AgentConfigView', () => {
     await waitForView()
     fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
 
-    // 插件列表顺序：Antigravity 排在第一，Claude 仍保留
+    // 插件列表顺序：Antigravity 排在第一，Codex 与 DeepSeek Harness 紧随其后
     const pluginList = await screen.findByRole('complementary', { name: 'Agent 插件列表' })
     const pluginNames = Array.from(pluginList.querySelectorAll('.it .n'))
       .map(el => el.textContent?.trim())
@@ -1207,19 +1207,19 @@ describe('AgentConfigView', () => {
       'DeepSeek Harness',
     ])
 
-    // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
+    // 切到「按设备」并展开 alpha，单独停用 Codex 与 Antigravity
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
     fireEvent.click(within(groupSwitch).getByRole('button', { name: /按设备/ }))
     fireEvent.click(await screen.findByRole('button', { name: /alpha.*linux/i }))
 
-    const claudeSwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Codex' })
+    const codexSwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Codex' })
     const agySwitch = screen.getByRole('switch', { name: '在 alpha 上启用 Antigravity' })
-    expect(claudeSwitch).toHaveAttribute('aria-checked', 'true')
+    expect(codexSwitch).toHaveAttribute('aria-checked', 'true')
     expect(agySwitch).toHaveAttribute('aria-checked', 'true')
 
-    fireEvent.click(claudeSwitch)
+    fireEvent.click(codexSwitch)
     fireEvent.click(agySwitch)
-    expect(claudeSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(codexSwitch).toHaveAttribute('aria-checked', 'false')
     expect(agySwitch).toHaveAttribute('aria-checked', 'false')
 
     fireEvent.click(screen.getByRole('button', { name: '保存' }))

@@ -174,7 +174,7 @@ const chatEvents = [
     draft: { turnId: 'turn-1', text: '进行中', truncated: false },
   },
   { type: 'message', message: { role: 'assistant', text: '完成', at } },
-  { type: 'error', kind: 'auth', message: '凭据缺失，请先登录 Claude' },
+  { type: 'error', kind: 'auth', message: '凭据缺失，请先登录 Codex' },
 ]
 
 describe('chatId 与枚举', () => {

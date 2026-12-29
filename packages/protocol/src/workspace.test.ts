@@ -32,7 +32,7 @@ describe('workspace.v1 protocol primitives', () => {
   it('ns2BucketOfKey 准确映射 9 个一级分桶', () => {
     expect(ns2BucketOfKey('model.provider')).toBe('model')
     expect(ns2BucketOfKey('instructions.text')).toBe('instructions')
-    expect(ns2BucketOfKey('engines.claude')).toBe('engines')
+    expect(ns2BucketOfKey('engines.codex')).toBe('engines')
     expect(ns2BucketOfKey('skill:code-review')).toBe('skill')
     expect(ns2BucketOfKey('mcp:github')).toBe('mcp')
     expect(ns2BucketOfKey('agent:explorer')).toBe('agent')
