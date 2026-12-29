@@ -87,8 +87,48 @@ function serializeSchemas(tools: ReturnType<typeof buildHostControlTools>): stri
   )
 }
 
+function collectBareObjectSchemaPaths(
+  node: unknown,
+  path: string,
+  out: string[],
+): void {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return
+  const obj = node as Record<string, unknown>
+  const typeVal = obj.type
+  const isObjectType =
+    typeVal === 'object' || (Array.isArray(typeVal) && typeVal.includes('object'))
+  if (isObjectType && obj.properties === undefined && obj.additionalProperties === undefined) {
+    out.push(path)
+  }
+  if (obj.properties !== null && typeof obj.properties === 'object' && !Array.isArray(obj.properties)) {
+    for (const [key, child] of Object.entries(obj.properties as Record<string, unknown>)) {
+      collectBareObjectSchemaPaths(child, `${path}.properties.${key}`, out)
+    }
+  }
+  if (obj.items !== undefined) {
+    collectBareObjectSchemaPaths(obj.items, `${path}.items`, out)
+  }
+  if (obj.additionalProperties !== null && typeof obj.additionalProperties === 'object') {
+    collectBareObjectSchemaPaths(obj.additionalProperties, `${path}.additionalProperties`, out)
+  }
+}
+
 describe('control plane tool schemas slimming & steady-state pruning', () => {
-  it('keeps all 58 control plane tools intact while cutting total schema tokens <= 7.2k and Layer 0 core rules <= 1.7k', () => {
+  it('forbids bare type="object" schemas without properties or additionalProperties across all control plane tools', () => {
+    const tools = buildHostControlTools(
+      { kind: 'device' },
+      {} as HostAgentStore,
+      createFullMockBackend(),
+      { includeFlowTools: true },
+    )
+    const barePaths: string[] = []
+    for (const tool of tools) {
+      collectBareObjectSchemaPaths(tool.inputSchema, tool.name, barePaths)
+    }
+    expect(barePaths).toEqual([])
+  })
+
+  it('keeps all 58 control plane tools intact while cutting total schema tokens <= 7.95k and Layer 0 core rules <= 1.7k', () => {
     const tools = buildHostControlTools(
       { kind: 'device' },
       {} as HostAgentStore,
@@ -103,7 +143,7 @@ describe('control plane tool schemas slimming & steady-state pruning', () => {
       expect(tool.inputSchema.type).toBe('object')
     }
     const totalTokens = estimateToolsTokens(tools)
-    expect(totalTokens).toBeLessThanOrEqual(7_200)
+    expect(totalTokens).toBeLessThanOrEqual(7_950)
 
     const layer0Core = buildLayer0SystemPrefix({ scope: { kind: 'device' } })
     expect(estimateTokens(layer0Core)).toBeLessThanOrEqual(1_750)

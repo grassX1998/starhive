@@ -1,7 +1,6 @@
 import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
-  PROJECT_DELIVERY_MODES,
   TASK_CONFIRMATION_CATEGORIES,
   TASK_INTENTS,
   TASK_RECYCLE_POLICIES,
@@ -19,22 +18,16 @@ import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAuton
 import { BLUEPRINT_REF_TOOL_SCHEMA, parseBlueprintRef } from './blueprintRefPrompt.js'
 import { formatEngineParamDescription } from './engineGuard.js'
 import { buildDeliveryControlTools } from './toolsDelivery.js'
-import { asEngine, asNonEmptyStringRecord, asString, asTaskNotifyPolicy, type HostToolsBackend } from './toolsShared.js'
+import {
+  DELIVERY_OVERRIDE_SCHEMA,
+  asEngine,
+  asNonEmptyStringRecord,
+  asString,
+  asTaskNotifyPolicy,
+  type HostToolsBackend,
+} from './toolsShared.js'
 import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
-
-const DELIVERY_OVERRIDE_SCHEMA = {
-  type: 'object',
-  properties: {
-    mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
-    autoMerge: { type: 'boolean' },
-    autoFixCi: { type: 'boolean' },
-    autoFixConflict: { type: 'boolean' },
-    draft: { type: 'boolean' },
-    maxAutoMergeFiles: { type: 'number' },
-    maxAutoMergeDiffLines: { type: 'number' },
-  },
-} as const
 
 function parseDeliveryOverride(
   raw: unknown,
@@ -445,7 +438,7 @@ export function buildScopedControlTools(
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: { type: 'object', description: 'key->answer' },
+          answers: { type: 'object', additionalProperties: { type: 'string' }, description: 'key->answer' },
           note: { type: 'string' },
         },
       },

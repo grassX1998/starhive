@@ -223,7 +223,7 @@ export function buildBotUiTools(backend: {
       inputSchema: {
         type: 'object',
         properties: {
-          pages: { type: 'array', items: { type: 'object' } },
+          pages: { type: 'array', items: { type: 'object', additionalProperties: true } },
           updates: {
             type: 'array',
             items: {

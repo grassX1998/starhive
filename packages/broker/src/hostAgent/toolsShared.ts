@@ -1,5 +1,6 @@
 import {
   ENGINE_NAMES,
+  PROJECT_DELIVERY_MODES,
   type AgentConfigSkillSourceSyncResponse,
   type BotKind,
   type CronJob,
@@ -373,6 +374,19 @@ export interface HostToolsBackend {
   syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>
   deleteSkillSource?(sourceId: string): Promise<DeleteSkillSourceResult>
 }
+
+export const DELIVERY_OVERRIDE_SCHEMA = {
+  type: 'object',
+  properties: {
+    mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
+    autoMerge: { type: 'boolean' },
+    autoFixCi: { type: 'boolean' },
+    autoFixConflict: { type: 'boolean' },
+    draft: { type: 'boolean' },
+    maxAutoMergeFiles: { type: 'number' },
+    maxAutoMergeDiffLines: { type: 'number' },
+  },
+} as const
 
 export function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined

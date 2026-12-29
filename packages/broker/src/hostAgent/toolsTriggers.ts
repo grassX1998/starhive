@@ -1,4 +1,7 @@
 import {
+  ENGINE_NAMES,
+  TASK_INTENTS,
+  TASK_RECYCLE_POLICIES,
   TASK_TRIGGER_EVENTS,
   TASK_TRIGGER_MISFIRE_POLICIES,
   TASK_TRIGGER_STATUSES,
@@ -7,20 +10,27 @@ import {
   type TaskTriggerStatus,
 } from '@starhive/protocol'
 
-import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
+import { DELIVERY_OVERRIDE_SCHEMA, asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { UpsertTaskTriggerInput } from './triggerEngine.js'
 import type { HostToolDefinition } from './types.js'
 
+const TRIGGER_TARGET_REF_SCHEMA = {
+  type: 'object',
+  required: ['chatId'],
+  properties: {
+    chatId: { type: 'string' },
+    deviceId: { type: 'string' },
+  },
+} as const
+
 const WHEN_SCHEMA_DESC =
-  `timer:{delaySeconds(>=5)|delayMinutes|at,misfirePolicy?:${TASK_TRIGGER_MISFIRE_POLICIES.join('|')},graceSeconds?}|` +
-  `task_event:{target:{chatId,deviceId?},on:[${TASK_TRIGGER_EVENTS.join('|')}],afterDelaySeconds?}|` +
-  `task_barrier:{targets:[{chatId,deviceId?}],on:[...],mode?:"all"|"any",afterDelaySeconds?}`
+  'timer: delaySeconds(>=5)|delayMinutes|at (+misfirePolicy?,graceSeconds?); ' +
+  'task_event: target+on (+afterDelaySeconds?); ' +
+  'task_barrier: targets+on (+mode?,afterDelaySeconds?)'
 
 const THEN_SCHEMA_DESC =
-  'send_to_task:{target,text,delivery?,includeSourceContext?}|' +
-  'create_task:{projectPath,title,prompt,deviceId?,baseRef?,branch?,engine?,model?,workspaceMode?,taskIntent?,notifyOn?,deliveryOverride?,recyclePolicy?,ideaId?,includeSourceContext?}|' +
-  'promote_task:{target,targetMode?,baseRef?,branch?,fetchRemote?,deliveryOverride?,notifyOn?,carryUncommitted?,handoffNotes?,message?,includeSourceContext?}|' +
-  'stop_task|restart_task|archive_task:{target}|wake_bot:{instruction,severity?,includeSourceContext?}'
+  'send_to_task: target+text; create_task: projectPath+title+prompt; ' +
+  'promote_task|stop_task|restart_task|archive_task: target; wake_bot: instruction'
 
 function parseTargetRef(raw: unknown): { deviceId?: string; chatId: string } | null {
   if (raw === null || typeof raw !== 'object') return null
@@ -114,14 +124,26 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           when: {
             type: 'object',
             required: ['kind'],
+            additionalProperties: true,
             description: WHEN_SCHEMA_DESC,
             properties: {
               kind: { type: 'string', enum: ['timer', 'task_event', 'task_barrier'] },
+              delaySeconds: { type: 'number' },
+              delayMinutes: { type: 'number' },
+              at: { type: 'string' },
+              misfirePolicy: { type: 'string', enum: [...TASK_TRIGGER_MISFIRE_POLICIES] },
+              graceSeconds: { type: 'number' },
+              target: TRIGGER_TARGET_REF_SCHEMA,
+              targets: { type: 'array', items: TRIGGER_TARGET_REF_SCHEMA },
+              on: { type: 'array', items: { type: 'string', enum: [...TASK_TRIGGER_EVENTS] } },
+              mode: { type: 'string', enum: ['all', 'any'] },
+              afterDelaySeconds: { type: 'number' },
             },
           },
           then: {
             type: 'object',
             required: ['kind'],
+            additionalProperties: true,
             description: THEN_SCHEMA_DESC,
             properties: {
               kind: {
@@ -136,6 +158,31 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
                   'wake_bot',
                 ],
               },
+              target: TRIGGER_TARGET_REF_SCHEMA,
+              text: { type: 'string' },
+              delivery: { type: 'string', enum: ['queue', 'steer'] },
+              deviceId: { type: 'string' },
+              projectPath: { type: 'string' },
+              title: { type: 'string' },
+              prompt: { type: 'string' },
+              baseRef: { type: 'string' },
+              branch: { type: 'string' },
+              engine: { type: 'string', enum: [...ENGINE_NAMES] },
+              model: { type: 'string' },
+              workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
+              taskIntent: { type: 'string', enum: [...TASK_INTENTS] },
+              notifyOn: { type: 'string', enum: ['terminal', 'every_turn', 'silent'] },
+              deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
+              recyclePolicy: { type: 'string', enum: [...TASK_RECYCLE_POLICIES] },
+              ideaId: { type: 'string' },
+              targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'] },
+              fetchRemote: { type: 'boolean' },
+              carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'] },
+              handoffNotes: { type: 'string' },
+              message: { type: 'string' },
+              instruction: { type: 'string' },
+              severity: { type: 'string', enum: ['low', 'medium', 'high'] },
+              includeSourceContext: { type: 'boolean' },
             },
           },
           expiresInHours: { type: 'number' },
