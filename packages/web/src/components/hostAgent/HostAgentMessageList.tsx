@@ -127,6 +127,10 @@ export interface HostAgentMessageListProps {
   /** 当前状态板中的活跃任务列表（传入后为「派发任务」独立卡片同步子任务真实运行态）。 */
   activeTasks?: readonly HostAgentTaskDigest[]
   triggerContext?: HostAgentTriggerContext
+  /** 稳定会话键（如 `bot:${botId}` / `viewKey`），替代含 `title` 的拼接串以避免改名/重名串用窗口状态。 */
+  sessionKey?: string
+  /** 切回历史阅读锚点时需确保覆盖的消息 seq，用于自动扩窗。 */
+  restoreAnchorSeq?: number | null
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
@@ -140,21 +144,21 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
     () => (props.activeTasks === undefined ? undefined : new Map(props.activeTasks.map(t => [t.chatId, t]))),
     [props.activeTasks],
   )
-  const sessionKey = `${props.deviceId}\0${props.scopeKind}\0${props.baseDir ?? ''}\0${props.title}`
+  const sessionKey = props.sessionKey ?? `${props.deviceId}\0${props.scopeKind}\0${props.baseDir ?? ''}\0${props.title}`
   const blockKeys = useMemo(
     () => groupedBlocks.map(b => (b.kind === 'activities' ? `act-${b.key}` : `entry-${b.entry.seq}`)),
     [groupedBlocks],
   )
   const requiredBlockIndex = useMemo(() => {
-    if (props.highlightedSeq === undefined || props.highlightedSeq === null) return undefined
-    const targetSeq = props.highlightedSeq
+    const targetSeq = props.highlightedSeq ?? props.restoreAnchorSeq
+    if (targetSeq === undefined || targetSeq === null) return undefined
     const idx = groupedBlocks.findIndex(block =>
       block.kind === 'entry'
         ? block.entry.seq === targetSeq
         : block.events.some(ev => ev.seq === targetSeq),
     )
     return idx >= 0 ? idx : undefined
-  }, [groupedBlocks, props.highlightedSeq])
+  }, [groupedBlocks, props.highlightedSeq, props.restoreAnchorSeq])
   const { windowSlice, expandMore } = useMessageListWindow({
     sessionKey,
     blockKeys,
@@ -319,7 +323,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
       ) : null}
 
       {visibleBlocks.map((block, visibleIdx) => {
-        const cvClass = visibleIdx < visibleBlocks.length - 2 ? ' m-cv-item' : ''
+        const cvClass = visibleIdx < visibleBlocks.length - 10 ? ' m-cv-item' : ''
         if (block.kind === 'activities') {
           return (
             <ActivityStrip
