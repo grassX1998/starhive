@@ -66,11 +66,6 @@ export {
   type RemoteFlowRpcAction,
 } from './botFlowTools.js'
 export {
-  migrateLegacyProposalPrompt,
-  normalizeLegacyBotFlowsRecord,
-  normalizeLegacyFlowRecord,
-} from './legacyProposalMigration.js'
-export {
   buildFindingOutputProtocol,
   extractFindingsFromText,
   extractFindingsWithStatus,
@@ -101,7 +96,6 @@ export {
 export {
   ScenarioFlowStore,
   UnifiedFlowStore,
-  type LegacyCronMigrationOptions,
 } from './store.js'
 export {
   DEFAULT_SPEC_LOOP_LOCK_TTL_MS,

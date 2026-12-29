@@ -160,10 +160,12 @@ describe('MeshUiHub protocol feature gates & events', () => {
       }) as PeerRouter['request'],
     })
     const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
-    const ws = new FakeWebSocket()
-    hub.attach(ws as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
+    const wsRetired = new FakeWebSocket()
+    const wsMem = new FakeWebSocket()
+    hub.attach(wsRetired as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
+    hub.attach(wsMem as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'bot.v1'])
 
-    ws.emit(
+    wsRetired.emit(
       'message',
       JSON.stringify({
         t: 'req',
@@ -173,7 +175,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
       }),
       false,
     )
-    ws.emit(
+    wsMem.emit(
       'message',
       JSON.stringify({
         t: 'req',
@@ -185,14 +187,10 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const retired = ws.sent.find(m => (m as { id?: string }).id === 'retired-1') as {
-      ok: boolean
-      error?: { code: string }
-    }
-    const mem = ws.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
+    const mem = wsMem.sent.find(m => (m as { id?: string }).id === 'mem-1') as {
       ok: boolean
     }
-    expect(retired?.error?.code).toBe('BAD_REQUEST')
+    expect(wsRetired.closed).toBe(true)
     expect(mem?.ok).toBe(true)
     expect(router.request).toHaveBeenCalledTimes(1)
     hub.close()

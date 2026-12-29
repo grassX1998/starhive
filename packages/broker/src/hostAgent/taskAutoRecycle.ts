@@ -38,9 +38,6 @@ export const DEFAULT_STAGE_DONE_GRACE_MS = 60 * 1000
 /** Node.js `setTimeout` 最大安全延迟（32-bit signed int 上限，约 24.85 天），超限会溢出为 1ms。 */
 export const MAX_SAFE_TIMEOUT_MS = 2_147_483_647
 
-/** 向后兼容别名：默认 Cron 巡检任务静置宽限期。 */
-export const DEFAULT_CRON_RECYCLE_GRACE_MS = DEFAULT_IDLE_GRACE_MS
-
 /** 操作/只读类任务因安全边界熔断滞留提醒阈值：24 小时。 */
 export const TASK_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
 
@@ -204,14 +201,10 @@ export type TaskRecycleSkipReason =
   | 'has_pr_or_delivery'
   | 'archive_blocked'
 
-export type CronRecycleSkipReason = TaskRecycleSkipReason
-
 export interface TaskRecycleOutcome {
   archived: boolean
   reason?: TaskRecycleSkipReason | string
 }
-
-export type CronRecycleOutcome = TaskRecycleOutcome
 
 export interface TaskAutoRecycleOptions {
   idleGraceMs?: number
@@ -246,8 +239,6 @@ export interface TaskAutoRecycleDeps {
   now: () => Date
   logger: Logger
 }
-
-export type CronAutoRecycleDeps = TaskAutoRecycleDeps
 
 function inspectLatestTurnHealth(loaded: {
   state: ReconstructedChat

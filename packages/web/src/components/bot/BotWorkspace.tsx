@@ -1,7 +1,7 @@
 import {
   isHiddenSystemWorkspacePath,
   type BotDefinition, type ChatEngine, type ChatSummary,
-  type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
+  type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
@@ -325,26 +325,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     }, '上下文压缩已完成')
   }, [adaptedConn, bot.hostDeviceId, ready, session])
 
-  const runCronAction = useCallback(
-    (fn: () => Promise<void>, toast?: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return Promise.resolve(false)
-      return session.runAction(async () => { await fn(); await session.reloadAll({ fetchMeta: true }) }, toast)
-    },
-    [adaptedConn, ready, session],
-  )
-  const handleUpsertCron = useCallback(
-    (job: CronJobUpsertInput) => runCronAction(() => adaptedConn!.hostAgent.upsertCron(bot.hostDeviceId, job).then(() => {}), '已保存定时流程'),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
-  const handleToggleCron = useCallback(
-    (jobId: string, enabled: boolean) => runCronAction(() => adaptedConn!.hostAgent.toggleCron(bot.hostDeviceId, jobId, enabled).then(() => {})),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
-  const handleDeleteCron = useCallback(
-    (jobId: string) => runCronAction(() => adaptedConn!.hostAgent.deleteCron(bot.hostDeviceId, jobId).then(() => {}), '已删除定时流程'),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
-
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
   const handleReopenArchivedTask = useCallback(
     async (item: HostAgentAutoArchivedTask): Promise<void> => {
@@ -368,24 +348,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       }
     },
     [bot.hostDeviceId, connection, onToast, ready, reopeningArchivedChatId, session],
-  )
-
-  const handleRunCronNow = useCallback(
-    async (jobId: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return false
-      return session.runAction(async () => {
-        const res = await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
-        await session.reloadAll({ fetchMeta: true })
-        onToast(
-          res.run.status === 'running'
-            ? '已在后台启动定时任务，完成后将自动汇报'
-            : res.run.status === 'skipped'
-              ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
-              : `定时任务执行完成：${res.run.status}`,
-        )
-      })
-    },
-    [adaptedConn, bot.hostDeviceId, onToast, ready, session],
   )
 
   const runFlowAction = useCallback(
@@ -497,6 +459,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
               }
               showCronMenu
+              flowsCount={flows.length}
+              enabledFlowsCount={flows.filter(f => f.enabled).length}
               onOpenGovernance={() => {
                 setActiveDisplayTab('overview')
                 if (narrow) setMobilePane('panel')
@@ -538,8 +502,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               {...(session.summary?.compression !== undefined
                 ? { compression: session.summary.compression }
                 : {})}
-              crons={session.crons}
-              recentRuns={session.recentRuns}
               triggers={session.triggers}
               triggerRecentRuns={session.triggerRecentRuns}
               triggerTaskMeta={session.triggerTaskMeta}
@@ -584,10 +546,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 onDismissChange: handleOnboardingDismissChange,
               }}
               canWrite={props.canWrite}
-              onUpsertCron={handleUpsertCron}
-              onToggleCron={handleToggleCron}
-              onDeleteCron={handleDeleteCron}
-              onRunCronNow={handleRunCronNow}
               onUpsertFlow={handleUpsertFlow}
               onToggleFlow={handleToggleFlow}
               onDeleteFlow={handleDeleteFlow}

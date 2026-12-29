@@ -27,7 +27,6 @@ import {
   extractFindingsWithStatus,
   selectTopRoiFindings,
 } from './findingProtocol.js'
-import { migrateLegacyProposalPrompt } from './legacyProposalMigration.js'
 import { ScenarioFlowStore } from './store.js'
 
 const tempDirs: string[] = []
@@ -91,80 +90,6 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
     expect(top).toHaveLength(1)
     expect(top[0]!.severity).toBe('critical')
     expect(top[0]!.occurrenceCount).toBe(2)
-  })
-
-  it('idempotently migrates legacy local Flows (cron_cron-58995071) to json-findings & on_anomaly_or_finding', async () => {
-    const root = makeRoot()
-    const botDir = join(root, 'state', 'bots', 'bot_scn_review')
-    mkdirSync(botDir, { recursive: true })
-    atomicWriteJsonSync(join(botDir, 'flows.json'), {
-      version: 1,
-      botId: TEST_BOT.id,
-      updatedAt: 1000,
-      flows: [
-        {
-          id: 'cron_cron-58995071',
-          botId: TEST_BOT.id,
-          name: '每日全量巡检',
-          description: '',
-          enabled: true,
-          trigger: { kind: 'schedule', expr: '0 4 * * *' },
-          steps: [
-            {
-              id: 'step-1',
-              kind: 'dispatch_task',
-              target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
-              mode: 'readonly_scout',
-              engine: 'claude',
-              promptTemplate: '巡检仓库并沉淀 Proposal，输出 ```json-proposals 代码块。',
-              awaitCompletion: true,
-              autoRecycleWorktree: true,
-            },
-            {
-              id: 'step-2',
-              kind: 'bot_synthesize',
-              promptTemplate: '汇总并输出 Proposal',
-              outputSchema: 'proposals',
-            },
-          ],
-          attentionGate: {
-            notifyWhen: 'on_anomaly_or_proposal',
-            minSeverity: 'medium',
-            dedupeCooldownMinutes: 60,
-            recordDigestOnSilent: true,
-          },
-          guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 900_000 },
-          createdBy: 'session_review',
-          version: 1,
-          updatedAt: 1000,
-          consecutiveFailures: 0,
-          silentCount: 0,
-        },
-      ],
-    })
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: () => botDir,
-    })
-
-    const first = await store.migrateLegacyProposalFlows([TEST_BOT.id])
-    expect(first.migratedFlowIds).toEqual(['cron_cron-58995071'])
-
-    const flows = store.listFlows(TEST_BOT.id)
-    expect(flows).toHaveLength(1)
-    expect(flows[0]!.attentionGate.notifyWhen).toBe('on_anomaly_or_finding')
-    expect(flows[0]!.createdBy).toBe('bot_conversation')
-    expect(flows[0]!.steps[0]!.kind === 'dispatch_task' && flows[0]!.steps[0]!.promptTemplate).toContain('json-findings')
-    expect(flows[0]!.steps[0]!.kind === 'dispatch_task' && flows[0]!.steps[0]!.promptTemplate).not.toContain('json-proposals')
-    expect(flows[0]!.steps[1]!.kind === 'bot_synthesize' && flows[0]!.steps[1]!.outputSchema).toBe('findings')
-
-    // 二次迁移严格幂等：0 变更
-    const rawAfterFirst = readFileSync(join(botDir, 'flows.json'), 'utf8')
-    const second = await store.migrateLegacyProposalFlows([TEST_BOT.id])
-    expect(second.migratedFlowIds).toEqual([])
-    expect(readFileSync(join(botDir, 'flows.json'), 'utf8')).toBe(rawAfterFirst)
-    expect(migrateLegacyProposalPrompt('输出 json-findings 待审发现').changed).toBe(false)
   })
 
   it('silently recycles readonly_scout when all findings hit dismissed-findings.json and reuses active Plan Task on same fingerprint', async () => {

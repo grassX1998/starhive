@@ -175,7 +175,7 @@ function createMockConnection(overrides?: {
     makeDirectory: vi.fn(async () => ({})),
     writeFileBytes: vi.fn(async () => ({})),
     readFileBytes: vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
-  } as unknown as UiConnection
+  } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
   return {
     connection,
@@ -381,7 +381,8 @@ describe('HostAgentView', () => {
     fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledWith('dev-1', DEVICE_SCOPE))
 
-    // Scenario Bot 开启 showCronMenu 时展示定时任务入口，新建表单默认选中 agy
+    // Scenario Bot 开启 showCronMenu 并传入 onOpenGovernance 时展示定时任务入口，点击跳转 Unified Flow 面板
+    const onOpenGovernance = vi.fn()
     rerender(
       <HostAgentView
         variant="page"
@@ -392,16 +393,15 @@ describe('HostAgentView', () => {
         connection={mock.connection}
         connectionOpen
         showCronMenu
+        flowsCount={2}
+        enabledFlowsCount={1}
+        onOpenGovernance={onOpenGovernance}
         onToast={onToast}
       />,
     )
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /定时任务/ }))
-    expect(screen.getByTestId('host-agent-modal-crons')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
-    expect((screen.getByLabelText('执行引擎') as HTMLSelectElement).value).toBe('agy')
-    expect((screen.getByLabelText('产出模式') as HTMLSelectElement).value).toBe('plan')
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(onOpenGovernance).toHaveBeenCalledWith('crons')
   })
 
   it('在设备不支持 hostAgent.v1 时优雅降级展示升级提示', async () => {

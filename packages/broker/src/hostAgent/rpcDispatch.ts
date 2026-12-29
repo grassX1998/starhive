@@ -3,10 +3,6 @@ import type {
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
-  HostAgentCronListResponse,
-  HostAgentCronRunNowResponse,
-  HostAgentCronToggleResponse,
-  HostAgentCronUpsertResponse,
   HostAgentMemoryClearScopeResponse,
   HostAgentMemoryDeleteTopicResponse,
   HostAgentMemoryInspectResponse,
@@ -24,7 +20,7 @@ import type {
 
 import { BrokerRequestError } from '../shared/errors.js'
 import type { HostSendQueueInput } from './queueOrchestrator.js'
-import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
+import { hostIdForScope } from './storeHelpers.js'
 
 /**
  * @deprecated 3-day compatibility window — forwards legacy `cron.*` RPCs to Unified Flow.
@@ -75,7 +71,6 @@ export interface HostAgentDispatchTarget {
   compressNow(scope: HostAgentScope): Promise<unknown>
   clearContext(scope: HostAgentScope): Promise<unknown>
   dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<unknown>
-  getCronBridge(): HostCronBridge | null
   listTriggers?: (input: {
     scope?: HostAgentScope
     status?: TaskTriggerStatus | 'active' | 'all'
@@ -104,12 +99,6 @@ export async function dispatchHostAgentRpc(
   op: string,
   body: Record<string, unknown>,
 ): Promise<unknown> {
-  const requireCron = (): HostCronBridge => {
-    const bridge = target.getCronBridge()
-    if (bridge === null) throw new Error('Cron 调度器未启用')
-    return bridge
-  }
-
   switch (op) {
     case 'hostAgent.list':
       return target.listAgents()
@@ -185,53 +174,6 @@ export async function dispatchHostAgentRpc(
         body.chatId as string,
         body.targetDeviceId as string | undefined,
       )
-    /** @deprecated 3-day compatibility window — forwards to Unified Flow via HostCronBridge. */
-    case 'hostAgent.cron.list': {
-      const projectPath = body.projectPath as string | undefined
-      const effectiveScope =
-        projectPath !== undefined
-          ? ({ kind: 'project', projectPath: normalizeProjectPath(projectPath) } as const)
-          : (body.scope as HostAgentScope | undefined)
-      const list: HostAgentCronListResponse = requireCron().list(effectiveScope)
-      return list
-    }
-    case 'hostAgent.cron.upsert': {
-      const cron = requireCron()
-      const job = await cron.upsert(body.job as CronJobUpsertInput)
-      const res: HostAgentCronUpsertResponse = { job }
-      target.emitEvent(DEVICE_HOST_SCOPE, {
-        type: 'crons_changed',
-        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
-      })
-      return res
-    }
-    case 'hostAgent.cron.toggle': {
-      const cron = requireCron()
-      const job = await cron.toggle(body.jobId as string, body.enabled as boolean)
-      const res: HostAgentCronToggleResponse = { job }
-      target.emitEvent(DEVICE_HOST_SCOPE, {
-        type: 'crons_changed',
-        jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
-      })
-      return res
-    }
-    case 'hostAgent.cron.delete': {
-      const cron = requireCron()
-      const deletedScope = await cron.delete(body.jobId as string)
-      if (deletedScope !== null) {
-        target.emitEvent(DEVICE_HOST_SCOPE, {
-          type: 'crons_changed',
-          jobs: cron.list(DEVICE_HOST_SCOPE).jobs,
-        })
-      }
-      return {}
-    }
-    case 'hostAgent.cron.runNow': {
-      const cron = requireCron()
-      const run = cron.startNow !== undefined ? cron.startNow(body.jobId as string) : await cron.runNow(body.jobId as string)
-      const res: HostAgentCronRunNowResponse = { run }
-      return res
-    }
     case 'hostAgent.triggers.list': {
       if (target.listTriggers === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'TaskTrigger 运行时未启用')

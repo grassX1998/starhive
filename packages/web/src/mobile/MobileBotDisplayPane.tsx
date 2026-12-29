@@ -1,15 +1,13 @@
-import {
-  cronJobToScenarioFlow,
-  type BotDefinition,
-  type BotIdeaItem,
-  type BotIdeaPriority,
-  type BotUiPageDefinition,
-  type CronJob,
-  type DeviceSummary,
-  type HostAgentStateBoard,
-  type Project,
-  type ScenarioFlow,
-  type ScenarioFlowRunRecord,
+import type {
+  BotDefinition,
+  BotIdeaItem,
+  BotIdeaPriority,
+  BotUiPageDefinition,
+  DeviceSummary,
+  HostAgentStateBoard,
+  Project,
+  ScenarioFlow,
+  ScenarioFlowRunRecord,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -37,7 +35,6 @@ export interface MobileBotDisplayPaneProps {
   online: boolean
   canWrite: boolean
   board: HostAgentStateBoard | null
-  crons: readonly CronJob[]
   flows?: readonly ScenarioFlow[]
   flowRuns?: readonly ScenarioFlowRunRecord[]
   busyAction: boolean
@@ -85,10 +82,10 @@ export function MobileBotDisplayPane(props: MobileBotDisplayPaneProps): ReactNod
 
   const scopedProjects = projects
 
-  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
-    if (props.flows !== undefined && props.flows.length > 0) return props.flows
-    return props.crons.map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
-  }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
+  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(
+    () => props.flows ?? [],
+    [props.flows],
+  )
 
   const ideasState = useBotIdeas(connection, bot.id, online, props.onToast)
   const { refresh: refreshIdeas } = ideasState

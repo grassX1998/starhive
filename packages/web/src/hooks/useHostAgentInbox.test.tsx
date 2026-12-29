@@ -66,8 +66,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
     const connection = {
       subscribe: vi.fn(() => () => undefined),
       approveChat,
-      hostAgent: {
-        listProposals: vi.fn(async () => ({ proposals: [] })),
+      bot: {
         get: getBoard,
       },
     } as unknown as UiConnection
@@ -170,7 +169,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
     const connection = {
       subscribe: vi.fn(() => () => undefined),
       approveChat,
-      hostAgent: { listProposals: vi.fn(async () => ({ proposals: [] })), get: getBoard },
+      bot: { get: getBoard },
     } as unknown as UiConnection
     const onRefreshDeviceChats = vi.fn()
     const onOpenProjectChat = vi.fn()
@@ -276,8 +275,7 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
     const connection = {
       subscribe: vi.fn(() => () => undefined),
       approveChat,
-      hostAgent: {
-        listProposals: vi.fn(async () => ({ proposals: [] })),
+      bot: {
         get: getBoard,
       },
     } as unknown as UiConnection

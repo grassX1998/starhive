@@ -58,15 +58,6 @@ export function useMobileHostConfirmations(params: {
             const res = await connection.bot.get(attention.targetId)
             return [attention.id, res.board.pendingTaskConfirmations ?? []] as const
           }
-          if (attention.sourceKind === 'host' && connection.hostAgent !== undefined) {
-            const parsed = attention.projectKey ? parseProjectKey(attention.projectKey) : undefined
-            const scope =
-              parsed !== undefined
-                ? ({ kind: 'project', projectPath: parsed.path } as const)
-                : ({ kind: 'device' } as const)
-            const res = await connection.hostAgent.get(attention.targetId, scope)
-            return [attention.id, res.board.pendingTaskConfirmations ?? []] as const
-          }
         } catch {
           // 离线或旧端降级：保持未加载态，Fail-Closed 不暴露直发按钮
         }
@@ -107,19 +98,6 @@ export function useMobileHostConfirmations(params: {
           const replyTo = buildConfirmationReplyContext(item)
           if (attention.sourceKind === 'bot') {
             await connection.bot.send(attention.targetId, action.prompt, undefined, replyTo)
-          } else {
-            const parsed = attention.projectKey ? parseProjectKey(attention.projectKey) : undefined
-            const scope =
-              parsed !== undefined
-                ? ({ kind: 'project', projectPath: parsed.path } as const)
-                : ({ kind: 'device' } as const)
-            await connection.hostAgent.send(
-              attention.targetId,
-              scope,
-              action.prompt,
-              undefined,
-              replyTo,
-            )
           }
         }
         bridge.haptic('success')

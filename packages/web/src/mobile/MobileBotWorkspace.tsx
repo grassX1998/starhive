@@ -551,7 +551,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
           online={online}
           canWrite={props.canWrite}
           board={session.board}
-          crons={session.crons}
           flows={flows}
           flowRuns={flowRuns}
           busyAction={session.busyAction}

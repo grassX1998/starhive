@@ -38,9 +38,6 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
   switch (op) {
     case 'task.create':
     case 'subtask.create':
-    case 'hostAgent.compress':
-    case 'hostAgent.clear':
-    case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
     case 'hostAgent.remote.deviceTaskCreate':
     case 'bot.rpc':
@@ -71,9 +68,6 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'git.fetch':
     case 'git.push':
       return Math.max(base, 65_000)
-    case 'hostAgent.list':
-    case 'hostAgent.get':
-    case 'hostAgent.subscribe':
     case 'hostAgent.remote.board':
     case 'bot.summaries':
       return Math.max(base, 35_000)

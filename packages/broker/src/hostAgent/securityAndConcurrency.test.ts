@@ -124,17 +124,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     await expect(wired.hostAgent.subscribeAgent(rogueScope)).rejects.toThrow(/托管项目/)
     await expect(wired.hostAgent.getHistory(rogueScope)).rejects.toThrow(/托管项目/)
     expect(() => wired.hostAgent.abortTurn(rogueScope)).toThrow(/托管项目/)
-    expect(() =>
-      wired.cron.upsert({
-        scope: rogueScope,
-        name: 'rogue',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
-      }),
-    ).toThrow(/白名单/)
 
-    await wired.cron.stop()
     wired.hostAgent.stop()
   })
 

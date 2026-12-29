@@ -162,9 +162,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
         const res =
           connection.bot !== undefined
             ? await connection.bot.get(STARHIVE_BOT_ID)
-            : connection.hostAgent !== undefined
-              ? await connection.hostAgent.get(deviceId, { kind: 'device' })
-              : null
+            : null
         if (res === null) return {}
         const indexed = indexDecisionsForDevice(deviceId, res.board.pendingDecisions)
         applyBoardDecisions(deviceId, res.board.pendingDecisions)
@@ -177,7 +175,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   )
 
   useEffect(() => {
-    if (connection === null || !connectionOpen || (!connection.bot && !connection.hostAgent)) return
+    if (connection === null || !connectionOpen || !connection.bot) return
     const onlineSet = new Set(devices.filter(d => d.status === 'online').map(d => d.deviceId))
     const activeDevices = new Set<string>()
     for (const deviceId of onlineSet) {

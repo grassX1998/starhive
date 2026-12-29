@@ -5,16 +5,12 @@ import { join } from 'node:path'
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   DEFAULT_FLOW_GUARDRAILS,
-  STARHIVE_BOT_ID,
   botFlowsNs2Key,
   botFlowsRecordSchema,
-  cronJobSchema,
-  cronJobToScenarioFlow,
   scenarioFlowRunRecordSchema,
   scenarioFlowSchema,
   scenarioFlowUpsertInputSchema,
   type BotFlowsRecord,
-  type CronJob,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
@@ -25,18 +21,6 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { resetWorkflowRunAutoRepairCircuit } from './autoRepairGuard.js'
-import {
-  normalizeLegacyBotFlowsRecord,
-  runLegacyProposalFlowsMigration,
-} from './legacyProposalMigration.js'
-
-export interface LegacyCronMigrationOptions {
-  resolveBotId?: (job: CronJob) => string
-}
-
-function normalizeFlowNameForDedupe(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, ' ')
-}
 
 interface FlowLocalStats {
   lastRunAt?: number
@@ -118,8 +102,7 @@ export class ScenarioFlowStore {
     if (ws === undefined || ws === null) return null
     const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
     if (raw === undefined) return null
-    const normalized = normalizeLegacyBotFlowsRecord(raw)
-    const parsed = botFlowsRecordSchema.safeParse(normalized.data)
+    const parsed = botFlowsRecordSchema.safeParse(raw)
     return parsed.success ? parsed.data : null
   }
 
@@ -128,11 +111,10 @@ export class ScenarioFlowStore {
     if (!existsSync(localPath)) return null
     try {
       const raw = JSON.parse(readFileSync(localPath, 'utf8')) as unknown
-      const normalized = normalizeLegacyBotFlowsRecord(raw)
-      const parsed = botFlowsRecordSchema.safeParse(normalized.data)
+      const parsed = botFlowsRecordSchema.safeParse(raw)
       if (parsed.success) return parsed.data
-      if (Array.isArray(normalized.data)) {
-        const flows = normalized.data
+      if (Array.isArray(raw)) {
+        const flows = raw
           .map(item => scenarioFlowSchema.safeParse(item))
           .filter(r => r.success)
           .map(r => r.data)
@@ -370,178 +352,6 @@ export class ScenarioFlowStore {
     } catch {
       return []
     }
-  }
-
-  /**
-   * 一次性幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 迁移至对应 Bot 的 Unified Flow：
-   * - 若 `<brokerRoot>/state/cron/migrated-to-flow.json` 标记已存在，直接跳过（避免已删除 Flow 复活或重复迁移）；
-   * - 按 `options.resolveBotId(job) ?? job.botId ?? bot:host:<selfDeviceId>` 分发至目标 Bot；
-   * - 若目标解析为 `bot:host:<selfDeviceId>` 但已被活跃 Scenario/Starhive Bot 接管（同 ID 或领地内同名），跳过不回填；
-   * - 迁移完成后落盘 `migrated-to-flow.json` 标记文件。
-   */
-  async migrateLegacyCronJobs(
-    selfDeviceId: string,
-    options?: LegacyCronMigrationOptions,
-  ): Promise<{
-    migratedCount: number
-    flowIds: string[]
-    skippedSupersededIds: string[]
-    disabledLegacyJobIds?: string[]
-    alreadyMigrated?: boolean
-  }> {
-    const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
-    const markerPath = join(cronDir, 'migrated-to-flow.json')
-    if (existsSync(markerPath)) {
-      return {
-        migratedCount: 0,
-        flowIds: [],
-        skippedSupersededIds: [],
-        disabledLegacyJobIds: [],
-        alreadyMigrated: true,
-      }
-    }
-    const legacyPath = join(cronDir, 'jobs.json')
-    if (!existsSync(legacyPath)) {
-      return {
-        migratedCount: 0,
-        flowIds: [],
-        skippedSupersededIds: [],
-        disabledLegacyJobIds: [],
-        alreadyMigrated: false,
-      }
-    }
-    let parsedContainer: { jobs?: unknown[] } | unknown[]
-    let rawJobs: unknown[] = []
-    let isArrayFormat = false
-    try {
-      parsedContainer = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
-      if (Array.isArray(parsedContainer)) {
-        isArrayFormat = true
-        rawJobs = parsedContainer
-      } else if (Array.isArray(parsedContainer.jobs)) {
-        rawJobs = parsedContainer.jobs
-      }
-    } catch {
-      return {
-        migratedCount: 0,
-        flowIds: [],
-        skippedSupersededIds: [],
-        disabledLegacyJobIds: [],
-        alreadyMigrated: false,
-      }
-    }
-
-    const grouped = new Map<string, CronJob[]>()
-    const disabledLegacyJobIds: string[] = []
-    let jobsFileChanged = false
-    const updatedRawJobs = rawJobs.map(raw => {
-      const normalizedRaw =
-        raw !== null &&
-        typeof raw === 'object' &&
-        !Array.isArray(raw) &&
-        typeof (raw as { action?: { mode?: unknown } }).action === 'object' &&
-        (raw as { action?: { mode?: unknown } }).action !== null &&
-        (raw as { action?: { mode?: unknown } }).action?.mode === 'proposal'
-          ? {
-              ...(raw as Record<string, unknown>),
-              action: {
-                ...((raw as { action: Record<string, unknown> }).action),
-                mode: 'plan',
-              },
-            }
-          : raw
-      const parsedJob = cronJobSchema.safeParse(normalizedRaw)
-      if (!parsedJob.success) return raw
-      const job = parsedJob.data
-      const fallbackBotId =
-        job.botId !== undefined && !job.botId.startsWith('bot:host:') ? job.botId : STARHIVE_BOT_ID
-      const targetBotId = options?.resolveBotId?.(job) ?? fallbackBotId
-      const bucket = grouped.get(targetBotId)
-      if (bucket !== undefined) bucket.push(job)
-      else grouped.set(targetBotId, [job])
-      if (job.enabled) {
-        jobsFileChanged = true
-        disabledLegacyJobIds.push(job.id)
-        return {
-          ...job,
-          enabled: false,
-          pausedReason: 'migrated_to_unified_flow',
-          updatedAt: new Date(this.now()).toISOString(),
-        }
-      }
-      return raw
-    })
-
-    const migratedFlowIds: string[] = []
-    const skippedSupersededIds: string[] = []
-    const touchedBotIds: string[] = []
-    for (const [botId, jobs] of grouped.entries()) {
-      const existing = this.readRawDefinitions(botId)
-      const existingIds = new Set(existing.map(f => f.id))
-      const existingNames = new Set(
-        existing.map(f => normalizeFlowNameForDedupe(f.name)).filter(Boolean),
-      )
-      const additions: ScenarioFlow[] = []
-      for (const job of jobs) {
-        const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
-        if (existingIds.has(mapped.id)) continue
-        const normName = normalizeFlowNameForDedupe(mapped.name)
-        if (normName.length > 0 && existingNames.has(normName)) {
-          skippedSupersededIds.push(mapped.id)
-          continue
-        }
-        if (normName.length > 0) existingNames.add(normName)
-        existingIds.add(mapped.id)
-        additions.push(mapped)
-      }
-      if (additions.length === 0) continue
-      await this.persistDefinitions(botId, [...existing, ...additions])
-      touchedBotIds.push(botId)
-      for (const f of additions) migratedFlowIds.push(f.id)
-    }
-
-    mkdirSync(cronDir, { recursive: true, mode: 0o700 })
-    atomicWriteJsonSync(markerPath, {
-      version: 1,
-      migratedAt: new Date(this.now()).toISOString(),
-      selfDeviceId,
-      migratedCount: migratedFlowIds.length,
-      flowIds: migratedFlowIds,
-      skippedSupersededIds,
-      disabledLegacyJobIds,
-      botIds: touchedBotIds,
-    })
-    if (jobsFileChanged) {
-      const nextPayload = isArrayFormat
-        ? updatedRawJobs
-        : { ...(parsedContainer as Record<string, unknown>), jobs: updatedRawJobs }
-      atomicWriteJsonSync(legacyPath, nextPayload)
-    }
-
-    return {
-      migratedCount: migratedFlowIds.length,
-      flowIds: migratedFlowIds,
-      skippedSupersededIds,
-      disabledLegacyJobIds,
-      alreadyMigrated: false,
-    }
-  }
-
-  /** 启动幂等迁移存量 Flow（3B 拍板）：自动改写旧 Proposal / `json-proposals` / `on_anomaly_or_proposal`。 */
-  async migrateLegacyProposalFlows(
-    botIds: readonly string[],
-  ): Promise<{ migratedBotIds: string[]; migratedFlowIds: string[] }> {
-    return runLegacyProposalFlowsMigration({
-      botIds,
-      readRawNs2: botId => this.deps.workspace?.getConfig<unknown>(botFlowsNs2Key(botId)),
-      readRawLocal: botId => {
-        const p = this.localFlowsPath(botId)
-        if (!existsSync(p)) return undefined
-        try { return JSON.parse(readFileSync(p, 'utf8')) as unknown } catch { return undefined }
-      },
-      readNormalizedFlows: botId => this.readRawDefinitions(botId),
-      persistDefinitions: (botId, flows) => this.persistDefinitions(botId, flows),
-    })
   }
 }
 

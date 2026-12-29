@@ -49,68 +49,6 @@ function makeLegacyCronJob(overrides: Partial<CronJob> = {}): CronJob {
 }
 
 describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
-  it('migrates legacy jobs.json once per botId, writes migrated-to-flow.json, and does not resurrect deleted flows', async () => {
-    const root = makeRoot()
-    const cronDir = join(root, 'state', 'cron')
-    mkdirSync(cronDir, { recursive: true })
-    atomicWriteJsonSync(join(cronDir, 'jobs.json'), {
-      version: 1,
-      jobs: [
-        makeLegacyCronJob({ id: 'job_host_review' }),
-        makeLegacyCronJob({
-          id: 'job_bot_review',
-          botId: 'bot:scn_qa',
-          name: 'QA 夜间巡检',
-          action: { mode: 'report_only', engine: 'claude', promptTemplate: '汇报单测稳定性' },
-        }),
-      ],
-    })
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
-    })
-
-    const first = await store.migrateLegacyCronJobs('dev-1')
-    expect(first.migratedCount).toBe(2)
-    expect(first.alreadyMigrated).toBe(false)
-    expect(first.flowIds).toEqual(['cron_job_host_review', 'cron_job_bot_review'])
-
-    const hostBotId = STARHIVE_BOT_ID
-    const hostFlows = store.listFlows(hostBotId)
-    expect(hostFlows).toHaveLength(1)
-    expect(hostFlows[0]!.trigger).toEqual({ kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' })
-    expect(hostFlows[0]!.steps[0]).toMatchObject({
-      kind: 'dispatch_task',
-      mode: 'readonly_scout',
-      awaitCompletion: true,
-      autoRecycleWorktree: true,
-    })
-
-    const qaFlows = store.listFlows('bot:scn_qa')
-    expect(qaFlows).toHaveLength(1)
-    expect(qaFlows[0]!.approvalPolicy?.mode).toBe('report_only')
-
-    // 落盘 migrated-to-flow.json 标记
-    const markerPath = join(cronDir, 'migrated-to-flow.json')
-    expect(existsSync(markerPath)).toBe(true)
-    const marker = JSON.parse(readFileSync(markerPath, 'utf8')) as {
-      version: number
-      migratedCount: number
-      flowIds: string[]
-    }
-    expect(marker.version).toBe(1)
-    expect(marker.migratedCount).toBe(2)
-    expect(marker.flowIds).toEqual(['cron_job_host_review', 'cron_job_bot_review'])
-
-    // 用户删除已迁移的 Flow 后重启再次调用迁移，绝不复活
-    expect(await store.deleteFlow(hostBotId, 'cron_job_host_review')).toBe(true)
-    const second = await store.migrateLegacyCronJobs('dev-1')
-    expect(second.alreadyMigrated).toBe(true)
-    expect(second.migratedCount).toBe(0)
-    expect(store.listFlows(hostBotId)).toHaveLength(0)
-  })
-
   it('starts DeviceRuntimeServices & BotManager without legacy CronScheduler', () => {
     const deviceStart = vi.fn()
     const services = {

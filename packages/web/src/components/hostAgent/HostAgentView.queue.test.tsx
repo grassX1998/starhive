@@ -133,7 +133,7 @@ function createMockConnection(overrides?: {
       listeners.add(listener)
       return () => listeners.delete(listener)
     }),
-  } as unknown as UiConnection
+  } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
   return {
     connection,
