@@ -76,6 +76,7 @@ export interface CreateMissionResult {
   chatId: string
   ledger: MissionLedger
   progress: MissionProgress
+  warnings?: string[]
 }
 
 export interface MissionServiceDeps {

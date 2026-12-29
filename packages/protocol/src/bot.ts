@@ -204,6 +204,13 @@ export const BOT_RPC_ACTIONS = [
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)
 
+/** `bot.rpc` `unsubscribe` 动作入参 Schema（前端可传空对象 `{}`，兼容可选 `hostId`）。 */
+export const botUnsubscribePayloadSchema = z
+  .object({
+    hostId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
 /** REST `/api/bots` 列表响应。 */
 export const botListResponseSchema = z
   .object({

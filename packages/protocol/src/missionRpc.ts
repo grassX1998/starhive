@@ -134,6 +134,7 @@ export const missionCreateResponseSchema = z
     chatId: opaqueIdSchema,
     ledger: missionLedgerSchema,
     progress: missionProgressSchema,
+    warnings: z.array(z.string()).optional(),
   })
   .strict()
 
