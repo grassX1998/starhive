@@ -190,8 +190,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         hostDeviceId: bot.hostDeviceId,
         botId: bot.id,
         ...(hostDeviceHome !== undefined ? { hostHome: hostDeviceHome } : {}),
+        ...(props.onToast !== undefined ? { onNotice: props.onToast } : {}),
       }),
-    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection],
+    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection, props.onToast],
   )
 
   const hostMeta = useMemo(

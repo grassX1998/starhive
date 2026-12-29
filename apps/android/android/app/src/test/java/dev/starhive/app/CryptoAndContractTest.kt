@@ -256,10 +256,15 @@ class CryptoAndContractTest {
         assertTrue(opened.contains("'--safe-area-bottom','20.0px'"))
         assertTrue(opened.contains("'--ime-inset-bottom','300.0px'"))
 
-        // File chooser MIME strictly remains image/*
-        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(null))
-        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/png")))
-        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("*/*")))
+        // File chooser MIME: image/* only when acceptTypes explicitly restricts to images; otherwise */*
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(null))
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(emptyArray()))
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(arrayOf("")))
+        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/*")))
+        assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/png", "image/jpeg")))
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(arrayOf("*/*")))
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/png", "application/pdf")))
+        assertEquals("*/*", MainActivity.resolveAcceptedImageMime(arrayOf(".pdf", ".txt")))
     }
 
     @Test

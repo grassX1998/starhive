@@ -10,6 +10,7 @@ import { Icon } from '../../icons'
 import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { useMessageListWindow } from '../../lib/messageListWindow'
+import { FileAttachmentCard, type FileAttachmentCardTarget } from '../chat/FileAttachmentCard'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
@@ -116,6 +117,7 @@ export interface HostAgentMessageListProps {
   onDismissError?: () => void
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onPreviewImage?: (url: string, path: string) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onStopTask?: (chatId: string, targetDeviceId?: string) => Promise<void> | void
@@ -331,6 +333,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         const isHighlighted = props.highlightedSeq === entry.seq
         if (entry.kind === 'user') {
           const imgs = (entry.attachments ?? []).filter(a => a.kind === 'image')
+          const files = (entry.attachments ?? []).filter(a => a.kind === 'attachment')
           const copyId = `u-${entry.seq}`
           return (
             <div
@@ -360,18 +363,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                   <div className={styles.quoteBlock} data-testid={`host-quote-ref-${entry.seq}`}>{quoteInner}</div>
                 )
               })() : null}
-              {imgs.length > 0 ? (
-                <div className="cimages">
-                  {imgs.map((att, idx) => (
-                    <HostUserImage
-                      key={`${att.path}-${idx}`}
-                      attachment={att}
-                      {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
-                      onPreview={handlePreviewImage}
-                    />
-                  ))}
-                </div>
-              ) : null}
+              {imgs.length > 0 ? <div className="cimages">{imgs.map((att, idx) => <HostUserImage key={`${att.path}-${idx}`} attachment={att} {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})} onPreview={handlePreviewImage} />)}</div> : null}
+              {files.length > 0 ? <div className="cfiles">{files.map((att, idx) => <FileAttachmentCard key={`${att.path}-${idx}`} name={att.name ?? basename(att.path)} path={att.path} {...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {})} {...(att.mimeType !== undefined ? { mimeType: att.mimeType } : {})} {...(props.onOpenFile !== undefined ? { onOpenFile: p => props.onOpenFile?.(p) } : {})} {...(props.onDownloadAttachment !== undefined ? { onDownload: props.onDownloadAttachment } : {})} />)}</div> : null}
               {entry.text.trim().length > 0 ? (
                 <div className="cbubble">{entry.text}</div>
               ) : null}

@@ -49,9 +49,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : AppCompatActivity() {
     companion object {
         internal const val IMAGE_MIME_TYPE = "image/*"
+        internal const val ANY_MIME_TYPE = "*/*"
         internal const val CAMERA_CACHE_DIR = "camera_uploads"
         internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS = 15_000L
         internal const val SILENT_UPDATE_COLD_START_DELAY_MS = 4_000L
+
+        private val IMAGE_EXTENSIONS = setOf(
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif",
+        )
 
         internal fun shouldHardResetOnResume(
             pausedAtElapsedMs: Long?,
@@ -81,13 +86,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         internal fun resolveAcceptedImageMime(acceptTypes: Array<String>?): String {
-            // Security boundary: WebView file chooser only permits image/* selection.
-            if (acceptTypes == null || acceptTypes.isEmpty()) return IMAGE_MIME_TYPE
-            val hasImage = acceptTypes.any { raw ->
-                val t = raw.trim().lowercase()
-                t.startsWith("image/") || t == ".png" || t == ".jpg" || t == ".jpeg" || t == ".webp" || t == ".gif"
+            if (acceptTypes == null || acceptTypes.isEmpty()) return ANY_MIME_TYPE
+            val tokens = acceptTypes
+                .flatMap { it.split(',') }
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return ANY_MIME_TYPE
+            val allImage = tokens.all { t ->
+                t.startsWith("image/") || t in IMAGE_EXTENSIONS
             }
-            return if (hasImage) IMAGE_MIME_TYPE else IMAGE_MIME_TYPE
+            return if (allImage) IMAGE_MIME_TYPE else ANY_MIME_TYPE
         }
 
         internal fun buildQrScanOptions(): ScanOptions {
@@ -569,16 +577,20 @@ class MainActivity : AppCompatActivity() {
 
                 pendingFileChooserCallback = filePathCallback
                 val mime = resolveAcceptedImageMime(fileChooserParams?.acceptTypes)
+                val imageOnly = mime == IMAGE_MIME_TYPE
                 val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = mime
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(IMAGE_MIME_TYPE))
+                    if (imageOnly) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(IMAGE_MIME_TYPE))
+                    }
                     if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
-                val cameraIntent = createCameraCaptureIntent()
-                val chooserIntent = Intent.createChooser(pickIntent, "选择图片").apply {
+                val cameraIntent = if (imageOnly) createCameraCaptureIntent() else null
+                val chooserTitle = if (imageOnly) "选择图片" else "选择文件"
+                val chooserIntent = Intent.createChooser(pickIntent, chooserTitle).apply {
                     if (cameraIntent != null) {
                         putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
                     }

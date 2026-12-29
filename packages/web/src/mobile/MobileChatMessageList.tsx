@@ -3,6 +3,7 @@ import { Fragment, memo, useMemo, type ReactNode, type RefObject } from 'react'
 
 import { isDelegationToolItem } from '../components/chat/delegationTool'
 import { DiffPreviewCard } from '../components/chat/DiffPreviewCard'
+import type { FileAttachmentCardTarget } from '../components/chat/FileAttachmentCard'
 import { ReasoningBlock, ReasoningGroup } from '../components/chat/ReasoningBlock'
 import { StepsToolCard } from '../components/chat/StepsToolCard'
 import type { BlobLoader } from '../components/chat/ToolBlobOutput'
@@ -39,6 +40,7 @@ export interface MobileChatMessageListProps {
   loadBlob?: BlobLoader
   onPreviewImage?: (url: string, path: string) => void
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onOpenDiff?: (path: string) => void
 }
 
@@ -64,6 +66,7 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
   loadBlob,
   onPreviewImage,
   onOpenFile,
+  onDownloadAttachment,
   onOpenDiff,
 }: MobileChatMessageListProps): ReactNode {
   const durations = useReasoningDurations(items)
@@ -265,6 +268,7 @@ export const MobileChatMessageList = memo(function MobileChatMessageList({
             {...(loadImage === undefined ? {} : { loadImage })}
             {...(onPreviewImage === undefined ? {} : { onPreviewImage })}
             {...(onOpenFile === undefined ? {} : { onOpenFile })}
+            {...(onDownloadAttachment === undefined ? {} : { onDownloadAttachment })}
           />
         )
     }

@@ -10,7 +10,9 @@ import type {
 } from '@starhive/protocol'
 import { memo, useEffect, useRef, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 
-import { loadChatImagePreview, type PendingChatImage } from '../components/chat/chatImages'
+import type { PendingChatAttachment } from '../components/chat/chatAttachments'
+import { loadChatImagePreview } from '../components/chat/chatImages'
+import type { FileAttachmentCardTarget } from '../components/chat/FileAttachmentCard'
 import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
 import type { HostAgentConfirmationActionsBundle } from '../components/hostAgent/HostAgentConfirmationActions'
 import {
@@ -192,6 +194,7 @@ export function buildMobileBotMessageListProps(params: {
   onContinueTurn: (stopKind: HostAgentStopKind, entrySeq?: number) => Promise<void>
   loadImage: (path: string, mimeType: string) => Promise<string>
   onOpenFile?: (path: string, line?: number) => void
+  onDownloadAttachment?: (target: FileAttachmentCardTarget) => Promise<void> | void
   onPreviewImage?: (url: string, path: string) => void
 }): HostAgentMessageListProps {
   const {
@@ -217,6 +220,7 @@ export function buildMobileBotMessageListProps(params: {
     onContinueTurn,
     loadImage,
     onOpenFile,
+    onDownloadAttachment,
     onPreviewImage,
   } = params
   const canContinueTurn = ready && (!isRunning || session.queueSupported)
@@ -245,6 +249,7 @@ export function buildMobileBotMessageListProps(params: {
     onTriggerLoadOlder,
     loadImage,
     ...(onOpenFile !== undefined ? { onOpenFile } : {}),
+    ...(onDownloadAttachment !== undefined ? { onDownloadAttachment } : {}),
     ...(onPreviewImage !== undefined ? { onPreviewImage } : {}),
     onRetryFailedTurn: () => {
       if (ready) void session.retryFailedTurn()
@@ -297,7 +302,7 @@ export interface MobileBotChatPaneProps {
   draft: string
   replyTo: HostAgentReplyContext | null
   availableTasks?: readonly HostAgentTaskDigest[]
-  images: readonly PendingChatImage[]
+  images: readonly PendingChatAttachment[]
   hasAttachments: boolean
   queue: readonly HostAgentQueueItem[]
   queueSupported: boolean

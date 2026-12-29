@@ -15,7 +15,6 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
-  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -24,7 +23,7 @@ import {
 import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
-import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
+import { filesFromClipboard, useFileDropZone, type PendingChatAttachment } from '../chat/chatAttachments'
 import { ComposerAttachments } from '../chat/ComposerAttachments'
 import { ComposerQueueBar } from '../chat/ComposerQueueBar'
 import { MOD, newClientMessageId } from '../chat/composerUtils'
@@ -48,7 +47,7 @@ export interface HostAgentComposerProps {
   queue?: readonly HostAgentQueueItem[]
   draftText: string
   textareaRef: RefObject<HTMLTextAreaElement>
-  images: readonly PendingChatImage[]
+  images: readonly PendingChatAttachment[]
   uploadingImages: boolean
   readyImageCount: number
   models: readonly HostAgentModelOption[]
@@ -102,7 +101,6 @@ function modelLabelOf(
 export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const [modelAnchor, setModelAnchor] = useState<FloatingRectAnchor | null>(null)
   const [replyTaskAnchor, setReplyTaskAnchor] = useState<FloatingRectAnchor | null>(null)
-  const [dragging, setDragging] = useState(false)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const replyTaskTriggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -216,34 +214,13 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (offline) return
-    const files = imagesFromClipboard(event.clipboardData)
+    const files = filesFromClipboard(event.clipboardData)
     if (files.length === 0) return
     event.preventDefault()
     props.onPasteImages(files)
   }
 
-  const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (offline) return
-    const hasFile = Array.from(event.dataTransfer.types).includes('Files')
-    if (!hasFile) return
-    event.preventDefault()
-    setDragging(true)
-  }
-
-  const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      setDragging(false)
-    }
-  }
-
-  const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
-    setDragging(false)
-    if (offline) return
-    const imageFiles = Array.from(event.dataTransfer.files).filter(f => f.type.startsWith('image/'))
-    if (imageFiles.length === 0) return
-    event.preventDefault()
-    props.onPasteImages(imageFiles)
-  }
+  const dropZone = useFileDropZone({ disabled: offline, onDropFiles: props.onPasteImages })
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return
@@ -280,29 +257,13 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
       : props.isRunning && queueSupported
         ? CHAT_UI.composerPlaceholderSteer
         : props.scopeKind === 'device'
-          ? '向设备 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
-          : '向项目 Host Agent 下达指令…（支持粘贴或拖拽图片，Enter 发送）'
+          ? '向设备 Host Agent 下达指令…（支持粘贴或拖拽文件与图片，Enter 发送）'
+          : '向项目 Host Agent 下达指令…（支持粘贴或拖拽文件与图片，Enter 发送）'
 
   return (
-    <div
-      className="ccomposer"
-      style={{ position: 'relative' }}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      {dragging ? (
-        <div
-          style={{
-            position: 'absolute', inset: 4, zIndex: 20, borderRadius: 9,
-            border: '1.5px dashed var(--pri)',
-            background: 'color-mix(in srgb, var(--card) 92%, var(--pri) 8%)',
-            display: 'grid', placeItems: 'center', fontSize: 12.5, fontWeight: 600,
-            color: 'var(--text)', pointerEvents: 'none',
-          }}
-        >
-          松开即可附带图片发送给 Host Agent
-        </div>
+    <div className="ccomposer" style={{ position: 'relative' }} {...dropZone.bind}>
+      {dropZone.dragging ? (
+        <div className="ccomposer-drop">松开即可附带文件或图片发送给 Host Agent</div>
       ) : null}
 
       {visibleQueue.length > 0 ? (
@@ -438,9 +399,9 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/png,image/jpeg,image/gif,image/webp"
           multiple
           hidden
+          data-testid="host-upload-file-input"
           onChange={event => {
             const files = Array.from(event.target.files ?? [])
             if (files.length > 0) props.onPasteImages(files)
@@ -450,12 +411,13 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
         <button
           type="button"
           className="ib"
-          title="上传图片（也支持直接粘贴或拖拽）"
-          aria-label="上传图片"
+          data-testid="host-upload-file-btn"
+          title={CHAT_UI.uploadFileHint}
+          aria-label={CHAT_UI.uploadFileBtn}
           disabled={offline || props.actionDisabled}
           onClick={() => fileInputRef.current?.click()}
         >
-          <Icon name="image" />
+          <Icon name="clip" />
         </button>
 
         <div className="cpop-wrap">

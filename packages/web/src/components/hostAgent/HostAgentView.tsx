@@ -16,7 +16,9 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
-import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from '../chat/chatAttachments'
+import { loadChatImagePreview } from '../chat/chatImages'
+import type { FileAttachmentCardTarget } from '../chat/FileAttachmentCard'
 import { UnifiedChatSurface } from '../chatSurface'
 import { ClearContextConfirmModal, isClearCommand } from './ClearContextConfirmModal'
 import { DecisionDeck } from './DecisionDeck'
@@ -110,7 +112,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const state = props.session ?? internalSession
 
   const imageBucket = sanitizeImageBucket(state.summary?.hostId ?? viewKey)
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: imageBucket,
@@ -180,6 +182,11 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       return loadChatImagePreview(conn, props.deviceId, path, mimeType, MAX_PREVIEW_IMAGE_BYTES)
     },
     [props.connection, props.deviceId],
+  )
+  const handleDownloadAttachment = useCallback(
+    (target: FileAttachmentCardTarget): Promise<void> =>
+      downloadRemoteAttachment(props.connection, props.deviceId, target, props.onToast),
+    [props.connection, props.deviceId, props.onToast],
   )
 
   const conn = props.connection
@@ -487,6 +494,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onDismissError={state.clearError}
               {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
               onOpenFile={(path, line) => preview.openFile(path, line)}
+              onDownloadAttachment={handleDownloadAttachment}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.connection !== null
                 ? {
