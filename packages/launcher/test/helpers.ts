@@ -33,6 +33,19 @@ export const LAUNCHER_BIN = path.join(PACKAGE_ROOT, 'lib', 'launcher.mjs')
 export const TXN_BIN = path.join(PACKAGE_ROOT, 'lib', 'txn.mjs')
 const TXN_URL = pathToFileURL(TXN_BIN).href
 
+const activeRoots = new Set<string>()
+let exitCleanupRegistered = false
+
+function registerActiveRoot(root: string): void {
+  activeRoots.add(path.resolve(root))
+  if (exitCleanupRegistered) return
+  exitCleanupRegistered = true
+  process.once('exit', () => {
+    for (const tracked of activeRoots) killLingering(tracked)
+    activeRoots.clear()
+  })
+}
+
 export interface EventRecord {
   name: string
   gen: number
@@ -185,6 +198,7 @@ export interface RootHandle {
 
 export function makeRoot(): RootHandle {
   const root = mkdtempSync(path.join(tmpdir(), 'starhive-launcher-'))
+  registerActiveRoot(root)
   mkdirSync(path.join(root, 'releases'), { recursive: true })
   mkdirSync(stateDir(root), { recursive: true })
   return {
@@ -406,6 +420,7 @@ export interface LauncherOverrides {
 }
 
 export function startLauncher(root: string, overrides: LauncherOverrides = {}): LauncherHandle {
+  registerActiveRoot(root)
   const args = [
     LAUNCHER_BIN,
     '--root',
@@ -493,23 +508,22 @@ export async function cleanupRootProcesses(
   const graceMs = options.graceMs ?? 200
   const killWaitMs = options.killWaitMs ?? 2_000
   const initial = findLingeringRootPids(root)
-  if (initial.length === 0) return
-
-  for (const pid of initial) signalPidOrGroup(pid, 'SIGTERM')
-  const graceDeadline = Date.now() + graceMs
-  while (Date.now() < graceDeadline) {
-    if (findLingeringRootPids(root).length === 0) return
-    await sleep(20)
+  if (initial.length > 0) {
+    for (const pid of initial) signalPidOrGroup(pid, 'SIGTERM')
+    const graceDeadline = Date.now() + graceMs
+    while (Date.now() < graceDeadline && findLingeringRootPids(root).length > 0) {
+      await sleep(20)
+    }
+    const killDeadline = Date.now() + killWaitMs
+    while (true) {
+      const remaining = findLingeringRootPids(root)
+      if (remaining.length === 0) break
+      for (const pid of remaining) signalPidOrGroup(pid, 'SIGKILL')
+      if (Date.now() >= killDeadline) break
+      await sleep(20)
+    }
   }
-
-  const killDeadline = Date.now() + killWaitMs
-  while (true) {
-    const remaining = findLingeringRootPids(root)
-    if (remaining.length === 0) return
-    for (const pid of remaining) signalPidOrGroup(pid, 'SIGKILL')
-    if (Date.now() >= killDeadline) return
-    await sleep(20)
-  }
+  if (findLingeringRootPids(root).length === 0) activeRoots.delete(path.resolve(root))
 }
 
 /** 同步兜底：立即向归属 root 的残留进程组发 SIGKILL。 */

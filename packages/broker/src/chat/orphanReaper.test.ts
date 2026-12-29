@@ -60,18 +60,32 @@ const realPidsToCleanup: number[] = []
 
 afterEach(async () => {
   vi.useRealTimers()
+  const lingering: number[] = []
   for (const pid of realPidsToCleanup.splice(0)) {
     if (isPidAlive(pid)) {
+      if (process.platform !== 'win32') {
+        try {
+          process.kill(-pid, 'SIGKILL')
+        } catch {
+          // fallback to single pid
+        }
+      }
       try {
         process.kill(pid, 'SIGKILL')
       } catch {
         // already exited
       }
+      const deadline = Date.now() + 1_000
+      while (isPidAlive(pid) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
     }
+    if (isPidAlive(pid)) lingering.push(pid)
   }
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true })
   }
+  expect(lingering).toEqual([])
 })
 
 describe('orphan process reaper', () => {
@@ -275,6 +289,41 @@ describe('orphan process reaper', () => {
       expect.objectContaining({ pid: 3004, reason: 'deleted_test_temp', signal: 'SIGTERM', exited: true }),
     ])
     expect(logger.info).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    'starhive-broker-exec-',
+    'opencode-adapter-test-',
+    'agy-adapter-',
+    'codex-adapter-',
+    'starhive-dsh-',
+    'starhive-agy-',
+    'starhive-codex-',
+  ])('matches deleted_test_temp prefix %s only when cwdDeleted=true', async prefix => {
+    const alive = new Map<number, string>([[3101, 'st-3101']])
+    const procs: OrphanProcessSnapshot[] = [
+      makeProc({ pid: SYSTEMD_USER_PID, ppid: 1, comm: 'systemd', cmdline: '/lib/systemd/systemd --user' }),
+      makeProc({ pid: 3101, ppid: SYSTEMD_USER_PID, cwd: `${TEST_TMP}/${prefix}gone`, cwdDeleted: true }),
+      makeProc({ pid: 3102, ppid: SYSTEMD_USER_PID, cwd: `${TEST_TMP}/${prefix}live`, cwdDeleted: false }),
+    ]
+    const result = await runOrphanProcessReconcile({
+      root: TEST_ROOT,
+      worktreesDir: TEST_WORKTREES,
+      tempRoot: TEST_TMP,
+      myUid: MY_UID,
+      graceMs: 10,
+      killWaitMs: 10,
+      scanProcesses: () => procs,
+      loadChatMetas: async () => [],
+      signalProcess: pid => {
+        alive.delete(pid)
+        return true
+      },
+      isProcessStillAlive: (pid, st) => alive.get(pid) === st,
+    })
+    expect(result.records).toEqual([
+      expect.objectContaining({ pid: 3101, reason: 'deleted_test_temp', exited: true }),
+    ])
   })
 
   it('supports dryRun and periodic controller scheduling with stats tracking', async () => {

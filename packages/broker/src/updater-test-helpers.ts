@@ -25,6 +25,7 @@ import { normalizePlatform } from '@starhive/protocol'
 import { packTarGz, sha256Hex, signManifest } from '@starhive/release'
 
 import type { FakeArtifact } from './fake-gateway.js'
+import { findLingeringPidsUnderDir, isPidUnderDirLinux } from './test-helpers.js'
 
 export const BROKER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const REPO_ROOT = path.resolve(BROKER_ROOT, '..', '..')
@@ -36,6 +37,18 @@ const WEB_SERVER_LIB = path.join(REPO_ROOT, 'packages', 'web-server', 'lib', 'in
 const TXN_LIB = path.join(REPO_ROOT, 'packages', 'launcher', 'lib', 'txn.mjs')
 
 let ensured = false
+const activeRoots = new Set<string>()
+let exitCleanupRegistered = false
+
+function registerActiveRoot(root: string): void {
+  activeRoots.add(path.resolve(root))
+  if (exitCleanupRegistered) return
+  exitCleanupRegistered = true
+  process.once('exit', () => {
+    for (const tracked of activeRoots) killLingering(tracked)
+    activeRoots.clear()
+  })
+}
 
 function newestSourceMtime(dir: string): number {
   let newest = 0
@@ -87,6 +100,7 @@ export interface RootHandle {
 /** 建隔离 root：releases/ 与 state/ 预先创建，tmux socket 全局唯一。 */
 export function makeRoot(prefix = 'starhive-broker-update-'): RootHandle {
   const root = mkdtempSync(path.join(tmpdir(), prefix))
+  registerActiveRoot(root)
   mkdirSync(path.join(root, 'releases'), { recursive: true })
   mkdirSync(stateDir(root), { recursive: true })
   const tmuxSocket = `sh2upd-${process.pid}-${Math.random().toString(16).slice(2, 10)}`
@@ -237,6 +251,7 @@ export interface LauncherOptions {
 }
 
 export function startLauncher(root: string, options: LauncherOptions = {}): LauncherHandle {
+  registerActiveRoot(root)
   const proc = spawn(
     process.execPath,
     [
@@ -301,49 +316,6 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function isPathWithinRoot(candidate: string, resolvedRoot: string, prefix: string): boolean {
-  const normalized = path.resolve(candidate)
-  return normalized === resolvedRoot || normalized.startsWith(prefix)
-}
-
-function isPidUnderRootLinux(pid: number, resolvedRoot: string, prefix: string): boolean {
-  try {
-    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-    const matchedCmdline = cmdline
-      .split('\0')
-      .filter(part => part !== '')
-      .some(part => path.isAbsolute(part) && isPathWithinRoot(part, resolvedRoot, prefix))
-    if (matchedCmdline) return true
-  } catch {
-    // 进程可能已退出或不可读，继续检查 cwd
-  }
-  try {
-    const cwd = readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, '')
-    if (path.isAbsolute(cwd) && isPathWithinRoot(cwd, resolvedRoot, prefix)) return true
-  } catch {
-    // ignore
-  }
-  return false
-}
-
-function scanProcPidsForRoot(resolvedRoot: string, prefix: string): number[] {
-  if (process.platform !== 'linux') return []
-  let entries: string[]
-  try {
-    entries = readdirSync('/proc')
-  } catch {
-    return []
-  }
-  const found: number[] = []
-  for (const entry of entries) {
-    if (!/^\d+$/.test(entry)) continue
-    const pid = Number(entry)
-    if (pid <= 0 || pid === process.pid) continue
-    if (isPidUnderRootLinux(pid, resolvedRoot, prefix)) found.push(pid)
-  }
-  return found
-}
-
 function signalPidOrGroup(pid: number, signal: NodeJS.Signals): void {
   if (pid <= 0 || pid === process.pid) return
   if (process.platform !== 'win32') {
@@ -362,8 +334,6 @@ function signalPidOrGroup(pid: number, signal: NodeJS.Signals): void {
 
 /** 查找归属于当前测试 root 的全部存活子进程（合并 PID 文件与 Linux /proc 扫描）。 */
 export function findLingeringRootPids(root: string): number[] {
-  const resolvedRoot = path.resolve(root)
-  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
   const tracked = new Set<number>()
   try {
     const parsed = JSON.parse(
@@ -376,12 +346,10 @@ export function findLingeringRootPids(root: string): number[] {
   const result = new Set<number>()
   for (const pid of tracked) {
     if (pid <= 0 || pid === process.pid || !isAlive(pid)) continue
-    if (process.platform === 'linux' && !isPidUnderRootLinux(pid, resolvedRoot, prefix)) continue
+    if (process.platform === 'linux' && !isPidUnderDirLinux(pid, root)) continue
     result.add(pid)
   }
-  for (const pid of scanProcPidsForRoot(resolvedRoot, prefix)) {
-    if (isAlive(pid)) result.add(pid)
-  }
+  for (const pid of findLingeringPidsUnderDir(root)) result.add(pid)
   return [...result].sort((a, b) => a - b)
 }
 
@@ -409,6 +377,7 @@ export async function cleanupRootProcesses(
     }
   }
   rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
+  if (findLingeringRootPids(root).length === 0) activeRoots.delete(path.resolve(root))
 }
 
 /** 同步兜底：清理归属于本 root 的残留进程。 */
@@ -417,4 +386,5 @@ export function killLingering(root: string): void {
     signalPidOrGroup(pid, 'SIGKILL')
   }
   rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
+  if (findLingeringRootPids(root).length === 0) activeRoots.delete(path.resolve(root))
 }

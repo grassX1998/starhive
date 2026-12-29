@@ -96,6 +96,7 @@ afterEach(async () => {
     await handle.stop().catch(() => undefined)
   }
   handles = []
+  const lingeringExtras: number[] = []
   for (const child of extras) {
     const pid = child.pid
     if (typeof pid !== 'number' || pid <= 0) continue
@@ -113,6 +114,7 @@ afterEach(async () => {
     }
     const deadline = Date.now() + 1_000
     while (isAlive(pid) && Date.now() < deadline) await sleep(20)
+    if (isAlive(pid)) lingeringExtras.push(pid)
   }
   extras = []
   await cleanupRootProcesses(root)
@@ -122,6 +124,7 @@ afterEach(async () => {
     const dir = fakeBins.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
   }
+  expect(lingeringExtras).toEqual([])
   expect(lingering).toEqual([])
 })
 

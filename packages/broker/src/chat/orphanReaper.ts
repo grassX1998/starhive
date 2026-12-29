@@ -24,6 +24,13 @@ export const DEFAULT_ORPHAN_REAPER_MAX_KILLS_PER_RUN = 64
 const STARHIVE_DELETED_TEST_TEMP_PREFIXES = [
   'starhive-launcher-',
   'starhive-broker-update-',
+  'starhive-broker-exec-',
+  'opencode-adapter-test-',
+  'agy-adapter-',
+  'codex-adapter-',
+  'starhive-dsh-',
+  'starhive-agy-',
+  'starhive-codex-',
 ] as const
 
 const ALWAYS_PROTECTED_CMDLINE_TOKENS = [
