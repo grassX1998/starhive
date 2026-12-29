@@ -104,14 +104,14 @@
 ## Agent 引擎支持清单与接入说明
 
 - **已接入引擎（3 个）**：
-  - `agy`（Antigravity，系统引擎，默认）：官方多平台 JSON manifest 分发（容忍单平台短暂延迟，按版本匹配平台增量生成锁表），本机订阅登录态，经 ACP over stdio 对话。
-  - `codex`（Codex，托管引擎）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
-  - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持隔离前缀 `npm-package` 托管安装（`<root>/engines/dsh/<version>/` 下 `npm install --prefix`，支持 `latest` / `next` / `alpha` `distTag` 通道与 `retain`/`release` 零中断热切换）、多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
+  - `agy`（Antigravity，默认）：官方多平台 JSON manifest 分发，本机 Google 订阅登录态，经共享 ACP stdio 底座对话（带环境净化、`--log-file` 诊断与动态模型/思考强度探活）。
+  - `codex`（Codex）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
+  - `dsh`（DeepSeek Harness）：通过 `dsh --profile acp` 共享 ACP stdio 底座接入，支持隔离前缀 `npm-package` 托管安装（`<root>/engines/dsh/<version>/`，支持 `latest` / `next` / `alpha` `distTag` 通道与 `retain`/`release` 零中断热切换）、多协议 Provider（`openai-chat` / `anthropic-messages`）、扁平模型目录、Skills 与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
 - **Agent CLI 自动热更新策略**：
-  - 开启全局自动热更新（`engineAutoUpdate.enabled = true`，默认周期 360 分钟即每 6 小时）且未显式覆写单引擎开关时，默认纳入 `agy` / `dsh`，其余引擎按需在设置页勾选；失败版本执行指数退避冷却（`15m → 60m → 360m`）防循环，升级过程复用 `<root>/engines/bin/` 原子软链与 `retain`/`release`，绝不中断活跃 Task。
+  - 开启全局「自动保持最新」（`engineUpdate.autoUpdate = true`，`dshChannel` 收于高级折叠项）后自动检查并平滑热下发至在线节点；失败版本执行指数退避冷却（`15m → 60m → 360m`）防循环，升级过程复用 `<root>/engines/bin/` 原子软链与 `retain`/`release`，绝不中断活跃 Task。
 - **DeepSeek Harness (`dsh`) 接入与配置**：
   - **二进制探活**：Broker 优先检测已安装的 `dsh` 可执行文件（`PATH` 或用户本机安装目录）并通过 `dsh --version` 上报状态（`ready` / `missing` / `failed`）与版本号，支持通过 `dsh update` 执行原地升级。
-  - **Provider 与模型绑定**：在 Web「Agent 配置 → 模型渠道（Providers）」中维护网关地址、密钥（`SecretRef`）及 `DeepSeek Harness` 模型目录（可同步或手动添加自定义模型 ID），再在「Agent 配置 → DeepSeek Harness」中按全局或单设备选择目标 Provider 与默认模型；渲染产物落盘在 `<root>/state/agent-config/<rev>/dsh/`（`instructions.md`、`starhive.patch.yml`、`skills/`、`agents/`），密钥不以明文入库。
+  - **Provider 与模型绑定**：在 Web「Agent 配置 → 模型服务」中维护网关地址、协议、密钥（`SecretRef`）、扁平模型目录及 Bot/Dreaming 路由，再在「Agent 配置 → 引擎」中为 `Codex` / `DeepSeek Harness` 选择目标 Provider 与默认模型；渲染产物落盘在 `<root>/state/agent-config/<rev>/dsh/`（`instructions.md`、`starhive.patch.yml`、`skills/`），密钥不以明文入库。
   - **Windows 节点配置与代理注意事项**：
     - 在 Windows 节点上需确保 `dsh.exe` 位于系统或用户 `PATH` 中，Broker 服务重启或心跳刷新后即可上报 `ready` 状态。
     - 可在任意活跃节点 Web 设置页切换到对应设备的单设备覆盖（`deviceOverrides`）启用 `dsh` 并绑定 Provider。

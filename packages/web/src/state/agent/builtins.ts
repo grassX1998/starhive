@@ -12,14 +12,10 @@ import {
   type EngineUpdateConfig,
 } from '@starhive/protocol'
 
-export type PluginAutoUpdateChoice = 'inherit' | 'on' | 'off'
-
 /** 读取极简 Agent 自动热更新配置（autoUpdate + dshChannel）。 */
 export function engineAutoUpdateSummary(config: AgentConfig): {
   globalEnabled: boolean
-  checkIntervalMin: number
   defaultEngines: readonly EngineName[]
-  choiceFor: (engine: EngineName) => PluginAutoUpdateChoice
   effectiveFor: (engine: EngineName) => boolean
   distTagFor: (engine: EngineName) => EngineNpmDistTag | undefined
 } {
@@ -29,9 +25,7 @@ export function engineAutoUpdateSummary(config: AgentConfig): {
   )
   return {
     globalEnabled: auto?.autoUpdate ?? false,
-    checkIntervalMin: 360,
     defaultEngines,
-    choiceFor: () => 'inherit',
     effectiveFor: engine => isEngineAutoUpdateEnabled(config, engine),
     distTagFor: engine => resolveEngineAutoUpdateDistTag(config, engine),
   }
@@ -39,7 +33,7 @@ export function engineAutoUpdateSummary(config: AgentConfig): {
 
 export function withEngineAutoUpdateGlobal(
   config: AgentConfig,
-  patch: { enabled?: boolean; checkIntervalMin?: number },
+  patch: { enabled?: boolean },
 ): AgentConfig {
   const current = config.engineUpdate ?? { autoUpdate: false }
   const next: EngineUpdateConfig = {
@@ -47,14 +41,6 @@ export function withEngineAutoUpdateGlobal(
     ...(current.dshChannel !== undefined ? { dshChannel: current.dshChannel } : {}),
   }
   return { ...config, engineUpdate: next }
-}
-
-export function withEngineAutoUpdatePluginChoice(
-  config: AgentConfig,
-  _engine: EngineName,
-  _choice: PluginAutoUpdateChoice,
-): AgentConfig {
-  return config
 }
 
 export function withEngineAutoUpdatePluginDistTag(

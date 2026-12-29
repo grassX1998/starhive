@@ -4191,3 +4191,55 @@ html[data-scheme='dark'] .m-composer-pull-handle {
     transition: none;
   }
 }
+
+/* Mobile Composer 模式 / 模型 / 思考强度轻量化切换条 */
+.m-composer-config-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.m-composer-config-bar::-webkit-scrollbar {
+  display: none;
+}
+.m-composer-cfg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  max-width: 170px;
+  padding: 0 9px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 999px;
+  background: var(--sub, rgba(255, 255, 255, 0.04));
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.m-composer-cfg-pill:disabled {
+  opacity: 0.5;
+}
+.m-composer-cfg-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-composer-cfg-pill .chev {
+  width: 12px;
+  height: 12px;
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+.m-composer-cfg-static {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.m-cfg-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

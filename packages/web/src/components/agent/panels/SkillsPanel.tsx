@@ -1,14 +1,10 @@
 import {
-  AGENT_PLUGINS,
   ENGINE_NAMES,
-  SYSTEM_SKILLS,
   isSkillSubscribedOnDevice,
-  renderSystemSkillBrief,
   skillTargetDevices,
-  type EngineName,
   type Skill,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 import { fileToBase64 } from '../../../lib/fileEncoding'
 import { AGENT_UI } from '../../../copy'
@@ -57,7 +53,6 @@ import {
   type AgentPanelContext,
 } from './shared'
 
-const SYSTEM_SKILL_PREFIX = 'system:'
 const SKILL_SOURCES_SPECIAL_ID = '__skill_sources__'
 
 function buildSkillTags(ctx: AgentPanelContext, skill: Skill, subscribed: boolean): ReactNode {
@@ -129,7 +124,6 @@ function buildSkillTags(ctx: AgentPanelContext, skill: Skill, subscribed: boolea
 }
 
 export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
-  const [briefEngine, setBriefEngine] = useState<EngineName>(AGENT_PLUGINS[0]!.id)
   const globalScope = isGlobalScope(ctx.scope)
 
   const skillSourcesCount = ctx.config.skillSources?.length ?? 0
@@ -145,14 +139,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
       ),
     off: false,
   }
-
-  const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => ({
-    id: `${SYSTEM_SKILL_PREFIX}${skill.id}`,
-    name: skill.name,
-    description: skill.description,
-    tags: <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>,
-    off: false,
-  }))
 
   const subscribedSkills: Skill[] = []
   const unsubscribedSkills: Skill[] = []
@@ -181,7 +167,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
         ...unsubscribedSkills.map(s => skillToRow(s, false, AGENT_UI.skills.groupUnsubscribed)),
       ]
 
-  const prependRows: ItemListRow[] = [sourcesRow, ...builtinRows]
+  const prependRows: ItemListRow[] = [sourcesRow]
   const rows: ItemListRow[] = [...prependRows, ...skillRows]
   const allSkills = [...subscribedSkills, ...unsubscribedSkills]
 
@@ -224,113 +210,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
           {list}
           <div className="ed-body">
             <SkillSourcesSection ctx={ctx} />
-          </div>
-        </>
-      )
-    }
-    const builtinId = selectedId?.startsWith(SYSTEM_SKILL_PREFIX)
-      ? selectedId.slice(SYSTEM_SKILL_PREFIX.length)
-      : selectedId
-    const builtinSkill = SYSTEM_SKILLS.find(item => item.id === builtinId)
-    if (builtinSkill !== undefined) {
-      const briefPlugin = AGENT_PLUGINS.find(p => p.id === briefEngine) ?? AGENT_PLUGINS[0]!
-      return (
-        <>
-          {list}
-          <div className="ed-body">
-            <div className="plugin-head-row">
-              <h2>
-                <Icon name="flask" />
-                {builtinSkill.name}
-                <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
-              </h2>
-            </div>
-
-            <div className="ovbar sys-skill-note" role="note">
-              <div className="l">
-                {AGENT_UI.skills.builtinBannerTitle}
-                <small>
-                  正文随 Starhive 版本托管维护（只读），由平台自动按各引擎契约注入。
-                </small>
-              </div>
-            </div>
-
-            <div className="sect">
-              各 Agent 插件投递方式
-              <span className="grow" />
-            </div>
-            <div className="grp">
-              {AGENT_PLUGINS.map(plugin => {
-                const isDir = plugin.capabilities.skills.delivery === 'directory'
-                return (
-                  <div className="gi" key={plugin.id}>
-                    <Icon name={plugin.id} />
-                    <div className="l">
-                      {plugin.label}
-                      <small>
-                        投递方式：
-                        {isDir
-                          ? `落盘 ${plugin.capabilities.skills.targetDisplay} + 指令引导`
-                          : plugin.capabilities.skills.targetDisplay}
-                      </small>
-                    </div>
-                    <span className={`pill ${isDir ? 'na' : 'sys'}`}>
-                      {isDir ? '目录 + 引导' : '指令内联'}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="sect">
-              按插件生成的指令引导预览
-              <span className="grow" />
-              <select
-                className="sel"
-                style={{ width: 160, height: 27 }}
-                aria-label="选择内置 Skill 引导预览插件"
-                value={briefPlugin.id}
-                onChange={event => setBriefEngine(event.target.value as EngineName)}
-              >
-                {AGENT_PLUGINS.map(plugin => (
-                  <option key={plugin.id} value={plugin.id}>
-                    {plugin.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <pre className="preview-box">
-              {renderSystemSkillBrief(builtinSkill, briefPlugin) ||
-                '（按需静默挂载：不注入常驻指令，仅通过 SKILL.md 按需触发）'}
-            </pre>
-
-            <div className="sect">
-              基本信息
-              <span className="grow" />
-            </div>
-            <FieldRow label={AGENT_UI.skills.name}>
-              <input className="inp mono" aria-label={AGENT_UI.skills.name} value={builtinSkill.name} disabled />
-            </FieldRow>
-            <FieldRow label={AGENT_UI.skills.description}>
-              <input
-                className="inp"
-                aria-label={AGENT_UI.skills.description}
-                value={builtinSkill.description}
-                disabled
-              />
-            </FieldRow>
-            <div className="sect">
-              {AGENT_UI.skills.body}（托管只读）
-              <span className="grow" />
-            </div>
-            <MarkdownField
-              label={AGENT_UI.skills.body}
-              value={builtinSkill.body}
-              disabled
-              placeholder=""
-              defaultPreview
-              onChange={() => undefined}
-            />
           </div>
         </>
       )

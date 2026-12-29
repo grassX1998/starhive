@@ -571,4 +571,69 @@ describe('MobileChatComposer 待发附件缩略图灯箱与引用增强（AC-5 /
     fireEvent.click(img)
     expect(onPreviewImage).toHaveBeenCalledWith('blob:http://localhost/shot', '/repo/demo/docs/arch.png')
   })
+
+  it('MobileChatComposer 支持通过底部 ActionSheet 切换模式/模型/思考强度，并保留文件上传入口', async () => {
+    const onSetMode = vi.fn()
+    const onSetModel = vi.fn(async () => true)
+    render(
+      <MobileChatComposer
+        testIdPrefix="mobile-chat"
+        draft=""
+        onDraftChange={vi.fn()}
+        placeholder="输入指令"
+        textareaAriaLabel="输入消息"
+        online
+        isRunning={false}
+        canSteer={false}
+        canQueue={false}
+        images={[]}
+        onAddImages={vi.fn()}
+        onRemoveImage={vi.fn()}
+        onSend={vi.fn(async () => true)}
+        onAbort={vi.fn()}
+        configBar={{
+          engine: 'agy',
+          mode: 'auto',
+          modes: ['auto', 'plan'],
+          features: new Set(['setModel']),
+          catalog: {
+            configRev: 1,
+            features: ['setModel'],
+            commands: [],
+            skills: [],
+            agents: [],
+            mcp: [],
+            current: { model: 'gemini-4-neon-medium' },
+            models: [
+              { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+              { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+              { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+              { id: 'claude-sonnet', label: 'Claude Sonnet', efforts: ['low', 'high'] },
+            ],
+          },
+          model: { model: 'gemini-4-neon-medium' },
+          onSetMode,
+          onSetModel,
+        }}
+      />,
+    )
+
+    // 保留通用文件上传按钮
+    expect(screen.getByTestId('mobile-chat-attach-btn')).toBeInTheDocument()
+
+    // 切换模式
+    fireEvent.click(screen.getByTestId('mobile-chat-mode-pill'))
+    fireEvent.click(screen.getByTestId('mobile-chat-mode-opt-plan'))
+    expect(onSetMode).toHaveBeenCalledWith('plan')
+
+    // 切换思考强度（Effort）
+    fireEvent.click(screen.getByTestId('mobile-chat-effort-pill'))
+    fireEvent.click(screen.getByTestId('mobile-chat-effort-opt-high'))
+    expect(onSetModel).toHaveBeenCalledWith({ model: 'gemini-4-neon-high' })
+
+    // 切换模型
+    fireEvent.click(screen.getByTestId('mobile-chat-model-pill'))
+    fireEvent.click(screen.getByTestId('mobile-chat-model-opt-claude-sonnet'))
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'claude-sonnet', effort: 'low' })
+  })
 })
