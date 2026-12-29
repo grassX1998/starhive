@@ -30,18 +30,32 @@ export function useAutoResizeTextarea(
       const rawScrollHeight = node.scrollHeight
       const clamped = Math.min(Math.max(rawScrollHeight, minHeight), maxHeight)
       node.style.height = `${clamped}px`
-      node.style.overflowY = rawScrollHeight > maxHeight ? 'auto' : 'hidden'
+      const needsScroll =
+        rawScrollHeight > maxHeight ||
+        (node.clientHeight > 0 && node.scrollHeight > node.clientHeight + 1)
+      node.style.overflowY = needsScroll ? 'auto' : 'hidden'
     }
 
     syncHeight()
 
     if (typeof ResizeObserver === 'undefined') return
     let lastWidth = node.clientWidth
+    let lastHeight = node.clientHeight
     const observer = new ResizeObserver(() => {
       const nextWidth = node.clientWidth
-      if (nextWidth === lastWidth) return
-      lastWidth = nextWidth
-      syncHeight()
+      const nextHeight = node.clientHeight
+      if (nextWidth !== lastWidth) {
+        lastWidth = nextWidth
+        lastHeight = nextHeight
+        syncHeight()
+        return
+      }
+      if (nextHeight !== lastHeight) {
+        lastHeight = nextHeight
+        if (nextHeight > 0) {
+          node.style.overflowY = node.scrollHeight > nextHeight + 1 ? 'auto' : 'hidden'
+        }
+      }
     })
     observer.observe(node)
     return () => observer.disconnect()

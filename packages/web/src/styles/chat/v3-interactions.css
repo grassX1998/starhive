@@ -290,18 +290,17 @@
 /* 排队面板 */
 .cqueue {
   flex: 0 1 auto;
-  max-height: min(110px, 16dvh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  max-height: min(156px, 22dvh);
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--sub);
   font-size: 12px;
 }
 .cqueue-h {
-  position: sticky;
-  top: 0;
-  z-index: 1;
+  flex-shrink: 0;
   background: var(--sub);
   display: flex;
   align-items: center;
@@ -310,20 +309,71 @@
   color: var(--muted);
   font-size: 11.5px;
 }
+.cqueue-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .cqi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+}
+.cqi-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 4px 4px 4px 8px;
-  border-top: 1px solid var(--line);
 }
-.cqi .t {
-  flex: 1;
+.cqi-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+.cqi-state,
+.cqi-stale {
   white-space: nowrap;
+  flex-shrink: 0;
+}
+.cqi-actions {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cqi-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.cqi-text {
+  max-height: 54px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--text);
+}
+.cqi-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
 }
 .ckind {
   font-size: 10.5px;
@@ -353,6 +403,8 @@
   font-size: 12.5px;
 }
 .chint {
+  flex: none;
+  flex-shrink: 0;
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
