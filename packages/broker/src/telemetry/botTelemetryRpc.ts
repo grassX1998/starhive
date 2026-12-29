@@ -9,6 +9,7 @@ import {
   type BotTelemetryPromoteToPlanResponse,
 } from '@starhive/protocol'
 
+import { parseBotRpcPayload } from '../bot/rpcValidation.js'
 import { materializeFindingToPlanTask } from '../flow/findingDispatch.js'
 import { deviceWorkspacePathFor, ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -45,7 +46,7 @@ export class BotTelemetryRpcHandler {
   ): Promise<unknown> {
     switch (action) {
       case 'telemetry.list': {
-        const parsed = botTelemetryListPayloadSchema.parse(payload)
+        const parsed = parseBotRpcPayload(botTelemetryListPayloadSchema, payload, action)
         const res: BotTelemetryListResponse = this.deps.inboxStore.list(bot.id, {
           ...(parsed.includePromoted !== undefined ? { includePromoted: parsed.includePromoted } : {}),
         })
@@ -66,7 +67,11 @@ export class BotTelemetryRpcHandler {
     bot: BotDefinition,
     payload: Record<string, unknown>,
   ): Promise<BotTelemetryPromoteToPlanResponse> {
-    const parsed = botTelemetryPromoteToPlanPayloadSchema.parse(payload)
+    const parsed = parseBotRpcPayload(
+      botTelemetryPromoteToPlanPayloadSchema,
+      payload,
+      'telemetry.promoteToPlan',
+    )
     const item = this.deps.inboxStore.get(bot.id, parsed.fingerprint)
     if (item === undefined) {
       throw new BrokerRequestError('NOT_FOUND', `未找到遥测观测项 "${parsed.fingerprint}"`)
@@ -130,7 +135,7 @@ export class BotTelemetryRpcHandler {
     bot: BotDefinition,
     payload: Record<string, unknown>,
   ): BotTelemetryDismissResponse {
-    const parsed = botTelemetryDismissPayloadSchema.parse(payload)
+    const parsed = parseBotRpcPayload(botTelemetryDismissPayloadSchema, payload, 'telemetry.dismiss')
     const nowIso = this.now().toISOString()
     const item = this.deps.inboxStore.get(bot.id, parsed.fingerprint)
     const isPlatformOrInfra =
