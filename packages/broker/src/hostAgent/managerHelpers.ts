@@ -1,5 +1,5 @@
 import {
-  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  isTaskOwnedByBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -201,9 +201,17 @@ export async function processDeviceEventBatch(
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
       : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
   let board = await fetchBoard()
+  if (suppressedOnly) {
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+      type: 'summary_updated',
+      summary: await deps.buildSummary(meta, board),
+    })
+    return { wokeTurn: false, autoArchivedCount: 0 }
+  }
 
   let effectiveEvents = batch.events
-  if (!suppressedOnly && !batch.circuitBrokenOnly) {
+  if (!batch.circuitBrokenOnly) {
     const gate = await evaluateEventBatchAttentionGate(
       batch.events,
       board,
@@ -278,7 +286,7 @@ export async function processDeviceEventBatch(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
 
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  if (suppressedOnly || batch.circuitBrokenOnly || !routeRes.ok) {
+  if (batch.circuitBrokenOnly || !routeRes.ok) {
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
       type: 'summary_updated',
       summary: await deps.buildSummary(meta, board),
@@ -320,6 +328,7 @@ export function forwardChatEventToDeviceHost(
     dedupeStore?: FindingDedupeStore
     logger?: Logger
     summaryTracker?: ChatSummaryChangeTracker
+    botOwnership?: BotTaskOwnershipFilter
     isIgnoredChat?: (chatId: string) => boolean
     isManagedProject: (projectPath: string) => boolean
     ensureMeta: () => HostAgentMetaRecord
@@ -368,6 +377,9 @@ export function forwardChatEventToDeviceHost(
       if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) {
         return
       }
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
+        return
+      }
       if (ev.source === 'task.completed' && ev.chatId !== undefined) {
         const triage = await reconcileTelemetryTriageOnTaskCompleted({
           brokerRoot: deps.brokerRoot,
@@ -393,6 +405,7 @@ export function forwardRemoteStatusToDeviceHost(
   deps: {
     taskBridge: HostTaskBridge
     confirmations?: TaskConfirmationStore
+    botOwnership?: BotTaskOwnershipFilter
     now?: () => Date
     isManagedProject: (projectPath: string) => boolean
     broadcastDeviceState: () => Promise<void>
@@ -427,6 +440,9 @@ export function forwardRemoteStatusToDeviceHost(
       }
       const ev = res.event
       if (ev === null) return
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
+        return
+      }
       deps.publishControlEvent(ev)
       const triggerScope: HostAgentScope =
         ev.projectPath !== undefined

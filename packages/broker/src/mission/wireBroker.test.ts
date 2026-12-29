@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import {
   DEFAULT_ENGINE,
+  STARHIVE_BOT_ID,
   chatSendAnyBodySchema,
   chatSendV3BodySchema,
   type HostAgentStreamEvent,
@@ -20,7 +21,7 @@ import type { ChatManagerOpsContext } from '../chat/managerParts/types.js'
 import { readMissionLedger, writeMissionLedger } from '../chat/storage/missionStore.js'
 import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { Logger } from '../log.js'
-import { createBrokerMissionRunner } from './wireBroker.js'
+import { createBrokerMissionRunner, createBrokerMissionService } from './wireBroker.js'
 
 const NOW = '2026-12-18T09:00:00.000Z'
 const silentLogger: Logger = {
@@ -568,5 +569,63 @@ describe('wireBroker 跨工作区派发与 bot_ui Fail-Closed 校验广播', () 
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.phase).toBe('completed')
     expect(ledger?.stages?.[1]?.status).toBe('completed')
+  })
+
+  it.each([
+    ['远端活跃 Scenario Bot Mission', 'bot:scn_remote_pa', false],
+    ['独立 Mission（无 ownerBotId）', undefined, false],
+    ['已归档 Scenario Bot Mission（回落本机 bot:starhive）', 'bot:scn_archived', true],
+  ] as const)('Mission 宿主路由隔离：%s', async (_label, ownerBotId, expectStarhiveFallback) => {
+    const root = await makeRoot()
+    const missionId = 'missowneriso1'
+    await writeChatMeta(root, makeMeta(missionId, { taskKind: 'orchestrator' }))
+    await writeMissionLedger(
+      root,
+      missionId,
+      makeLedger({
+        phase: 'running',
+        ...(ownerBotId !== undefined ? { ownerBotId } : {}),
+      }),
+    )
+
+    const starhivePublish = vi.fn()
+    const fakeBotMgr = {
+      listHostedBots: () => [{ id: STARHIVE_BOT_ID, name: 'Starhive', defaultEngine: DEFAULT_ENGINE }],
+      listActiveScenarioBotIds: () => new Set(['bot:scn_remote_pa']),
+      getOrCreateRuntime: vi.fn((botId: string) => {
+        if (botId === STARHIVE_BOT_ID) return { publishControlEvent: starhivePublish }
+        throw new Error(`not hosted locally: ${botId}`)
+      }),
+      notifyBoardMutated: vi.fn(),
+    }
+    const fakeChat = {
+      dispatch: vi.fn(async () => ({})),
+      invalidateChatSummary: vi.fn(),
+    }
+
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getBotManager: () => fakeBotMgr as never,
+      logger: silentLogger,
+    })
+    createBrokerMissionService({
+      brokerRoot: root,
+      runner,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getBotManager: () => fakeBotMgr as never,
+      logger: silentLogger,
+    })
+
+    await runner.pauseMission(missionId, '测试隔离暂停')
+    await new Promise(r => setTimeout(r, 40))
+
+    if (expectStarhiveFallback) {
+      expect(starhivePublish).toHaveBeenCalledTimes(1)
+    } else {
+      expect(starhivePublish).not.toHaveBeenCalled()
+    }
   })
 })

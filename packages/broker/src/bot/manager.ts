@@ -2,16 +2,17 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, scenarioFlowUpsertInputSchema,
+  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator, scenarioFlowUpsertInputSchema,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
-  type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
+  type TaskIntent, type TaskOrchestratorRef, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
+import type { HostControlEvent } from '../hostAgent/eventBus.js'
 import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
@@ -181,29 +182,10 @@ export class BotManager {
     this.ideaRpc = deps.ideaRpc
   }
 
-  attachFlowRuntime(
-    flowStore: ScenarioFlowStore,
-    flowEngine: ScenarioFlowEngine,
-    pollers: Array<{ stop: () => void }> = [],
-  ): void {
-    this.flowStore = flowStore
-    this.flowEngine = flowEngine
-    this.flowPollers = pollers
-  }
-
-  attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void {
-    this.uiRpc = uiRpc
-    this.uiWatcher = uiWatcher
-  }
-
-  attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void {
-    this.ideaRpc = ideaRpc
-  }
-
-  attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void {
-    this.telemetryRpc = telemetryRpc
-    this.telemetryAggregator = telemetryAggregator
-  }
+  attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine, pollers: Array<{ stop: () => void }> = []): void { this.flowStore = flowStore; this.flowEngine = flowEngine; this.flowPollers = pollers }
+  attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void { this.uiRpc = uiRpc; this.uiWatcher = uiWatcher }
+  attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void { this.ideaRpc = ideaRpc }
+  attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void { this.telemetryRpc = telemetryRpc; this.telemetryAggregator = telemetryAggregator }
 
   /** 将节点资源指标百分比上报给 ScenarioFlowEngine（未挂载流引擎时静默返回空数组）。 */
   reportMetric(deviceId: string, metric: 'cpu' | 'mem' | 'disk', value: number): Promise<unknown[]> {
@@ -285,21 +267,33 @@ export class BotManager {
     }
   }
 
-  /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则无主/历史 `bot:host:*` 统一归口 `bot:starhive`。 */
-  private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
-    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    const botId = meta?.orchestrator?.botId?.trim()
+  /** 按单一归属原则解析事件目标运行时：独立 Mission 与远端活跃 Bot 返回 null，本机活跃 Bot 异常不兜底，仅无主/历史/已归档 Bot 任务归口本机 `bot:starhive`。 */
+  private resolveOwnerRuntime(orchestrator: TaskOrchestratorRef | undefined): HostAgentManager | null {
+    if (isStandaloneMissionOrchestrator(orchestrator)) return null
+    const botId = orchestrator?.botId?.trim()
     if (botId !== undefined && botId.length > 0 && !botId.startsWith('bot:host:')) {
       const bot = this.deps.registry.getBot(botId)
-      if (bot !== undefined && bot.archived !== true && bot.hostDeviceId === this.deps.selfDeviceId) {
-        try { return { target: this.getOrCreateRuntime(bot.id), projectPath: meta?.projectPath } } catch { /* fallback */ }
+      if (bot !== undefined && bot.archived !== true) {
+        if (bot.hostDeviceId !== this.deps.selfDeviceId) return null
+        try { return this.getOrCreateRuntime(bot.id) } catch { return null }
       }
     }
     const starhiveBot = this.deps.registry.getBot(STARHIVE_BOT_ID)
     if (starhiveBot !== undefined && starhiveBot.archived !== true && starhiveBot.hostDeviceId === this.deps.selfDeviceId) {
-      try { return { target: this.getOrCreateRuntime(STARHIVE_BOT_ID), projectPath: meta?.projectPath } } catch { /* fallback */ }
+      try { return this.getOrCreateRuntime(STARHIVE_BOT_ID) } catch { return null }
     }
-    return { target: null, projectPath: meta?.projectPath }
+    return null
+  }
+
+  private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    return { target: this.resolveOwnerRuntime(meta?.orchestrator), projectPath: meta?.projectPath }
+  }
+
+  /** 按事件关联任务归属路由设备级控制事件（Trigger wake / 远端追踪控制事件），避免硬编码直投 `bot:starhive`。 */
+  async routeControlEvent(ev: HostControlEvent): Promise<void> {
+    const orchestrator = ev.orchestrator ?? (ev.chatId !== undefined && ev.chatId.trim().length > 0 ? (await readChatMeta(this.deps.brokerRoot, ev.chatId).catch(() => null))?.orchestrator : undefined)
+    this.resolveOwnerRuntime(orchestrator)?.publishControlEvent(ev)
   }
 
   /** 路由本地 Task 实时流事件到发起方 Bot（无主/历史 `bot:host:*` 归口 `bot:starhive`），并通知设备级 Triggers。 */
