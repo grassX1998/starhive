@@ -299,12 +299,12 @@ describe('render multi-engine config & helpers', () => {
   })
 
   it('safeSegmentPath 在 Windows path.win32 下正常工作并阻止盘符与路径穿越', () => {
-    const winRoot = 'C:\\Users\\dev\\.starhive\\config\\1\\claude'
-    expect(safeSegmentPath(winRoot, 'settings.json', path.win32)).toBe(
-      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\settings.json',
+    const winRoot = 'C:\\Users\\dev\\.starhive\\config\\1\\codex'
+    expect(safeSegmentPath(winRoot, 'config.toml', path.win32)).toBe(
+      'C:\\Users\\dev\\.starhive\\config\\1\\codex\\config.toml',
     )
     expect(safeSegmentPath(winRoot, 'skills/demo/SKILL.md', path.win32)).toBe(
-      'C:\\Users\\dev\\.starhive\\config\\1\\claude\\skills\\demo\\SKILL.md',
+      'C:\\Users\\dev\\.starhive\\config\\1\\codex\\skills\\demo\\SKILL.md',
     )
     expect(() => safeSegmentPath(winRoot, '../escape.txt', path.win32)).toThrow(/unsafe rendered path/)
     expect(() => safeSegmentPath(winRoot, 'D:evil.txt', path.win32)).toThrow(/unsafe rendered path/)

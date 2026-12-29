@@ -95,9 +95,9 @@ describe('extractInlinePlanToolPayload & materializeInlinePlanDoc', () => {
     expect(
       extractInlinePlanToolPayload(
         'ExitPlanMode',
-        JSON.stringify({ plan: '# Plan', filePath: '/tmp/claude-plan.md' }),
+        JSON.stringify({ plan: '# Plan', filePath: '/tmp/agent-plan.md' }),
       ),
-    ).toEqual({ plan: '# Plan', filePath: '/tmp/claude-plan.md' })
+    ).toEqual({ plan: '# Plan', filePath: '/tmp/agent-plan.md' })
 
     expect(extractInlinePlanToolPayload('read_file', JSON.stringify({ plan: '# Ignored' }))).toBeNull()
   })

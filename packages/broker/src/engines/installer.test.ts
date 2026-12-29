@@ -78,7 +78,7 @@ afterEach(async () => {
 })
 
 describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
-  it('流式下载、校验 sha512、严格解包并维护托管 bin 符号链接（含 claude 与 agy）', async () => {
+  it('流式下载、校验 sha512、严格解包并维护托管 bin 符号链接（含 codex 与 agy）', async () => {
     const root = await tempDir()
     const codexPkg = await makeTarball({
       'package/codex': { content: '#!/bin/sh\necho codex 0.172.0\n', mode: 0o755 },
@@ -371,13 +371,13 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       logger: silentLogger,
     })
 
-    // 1. 系统探活先写入 dsh 与兜底 claude，随后 scan() 不得误清系统态
+    // 1. 系统探活先写入 dsh 与兜底 codex，随后 scan() 不得误清系统态
     manager.setSystemStatus('dsh', { status: 'ready', activeVersion: '0.3.0-rc.3' }, '/usr/local/bin/dsh')
-    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/codex')
     await manager.scan()
     expect(manager.statusOf('dsh')).toEqual({ status: 'ready', activeVersion: '0.3.0-rc.3' })
     expect(manager.installed('dsh')).toEqual({ version: '0.3.0-rc.3', binPath: '/usr/local/bin/dsh' })
-    expect(manager.installed('codex')).toEqual({ version: '1.0.0', binPath: '/usr/bin/claude' })
+    expect(manager.installed('codex')).toEqual({ version: '1.0.0', binPath: '/usr/bin/codex' })
 
     // 2. 系统引擎卸载后可正确回退为 missing
     manager.setSystemStatus('dsh', { status: 'missing' })
@@ -401,7 +401,7 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
       changeCount += 1
     })
     manager.setSystemStatus('codex', { status: 'missing' })
-    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    manager.setSystemStatus('codex', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/codex')
     expect(changeCount).toBe(0)
     expect(manager.statusOf('codex')).toEqual({ status: 'ready', activeVersion: '0.172.0' })
     expect(manager.installed('codex')).toEqual(managedBin)

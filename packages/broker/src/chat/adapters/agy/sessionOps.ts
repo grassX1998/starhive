@@ -1,67 +1,31 @@
-import type {
-  ChatCatalogCommand,
-  ChatCatalogModel,
-  ChatMode,
-  ChatToolDetail,
-} from '@starhive/protocol'
-
-import type {
-  AdapterCatalog,
-  AdapterEvent,
-  EngineStartOptions,
-  QueueEditRequest,
-  SendPayload,
-} from '../../contracts.js'
+import type { ChatCatalogCommand, ChatCatalogModel, ChatMode, ChatToolDetail } from '@starhive/protocol'
+import type { AdapterCatalog, AdapterEvent, EngineStartOptions, QueueEditRequest, SendPayload } from '../../contracts.js'
+import { resolveCachedAcpModels } from '../shared/acp/acpCatalog.js'
+import type { AcpInteractionStore } from '../shared/acp/acpInteractionStore.js'
 import { isRecord, nonNegativeInt, positiveInt } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
+import { formatTransientTurnRetryNotice, isRetryableTransientTurnError, selectTransientTurnRetryPrompt } from '../shared/transientTurnRetry.js'
+import { diagnoseAgyStartupLog, parseAgyAgentVersion, readAgyLogTail } from './diagnostics.js'
 import {
-  formatTransientTurnRetryNotice,
-  isRetryableTransientTurnError,
-  selectTransientTurnRetryPrompt,
-} from '../shared/transientTurnRetry.js'
-import {
-  AgyStartError,
-  CLIENT_INFO,
-  PROTOCOL_VERSION,
-  SESSION_INIT_TIMEOUT_MS,
-  composeAgyInstructions,
-  formatAgyAuthRequiredError,
-  isAgyAuthRequiredError,
-  isAgyNativeMode,
-  buildAgyAdditionalDirsParam,
-  modeOf,
-  supportsSystemPromptAppend,
-  type ActiveTurn,
+  AgyStartError, CLIENT_INFO, PROTOCOL_VERSION, SESSION_INIT_TIMEOUT_MS,
+  buildAgyAdditionalDirsParam, composeAgyInstructions, formatAgyAuthRequiredError,
+  isAgyAuthRequiredError, isAgyNativeMode, modeOf, supportsSystemPromptAppend, type ActiveTurn,
 } from './helpers.js'
-import type { AgyInteractionStore } from './interactions.js'
 import {
-  contentText,
-  currentModelFromOptions,
-  extractTrailingAgyWarning,
-  parseAgyPlanEntries,
-  parseAgySessionModels,
-  parseAvailableCommands,
-  resolveAgyTurnOutcome,
-  usageFromResult,
+  contentText, currentModelFromOptions, extractTrailingAgyWarning, parseAgyPlanEntries,
+  parseAgySessionModels, parseAvailableCommands, resolveAgyTurnOutcome, usageFromResult,
 } from './protocol.js'
 import {
-  AGY_COLD_START_RETRY_DELAYS_MS,
-  AGY_TURN_RETRY_DELAYS_MS,
-  bindAgyColdStartRetryModel,
-  formatAgyColdStartRetryNotice,
-  formatAgyRetryNotice,
-  isAgyColdStartModelWarning,
-  isAgyTransientTurnWarning,
-  requestAgyWithRetry,
-  runAgyDelayedRetry,
-  selectInitialAgyModel,
+  AGY_COLD_START_RETRY_DELAYS_MS, AGY_TURN_RETRY_DELAYS_MS, bindAgyColdStartRetryModel,
+  formatAgyColdStartRetryNotice, formatAgyRetryNotice, isAgyColdStartModelWarning,
+  isAgyTransientTurnWarning, requestAgyWithRetry, runAgyDelayedRetry, selectInitialAgyModel,
 } from './retry.js'
 import type { AgyToolTracker } from './tools.js'
 import { isTopLevelWakeupToolUpdate, type AgyWakeupController, type AgyWakeupHost } from './wakeup.js'
 
 export interface AgySessionOpsHost {
   readonly tools: AgyToolTracker
-  readonly interactions: AgyInteractionStore
+  readonly interactions: AcpInteractionStore
   readonly pendingQueue: AdapterPendingQueue
   readonly wakeup: AgyWakeupController
   nextTurnId(): string
@@ -93,6 +57,10 @@ export interface AgySessionOpsHost {
   setAutoDrainPaused(paused: boolean): void
   getInterruptingForSend(): boolean
   setInterruptingForSend(value: boolean): void
+  getLogFilePath?(): string | undefined
+  setAgentVersion?(version: string | undefined): void
+  getAgentVersion?(): string | undefined
+  isLazyMcpSupported?(): boolean
 
   request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
   getSessionInitTimeoutMs?(): number
@@ -122,11 +90,26 @@ export async function initializeAgySession(
   host: AgySessionOpsHost,
   options: EngineStartOptions,
 ): Promise<void> {
-  const init = await host.request('initialize', {
-    protocolVersion: PROTOCOL_VERSION,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    clientInfo: CLIENT_INFO,
-  })
+  const enrichStartupError = async (error: unknown): Promise<Error> => {
+    const diag = diagnoseAgyStartupLog(await readAgyLogTail(host.getLogFilePath?.()))
+    if (diag !== null) {
+      host.emitEvent({ type: 'notice', level: 'warn', code: diag.code, message: diag.message })
+      const base = error instanceof Error ? error.message : String(error ?? '')
+      return new AgyStartError(diag.kind, `${diag.message}（原始错误：${host.redact(base)}）`)
+    }
+    return error instanceof Error ? error : new Error(String(error ?? 'unknown error'))
+  }
+  let init: unknown
+  try {
+    init = await host.request('initialize', {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientInfo: CLIENT_INFO,
+    })
+  } catch (error) {
+    throw await enrichStartupError(error)
+  }
+  host.setAgentVersion?.(parseAgyAgentVersion(init))
   const mcpServers = options.runtime.mcpServers ?? []
   const instructions = composeAgyInstructions(
     options.runtime.instructions,
@@ -146,12 +129,7 @@ export async function initializeAgySession(
     try {
       result = await host.request(
         'session/resume',
-        {
-          sessionId: options.resumeId,
-          cwd: options.cwd,
-          mcpServers,
-          ...additionalDirs,
-        },
+        { sessionId: options.resumeId, cwd: options.cwd, mcpServers, ...additionalDirs },
         sessionInitTimeoutMs,
       )
       sessionId = options.resumeId
@@ -163,9 +141,7 @@ export async function initializeAgySession(
         type: 'notice',
         level: 'warn',
         code: 'agy_resume_failed',
-        message: host
-          .redact(`无法恢复 Antigravity 会话，已新建会话：${(error as Error).message}`)
-          .slice(0, 2000),
+        message: host.redact(`无法恢复 Antigravity 会话，已新建会话：${(error as Error).message}`).slice(0, 2000),
       })
     }
   }
@@ -180,7 +156,7 @@ export async function initializeAgySession(
       if (isAgyAuthRequiredError(error)) {
         throw new AgyStartError('auth', formatAgyAuthRequiredError())
       }
-      throw error
+      throw await enrichStartupError(error)
     }
     const record = isRecord(result) ? result : {}
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) {
@@ -193,16 +169,18 @@ export async function initializeAgySession(
   host.tools.seedExistingSubagents(sessionId)
   host.setRequestedModel(options.model)
   const parsedModels = parseAgySessionModels(result)
-  host.setModels(parsedModels.models)
+  const resolvedModels = resolveCachedAcpModels(`agy:${options.runtime.binPath}`, parsedModels)
+  host.setModels(resolvedModels.models)
   if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
-  const emptyModelCatalog =
-    parsedModels.models.length === 0 && parsedModels.currentModel === undefined
+  const emptyModelCatalog = parsedModels.models.length === 0 && parsedModels.currentModel === undefined
   if (emptyModelCatalog) {
+    const diag = diagnoseAgyStartupLog(await readAgyLogTail(host.getLogFilePath?.()))
     host.emitEvent({
       type: 'notice',
       level: 'warn',
-      code: 'agy_model_catalog_empty',
+      code: diag?.code ?? 'agy_model_catalog_empty',
       message:
+        diag?.message ??
         'Antigravity 握手返回空模型目录且无当前模型（可能处于冷启动刷新期），不覆盖本机默认模型；若首轮报模型未就绪将自动重试',
     })
   }

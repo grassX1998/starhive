@@ -392,7 +392,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
         {
           id: 'sk-2',
           name: 'sk-2',
-          description: 'second overrides shared key for claude/codex only',
+          description: 'second overrides shared key for codex only',
           body: 'second body',
           files: [],
           engines: {

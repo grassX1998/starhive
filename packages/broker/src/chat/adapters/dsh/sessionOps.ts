@@ -11,20 +11,20 @@ import type {
   SendPayload,
   SetModelRequest,
 } from '../../contracts.js'
-import type { ToolState } from '../agy/helpers.js'
-import type { AgyInteractionStore } from '../agy/interactions.js'
+import { parseAvailableCommands } from '../shared/acp/acpCatalog.js'
+import type { AcpInteractionStore } from '../shared/acp/acpInteractionStore.js'
 import {
-  buildAgyQuestions,
-  buildAgyToolState,
+  buildAcpQuestions,
+  buildAcpToolState,
   contentText,
   diffOf,
-  parseAgyPlanEntries,
-  parseAvailableCommands,
+  parseAcpPlanEntries,
   toolOutput,
   toolPresentation,
   toolStatus,
   usageFromResult,
-} from '../agy/protocol.js'
+  type ToolState,
+} from '../shared/acp/acpProtocol.js'
 import { classifyAdapterError } from '../shared/errors.js'
 import { isRecord, nonNegativeInt, positiveInt, truncate } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
@@ -50,7 +50,7 @@ import type { DshTitleGenerator } from './title.js'
 
 export interface DshSessionHost {
   readonly tools: Map<string, ToolState>
-  readonly interactions: AgyInteractionStore
+  readonly interactions: AcpInteractionStore
   readonly pendingQueue: AdapterPendingQueue
   readonly titleGenerator: DshTitleGenerator
   readonly modelState: DshModelState
@@ -84,7 +84,7 @@ export interface DshSessionHost {
   catalogSnapshot(): AdapterCatalog
   pushReasoningDelta(text: string): void
   flushReasoning(): void
-  emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void
+  emitTodo(items: ReturnType<typeof parseAcpPlanEntries>): void
   emitQueue(): void
   emitCatalog(): void
   emitEvent(event: AdapterEvent): void
@@ -314,7 +314,7 @@ export function handleDshNotification(
       return
     }
     case 'plan':
-      if (Array.isArray(update.entries)) host.emitTodo(parseAgyPlanEntries(update.entries))
+      if (Array.isArray(update.entries)) host.emitTodo(parseAcpPlanEntries(update.entries))
       return
     default:
       return
@@ -326,11 +326,11 @@ function handleDshToolUpdate(host: DshSessionHost, update: Record<string, unknow
   if (id.length === 0) return
   const previous = host.tools.get(id)
   if (previous === undefined) host.flushReasoning()
-  const state = buildAgyToolState(update, previous)
+  const state = buildAcpToolState(update, previous)
   host.tools.set(id, state)
 
   if (state.name.toLowerCase() === 'ask_question') {
-    const questions = buildAgyQuestions(state.rawInput)
+    const questions = buildAcpQuestions(state.rawInput)
     if (questions !== null) host.interactions.registerQuestion(id, questions)
   }
 

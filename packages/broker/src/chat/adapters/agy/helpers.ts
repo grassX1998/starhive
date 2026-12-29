@@ -6,17 +6,27 @@ import {
   CHAT_ATTACHMENT_DIR,
   metaString,
   parseFrontmatter,
-  type ChatCatalogMcp,
   type ChatCatalogSkill,
   type ChatMention,
   type ChatMode,
-  type ChatQuestion,
-  type ChatToolDetail,
-  type ChatToolStatus,
 } from '@starhive/protocol'
 
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
-import type { AcpMcpServer, SendPayload } from '../../contracts.js'
+import type { SendPayload } from '../../contracts.js'
+import { buildAcpMcpCatalog } from '../shared/acp/acpMcp.js'
+import {
+  ACP_DIFF_CONTEXT_LINES,
+  ACP_DIFF_LINE_LIMIT,
+  ACP_MAX_DIFF_PATCH_CHARS,
+  ACP_OUTPUT_LIMIT,
+  ACP_SUMMARY_LIMIT,
+  bgPrimitivePresentation,
+  type AcpPendingQuestion,
+  type DiffSummary,
+  type PendingPermission,
+  type ToolPresentation,
+  type ToolState,
+} from '../shared/acp/acpProtocol.js'
 import { isRecord, stringField } from '../shared/parse.js'
 import {
   formatPrompt,
@@ -27,8 +37,22 @@ import {
   resolveTaskProjectMemoryBrief,
 } from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
+export {
+  ACP_DIFF_CONTEXT_LINES as DIFF_CONTEXT_LINES,
+  ACP_DIFF_LINE_LIMIT as DIFF_LINE_LIMIT,
+  ACP_MAX_DIFF_PATCH_CHARS as MAX_DIFF_PATCH_CHARS,
+  ACP_OUTPUT_LIMIT as OUTPUT_LIMIT,
+  ACP_SUMMARY_LIMIT as SUMMARY_LIMIT,
+  bgPrimitivePresentation,
+  buildAcpMcpCatalog as buildAgyMcpCatalog,
+  type AcpPendingQuestion as AgyPendingQuestion,
+  type DiffSummary,
+  type PendingPermission,
+  type ToolPresentation,
+  type ToolState,
+}
 
-export const AGY_ARGS = ['acp']
+export const AGY_ARGS = ['acp', '--disable-telemetry'] as const
 export const CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
 export const PROTOCOL_VERSION = 1
 export const REQUEST_TIMEOUT_MS = 30_000
@@ -40,11 +64,6 @@ export const INTERRUPT_HARD_TIMEOUT_MS = 20_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const STDERR_TAIL_CHARS = 4_096
-export const SUMMARY_LIMIT = 200
-export const OUTPUT_LIMIT = 256 * 1024
-export const DIFF_LINE_LIMIT = 2_000
-export const DIFF_CONTEXT_LINES = 3
-export const MAX_DIFF_PATCH_CHARS = 8_192
 
 /** 已公布的原生模式（A6）；`auto` 需要 OS 终端沙箱，不公布。 */
 export const AGY_NATIVE_MODES = ['default', 'accept-edits', 'plan'] as const
@@ -80,35 +99,6 @@ export const QUEUE_PREVIEW_LIMIT = 500
 /** 首个非空白字符 `/` 前插入的零宽空格：agy 不再把它当作命令展开（实测）。 */
 export const AGY_SLASH_ESCAPE = '\u200b'
 
-export interface PendingPermission {
-  id: string | number
-  allowOptionId: string | undefined
-  rejectOptionId: string | undefined
-}
-
-export interface AgyPendingQuestion {
-  toolCallId: string
-  questions: ChatQuestion[]
-}
-
-export interface ToolState {
-  name: string
-  kind: string
-  title: string
-  rawInput: Record<string, unknown>
-  path: string | undefined
-  /** 工具首次出现时间（用于计算 durationMs）。 */
-  startedAt: number
-  /** 若为子代理工具，指向父 `invoke_subagent` 的工具 ID。 */
-  parentId?: string
-  /** 若为子代理工具，指向其子会话 ID。 */
-  childConvId?: string
-  /** `send_message` 工具是否已记录过唤醒子代理的基线（避免后续更新重复触发）。 */
-  sentMessageToChild?: boolean
-  /** 已上报的状态（同状态的重复 update 不再发 tool_call）。 */
-  reported: ChatToolStatus | undefined
-}
-
 export interface ActiveTurn {
   turnId: string
   text: string
@@ -131,19 +121,6 @@ export interface ActiveTurn {
     prevGen: number
     outcome?: { result: unknown; error: Error | undefined }
   }
-}
-
-export interface DiffSummary {
-  path: string
-  added: number
-  removed: number
-  patch: string
-}
-
-export interface ToolPresentation {
-  summary: string
-  kind?: string
-  detail?: ChatToolDetail
 }
 
 export function isAgyMode(mode: string): mode is ChatMode {
@@ -242,15 +219,6 @@ export async function scanAgyDirectorySkills(configDir: string): Promise<ChatCat
     }
   }
   return skills
-}
-
-/** 将会话注入的 ACP MCP 配置转为 catalog.mcp 状态列表。 */
-export function buildAgyMcpCatalog(servers: readonly AcpMcpServer[] | undefined): ChatCatalogMcp[] {
-  if (servers === undefined || servers.length === 0) return []
-  return servers.slice(0, 256).map(server => ({
-    name: server.name.slice(0, 128),
-    state: 'connected' as const,
-  }))
 }
 
 /** 从 invoke_subagent 的工具输出中提取子会话 conversationId（用作 childRef）。 */
@@ -423,16 +391,20 @@ export function resolveAgyAdditionalDirs(
   return dirs
 }
 
-/** 确保本机附件缓存目录存在并构造 `agy acp --add-dir ...` 启动参数列表。 */
+/** 确保本机附件缓存目录存在并构造 `agy acp --disable-telemetry --add-dir ... [--log-file ...]` 启动参数列表。 */
 export async function buildAgyLaunchArgs(
   configDir: string,
   home: string = homedir(),
+  options?: { logFilePath?: string },
 ): Promise<string[]> {
   const attachmentDir = resolve(home, CHAT_ATTACHMENT_DIR)
   await mkdir(attachmentDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
-  const args = [...AGY_ARGS]
+  const args: string[] = [...AGY_ARGS]
   for (const dir of resolveAgyAdditionalDirs(configDir, home)) {
     args.push('--add-dir', dir)
+  }
+  if (options?.logFilePath !== undefined && options.logFilePath.length > 0) {
+    args.push('--log-file', options.logFilePath)
   }
   return args
 }
@@ -461,55 +433,6 @@ export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknow
 const AGY_BG_OUTPUT_RE =
   /running in the background|running as a background task|command is still running|backgrounded|已转入后台运行/i
 const AGY_BG_TASK_ID_RE = /(?:TaskId|task_id|taskId)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{2,128})/i
-
-function truncateText(text: string, limit: number): string {
-  return text.length > limit ? `${text.slice(0, Math.max(1, limit - 1))}…` : text
-}
-
-/** 识别 agy 长程后台原语（run_workflow / swarm / schedule）的展示文案与类别。 */
-export function bgPrimitivePresentation(state: ToolState): ToolPresentation | null {
-  const lower = state.name.toLowerCase()
-  const input = state.rawInput
-  if (lower === 'run_workflow') {
-    const desc =
-      stringField(input.Description) ??
-      stringField(input.description) ??
-      stringField(input.ScriptPath) ??
-      (state.title.length > 0 ? state.title : '后台工作流')
-    return { summary: truncateText(`运行工作流 ${desc}`, SUMMARY_LIMIT), kind: 'workflow' }
-  }
-  if (lower === 'swarm') {
-    const action = (stringField(input.action) ?? '').toLowerCase()
-    const name = stringField(input.name) ?? stringField(input.title)
-    if (action === 'add') {
-      return {
-        summary: truncateText(name !== undefined ? `启动协作代理 ${name}` : '启动协作代理', SUMMARY_LIMIT),
-        kind: 'swarm',
-      }
-    }
-    if (action === 'kill') {
-      return {
-        summary: truncateText(name !== undefined ? `终止协作代理 ${name}` : '终止协作代理', SUMMARY_LIMIT),
-        kind: 'swarm',
-      }
-    }
-    return {
-      summary: truncateText(state.title.length > 0 ? state.title : `协作群组 ${action || 'swarm'}`, SUMMARY_LIMIT),
-      kind: 'swarm',
-    }
-  }
-  if (lower === 'schedule') {
-    const cron = stringField(input.CronExpression) ?? stringField(input.cronExpression)
-    const duration =
-      typeof input.DurationSeconds === 'number' && Number.isFinite(input.DurationSeconds)
-        ? `${input.DurationSeconds}s`
-        : undefined
-    const prompt = stringField(input.Prompt) ?? stringField(input.prompt)
-    const desc = cron ?? duration ?? prompt ?? (state.title.length > 0 ? state.title : '定时任务')
-    return { summary: truncateText(`定时任务 ${desc}`, SUMMARY_LIMIT), kind: 'schedule' }
-  }
-  return null
-}
 
 /** 提取 agy 后台原语（run_command / run_workflow / schedule）返回的后台 TaskId。 */
 export function extractAgyBgTaskId(rawOutput: unknown, output: string | undefined): string | undefined {

@@ -198,7 +198,7 @@ describe('M5: Windows native Hub/Broker primitives', () => {
     // agy kind defaults to --model gemini-4-neon-medium when unconfigured
     await mgr1.create({ kind: 'agy', cwd: root, name: 'agy-1' })
     expect(spawnCalls[2]?.file).toBe('agy')
-    expect(spawnCalls[2]?.args).toEqual(['--model', 'gemini-4-neon-medium'])
+    expect(spawnCalls[2]?.args).toEqual([])
 
     // Internal session hidden from list() and spawned directly with argv
     await mgr1.createInternal({

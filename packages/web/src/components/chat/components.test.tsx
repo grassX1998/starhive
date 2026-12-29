@@ -16,7 +16,7 @@ const request: Extract<ChatEvent, { type: 'approval_req' }> = {
   requestId: 'host1234-1',
   kind: 'command',
   tool: 'Bash',
-  summary: 'Claude 想在 starhive 中运行测试命令',
+  summary: 'Codex 想在 starhive 中运行测试命令',
   command: 'pnpm test',
   choices: ['once', 'reject'],
 }

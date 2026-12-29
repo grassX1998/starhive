@@ -209,14 +209,9 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       pinToBottom()
       try {
         const opts = buildQuickQueueSendOptions(session.queueSupported)
-        const res = await adaptedConn.hostAgent.send(
-          hostDeviceId,
-          scope,
-          quick.prompt,
-          undefined,
-          buildConfirmationReplyContext(item),
-          opts,
-        )
+        const replyTo = buildConfirmationReplyContext(item)
+        const res = await adaptedConn.hostAgent.send(hostDeviceId, scope, quick.prompt, undefined, replyTo, opts)
+        session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: quick.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
         if (activeScopeKeyRef.current !== originScopeKey) return
         const isQueued = res?.outcome === 'queued'
         if (isQueued && opts !== undefined) {
@@ -268,14 +263,9 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       for (const { item, action } of targets) {
         if (activeScopeKeyRef.current !== originScopeKey) return
         const opts = buildQuickQueueSendOptions(session.queueSupported)
-        const res = await adaptedConn.hostAgent.send(
-          hostDeviceId,
-          scope,
-          action.prompt,
-          undefined,
-          buildConfirmationReplyContext(item),
-          opts,
-        )
+        const replyTo = buildConfirmationReplyContext(item)
+        const res = await adaptedConn.hostAgent.send(hostDeviceId, scope, action.prompt, undefined, replyTo, opts)
+        session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: action.prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
         outcomes.push(res?.outcome)
         if (activeScopeKeyRef.current === originScopeKey && res?.outcome === 'queued' && opts !== undefined) {
           queuedConfirmations.markQueued(item.id, opts.clientMessageId)
@@ -341,15 +331,10 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         onHaptic: () => bridge.haptic('light'),
         onToast,
         sendConfirm: async (prompt, replyTo) => {
+          const originScopeKey = activeScopeKeyRef.current
           const opts = buildQuickQueueSendOptions(session.queueSupported)
-          const res = await adaptedConn!.hostAgent.send(
-            hostDeviceId,
-            scope,
-            prompt,
-            undefined,
-            replyTo,
-            opts,
-          )
+          const res = await adaptedConn!.hostAgent.send(hostDeviceId, scope, prompt, undefined, replyTo, opts)
+          session.recordSendReceipt?.({ connection: adaptedConn, scopeKey: originScopeKey, text: prompt, replyTo, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
           if (res?.outcome === 'queued') {
             if (opts !== undefined && replyTo.confirmationId !== undefined) {
               queuedConfirmations.markQueued(replyTo.confirmationId, opts.clientMessageId)

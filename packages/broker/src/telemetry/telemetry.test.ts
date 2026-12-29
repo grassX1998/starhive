@@ -520,7 +520,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       engine: 'agy',
       projectPath: '/workspace/starhive',
       updatedAt: '2026-12-16T10:00:00.000Z',
-      findingMeta: { fingerprint: 'engine_adapter:error_or_crash:claude', category: 'engine_adapter', severity: 'high', occurrenceCount: 2 },
+      findingMeta: { fingerprint: 'engine_adapter:error_or_crash:codex', category: 'engine_adapter', severity: 'high', occurrenceCount: 2 },
     })
     writeJson(join(root, 'state', 'chats', 'self-scout', 'meta.json'), {
       chatId: 'self-scout',

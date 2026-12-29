@@ -5,12 +5,17 @@ import {
   type AdapterEvent,
   type AdapterQuestionAnswer,
   type SendPayload,
-} from '../../contracts.js'
-import { isRecord } from '../shared/parse.js'
-import type { AgyPendingQuestion, PendingPermission } from './helpers.js'
-import { formatAgyQuestionAnswer, parseAgyPermissionRequest } from './protocol.js'
+} from '../../../contracts.js'
+import { isRecord } from '../parse.js'
+import {
+  formatAcpQuestionAnswer,
+  parseAcpPermissionRequest,
+  type AcpPendingQuestion,
+  type PendingPermission,
+} from './acpProtocol.js'
 
-export interface AgyInteractionHost {
+export interface AcpInteractionHost {
+  engineLabel?: string
   getMode(): ChatMode
   getSessionId(): string | undefined
   isActive(): boolean
@@ -24,14 +29,18 @@ export interface AgyInteractionHost {
 }
 
 /**
- * Antigravity ACP 审批（`session/request_permission`）与提问（`ask_question`）交互状态机。
+ * 共享 ACP 审批（`session/request_permission`、`bypassPermissions` 直通）与提问（`ask_question`）交互状态机。
+ * 供 `agy` 与 `dsh` 等所有 ACP 适配器复用。
  */
-export class AgyInteractionStore {
+export class AcpInteractionStore {
   private readonly pendingPermissions = new Map<string, PendingPermission>()
-  private readonly pendingQuestions = new Map<string, AgyPendingQuestion>()
+  private readonly pendingQuestions = new Map<string, AcpPendingQuestion>()
   private readonly emittedQuestionIds = new Set<string>()
+  private readonly engineLabel: string
 
-  constructor(private readonly host: AgyInteractionHost) {}
+  constructor(private readonly host: AcpInteractionHost) {
+    this.engineLabel = host.engineLabel ?? 'acp'
+  }
 
   handleServerRequest(id: string | number, method: string, params: unknown): void {
     if (method !== 'session/request_permission' || !isRecord(params)) {
@@ -44,7 +53,7 @@ export class AgyInteractionStore {
       return
     }
     const key = `${typeof id}:${String(id)}`
-    const parsed = parseAgyPermissionRequest(
+    const parsed = parseAcpPermissionRequest(
       key,
       params,
       toolCallId => this.host.toolPathOf(toolCallId),
@@ -75,7 +84,10 @@ export class AgyInteractionStore {
   async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
     const pending = this.pendingPermissions.get(nativeRef)
     if (pending === undefined) {
-      throw new AdapterConfirmError('not-sent', `agy adapter has no pending approval ${nativeRef}`)
+      throw new AdapterConfirmError(
+        'not-sent',
+        `${this.engineLabel} adapter has no pending approval ${nativeRef}`,
+      )
     }
     const optionId =
       decision === 'once'
@@ -84,7 +96,7 @@ export class AgyInteractionStore {
           ? pending.rejectOptionId
           : undefined
     if (optionId === undefined) {
-      throw new AdapterConfirmError('not-sent', `agy 审批不支持 ${decision}`)
+      throw new AdapterConfirmError('not-sent', `${this.engineLabel} 审批不支持 ${decision}`)
     }
     this.pendingPermissions.delete(nativeRef)
     try {
@@ -106,7 +118,7 @@ export class AgyInteractionStore {
     this.host.emitEvent({
       type: 'question',
       nativeRef: id,
-      ownerRef: this.host.getSessionId() ?? 'agy-session',
+      ownerRef: this.host.getSessionId() ?? `${this.engineLabel}-session`,
       questions,
     })
   }
@@ -118,7 +130,7 @@ export class AgyInteractionStore {
     }
     this.pendingQuestions.delete(nativeRef)
     if (response.status === 'cancelled') return
-    const text = formatAgyQuestionAnswer(pending.questions, response.answers ?? {})
+    const text = formatAcpQuestionAnswer(pending.questions, response.answers ?? {})
     if (text.length === 0) return
     try {
       await this.host.dispatchSend({
@@ -139,7 +151,7 @@ export class AgyInteractionStore {
     }
   }
 
-  /** 中断 / 轮次结束时，未答复的原生审批回 cancelled（A6），并通知 host 失效。 */
+  /** 中断 / 轮次结束时，未答复的原生审批回 cancelled，并通知 host 失效。 */
   cancelPermissions(): void {
     for (const [key, pending] of this.pendingPermissions) {
       this.pendingPermissions.delete(key)

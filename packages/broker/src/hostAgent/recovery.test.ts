@@ -200,7 +200,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
                 callId: 'call_create_1',
                 name: 'create_task',
                 input: { projectPath: '/workspace/demo', title: '修复重连抖动', prompt: '补充防抖与单测', engine: 'agy' },
-                rawInputJson: '{"projectPath":"/workspace/demo","title":"修复重连抖动","prompt":"补充防抖与单测","engine":"claude"}',
+                rawInputJson: '{"projectPath":"/workspace/demo","title":"修复重连抖动","prompt":"补充防抖与单测","engine":"agy"}',
               },
             ],
             stopReason: 'tool_use',

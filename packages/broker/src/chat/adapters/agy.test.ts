@@ -2,8 +2,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/pr
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { CHAT_ATTACHMENT_DIR, DEFAULT_AGY_MODEL } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { CHAT_ATTACHMENT_DIR } from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { AdapterConfirmError } from '../contracts.js'
@@ -19,6 +19,7 @@ import {
   formatAgyAuthRequiredError,
   resolveAgyAdditionalDirs,
 } from './agy/helpers.js'
+import { clearAcpModelCatalogCache } from './shared/acp/acpCatalog.js'
 
 /**
  * 用 fake node 脚本模拟 agy 1.5.14 `agy acp`（ACP，按行 JSON-RPC 2.0）：
@@ -629,6 +630,7 @@ function paramsOf(messages: readonly Record<string, unknown>[], method: string):
 }
 
 afterEach(async () => {
+  clearAcpModelCatalogCache()
   for (const adapter of adapters.splice(0)) {
     await adapter.close().catch(() => undefined)
   }
@@ -668,7 +670,7 @@ describe('agy 引擎适配器', () => {
       ],
       mcp: [{ name: 'files', state: 'connected' }],
       models: [
-        { id: 'm-high', label: 'M (High)' },
+        { id: 'm-high', label: 'M (High)', default: true },
         { id: 'm-low', label: 'M (Low)' },
         { id: 'flash', label: 'Flash' },
       ],
@@ -826,7 +828,14 @@ describe('agy 引擎适配器', () => {
       const expectedAttachDir = resolve(fakeHome, CHAT_ATTACHMENT_DIR)
 
       const args = await buildAgyLaunchArgs(cfgDir, fakeHome)
-      expect(args).toEqual(['acp', '--add-dir', resolve(cfgDir), '--add-dir', expectedAttachDir])
+      expect(args).toEqual([
+        'acp',
+        '--disable-telemetry',
+        '--add-dir',
+        resolve(cfgDir),
+        '--add-dir',
+        expectedAttachDir,
+      ])
       expect((await stat(expectedAttachDir)).isDirectory()).toBe(true)
       expect(resolveAgyAdditionalDirs('', fakeHome)).toEqual([expectedAttachDir])
       expect(args.join(' ')).not.toContain('/state')
@@ -1554,8 +1563,8 @@ describe('agy 引擎适配器', () => {
     expect(msg).not.toContain(SECRET)
   })
 
-  it('新建会话且目录包含 Neon Medium 时自动切换至 gemini-4-neon-medium；恢复已有会话或显式指定模型时不覆盖', async () => {
-    // 1. 新建会话：上游返回 gemini-4-neon-high，目录含 gemini-4-neon-medium → 自动 set_model 并标注 default: true
+  it('新建会话默认沿用 agy 探活返回的 currentModelId，不静态硬编码模型；显式指定模型时优先采用显式模型', async () => {
+    // 1. 新建会话：上游返回 gemini-4-neon-high → 直接沿用，不发多余 session/set_model
     const freshCtx = await newFakeContext()
     const freshAdapter = await startAdapter(freshCtx, {
       runtime: {
@@ -1567,15 +1576,12 @@ describe('agy 引擎适配器', () => {
     })
     const freshEvents = await eventCursor(freshAdapter).until('catalog')
     const freshCatalog = findEvent(freshEvents, 'catalog')?.catalog
-    expect(freshCatalog?.current).toEqual({ model: DEFAULT_AGY_MODEL, mode: 'default' })
-    expect(freshCatalog?.models?.find(m => m.id === DEFAULT_AGY_MODEL)).toMatchObject({
-      id: DEFAULT_AGY_MODEL,
-      label: 'Gemini 4 Neon (Medium)',
+    expect(freshCatalog?.current).toEqual({ model: 'gemini-4-neon-high', mode: 'default' })
+    expect(freshCatalog?.models?.find(m => m.id === 'gemini-4-neon-high')).toMatchObject({
+      id: 'gemini-4-neon-high',
       default: true,
     })
-    expect(paramsOf(await readMessages(freshCtx), 'session/set_model')).toEqual([
-      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
-    ])
+    expect(paramsOf(await readMessages(freshCtx), 'session/set_model')).toEqual([])
 
     // 2. 恢复已有会话（未指定 options.model）：尊重原会话的 currentModelId，不强制重置
     const resumeCtx = await newFakeContext()
@@ -1615,7 +1621,7 @@ describe('agy 引擎适配器', () => {
       { sessionId: 'ses-1', modelId: 'gemini-4-neon-low' },
     ])
 
-    // 4. session/resume 失败回落新建会话时，同样默认切到 gemini-4-neon-medium
+    // 4. session/resume 失败回落新建会话时，同样沿用探活返回的 currentModelId
     const fallbackCtx = await newFakeContext()
     const fallbackAdapter = await startAdapter(fallbackCtx, {
       resumeId: 'gone',
@@ -1628,12 +1634,10 @@ describe('agy 引擎适配器', () => {
     })
     const fallbackEvents = await eventCursor(fallbackAdapter).until('catalog')
     expect(findEvent(fallbackEvents, 'catalog')?.catalog.current).toEqual({
-      model: DEFAULT_AGY_MODEL,
+      model: 'gemini-4-neon-high',
       mode: 'default',
     })
-    expect(paramsOf(await readMessages(fallbackCtx), 'session/set_model')).toEqual([
-      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
-    ])
+    expect(paramsOf(await readMessages(fallbackCtx), 'session/set_model')).toEqual([])
   })
 
   it('start() 异步前置阶段被 close() 抢占时，绝不继续 spawn 孤儿子进程', async () => {
@@ -1920,8 +1924,9 @@ describe('agy 引擎适配器', () => {
     expect(findEvent(secondTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
   })
 
-  it('握手返回空模型目录时不覆盖本机默认模型；未指定 model 冷启动第 1 次保留本机默认，第 2 次起自愈绑定 DEFAULT_AGY_MODEL', async () => {
-    // 1. 第 1 次重试即成功：绝不调用 session/set_model（保留本机默认，兼容 PR #410）
+  it('握手返回空模型目录时不覆盖本机默认模型；未指定 model 冷启动重试期间不硬编码静态模型', async () => {
+    clearAcpModelCatalogCache()
+    // 1. 第 1 次重试即成功：绝不调用 session/set_model（保留本机默认）
     const firstRetryCtx = await newFakeContext()
     const firstRetryAdapter = await startAdapter(firstRetryCtx, {
       runtime: {
@@ -1954,7 +1959,8 @@ describe('agy 引擎适配器', () => {
       expect(p.prompt).toEqual([{ type: 'text', text: originalPrompt }])
     }
 
-    // 2. 第 1 次重试仍失败 → 第 2 次重试前自动绑定 DEFAULT_AGY_MODEL 破局
+    // 2. 第 1 次重试仍失败 → 空目录无静态硬编码模型时继续退避重试直至上游就绪
+    clearAcpModelCatalogCache()
     const secondRetryCtx = await newFakeContext()
     const secondRetryAdapter = await startAdapter(secondRetryCtx, {
       runtime: {
@@ -1974,10 +1980,7 @@ describe('agy 引擎适配器', () => {
     expect(findEvent(secondTurnEvents, 'turn_finished')).toMatchObject({ state: 'completed' })
     expect(filterEvents(secondTurnEvents, 'notice').filter(n => n.code === 'agy_cold_start_model_retry')).toHaveLength(2)
     const secondMessages = await readMessages(secondRetryCtx)
-    expect(paramsOf(secondMessages, 'session/set_model')).toEqual([
-      { sessionId: 'ses-1', modelId: DEFAULT_AGY_MODEL },
-    ])
-    expect((await secondRetryAdapter.catalog?.())?.current?.model).toBe(DEFAULT_AGY_MODEL)
+    expect(paramsOf(secondMessages, 'session/set_model')).toEqual([])
   })
 
   it('占位值 None 过滤、空目录异步 config_option_update 补录、非空目录无默认模型回退 models[0] 与 JSON-RPC 错误形态重试', async () => {
@@ -2237,7 +2240,12 @@ describe('agy 引擎适配器', () => {
       state: 'interrupted',
       reason: 'user_interrupt',
     })
-    expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
+    await vi.waitFor(
+      async () => {
+        expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
+      },
+      { timeout: 2_000, interval: 20 },
+    )
   })
 
   it('纳管 run_workflow / swarm / schedule 与超 WaitMsBeforeAsync 后台 run_command，支持 manage_task/swarm kill 与 stopTask 单任务解卡', async () => {

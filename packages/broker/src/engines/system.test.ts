@@ -170,7 +170,7 @@ describe('系统引擎探测（A1）', () => {
     expect(parseVersion('V0.162.1')).toBe('0.162.1')
     expect(parseVersion('V1.2.3')).toBe('1.2.3')
     expect(parseVersion('codex-cli 0.162.1\n')).toBe('0.162.1')
-    expect(parseVersion('2.1.326 (Claude Code)\n')).toBe('2.1.326')
+    expect(parseVersion('2.1.326 (dsh)\n')).toBe('2.1.326')
     expect(parseVersion('agy version 2.0.0-beta.1 (abc)')).toBe('2.0.0-beta.1')
     expect(parseVersion('foo1.2.3')).toBeUndefined()
     expect(parseVersion('no version')).toBeUndefined()

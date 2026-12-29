@@ -268,4 +268,56 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await expect(store.setActiveWorkspaceId('ws-none')).resolves.toEqual({ cleared: false })
     await expect(store.clearAll()).resolves.toBeUndefined()
   })
+
+  it('持久化 queue/queueSupported、60 条裁剪自动置 hasMore=true，并支持防抖窗口内立即 flush', async () => {
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 5000 })
+    await store.setActiveWorkspaceId('ws-flush')
+
+    const entries = Array.from({ length: 65 }, (_, i) => makeEntry(i + 1))
+    const queue = [
+      {
+        clientMessageId: 'cm-q1',
+        preview: '排队消息 1',
+        delivery: 'queue' as const,
+        state: 'queued' as const,
+        version: 1,
+        actions: ['cancel' as const, 'steer' as const, 'replace' as const],
+      },
+    ]
+
+    store.scheduleWriteHostAgentSnapshot('bot:ops', {
+      summary: makeSummary('bot:ops', 65),
+      board: null,
+      crons: [],
+      recentRuns: [],
+      models: [],
+      entries,
+      hasMore: false,
+      queue,
+      queueSupported: true,
+    })
+
+    // 5000ms 防抖未到期前，立即 flushHostAgentWrite 应直接落盘
+    await store.flushHostAgentWrite('bot:ops')
+    const snap = await store.readHostAgentSnapshot('bot:ops')
+    expect(snap).not.toBeNull()
+    expect(snap!.entries).toHaveLength(MAX_HOST_AGENT_ENTRIES)
+    expect(snap!.hasMore).toBe(true)
+    expect(snap!.queueSupported).toBe(true)
+    expect(snap!.queue).toEqual(queue)
+
+    // flushAllPendingWrites 覆盖剩余挂起写入
+    store.scheduleWriteHostAgentSnapshot('bot:other', {
+      summary: makeSummary('bot:other', 2),
+      board: null,
+      crons: [],
+      recentRuns: [],
+      models: [],
+      entries: [makeEntry(1), makeEntry(2)],
+      hasMore: false,
+    })
+    await store.flushAllPendingWrites()
+    expect((await store.readHostAgentSnapshot('bot:other'))?.entries).toHaveLength(2)
+  })
 })

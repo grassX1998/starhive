@@ -3,10 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   AGENT_PLUGINS,
   BROKER_FEATURES,
-  DEFAULT_AGY_BASE_MODEL,
-  DEFAULT_AGY_EFFORT,
-  DEFAULT_AGY_MODEL,
-  DEFAULT_AGY_MODEL_LABEL,
   ENGINE_NAMES,
   STARHIVE_AGENT_CRON_CONFIG_SKILL,
   STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
@@ -86,10 +82,6 @@ describe('agentPlugins registry', () => {
     expect(getAgentPlugin('dsh').auth.modes).toEqual(['provider', 'subscription'])
     expect(getAgentPlugin('dsh').capabilities.mcp.delivery).toBe('acp-runtime')
     expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
-    expect(DEFAULT_AGY_BASE_MODEL).toBe('gemini-4-neon')
-    expect(DEFAULT_AGY_EFFORT).toBe('medium')
-    expect(DEFAULT_AGY_MODEL).toBe('gemini-4-neon-medium')
-    expect(DEFAULT_AGY_MODEL_LABEL).toBe('Gemini 4 Neon (Medium)')
   })
 
   it('delegates compat checks to each plugin descriptor', () => {
