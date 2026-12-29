@@ -248,7 +248,10 @@ class NotificationReliabilityAndPortTest {
         assertEquals("channel_muted", LocalNotificationHelper.evaluateTestNotificationReason(true, 2, true))
         assertEquals("heads_up_disabled", LocalNotificationHelper.evaluateTestNotificationReason(true, 3, true))
         assertEquals("vibration_disabled", LocalNotificationHelper.evaluateTestNotificationReason(true, 4, false))
-        assertNull(LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true))
+        assertEquals("sound_disabled", LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true, false, "normal"))
+        assertEquals("ringer_silent", LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true, true, "silent"))
+        assertNull(LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true, true, "normal"))
+        assertNull(LocalNotificationHelper.evaluateTestNotificationReason(true, 4, true, true, "vibrate"))
 
         // OEM ROM family classification
         assertEquals("hyperos", LocalNotificationHelper.classifyOemRomFamily("Xiaomi", "Xiaomi"))

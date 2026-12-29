@@ -296,6 +296,30 @@ export type HostAgentCacheDiagnosticsSummary = z.infer<
   typeof hostAgentCacheDiagnosticsSummarySchema
 >
 
+export const HOST_AGENT_MESSAGE_ORIGINS = ['user', 'event'] as const
+export const hostAgentMessageOriginSchema = z.enum(HOST_AGENT_MESSAGE_ORIGINS)
+export type HostAgentMessageOrigin = z.infer<typeof hostAgentMessageOriginSchema>
+
+export const hostAgentReplyPreviewSchema = z
+  .object({
+    seq: z.number().int().positive(),
+    origin: hostAgentMessageOriginSchema,
+    text: z.string().max(240),
+  })
+  .strict()
+
+export type HostAgentReplyPreview = z.infer<typeof hostAgentReplyPreviewSchema>
+
+export const hostAgentLastAssistantReplySchema = z
+  .object({
+    seq: z.number().int().positive(),
+    origin: hostAgentMessageOriginSchema,
+    preview: z.string().max(240),
+  })
+  .strict()
+
+export type HostAgentLastAssistantReply = z.infer<typeof hostAgentLastAssistantReplySchema>
+
 export const hostAgentSummarySchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -319,6 +343,8 @@ export const hostAgentSummarySchema = z
     /** 会话上下文软截断起始水位（clear 后置为当时的 lastSeq，前台与 Prompt 仅加载 seq > contextStartSeq）。 */
     contextStartSeq: z.number().int().nonnegative().optional(),
     previewText: z.string().max(240).optional(),
+    /** 最近一条助手回复轻量摘要（供后台客户端断线重连 / L0 唤醒对账补发遗漏回复通知）。 */
+    lastAssistantReply: hostAgentLastAssistantReplySchema.optional(),
     updatedAt: timestampSchema,
   })
   .strict()
@@ -501,6 +527,7 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       type: z.literal('turn_end'),
       usage: hostAgentUsageSchema.optional(),
       aborted: z.boolean().optional(),
+      replyPreview: hostAgentReplyPreviewSchema.optional(),
     })
     .strict(),
   z

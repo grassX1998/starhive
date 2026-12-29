@@ -600,4 +600,58 @@ describe('HostAgentManager integration (Round 3)', () => {
 
     manager.stop()
   })
+
+  it('emits truncated turn_end.replyPreview and populates summary.lastAssistantReply for reconnect catch-up', async () => {
+    const root = makeRoot()
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    const longText = `**通知修复完成**：${'详'.repeat(300)}`
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      hostname: 'dev-box',
+      getChat: () => null,
+      listManagedProjects: () => [],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      streamImpl: async () => ({
+        text: longText,
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 20 },
+      }),
+    })
+
+    const res = await manager.sendUserMessageAndWait({ kind: 'device' }, '帮我验证通知')
+    expect(res.ok).toBe(true)
+
+    const turnEnd = events.find(e => e.event.type === 'turn_end')
+    expect(turnEnd?.event.type).toBe('turn_end')
+    if (turnEnd?.event.type === 'turn_end') {
+      expect(turnEnd.event.replyPreview).toBeDefined()
+      expect(turnEnd.event.replyPreview?.origin).toBe('user')
+      expect(turnEnd.event.replyPreview?.seq).toBeGreaterThan(0)
+      expect(turnEnd.event.replyPreview!.text.length).toBeLessThanOrEqual(240)
+      expect(turnEnd.event.replyPreview?.text).toContain('通知修复完成')
+    }
+
+    const listed = await manager.listAgents()
+    const summary = listed.agents[0]
+    expect(summary?.lastAssistantReply).toBeDefined()
+    expect(summary?.lastAssistantReply?.origin).toBe('user')
+    expect(summary?.lastAssistantReply?.seq).toBe(
+      turnEnd?.event.type === 'turn_end' ? turnEnd.event.replyPreview?.seq : -1,
+    )
+    expect(summary?.lastAssistantReply!.preview.length).toBeLessThanOrEqual(240)
+    expect(summary?.lastAssistantReply?.preview).toContain('通知修复完成')
+
+    // 清空上下文后 contextStartSeq 推进，不再暴露历史 lastAssistantReply
+    await manager.dispatch('hostAgent.clear', { scope: { kind: 'device' } })
+    const afterClear = await manager.listAgents()
+    expect(afterClear.agents[0]?.lastAssistantReply).toBeUndefined()
+
+    manager.stop()
+  })
 })

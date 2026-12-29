@@ -48,6 +48,14 @@ function compactLine(text: string, maxLen = 140): string {
   return oneLine.length <= maxLen ? oneLine : `${oneLine.slice(0, maxLen - 1)}…`
 }
 
+/** 为广播 `turn_end.replyPreview` 与 `summary.lastAssistantReply` 生成轻量截断预览（≤ 240 字符）。 */
+export function buildHostReplyPreviewText(text: string, maxLen = 240): string {
+  const compact = compactLine(text, maxLen)
+  if (compact.length > 0) return compact
+  const raw = text.replace(/\s+/g, ' ').trim()
+  return raw.length <= maxLen ? raw : `${raw.slice(0, maxLen - 1)}…`
+}
+
 function formatHumanSize(bytes: number | undefined): string {
   if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return 'unknown'
   if (bytes < 1024) return `${bytes} B`

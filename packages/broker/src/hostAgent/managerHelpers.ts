@@ -1,5 +1,5 @@
 import {
-  isTaskOwnedByBot, shouldTaskWakeBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  isTaskOwnedByBot, shouldTaskWakeBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentLastAssistantReply, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
@@ -9,7 +9,7 @@ import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { captureHostTranscriptDigest } from '../telemetry/sessionDigest.js'
 import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
-import { buildHostPreviewText, loadHostAttachmentsForTurn } from './attachments.js'
+import { buildHostPreviewText, buildHostReplyPreviewText, loadHostAttachmentsForTurn } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
@@ -80,7 +80,20 @@ export async function buildDeviceHostSummary(
       : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)))
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
   const contextStartSeq = meta.contextStartSeq ?? 0
-  const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1, minAfterSeq: contextStartSeq }).entries[0]
+  const tailEntries = deps.store.readTranscriptPage(meta.hostId, { limit: 8, minAfterSeq: contextStartSeq }).entries
+  const tailEntry = tailEntries[tailEntries.length - 1]
+  let lastAssistantReply: HostAgentLastAssistantReply | undefined
+  for (let i = tailEntries.length - 1; i >= 0; i -= 1) {
+    const entry = tailEntries[i]
+    if (entry?.kind === 'assistant') {
+      lastAssistantReply = {
+        seq: entry.seq,
+        origin: entry.origin,
+        preview: buildHostReplyPreviewText(entry.text),
+      }
+      break
+    }
+  }
   const previewText = buildHostPreviewText(board, tailEntry)
   const cacheDiagnostics = summarizeHostCacheDiagnostics(
     deps.store.readCacheDiagnostics(meta.hostId),
@@ -107,6 +120,7 @@ export async function buildDeviceHostSummary(
     lastSeq: meta.lastSeq,
     ...(contextStartSeq > 0 ? { contextStartSeq } : {}),
     ...(previewText !== undefined ? { previewText } : {}),
+    ...(lastAssistantReply !== undefined ? { lastAssistantReply } : {}),
     updatedAt: meta.updatedAt,
   }
 }

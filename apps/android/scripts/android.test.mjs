@@ -452,6 +452,9 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(notifKt).toContain('URGENT_VIBRATION_PATTERN')
     expect(notifKt).toContain('AudioAttributes.USAGE_NOTIFICATION')
     expect(notifKt).toContain('getUrgentChannelDiagnostics(')
+    expect(notifKt).toContain('"sound_disabled"')
+    expect(notifKt).toContain('"ringer_silent"')
+    expect(notifKt).not.toContain('NotificationCompat.DEFAULT_ALL')
     expect(notifKt).toContain('CHANNEL_BG_SYNC_ID = "starhive_bg_sync"')
     expect(notifKt).toContain('cancelAttentionNotification(')
     expect(notifKt).toContain('buildForegroundServiceNotification(')
@@ -474,11 +477,26 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(syncSvcKt).toContain('deliverBackgroundNotification(')
     expect(syncSvcKt).toContain('handleDeviceRevoked()')
 
+    const syncSmKt = readFileSync(join(kotlinDir, 'NotificationSyncStateMachine.kt'), 'utf8')
+    expect(syncSmKt).toContain('optJSONObject("replyPreview")')
+    expect(syncSmKt).toContain('optJSONObject("lastAssistantReply")')
+    expect(syncSmKt).toContain('preserveDeviceChatKeys')
+
     const dedupeKt = readFileSync(join(kotlinDir, 'ConfirmationDedupeStore.kt'), 'utf8')
     expect(dedupeKt).toContain('fun <T> reconcileActiveSet')
     expect(dedupeKt).toContain('fun computeCancelledIds')
     expect(dedupeKt).toContain('baselineInitialized')
+    expect(dedupeKt).toContain('replyBaselineInitialized')
+    expect(dedupeKt).toContain('key.startsWith("host_att:")')
+    expect(dedupeKt).toContain('key.startsWith("plan_approval:")')
+    expect(dedupeKt).toContain('key.contains(":batch:")')
     expect(dedupeKt).toContain('autoEnableBackgroundSyncIfFirstGrant()')
+
+    const bundleBuildScript = readFileSync(
+      join(repoRoot, 'scripts/build-desktop-bundle.mjs'),
+      'utf8',
+    )
+    expect(bundleBuildScript).toContain("DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.198.3'")
 
     const watchdogKt = readFileSync(join(kotlinDir, 'NotificationWatchdogWorker.kt'), 'utf8')
     expect(watchdogKt).toContain('UNIQUE_WORK_NAME = "starhive_notification_watchdog"')
@@ -562,6 +580,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const mainKtUpdate = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
     expect(mainKtUpdate).toContain('SILENT_UPDATE_COLD_START_DELAY_MS')
+    expect(mainKtUpdate).toContain('reconcileNotificationSyncOnResume()')
     expect(mainKtUpdate).toContain('bridge.triggerSilentUpdateCheckIfDue()')
     expect(mainKtUpdate).toContain('bridge.resumePendingInstallIfAuthorized()')
     expect(mainKtUpdate).toContain('webBundleManager.prepareActiveBundleOnBoot()')

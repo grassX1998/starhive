@@ -152,7 +152,10 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
           enabledCronsCount: 0,
         },
       },
-      { type: 'turn_end' },
+      {
+        type: 'turn_end',
+        replyPreview: { seq: 3, origin: 'user', text: '后台回复预览' },
+      },
       { type: 'context_cleared', contextStartSeq: 2, summary: makeSummary('bot:alpha', 2) },
     ]
     for (const event of broadcastEvents) {
@@ -163,6 +166,12 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
     expect(botEventsOn(wsA).map(e => e.event.type)).toEqual(broadcastEvents.map(e => e.type))
     expect(botEventsOn(wsB).map(e => e.event.type)).toEqual(broadcastEvents.map(e => e.type))
     expect(botEventsOn(wsIdle).map(e => e.event.type)).toEqual(broadcastEvents.map(e => e.type))
+    // 未订阅任何 Bot 的 mode=bg 连接应收到带 replyPreview 的 turn_end
+    const idleTurnEnd = botEventsOn(wsIdle).find(e => e.event.type === 'turn_end')
+    expect(idleTurnEnd?.event).toEqual({
+      type: 'turn_end',
+      replyPreview: { seq: 3, origin: 'user', text: '后台回复预览' },
+    })
     expect(botEventsOn(wsNoBotV1)).toEqual([])
 
     wsA.sent = []

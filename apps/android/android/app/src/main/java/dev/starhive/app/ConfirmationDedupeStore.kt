@@ -52,12 +52,30 @@ class ConfirmationDedupeStore(private val stateFile: File) {
 
         /**
          * Stateful notification IDs (without a per-round sequence number) that should be removed
-         * from `seenKeys` once resolved so a subsequent occurrence on the same chat notifies again.
+         * from `seenKeys` once resolved or explicitly cancelled so a subsequent occurrence on the
+         * same bot/chat notifies again.
          */
         internal fun isRecurrentStatefulKey(key: String): Boolean =
-            key.startsWith("chat:waiting:") ||
-                key.startsWith("chat:ci_failed:") ||
-                key.startsWith("chat:mission:")
+            key.startsWith("chat:") ||
+                key.startsWith("host_att:") ||
+                key.startsWith("plan_approval:") ||
+                key.contains(":batch:")
+
+        internal fun isDeviceChatKey(key: String): Boolean =
+            key.startsWith("chat:")
+
+        /**
+         * Parses `reply:<botId>:<seq>` (supporting colons inside `<botId>`, e.g. `bot:starhive`).
+         */
+        internal fun parseReplyKey(key: String): Pair<String, Int>? {
+            if (!key.startsWith("reply:")) return null
+            val lastColon = key.lastIndexOf(':')
+            if (lastColon <= "reply:".length) return null
+            val botId = key.substring("reply:".length, lastColon).trim()
+            val seq = key.substring(lastColon + 1).toIntOrNull() ?: return null
+            if (botId.isEmpty() || seq <= 0) return null
+            return botId to seq
+        }
 
         /**
          * One-shot event notifications that are not part of the state-board active set and must
@@ -70,8 +88,10 @@ class ConfirmationDedupeStore(private val stateFile: File) {
     private val lock = Any()
     private val seenKeys = LinkedHashSet<String>()
     private val activePostedIds = LinkedHashSet<String>()
+    private val lastReplySeqByBot = LinkedHashMap<String, Int>()
     private var settings = NotificationSettings()
     private var baselineInitialized = false
+    private var replyBaselineInitialized = false
     private var lastReconciledAtMs = 0L
     private var backgroundSyncAutoEnabledOnce = false
     private var permissionPromptedOnce = false
@@ -87,6 +107,55 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         baselineInitialized
     }
 
+    fun isReplyBaselineInitialized(): Boolean = synchronized(lock) {
+        ensureLoadedLocked()
+        replyBaselineInitialized
+    }
+
+    fun getLastReplySeq(botId: String): Int = synchronized(lock) {
+        ensureLoadedLocked()
+        lastReplySeqByBot[botId.trim()] ?: 0
+    }
+
+    fun recordReplySeq(botId: String, seq: Int) = synchronized(lock) {
+        ensureLoadedLocked()
+        val clean = botId.trim()
+        if (clean.isEmpty() || seq <= 0) return
+        val prev = lastReplySeqByBot[clean] ?: 0
+        if (seq > prev) {
+            lastReplySeqByBot[clean] = seq
+            trimReplySeqLocked()
+            persistLocked()
+        }
+    }
+
+    fun seedReplyBaseline(seqByBot: Map<String, Int>) = synchronized(lock) {
+        ensureLoadedLocked()
+        var dirty = false
+        for ((rawBotId, seq) in seqByBot.entries) {
+            val botId = rawBotId.trim()
+            if (botId.isEmpty() || seq < 0) continue
+            val prev = lastReplySeqByBot[botId]
+            if (prev == null || seq > prev) {
+                lastReplySeqByBot[botId] = seq
+                dirty = true
+            }
+            if (seq > 0) {
+                val replyKey = NotificationAttentionParser.buildReplyNotificationId(botId, seq)
+                if (seenKeys.add(replyKey)) dirty = true
+            }
+        }
+        if (!replyBaselineInitialized) {
+            replyBaselineInitialized = true
+            dirty = true
+        }
+        if (dirty) {
+            trimLocked(seenKeys, MAX_SEEN_KEYS)
+            trimReplySeqLocked()
+            persistLocked()
+        }
+    }
+
     fun lastReconciledAtMs(): Long = synchronized(lock) {
         ensureLoadedLocked()
         lastReconciledAtMs
@@ -94,8 +163,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
 
     fun markBaselineInitialized(nowMs: Long = System.currentTimeMillis()) = synchronized(lock) {
         ensureLoadedLocked()
-        if (!baselineInitialized || nowMs > lastReconciledAtMs) {
+        if (!baselineInitialized || !replyBaselineInitialized || nowMs > lastReconciledAtMs) {
             baselineInitialized = true
+            replyBaselineInitialized = true
             if (nowMs > lastReconciledAtMs) lastReconciledAtMs = nowMs
             persistLocked()
         }
@@ -219,9 +289,20 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         if (clean.isEmpty()) return
         val seenAdded = seenKeys.add(clean)
         val postedAdded = activePostedIds.add(clean)
-        if (seenAdded || postedAdded) {
+        var replySeqAdvanced = false
+        val parsedReply = parseReplyKey(clean)
+        if (parsedReply != null) {
+            val (botId, seq) = parsedReply
+            val prev = lastReplySeqByBot[botId] ?: 0
+            if (seq > prev) {
+                lastReplySeqByBot[botId] = seq
+                replySeqAdvanced = true
+            }
+        }
+        if (seenAdded || postedAdded || replySeqAdvanced) {
             trimLocked(seenKeys, MAX_SEEN_KEYS)
             trimLocked(activePostedIds, MAX_ACTIVE_POSTED_IDS)
+            trimReplySeqLocked()
             persistLocked()
         }
     }
@@ -230,7 +311,9 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         ensureLoadedLocked()
         val clean = id.trim()
         if (clean.isEmpty()) return
-        if (activePostedIds.remove(clean)) {
+        val removedPosted = activePostedIds.remove(clean)
+        val removedSeen = if (isRecurrentStatefulKey(clean)) seenKeys.remove(clean) else false
+        if (removedPosted || removedSeen) {
             persistLocked()
         }
     }
@@ -280,6 +363,7 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         currentActiveItems: List<T>,
         isBaseline: Boolean,
         nowMs: Long = System.currentTimeMillis(),
+        preserveDeviceChatKeys: Boolean = false,
         keyOf: (T) -> String,
     ): ReconcileResult<T> = synchronized(lock) {
         ensureLoadedLocked()
@@ -312,6 +396,7 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         while (iter.hasNext()) {
             val postedId = iter.next()
             if (isEphemeralEventKey(postedId)) continue
+            if (preserveDeviceChatKeys && isDeviceChatKey(postedId)) continue
             if (postedId !in currentKeys) {
                 toCancel.add(postedId)
                 iter.remove()
@@ -319,11 +404,12 @@ class ConfirmationDedupeStore(private val stateFile: File) {
             }
         }
 
-        // Clear resolved stateful keys (`chat:waiting:*`, `chat:ci_failed:*`, `chat:mission:*`)
-        // from `seenKeys` so a second approval/CI failure on the same chat notifies again.
+        // Clear resolved stateful keys (`chat:*`, `host_att:*`, `plan_approval:*`, `*:batch:*`)
+        // from `seenKeys` so a second approval/CI failure on the same bot/chat notifies again.
         val seenIter = seenKeys.iterator()
         while (seenIter.hasNext()) {
             val seenKey = seenIter.next()
+            if (preserveDeviceChatKeys && isDeviceChatKey(seenKey)) continue
             if (isRecurrentStatefulKey(seenKey) && seenKey !in currentKeys) {
                 seenIter.remove()
                 dirty = true
@@ -342,8 +428,10 @@ class ConfirmationDedupeStore(private val stateFile: File) {
     fun clearAll() = synchronized(lock) {
         seenKeys.clear()
         activePostedIds.clear()
+        lastReplySeqByBot.clear()
         settings = NotificationSettings()
         baselineInitialized = false
+        replyBaselineInitialized = false
         lastReconciledAtMs = 0L
         backgroundSyncAutoEnabledOnce = false
         permissionPromptedOnce = false
@@ -367,9 +455,22 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                 )
             }
             baselineInitialized = obj.optBoolean("baselineInitialized", false)
+            replyBaselineInitialized = obj.optBoolean("replyBaselineInitialized", false)
             lastReconciledAtMs = obj.optLong("lastReconciledAtMs", 0L).coerceAtLeast(0L)
             backgroundSyncAutoEnabledOnce = obj.optBoolean("backgroundSyncAutoEnabledOnce", false)
             permissionPromptedOnce = obj.optBoolean("permissionPromptedOnce", false)
+            val replySeqObj = obj.optJSONObject("lastReplySeqByBot")
+            if (replySeqObj != null) {
+                val keys = replySeqObj.keys()
+                while (keys.hasNext()) {
+                    val botId = keys.next().trim()
+                    val seq = replySeqObj.optInt(botId, -1)
+                    if (botId.isNotEmpty() && seq >= 0) {
+                        lastReplySeqByBot[botId] = seq
+                    }
+                }
+                trimReplySeqLocked()
+            }
             val seenArr = obj.optJSONArray("seenKeys")
             if (seenArr != null) {
                 for (i in 0 until seenArr.length()) {
@@ -396,6 +497,13 @@ class ConfirmationDedupeStore(private val stateFile: File) {
         }
     }
 
+    private fun trimReplySeqLocked() {
+        while (lastReplySeqByBot.size > MAX_SEEN_KEYS) {
+            val first = lastReplySeqByBot.keys.iterator().next()
+            lastReplySeqByBot.remove(first)
+        }
+    }
+
     private fun persistLocked() {
         runCatching {
             stateFile.parentFile?.mkdirs()
@@ -403,6 +511,8 @@ class ConfirmationDedupeStore(private val stateFile: File) {
             for (k in seenKeys) seenArr.put(k)
             val postedArr = JSONArray()
             for (id in activePostedIds) postedArr.put(id)
+            val replySeqObj = JSONObject()
+            for ((botId, seq) in lastReplySeqByBot.entries) replySeqObj.put(botId, seq)
             val root = JSONObject()
                 .put("v", STATE_VERSION)
                 .put(
@@ -414,11 +524,13 @@ class ConfirmationDedupeStore(private val stateFile: File) {
                         .put("repliesEnabled", settings.repliesEnabled),
                 )
                 .put("baselineInitialized", baselineInitialized)
+                .put("replyBaselineInitialized", replyBaselineInitialized)
                 .put("lastReconciledAtMs", lastReconciledAtMs)
                 .put("backgroundSyncAutoEnabledOnce", backgroundSyncAutoEnabledOnce)
                 .put("permissionPromptedOnce", permissionPromptedOnce)
                 .put("seenKeys", seenArr)
                 .put("activePostedIds", postedArr)
+                .put("lastReplySeqByBot", replySeqObj)
             val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
             tmp.writeText(root.toString(), Charsets.UTF_8)
             if (!tmp.renameTo(stateFile)) {

@@ -511,8 +511,14 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       repliesEnabled: true,
       permissionGranted: true,
       notificationsEnabled: true,
+      urgentChannelId: 'starhive_urgent_v3',
       urgentChannelImportance: 4,
+      urgentChannelCanHeadsUp: true,
       urgentChannelMuted: false,
+      urgentChannelVibrationEnabled: true,
+      urgentChannelSoundEnabled: true,
+      deviceRingerMode: 'normal' as const,
+      dndActive: false,
       batteryOptimizationIgnored: false,
       serviceRunning: false,
       wsState: 'connected' as 'connected' | 'connecting' | 'disconnected' | 'offline',
@@ -822,11 +828,160 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
       expect(text).toContain('手机处于静音')
     })
     expect(screen.getByTestId('diag-oem-guidance').textContent).toContain('小米 HyperOS')
+    expect(screen.getByTestId('diag-oem-guidance').textContent).toContain('Android 系统 API 无法检测小米独立的悬浮通知开关')
     fireEvent.click(screen.getByTestId('btn-send-test-notif'))
     await waitFor(() => {
       expect(onToast).toHaveBeenCalledWith(
         '测试通知已发出，但高优渠道重要性不足（无横幅），请在「高优渠道设置」调为紧急/允许悬浮',
       )
+    })
+  })
+
+  it('旧壳虽含 sendTestNotification 但 urgentChannelId 非 starhive_urgent_v3 时准确展示覆盖安装 APK 警告', async () => {
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({
+        version: '0.198.3',
+        shellVersion: '0.191.0',
+        bundleSource: 'bundle',
+        wsBaseUrl: null,
+        mode: 'paired',
+      }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        notificationsEnabled: true,
+        urgentChannelId: 'starhive_urgent_v2',
+        urgentChannelImportance: 4,
+        urgentChannelMuted: false,
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+      }),
+      setNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+      }),
+      sendTestNotification: async () => ({ sent: true }),
+      getPowerMode: async () => ({
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }),
+    }
+    const fakeApi = {
+      workspace: { getStatus: vi.fn(async () => ({ enabled: false, members: [], joinRequests: [] })) },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    const banner = await screen.findByTestId('mobile-notif-shell-outdated')
+    expect(banner.textContent).toContain('当前 Android 客户端外壳版本过旧，需覆盖安装最新 APK')
+    expect(banner.textContent).toContain('v0.191.0')
+    expect(banner.textContent).toContain('starhive_urgent_v2')
+    expect(screen.queryByTestId('mobile-notif-diagnostics')).toBeNull()
+  })
+
+  it('仅手机处于静音（importance=4 且无勿扰）时仍标黄提醒并正确提示 sound_disabled / ringer_silent', async () => {
+    const sendTestNotification = vi
+      .fn()
+      .mockResolvedValueOnce({ sent: true, reason: 'ringer_silent' })
+      .mockResolvedValueOnce({ sent: true, reason: 'sound_disabled' })
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.198.3', shellVersion: '0.198.3', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+      getNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        repliesEnabled: true,
+        permissionGranted: true,
+        notificationsEnabled: true,
+        urgentChannelId: 'starhive_urgent_v3',
+        urgentChannelImportance: 4,
+        urgentChannelCanHeadsUp: true,
+        urgentChannelMuted: false,
+        urgentChannelVibrationEnabled: true,
+        urgentChannelSoundEnabled: true,
+        deviceRingerMode: 'silent',
+        dndActive: false,
+        oemRomFamily: 'hyperos',
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+        wsState: 'connected',
+      }),
+      setNotificationSettings: async () => ({
+        backgroundSyncEnabled: true,
+        confirmationsEnabled: true,
+        decisionsEnabled: true,
+        permissionGranted: true,
+        batteryOptimizationIgnored: true,
+        serviceRunning: true,
+      }),
+      sendTestNotification,
+      getPowerMode: async () => ({
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }),
+    }
+    const onToast = vi.fn()
+    const fakeApi = {
+      workspace: { getStatus: vi.fn(async () => ({ enabled: false, members: [], joinRequests: [] })) },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={onToast}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    const diagEl = await screen.findByTestId('diag-channel-status')
+    await waitFor(() => {
+      expect(diagEl.textContent).toContain('手机处于静音')
+      expect(diagEl.style.color).toContain('var(--warn')
+    })
+
+    fireEvent.click(screen.getByTestId('btn-send-test-notif'))
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith('测试通知已发出，但手机当前处于静音模式，请关闭静音或调高响铃音量')
+    })
+    fireEvent.click(screen.getByTestId('btn-send-test-notif'))
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith('测试通知已发出，但高优渠道提示音已静音，请在「高优渠道设置」开启提示音')
     })
   })
 })

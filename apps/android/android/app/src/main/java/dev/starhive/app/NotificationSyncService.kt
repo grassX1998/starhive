@@ -64,7 +64,7 @@ class NotificationSyncService : Service() {
                 app.powerModeController.shouldPrewarmForegroundServiceInL2()
             NotificationWatchdogWorker.syncWithSettings(context)
             return if (enabled) {
-                start(context)
+                if (isRunning()) true else start(context)
             } else {
                 stop(context)
                 false
@@ -152,7 +152,13 @@ class NotificationSyncService : Service() {
             dedupeStore: ConfirmationDedupeStore,
             postNotification: (LocalNotificationHelper.AttentionPayload) -> Boolean,
         ): Boolean {
-            if (isAppInForeground) return false
+            if (isAppInForeground) {
+                val replyKey = ConfirmationDedupeStore.parseReplyKey(payload.id)
+                if (replyKey != null) {
+                    dedupeStore.recordReplySeq(replyKey.first, replyKey.second)
+                }
+                return false
+            }
             if (!dedupeStore.isChannelEnabledByUser(payload.channelId)) return false
             if (dedupeStore.hasSeen(payload.id)) return false
             val posted = postNotification(payload)
@@ -183,6 +189,8 @@ class NotificationSyncService : Service() {
         onCancel: (String) -> Unit,
         subscribeDevicesOnOpen: Boolean = false,
         onRunningTasksCountChanged: (Int) -> Unit = {},
+        nowMs: () -> Long = { System.currentTimeMillis() },
+        initialChatSyncTimeoutMs: Long = DEFAULT_INITIAL_CHAT_SYNC_TIMEOUT_MS,
     ) : NotificationSyncStateMachine(
         dedupeStore = dedupeStore,
         sendFrame = sendFrame,
@@ -190,6 +198,8 @@ class NotificationSyncService : Service() {
         onCancel = onCancel,
         subscribeDevicesOnOpen = subscribeDevicesOnOpen,
         onRunningTasksCountChanged = onRunningTasksCountChanged,
+        nowMs = nowMs,
+        initialChatSyncTimeoutMs = initialChatSyncTimeoutMs,
     )
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
