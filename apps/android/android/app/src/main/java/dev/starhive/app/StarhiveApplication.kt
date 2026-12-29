@@ -59,6 +59,9 @@ class StarhiveApplication : Application() {
     lateinit var fcmPushRegistrar: FcmPushRegistrar
         private set
 
+    lateinit var sessionStore: UpstreamSessionStore
+        private set
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var powerReceiver: BroadcastReceiver? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -73,6 +76,11 @@ class StarhiveApplication : Application() {
         vault = IdentityVault(applicationContext)
         dedupeStore = ConfirmationDedupeStore(applicationContext)
         fcmPushRegistrar = FcmPushRegistrar(applicationContext)
+        sessionStore = UpstreamSessionStore(
+            readLastEndpoint = vault::readLastConnectedEndpoint,
+            saveLastEndpoint = vault::saveLastConnectedEndpoint,
+            clearLastEndpoint = vault::clearLastConnectedEndpoint,
+        )
         tsnetController = TsnetController(vault, applicationContext)
         tsnetController.setNetworkInterfacesProvider {
             collectActiveNetworkInterfacesJson(getSystemService(ConnectivityManager::class.java))
@@ -130,7 +138,70 @@ class StarhiveApplication : Application() {
         tsnetController.ensureStartedPreferringLanAsync(
             nodesProvider = { vault.listOnlineWebNodes() },
             isCellularNetwork = isCellularNetworkActive(),
+            onReady = { prewarmUpstreamSessionAsync() },
         )
+    }
+
+    fun prewarmUpstreamSessionAsync() {
+        if (!vault.isPaired() || !::sessionStore.isInitialized) return
+        sessionStore.prewarmPreferredNodeAsync(
+            nodesProvider = { vault.listOnlineWebNodes() },
+            isCellularProvider = { isCellularNetworkActive() },
+            networkSignatureProvider = { currentNetworkSignature() },
+            workspaceIdProvider = { vault.getWorkspaceId() },
+            deviceIdProvider = { vault.getDeviceId() },
+            signChallenge = { wsId, nonce -> vault.signWebLoginChallenge(wsId, nonce) },
+            clientProvider = { node -> resolvePrewarmClient(node) },
+        )
+    }
+
+    private fun resolvePrewarmClient(node: UpstreamNodeEndpoint): okhttp3.OkHttpClient {
+        val tlsProxyInfo = tsnetController.ensureTlsProxy()
+        if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
+            return CryptoUtils.getGoTlsProxiedOkHttpClient(
+                expectedSpkiPin = node.spkiPin,
+                wsMode = false,
+                tlsProxyInfo = tlsProxyInfo,
+                useTsnetRoute = false,
+                fallbackProxyConfig = null,
+                connectTimeoutSec = 3L,
+            )
+        }
+        val proxyConfig = tsnetController.activeProxyConfig()
+        return CryptoUtils.getGoTlsProxiedOkHttpClient(
+            expectedSpkiPin = node.spkiPin,
+            wsMode = false,
+            tlsProxyInfo = tlsProxyInfo,
+            useTsnetRoute = NetworkAddressClassifier.shouldUseEmbeddedTsnetRoute(node, proxyConfig != null),
+            fallbackProxyConfig = proxyConfig,
+            connectTimeoutSec = 8L,
+        )
+    }
+
+    fun currentNetworkSignature(): String {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return ""
+        val active = cm.activeNetwork ?: return ""
+        val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull() ?: return ""
+        val lp = runCatching { cm.getLinkProperties(active) }.getOrNull()
+        val defaultGw = lp?.routes
+            ?.firstOrNull { it.isDefaultRoute && it.hasGateway() }
+            ?.gateway
+            ?.hostAddress
+            ?.substringBefore('%')
+            ?.trim()
+            .orEmpty()
+        val transport = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+        return if (transport == "wifi" || transport == "ethernet") {
+            if (defaultGw.isNotEmpty()) "$transport:$defaultGw" else transport
+        } else {
+            transport
+        }
     }
 
     fun isDeviceCharging(): Boolean {
@@ -423,6 +494,7 @@ class StarhiveApplication : Application() {
         if (cb != null) {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
+        if (::sessionStore.isInitialized) sessionStore.shutdown()
         tsnetController.shutdown()
         super.onTerminate()
     }

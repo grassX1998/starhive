@@ -524,17 +524,21 @@ class TsnetController(
         isCellularNetwork: Boolean = false,
         hostname: String? = null,
         lanProbeTimeoutMs: Long = NetworkAddressClassifier.LAN_PROBE_TIMEOUT_MS,
+        onReady: ((LanBypassOutcome) -> Unit)? = null,
     ) {
         if (!isNativeAvailable()) return
         runCatching {
             bgExecutor.execute {
-                runCatching {
+                val outcome = runCatching {
                     ensureStartedPreferringLanBlocking(
                         nodes = runCatching { nodesProvider() }.getOrDefault(emptyList()),
                         isCellularNetwork = isCellularNetwork,
                         hostname = hostname,
                         lanProbeTimeoutMs = lanProbeTimeoutMs,
                     )
+                }.getOrDefault(LanBypassOutcome.UNAVAILABLE)
+                if (outcome != LanBypassOutcome.UNAVAILABLE) {
+                    runCatching { onReady?.invoke(outcome) }
                 }
             }
         }

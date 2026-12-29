@@ -152,7 +152,7 @@ export function isUploadedAttachmentStoragePath(path: string): boolean {
 export async function downloadRemoteAttachment(
   connection: UiConnection | null,
   deviceId: string,
-  target: { path: string; name?: string },
+  target: { path: string; name?: string; mimeType?: string },
   onNotice?: (message: string) => void,
 ): Promise<void> {
   if (connection === null) return
@@ -163,6 +163,7 @@ export async function downloadRemoteAttachment(
       target.path,
       undefined,
       target.name,
+      target.mimeType,
     )
     onNotice?.(FILE_TREE_UI.downloadStarted(filename))
   } catch (error) {

@@ -243,7 +243,13 @@ class FcmPushRegistrar(
         val wsId = app.vault.getWorkspaceId()
         val deviceId = if (wasPaired) runCatching { app.vault.getDeviceId() }.getOrNull() else null
         val nodes = if (wasPaired) {
-            LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), null)
+            LocalProxyServer.orderCandidateNodes(
+                all = app.vault.listOnlineWebNodes(),
+                active = app.sessionStore.getActiveNode(),
+                isCellularNetwork = app.isCellularNetworkActive(),
+                preferredEndpoint = app.sessionStore.getLastConnectedEndpoint(),
+                currentNetworkSignature = app.currentNetworkSignature(),
+            )
         } else {
             emptyList()
         }
@@ -282,7 +288,13 @@ class FcmPushRegistrar(
     private fun uploadTokenToCluster(app: StarhiveApplication, token: String): Boolean {
         val wsId = app.vault.getWorkspaceId() ?: return false
         val deviceId = app.vault.getDeviceId()
-        val nodes = LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), null)
+        val nodes = LocalProxyServer.orderCandidateNodes(
+            all = app.vault.listOnlineWebNodes(),
+            active = app.sessionStore.getActiveNode(),
+            isCellularNetwork = app.isCellularNetworkActive(),
+            preferredEndpoint = app.sessionStore.getLastConnectedEndpoint(),
+            currentNetworkSignature = app.currentNetworkSignature(),
+        )
         for (node in nodes) {
             val ok = runCatching {
                 val client = resolveHttpClient(app, node)

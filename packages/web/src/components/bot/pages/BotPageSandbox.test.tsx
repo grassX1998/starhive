@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../../conn/types'
 import { PreviewOverlayScopeProvider } from '../../../layout/OverlayPortal'
+import type {
+  NativeOpenLocalFileResult,
+  NativeSaveLocalFileResult,
+} from '../../../lib/clientBridge'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import { BOT_PAGE_IFRAME_SANDBOX, BotPageSandbox } from './BotPageSandbox'
 import type { HostBridgeSnapshot } from './pageBridge'
@@ -453,6 +457,139 @@ describe('BotPageSandbox & BotPageConfirmDialog & useBotUiPages', () => {
       scopedHost.remove()
       URL.createObjectURL = origCreate
       URL.revokeObjectURL = origRevoke
+    }
+  })
+
+  it('Android 端 ui.openAsset 优先走原生 openLocalFile，无阅读器时自动降级 saveLocalFile 并提示，download 直接落盘', async () => {
+    const openLocalFile = vi.fn(
+      async (): Promise<NativeOpenLocalFileResult> => ({ opened: true, filename: 'handbook.pdf' }),
+    )
+    const saveLocalFile = vi.fn(
+      async (): Promise<NativeSaveLocalFileResult> => ({
+        saved: true,
+        filename: 'handbook.pdf',
+        location: 'Downloads/Starhive',
+      }),
+    )
+    const origAndroid = window.__STARHIVE_ANDROID__
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(),
+      scanQrCode: vi.fn(),
+      probeTailnet: vi.fn(),
+      openExternal: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+      openLocalFile,
+      saveLocalFile,
+    }
+
+    try {
+      const pdfBase64 = btoa('%PDF-1.4\n%%EOF')
+      const bundle = makeBundle({
+        files: [
+          {
+            path: 'index.html',
+            mimeType: 'text/html',
+            encoding: 'utf8',
+            content: '<!DOCTYPE html><html><head></head><body><a href="./handbook.pdf">手册</a></body></html>',
+            sizeBytes: 86,
+          },
+          {
+            path: 'handbook.pdf',
+            mimeType: 'application/pdf',
+            encoding: 'base64',
+            content: pdfBase64,
+            sizeBytes: 14,
+          },
+        ],
+      })
+
+      render(
+        <BotPageSandbox
+          bundle={bundle}
+          hostState={makeHostState()}
+          readData={vi.fn()}
+          listProjectFiles={vi.fn()}
+          readProjectFile={vi.fn()}
+          onPrefillChat={vi.fn()}
+          onOpenTab={vi.fn()}
+          onOpenTask={vi.fn()}
+          onRunFlow={vi.fn()}
+        />,
+      )
+
+      const iframe = screen.getByTitle('系统大盘') as HTMLIFrameElement
+      const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+      const token = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)![1]!
+      const fakeWin = { postMessage: vi.fn() } as unknown as Window
+      Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
+
+      // 1. preview -> 优先调用原生 openLocalFile，不弹出 Web 遮罩
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin,
+            data: {
+              type: 'starhive:rpc',
+              channelToken: token,
+              reqId: 'android_open_1',
+              method: 'ui.openAsset',
+              params: { path: './handbook.pdf', mode: 'preview' },
+            },
+          }),
+        )
+      })
+      await waitFor(() => expect(openLocalFile).toHaveBeenCalledTimes(1))
+      expect(openLocalFile).toHaveBeenCalledWith({
+        base64: pdfBase64,
+        filename: 'handbook.pdf',
+        mimeType: 'application/pdf',
+      })
+      expect(screen.queryByTestId('bot-asset-preview-overlay')).toBeNull()
+
+      // 2. 无阅读器 (no_handler) -> 自动降级调用 saveLocalFile 并展示提示
+      openLocalFile.mockResolvedValueOnce({ opened: false, reason: 'no_handler' })
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin,
+            data: {
+              type: 'starhive:rpc',
+              channelToken: token,
+              reqId: 'android_open_2',
+              method: 'ui.openAsset',
+              params: { path: './handbook.pdf', mode: 'preview' },
+            },
+          }),
+        )
+      })
+      await waitFor(() => expect(saveLocalFile).toHaveBeenCalledTimes(1))
+      expect(await screen.findByTestId('bot-page-asset-notice')).toHaveTextContent('未检测到可用的阅读器应用')
+
+      // 3. download -> 直接调用原生 saveLocalFile
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: fakeWin,
+            data: {
+              type: 'starhive:rpc',
+              channelToken: token,
+              reqId: 'android_dl_1',
+              method: 'ui.openAsset',
+              params: { path: './handbook.pdf', mode: 'download', filename: 'custom.pdf' },
+            },
+          }),
+        )
+      })
+      await waitFor(() => expect(saveLocalFile).toHaveBeenCalledTimes(2))
+      expect(saveLocalFile).toHaveBeenLastCalledWith({
+        base64: pdfBase64,
+        filename: 'custom.pdf',
+        mimeType: 'application/pdf',
+      })
+    } finally {
+      window.__STARHIVE_ANDROID__ = origAndroid
     }
   })
 })

@@ -12,10 +12,13 @@ import {
   MAX_ACTIVE_MISSIONS_PER_PLAN,
   missionControlBodySchema,
   missionCreateBodySchema,
+  missionCreateResponseSchema,
   missionGetBodySchema,
   missionLedgerSchema,
   missionListBodySchema,
   missionUpdateStagesBodySchema,
+  parseBrokerResponse,
+  parseUiResponse,
   taskCreateBodySchema,
   taskMergeGateBlockSchema,
   taskOrchestratorRefSchema,
@@ -324,6 +327,49 @@ describe('mission & orchestrator protocol contracts', () => {
     expect(missionUpdateStagesBodySchema.safeParse({ chatId: 'mission00001', stages: [] }).success).toBe(
       false,
     )
+  })
+
+  it('preserves optional warnings on mission.create response through schema and channel round-trip', () => {
+    const baseResponse = {
+      chatId: 'mission00001',
+      ledger: {
+        schemaVersion: 1,
+        goal: '多阶段验收',
+        phase: 'planning',
+        milestones: [],
+        budget: {},
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'planning',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+      },
+      warnings: ['阶段 s2 与 s3 并行修改同一项目，请留意冲突风险'],
+    }
+
+    const parsed = missionCreateResponseSchema.parse(baseResponse)
+    expect(parsed.warnings).toEqual(baseResponse.warnings)
+
+    const wireFrame = JSON.stringify({
+      t: 'res',
+      id: 'req-mission-1',
+      ok: true,
+      body: baseResponse,
+    })
+    const brokerRes = parseBrokerResponse('mission.create', wireFrame)
+    expect(brokerRes.ok && brokerRes.frame.ok ? brokerRes.frame.body.warnings : undefined).toEqual(
+      baseResponse.warnings,
+    )
+    const uiRes = parseUiResponse('mission.create', wireFrame)
+    expect(uiRes.ok && uiRes.frame.ok ? uiRes.frame.body.warnings : undefined).toEqual(
+      baseResponse.warnings,
+    )
+
+    const { warnings: _omitted, ...withoutWarnings } = baseResponse
+    expect(missionCreateResponseSchema.parse(withoutWarnings).warnings).toBeUndefined()
   })
 
   it('enforces DAG static guardrails for concurrent same-project inplace stages and multi-stage parallel roots (AC-5)', () => {

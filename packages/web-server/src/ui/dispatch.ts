@@ -149,6 +149,18 @@ export async function dispatchUiRequest(
       }
       const { botId, action, payload } = frame.body
       const bot = ctx.resolveBot?.(botId)
+      if (action === 'unsubscribe') {
+        if (
+          bot === undefined ||
+          bot.archived === true ||
+          !ctx.router.isOnline(bot.hostDeviceId) ||
+          !ctx.router.hasFeature(bot.hostDeviceId, 'bot.v1')
+        ) {
+          ctx.subscriptions.releaseBotLocal(conn, botId)
+          return {}
+        }
+        return ctx.subscriptions.unsubscribeBot(conn, bot.hostDeviceId, botId, payload)
+      }
       if (bot === undefined || bot.archived === true) {
         throw protocolError('NOT_FOUND', `未找到活跃 Bot "${botId}"`)
       }
@@ -158,6 +170,9 @@ export async function dispatchUiRequest(
       }
       if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
         throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
+      }
+      if (action === 'subscribe') {
+        return ctx.subscriptions.subscribeBot(conn, hostDeviceId, botId, payload)
       }
       return ctx.router.request(hostDeviceId, 'bot.rpc', {
         botId,

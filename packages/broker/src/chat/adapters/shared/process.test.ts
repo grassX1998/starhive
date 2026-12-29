@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { killChildGroup } from '../../managerParts/taskSetupRunner.js'
-import { killChildOrGroup, terminateChildProcess } from './process.js'
+import { killChildOrGroup, parseLinuxProcStat, terminateChildProcess } from './process.js'
 
 function isPidAlive(pid: number): boolean {
   try {
@@ -179,6 +179,73 @@ describe('process group termination safety & orphan cleanup', () => {
         endStdin: false,
         graceMs: 500,
         sigtermMs: 300,
+        killGroup: true,
+      })
+
+      const deadline = Date.now() + 2_000
+      while (isPidAlive(grandChildPid) && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(isPidAlive(grandChildPid)).toBe(false)
+    },
+  )
+
+  it('parseLinuxProcStat parses comm containing spaces and closing parentheses', () => {
+    const raw =
+      '12345 (chrome (headless) shell) S 678 12345 12345 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 987654 0 0'
+    expect(parseLinuxProcStat(12345, raw)).toEqual({
+      pid: 12345,
+      ppid: 678,
+      pgid: 12345,
+      startTime: '987654',
+    })
+  })
+
+  it.skipIf(process.platform !== 'linux')(
+    'reaps detached-PGID grandchild (setsid/new process group) on Linux even after leader exits',
+    async () => {
+      // Leader spawns a grandchild with detached: true (new PGID, escaping kill(-leader.pid))
+      const leaderScript = `
+        import { spawn } from 'node:child_process'
+        const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+          detached: true,
+          stdio: 'ignore',
+        })
+        gc.unref()
+        process.stdout.write(String(gc.pid) + '\\n')
+        process.stdin.resume()
+        process.stdin.on('end', () => process.exit(0))
+      `
+      const child = spawn(process.execPath, ['--input-type=module', '-e', leaderScript], {
+        detached: true,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+      trackedChildren.push(child)
+
+      const grandChildPid = await new Promise<number>((resolve, reject) => {
+        let out = ''
+        const timer = setTimeout(() => reject(new Error('timed out waiting for detached grandchild pid')), 3_000)
+        child.stdout.on('data', chunk => {
+          out += chunk.toString('utf8')
+          const line = out.trim().split('\n')[0]
+          if (line && /^\d+$/.test(line)) {
+            clearTimeout(timer)
+            resolve(Number(line))
+          }
+        })
+        child.once('error', err => {
+          clearTimeout(timer)
+          reject(err)
+        })
+      })
+      trackedPids.push(grandChildPid)
+
+      expect(isPidAlive(grandChildPid)).toBe(true)
+
+      await terminateChildProcess(child, {
+        graceMs: 1_500,
+        sigtermMs: 500,
+        endStdin: true,
         killGroup: true,
       })
 

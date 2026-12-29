@@ -1,7 +1,6 @@
 package dev.starhive.app
 
 import android.content.Context
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -47,6 +46,7 @@ class LocalProxyServer(
     private val pairingClient: PairingClient,
     private val tsnetController: TsnetController? = null,
     private val webBundleManager: AndroidWebBundleManager? = null,
+    private val sessionStore: UpstreamSessionStore = UpstreamSessionStore(),
     private val onRevokedCallback: (reason: String) -> Unit,
 ) {
     companion object {
@@ -59,7 +59,6 @@ class LocalProxyServer(
         private const val MAX_CONCURRENT_HTTP = 16
         private const val MAX_CONCURRENT_WS = 16
         internal const val WORKER_POOL_KEEP_ALIVE_SEC = 30L
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         /**
          * Creates a bounded elastic thread pool that spawns up to [maxThreads] workers on demand
@@ -153,24 +152,46 @@ class LocalProxyServer(
         /**
          * Orders candidate upstream nodes for multi-node failover:
          * 1. Currently healthy active endpoint first (avoids unnecessary switching);
-         * 2. Remaining LAN endpoints (low-latency direct path);
-         * 3. Remaining Tailnet endpoints (embedded tsnet or external Tailscale).
+         * 2. Persisted last-connected endpoint on the same network (cold-start optimistic direct);
+         * 3. Remaining LAN endpoints (skipped on cellular when Tailnet endpoints exist);
+         * 4. Remaining Tailnet endpoints (embedded tsnet or external Tailscale).
          */
         internal fun orderCandidateNodes(
             all: List<UpstreamNodeEndpoint>,
             active: UpstreamNodeEndpoint?,
+            isCellularNetwork: Boolean = false,
+            preferredEndpoint: LastConnectedEndpoint? = null,
+            currentNetworkSignature: String = "",
         ): List<UpstreamNodeEndpoint> {
+            val hasTailnet = all.any { !NetworkAddressClassifier.isEffectiveLanHost(it.host, it.isLan) }
+            val skipLan = isCellularNetwork && hasTailnet
+            val canUsePreferred = preferredEndpoint != null &&
+                (currentNetworkSignature.isBlank() ||
+                    preferredEndpoint.networkSignature.isBlank() ||
+                    preferredEndpoint.networkSignature == currentNetworkSignature)
+
             val lan = ArrayList<UpstreamNodeEndpoint>()
             val tailnet = ArrayList<UpstreamNodeEndpoint>()
             var activeMatch: UpstreamNodeEndpoint? = null
+            var preferredMatch: UpstreamNodeEndpoint? = null
             for (node in all) {
+                val isLan = NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)
+                if (skipLan && isLan) continue
                 if (active != null &&
                     node.deviceId == active.deviceId &&
                     node.host == active.host &&
                     node.webPort == active.webPort
                 ) {
                     activeMatch = node
-                } else if (NetworkAddressClassifier.isEffectiveLanHost(node.host, node.isLan)) {
+                } else if (canUsePreferred &&
+                    preferredEndpoint != null &&
+                    preferredMatch == null &&
+                    node.deviceId == preferredEndpoint.deviceId &&
+                    node.host == preferredEndpoint.host &&
+                    node.webPort == preferredEndpoint.webPort
+                ) {
+                    preferredMatch = node
+                } else if (isLan) {
                     lan.add(node)
                 } else {
                     tailnet.add(node)
@@ -178,6 +199,7 @@ class LocalProxyServer(
             }
             val result = ArrayList<UpstreamNodeEndpoint>(all.size)
             if (activeMatch != null) result.add(activeMatch)
+            if (preferredMatch != null) result.add(preferredMatch)
             result.addAll(lan)
             result.addAll(tailnet)
             return result
@@ -194,15 +216,11 @@ class LocalProxyServer(
     private val wsExecutor: ThreadPoolExecutor =
         createElasticBoundedPool(MAX_CONCURRENT_WS, "starhive-proxy-ws")
     private val activeWsCount = AtomicInteger(0)
-    private val upstreamCookies = ConcurrentHashMap<String, String>()
     private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
     private val activeUpstreamWs: MutableSet<WebSocket> = Collections.newSetFromMap(ConcurrentHashMap())
 
     @Volatile
     private var serverSocket: ServerSocket? = null
-
-    @Volatile
-    private var activeNode: UpstreamNodeEndpoint? = null
 
     val port: Int
         get() = serverSocket?.localPort ?: 0
@@ -212,10 +230,10 @@ class LocalProxyServer(
         return "http://127.0.0.1:$port/?__sh_boot=$token"
     }
 
-    fun activeNodeLabel(): String? = activeNode?.label
+    fun activeNodeLabel(): String? = sessionStore.getActiveNode()?.label
 
     fun activeNodeEndpoint(): UpstreamNodeEndpoint? {
-        activeNode?.let { return it }
+        sessionStore.getActiveNode()?.let { return it }
         return vault.listOnlineWebNodes().firstOrNull()
     }
 
@@ -260,7 +278,6 @@ class LocalProxyServer(
 
     fun stop() {
         running.set(false)
-        upstreamCookies.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         // Proactively cancel active upstream WebSockets and close all client sockets so
@@ -284,8 +301,7 @@ class LocalProxyServer(
             val app = StarhiveApplication.from(context)
             app.fcmPushRegistrar.unregisterOnLogoutOrRevocation(app)
         }
-        upstreamCookies.clear()
-        activeNode = null
+        sessionStore.clearAll(clearPersistedEndpoint = true)
         runCatching { tsnetController?.stopAndWipeState() }
         vault.wipeAllIdentityAndWorkspace()
         onRevokedCallback(reason)
@@ -471,8 +487,7 @@ class LocalProxyServer(
                 method == "POST" && path == "/api/desktop/import-bundle" -> {
                     val req = JSONObject(String(bodyBytes, Charsets.UTF_8))
                     val (wsId, role) = vault.importMemberBundle(req.getString("bundleJson"))
-                    upstreamCookies.clear()
-                    activeNode = null
+                    sessionStore.clearAll(clearPersistedEndpoint = true)
                     pairingClient.markApprovedFromBundle(wsId, role)
                     LoopbackHttpIo.writeJson(output, 200, buildDesktopStatusJson().toString())
                 }
@@ -533,17 +548,17 @@ class LocalProxyServer(
             try {
                 val result = forwardOnceToNode(node, method, fullTarget, headers, bodyBytes, allowReauth = true)
                 if (result != null) {
-                    activeNode = node
+                    sessionStore.markActiveNode(node, currentNetworkSignature())
                     LoopbackHttpIo.writeRawResponse(output, result.first, result.second, result.third)
                     return
                 }
-            } catch (revoked: DeviceRevokedException) {
+            } catch (revoked: UpstreamDeviceRevokedException) {
                 // Defer wipe until all candidate nodes are tried (avoids false wipe when 1 node lags NS1 sync)
                 revokedReason = revoked.message ?: "device_revoked"
-                if (activeNode?.deviceId == node.deviceId) activeNode = null
+                sessionStore.clearActiveNodeIfMatches(node.deviceId)
             } catch (e: Exception) {
                 lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
-                if (activeNode?.deviceId == node.deviceId) activeNode = null
+                sessionStore.clearActiveNodeIfMatches(node.deviceId)
             }
         }
         if (revokedReason != null) {
@@ -604,7 +619,7 @@ class LocalProxyServer(
 
         client.newCall(reqBuilder.build()).execute().use { res ->
             if (res.code == 401 && allowReauth) {
-                upstreamCookies.remove(node.deviceId)
+                sessionStore.invalidateCookie(node.deviceId)
                 return forwardOnceToNode(node, method, fullTarget, headers, bodyBytes, allowReauth = false)
             }
             if (res.code == 502 || res.code == 503) return null
@@ -648,7 +663,7 @@ class LocalProxyServer(
                         upstreamCookie = cookie,
                         upstreamClient = client,
                         onRevoked = { reason -> handleRevocation(reason) },
-                        onSessionExpired = { upstreamCookies.remove(node.deviceId) },
+                        onSessionExpired = { sessionStore.invalidateCookie(node.deviceId) },
                         onUpstreamCreated = { ws ->
                             activeUpstreamWs.add(ws)
                             if (!running.get()) {
@@ -660,26 +675,26 @@ class LocalProxyServer(
                     )
                     when (outcome) {
                         is WsConnectOutcome.Bridged -> {
-                            activeNode = node
+                            sessionStore.markActiveNode(node, currentNetworkSignature())
                             return
                         }
                         is WsConnectOutcome.Unauthorized401 -> {
-                            upstreamCookies.remove(node.deviceId)
+                            sessionStore.invalidateCookie(node.deviceId)
                             continue
                         }
                         is WsConnectOutcome.Failed -> {
                             lastError = outcome.reason
-                            if (activeNode?.deviceId == node.deviceId) activeNode = null
+                            sessionStore.clearActiveNodeIfMatches(node.deviceId)
                             break
                         }
                     }
-                } catch (revoked: DeviceRevokedException) {
+                } catch (revoked: UpstreamDeviceRevokedException) {
                     revokedReason = revoked.message ?: "device_revoked"
-                    if (activeNode?.deviceId == node.deviceId) activeNode = null
+                    sessionStore.clearActiveNodeIfMatches(node.deviceId)
                     break
                 } catch (e: Exception) {
                     lastError = TlsDiagnostics.formatUpstreamFailureMessage(node.host, node.webPort, e)
-                    if (activeNode?.deviceId == node.deviceId) activeNode = null
+                    sessionStore.clearActiveNodeIfMatches(node.deviceId)
                     break
                 }
             }
@@ -693,54 +708,31 @@ class LocalProxyServer(
     }
 
     private fun ensureUpstreamCookie(node: UpstreamNodeEndpoint): String {
-        upstreamCookies[node.deviceId]?.let { return it }
         val wsId = vault.getWorkspaceId() ?: throw IllegalStateException("unpaired")
         val deviceId = vault.getDeviceId()
-        val client = resolveClientForNode(node, wsMode = false)
-        val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
-
-        val chReq = Request.Builder()
-            .url("$baseUrl/api/login/device/challenge")
-            .header("Origin", baseUrl)
-            .post(JSONObject().put("deviceId", deviceId).toString().toRequestBody(JSON_MEDIA))
-            .build()
-        val (challengeId, nonce) = client.newCall(chReq).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if ((res.code == 401 || res.code == 403) && isRevocationResponse(body)) {
-                throw DeviceRevokedException("device_revoked")
-            }
-            if (!res.isSuccessful) throw IllegalStateException("challenge failed (${res.code})")
-            val obj = JSONObject(body)
-            require(obj.getString("workspaceId") == wsId) { "upstream workspaceId mismatch" }
-            obj.getString("challengeId") to obj.getString("nonce")
-        }
-
-        val signature = vault.signWebLoginChallenge(wsId, nonce)
-        val verifyBody = JSONObject()
-            .put("challengeId", challengeId)
-            .put("deviceId", deviceId)
-            .put("signature", signature)
-            .toString()
-        val verifyReq = Request.Builder()
-            .url("$baseUrl/api/login/device/verify")
-            .header("Origin", baseUrl)
-            .post(verifyBody.toRequestBody(JSON_MEDIA))
-            .build()
-        return client.newCall(verifyReq).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if ((res.code == 401 || res.code == 403) && isRevocationResponse(body)) {
-                throw DeviceRevokedException("device_revoked")
-            }
-            if (!res.isSuccessful) throw IllegalStateException("device verify failed (${res.code})")
-            val sessionCookie = LoopbackHttpIo.extractCookieValue(res.headers("Set-Cookie"), "starhive_session")
-                ?: throw IllegalStateException("missing starhive_session cookie from node")
-            upstreamCookies[node.deviceId] = sessionCookie
-            sessionCookie
-        }
+        return sessionStore.ensureUpstreamCookie(
+            node = node,
+            workspaceId = wsId,
+            deviceId = deviceId,
+            signChallenge = { id, nonce -> vault.signWebLoginChallenge(id, nonce) },
+            clientProvider = { resolveClientForNode(node, wsMode = false) },
+        )
     }
 
+    private fun isCellularNetworkActive(): Boolean =
+        runCatching { StarhiveApplication.from(context).isCellularNetworkActive() }.getOrDefault(false)
+
+    private fun currentNetworkSignature(): String =
+        runCatching { StarhiveApplication.from(context).currentNetworkSignature() }.getOrDefault("")
+
     private fun orderedCandidateNodes(): List<UpstreamNodeEndpoint> =
-        orderCandidateNodes(vault.listOnlineWebNodes(), activeNode)
+        orderCandidateNodes(
+            all = vault.listOnlineWebNodes(),
+            active = sessionStore.getActiveNode(),
+            isCellularNetwork = isCellularNetworkActive(),
+            preferredEndpoint = sessionStore.getLastConnectedEndpoint(),
+            currentNetworkSignature = currentNetworkSignature(),
+        )
 
     private fun serveStaticAsset(rawPath: String, output: OutputStream) {
         val clean = rawPath.removePrefix("/").ifEmpty { "index.html" }
@@ -789,6 +781,4 @@ class LocalProxyServer(
 
     private fun formatHost(host: String): String =
         if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
-
-    private class DeviceRevokedException(msg: String) : Exception(msg)
 }

@@ -285,7 +285,7 @@ export async function dispatchHostAgentRpc(
       return target.memoryClearScope(body.target as MemoryScopeTarget)
     }
     default:
-      throw new Error(`unsupported hostAgent op: ${op}`)
+      throw new BrokerRequestError('BAD_REQUEST', `unsupported hostAgent op: ${op}`)
   }
 }
 

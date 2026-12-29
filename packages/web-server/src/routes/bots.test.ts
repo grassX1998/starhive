@@ -51,6 +51,7 @@ function makeConn(features: string[]): UiConnection {
     watches: new Map(),
     chats: new Set(),
     chatSubscriptionIds: new Map(),
+    bots: new Set(),
     truncatedExecs: new Set(),
   }
 }

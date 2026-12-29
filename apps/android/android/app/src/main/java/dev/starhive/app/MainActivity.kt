@@ -51,7 +51,8 @@ class MainActivity : AppCompatActivity() {
         internal const val IMAGE_MIME_TYPE = "image/*"
         internal const val ANY_MIME_TYPE = "*/*"
         internal const val CAMERA_CACHE_DIR = "camera_uploads"
-        internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS = 15_000L
+        internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS =
+            WebViewBackgroundFreezeController.DEFAULT_WS_DISCONNECT_DELAY_MS
         internal const val SILENT_UPDATE_COLD_START_DELAY_MS = 4_000L
 
         private val IMAGE_EXTENSIONS = setOf(
@@ -62,9 +63,11 @@ class MainActivity : AppCompatActivity() {
             pausedAtElapsedMs: Long?,
             nowElapsedMs: Long,
             networkChangedWhilePaused: Boolean,
+            webSocketsDisconnected: Boolean = false,
             thresholdMs: Long = HARD_RESUME_BACKGROUND_THRESHOLD_MS,
         ): Boolean {
             if (networkChangedWhilePaused) return true
+            if (!webSocketsDisconnected) return false
             if (pausedAtElapsedMs == null) return false
             return (nowElapsedMs - pausedAtElapsedMs) >= thresholdMs
         }
@@ -349,6 +352,7 @@ class MainActivity : AppCompatActivity() {
             pairingClient = pairingClient,
             tsnetController = tsnetController,
             webBundleManager = webBundleManager,
+            sessionStore = app.sessionStore,
             onRevokedCallback = { reason ->
                 NotificationWatchdogWorker.cancel(applicationContext)
                 NotificationSyncService.stop(applicationContext)
@@ -730,12 +734,18 @@ class MainActivity : AppCompatActivity() {
         }
         val pausedAt = pausedAtElapsedMs
         pausedAtElapsedMs = null
+        val wsDisconnected = if (::freezeController.isInitialized) {
+            freezeController.consumeWebSocketsDisconnected()
+        } else {
+            false
+        }
         val netChanged = pausedAt != null && ::app.isInitialized && app.hasNetworkChangedSince(pausedAt)
 
         val needHardReset = shouldHardResetOnResume(
             pausedAtElapsedMs = pausedAt,
             nowElapsedMs = SystemClock.elapsedRealtime(),
             networkChangedWhilePaused = netChanged,
+            webSocketsDisconnected = wsDisconnected,
         )
         if (!needHardReset) {
             if (::bridge.isInitialized) bridge.dispatchResumeToJs()
@@ -743,7 +753,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val finishResume = {
-            if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
             runOnUiThread {
                 if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
                     bridge.dispatchResumeToJs()

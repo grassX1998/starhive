@@ -541,4 +541,62 @@ class PowerModeAndLanBypassTest {
         assertTrue(scheduler.runLatestActive())
         assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
     }
+
+    @Test
+    fun cellularSkipsLanCandidatesPersistedEndpointPrioritizesSameNetworkAndLanTimeoutIs500ms() {
+        assertEquals(500L, NetworkAddressClassifier.LAN_PROBE_TIMEOUT_MS)
+
+        val pin = "sha256//${"P".repeat(43)}="
+        val lan1 = UpstreamNodeEndpoint("n1", "HomeMac", "192.168.1.50", 18080, pin, isLan = true)
+        val lan2 = UpstreamNodeEndpoint("n2", "DeskLinux", "192.168.1.60", 18080, pin, isLan = true)
+        val tail1 = UpstreamNodeEndpoint("n1", "HomeMac", "100.64.0.10", 18080, pin, isLan = false)
+        val tail2 = UpstreamNodeEndpoint("n2", "DeskLinux", "100.64.0.20", 18080, pin, isLan = false)
+        val all = listOf(lan1, lan2, tail1, tail2)
+
+        // 1. Cellular network skips LAN nodes when Tailnet nodes are present
+        val cellularOrder = LocalProxyServer.orderCandidateNodes(
+            all = all,
+            active = lan1,
+            isCellularNetwork = true,
+            preferredEndpoint = LastConnectedEndpoint("n2", "100.64.0.20", 18080, isLan = false, networkSignature = "cellular"),
+            currentNetworkSignature = "cellular",
+        )
+        assertEquals(listOf(tail2, tail1), cellularOrder)
+
+        // 2. Cellular fallback preserves LAN list if NO Tailnet nodes exist
+        val lanOnlyCellular = LocalProxyServer.orderCandidateNodes(
+            all = listOf(lan1, lan2),
+            active = null,
+            isCellularNetwork = true,
+        )
+        assertEquals(listOf(lan1, lan2), lanOnlyCellular)
+
+        // 3. Same-network persisted endpoint is promoted to top on cold start (active == null)
+        val persistedWifi = LastConnectedEndpoint("n2", "192.168.1.60", 18080, isLan = true, networkSignature = "wifi:192.168.1.1")
+        val sameWifiOrder = LocalProxyServer.orderCandidateNodes(
+            all = all,
+            active = null,
+            isCellularNetwork = false,
+            preferredEndpoint = persistedWifi,
+            currentNetworkSignature = "wifi:192.168.1.1",
+        )
+        assertEquals(listOf(lan2, lan1, tail1, tail2), sameWifiOrder)
+
+        // 4. Different Wi-Fi signature ignores stale persisted endpoint
+        val diffWifiOrder = LocalProxyServer.orderCandidateNodes(
+            all = all,
+            active = null,
+            isCellularNetwork = false,
+            preferredEndpoint = persistedWifi,
+            currentNetworkSignature = "wifi:10.0.0.1",
+        )
+        assertEquals(listOf(lan1, lan2, tail1, tail2), diffWifiOrder)
+
+        // 5. LastConnectedEndpoint serialization round-trip & validation
+        val serialized = IdentityVault.serializeLastConnectedEndpoint(persistedWifi)
+        val parsed = IdentityVault.parseLastConnectedEndpoint(serialized)
+        assertEquals(persistedWifi, parsed)
+        assertNull(IdentityVault.parseLastConnectedEndpoint("""{"deviceId":"","host":"192.168.1.1","webPort":8080}"""))
+        assertNull(IdentityVault.parseLastConnectedEndpoint("""{"deviceId":"n1","host":"192.168.1.1","webPort":0}"""))
+    }
 }

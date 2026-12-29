@@ -11,15 +11,12 @@ import android.os.IBinder
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -40,7 +37,6 @@ class NotificationSyncService : Service() {
         private const val TSNET_WAIT_MS = 8_000L
         private const val BACKOFF_BASE_MS = 2_000L
         private const val BACKOFF_MAX_MS = 60_000L
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         private val serviceRunning = AtomicBoolean(false)
 
@@ -203,8 +199,6 @@ class NotificationSyncService : Service() {
     private val reconnectAttempt = AtomicInteger(0)
     private val activeWs = AtomicReference<WebSocket?>(null)
     private val scheduledReconnect = AtomicReference<ScheduledFuture<*>?>(null)
-    private val upstreamCookies = ConcurrentHashMap<String, String>()
-    private var activeNode: UpstreamNodeEndpoint? = null
     private lateinit var app: StarhiveApplication
     private lateinit var stateMachine: SyncStateMachine
     private val networkListener: () -> Unit = {
@@ -374,14 +368,22 @@ class NotificationSyncService : Service() {
             ConnectPrecondition.PROCEED -> Unit
         }
 
-        val candidates = LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), activeNode)
+        val isCellular = app.isCellularNetworkActive()
+        val netSig = app.currentNetworkSignature()
+        val candidates = LocalProxyServer.orderCandidateNodes(
+            all = app.vault.listOnlineWebNodes(),
+            active = app.sessionStore.getActiveNode(),
+            isCellularNetwork = isCellular,
+            preferredEndpoint = app.sessionStore.getLastConnectedEndpoint(),
+            currentNetworkSignature = netSig,
+        )
         if (candidates.isEmpty()) {
             NotificationDiagnostics.markDisconnected("no_online_nodes")
             scheduleBackoffReconnect("等待集群节点上线…")
             return
         }
 
-        val pingIntervalSec = CryptoUtils.resolveBgWsPingIntervalSec(app.isCellularNetworkActive())
+        val pingIntervalSec = CryptoUtils.resolveBgWsPingIntervalSec(isCellular)
         NotificationDiagnostics.markConnecting(pingIntervalSec)
 
         var revokedReason: String? = null
@@ -406,7 +408,7 @@ class NotificationSyncService : Service() {
                     object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             opened.set(true)
-                            activeNode = node
+                            app.sessionStore.markActiveNode(node, app.currentNetworkSignature())
                             reconnectAttempt.set(0)
                             NotificationDiagnostics.markConnected(node.label, pingIntervalSec)
                             updateForegroundStatus("已连接 ${node.label} · 实时监听中")
@@ -425,14 +427,14 @@ class NotificationSyncService : Service() {
                                 handleDeviceRevoked()
                                 return
                             }
-                            if (code == 4001) upstreamCookies.remove(node.deviceId)
+                            if (code == 4001) app.sessionStore.invalidateCookie(node.deviceId)
                             NotificationDiagnostics.markDisconnected("ws_closed_$code")
                             if (!stopped.get()) scheduleBackoffReconnect("连接已断开，准备重连…")
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             activeWs.compareAndSet(webSocket, null)
-                            if (response?.code == 401) upstreamCookies.remove(node.deviceId)
+                            if (response?.code == 401) app.sessionStore.invalidateCookie(node.deviceId)
                             val errDesc = if (response != null) {
                                 "http_${response.code}: ${NotificationDiagnostics.summarizeException(t)}"
                             } else {
@@ -448,12 +450,12 @@ class NotificationSyncService : Service() {
                 )
                 activeWs.set(ws)
                 return
-            } catch (revoked: DeviceRevokedException) {
+            } catch (revoked: UpstreamDeviceRevokedException) {
                 revokedReason = revoked.message ?: "device_revoked"
-                if (activeNode?.deviceId == node.deviceId) activeNode = null
+                app.sessionStore.clearActiveNodeIfMatches(node.deviceId)
             } catch (e: Exception) {
                 lastError = NotificationDiagnostics.summarizeException(e)
-                if (activeNode?.deviceId == node.deviceId) activeNode = null
+                app.sessionStore.clearActiveNodeIfMatches(node.deviceId)
             }
         }
 
@@ -479,8 +481,7 @@ class NotificationSyncService : Service() {
 
     private fun handleDeviceRevoked() {
         runCatching { app.fcmPushRegistrar.unregisterOnLogoutOrRevocation(app) }
-        upstreamCookies.clear()
-        activeNode = null
+        app.sessionStore.clearAll(clearPersistedEndpoint = true)
         NotificationWatchdogWorker.cancel(applicationContext)
         runCatching { app.tsnetController.stopAndWipeState() }
         runCatching { app.vault.wipeAllIdentityAndWorkspace() }
@@ -520,56 +521,17 @@ class NotificationSyncService : Service() {
     }
 
     private fun ensureUpstreamCookie(node: UpstreamNodeEndpoint): String {
-        upstreamCookies[node.deviceId]?.let { return it }
         val wsId = app.vault.getWorkspaceId() ?: throw IllegalStateException("unpaired")
         val deviceId = app.vault.getDeviceId()
-        val client = resolveClientForNode(node, wsMode = false)
-        val baseUrl = "https://${formatHost(node.host)}:${node.webPort}"
-
-        val chReq = Request.Builder()
-            .url("$baseUrl/api/login/device/challenge")
-            .header("Origin", baseUrl)
-            .post(JSONObject().put("deviceId", deviceId).toString().toRequestBody(JSON_MEDIA))
-            .build()
-        val (challengeId, nonce) = client.newCall(chReq).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if ((res.code == 401 || res.code == 403) && LocalProxyServer.isRevocationResponse(body)) {
-                throw DeviceRevokedException("device_revoked")
-            }
-            if (!res.isSuccessful) throw IllegalStateException("challenge failed (${res.code})")
-            val obj = JSONObject(body)
-            require(obj.getString("workspaceId") == wsId) { "upstream workspaceId mismatch" }
-            obj.getString("challengeId") to obj.getString("nonce")
-        }
-
-        val signature = app.vault.signWebLoginChallenge(wsId, nonce)
-        val verifyReq = Request.Builder()
-            .url("$baseUrl/api/login/device/verify")
-            .header("Origin", baseUrl)
-            .post(
-                JSONObject()
-                    .put("challengeId", challengeId)
-                    .put("deviceId", deviceId)
-                    .put("signature", signature)
-                    .toString()
-                    .toRequestBody(JSON_MEDIA),
-            )
-            .build()
-        return client.newCall(verifyReq).execute().use { res ->
-            val body = res.body?.string().orEmpty()
-            if ((res.code == 401 || res.code == 403) && LocalProxyServer.isRevocationResponse(body)) {
-                throw DeviceRevokedException("device_revoked")
-            }
-            if (!res.isSuccessful) throw IllegalStateException("device verify failed (${res.code})")
-            val cookie = LoopbackHttpIo.extractCookieValue(res.headers("Set-Cookie"), "starhive_session")
-                ?: throw IllegalStateException("missing starhive_session cookie")
-            upstreamCookies[node.deviceId] = cookie
-            cookie
-        }
+        return app.sessionStore.ensureUpstreamCookie(
+            node = node,
+            workspaceId = wsId,
+            deviceId = deviceId,
+            signChallenge = { id, nonce -> app.vault.signWebLoginChallenge(id, nonce) },
+            clientProvider = { resolveClientForNode(node, wsMode = false) },
+        )
     }
 
     private fun formatHost(host: String): String =
         if (host.contains(':') && !host.startsWith('[')) "[$host]" else host
-
-    private class DeviceRevokedException(msg: String) : Exception(msg)
 }

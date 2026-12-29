@@ -116,10 +116,17 @@ class NotificationWatchdogWorker(
             if (app.isAppInForeground()) {
                 return false
             }
-            val nodes = LocalProxyServer.orderCandidateNodes(app.vault.listOnlineWebNodes(), null)
+            val isCellular = app.isCellularNetworkActive()
+            val nodes = LocalProxyServer.orderCandidateNodes(
+                all = app.vault.listOnlineWebNodes(),
+                active = app.sessionStore.getActiveNode(),
+                isCellularNetwork = isCellular,
+                preferredEndpoint = app.sessionStore.getLastConnectedEndpoint(),
+                currentNetworkSignature = app.currentNetworkSignature(),
+            )
             val result = runL0BurstPoll(
                 nodes = nodes,
-                isCellularNetwork = app.isCellularNetworkActive(),
+                isCellularNetwork = isCellular,
                 probeLan = { candidates -> NetworkAddressClassifier.probeReachableLanNode(candidates) },
                 startTemporaryTsnet = { timeoutMs ->
                     app.tsnetController.ensureStartedOnDemandForTailnet(timeoutMs) != null
