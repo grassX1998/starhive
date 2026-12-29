@@ -15,9 +15,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { BotForwardContext, useBotForwardController } from '../components/chat/BotForwardContext'
+import { BootstrapRecoveryBar } from '../components/shell/BootstrapRecoveryBar'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
+import type { BootstrapRetryState } from '../hooks/useAppConnection'
 import { useNativeClientUpdate } from '../hooks/useDesktopClientUpdate'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { keyForProject } from '../state/workspaceState'
@@ -45,6 +47,7 @@ import { buildMobileUrgentInbox } from './mobileUrgentInbox'
 import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
 import { useMobileViewportSync } from './useMobileViewportHeight'
+import { useReconnectGracePeriod } from './useReconnectGracePeriod'
 import './mobile.css'
 
 type MobileRoute =
@@ -68,6 +71,9 @@ export interface MobileShellProps {
   connection: UiConnection | null
   connectionPhase: string
   gatewayInfo: GatewayInfoResponse | undefined
+  bootstrapRetry?: BootstrapRetryState
+  onRetryBootstrap?: () => void
+  onPaired?: () => void
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
@@ -391,14 +397,22 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const activeBot = activeBotId !== undefined ? bots.find(b => b.id === activeBotId) : undefined
   const activeIntent = botIntent !== null && botIntent.botId === activeBotId ? botIntent : null
+  const showReconnectBar = useReconnectGracePeriod(props.connectionPhase)
 
   return (
     <MobileBackStackProvider apiRef={backStackApiRef}>
       <BotForwardContext.Provider value={botForwardContextValue}>
         <div className="m-shell" data-testid="mobile-shell">
-          {props.connectionPhase !== 'open' ? (
+          {showReconnectBar ? (
             <div className="m-reconnect-bar" role="status" aria-label="正在重连" />
           ) : null}
+          <BootstrapRecoveryBar
+            api={props.api}
+            bootstrapRetry={props.bootstrapRetry}
+            onRetryNow={props.onRetryBootstrap ?? (() => undefined)}
+            onPaired={props.onPaired ?? (() => undefined)}
+            onToast={props.onToast}
+          />
           {currentRoute?.kind !== 'settings' ? (
             <MobileUpdateBanner
               updateState={nativeUpdate.updateState}
@@ -516,38 +530,20 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                     devices={props.devices}
                     projects={props.projects}
                     chatsByDevice={props.chatsByDevice}
-                    {...(props.initialMissionDataByChatId !== undefined
-                      ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                      : {})}
-                    {...(props.chatApprovalPreviews !== undefined
-                      ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                      : {})}
-                    {...(props.enabledEnginesByDevice !== undefined
-                      ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                      : {})}
+                    {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+                    {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+                    {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
                     connection={props.connection}
                     connectionOpen={props.connectionPhase === 'open'}
                     canWrite={props.canWrite}
                     now={props.now}
                     fallbackConfirmations={confirmationsByAttentionId[`bot:${activeBotId}`] ?? []}
-                    {...(activeIntent?.prefillPrompt !== undefined
-                      ? { initialPrefillPrompt: activeIntent.prefillPrompt }
-                      : {})}
-                    {...(activeIntent?.initialReplyTo !== undefined
-                      ? { initialReplyTo: activeIntent.initialReplyTo }
-                      : {})}
-                    {...(activeIntent?.replyNonce !== undefined
-                      ? { replyNonce: activeIntent.replyNonce }
-                      : {})}
-                    {...(activeIntent?.focusReportSeq !== undefined
-                      ? { focusReportSeq: activeIntent.focusReportSeq }
-                      : {})}
-                    {...(activeIntent?.focusConfirmationId !== undefined
-                      ? { focusConfirmationId: activeIntent.focusConfirmationId }
-                      : {})}
-                    {...(activeIntent?.focusNonce !== undefined
-                      ? { focusNonce: activeIntent.focusNonce }
-                      : {})}
+                    {...(activeIntent?.prefillPrompt !== undefined ? { initialPrefillPrompt: activeIntent.prefillPrompt } : {})}
+                    {...(activeIntent?.initialReplyTo !== undefined ? { initialReplyTo: activeIntent.initialReplyTo } : {})}
+                    {...(activeIntent?.replyNonce !== undefined ? { replyNonce: activeIntent.replyNonce } : {})}
+                    {...(activeIntent?.focusReportSeq !== undefined ? { focusReportSeq: activeIntent.focusReportSeq } : {})}
+                    {...(activeIntent?.focusConfirmationId !== undefined ? { focusConfirmationId: activeIntent.focusConfirmationId } : {})}
+                    {...(activeIntent?.focusNonce !== undefined ? { focusNonce: activeIntent.focusNonce } : {})}
                     pendingForwardPrefill={pendingForward}
                     onConsumeForwardPrefill={consumePendingForward}
                     ideaRefreshNonce={ideaRefreshNonce}

@@ -151,6 +151,9 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             connection={props.connection}
             connectionPhase={props.connectionPhase}
             gatewayInfo={props.gatewayInfo}
+            {...(props.bootstrapRetry !== undefined ? { bootstrapRetry: props.bootstrapRetry } : {})}
+            {...(props.onRetryBootstrap !== undefined ? { onRetryBootstrap: props.onRetryBootstrap } : {})}
+            onPaired={props.onRefreshGatewayInfo}
             devices={props.devices}
             projects={props.projects}
             chatsByDevice={props.chatsByDevice}

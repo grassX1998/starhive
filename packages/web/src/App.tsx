@@ -15,6 +15,7 @@ import type { ProjectWorkspaceHandle } from './components/project/ProjectWorkspa
 import type { TerminalRuntime } from './components/project/terminalTab'
 import { AppArchiveModals } from './components/shell/AppArchiveModals'
 import { renderAppEntryGate } from './components/shell/AppEntryGate'
+import { BootstrapRecoveryBar } from './components/shell/BootstrapRecoveryBar'
 import { seedWorkspaceState } from './components/shell/appHelpers'
 import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
@@ -48,18 +49,9 @@ import {
   useWorkspaceViewModel,
 } from './hooks/useWorkspaceViewModel'
 import { initialAppState, reducer, type ToastTone } from './state/appState'
-import {
-  readAckedUpdates,
-  readProjectHints,
-  writeAckedUpdates,
-} from './state/persistence'
+import { readAckedUpdates, readProjectHints, writeAckedUpdates } from './state/persistence'
 import { collectWorktreePaths, stripWorktreeSessionsFromGroups } from './state/projects'
-import {
-  initialWorkspaceV2State,
-  selectAllGroups,
-  selectOrphanWorkspaces,
-  workspaceV2Reducer,
-} from './state/workspaceState'
+import { initialWorkspaceV2State, selectAllGroups, selectOrphanWorkspaces, workspaceV2Reducer } from './state/workspaceState'
 
 export interface AppProps {
   api?: ApiClient
@@ -395,6 +387,7 @@ export function App(props: AppProps): ReactNode {
 
   return (
     <BotForwardContext.Provider value={botForward.contextValue}>
+      <BootstrapRecoveryBar api={api} bootstrapRetry={bootstrapRetry} onRetryNow={retryBootstrap} onPaired={refreshGatewayInfo} onToast={showToast} />
       <div className={`app${state.sidebar ? '' : ' noside'}`}>
         <Sidebar
           devices={ws.devices}
