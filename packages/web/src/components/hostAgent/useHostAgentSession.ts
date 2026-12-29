@@ -238,6 +238,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       const hasCachedData = entriesRef.current.length > 0 || hostIdRef.current !== null
       if (!hasCachedData) setLoading(true)
       setErrorMsg(null)
+      const eagerBotSub = resolvedBotId !== undefined
+      if (eagerBotSub) subscribedRef.current = { conn: connection, deviceId, hostId: resolvedBotId }
       try {
         const [subRes, getRes, cronRes, triggerRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, reqScope, fromSeq),
@@ -247,7 +249,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
             Promise.resolve(null),
         ])
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) {
-          if (activeKeyRef.current !== reqKey) {
+          if (activeKeyRef.current !== reqKey && !eagerBotSub) {
             void connection.hostAgent.unsubscribe?.(deviceId, subRes.summary.hostId).catch(() => undefined)
           }
           return

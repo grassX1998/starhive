@@ -163,6 +163,7 @@ export class MeshUiHub {
       watches: new Map(),
       chats: new Set(),
       chatSubscriptionIds: new Map(),
+      bots: new Set(),
       truncatedExecs: new Set(),
       ...(authContext?.principal !== undefined ? { principal: authContext.principal } : {}),
       ...(authContext?.sessionKey !== undefined ? { sessionKey: authContext.sessionKey } : {}),
@@ -354,10 +355,7 @@ export class MeshUiHub {
   }
 
   botEvent(hostDeviceId: string, body: BrokerEvtBody<'bot.event'>): void {
-    for (const conn of this.connections) {
-      if (!hasBotV1(conn.features)) continue
-      this.sendEvent(conn, 'bot.event', { botId: body.botId, hostDeviceId, event: body.event })
-    }
+    this.subscriptions.botEvent(hostDeviceId, body)
   }
 
   botsChanged(body: UiEvtBody<'bots.changed'>): void {

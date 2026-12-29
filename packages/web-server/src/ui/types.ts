@@ -59,6 +59,7 @@ export interface UiConnection {
   watches: Map<string, WatchedFile>
   chats: Set<string>
   chatSubscriptionIds: Map<string, Set<string>>
+  bots: Set<string>
   truncatedExecs: Set<string>
   principal?: AuthPrincipal
   sessionKey?: string
