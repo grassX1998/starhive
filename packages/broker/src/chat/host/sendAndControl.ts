@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import {
   chatQueueEditBodySchema,
   chatSendBodySchema,
@@ -24,7 +26,7 @@ import type {
   SetModelRequest,
 } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { prepareImageAttachments } from '../images.js'
+import { prepareChatAttachments } from '../attachments.js'
 import {
   appendChatAnchor,
   computeMessageActions,
@@ -126,7 +128,11 @@ export class HostSendAndControlOps {
     }
     const rawAttachments = payload.attachments
     const attachments =
-      rawAttachments === undefined ? undefined : await prepareImageAttachments(rawAttachments)
+      rawAttachments === undefined
+        ? undefined
+        : await prepareChatAttachments(rawAttachments, {
+            deniedRoots: [resolve(this.ctx.root, 'state')],
+          })
     const outgoing: SendPayload = {
       ...payload,
       ...(attachments !== undefined && attachments.length > 0

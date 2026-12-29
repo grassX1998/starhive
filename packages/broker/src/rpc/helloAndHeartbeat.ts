@@ -125,6 +125,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'chat.lazy.v1',
       'chat.childEvents.v1',
       'chat.images.v1',
+      'chat.attachments.v1',
       'tasks.v1',
       'tasks.v2',
       'subtasks.v1',

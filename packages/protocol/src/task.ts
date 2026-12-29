@@ -12,6 +12,7 @@ import {
   chatModeSchema,
   validateChatEngineMode,
 } from './chatSchemas/primitives.js'
+import { validateChatSendBody } from './chatSchemas/rpcCore.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import {
   flowStagingDraftSchema,
@@ -123,6 +124,7 @@ export const taskInitialInputSchema = z
     mentions: z.array(chatMentionSchema).max(64).optional(),
   })
   .strict()
+  .superRefine(validateChatSendBody)
 
 export type TaskInitialInput = z.infer<typeof taskInitialInputSchema>
 

@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { base64DataSchema, filePathSchema, nonEmptyStringSchema, opaqueIdSchema } from '../common.js'
-import { MAX_CHAT_BLOB_CHUNK_BYTES, MAX_CHAT_IMAGES_PER_MESSAGE, MAX_CHAT_LIST_ITEMS, MAX_CHAT_TEXT_CHARS } from '../constants.js'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
+  MAX_CHAT_BLOB_CHUNK_BYTES,
+  MAX_CHAT_LIST_ITEMS,
+  MAX_CHAT_TEXT_CHARS,
+} from '../constants.js'
 import {
   chatApprovalDecisionSchema,
   chatApprovalRequestIdSchema,
@@ -64,7 +69,7 @@ export type ChatListResponse = z.infer<typeof chatListResponseSchema>
 export const chatSendBodyObjectSchema = z
   .object({
     chatId: chatIdSchema,
-    /** 可为空串，但此时必须至少带一张图片（纯图片消息）。 */
+    /** 可为空串，但此时必须至少带一个上传型附件（image 或 attachment）。 */
     text: z.string().max(MAX_CHAT_TEXT_CHARS),
     attachments: z.array(chatAttachmentSchema).max(32).optional(),
     clientProto: chatClientProtoSchema.optional(),
@@ -72,18 +77,25 @@ export const chatSendBodyObjectSchema = z
   .strict()
 
 export function validateChatSendBody(
-  body: { text: string; attachments?: ChatAttachment[] | undefined },
+  body: { text: string; attachments?: readonly ChatAttachment[] | undefined },
   ctx: z.RefinementCtx,
 ): void {
-  const images = body.attachments?.filter(attachment => attachment.kind === 'image').length ?? 0
-  if (body.text.length === 0 && images === 0) {
-    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  const uploaded =
+    body.attachments?.filter(
+      attachment => attachment.kind === 'image' || attachment.kind === 'attachment',
+    ).length ?? 0
+  if (body.text.length === 0 && uploaded === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['text'],
+      message: 'text must not be empty without uploaded attachments',
+    })
   }
-  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+  if (uploaded > MAX_CHAT_ATTACHMENTS_PER_MESSAGE) {
     ctx.addIssue({
       code: 'custom',
       path: ['attachments'],
-      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+      message: `at most ${MAX_CHAT_ATTACHMENTS_PER_MESSAGE} uploaded attachments per message`,
     })
   }
 }

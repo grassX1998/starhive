@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest'
 import {
   FS_CHUNK_BYTES,
   MAX_BASE64_CHUNK_CHARS,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   MAX_FS_WATCHES_PER_DEVICE,
   fsReadBodySchema,
   fsReadResponseSchema,
   fsWatchBodySchema,
   fsWriteBeginBodySchema,
+  uiFsWriteBeginBodySchema,
   parseBrokerFrame,
   parseBrokerResponse,
   parseUiFrame,
@@ -203,7 +205,7 @@ describe('fs 分块与上限', () => {
     expect(fsReadBodySchema.safeParse({ path: '/a' }).success).toBe(true)
   })
 
-  it('写入大小上限与空分块', () => {
+  it('写入大小上限与空分块（editor 8 MiB / attachment 25 MiB）', () => {
     expect(
       fsWriteBeginBodySchema.safeParse({
         path: '/a',
@@ -213,6 +215,47 @@ describe('fs 分块与上限', () => {
     ).toBe(true)
     expect(
       fsWriteBeginBodySchema.safeParse({
+        path: '/a',
+        baseSha256: null,
+        size: MAX_EDITABLE_FILE_BYTES + 1,
+      }).success,
+    ).toBe(false)
+    expect(
+      fsWriteBeginBodySchema.safeParse({
+        path: '/a',
+        baseSha256: null,
+        size: MAX_EDITABLE_FILE_BYTES + 1,
+        purpose: 'editor',
+      }).success,
+    ).toBe(false)
+    expect(
+      fsWriteBeginBodySchema.safeParse({
+        path: '~/.cache/starhive/chat-attachments/s1/big.pdf',
+        baseSha256: null,
+        size: MAX_CHAT_ATTACHMENT_BYTES,
+        purpose: 'attachment',
+      }).success,
+    ).toBe(true)
+    expect(
+      fsWriteBeginBodySchema.safeParse({
+        path: '~/.cache/starhive/chat-attachments/s1/huge.pdf',
+        baseSha256: null,
+        size: MAX_CHAT_ATTACHMENT_BYTES + 1,
+        purpose: 'attachment',
+      }).success,
+    ).toBe(false)
+    expect(
+      uiFsWriteBeginBodySchema.safeParse({
+        deviceId: 'dev-1',
+        path: '~/.cache/starhive/chat-attachments/s1/big.pdf',
+        baseSha256: null,
+        size: MAX_CHAT_ATTACHMENT_BYTES,
+        purpose: 'attachment',
+      }).success,
+    ).toBe(true)
+    expect(
+      uiFsWriteBeginBodySchema.safeParse({
+        deviceId: 'dev-1',
         path: '/a',
         baseSha256: null,
         size: MAX_EDITABLE_FILE_BYTES + 1,

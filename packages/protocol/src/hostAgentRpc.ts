@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { chatAttachmentSchema, type ChatAttachment } from './chatSchemas/primitives.js'
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
-import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
+import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE } from './constants.js'
 import {
   cronJobSchema,
   cronJobUpsertInputSchema,
@@ -137,7 +137,7 @@ export const hostAgentSendBodyObjectSchema = z
   .object({
     scope: hostAgentScopeSchema,
     text: z.string().max(32_000),
-    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_IMAGES_PER_MESSAGE).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
     /** 可选：引用/回复指定历史消息并显式关联目标 Task。 */
     replyTo: hostAgentReplyContextSchema.optional(),
     /** hostAgent.queue.v1：运行中发送策略；缺省保持旧语义（立即落 transcript 并串行排在当前轮之后）。 */
@@ -151,15 +151,20 @@ export function validateHostAgentSendBody(
   body: { text: string; attachments?: readonly ChatAttachment[] | undefined },
   ctx: z.RefinementCtx,
 ): void {
-  const images = body.attachments?.filter(a => a.kind === 'image').length ?? 0
-  if (body.text.trim().length === 0 && images === 0) {
-    ctx.addIssue({ code: 'custom', path: ['text'], message: 'text must not be empty without images' })
+  const uploaded =
+    body.attachments?.filter(a => a.kind === 'image' || a.kind === 'attachment').length ?? 0
+  if (body.text.trim().length === 0 && uploaded === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['text'],
+      message: 'text must not be empty without uploaded attachments',
+    })
   }
-  if (images > MAX_CHAT_IMAGES_PER_MESSAGE) {
+  if (uploaded > MAX_CHAT_ATTACHMENTS_PER_MESSAGE) {
     ctx.addIssue({
       code: 'custom',
       path: ['attachments'],
-      message: `at most ${MAX_CHAT_IMAGES_PER_MESSAGE} images per message`,
+      message: `at most ${MAX_CHAT_ATTACHMENTS_PER_MESSAGE} uploaded attachments per message`,
     })
   }
 }

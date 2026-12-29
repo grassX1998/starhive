@@ -11,6 +11,7 @@ import {
 import {
   FS_CHUNK_BYTES,
   MAX_BASE64_CHUNK_CHARS,
+  MAX_CHAT_ATTACHMENT_BYTES,
   MAX_EDITABLE_FILE_BYTES,
   MAX_FS_WATCHES_PER_DEVICE,
 } from './constants.js'
@@ -67,14 +68,42 @@ export const fsReadBodySchema = z
 
 export const fsReadResponseSchema = chunkedDataResponseSchema
 
-/** 新建的保存上传：baseSha256 为 null 表示新建文件。 */
-export const fsWriteBeginBodySchema = z
+/** fs.writeBegin 写入用途：editor 限 8 MiB，attachment 允许最高 25 MiB 且受目标缓存目录边界限制。 */
+export const FS_WRITE_PURPOSES = ['editor', 'attachment'] as const
+
+export const fsWritePurposeSchema = z.enum(FS_WRITE_PURPOSES)
+
+export type FsWritePurpose = z.infer<typeof fsWritePurposeSchema>
+
+/** 不含跨字段大小校验的对象形状，供 UI 侧追加 deviceId 后再套 validateFsWriteBeginBody。 */
+export const fsWriteBeginBodyObjectSchema = z
   .object({
     path: filePathSchema,
     baseSha256: sha256HexSchema.nullable(),
-    size: z.number().int().nonnegative().max(MAX_EDITABLE_FILE_BYTES),
+    size: z.number().int().nonnegative().max(MAX_CHAT_ATTACHMENT_BYTES),
+    purpose: fsWritePurposeSchema.optional(),
   })
   .strict()
+
+export function validateFsWriteBeginBody(
+  body: { size: number; purpose?: FsWritePurpose | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  const purpose = body.purpose ?? 'editor'
+  const limit = purpose === 'attachment' ? MAX_CHAT_ATTACHMENT_BYTES : MAX_EDITABLE_FILE_BYTES
+  if (body.size > limit) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['size'],
+      message: `size must not exceed ${limit} bytes for purpose ${purpose}`,
+    })
+  }
+}
+
+/** 新建的保存上传：baseSha256 为 null 表示新建文件。 */
+export const fsWriteBeginBodySchema = fsWriteBeginBodyObjectSchema.superRefine(
+  validateFsWriteBeginBody,
+)
 
 export const fsWriteBeginResponseSchema = z.object({ uploadId: opaqueIdSchema }).strict()
 
