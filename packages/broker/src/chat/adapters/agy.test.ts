@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { CHAT_ATTACHMENT_DIR } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { findLingeringPidsUnderDir } from '../../test-helpers.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { AdapterConfirmError } from '../contracts.js'
 import {
@@ -557,6 +558,14 @@ function runtimeFor(context: FakeContext, extra: Partial<EngineRuntime> = {}): E
   }
 }
 
+function createTrackedAgyAdapter(
+  options?: Parameters<typeof createAgyAdapter>[0],
+): EngineAdapter {
+  const adapter = createAgyAdapter(options)
+  adapters.push(adapter)
+  return adapter
+}
+
 async function startAdapter(
   context: FakeContext,
   options: {
@@ -568,8 +577,7 @@ async function startAdapter(
     adapterOptions?: Parameters<typeof createAgyAdapter>[0]
   } = {},
 ): Promise<EngineAdapter> {
-  const adapter = createAgyAdapter(options.adapterOptions)
-  adapters.push(adapter)
+  const adapter = createTrackedAgyAdapter(options.adapterOptions)
   await adapter.start({
     chatId: CHAT_ID,
     cwd: context.cwd,
@@ -634,9 +642,12 @@ afterEach(async () => {
   for (const adapter of adapters.splice(0)) {
     await adapter.close().catch(() => undefined)
   }
+  const lingering: number[] = []
   for (const dir of dirs.splice(0)) {
+    lingering.push(...findLingeringPidsUnderDir(dir))
     await rm(dir, { recursive: true, force: true })
   }
+  expect(lingering).toEqual([])
 })
 
 describe('agy 引擎适配器', () => {
@@ -1647,7 +1658,7 @@ describe('agy 引擎适配器', () => {
     await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
     await chmod(fakeBin, 0o755)
 
-    const adapter = createAgyAdapter()
+    const adapter = createTrackedAgyAdapter()
     const controller = new AbortController()
     const startPromise = adapter.start({
       chatId: 'agy-preclose',

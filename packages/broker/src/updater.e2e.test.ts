@@ -485,6 +485,8 @@ describe('broker updater (real launcher + real broker processes)', () => {
         launcher = null
         await disposeTmuxServer(tmuxSocket)
         await gateway.stop()
+        await cleanupRootProcesses(root)
+        expect(findLingeringRootPids(root)).toEqual([])
         rmSync(root, { recursive: true, force: true })
       }
     },

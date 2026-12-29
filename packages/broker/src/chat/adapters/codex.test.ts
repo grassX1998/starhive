@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/protocol'
 
+import { findLingeringPidsUnderDir } from '../../test-helpers.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
 import { CodexInteractionStore } from './codex/interactions.js'
@@ -584,14 +585,21 @@ function runtimeFor(context: FakeContext): EngineRuntime {
   }
 }
 
+function createTrackedCodexAdapter(
+  options?: Parameters<typeof createCodexAdapter>[0],
+): EngineAdapter {
+  const adapter = createCodexAdapter(options)
+  adapters.push(adapter)
+  return adapter
+}
+
 async function startAdapter(
   context: FakeContext,
   mode: ChatMode,
   resumeId?: string,
   options?: Parameters<typeof createCodexAdapter>[0],
 ): Promise<EngineAdapter> {
-  const adapter = createCodexAdapter(options)
-  adapters.push(adapter)
+  const adapter = createTrackedCodexAdapter(options)
   await adapter.start({
     chatId: CHAT_ID,
     cwd: context.cwd,
@@ -640,9 +648,12 @@ afterEach(async () => {
   for (const adapter of adapters.splice(0)) {
     await adapter.close().catch(() => undefined)
   }
+  const lingering: number[] = []
   for (const dir of dirs.splice(0)) {
+    lingering.push(...findLingeringPidsUnderDir(dir))
     await rm(dir, { recursive: true, force: true })
   }
+  expect(lingering).toEqual([])
 })
 
 describe('codex 引擎适配器', () => {
@@ -1546,40 +1557,37 @@ describe('codex 引擎适配器', () => {
 
   it('start() 前置异步阶段被 close() 中止时，绝不继续 spawn 孤儿子进程', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'starhive-codex-preclose-'))
+    dirs.push(dir)
     const marker = join(dir, 'spawned.txt')
     const fakeBin = join(dir, 'fake-codex.sh')
     await writeFile(fakeBin, `#!/bin/sh\necho spawned > "${marker}"\nsleep 30\n`, 'utf8')
     await chmod(fakeBin, 0o755)
-    try {
-      const adapter = createCodexAdapter()
-      const controller = new AbortController()
-      const startPromise = adapter.start({
-        chatId: 'codex-preclose',
-        cwd: dir,
-        mode: 'full-access',
-        runtime: {
-          engine: 'codex',
-          version: '0.162.1',
-          binPath: fakeBin,
-          configDir: dir,
-          configRev: 1,
-          model: 'gpt-5',
-          env: {},
-        },
-        signal: controller.signal,
-      })
-      await adapter.close()
-      await expect(startPromise).rejects.toThrow(/closed|aborted/i)
-      await new Promise(resolve => setTimeout(resolve, 60))
-      await expect(readFile(marker, 'utf8')).rejects.toThrow()
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+    const adapter = createTrackedCodexAdapter()
+    const controller = new AbortController()
+    const startPromise = adapter.start({
+      chatId: 'codex-preclose',
+      cwd: dir,
+      mode: 'full-access',
+      runtime: {
+        engine: 'codex',
+        version: '0.162.1',
+        binPath: fakeBin,
+        configDir: dir,
+        configRev: 1,
+        model: 'gpt-5',
+        env: {},
+      },
+      signal: controller.signal,
+    })
+    await adapter.close()
+    await expect(startPromise).rejects.toThrow(/closed|aborted/i)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await expect(readFile(marker, 'utf8')).rejects.toThrow()
   })
 
   it('STARHIVE_TASK_MODE 下向 thread/start 注入 developerInstructions（非 PR 交付模式不注入）', async () => {
     const context = await newFakeContext()
-    const adapter = createCodexAdapter()
+    const adapter = createTrackedCodexAdapter()
     const controller = new AbortController()
     await adapter.start({
       chatId: 'codex-task-brief',

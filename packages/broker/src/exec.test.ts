@@ -21,6 +21,7 @@ interface Harness {
 
 const managers: ExecManager[] = []
 const roots: string[] = []
+const trackedPgids: number[] = []
 
 function createHarness(maxOutputBytes?: number): Harness {
   const outputs: BrokerEvtBody<'exec.output'>[] = []
@@ -56,8 +57,20 @@ async function newRoot(): Promise<string> {
 }
 
 afterEach(async () => {
-  for (const manager of managers.splice(0)) manager.killAll('killed')
+  const activeManagers = managers.splice(0)
+  for (const manager of activeManagers) manager.killAll('killed')
+  if (activeManagers.length > 0) {
+    await waitFor(
+      () => activeManagers.every(manager => manager.activeCount() === 0),
+      2_000,
+      'exec managers drained',
+    ).catch(() => undefined)
+  }
+  const remainingActive = activeManagers.reduce((sum, manager) => sum + manager.activeCount(), 0)
+  const alivePgids = trackedPgids.splice(0).filter(pgid => isProcessGroupAlive(pgid))
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
+  expect(remainingActive).toBe(0)
+  expect(alivePgids).toEqual([])
 })
 
 describe('ExecManager', () => {
@@ -92,6 +105,7 @@ describe('ExecManager', () => {
       4_000,
       'exec pgid',
     )
+    trackedPgids.push(pgid)
 
     const exit = await harness.waitExit(5_000)
     expect(exit.reason).toBe('timeout')
