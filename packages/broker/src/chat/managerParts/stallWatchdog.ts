@@ -4,7 +4,7 @@ import type { ChatStallLevel, ChatStreamEvent, ChatSummary, TaskIntent } from '@
 
 import type { Logger } from '../../log.js'
 import { chatPaths, listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../log.js'
-import type { ReconstructedChat } from '../storage/state-reducer.js'
+import { countRunningTasks, type ReconstructedChat } from '../storage/state-reducer.js'
 import type {
   ChatActivitySnapshot,
   ChatRuntime,
@@ -21,9 +21,21 @@ export const DEFAULT_STALL_THRESHOLDS: StallThresholdConfig = {
   withToolCriticalMs: 20 * 60_000,
 }
 
+/** `agy` 含活跃子代理/后台任务或 Orchestrator 模型会话的放宽静默阈值，减少长程执行误报。 */
+export const AGY_LONG_RUNNING_STALL_THRESHOLDS: StallThresholdConfig = {
+  noToolWarnMs: 12 * 60_000,
+  noToolCriticalMs: 30 * 60_000,
+  withToolWarnMs: 15 * 60_000,
+  withToolCriticalMs: 45 * 60_000,
+}
+
+export function isAgyOrchestratorModel(modelId: string | undefined): boolean {
+  return typeof modelId === 'string' && modelId.trim().toLowerCase().startsWith('gemini-pro-orchestrator')
+}
+
 const ACTIVE_TOOL_SUMMARY_MAX_CHARS = 200
 const SUBSTANTIVE_ACTIVITY_TYPES = new Set<ChatStreamEvent['type']>([
-  'text_delta', 'reasoning_delta', 'tool_call', 'message', 'usage',
+  'text_delta', 'reasoning_delta', 'tool_call', 'tool_output', 'message', 'usage',
   'todo', 'file_diff', 'approval_req', 'approval_res', 'question_req', 'question_res',
 ])
 
@@ -185,7 +197,9 @@ export function isReadonlyStallProbeAllowed(meta: {
 
 export interface StallWatchdogInspectResult {
   meta: ChatMeta
-  state: Pick<ReconstructedChat, 'turnState' | 'pending' | 'questions' | 'runningTools' | 'lastSeq'>
+  state: Pick<ReconstructedChat, 'turnState' | 'pending' | 'questions' | 'runningTools' | 'lastSeq'> & {
+    model?: ReconstructedChat['model']
+  }
 }
 
 export interface StallWatchdogDeps {
@@ -286,7 +300,14 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         [...state.runningTools.values()].map(t => formatToolLabel(t.name, t.summary)).join(', '),
       )
     }
-    const thresholds: StallThresholdConfig = { ...DEFAULT_STALL_THRESHOLDS, ...deps.options?.resolveThresholds?.(meta) }
+    const bgCounts = countRunningTasks(state.runningTools, state.turnState)
+    const isAgyLongRunning =
+      meta.engine === 'agy' &&
+      (bgCounts.runningSubagents > 0 ||
+        bgCounts.runningBgTasks > 0 ||
+        isAgyOrchestratorModel(state.model?.model))
+    const baseThresholds = isAgyLongRunning ? AGY_LONG_RUNNING_STALL_THRESHOLDS : DEFAULT_STALL_THRESHOLDS
+    const thresholds: StallThresholdConfig = { ...baseThresholds, ...deps.options?.resolveThresholds?.(meta) }
     const warnMs = hasRunningTools ? thresholds.withToolWarnMs : thresholds.noToolWarnMs
     const criticalMs = hasRunningTools ? thresholds.withToolCriticalMs : thresholds.noToolCriticalMs
     const silentMs = Math.max(0, nowMs - runtime.lastActivityAtMs)

@@ -27,7 +27,7 @@ export function isTopLevelWakeupToolUpdate(
   if (rawId.length === 0) return false
   if (parseAgyChildToolCallId(rawId, sessionId) !== undefined) return false
   const id = rawId.slice(0, 128)
-  if (tools.isTrackedSubagent(id)) return false
+  if (tools.isTrackedSubagent(id) || tools.isTrackedBgTask(id)) return false
   if (update.sessionUpdate === 'tool_call') return true
   return toolStatus(update.status) === 'running'
 }

@@ -1,7 +1,12 @@
 import type { ChatStreamEvent } from './events.js'
 import type { ChatTurnState } from './primitives.js'
 
-const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
+export const EXPLICIT_BG_TOOL_NAMES = new Set([
+  'schedule',
+  'monitor',
+  'croncreate',
+  'run_workflow',
+])
 
 export const INTERACTIVE_QUESTION_TOOL_NAMES = new Set([
   'ask_question',
@@ -69,9 +74,29 @@ export function isSubagentToolCall(event: ChatToolCallEvent): boolean {
   return SUBAGENT_TOOL_NAMES.has(lower)
 }
 
+const BG_OUTPUT_MARKER_RE =
+  /running as a background task|running in the background|已转入后台运行/i
+
+function parseToolInputRecord(raw: string | undefined): Record<string, unknown> | null {
+  if (raw === undefined || raw.length === 0) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
 export function isExplicitBgToolCall(event: ChatToolCallEvent): boolean {
   const lower = event.name.toLowerCase()
   if (EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
+  if (lower === 'swarm') {
+    const record = parseToolInputRecord(event.input)
+    const action = typeof record?.['action'] === 'string' ? record['action'].toLowerCase() : undefined
+    return action === undefined || action === 'add'
+  }
+  if (event.output !== undefined && BG_OUTPUT_MARKER_RE.test(event.output)) return true
   const raw = event.input
   if (raw === undefined || raw.length === 0) return false
   if (
@@ -81,18 +106,13 @@ export function isExplicitBgToolCall(event: ChatToolCallEvent): boolean {
   ) {
     return false
   }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
-    const record = parsed as Record<string, unknown>
-    return (
-      record['run_in_background'] === true ||
-      record['IsDaemon'] === true ||
-      record['background'] === true
-    )
-  } catch {
-    return false
-  }
+  const record = parseToolInputRecord(raw)
+  if (record === null) return false
+  return (
+    record['run_in_background'] === true ||
+    record['IsDaemon'] === true ||
+    record['background'] === true
+  )
 }
 
 /**

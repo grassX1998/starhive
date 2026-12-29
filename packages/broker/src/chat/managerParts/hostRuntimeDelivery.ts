@@ -438,7 +438,16 @@ async function restartIdleHost(
   if (meta === null || meta.closedAt !== undefined) return false
   const stateRes = (await deps.requestHost(runtime, 'state', {})) as { summary?: ChatSummary; runningTools?: number }
   const summary = stateRes?.summary
-  if (summary === undefined || summary.turnState === 'running' || summary.pendingApprovals > 0 || (stateRes.runningTools ?? 0) > 0) return false
+  if (
+    summary === undefined ||
+    summary.turnState === 'running' ||
+    summary.pendingApprovals > 0 ||
+    (stateRes.runningTools ?? 0) > 0 ||
+    (summary.runningSubagents ?? 0) > 0 ||
+    (summary.runningBgTasks ?? 0) > 0
+  ) {
+    return false
+  }
   if (markVersionRecycleAttempted) runtime.recycleAttempted = true
   runtime.configRecyclePending = false
   logger.info(reasonLabel)

@@ -368,6 +368,26 @@ export class AgySubagentTracker {
     }
   }
 
+  /** 手动停止单个运行中的追踪子代理（发终态 tool_call 并清理轮询）。 */
+  stopTracked(
+    req: { toolId: string; childRef?: string },
+    cb?: AgySubagentEmitCallbacks,
+  ): boolean {
+    const emitCb = cb ?? this.pollCallbacks
+    const direct = this.byToolId.get(req.toolId)
+    const byRefId = req.childRef !== undefined ? this.toolIdByChildId.get(req.childRef) : undefined
+    const target = direct ?? (byRefId !== undefined ? this.byToolId.get(byRefId) : undefined)
+    if (target === undefined || target.status !== 'running') return false
+    if (emitCb !== null) {
+      this.finishRecord(target, 'failed', '子代理已停止', emitCb)
+    } else {
+      target.status = 'failed'
+      if (target.childRef !== undefined) this.activeChildTools.delete(target.childRef)
+      this.maybeStopPolling()
+    }
+    return true
+  }
+
   /** 引擎进程退出时把所有仍在运行中的子代理统一收尾为 `failed` 并停止轮询。 */
   failAllRunning(
     redact: (text: string) => string,

@@ -4,7 +4,10 @@ import type { AdapterEvent } from '../../contracts.js'
 import { isRecord, safeJson, stringField, truncate } from '../shared/parse.js'
 import {
   SUMMARY_LIMIT,
+  extractAgyBgTaskId,
   extractAgySubagentRef,
+  isAgyAsyncBgLaunch,
+  type ToolPresentation,
   type ToolState,
 } from './helpers.js'
 import {
@@ -32,9 +35,25 @@ export interface AgyToolUpdateCallbacks {
   emit: (event: AdapterEvent) => void
 }
 
-/** 跟踪 Antigravity ACP `tool_call` / `tool_call_update` 状态、子代理隔离与输出映射。 */
+interface AgyBgTaskRecord {
+  toolId: string
+  name: string
+  summary: string
+  kind?: string
+  detail?: ChatToolDetail
+  input?: string
+  bgTaskId?: string
+  swarmName?: string
+  startedAt: number
+}
+
+const BG_TASK_TERMINAL_STATUS_RE = /\b(?:exited|completed|finished|terminated|stopped|cancelled|canceled|failed)\b/i
+const BG_TASK_STILL_RUNNING_RE = /\b(?:running|in_progress|active|pending)\b/i
+
+/** 跟踪 Antigravity ACP `tool_call` / `tool_call_update` 状态、子代理隔离与后台原语生命周期。 */
 export class AgyToolTracker {
   private readonly tools = new Map<string, ToolState>()
+  private readonly bgTasks = new Map<string, AgyBgTaskRecord>()
   private readonly subagents: AgySubagentTracker
 
   constructor(subagentOptions?: number | AgySubagentTrackerOptions) {
@@ -49,9 +68,47 @@ export class AgyToolTracker {
     return this.subagents.isTracked(toolId)
   }
 
+  isTrackedBgTask(toolId: string): boolean {
+    return this.bgTasks.has(toolId)
+  }
+
   hasActiveTopLevelTool(): boolean {
     for (const state of this.tools.values()) {
       if (state.parentId === undefined) return true
+    }
+    return false
+  }
+
+  /** 手动停止单个受跟踪的活跃子代理、后台原语或运行中顶层工具（用于 chat.stopTask 兜底解卡）。 */
+  stopTrackedTask(
+    req: { toolId: string; childRef?: string },
+    cb: Pick<AgyToolUpdateCallbacks, 'sessionId' | 'redact' | 'redactDetail' | 'emit'>,
+  ): boolean {
+    if (this.subagents.stopTracked(req, cb)) {
+      this.tools.delete(req.toolId)
+      return true
+    }
+    const bg = this.bgTasks.get(req.toolId)
+    if (bg !== undefined) {
+      this.settleBgTask(bg, 'failed', '后台任务已停止', cb)
+      return true
+    }
+    const active = this.tools.get(req.toolId)
+    if (active !== undefined && active.parentId === undefined && active.reported === 'running') {
+      const presentation = toolPresentation(active, undefined, undefined)
+      this.tools.delete(req.toolId)
+      cb.emit({
+        type: 'tool_call',
+        id: req.toolId,
+        name: truncate(active.name, 128),
+        status: 'failed',
+        summary: cb.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
+        output: '后台任务已停止',
+        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+        ...(presentation.detail !== undefined ? { detail: cb.redactDetail(presentation.detail) } : {}),
+        durationMs: Math.max(0, Date.now() - active.startedAt),
+      })
+      return true
     }
     return false
   }
@@ -224,6 +281,15 @@ export class AgyToolTracker {
       }
     }
 
+    if (parentId === undefined && status === 'succeeded') {
+      this.maybeSettleBgTasksFromControlTool(state, rawInput, output, cb)
+      if (isAgyAsyncBgLaunch(state, update.rawOutput, output)) {
+        this.registerBgTask(id, state, presentation, inputText, update.rawOutput, output, cb)
+        this.tools.delete(id)
+        return
+      }
+    }
+
     const durationMs =
       status === 'succeeded' || status === 'failed'
         ? Math.max(0, Date.now() - state.startedAt)
@@ -252,6 +318,115 @@ export class AgyToolTracker {
     if (status === 'succeeded' || status === 'failed') this.tools.delete(id)
   }
 
+  private registerBgTask(
+    toolId: string,
+    state: ToolState,
+    presentation: ToolPresentation,
+    inputText: string | undefined,
+    rawOutput: unknown,
+    output: string | undefined,
+    cb: AgyToolUpdateCallbacks,
+  ): void {
+    const bgTaskId = extractAgyBgTaskId(rawOutput, output)
+    const swarmName =
+      state.name.toLowerCase() === 'swarm' ? stringField(state.rawInput.name) : undefined
+    const record: AgyBgTaskRecord = {
+      toolId,
+      name: state.name,
+      summary: presentation.summary,
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+      ...(inputText !== undefined ? { input: inputText } : {}),
+      ...(bgTaskId !== undefined ? { bgTaskId } : {}),
+      ...(swarmName !== undefined ? { swarmName } : {}),
+      startedAt: state.startedAt,
+    }
+    this.bgTasks.set(toolId, record)
+    const bgOutput =
+      output !== undefined && output.trim().length > 0
+        ? output.includes('running in the background') ||
+          output.includes('running as a background task') ||
+          output.includes('已转入后台运行')
+          ? output
+          : `${output}\n已转入后台运行`
+        : '已转入后台运行'
+    cb.emit({
+      type: 'tool_call',
+      id: toolId,
+      name: truncate(state.name, 128),
+      status: 'running',
+      summary: cb.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
+      ...(inputText !== undefined ? { input: inputText } : {}),
+      output: cb.redact(bgOutput),
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: cb.redactDetail(presentation.detail) } : {}),
+    })
+  }
+
+  private maybeSettleBgTasksFromControlTool(
+    state: ToolState,
+    rawInput: Record<string, unknown>,
+    output: string | undefined,
+    cb: AgyToolUpdateCallbacks,
+  ): void {
+    if (this.bgTasks.size === 0) return
+    const lower = state.name.toLowerCase()
+    if (lower === 'manage_task') {
+      const action = (stringField(rawInput.Action) ?? stringField(rawInput.action) ?? '').toLowerCase()
+      const taskId = stringField(rawInput.TaskId) ?? stringField(rawInput.taskId)
+      if (taskId === undefined) return
+      const target = [...this.bgTasks.values()].find(
+        item => item.bgTaskId === taskId || item.toolId === taskId,
+      )
+      if (target === undefined) return
+      if (action === 'kill') {
+        this.settleBgTask(target, 'cancelled', '后台任务已停止', cb)
+      } else if (
+        action === 'status' &&
+        output !== undefined &&
+        BG_TASK_TERMINAL_STATUS_RE.test(output) &&
+        !BG_TASK_STILL_RUNNING_RE.test(output)
+      ) {
+        const failed = /\bfailed\b/i.test(output)
+        this.settleBgTask(target, failed ? 'failed' : 'succeeded', output, cb)
+      }
+      return
+    }
+    if (lower === 'swarm') {
+      const action = (stringField(rawInput.action) ?? '').toLowerCase()
+      if (action !== 'kill') return
+      const targetName = stringField(rawInput.name)
+      if (targetName === undefined) return
+      for (const item of [...this.bgTasks.values()]) {
+        if (item.name.toLowerCase() !== 'swarm') continue
+        if (targetName === 'all' || item.swarmName === targetName) {
+          this.settleBgTask(item, 'cancelled', '协作代理已终止', cb)
+        }
+      }
+    }
+  }
+
+  private settleBgTask(
+    record: AgyBgTaskRecord,
+    status: 'succeeded' | 'failed' | 'cancelled',
+    output: string | undefined,
+    cb: Pick<AgyToolUpdateCallbacks, 'redact' | 'redactDetail' | 'emit'>,
+  ): void {
+    this.bgTasks.delete(record.toolId)
+    cb.emit({
+      type: 'tool_call',
+      id: record.toolId,
+      name: truncate(record.name, 128),
+      status,
+      summary: cb.redact(truncate(record.summary, SUMMARY_LIMIT)),
+      ...(record.input !== undefined ? { input: record.input } : {}),
+      ...(output !== undefined && output.length > 0 ? { output: cb.redact(output) } : {}),
+      ...(record.kind !== undefined ? { kind: record.kind } : {}),
+      ...(record.detail !== undefined ? { detail: cb.redactDetail(record.detail) } : {}),
+      durationMs: Math.max(0, Date.now() - record.startedAt),
+    })
+  }
+
   failAllRunning(
     redact: (text: string) => string,
     redactDetail: (detail: ChatToolDetail) => ChatToolDetail,
@@ -276,6 +451,12 @@ export class AgyToolTracker {
       })
     }
     this.tools.clear()
+    for (const record of [...this.bgTasks.values()]) {
+      if (failedIds.has(record.toolId)) continue
+      failedIds.add(record.toolId)
+      this.settleBgTask(record, 'failed', '引擎已退出，任务未完成', { redact, redactDetail, emit })
+    }
+    this.bgTasks.clear()
     this.subagents.failAllRunning(redact, redactDetail, event => {
       if (event.type === 'tool_call' && failedIds.has(event.id)) return
       emit(event)

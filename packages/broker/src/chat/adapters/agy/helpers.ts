@@ -35,6 +35,8 @@ export const REQUEST_TIMEOUT_MS = 30_000
 /** `session/new` / `session/resume` 涉及上游鉴权、模型目录拉取与 MCP 启动，给予更宽裕超时。 */
 export const SESSION_INIT_TIMEOUT_MS = 90_000
 export const INTERRUPT_TIMEOUT_MS = 10_000
+/** 分级中断第二阶段硬超时（毫秒）：避免多子代理慢清理略超 10s 即强杀整个 agy acp 进程。 */
+export const INTERRUPT_HARD_TIMEOUT_MS = 20_000
 export const CLOSE_GRACE_MS = 2_000
 export const SIGTERM_GRACE_MS = 1_000
 export const STDERR_TAIL_CHARS = 4_096
@@ -71,6 +73,7 @@ export const AGY_FEATURES = [
   'mcpStatus',
   'subagents',
   'childHistory',
+  'stopTask',
   'export',
 ] as const
 export const QUEUE_PREVIEW_LIMIT = 500
@@ -453,4 +456,122 @@ export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknow
   prompt.push(...(await readImageBlocks(attachments)))
   if (prompt.length === 0) throw new Error('agy prompt is empty')
   return prompt
+}
+
+const AGY_BG_OUTPUT_RE =
+  /running in the background|running as a background task|command is still running|backgrounded|已转入后台运行/i
+const AGY_BG_TASK_ID_RE = /(?:TaskId|task_id|taskId)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{2,128})/i
+
+function truncateText(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, Math.max(1, limit - 1))}…` : text
+}
+
+/** 识别 agy 长程后台原语（run_workflow / swarm / schedule）的展示文案与类别。 */
+export function bgPrimitivePresentation(state: ToolState): ToolPresentation | null {
+  const lower = state.name.toLowerCase()
+  const input = state.rawInput
+  if (lower === 'run_workflow') {
+    const desc =
+      stringField(input.Description) ??
+      stringField(input.description) ??
+      stringField(input.ScriptPath) ??
+      (state.title.length > 0 ? state.title : '后台工作流')
+    return { summary: truncateText(`运行工作流 ${desc}`, SUMMARY_LIMIT), kind: 'workflow' }
+  }
+  if (lower === 'swarm') {
+    const action = (stringField(input.action) ?? '').toLowerCase()
+    const name = stringField(input.name) ?? stringField(input.title)
+    if (action === 'add') {
+      return {
+        summary: truncateText(name !== undefined ? `启动协作代理 ${name}` : '启动协作代理', SUMMARY_LIMIT),
+        kind: 'swarm',
+      }
+    }
+    if (action === 'kill') {
+      return {
+        summary: truncateText(name !== undefined ? `终止协作代理 ${name}` : '终止协作代理', SUMMARY_LIMIT),
+        kind: 'swarm',
+      }
+    }
+    return {
+      summary: truncateText(state.title.length > 0 ? state.title : `协作群组 ${action || 'swarm'}`, SUMMARY_LIMIT),
+      kind: 'swarm',
+    }
+  }
+  if (lower === 'schedule') {
+    const cron = stringField(input.CronExpression) ?? stringField(input.cronExpression)
+    const duration =
+      typeof input.DurationSeconds === 'number' && Number.isFinite(input.DurationSeconds)
+        ? `${input.DurationSeconds}s`
+        : undefined
+    const prompt = stringField(input.Prompt) ?? stringField(input.prompt)
+    const desc = cron ?? duration ?? prompt ?? (state.title.length > 0 ? state.title : '定时任务')
+    return { summary: truncateText(`定时任务 ${desc}`, SUMMARY_LIMIT), kind: 'schedule' }
+  }
+  return null
+}
+
+/** 提取 agy 后台原语（run_command / run_workflow / schedule）返回的后台 TaskId。 */
+export function extractAgyBgTaskId(rawOutput: unknown, output: string | undefined): string | undefined {
+  if (isRecord(rawOutput)) {
+    const direct =
+      stringField(rawOutput.taskId) ??
+      stringField(rawOutput.task_id) ??
+      stringField(rawOutput.TaskId) ??
+      stringField(rawOutput.id)
+    if (direct !== undefined && /^[A-Za-z0-9_.:-]{2,128}$/.test(direct)) return direct
+  }
+  if (output !== undefined && output.length > 0) {
+    const match = AGY_BG_TASK_ID_RE.exec(output)
+    if (match?.[1] !== undefined) return match[1]
+  }
+  return undefined
+}
+
+/**
+ * 判定 ACP `completed` 工具调用是否为仍在后台持续运行的 agy 异步原语：
+ * - `schedule`：定时器/Cron 启动即返回；
+ * - `swarm`（`action: 'add'`）：派发后台协作 worker 即返回；
+ * - `run_workflow`：未设/0 `WaitMsBeforeAsync` 或输出显式标明转入后台；
+ * - `run_command`：`IsDaemon`/`run_in_background`/`background` 或超 `WaitMsBeforeAsync` 转后台（无 exit_code 且含后台标记/taskId）。
+ */
+export function isAgyAsyncBgLaunch(
+  state: ToolState,
+  rawOutput: unknown,
+  output: string | undefined,
+): boolean {
+  const lower = state.name.toLowerCase()
+  const input = state.rawInput
+  const rec = isRecord(rawOutput) ? rawOutput : undefined
+  const hasExitCode = rec !== undefined && typeof rec.exit_code === 'number'
+  const rawBgFlag =
+    rec !== undefined &&
+    (rec.background === true ||
+      rec.is_background === true ||
+      rec.running === true ||
+      rec.status === 'running')
+  const hasBgOutput = output !== undefined && AGY_BG_OUTPUT_RE.test(output)
+  const bgTaskId = extractAgyBgTaskId(rawOutput, output)
+
+  if (lower === 'schedule') return true
+  if (lower === 'swarm') {
+    const action = (stringField(input.action) ?? '').toLowerCase()
+    return action === 'add'
+  }
+  if (lower === 'run_workflow') {
+    if (rawBgFlag || hasBgOutput || bgTaskId !== undefined) return true
+    const waitMs =
+      typeof input.WaitMsBeforeAsync === 'number' && Number.isFinite(input.WaitMsBeforeAsync)
+        ? input.WaitMsBeforeAsync
+        : 0
+    return waitMs <= 0
+  }
+  if (lower === 'run_command' || state.kind === 'execute') {
+    if (input.IsDaemon === true || input.run_in_background === true || input.background === true) {
+      return !hasExitCode
+    }
+    if (hasExitCode) return false
+    return rawBgFlag || hasBgOutput || bgTaskId !== undefined
+  }
+  return false
 }
