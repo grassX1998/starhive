@@ -2,6 +2,8 @@ import { executeBotFlowTool, type BotFlowToolName } from '../flow/botFlowTools.j
 import type { HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
+const OPEN_OBJECT_SCHEMA = { type: 'object', additionalProperties: true } as const
+
 /**
  * 构建统一的 Unified Flow 控制面 LLM 工具集（替代旧版 5 个 `*_cron` 工具）：
  * - 只读 / 零副作用工具（事件轮次可用）：`list_flows`、`get_flow`、`list_flow_runs`、`draft_flow`；
@@ -97,13 +99,13 @@ export function buildFlowControlTools(
           name: { type: 'string' },
           description: { type: 'string' },
           enabled: { type: 'boolean' },
-          trigger: { type: 'object' },
-          preflight: { type: 'object' },
-          inputGuard: { type: 'object' },
-          steps: { type: 'array', items: { type: 'object' } },
-          approvalPolicy: { type: 'object' },
-          attentionGate: { type: 'object' },
-          guardrails: { type: 'object' },
+          trigger: OPEN_OBJECT_SCHEMA,
+          preflight: OPEN_OBJECT_SCHEMA,
+          inputGuard: OPEN_OBJECT_SCHEMA,
+          steps: { type: 'array', items: OPEN_OBJECT_SCHEMA },
+          approvalPolicy: OPEN_OBJECT_SCHEMA,
+          attentionGate: OPEN_OBJECT_SCHEMA,
+          guardrails: OPEN_OBJECT_SCHEMA,
           ...crossBotProp,
         },
       },
@@ -122,13 +124,13 @@ export function buildFlowControlTools(
           name: { type: 'string' },
           description: { type: 'string' },
           enabled: { type: 'boolean' },
-          trigger: { type: 'object' },
-          preflight: { type: 'object' },
-          inputGuard: { type: 'object' },
-          steps: { type: 'array', items: { type: 'object' } },
-          approvalPolicy: { type: 'object' },
-          attentionGate: { type: 'object' },
-          guardrails: { type: 'object' },
+          trigger: OPEN_OBJECT_SCHEMA,
+          preflight: OPEN_OBJECT_SCHEMA,
+          inputGuard: OPEN_OBJECT_SCHEMA,
+          steps: { type: 'array', items: OPEN_OBJECT_SCHEMA },
+          approvalPolicy: OPEN_OBJECT_SCHEMA,
+          attentionGate: OPEN_OBJECT_SCHEMA,
+          guardrails: OPEN_OBJECT_SCHEMA,
           ...crossBotWriteProp,
         },
       },

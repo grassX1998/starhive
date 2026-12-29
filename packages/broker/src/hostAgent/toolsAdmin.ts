@@ -156,7 +156,7 @@ export function buildAdminControlTools(
           authType: { type: 'string', enum: ['ssh', 'token'] },
           tokenSecretId: { type: 'string' },
           enabled: { type: 'boolean' },
-          defaultEngines: { type: 'object', description: 'engine->bool' },
+          defaultEngines: { type: 'object', additionalProperties: { type: 'boolean' }, description: 'engine->bool' },
           autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080, 0/null off' },
           syncNow: { type: 'boolean' },
         },
