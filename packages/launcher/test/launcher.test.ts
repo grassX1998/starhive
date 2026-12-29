@@ -13,16 +13,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { readTxn, stateDir, type TxnPhase } from '../src/txn'
 import {
   BEHAVIOR,
+  cleanupRootProcesses,
   countEvents,
   ensureBuild,
+  findLingeringRootPids,
   firstEvent,
   isAlive,
-  killLingering,
   logHas,
   makeRoot,
   readEvents,
   readUpdateLog,
-  removeRoot,
   setCurrent,
   sleep,
   startLauncher,
@@ -97,19 +97,32 @@ afterEach(async () => {
   }
   handles = []
   for (const child of extras) {
+    const pid = child.pid
+    if (typeof pid !== 'number' || pid <= 0) continue
+    if (process.platform !== 'win32') {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {
+        // 非进程组长或已退出时回退单进程信号
+      }
+    }
     try {
-      process.kill(pidOf(child), 'SIGKILL')
+      process.kill(pid, 'SIGKILL')
     } catch {
       // already gone
     }
+    const deadline = Date.now() + 1_000
+    while (isAlive(pid) && Date.now() < deadline) await sleep(20)
   }
   extras = []
-  killLingering(root)
-  removeRoot(root)
+  await cleanupRootProcesses(root)
+  const lingering = findLingeringRootPids(root)
+  rmSync(root, { recursive: true, force: true })
   while (fakeBins.length > 0) {
     const dir = fakeBins.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
   }
+  expect(lingering).toEqual([])
 })
 
 afterAll(() => {

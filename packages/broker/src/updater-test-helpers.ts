@@ -270,24 +270,29 @@ export function startLauncher(root: string, options: LauncherOptions = {}): Laun
     stderr: () => stderr,
     async stop() {
       if (proc.exitCode === null && proc.signalCode === null) {
-        proc.kill('SIGTERM')
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(() => {
-            proc.kill('SIGKILL')
-            resolve()
-          }, 2_000)
-          proc.once('exit', () => {
-            clearTimeout(timer)
-            resolve()
-          })
+        const exitPromise = new Promise<void>(resolve => {
+          proc.once('exit', () => resolve())
         })
+        proc.kill('SIGTERM')
+        const exitedGracefully = await Promise.race([
+          exitPromise.then(() => true),
+          new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2_000)),
+        ])
+        if (!exitedGracefully && proc.exitCode === null && proc.signalCode === null) {
+          proc.kill('SIGKILL')
+          await Promise.race([
+            exitPromise,
+            new Promise<void>(resolve => setTimeout(resolve, 2_000)),
+          ])
+        }
       }
-      killLingering(root)
+      await cleanupRootProcesses(root)
     },
   }
 }
 
 function isAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return true
@@ -296,38 +301,120 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** 清理 launcher SIGKILL 后遗留的 broker 子进程（只杀本 root 下的 main.mjs）。 */
-export function killLingering(root: string): void {
-  const pids = new Set<number>()
+function isPathWithinRoot(candidate: string, resolvedRoot: string, prefix: string): boolean {
+  const normalized = path.resolve(candidate)
+  return normalized === resolvedRoot || normalized.startsWith(prefix)
+}
+
+function isPidUnderRootLinux(pid: number, resolvedRoot: string, prefix: string): boolean {
+  try {
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    const matchedCmdline = cmdline
+      .split('\0')
+      .filter(part => part !== '')
+      .some(part => path.isAbsolute(part) && isPathWithinRoot(part, resolvedRoot, prefix))
+    if (matchedCmdline) return true
+  } catch {
+    // 进程可能已退出或不可读，继续检查 cwd
+  }
+  try {
+    const cwd = readlinkSync(`/proc/${pid}/cwd`).replace(/ \(deleted\)$/, '')
+    if (path.isAbsolute(cwd) && isPathWithinRoot(cwd, resolvedRoot, prefix)) return true
+  } catch {
+    // ignore
+  }
+  return false
+}
+
+function scanProcPidsForRoot(resolvedRoot: string, prefix: string): number[] {
+  if (process.platform !== 'linux') return []
+  let entries: string[]
+  try {
+    entries = readdirSync('/proc')
+  } catch {
+    return []
+  }
+  const found: number[] = []
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue
+    const pid = Number(entry)
+    if (pid <= 0 || pid === process.pid) continue
+    if (isPidUnderRootLinux(pid, resolvedRoot, prefix)) found.push(pid)
+  }
+  return found
+}
+
+function signalPidOrGroup(pid: number, signal: NodeJS.Signals): void {
+  if (pid <= 0 || pid === process.pid) return
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal)
+    } catch {
+      // 非进程组长或已退出时回退单进程信号
+    }
+  }
+  try {
+    process.kill(pid, signal)
+  } catch {
+    // gone
+  }
+}
+
+/** 查找归属于当前测试 root 的全部存活子进程（合并 PID 文件与 Linux /proc 扫描）。 */
+export function findLingeringRootPids(root: string): number[] {
+  const resolvedRoot = path.resolve(root)
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : `${resolvedRoot}${path.sep}`
+  const tracked = new Set<number>()
   try {
     const parsed = JSON.parse(
       readFileSync(path.join(stateDir(root), 'launcher-child.json'), 'utf8'),
     ) as { pid?: unknown }
-    if (typeof parsed.pid === 'number') pids.add(parsed.pid)
+    if (typeof parsed.pid === 'number') tracked.add(parsed.pid)
   } catch {
     // no pid file
   }
-  for (const pid of pids) {
-    if (pid <= 0 || !isAlive(pid)) continue
-    try {
-      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-      const parts = cmdline.split('\0').filter(part => part !== '')
-      const ours = parts.some(
-        part => part.endsWith('main.mjs') && path.resolve(part).startsWith(`${path.resolve(root)}${path.sep}`),
-      )
-      if (!ours) continue
-    } catch {
-      continue
+  const result = new Set<number>()
+  for (const pid of tracked) {
+    if (pid <= 0 || pid === process.pid || !isAlive(pid)) continue
+    if (process.platform === 'linux' && !isPidUnderRootLinux(pid, resolvedRoot, prefix)) continue
+    result.add(pid)
+  }
+  for (const pid of scanProcPidsForRoot(resolvedRoot, prefix)) {
+    if (isAlive(pid)) result.add(pid)
+  }
+  return [...result].sort((a, b) => a - b)
+}
+
+/** 清理 launcher 退出后遗留的 broker/后代进程（SIGTERM → SIGKILL 并等待退出后再删 PID 文件）。 */
+export async function cleanupRootProcesses(
+  root: string,
+  options: { graceMs?: number; killWaitMs?: number } = {},
+): Promise<void> {
+  const graceMs = options.graceMs ?? 200
+  const killWaitMs = options.killWaitMs ?? 2_000
+  const initial = findLingeringRootPids(root)
+  if (initial.length > 0) {
+    for (const pid of initial) signalPidOrGroup(pid, 'SIGTERM')
+    const graceDeadline = Date.now() + graceMs
+    while (Date.now() < graceDeadline && findLingeringRootPids(root).length > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
     }
-    try {
-      process.kill(-pid, 'SIGKILL')
-    } catch {
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        // gone
-      }
+    const killDeadline = Date.now() + killWaitMs
+    while (true) {
+      const remaining = findLingeringRootPids(root)
+      if (remaining.length === 0) break
+      for (const pid of remaining) signalPidOrGroup(pid, 'SIGKILL')
+      if (Date.now() >= killDeadline) break
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
     }
+  }
+  rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
+}
+
+/** 同步兜底：清理归属于本 root 的残留进程。 */
+export function killLingering(root: string): void {
+  for (const pid of findLingeringRootPids(root)) {
+    signalPidOrGroup(pid, 'SIGKILL')
   }
   rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
 }

@@ -1,6 +1,27 @@
+import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 import { defineConfig } from 'vitest/config'
+
+/**
+ * 解析全仓 Vitest 默认并发上限：
+ * - 优先读取 `STARHIVE_VITEST_MAX_WORKERS` / `VITEST_MAX_WORKERS` 环境变量覆写（正整数，不超过逻辑核数）；
+ * - 缺省按 `Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4)))` 封顶，避免高核宿主机并发风暴。
+ */
+export function resolveVitestMaxWorkers(
+  env: NodeJS.ProcessEnv = process.env,
+  cpus: number = availableParallelism(),
+): number {
+  const hostCpus = Number.isFinite(cpus) && cpus >= 1 ? Math.floor(cpus) : 1
+  const rawOverride = env.STARHIVE_VITEST_MAX_WORKERS ?? env.VITEST_MAX_WORKERS
+  if (rawOverride !== undefined && /^\s*\d+\s*$/.test(rawOverride)) {
+    const parsed = Number.parseInt(rawOverride.trim(), 10)
+    if (Number.isSafeInteger(parsed) && parsed >= 1) {
+      return Math.min(parsed, hostCpus)
+    }
+  }
+  return Math.min(4, Math.max(1, Math.floor(hostCpus / 4)))
+}
 
 /** 始终解析到 workspace 包源码，避免冷检出失败或各包测试读到过期的 lib/。 */
 export const protocolSourceAlias = fileURLToPath(
@@ -46,6 +67,7 @@ export default defineConfig({
     ],
   },
   test: {
+    maxWorkers: resolveVitestMaxWorkers(),
     projects: [
       {
         extends: true,
