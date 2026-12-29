@@ -175,7 +175,7 @@ export function MobileBotArchivedSection(props: MobileBotArchivedSectionProps): 
   }, [bot.id])
 
   const activeScenarioBotIds = useMemo(
-    () => listActiveScenarioBotIdsFromBots(allBots),
+    () => (allBots.length > 0 ? listActiveScenarioBotIdsFromBots(allBots) : undefined),
     [allBots],
   )
 

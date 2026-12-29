@@ -73,13 +73,9 @@ export interface TaskTriggerEngineDeps {
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
   getNodeVersion?: (nodeId?: string) => string | null
-  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪。 */
-  onRemoteTargetReferenced?: (target: {
-    deviceId: string
-    chatId: string
-    projectPath?: string
-    title?: string
-  }) => void
+  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪；终态且无活跃引用时释放。 */
+  onRemoteTargetReferenced?: (target: { deviceId: string; chatId: string; projectPath?: string; title?: string }) => void
+  onRemoteTargetReleased?: (target: { deviceId: string; chatId: string }) => void
   now?: () => Date
   tickIntervalMs?: number
   reconcileIntervalMs?: number

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -1196,5 +1196,76 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('task.create atomically persists orchestrator into meta.json before ensureHost and initialInput dispatch', async () => {
+    const brokerRoot = await newDir('starhive-task-atomic-orch-')
+    const repo = await createRepo()
+    const wtPath = join(brokerRoot, 'wt-atomic')
+    await mkdir(wtPath, { recursive: true })
+
+    let orchestratorDuringEnsureHost: unknown
+    let orchestratorDuringInitialSend: unknown
+    const orchestrator = {
+      deviceId: 'dev-root',
+      hostId: 'bot:scn_starhive_dev',
+      botId: 'bot:scn_starhive_dev',
+      botName: 'Starhive Dev',
+      boundAt: '2026-12-29T01:00:00.000Z',
+    }
+
+    const ctx = {
+      root: brokerRoot,
+      logger: silentLogger,
+      now: () => new Date('2026-12-29T01:00:00.000Z'),
+      notifyChatsChanged: vi.fn(),
+      listSummaryCache: new Map(),
+      tasksAllowed: () => true,
+      systemEnginesAllowed: () => true,
+      resolveChatCwd: async (p: string) => p,
+      allocateChatId: async () => 'chat-atomic-1',
+      ensureHost: async (chatId: string) => {
+        orchestratorDuringEnsureHost = (await readChatMeta(brokerRoot, chatId))?.orchestrator
+        return {} as never
+      },
+      runtimeFor: () => ({}) as never,
+      requestHost: async (_rt: unknown, op: string, body: { chatId: string }) => {
+        if (op === 'send') {
+          orchestratorDuringInitialSend = (await readChatMeta(brokerRoot, body.chatId))?.orchestrator
+        }
+        return { ok: true }
+      },
+      runtimes: new Map(),
+      launcher: { stop: vi.fn(async () => undefined) },
+      closeServer: vi.fn(async () => undefined),
+      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      setupScriptTimeoutMs: 5_000,
+      env: process.env,
+      git: {
+        inspectDirectory: async () => ({ vcsKind: 'git-remote', defaultBranch: 'main' }),
+        worktreeCreate: async () => ({ path: wtPath, branch: 'feat/atomic-orch', baseBranch: 'main' }),
+        worktreeRemove: vi.fn(async () => undefined),
+        branchDelete: vi.fn(async () => undefined),
+      },
+    } as unknown as ChatManagerOpsContext
+
+    const handlers = createTaskOpHandlers(ctx, async () => {
+      throw new Error('unexpected archive')
+    })
+
+    const res = await handlers.handleTaskCreate({
+      opId: 'atomic-orch-1',
+      projectPath: repo,
+      engine: 'dsh',
+      branch: 'feat/atomic-orch',
+      orchestrator,
+      initialInput: {
+        clientMessageId: 'init-atomic-1',
+        text: 'hello',
+      },
+    })
+    expect(res.chatId).toBe('chat-atomic-1')
+    expect(orchestratorDuringEnsureHost).toEqual(orchestrator)
+    expect(orchestratorDuringInitialSend).toEqual(orchestrator)
   })
 })

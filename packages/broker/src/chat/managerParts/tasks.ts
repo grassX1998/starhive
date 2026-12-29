@@ -413,6 +413,7 @@ export function createTaskOpHandlers(
               }
             : {}),
           workspace,
+          ...(input.orchestrator !== undefined ? { orchestrator: input.orchestrator } : {}),
           createdAt: stamp,
           updatedAt: stamp,
           configRev: 0,

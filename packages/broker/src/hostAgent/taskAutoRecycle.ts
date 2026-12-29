@@ -151,6 +151,7 @@ export function matchesAutoRecycleOwner(
   meta: ChatMeta,
   filter: BotTaskOwnershipFilter | undefined,
 ): boolean {
+  if (meta.parentTask !== undefined) return false
   if (filter === undefined) return true
   // 委托任务仅由执行方负责自动回收，委托方不重复回收
   if (isDelegatedTaskForBot(meta.orchestrator, filter.botId)) return false
@@ -166,7 +167,7 @@ export async function findHostedBotIdsWithPendingRecycles(
   if (hostedBotIds.size === 0) return result
   const metas = await listChatMetas(brokerRoot).catch(() => [])
   for (const meta of metas) {
-    if (meta.archived === true || meta.closedAt !== undefined) continue
+    if (meta.archived === true || meta.closedAt !== undefined || meta.parentTask !== undefined) continue
     if (resolveTaskAutoRecyclePolicy(meta) === null) continue
     const botId = meta.orchestrator?.botId?.trim()
     if (botId !== undefined && hostedBotIds.has(botId)) {

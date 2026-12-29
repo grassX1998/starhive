@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import {
-  STARHIVE_BOT_ID, areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
+  STARHIVE_BOT_ID, areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp, shouldTaskWakeBot,
   type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -203,10 +203,9 @@ export class HostAgentManager {
       getBackend: () => this.buildToolsBackend(),
       getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null),
       onRemoteTargetReferenced: target => {
-        if (target.deviceId !== this.remote.selfDeviceId) {
-          this.remote.tracker.track({ deviceId: target.deviceId, chatId: target.chatId, projectPath: target.projectPath || '/', title: target.title || target.chatId, relation: 'watched' })
-        }
+        if (target.deviceId !== this.remote.selfDeviceId) this.remote.tracker.track({ deviceId: target.deviceId, chatId: target.chatId, projectPath: target.projectPath || '/', title: target.title || target.chatId, relation: 'watched' })
       },
+      onRemoteTargetReleased: target => { if (target.deviceId !== this.remote.selfDeviceId) this.remote.tracker.untrackWatched(target.deviceId, target.chatId) },
       publishWakeControlEvent: ev => this.publishControlEvent(ev),
       onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) },
       now: this.now, logger: this.logger,
@@ -255,15 +254,11 @@ export class HostAgentManager {
     return { summary: await this.buildSummary(meta, board, filter), board, memory, projectMemories, models: this.options.listLlmModels() }
   }
 
-  async configureAgent(input: {
-    scope: HostAgentScope; modelSelection?: HostAgentModelSelection; memory?: string; memoryTarget?: HostAgentScope
-  }): Promise<HostAgentConfigureResponse> {
+  async configureAgent(input: { scope: HostAgentScope; modelSelection?: HostAgentModelSelection; memory?: string; memoryTarget?: HostAgentScope }): Promise<HostAgentConfigureResponse> {
     const callerScope = this.assertManagedScope(input.scope)
     const effectiveMemTarget = input.memoryTarget !== undefined ? this.assertManagedScope(input.memoryTarget) : callerScope
     const prevSelection = this.store.readMeta(DEVICE_HOST_ID)?.modelSelection
-    if (effectiveModelChanged(this.options.resolveLlmRoute, prevSelection, input.modelSelection)) {
-      this.retryCancels.cancel(DEVICE_HOST_ID) // 用户切换到实际不同的模型：立即取消本轮后续自动重试
-    }
+    if (effectiveModelChanged(this.options.resolveLlmRoute, prevSelection, input.modelSelection)) this.retryCancels.cancel(DEVICE_HOST_ID)
     return configureDeviceHost(this.helperDeps(), {
       effectiveMemTarget,
       ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
@@ -352,18 +347,10 @@ export class HostAgentManager {
   }
 
   abortTurn(scopeInput: HostAgentScope): void {
-    this.assertManagedScope(scopeInput)
-    this.idleCompressor.cancel()
-    this.abortGeneration += 1
+    this.assertManagedScope(scopeInput); this.idleCompressor.cancel(); this.abortGeneration += 1
     const active = this.activeAborts.get(DEVICE_HOST_ID)
-    if (active !== undefined) {
-      active.abort()
-      return
-    }
-    if (this.turnStates.get(DEVICE_HOST_ID) !== 'running') {
-      this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'turn_end', aborted: true })
-      void this.broadcastDeviceState()
-    }
+    if (active !== undefined) { active.abort(); return }
+    if (this.turnStates.get(DEVICE_HOST_ID) !== 'running') { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'turn_end', aborted: true }); void this.broadcastDeviceState() }
   }
 
   async abortTurnAndWait(scopeInput: HostAgentScope, maxWaitMs = 1500): Promise<void> {
@@ -388,19 +375,12 @@ export class HostAgentManager {
     }
   }
 
-  /** 手动重试最近一次彻底失败的轮次（按持久化的失败记录以原 origin/载荷重放）。 */
   async retryLastFailedTurn(scopeInput: HostAgentScope): Promise<HostAgentRetryResponse> {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
-    this.assertManagedScope(scopeInput)
-    this.ensureDeviceMeta()
-    const failed = requireRetryableFailedTurn({
-      busy: this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.pendingSeqs.has(DEVICE_HOST_ID),
-      failed: this.failedTurns.read(DEVICE_HOST_ID),
-    })
+    this.assertManagedScope(scopeInput); this.ensureDeviceMeta()
+    const failed = requireRetryableFailedTurn({ busy: this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.pendingSeqs.has(DEVICE_HOST_ID), failed: this.failedTurns.read(DEVICE_HOST_ID) })
     this.pendingSeqs.add(DEVICE_HOST_ID, failed.triggerSeq)
-    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq, ...(failed.attachments && failed.attachments.length > 0 ? { attachments: failed.attachments } : {}) }).catch(error => {
-      this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`)
-    })
+    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq, ...(failed.attachments && failed.attachments.length > 0 ? { attachments: failed.attachments } : {}) }).catch(error => { this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`) })
     return { hostId: DEVICE_HOST_ID, retriedSeq: failed.triggerSeq }
   }
 
@@ -449,7 +429,7 @@ export class HostAgentManager {
       ...this.helperDeps(), brokerRoot: this.options.brokerRoot, summaryTracker: this.chatSummaryTracker,
       ...(this.botOwnership !== undefined ? { botOwnership: this.botOwnership } : {}), ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
       isManagedProject: p => this.isManagedTaskProject(p),
-      publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
+      publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); if (ev.triggerOnly !== true) this.eventBus.publish(ev) },
       onDecisionResolved: info => { this.decisionGuard.onDecisionResolved(info) },
     }, body)
   }
@@ -459,12 +439,18 @@ export class HostAgentManager {
     this.taskBridge.invalidateStateBoardCache(); notifyTriggersFromRemoteStatus(this.triggers, chatId, status)
     forwardRemoteStatusToDeviceHost({
       ...this.helperDeps(), ...(this.botOwnership !== undefined ? { botOwnership: this.botOwnership } : {}), isManagedProject: p => this.isManagedTaskProject(p),
-      publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
+      publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); if (ev.triggerOnly !== true) this.eventBus.publish(ev) },
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
   }
   onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.notifyBoardMutated(); notifyTriggerArchived(this.triggers, chatId); this.idleCompressor.notifySilentDreamActivity('task_terminal') }
-  onTaskStalled(notice: TaskStalledNotice): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); this.publishControlEvent(buildTaskStalledControlEvent(notice)); void this.broadcastDeviceState().catch(() => undefined) }
+  onTaskStalled(notice: TaskStalledNotice): void {
+    if (this.stopped) return
+    this.taskBridge.invalidateStateBoardCache()
+    const ev = buildTaskStalledControlEvent(notice)
+    if (this.botOwnership === undefined || shouldTaskWakeBot(ev.orchestrator, this.botOwnership)) this.publishControlEvent(ev)
+    void this.broadcastDeviceState().catch(() => undefined)
+  }
   onTaskCopyApplied(chatId: string): void { if (this.stopped) return; this.notifyBoardMutated(); notifyTriggerCopyApplied(this.triggers, chatId) }
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }
@@ -475,6 +461,10 @@ export class HostAgentManager {
     const projectPath = event.projectPath ?? (event.scope.kind === 'project' ? event.scope.projectPath : undefined)
     if (event.deviceId === undefined && projectPath !== undefined && !this.isManagedTaskProject(projectPath)) return
     notifyTriggersFromControlEvent(this.triggers, event)
+    if (event.triggerOnly === true) return
+    if (this.botOwnership !== undefined && event.deviceId === undefined && event.source.startsWith('task.') && !shouldTaskWakeBot(event.orchestrator, this.botOwnership)) {
+      void this.broadcastDeviceState().catch(() => undefined); return
+    }
     this.eventBus.publish({ ...event, scope: DEVICE_HOST_SCOPE, ...(projectPath !== undefined ? { projectPath } : {}) })
   }
 

@@ -258,10 +258,28 @@ export class HostRemoteRpcHandler {
           ? body.workspaceMode
           : undefined
       const attachments = parseRemoteRpcAttachments(body.attachments)
+      const orchestrator = {
+        deviceId: peerDeviceId,
+        hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
+        ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+          ? { botId: body.callerBotId.trim() }
+          : {}),
+        ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
+          ? { botName: body.callerBotName.trim() }
+          : {}),
+        ...(typeof body.flowRunId === 'string' && body.flowRunId.trim().length > 0
+          ? { flowRunId: body.flowRunId.trim() }
+          : {}),
+        ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
+          ? { hostname: body.callerHostname.trim() }
+          : {}),
+        boundAt: this.now().toISOString(),
+      }
       const created = await this.deps.taskBridge.createTask({
         projectPath,
         title,
         prompt,
+        orchestrator,
         ...(attachments !== undefined ? { attachments } : {}),
         ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
         ...(typeof body.model === 'string' ? { model: body.model } : {}),
@@ -294,23 +312,7 @@ export class HostRemoteRpcHandler {
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-        orchestrator: {
-          deviceId: peerDeviceId,
-          hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
-          ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
-            ? { botId: body.callerBotId.trim() }
-            : {}),
-          ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
-            ? { botName: body.callerBotName.trim() }
-            : {}),
-          ...(typeof body.flowRunId === 'string' && body.flowRunId.trim().length > 0
-            ? { flowRunId: body.flowRunId.trim() }
-            : {}),
-          ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
-            ? { hostname: body.callerHostname.trim() }
-            : {}),
-          boundAt: this.now().toISOString(),
-        },
+        orchestrator,
         ...(idempotencyKey !== undefined ? { remoteIdempotencyKey: idempotencyKey } : {}),
       })
       this.deps.onBoardMutated?.(projectPath)

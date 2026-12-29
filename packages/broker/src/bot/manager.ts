@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator,
+  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator, isSubtaskOrchestrator,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
   type TaskIntent, type TaskOrchestratorRef, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
@@ -272,9 +272,9 @@ export class BotManager {
     }
   }
 
-  /** 按单一归属原则解析事件目标运行时：独立 Mission 与远端活跃 Bot 返回 null，本机活跃 Bot 异常不兜底，仅无主/历史/已归档 Bot 任务归口本机 `bot:starhive`。 */
-  private resolveOwnerRuntime(orchestrator: TaskOrchestratorRef | undefined): HostAgentManager | null {
-    if (isStandaloneMissionOrchestrator(orchestrator)) return null
+  /** 按单一归属原则解析事件目标运行时：跨项目 Subtask、独立 Mission 与远端活跃 Bot 返回 null，本机活跃 Bot 异常不兜底，仅无主/历史/已归档 Bot 任务归口本机 `bot:starhive`。 */
+  private resolveOwnerRuntime(orchestrator: TaskOrchestratorRef | undefined, isSubtask = false): HostAgentManager | null {
+    if (isSubtask || isSubtaskOrchestrator(orchestrator) || isStandaloneMissionOrchestrator(orchestrator)) return null
     const botId = orchestrator?.botId?.trim()
     if (botId !== undefined && botId.length > 0 && !botId.startsWith('bot:host:')) {
       const bot = this.deps.registry.getBot(botId)
@@ -292,12 +292,14 @@ export class BotManager {
 
   private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    return { target: this.resolveOwnerRuntime(meta?.orchestrator), projectPath: meta?.projectPath }
+    return { target: this.resolveOwnerRuntime(meta?.orchestrator, meta?.parentTask !== undefined), projectPath: meta?.projectPath }
   }
 
   /** 按事件关联任务归属路由设备级控制事件（Trigger wake / 远端追踪控制事件），避免硬编码直投 `bot:starhive`。 */
   async routeControlEvent(ev: HostControlEvent): Promise<void> {
-    const orchestrator = ev.orchestrator ?? (ev.chatId !== undefined && ev.chatId.trim().length > 0 ? (await readChatMeta(this.deps.brokerRoot, ev.chatId).catch(() => null))?.orchestrator : undefined)
+    const meta = ev.chatId !== undefined && ev.chatId.trim().length > 0 ? await readChatMeta(this.deps.brokerRoot, ev.chatId).catch(() => null) : null
+    if (meta?.parentTask !== undefined) return
+    const orchestrator = ev.orchestrator ?? meta?.orchestrator
     this.resolveOwnerRuntime(orchestrator)?.publishControlEvent(ev)
   }
 
@@ -560,14 +562,20 @@ export class BotManager {
       const bridge = this.deps.getLocalTaskBridge()
       if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
+        const orchestrator: TaskOrchestratorRef = {
+          deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name,
+          ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}),
+          hostname: this.deps.hostname, boundAt: this.now().toISOString(),
+        }
         const created = await bridge.createTask({
           ...common,
+          orchestrator,
           ...(input.autoRecycleWorktree === true
             ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' }
             : {}),
         })
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-          orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
+          orchestrator,
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),
         })
         this.runtimes.get(bot.id)?.notifyBoardMutated()

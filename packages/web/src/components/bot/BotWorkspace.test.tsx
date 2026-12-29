@@ -199,6 +199,44 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(starhiveSubtasks.tasks.map(t => t.chatId)).toEqual(['t-other-bot', 't-manual'])
     expect(proxySubtasks.tasks.map(t => t.chatId)).toEqual(['t-own'])
 
+    // 冷启动 allBots 为空时，禁止将任何 Scenario Bot 任务瞬时归入 bot:starhive
+    const coldStartStarhive = filterBotDispatchedSubtasks(board, starhiveBot, [])
+    expect(coldStartStarhive.tasks.map(t => t.chatId)).toEqual(['t-manual'])
+
+    // 跨 Bot 委托任务仅归属执行方 Scenario Bot，不再双份混入 bot:starhive
+    const delegatedBoard: HostAgentStateBoard = {
+      ...board,
+      activeTasks: [
+        ...board.activeTasks,
+        {
+          chatId: 't-delegated',
+          title: '委托给 Proxy Ops 的任务',
+          engine: 'codex',
+          projectPath: '/srv/caddy',
+          deviceId: 'hk-gw',
+          turnState: 'running',
+          updatedAt: '2026-12-09T09:05:00Z',
+          orchestrator: {
+            deviceId: 'hk-gw',
+            hostId: 'bot:scn_proxy',
+            botId: 'bot:scn_proxy',
+            botName: 'Proxy Ops',
+            delegatedFromBotId: STARHIVE_BOT_ID,
+            delegatedFromBotName: 'Starhive',
+            boundAt: '2026-12-09T09:00:00Z',
+          },
+        },
+      ],
+    }
+    expect(filterBotDispatchedSubtasks(delegatedBoard, starhiveBot, allBots).tasks.map(t => t.chatId)).toEqual([
+      't-other-bot',
+      't-manual',
+    ])
+    expect(filterBotDispatchedSubtasks(delegatedBoard, proxyBot, allBots).tasks.map(t => t.chatId)).toEqual([
+      't-own',
+      't-delegated',
+    ])
+
     const dev = makeDevice({ deviceId: 'hk-gw', hostname: 'hk-gw', status: 'online' })
     const baseSummary = (hostId: string, title: string, counts: ReturnType<typeof summarizeBotBoardCounts>): HostAgentSummary => ({
       hostId,

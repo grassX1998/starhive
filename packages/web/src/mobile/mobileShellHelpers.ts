@@ -1,7 +1,6 @@
 import {
   DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
-  isStandaloneMissionOrchestrator,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
   type BotDefinition,
@@ -202,22 +201,22 @@ export function sortMobileBots(params: {
 /**
  * 移动端 Bot 任务归属判定：
  * - 复用 `@starhive/protocol` 的 `isTaskOwnedByBot` 与活跃 Scenario Bot 集合；
- * - 由于移动端底栏已移除独立「任务」Tab，无主手动任务与独立 Mission 兜底归属 `bot:starhive`（`kind === 'starhive'`）。
+ * - 严格排除跨项目 Subtask（`parentTask !== undefined`）与独立 Mission，避免混入 `bot:starhive`；
+ * - `activeScenarioBotIds` 缺省（`allBots` 冷启动尚未就绪）时禁止将 `bot:scn_*` 兜底归类到 `bot:starhive`。
  */
 export function isMobileChatOwnedByBot(
-  chat: Pick<ChatSummary, 'orchestrator'>,
+  chat: Pick<ChatSummary, 'orchestrator' | 'parentTask'>,
   botId: string,
   botKind: BotKind,
-  activeScenarioBotIds: ReadonlySet<string>,
+  activeScenarioBotIds?: ReadonlySet<string>,
 ): boolean {
-  const isStarhive = botKind === 'starhive' || botId === STARHIVE_BOT_ID
-  if (isStarhive && isStandaloneMissionOrchestrator(chat.orchestrator)) {
-    return true
-  }
+  if (chat.parentTask !== undefined) return false
   return isTaskOwnedByBot(chat.orchestrator, {
     botId,
     botKind,
-    listActiveScenarioBotIds: () => activeScenarioBotIds,
+    ...(activeScenarioBotIds !== undefined
+      ? { listActiveScenarioBotIds: () => activeScenarioBotIds }
+      : {}),
   })
 }
 
@@ -274,7 +273,8 @@ export function mergeBotBoardTasksIntoMobileChats(
   if (bot === undefined || boardTasks === undefined || boardTasks.length === 0) {
     return chatsByDevice
   }
-  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(allBots)
+  const activeScenarioBotIds =
+    allBots.length > 0 ? listActiveScenarioBotIdsFromBots(allBots) : undefined
   const ownedTasks = boardTasks.filter(task =>
     isMobileChatOwnedByBot({ orchestrator: task.orchestrator }, bot.id, bot.kind, activeScenarioBotIds),
   )
@@ -324,7 +324,8 @@ export function filterMobileChatsForBot(
   allBots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
 ): Record<string, readonly ChatSummary[]> {
   if (bot === undefined) return {}
-  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(allBots)
+  const activeScenarioBotIds =
+    allBots.length > 0 ? listActiveScenarioBotIdsFromBots(allBots) : undefined
   const filtered: Record<string, ChatSummary[]> = {}
   for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
     const matched = chats.filter(
@@ -404,10 +405,10 @@ export function resolveMobileTaskRoute(params: {
  * - 无主手动任务或独立 Mission 兜底返回活跃 Starhive Bot ID（默认 `bot:starhive`）。
  */
 export function resolveMobileTaskOwnerBotId(
-  chat: Pick<ChatSummary, 'orchestrator'>,
+  chat: Pick<ChatSummary, 'orchestrator' | 'parentTask'>,
   bots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
 ): string {
-  const activeScenarioBotIds = listActiveScenarioBotIdsFromBots(bots)
+  const activeScenarioBotIds = bots.length > 0 ? listActiveScenarioBotIdsFromBots(bots) : undefined
   for (const bot of bots) {
     if (bot.archived === true || isStarhiveBot(bot)) continue
     if (isMobileChatOwnedByBot(chat, bot.id, bot.kind, activeScenarioBotIds)) {
