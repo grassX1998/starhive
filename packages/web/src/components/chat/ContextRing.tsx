@@ -154,111 +154,113 @@ export function ContextRing({
         estimatedHeight={280}
         role="dialog"
         label={CHAT_UI.contextTitle}
-        className="cctx-pop"
+        className="cctx-pop cctx-ring-pop"
         onClose={() => setAnchor(null)}
       >
-        <div className="mg">{CHAT_UI.contextTitle}</div>
-        <div className="ctx-summary">
-          <b>
-            {known
-              ? CHAT_UI.contextUsage(percent ?? 0)
-              : CHAT_UI.contextUsageUnknown(formatTokenCount(used))}
-          </b>
-          <small>
-            {known
-              ? CHAT_UI.contextLimitKnown(formatTokenCount(used), formatTokenCount(limit))
-              : CHAT_UI.contextLimitUnknown}
-          </small>
-        </div>
-        {known ? (
-          <div className="cbigbar" aria-hidden="true">
-            <i style={{ width: `${percent ?? 0}%` }} />
+        <div className="cctx-pop-body">
+          <div className="mg">{CHAT_UI.contextTitle}</div>
+          <div className="ctx-summary">
+            <b>
+              {known
+                ? CHAT_UI.contextUsage(percent ?? 0)
+                : CHAT_UI.contextUsageUnknown(formatTokenCount(used))}
+            </b>
+            <small>
+              {known
+                ? CHAT_UI.contextLimitKnown(formatTokenCount(used), formatTokenCount(limit))
+                : CHAT_UI.contextLimitUnknown}
+            </small>
           </div>
-        ) : null}
-        <dl className="cstat">
-          {hasCompactionFeedback && compaction !== undefined ? (
-            <>
-              <dt>自动压缩</dt>
-              <dd data-testid="context-ring-compressed-spans">{compaction.compressedSpans} 段</dd>
-              {compaction.savedTokens !== undefined && compaction.savedTokens > 0 ? (
-                <>
-                  <dt>节省 Token</dt>
-                  <dd data-testid="context-ring-saved-tokens">
-                    ~{formatTokenCount(compaction.savedTokens)}
-                  </dd>
-                </>
-              ) : null}
-              {compaction.prunedToolResults !== undefined && compaction.prunedToolResults > 0 ? (
-                <>
-                  <dt>裁剪工具输出</dt>
-                  <dd>{compaction.prunedToolResults} 条</dd>
-                </>
-              ) : null}
-              {compaction.archiveDigestCount !== undefined ? (
-                <>
-                  <dt>归档里程碑</dt>
-                  <dd>{compaction.archiveDigestCount} 条</dd>
-                </>
-              ) : null}
-              {compaction.memoryBytes !== undefined ? (
-                <>
-                  <dt>长期记忆</dt>
-                  <dd>{compaction.memoryBytes} B</dd>
-                </>
-              ) : null}
-            </>
+          {known ? (
+            <div className="cbigbar" aria-hidden="true">
+              <i style={{ width: `${percent ?? 0}%` }} />
+            </div>
           ) : null}
-          {turnStats !== undefined ? (
-            <>
-              {turnStats.lastInputTokens !== undefined ? (
-                <>
-                  <dt>{CHAT_UI.contextLastInput}</dt>
-                  <dd data-testid="context-ring-last-input">
-                    {formatTokenCount(turnStats.lastInputTokens)}
-                  </dd>
-                </>
-              ) : null}
-              <dt>{CHAT_UI.contextCumulativeInput(turnStats.steps)}</dt>
-              <dd data-testid="context-ring-cumulative-input">
-                {tokenText(turnStats.cumulativeInputTokens ?? turn?.inputTokens)}
-              </dd>
-            </>
-          ) : (
-            <>
-              <dt>{CHAT_UI.contextInput}</dt>
-              <dd>{tokenText(turn?.inputTokens)}</dd>
-            </>
-          )}
-          <dt>{CHAT_UI.contextOutput}</dt>
-          <dd>{tokenText(turn?.outputTokens)}</dd>
-          {turn?.thinkingTokens !== undefined ? (
-            <>
-              <dt>{CHAT_UI.contextThinking}</dt>
-              <dd>{tokenText(turn.thinkingTokens)}</dd>
-            </>
-          ) : null}
-          <dt>{CHAT_UI.contextCacheRead}</dt>
-          <dd>{tokenText(turn?.cacheReadTokens)}</dd>
-          {turn?.cacheWriteTokens !== undefined ? (
-            <>
-              <dt>{CHAT_UI.contextCacheWrite}</dt>
-              <dd>{tokenText(turn.cacheWriteTokens)}</dd>
-            </>
-          ) : null}
-          {usage?.costUsd !== undefined ? (
-            <>
-              <dt>{CHAT_UI.contextCost}</dt>
-              <dd>{CHAT_UI.contextCostValue(usage.costUsd)}</dd>
-            </>
-          ) : null}
-        </dl>
-        <div className="ctx-foot">
-          {turnStats !== undefined && usage?.costUsd === undefined
-            ? CHAT_UI.contextHostUsageNote
-            : CHAT_UI.contextCostNote}
+          <dl className="cstat">
+            {hasCompactionFeedback && compaction !== undefined ? (
+              <>
+                <dt>自动压缩</dt>
+                <dd data-testid="context-ring-compressed-spans">{compaction.compressedSpans} 段</dd>
+                {compaction.savedTokens !== undefined && compaction.savedTokens > 0 ? (
+                  <>
+                    <dt>节省 Token</dt>
+                    <dd data-testid="context-ring-saved-tokens">
+                      ~{formatTokenCount(compaction.savedTokens)}
+                    </dd>
+                  </>
+                ) : null}
+                {compaction.prunedToolResults !== undefined && compaction.prunedToolResults > 0 ? (
+                  <>
+                    <dt>裁剪工具输出</dt>
+                    <dd>{compaction.prunedToolResults} 条</dd>
+                  </>
+                ) : null}
+                {compaction.archiveDigestCount !== undefined ? (
+                  <>
+                    <dt>归档里程碑</dt>
+                    <dd>{compaction.archiveDigestCount} 条</dd>
+                  </>
+                ) : null}
+                {compaction.memoryBytes !== undefined ? (
+                  <>
+                    <dt>长期记忆</dt>
+                    <dd>{compaction.memoryBytes} B</dd>
+                  </>
+                ) : null}
+              </>
+            ) : null}
+            {turnStats !== undefined ? (
+              <>
+                {turnStats.lastInputTokens !== undefined ? (
+                  <>
+                    <dt>{CHAT_UI.contextLastInput}</dt>
+                    <dd data-testid="context-ring-last-input">
+                      {formatTokenCount(turnStats.lastInputTokens)}
+                    </dd>
+                  </>
+                ) : null}
+                <dt>{CHAT_UI.contextCumulativeInput(turnStats.steps)}</dt>
+                <dd data-testid="context-ring-cumulative-input">
+                  {tokenText(turnStats.cumulativeInputTokens ?? turn?.inputTokens)}
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt>{CHAT_UI.contextInput}</dt>
+                <dd>{tokenText(turn?.inputTokens)}</dd>
+              </>
+            )}
+            <dt>{CHAT_UI.contextOutput}</dt>
+            <dd>{tokenText(turn?.outputTokens)}</dd>
+            {turn?.thinkingTokens !== undefined ? (
+              <>
+                <dt>{CHAT_UI.contextThinking}</dt>
+                <dd>{tokenText(turn.thinkingTokens)}</dd>
+              </>
+            ) : null}
+            <dt>{CHAT_UI.contextCacheRead}</dt>
+            <dd>{tokenText(turn?.cacheReadTokens)}</dd>
+            {turn?.cacheWriteTokens !== undefined ? (
+              <>
+                <dt>{CHAT_UI.contextCacheWrite}</dt>
+                <dd>{tokenText(turn.cacheWriteTokens)}</dd>
+              </>
+            ) : null}
+            {usage?.costUsd !== undefined ? (
+              <>
+                <dt>{CHAT_UI.contextCost}</dt>
+                <dd>{CHAT_UI.contextCostValue(usage.costUsd)}</dd>
+              </>
+            ) : null}
+          </dl>
+          <div className="ctx-foot">
+            {turnStats !== undefined && usage?.costUsd === undefined
+              ? CHAT_UI.contextHostUsageNote
+              : CHAT_UI.contextCostNote}
+          </div>
         </div>
         {(canCompact === true && onCompact !== undefined) || (canClear === true && onClear !== undefined) ? (
-          <div className="ccard-acts" style={{ padding: '4px 6px 2px', display: 'flex', gap: 6 }}>
+          <div className="ccard-acts cctx-pop-foot" data-testid="context-ring-foot">
             {canCompact === true && onCompact !== undefined ? (
               <Button
                 size="sm"
