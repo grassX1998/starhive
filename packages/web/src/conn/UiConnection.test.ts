@@ -1,7 +1,7 @@
 import { base64ToBytes, bytesToBase64 } from './helpers'
 import type { ConnectionEvent, SocketLike } from './types'
 import { FS_CHUNK_BYTES, encodeTerminalFrame, uiOps } from '@starhive/protocol'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { terminalKey } from '../state/terminalKey'
 import {
@@ -843,5 +843,80 @@ describe('UiConnection handleForegroundResume', () => {
     await tick()
     expect(created[1]!.pending('resume')).toBeDefined()
     connection.dispose()
+  })
+
+  it('connecting 态耗时未超 1500ms 不打断，超过 1500ms 时强制 forceReconnectNow() 0ms 重试', () => {
+    vi.useFakeTimers()
+    try {
+      const created: TestSocket[] = []
+      const connection = new UiConnection({
+        url: 'ws://test/ws/ui',
+        createSocket: url => {
+          const s = new TestSocket(url)
+          created.push(s)
+          return s
+        },
+        reconnectBaseMs: 60_000,
+        reconnectMaxMs: 60_000,
+      })
+
+      connection.connect()
+      expect(created).toHaveLength(1)
+      expect(connection.state).toBe('connecting')
+
+      // 仅耗时 1000ms：不打断正在握手的 socket
+      vi.advanceTimersByTime(1_000)
+      connection.handleForegroundResume()
+      expect(created).toHaveLength(1)
+      expect(created[0]!.readyState).toBe(0)
+
+      // 累计耗时 1501ms：强制踢断旧 socket 并 0ms 创建新 socket
+      vi.advanceTimersByTime(501)
+      connection.handleForegroundResume()
+      expect(created[0]!.readyState).toBe(3)
+      expect(created).toHaveLength(2)
+      expect(connection.state).toBe('connecting')
+
+      connection.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('open 态默认轻量探活超时收紧至 2000ms', async () => {
+    vi.useFakeTimers()
+    try {
+      const created: TestSocket[] = []
+      const connection = new UiConnection({
+        url: 'ws://test/ws/ui',
+        createSocket: url => {
+          const s = new TestSocket(url)
+          created.push(s)
+          return s
+        },
+        reconnectBaseMs: 60_000,
+        reconnectMaxMs: 60_000,
+      })
+      connection.connect()
+      created[0]!.open()
+      await Promise.resolve()
+      created[0]!.respond('devices.subscribe', { devices: [DEVICE] })
+      await Promise.resolve()
+
+      // 不传参走默认 2000ms 探活超时
+      connection.handleForegroundResume()
+      vi.advanceTimersByTime(1_999)
+      expect(created).toHaveLength(1)
+      expect(connection.state).toBe('open')
+
+      vi.advanceTimersByTime(1)
+      expect(created[0]!.readyState).toBe(3)
+      expect(created).toHaveLength(2)
+      expect(connection.state).toBe('connecting')
+
+      connection.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

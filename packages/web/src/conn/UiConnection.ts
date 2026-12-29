@@ -48,6 +48,7 @@ export class UiConnection extends UiRpcFacade {
   private timer: ReturnType<typeof setTimeout> | undefined
   private foregroundProbeTimer: ReturnType<typeof setTimeout> | undefined
   private foregroundProbeInFlight = false
+  private connectStartedAtMs = 0
   private attempt = 0
   private requestSeq = 0
   private hasOpened = false
@@ -112,9 +113,10 @@ export class UiConnection extends UiRpcFacade {
    * 前台恢复唤醒：
    * - `idle`：直接建连；
    * - `reconnecting`：取消退避定时器并重置退避计数，立刻重连；
-   * - `open`：防重入发起轻量 `devices.subscribe` 探活，超时或失败立刻踢断僵尸 socket 并 0ms 重连。
+   * - `connecting`：若当前握手已耗时超过 `connectingTimeoutMs`（默认 1500ms），踢断卡死 socket 并 0ms 重试；
+   * - `open`：防重入发起轻量 `devices.subscribe` 探活（默认超时 2000ms），超时或失败立刻踢断僵尸 socket 并 0ms 重连。
    */
-  handleForegroundResume(probeTimeoutMs = 3_000): void {
+  handleForegroundResume(probeTimeoutMs = 2_000, connectingTimeoutMs = 1_500): void {
     if (this.disposed) return
     if (this.currentState === 'idle') {
       this.connect()
@@ -125,6 +127,15 @@ export class UiConnection extends UiRpcFacade {
       this.attempt = 0
       this.setState('connecting')
       this.openSocket()
+      return
+    }
+    if (this.currentState === 'connecting') {
+      if (
+        this.connectStartedAtMs > 0 &&
+        Date.now() - this.connectStartedAtMs > Math.max(0, connectingTimeoutMs)
+      ) {
+        this.forceReconnectNow()
+      }
       return
     }
     if (this.currentState !== 'open') return
@@ -160,6 +171,7 @@ export class UiConnection extends UiRpcFacade {
 
   dispose(): void {
     this.disposed = true
+    this.connectStartedAtMs = 0
     this.clearForegroundProbe()
     this.clearReconnectTimer()
     this.chatClient.dispose()
@@ -180,6 +192,7 @@ export class UiConnection extends UiRpcFacade {
   private openSocket(): void {
     if (this.disposed) return
     this.openedCurrentSocket = false
+    this.connectStartedAtMs = Date.now()
     let socket: SocketLike
     try {
       socket = this.createSocket(this.url)
@@ -210,6 +223,7 @@ export class UiConnection extends UiRpcFacade {
     this.attempt = 0
     this.connGen += 1
     this.openedCurrentSocket = true
+    this.connectStartedAtMs = 0
     this.setState('open')
     const resuming = this.hasOpened
     this.hasOpened = true
@@ -316,6 +330,7 @@ export class UiConnection extends UiRpcFacade {
     const failedReconnectAttempt = !this.openedCurrentSocket && (this.hasOpened || this.attempt >= 1)
     this.clearForegroundProbe()
     this.openedCurrentSocket = false
+    this.connectStartedAtMs = 0
     this.socket = undefined
     this.connGen += 1
     this.binaryQueue = Promise.resolve()

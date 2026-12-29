@@ -1,10 +1,13 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import type { DeviceSummary } from '@starhive/protocol'
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient, ApiError } from '../api/client'
+import { PersistentCacheStore, setPersistentCacheForTest } from '../cache/persistentStore'
 import type { UiConnection } from '../conn/UiConnection'
 import { initialAppState, type Action, type AppState } from '../state/appState'
 import { initialWorkspaceV2State, type WorkspaceV2State } from '../state/workspaceState'
+import { createInMemoryIdbFactory } from '../test/inMemoryIdb'
 import { useAppConnection } from './useAppConnection'
 
 function installDesktopBridge(): void {
@@ -47,6 +50,7 @@ function makeFakeApi(overrides: Partial<ApiClient>): ApiClient {
 describe('useAppConnection desktop bootstrap backoff retry', () => {
   afterEach(() => {
     cleanup()
+    setPersistentCacheForTest(null)
     delete window.__STARHIVE_DESKTOP__
     delete window.__STARHIVE_ANDROID__
   })
@@ -283,5 +287,142 @@ describe('useAppConnection desktop bootstrap backoff retry', () => {
     expect(result.current.bootstrapRetry.attempt).toBe(0)
     expect(actions.some(a => a.type === 'auth' && a.auth === 'authed')).toBe(true)
     expect(actions.some(a => a.type === 'auth' && a.auth === 'login')).toBe(false)
+  })
+
+  it('冷启动命中 IDB 有效工作区与快照时托管壳乐观放行，401 回落登录、unpaired 切回配对，普通浏览器不乐观放行', async () => {
+    const cachedDevice = {
+      deviceId: 'dev-cached',
+      hostname: 'mac-mini',
+      os: 'darwin',
+      arch: 'arm64',
+      version: '0.28.0',
+      status: 'online',
+      lastSeenAt: '2026-12-29T00:00:00.000Z',
+    } as DeviceSummary
+
+    const seedStore = async (): Promise<PersistentCacheStore> => {
+      const store = new PersistentCacheStore({ idbFactory: createInMemoryIdbFactory(), writeDebounceMs: 10 })
+      await store.setActiveWorkspaceId('ws-optimistic')
+      await store.patchMeta({ devicesSnapshot: [cachedDevice] })
+      setPersistentCacheForTest(store)
+      return store
+    }
+
+    const makeStableHookArgs = (
+      api: ApiClient,
+      actions: Action[],
+      opts?: { wsDispatch?: ReturnType<typeof vi.fn>; connectionRef?: { current: UiConnection | null } },
+    ) => ({
+      api,
+      auth: 'checking' as const,
+      bootstrapRetryBaseMs: 30_000,
+      now: () => Date.now(),
+      stateRef: { current: { ...initialAppState } },
+      wsRef: { current: { ...initialWorkspaceV2State } },
+      connectionRef: opts?.connectionRef ?? { current: null as UiConnection | null },
+      connGenRef: { current: 0 },
+      dispatch: (a: Action) => {
+        actions.push(a)
+      },
+      wsDispatch: opts?.wsDispatch ?? vi.fn(),
+      setTerminalRuntime: vi.fn(),
+      showToast: vi.fn(),
+      clearMenu: vi.fn(),
+    })
+
+    // 1. Android 托管壳：getDevices 首次 502，仍立刻从 IDB 乐观进入 authed 并记录 firstFailedAt + optimisticAuthed
+    await seedStore()
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.168.0', wsBaseUrl: 'ws://127.0.0.1:41234', mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: false, mode: 'embedded' }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+    let rejectOrResolve: ((err?: unknown) => void) | undefined
+    const apiAndroid = makeFakeApi({
+      getDevices: vi.fn().mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            rejectOrResolve = reject
+          }),
+      ),
+    })
+    const actionsA: Action[] = []
+    const wsDispatchA = vi.fn()
+    const argsA = makeStableHookArgs(apiAndroid, actionsA, { wsDispatch: wsDispatchA })
+    const { result: resA } = renderHook(() => useAppConnection(argsA))
+
+    await waitFor(() => expect(actionsA).toContainEqual({ type: 'auth', auth: 'authed' }))
+    expect(wsDispatchA).toHaveBeenCalledWith({ type: 'devices', devices: [cachedDevice] })
+    expect(resA.current.bootstrapRetry.optimisticAuthed).toBe(true)
+
+    // 后台 502 失败后保持乐观态并记录 firstFailedAt
+    await act(async () => {
+      rejectOrResolve?.(new ApiError(502, 'BAD_GATEWAY', 'tsnet warming'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(resA.current.bootstrapRetry.attempt).toBe(1))
+    expect(resA.current.bootstrapRetry.optimisticAuthed).toBe(true)
+    expect(typeof resA.current.bootstrapRetry.firstFailedAt).toBe('number')
+
+    // 2. 后台返回 401：安全回落 login (expired: true) 并关闭连接
+    cleanup()
+    await seedStore()
+    const fakeConnDispose = vi.fn()
+    const connRef401 = { current: { dispose: fakeConnDispose } as unknown as UiConnection | null }
+    let reject401: ((err: unknown) => void) | undefined
+    const api401 = makeFakeApi({
+      getDevices: vi.fn().mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            reject401 = reject
+          }),
+      ),
+    })
+    const actions401: Action[] = []
+    const args401 = makeStableHookArgs(api401, actions401, { connectionRef: connRef401 })
+    renderHook(() => useAppConnection(args401))
+    await waitFor(() => expect(actions401).toContainEqual({ type: 'auth', auth: 'authed' }))
+    await act(async () => {
+      reject401?.(new ApiError(401, 'UNAUTHORIZED', 'expired'))
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(actions401).toContainEqual({ type: 'auth', auth: 'login', expired: true }))
+    expect(fakeConnDispose).toHaveBeenCalledTimes(1)
+
+    // 3. 后台返回 clientMode: 'unpaired'：写入 gatewayInfo.clientMode = 'unpaired'
+    cleanup()
+    await seedStore()
+    const apiUnpaired = makeFakeApi({
+      getDevices: vi.fn().mockResolvedValue({ devices: [] }),
+      getGatewayInfo: vi.fn().mockResolvedValue({ version: '0.168.0', clientMode: 'unpaired' }),
+    })
+    const actionsUnpaired: Action[] = []
+    const argsUnpaired = makeStableHookArgs(apiUnpaired, actionsUnpaired)
+    renderHook(() => useAppConnection(argsUnpaired))
+    await waitFor(() =>
+      expect(actionsUnpaired).toContainEqual({
+        type: 'gateway-info',
+        info: { version: '0.168.0', clientMode: 'unpaired' },
+      }),
+    )
+
+    // 4. 非托管壳（plain browser）：即使 IDB 有缓存也不乐观放行
+    cleanup()
+    delete window.__STARHIVE_ANDROID__
+    await seedStore()
+    const apiPending = makeFakeApi({
+      getDevices: vi.fn(() => new Promise<{ devices: DeviceSummary[] }>(() => undefined)),
+    })
+    const actionsBrowser: Action[] = []
+    const argsBrowser = makeStableHookArgs(apiPending, actionsBrowser)
+    renderHook(() => useAppConnection(argsBrowser))
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 30))
+    })
+    expect(actionsBrowser.some(a => a.type === 'auth' && a.auth === 'authed')).toBe(false)
   })
 })

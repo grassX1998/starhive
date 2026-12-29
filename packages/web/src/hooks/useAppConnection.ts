@@ -26,9 +26,9 @@ import type { Action, AppState } from '../state/appState'
 import type { WorkspaceV2Action, WorkspaceV2State } from '../state/workspaceState'
 import {
   DESKTOP_BOOTSTRAP_RETRY_BASE_MS,
-  DESKTOP_BOOTSTRAP_RETRY_MAX_MS,
   INITIAL_BOOTSTRAP_RETRY,
   RECONNECT_AUTH_PROBE_MIN_INTERVAL_MS,
+  buildNextBootstrapRetryState,
   clearAllClientCaches,
   hasActiveGatewayUpdate,
   hydrateBootstrapMetaFromCache,
@@ -37,6 +37,7 @@ import {
   isTransientDesktopBootstrapError,
   persistDevicesSnapshot,
   persistProjectsSnapshot,
+  redeemLoginTicketFromHash,
   syncCacheWorkspaceFromGateway,
   updateNotifyKey,
   type BootstrapRetryState,
@@ -196,29 +197,24 @@ export function useAppConnection(params: UseAppConnectionParams) {
     let disposed = false
     let succeeded = false
     let inFlight = false
+    let optimisticAuthed = false
+    let firstFailedAt: number | null = null
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let attempt = 0
     const retryBaseMs = bootstrapRetryBaseMs ?? DESKTOP_BOOTSTRAP_RETRY_BASE_MS
+    const hasLoginTicket =
+      typeof window !== 'undefined' && window.location.hash.startsWith('#login_ticket=')
 
     const bootstrap = async (): Promise<void> => {
-      // mesh.v1：`starhive web open` 携带 #login_ticket=<ticket> 时自动核销并立刻清除 URL hash。
-      if (typeof window !== 'undefined' && window.location.hash.startsWith('#login_ticket=')) {
-        const ticket = decodeURIComponent(window.location.hash.slice('#login_ticket='.length))
-        try {
-          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
-        } catch {
-          // ignore
-        }
-        if (ticket.length > 0) {
-          await api.loginWithTicket(ticket).catch(() => undefined)
-        }
-      }
+      await redeemLoginTicketFromHash(api)
       const [result, gwInfo] = await Promise.all([
         api.getDevices(),
         api.getGatewayInfo().catch(() => undefined),
       ])
       if (disposed) return
       succeeded = true
+      optimisticAuthed = false
+      firstFailedAt = null
       setBootstrapRetry(INITIAL_BOOTSTRAP_RETRY)
       // 先写入 gatewayInfo（含 clientMode）再切换 authed，彻底杜绝未配对客户端闪现工作台。
       syncCacheWorkspaceFromGateway(gwInfo)
@@ -236,34 +232,32 @@ export function useAppConnection(params: UseAppConnectionParams) {
     const runBootstrap = (): void => {
       if (disposed || succeeded || inFlight) return
       inFlight = true
-      if (attempt > 0) {
-        setBootstrapRetry(prev => ({ ...prev, retrying: true, nextRetryAt: null }))
-      }
+      if (attempt > 0) setBootstrapRetry(prev => ({ ...prev, retrying: true, nextRetryAt: null }))
       void bootstrap()
         .catch((error: unknown) => {
           if (disposed) return
           if (isApiError(error) && error.status === 401) {
+            optimisticAuthed = false; firstFailedAt = null
+            setBootstrapRetry(INITIAL_BOOTSTRAP_RETRY)
+            connectionRef.current?.dispose(); connectionRef.current = null; setConnection(null)
             dispatch({ type: 'auth', auth: 'login', expired: true })
             return
           }
           // 桌面壳 / Android 宿主冷启动或重启期间返回 502/503/网络错误时退避重试，避免误踢回密码登录页。
           if (isManagedShell() && isTransientDesktopBootstrapError(error)) {
-            const delay = Math.min(DESKTOP_BOOTSTRAP_RETRY_MAX_MS, retryBaseMs * 2 ** Math.min(attempt, 4))
-            attempt += 1
-            const msg = isApiError(error) && error.message.trim().length > 0 ? error.message : networkErrorText()
-            setBootstrapRetry({ attempt, retrying: false, nextRetryAt: Date.now() + delay, lastError: msg })
-            retryTimer = setTimeout(() => {
-              retryTimer = undefined
-              if (!disposed) runBootstrap()
-            }, delay)
+            if (firstFailedAt === null) firstFailedAt = Date.now()
+            const next = buildNextBootstrapRetryState({ attempt, retryBaseMs, error, firstFailedAt, optimisticAuthed })
+            attempt = next.state.attempt
+            setBootstrapRetry(next.state)
+            retryTimer = setTimeout(() => { retryTimer = undefined; if (!disposed) runBootstrap() }, next.delay)
             return
           }
+          optimisticAuthed = false; firstFailedAt = null
+          setBootstrapRetry(INITIAL_BOOTSTRAP_RETRY)
           dispatch({ type: 'auth', auth: 'login' })
           setLoginError(networkErrorText())
         })
-        .finally(() => {
-          inFlight = false
-        })
+        .finally(() => { inFlight = false })
     }
 
     const triggerImmediateRetry = (): void => {
@@ -272,17 +266,7 @@ export function useAppConnection(params: UseAppConnectionParams) {
         clearTimeout(retryTimer)
         retryTimer = undefined
       }
-      hydrateBootstrapMetaFromCache({
-      isDisposed: () => disposed,
-      hasDevices: () => wsRef.current.devices.length > 0,
-      hasProjects: () => wsRef.current.projects.length > 0,
-      onDevices: devices => {
-        dispatch({ type: 'devices', devices })
-        wsDispatch({ type: 'devices', devices })
-      },
-      onProjects: projects => wsDispatch({ type: 'projects-push', projects }),
-    })
-    runBootstrap()
+      runBootstrap()
     }
     retryBootstrapRef.current = triggerImmediateRetry
 
@@ -301,6 +285,16 @@ export function useAppConnection(params: UseAppConnectionParams) {
         wsDispatch({ type: 'devices', devices })
       },
       onProjects: projects => wsDispatch({ type: 'projects-push', projects }),
+      ...(!hasLoginTicket
+        ? {
+            onOptimisticReady: () => {
+              if (disposed || succeeded) return
+              optimisticAuthed = true
+              setBootstrapRetry(prev => ({ ...prev, optimisticAuthed: true }))
+              dispatch({ type: 'auth', auth: 'authed' })
+            },
+          }
+        : {}),
     })
     runBootstrap()
     return () => {
