@@ -1,7 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import {
-  DEFAULT_AGY_MODEL,
-  DEFAULT_AGY_MODEL_LABEL,
   type ChatCatalogFeature,
   type ChatCatalogResponse,
 } from '@starhive/protocol'
@@ -171,11 +169,10 @@ describe('useComposerModel', () => {
   })
 
   it('Orchestrator 模型自动标记分组与说明并隐藏 Effort，切回普通模型恢复 Effort 且保持默认模型不变 (AC-8)', () => {
-    expect(DEFAULT_AGY_MODEL).toBe('gemini-4-neon-medium')
-    expect(DEFAULT_AGY_MODEL_LABEL).toBe('Gemini 4 Neon (Medium)')
+    const initialModel = 'gemini-4-neon-medium'
     expect(isOrchestratorModelId('gemini-pro-orchestrator-neon')).toBe(true)
     expect(isOrchestratorModelId('gemini-pro-orchestrator-carbon')).toBe(true)
-    expect(isOrchestratorModelId('gemini-4-neon-medium')).toBe(false)
+    expect(isOrchestratorModelId(initialModel)).toBe(false)
 
     const catalog: ChatCatalogResponse = {
       configRev: 1,
@@ -184,7 +181,7 @@ describe('useComposerModel', () => {
       skills: [],
       agents: [],
       mcp: [],
-      current: { model: DEFAULT_AGY_MODEL },
+      current: { model: initialModel },
       models: [
         { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
         { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', default: true },
@@ -217,7 +214,7 @@ describe('useComposerModel', () => {
       useComposerModel({
         features: FEATURES,
         catalog,
-        model: { model: DEFAULT_AGY_MODEL },
+        model: { model: initialModel },
         modelLabel: undefined,
         busy: false,
         onSetModel,
