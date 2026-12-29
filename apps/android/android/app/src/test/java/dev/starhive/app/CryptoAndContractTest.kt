@@ -12,6 +12,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
 import java.security.ProviderException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -755,6 +757,99 @@ class CryptoAndContractTest {
         assertEquals(2, LocalProxyServer.cancelWebSockets(active))
         assertTrue(active.isEmpty())
         assertEquals(listOf(1, 2), cancelledIds)
+    }
+
+    @Test
+    fun localFileHelperSanitizesFilenamesValidatesMimeLimitsSizeAndCleansExpiredCache() {
+        // Filename sanitization: path traversal, control chars, hidden dots, unsafe chars, length cap
+        assertEquals("report.pdf", LocalFileHelper.sanitizeFilename("../../etc/report.pdf"))
+        assertEquals("rules_v1.pdf", LocalFileHelper.sanitizeFilename("C:\\Users\\docs\\rules_v1.pdf"))
+        assertEquals("secret.txt", LocalFileHelper.sanitizeFilename("...secret.txt"))
+        assertEquals("a_b_c.pdf", LocalFileHelper.sanitizeFilename("a:b?c\u0000\n.pdf"))
+        assertEquals("download", LocalFileHelper.sanitizeFilename("   "))
+        assertEquals("download", LocalFileHelper.sanitizeFilename("..."))
+        val longName = "${"x".repeat(240)}.pdf"
+        val truncated = LocalFileHelper.sanitizeFilename(longName)
+        assertTrue(truncated.length <= 180)
+        assertTrue(truncated.endsWith(".pdf"))
+
+        // MIME validation & APK downgrade when opening
+        assertEquals("application/pdf", LocalFileHelper.normalizeMimeType("Application/PDF; charset=utf-8"))
+        assertEquals("application/octet-stream", LocalFileHelper.normalizeMimeType("not a mime"))
+        assertEquals("application/octet-stream", LocalFileHelper.normalizeMimeType(""))
+        assertEquals(
+            "application/octet-stream",
+            LocalFileHelper.normalizeMimeType("application/vnd.android.package-archive", blockApkInstallMime = true),
+        )
+        assertEquals(
+            "application/vnd.android.package-archive",
+            LocalFileHelper.normalizeMimeType("application/vnd.android.package-archive", blockApkInstallMime = false),
+        )
+
+        // Payload decode & 16 MiB size cap
+        val sampleBytes = "%PDF-1.4\n%%EOF".toByteArray(Charsets.UTF_8)
+        val sampleB64 = Base64.getEncoder().encodeToString(sampleBytes)
+        val decoded = LocalFileHelper.decodePayload(
+            JSONObject()
+                .put("base64", sampleB64)
+                .put("filename", "../handbook_v1.pdf")
+                .put("mimeType", "application/pdf")
+                .toString(),
+            blockApkInstallMime = true,
+        )
+        assertArrayEquals(sampleBytes, decoded.bytes)
+        assertEquals("handbook_v1.pdf", decoded.filename)
+        assertEquals("application/pdf", decoded.mimeType)
+
+        // Reject invalid base64 and > 16 MiB payload
+        try {
+            LocalFileHelper.decodePayload("""{"base64":"!!!invalid!!!","filename":"a.pdf"}""")
+            fail("expected IllegalArgumentException for invalid base64")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+        val oversized = ByteArray(LocalFileHelper.MAX_FILE_BYTES + 1)
+        val oversizedB64 = Base64.getEncoder().encodeToString(oversized)
+        try {
+            LocalFileHelper.decodePayload(
+                JSONObject().put("base64", oversizedB64).put("filename", "huge.pdf").toString(),
+            )
+            fail("expected IllegalArgumentException for > 16 MiB payload")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message?.contains("16 MB") == true)
+        }
+
+        // Cache cleanup removes files older than 24h while preserving recent files
+        val tmpCache = Files.createTempDirectory("starhive-shared-files-test-").toFile()
+        try {
+            val sharedDir = File(tmpCache, LocalFileHelper.SHARED_FILES_DIR_NAME).apply { mkdirs() }
+            val nowMs = 1_800_000_000_000L
+            val expiredFile = File(sharedDir, "old.pdf").apply {
+                writeBytes(sampleBytes)
+                setLastModified(nowMs - LocalFileHelper.CACHE_MAX_AGE_MS - 60_000L)
+            }
+            val freshFile = File(sharedDir, "fresh.pdf").apply {
+                writeBytes(sampleBytes)
+                setLastModified(nowMs - 60_000L)
+            }
+            val written = LocalFileHelper.writeSharedCacheFile(tmpCache, "new_doc.pdf", sampleBytes, nowMs)
+            assertFalse(expiredFile.exists())
+            assertTrue(freshFile.exists())
+            assertTrue(written.exists())
+            assertArrayEquals(sampleBytes, written.readBytes())
+        } finally {
+            tmpCache.deleteRecursively()
+        }
+
+        // WebMessage bridge parsing for openLocalFile & saveLocalFile
+        val openMsg = StarhiveBridgePlugin.parseWebMessage(
+            """{"type":"invokeAsync","id":11,"method":"openLocalFile","argJson":"{\"filename\":\"a.pdf\"}"}""",
+        )
+        assertEquals("openLocalFile", openMsg?.method)
+        val saveMsg = StarhiveBridgePlugin.parseWebMessage(
+            """{"type":"invokeAsync","id":12,"method":"saveLocalFile","argJson":"{\"filename\":\"a.pdf\"}"}""",
+        )
+        assertEquals("saveLocalFile", saveMsg?.method)
     }
 
     companion object {

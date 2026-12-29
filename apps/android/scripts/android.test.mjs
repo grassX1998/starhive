@@ -397,6 +397,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(mainKt).toContain('allowUniversalAccessFromFileURLs = false')
     expect(mainKt).toContain('FileProvider.getUriForFile(')
     expect(filePathsXml).toContain('path="camera_uploads/"')
+    expect(filePathsXml).toContain('path="shared_files/"')
     expect(httpIoKt).toContain('toLongOrNull(16)')
     expect(httpIoKt).toContain('BadRequestException')
   })
@@ -414,6 +415,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       'probeTailnet',
       'openTailscaleApp',
       'openExternal',
+      'openLocalFile',
+      'saveLocalFile',
       'syncStatusBarTheme',
       'haptic',
       'getUpdateState',
@@ -521,6 +524,17 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(bridgeKt).toContain('resumePendingInstallIfAuthorized()')
     expect(bridgeKt).toContain('_StarhiveNativePort')
     expect(bridgeKt).toContain('isValidLegacyBridgeToken(')
+
+    const localFileKt = readFileSync(join(kotlinDir, 'LocalFileHelper.kt'), 'utf8')
+    expect(localFileKt).toContain('SHARED_FILES_DIR_NAME = "shared_files"')
+    expect(localFileKt).toContain('MAX_FILE_BYTES = 16 * 1024 * 1024')
+    expect(localFileKt).toContain('FileProvider.getUriForFile(')
+    expect(localFileKt).toContain('Intent.ACTION_VIEW')
+    expect(localFileKt).toContain('Intent.FLAG_GRANT_READ_URI_PERMISSION')
+    expect(localFileKt).toContain('ActivityNotFoundException')
+    expect(localFileKt).toContain('MediaStore.Downloads.EXTERNAL_CONTENT_URI')
+    expect(localFileKt).toContain('Intent.ACTION_SEND')
+    expect(localFileKt).toContain('cleanupExpiredCacheFiles(')
 
     const updaterKt = readFileSync(join(kotlinDir, 'AndroidApkUpdater.kt'), 'utf8')
     expect(updaterKt).toContain('GITHUB_OWNER = "grassX1998"')
