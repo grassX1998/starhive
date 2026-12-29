@@ -59,7 +59,7 @@ describe('HostAgentManager integration (Round 3)', () => {
                   engine: 'agy',
                 },
                 rawInputJson:
-                  '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"claude"}',
+                  '{"projectPath":"/workspace/app-a","title":"修复缓存击穿","prompt":"加互斥锁并补单测","engine":"agy"}',
               },
             ],
             stopReason: 'tool_use',

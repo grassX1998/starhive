@@ -243,8 +243,8 @@ describe('TmuxManager', () => {
     })
 
     // 先创建同名会话，第二次 create 稳定触发 tmux duplicate session 失败。
-    await manager.create({ kind: 'codex', cwd, name: 'claude-secret-dup' })
-    const err = await manager.create({ kind: 'codex', cwd, name: 'claude-secret-dup' }).then(
+    await manager.create({ kind: 'codex', cwd, name: 'codex-secret-dup' })
+    const err = await manager.create({ kind: 'codex', cwd, name: 'codex-secret-dup' }).then(
       () => null,
       (reason: unknown) => reason,
     )
@@ -259,7 +259,7 @@ describe('TmuxManager', () => {
     expect(allLogs).not.toContain(sentinelKey)
     expect(allLogs).not.toContain(sentinelToken)
 
-    await manager.kill('claude-secret-dup')
+    await manager.kill('codex-secret-dup')
   })
 
   it('resolveEngineEnv 经 stdin 管道正确注入含特殊字符的环境变量', async () => {
@@ -277,7 +277,7 @@ describe('TmuxManager', () => {
       resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
     })
 
-    const session = await manager.create({ kind: 'codex', cwd, name: 'claude-env-inject' })
+    const session = await manager.create({ kind: 'codex', cwd, name: 'codex-env-inject' })
     const { readFile } = await import('node:fs/promises')
     const deadline = Date.now() + 3_000
     let captured = ''
@@ -310,7 +310,7 @@ describe('TmuxManager', () => {
       resolveEngineEnv: () => ({ ANTHROPIC_API_KEY: sentinelKey }),
     })
 
-    const err = await manager.create({ kind: 'codex', cwd, name: 'claude-no-server' }).then(
+    const err = await manager.create({ kind: 'codex', cwd, name: 'codex-no-server' }).then(
       () => null,
       (reason: unknown) => reason,
     )
