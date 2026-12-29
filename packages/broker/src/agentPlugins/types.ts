@@ -4,7 +4,6 @@ import type {
   EngineAuthMode,
   EngineAuthStatus,
   EngineName,
-  ManagedEngine,
   McpServer,
   ProviderConfig,
 } from '@starhive/protocol'

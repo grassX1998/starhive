@@ -162,7 +162,7 @@ const uiEvtCases: EvtCase[] = [
   {
     op: 'engines.status',
     body: { deviceId: 'dev-1', engines },
-    invalid: { deviceId: 'dev-1', engines: {} },
+    invalid: { deviceId: 'dev-1', engines: { codex: { status: 'bad' } } },
   },
   {
     op: 'agentConfig.changed',

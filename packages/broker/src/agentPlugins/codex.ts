@@ -6,7 +6,6 @@ import {
   type EngineAuthMode,
   type EngineAuthStatus,
   type McpServer,
-  type Subagent,
 } from '@starhive/protocol'
 
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
@@ -30,7 +29,6 @@ import {
 import {
   engineInstructionsFromBlobs,
   renderDirectorySkills,
-  textOf,
   withSystemSkillInstructions,
 } from './shared/instructionsAndSkills.js'
 import type {
@@ -48,15 +46,6 @@ function tomlString(value: string): string {
 function tomlArray(values: readonly string[] | undefined): string | undefined {
   if (values === undefined || values.length === 0) return undefined
   return `[${values.map(value => tomlString(value)).join(', ')}]`
-}
-
-function codexAgentToml(agent: Subagent, prompt: string): string {
-  return [
-    `name = ${tomlString(agent.name)}`,
-    `description = ${tomlString(agent.description)}`,
-    `developer_instructions = ${tomlString(prompt)}`,
-    '',
-  ].join('\n')
 }
 
 interface CodexMcpEntry {
@@ -156,7 +145,7 @@ function buildCodexEnv(
     }
   }
   collectMcpSecretEnv(
-    config.mcp.filter(server => server.engines.codex.enabled),
+    config.mcp.filter(server => server.engines.codex?.enabled === true),
     secrets,
     env,
   )
@@ -177,14 +166,11 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
   if (resolved.mode === 'provider' && resolved.provider !== undefined) {
     lines.push(`model_provider = ${tomlString(resolved.provider.id)}`)
   }
-  if (resolved.provider !== undefined || config.model !== null) {
-    lines.push('approvals_reviewer = "user"')
-  }
+  lines.push('approvals_reviewer = "user"')
 
   const instructions = withSystemSkillInstructions(
     engineInstructionsFromBlobs(config, 'codex', blobs),
     'codex',
-    config,
   )
   if (instructions.length > 0) {
     files.push({
@@ -231,7 +217,7 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
   }
 
   const enabledMcp = mergeBuiltinMcpServers(
-    config.mcp.filter(server => server.engines.codex.enabled),
+    config.mcp.filter(server => server.engines.codex?.enabled === true),
     context.builtinMcpServers,
   )
   const mcpNames = uniqueSafeNames(enabledMcp.map(server => server.name))
@@ -248,17 +234,6 @@ function renderCodexConfig(context: RenderContext): RenderedEngine {
   })
 
   renderDirectorySkills(files, config, 'codex', blobs)
-
-  const enabledAgents = config.agents.filter(agent => agent.engines.codex.enabled)
-  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
-  enabledAgents.forEach((agent, index) => {
-    const name = agentNames[index] ?? safeName(agent.name)
-    files.push({
-      path: `agents/${name}.toml`,
-      data: Buffer.from(codexAgentToml(agent, textOf(agent.prompt, blobs)), 'utf8'),
-      executable: false,
-    })
-  })
 
   return {
     engine: 'codex',

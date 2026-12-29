@@ -164,9 +164,9 @@ function safeSlug(raw: string): string {
 
 function normalizeDefaultEngines(engines: EngineUseMap): EngineUseMap {
   return {
-    codex: { ...engines.codex },
     agy: engines.agy !== undefined ? { ...engines.agy } : { enabled: true },
-    ...(engines.dsh !== undefined ? { dsh: { ...engines.dsh } } : {}),
+    codex: engines.codex !== undefined ? { ...engines.codex } : { enabled: true },
+    dsh: engines.dsh !== undefined ? { ...engines.dsh } : { enabled: true },
   }
 }
 
@@ -287,7 +287,6 @@ export function mergeSkillRepoSyncResult(
         body: item.body,
         files: item.files,
         engines: prev.engines,
-        ...(prev.onlyDevice !== undefined ? { onlyDevice: prev.onlyDevice } : {}),
         ...(prev.onlyDevices !== undefined ? { onlyDevices: prev.onlyDevices } : {}),
         ...(prev.env !== undefined ? { env: prev.env } : {}),
         source: {

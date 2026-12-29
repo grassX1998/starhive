@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 
-import type { EffectiveAgentConfig, McpServer, Skill, Subagent } from '@starhive/protocol'
+import type { EffectiveAgentConfig, McpServer, Skill } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -79,40 +79,28 @@ const httpMcp: McpServer = {
   },
 }
 
-const agent: Subagent = {
-  id: 'agent-1',
-  name: 'oracle',
-  description: 'Review agent',
-  prompt: agentPrompt,
-  model: 'group/fallback',
-  tools: ['read', 'grep'],
-  engines: {
-    codex: { enabled: true },
-  },
-}
-
 const config: EffectiveAgentConfig = {
   rev: 7,
   updatedAt: '2026-11-21T00:00:00.000Z',
   deviceId: 'device-1',
-  model: {
-    name: 'magpie',
-    baseUrl: 'https://magpie.example',
-    keySecret: { secretId: 'magpie-key' },
-    defaultModels: {
-      codex: 'group/codex',
+  providers: [
+    {
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'https://magpie.example',
+      keySecret: { secretId: 'magpie-key' },
     },
-  },
+  ],
   instructions: {
     text: { blob: sha256(instructionsBlobText), size: Buffer.byteLength(instructionsBlobText) },
-    byEngine: { codex: { append: 'Codex only.' } },
   },
   engines: {
-    codex: { enabled: true },
+    agy: { enabled: true, authMode: 'subscription' },
+    codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+    dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
   },
   skills: [skill],
   mcp: [stdioMcp, httpMcp],
-  agents: [agent],
 }
 
 function context(engineDir: string): RenderContext {
@@ -173,7 +161,6 @@ describe('render Codex config', () => {
     expect(files.has('AGENTS.md')).toBe(false)
     // 模型目录由 Codex 适配器启动时用锁定版本的 `codex debug models` 生成，渲染阶段不写手工条目。
     expect(files.has('model-catalog.json')).toBe(false)
-    expect(files.get('agents/oracle.toml')).toContain('developer_instructions = "You are the oracle.')
     expect(rendered.env.MAGPIE_API_KEY).toBe(MAGPIE_SECRET)
     expect(rendered.env[secretEnvName('wolai-token')]).toBe(MCP_SECRET)
     expect(rendered.model).toBe('group/codex')
@@ -206,14 +193,13 @@ describe('render multi-engine config & helpers', () => {
           name: 'Alt Proxy',
           baseUrl: 'https://alt.example',
           keySecret: { secretId: 'alt-key' },
-          models: {
-            codex: [{ id: 'gpt-5-alt', label: 'GPT-5 Alt' }],
-          },
+          models: [{ id: 'gpt-5-alt', label: 'GPT-5 Alt' }],
         },
       ],
-      engineAuth: {
-        codex: { mode: 'provider', providerId: 'alt', defaultModel: 'gpt-5-alt' },
-        dsh: { mode: 'subscription' },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'alt', defaultModel: 'gpt-5-alt' },
+        dsh: { enabled: true, authMode: 'subscription' },
       },
     }
     const secretsLookup = (secretId: string): string | undefined => {
@@ -292,32 +278,21 @@ describe('render multi-engine config & helpers', () => {
     expect(agyFiles.has('AGENTS.md')).toBe(false)
   })
 
-  it('AGY 与 Codex 单通道注入回归：配置目录不生成冗余 AGENTS.md，agy 运行期指令保留 subagent 路径', () => {
+  it('AGY 与 Codex 单通道注入回归：配置目录不生成冗余 AGENTS.md', () => {
     const agyConfigDir = '/root/agent-config/14/agy'
-    const withAgyAgent: EffectiveAgentConfig = {
-      ...config,
-      agents: [
-        {
-          ...agent,
-          engines: { ...agent.engines, agy: { enabled: true } },
-        },
-      ],
-    }
-    const agyRendered = renderEngine({ ...context(agyConfigDir), config: withAgyAgent }, 'agy')
+    const agyRendered = renderEngine({ ...context(agyConfigDir), config }, 'agy')
     const agyFiles = fileMap(agyRendered.files)
     expect(agyFiles.has('AGENTS.md')).toBe(false)
-    expect(agyFiles.get('agents/oracle.md')).toContain('name: oracle')
 
     const runtimeInstructions = renderSystemInstructions(
-      withAgyAgent,
+      config,
       context(agyConfigDir).blobs,
       agyConfigDir,
     )
     expect(runtimeInstructions).toContain('Blob global instructions.')
-    expect(runtimeInstructions).toContain(`${agyConfigDir}/agents/oracle.md`)
 
     const codexConfigDir = '/root/agent-config/14/codex'
-    const codexRendered = renderCodex({ ...context(codexConfigDir), config: withAgyAgent })
+    const codexRendered = renderCodex({ ...context(codexConfigDir), config })
     const codexFiles = fileMap(codexRendered.files)
     expect(codexFiles.get('instructions.md')).toContain('Blob global instructions.')
     expect(codexFiles.has('AGENTS.md')).toBe(false)
@@ -341,30 +316,22 @@ describe('render multi-engine config & helpers', () => {
       deviceId: 'dev-1',
       rev: 1,
       updatedAt: '2026-01-01T00:00:00.000Z',
-      model: {
-        name: 'Default',
-        baseUrl: 'https://generic.example.com/v1',
-        keySecret: { secretId: 'p1-key' },
-        defaultModels: { codex: 'gpt-5' },
-      },
       providers: [
         {
           id: 'p1',
           name: 'P1',
-          baseUrl: 'https://generic.example.com/v1',
-          anthropicBaseUrl: 'https://anthropic.example.com',
-          openaiBaseUrl: 'https://openai.example.com/v1/',
+          baseUrl: 'https://openai.example.com/v1/',
           keySecret: { secretId: 'p1-key' },
         },
       ],
-      engineAuth: {
-        codex: { mode: 'provider', providerId: 'p1', defaultModel: 'gpt-5' },
-      },
       instructions: { text: '' },
       skills: [],
       mcp: [],
-      agents: [],
-      engines: { codex: { enabled: true } },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'p1', defaultModel: 'gpt-5' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'p1' },
+      },
     }
     const ctx: RenderContext = { config, blobs: new Map(), secrets: () => 'sk-test', configDir: '/tmp/cfg' }
 

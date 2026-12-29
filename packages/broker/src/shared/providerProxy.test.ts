@@ -162,12 +162,6 @@ describe('providerProxy', () => {
       deviceId: 'dev-1',
       rev: 26,
       updatedAt: '2026-12-03T07:00:00Z',
-      model: {
-        name: 'magpie',
-        baseUrl: 'http://10.0.0.40:3425',
-        keySecret: { secretId: 'magpie-key' },
-        defaultModels: {},
-      },
       providers: [
         {
           id: 'magpie',
@@ -181,9 +175,10 @@ describe('providerProxy', () => {
       instructions: { text: '' },
       skills: [],
       mcp: [],
-      agents: [],
       engines: {
-        codex: { enabled: true },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
       },
     })
     expect(overlaid).toEqual({

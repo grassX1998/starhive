@@ -2,7 +2,6 @@ import {
   BROKER_FEATURES,
   aggregateUsageReport,
   decodeTerminalFrame,
-  effectiveProvidersOf,
   hasEnginesV2,
   isHiddenSystemWorkspacePath,
   parseUsageQueryParams,
@@ -423,19 +422,7 @@ export class MeshPeerRouter implements PeerRouter {
 
     const projects = await this.listProjects().catch(() => [])
     const cfg = this.runtime.deps.agentConfig?.currentConfig() ?? null
-    const providers: ProviderConfig[] =
-      cfg === null
-        ? []
-        : effectiveProvidersOf({
-            model: cfg.model ?? {
-              name: '未配置',
-              baseUrl: 'https://unused.invalid',
-              keySecret: { secretId: 'unused' },
-              defaultModels: {},
-            },
-            ...(cfg.providers !== undefined ? { providers: cfg.providers } : {}),
-            ...(cfg.engineAuth !== undefined ? { engineAuth: cfg.engineAuth } : {}),
-          })
+    const providers: ProviderConfig[] = cfg?.providers ?? []
 
     return aggregateUsageReport({
       filter: { ...filter, range },

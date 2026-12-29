@@ -11,15 +11,7 @@ export {
 export {
   AGENT_PLUGINS,
   AGENT_PLUGIN_BY_ID,
-  MANAGED_AGENT_PLUGINS,
-  MANAGED_AGENT_PLUGIN_BY_ID,
-  SYSTEM_AGENT_PLUGINS,
-  SYSTEM_AGENT_PLUGIN_BY_ID,
   getAgentPlugin,
-  getManagedAgentPlugin,
-  getSystemAgentPlugin,
   listAgentPlugins,
-  listManagedAgentPlugins,
-  listSystemAgentPlugins,
   pluginCompat,
 } from './registry.js'

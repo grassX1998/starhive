@@ -1,4 +1,4 @@
-import type { EngineName, ManagedEngine } from '@starhive/protocol'
+import type { EngineName } from '@starhive/protocol'
 
 import { agyBrokerPlugin } from './agy.js'
 import { codexBrokerPlugin } from './codex.js'
@@ -23,10 +23,6 @@ export const BROKER_AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, BrokerAgentP
 
 export function getBrokerAgentPlugin<T extends EngineName>(engine: T): BrokerAgentPlugin<T> {
   return BROKER_AGENT_PLUGIN_BY_ID[engine] as BrokerAgentPlugin<T>
-}
-
-export function listManagedBrokerPlugins(): readonly BrokerAgentPlugin<ManagedEngine>[] {
-  return [codexBrokerPlugin, dshBrokerPlugin]
 }
 
 export { agyBrokerPlugin, buildAcpMcpServers, type AcpMcpServerEntry } from './agy.js'

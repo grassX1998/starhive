@@ -356,12 +356,14 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
         config: {
           rev: 0,
           updatedAt: '1970-01-01T00:00:00.000Z',
-          model: {
-            name: 'Default',
-            baseUrl: 'https://api.anthropic.com',
-            keySecret: { secretId: 'model' },
-            defaultModels: { codex: 'gpt-5-codex' },
-          },
+          providers: [
+            {
+              id: 'default',
+              name: 'Default',
+              baseUrl: 'https://api.anthropic.com',
+              keySecret: { secretId: 'model' },
+            },
+          ],
           instructions: { text: 'Zero-Hub shared system prompt' },
           skills: [
             {
@@ -376,8 +378,11 @@ describe('Zero-Hub Phase 2B E2E (AgentConfig NS2 + Membership/Role + Direct GitH
             },
           ],
           mcp: [],
-          agents: [],
-          engines: { codex: { enabled: true } },
+          engines: {
+            agy: { enabled: true, authMode: 'subscription' },
+            codex: { enabled: true, authMode: 'provider', providerId: 'default', defaultModel: 'gpt-5-codex' },
+            dsh: { enabled: true, authMode: 'provider', providerId: 'default' },
+          },
           deviceOverrides: {},
         },
       },

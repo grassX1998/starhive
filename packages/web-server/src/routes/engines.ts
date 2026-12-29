@@ -26,7 +26,6 @@ import {
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
   getEngineLockEntry,
-  isSystemEngine,
   normalizePlatform,
   type AuthPrincipal,
   type EngineEnsureResponse,
@@ -159,7 +158,7 @@ async function fallbackEnsureDeviceEngine(
       `device ${deviceId} did not negotiate engines.v1`,
     )
   }
-  if (isSystemEngine(engine) && !router.hasEnginesV2(deviceId)) {
+  if (engine === 'agy' && !router.hasEnginesV2(deviceId)) {
     throw new WebHttpError(
       501,
       'UNSUPPORTED_BY_DEVICE',
@@ -199,7 +198,7 @@ async function fallbackUpdateDeviceSystemEngine(
       `device ${deviceId} did not negotiate engines.v1`,
     )
   }
-  if (isSystemEngine(engine) && !router.hasEnginesV2(deviceId)) {
+  if (engine === 'agy' && !router.hasEnginesV2(deviceId)) {
     throw new WebHttpError(
       501,
       'UNSUPPORTED_BY_DEVICE',

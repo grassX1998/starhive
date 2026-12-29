@@ -97,19 +97,14 @@ function makeAgentConfig(): AgentConfig {
   return {
     rev: 1,
     updatedAt: new Date().toISOString(),
-    model: {
-      name: 'Default',
-      baseUrl: 'https://api.anthropic.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: {},
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider' },
+      dsh: { enabled: true, authMode: 'provider' },
     },
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      codex: { enabled: true },
-    },
     deviceOverrides: {},
   }
 }

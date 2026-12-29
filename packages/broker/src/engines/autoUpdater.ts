@@ -129,11 +129,7 @@ export class ZeroHubEngineAutoUpdater {
   }
 
   private intervalMs(): number {
-    const minutes = Math.max(
-      MIN_CHECK_INTERVAL_MIN,
-      this.deps.getConfig().engineAutoUpdate?.checkIntervalMin ?? DEFAULT_CHECK_INTERVAL_MIN,
-    )
-    return minutes * 60_000
+    return DEFAULT_CHECK_INTERVAL_MIN * 60_000
   }
 
   private anyEnabled(config: AgentConfig): boolean {
@@ -268,7 +264,6 @@ export class ZeroHubEngineAutoUpdater {
             const checkItem = checkByEngine.get(engine)
             const configured =
               checkItem?.configuredVersion ??
-              config.engineVersions?.[engine]?.version ??
               ENGINE_LOCK[engine]?.['linux-x64'].version ??
               'system'
 

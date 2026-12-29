@@ -10,11 +10,6 @@ import {
   engineStatusOf,
   getEngineLockEntry,
   isAllowedEngineTarballUrl,
-  isManagedEngine,
-  isSystemEngine,
-  MANAGED_ENGINES,
-  managedEngineNameSchema,
-  SYSTEM_ENGINES,
   engineInstallPolicySchema,
   engineLockEntrySchema,
   engineStatusMapSchema,
@@ -43,8 +38,6 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
   it('覆盖全部内置锁表引擎 × 对应平台（agy 含 win32-x64，dsh 走 npm-package 无内置锁表）', () => {
     expect(ENGINE_NAMES).toEqual(['agy', 'codex', 'dsh'])
     expect(DEFAULT_ENGINE).toBe('agy')
-    expect(MANAGED_ENGINES).toEqual(['codex', 'dsh'])
-    expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'])
     expect(Object.keys(ENGINE_LOCK)).toEqual(['agy', 'codex'])
     expect(Object.keys(ENGINE_LOCK.agy)).toEqual([...ENGINE_PLATFORMS])
@@ -54,17 +47,7 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
     expect(getEngineLockEntry('agy', 'win32-x64')).toEqual(ENGINE_LOCK.agy['win32-x64'])
   })
 
-  it('托管/系统引擎判定与 schema', () => {
-    expect(isManagedEngine('codex')).toBe(true)
-    expect(isManagedEngine('dsh')).toBe(true)
-    expect(isManagedEngine('agy')).toBe(false)
-    expect(isSystemEngine('agy')).toBe(true)
-    expect(isSystemEngine('codex')).toBe(false)
-    expect(isSystemEngine('dsh')).toBe(false)
-    expect(managedEngineNameSchema.safeParse('agy').success).toBe(false)
-    expect(managedEngineNameSchema.safeParse('opencode').success).toBe(false)
-    expect(managedEngineNameSchema.safeParse('omo').success).toBe(false)
-    expect(managedEngineNameSchema.safeParse('dsh').success).toBe(true)
+  it('engineStatusOf 对缺失键统一回退 missing', () => {
     expect(
       engineStatusOf(
         {
@@ -73,6 +56,7 @@ describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
         'dsh',
       ),
     ).toEqual({ status: 'missing' })
+    expect(engineStatusOf({}, 'codex')).toEqual({ status: 'missing' })
   })
 
   it.each(
@@ -148,7 +132,7 @@ describe('引擎安装状态与策略', () => {
     expect(engineStatusSchema.safeParse({ status: 'installing', progress: 1.2 }).success).toBe(false)
   })
 
-  it('engineStatusMap 要求 codex 键，并静默 strip 旧节点上报的 opencode / omo 键', () => {
+  it('engineStatusMap 三引擎对称可选，并静默 strip 旧节点上报的 opencode / omo 键', () => {
     const parsed = engineStatusMapSchema.safeParse({
       codex: { status: 'missing' },
       opencode: { status: 'installing', progress: 0 },
@@ -160,7 +144,7 @@ describe('引擎安装状态与策略', () => {
       expect('opencode' in parsed.data).toBe(false)
       expect('omo' in parsed.data).toBe(false)
     }
-    expect(engineStatusMapSchema.safeParse({}).success).toBe(false)
+    expect(engineStatusMapSchema.safeParse({}).success).toBe(true)
   })
 
   it('engineStatusMap.agy 可选；缺失按 missing', () => {
@@ -205,7 +189,7 @@ describe('引擎安装状态与策略', () => {
       },
     }
     expect(enginesStatusBodySchema.safeParse(status).success).toBe(true)
-    expect(enginesStatusBodySchema.safeParse({ engines: {} }).success).toBe(false)
+    expect(enginesStatusBodySchema.safeParse({ engines: { codex: { status: 'bad' } } }).success).toBe(false)
   })
 
   it('engines.updateSystem 接受全部三个统一引擎并拒绝已下线或未知引擎', () => {

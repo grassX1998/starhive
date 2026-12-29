@@ -8,7 +8,6 @@ import {
   hasTasksV2,
   isChatV3OnlyOp,
   isScmV1OnlyOp,
-  isSystemEngine,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
@@ -397,7 +396,7 @@ function assertForwardedOpFeatures(
   }
   if (
     (op === 'chat.create' || op === 'task.create') &&
-    isSystemEngine((body as { engine?: string }).engine ?? '')
+    (body as { engine?: string }).engine === 'agy'
   ) {
     if (!hasEnginesV2(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')

@@ -2,7 +2,6 @@ import {
   CHAT_ENGINE_MODES,
   DEFAULT_ENGINE,
   ENGINE_NAMES,
-  MANAGED_ENGINES,
   getAgentPlugin,
   type ChatEngine,
   type ChatMode,
@@ -23,7 +22,7 @@ import type { ChatState } from '../../state/chatStore'
 export { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems }
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
-export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = MANAGED_ENGINES
+export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['codex', 'dsh']
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
 

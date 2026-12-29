@@ -491,18 +491,15 @@ describe('skillRepoSync & WorkspaceAgentConfigService security and reliability',
     let storedConfig: AgentConfig = {
       rev: 1,
       updatedAt: '2026-01-01T00:00:00.000Z',
-      model: {
-        name: 'Default',
-        baseUrl: 'https://api.anthropic.com',
-        keySecret: { secretId: 'model' },
-        defaultModels: {},
-      },
       instructions: { text: '' },
       skills: [],
       skillSources: [source],
       mcp: [],
-      agents: [],
-      engines: { codex: { enabled: true } },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider' },
+        dsh: { enabled: true, authMode: 'provider' },
+      },
       deviceOverrides: {},
     }
     const workspace = {
