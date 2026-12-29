@@ -45,6 +45,17 @@ export class AgyToolTracker {
     return this.tools.get(toolCallId)?.path
   }
 
+  isTrackedSubagent(toolId: string): boolean {
+    return this.subagents.isTracked(toolId)
+  }
+
+  hasActiveTopLevelTool(): boolean {
+    for (const state of this.tools.values()) {
+      if (state.parentId === undefined) return true
+    }
+    return false
+  }
+
   seedExistingSubagents(parentSessionId: string | undefined): void {
     this.subagents.seedExistingSubagents(parentSessionId)
   }
