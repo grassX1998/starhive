@@ -3,10 +3,13 @@ import { join } from 'node:path'
 
 import {
   AGY_AGENT_PLUGIN,
+  SYSTEM_SKILLS,
   resolveAgyMcpServers,
+  yamlQuotedString,
   type EffectiveAgentConfig,
   type EngineAuthStatus,
-  type McpServer,
+  type Skill,
+  type SystemSkillDefinition,
 } from '@starhive/protocol'
 
 import {
@@ -17,10 +20,17 @@ import {
 } from '../shared/agyAuth.js'
 import { safeName, uniqueSafeNames } from '../shared/naming.js'
 import { createAgyAdapter } from '../chat/adapters/agy.js'
+import {
+  buildAcpMcpServers,
+  type AcpMcpServerEntry,
+} from '../chat/adapters/shared/acp/acpMcp.js'
 import { collectMcpSecretEnv, collectSkillEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
-  renderDirectorySkills,
+  joinInstructions,
+  skillFiles,
+  skillMarkdown,
+  textOf,
   withSystemSkillInstructions,
 } from './shared/instructionsAndSkills.js'
 import type {
@@ -31,42 +41,108 @@ import type {
   SecretValueLookup,
 } from './types.js'
 
-/** ACP `mcpServers` 条目（与 chat/contracts 的 `AcpMcpServer` 同形）。 */
-export type AcpMcpServerEntry =
-  | { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
-  | { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> }
+export { buildAcpMcpServers, type AcpMcpServerEntry }
 
-export function buildAcpMcpServers(
-  servers: readonly McpServer[],
-  secrets: SecretValueLookup,
-): AcpMcpServerEntry[] {
-  const names = uniqueSafeNames(servers.map(server => server.name))
-  const result: AcpMcpServerEntry[] = []
-  servers.forEach((server, index) => {
-    const name = names[index] ?? safeName(server.id)
-    const transport = server.transport
-    const pairs = (
-      values: Record<string, { literal: string } | { secret: { secretId: string } }> | undefined,
-    ) => {
-      const entries: Array<{ name: string; value: string }> = []
-      for (const [key, value] of Object.entries(values ?? {})) {
-        const resolved = 'literal' in value ? value.literal : secrets(value.secret.secretId)
-        if (resolved !== undefined) entries.push({ name: key, value: resolved })
-      }
-      return entries
-    }
-    if (transport.type === 'stdio') {
-      result.push({
-        name,
-        command: transport.command,
-        args: [...(transport.args ?? [])],
-        env: pairs(transport.env),
-      })
-    } else if (transport.type === 'http') {
-      result.push({ type: 'http', name, url: transport.url, headers: pairs(transport.headers) })
-    }
+/** Antigravity `.agents/skills` frontmatter+path 声明字节预算上限（对齐 still.fail `AGY_SKILL_BUDGET = 20000`）。 */
+export const AGY_SKILL_BUDGET_BYTES = 20_000
+
+const AGY_SKILLS_ROOT = '.agents/skills'
+
+interface AgySkillBudgetItem {
+  kind: 'system' | 'user'
+  safeName: string
+  displayName: string
+  description: string
+  relativePath: string
+  declarationBytes: number
+  skill?: Skill
+  systemSkill?: SystemSkillDefinition
+}
+
+export interface AgySkillBudgetSelection {
+  included: AgySkillBudgetItem[]
+  omitted: AgySkillBudgetItem[]
+  usedBytes: number
+  budgetBytes: number
+}
+
+function skillDeclarationBytes(
+  skill: Pick<Skill, 'name' | 'description'>,
+  relativePath: string,
+): number {
+  const frontmatter = `---\nname: ${yamlQuotedString(skill.name)}\ndescription: ${yamlQuotedString(skill.description)}\n---`
+  return Buffer.byteLength(`${frontmatter}\n${relativePath}`, 'utf8')
+}
+
+/**
+ * 按优先级对 Antigravity Skills 执行 20KB frontmatter+path 声明预算裁剪：
+ * - 优先级：内置平台 Skills（未被用户同名覆盖）优先，其次按配置顺序保留用户启用的 Skills；
+ * - 超出预算的低优先级 Skills 不写入 `.agents/skills`，并在 `systemPrompt.append` 追加按需读取提示。
+ */
+export function selectAgySkillsWithinBudget(
+  config: EffectiveAgentConfig,
+  budgetBytes: number = AGY_SKILL_BUDGET_BYTES,
+  systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
+): AgySkillBudgetSelection {
+  const enabledSkills = config.skills.filter(skill => skill.engines.agy?.enabled === true)
+  const userSafeNames = uniqueSafeNames(enabledSkills.map(skill => skill.name))
+  const userNameSet = new Set(userSafeNames.map(name => name.toLowerCase()))
+
+  const candidates: AgySkillBudgetItem[] = []
+  for (const sys of systemSkills) {
+    const name = safeName(sys.name)
+    if (userNameSet.has(name.toLowerCase())) continue
+    const relativePath = `${AGY_SKILLS_ROOT}/${name}/SKILL.md`
+    candidates.push({
+      kind: 'system',
+      safeName: name,
+      displayName: sys.name,
+      description: sys.description,
+      relativePath,
+      declarationBytes: skillDeclarationBytes(sys, relativePath),
+      systemSkill: sys,
+    })
+  }
+  enabledSkills.forEach((skill, index) => {
+    const name = userSafeNames[index] ?? safeName(skill.name)
+    const relativePath = `${AGY_SKILLS_ROOT}/${name}/SKILL.md`
+    candidates.push({
+      kind: 'user',
+      safeName: name,
+      displayName: skill.name,
+      description: skill.description,
+      relativePath,
+      declarationBytes: skillDeclarationBytes(skill, relativePath),
+      skill,
+    })
   })
-  return result
+
+  const included: AgySkillBudgetItem[] = []
+  const omitted: AgySkillBudgetItem[] = []
+  let usedBytes = 0
+  for (const item of candidates) {
+    if (usedBytes + item.declarationBytes <= budgetBytes) {
+      included.push(item)
+      usedBytes += item.declarationBytes
+    } else {
+      omitted.push(item)
+    }
+  }
+  return { included, omitted, usedBytes, budgetBytes }
+}
+
+function formatAgyOmittedSkillsHint(omitted: readonly AgySkillBudgetItem[]): string {
+  if (omitted.length === 0) return ''
+  const preview = omitted
+    .slice(0, 20)
+    .map(item => `\`${item.displayName}\``)
+    .join('、')
+  const suffix = omitted.length > 20 ? ` 等共 ${omitted.length} 项` : ''
+  return (
+    `## Skills 声明预算提示\n` +
+    `以下 Skills 因超出 Antigravity ${AGY_SKILL_BUDGET_BYTES} 字节声明预算未预加载至 \`.agents/skills\`：${preview}${suffix}。` +
+    `如任务需要相关能力，请按需检索工作区/项目文档或向用户确认后读取。`
+  )
 }
 
 function buildAgyEnv(
@@ -87,18 +163,20 @@ function buildAgyEnv(
 
 /**
  * Antigravity 的统一指令合成：
- * 统一 AGENTS.md 管线（通用正文 + 设备追加 + 内置 Skills 引导）。
+ * 统一 AGENTS.md 管线（通用正文 + 设备追加 + 内置 Skills 引导 + 超预算 Skills 按需读取提示）。
  */
 function renderAgyInstructions(
   config: EffectiveAgentConfig,
   blobs: ReadonlyMap<string, Buffer>,
 ): string {
-  return withSystemSkillInstructions(engineInstructionsFromBlobs(config, 'agy', blobs), 'agy')
+  const base = withSystemSkillInstructions(engineInstructionsFromBlobs(config, 'agy', blobs), 'agy')
+  const { omitted } = selectAgySkillsWithinBudget(config)
+  return joinInstructions([base, formatAgyOmittedSkillsHint(omitted)])
 }
 
 /**
  * 渲染 Antigravity 隔离配置目录（`<rev>/agy/`）：
- * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 内置 Skills，通过 `--add-dir` 原生发现）
+ * - `.agents/skills/<name>/SKILL.md`（按 20KB 预算裁剪后的内置与用户 Skills，通过 `--add-dir` 原生发现）
  *
  * 注意：不在 `<rev>/agy/` 下写入 `AGENTS.md`——该目录会通过 `--add-dir` 挂载给 `agy acp`，
  * 若同时存在 `AGENTS.md` 与 rev 根 `agy-instructions.md`（ACP `systemPrompt.append` 通道），
@@ -108,8 +186,30 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
   const { config, blobs, secrets } = context
   const base = buildAgyEnv(config, secrets)
   const files: RenderedFile[] = []
+  const { included } = selectAgySkillsWithinBudget(config)
 
-  renderDirectorySkills(files, config, 'agy', blobs, '.agents/skills')
+  for (const item of included) {
+    if (item.kind === 'system' && item.systemSkill !== undefined) {
+      files.push({
+        path: item.relativePath,
+        data: Buffer.from(skillMarkdown(item.systemSkill, item.systemSkill.body), 'utf8'),
+        executable: false,
+      })
+    } else if (item.kind === 'user' && item.skill !== undefined) {
+      files.push({
+        path: item.relativePath,
+        data: Buffer.from(skillMarkdown(item.skill, textOf(item.skill.body, blobs)), 'utf8'),
+        executable: false,
+      })
+      for (const file of skillFiles(item.skill, blobs)) {
+        files.push({
+          path: `${AGY_SKILLS_ROOT}/${item.safeName}/${file.path}`,
+          data: file.data,
+          executable: file.executable,
+        })
+      }
+    }
+  }
 
   return {
     engine: 'agy',
@@ -176,9 +276,6 @@ export async function probeAgyAuth(
   }
   const platform = deps.platform ?? process.platform
   const effectiveEnv = env ?? process.env
-  // macOS 上 Antigravity 默认将 token 存入登录钥匙串；仅在非 LaunchDaemon 且当前进程会话
-  // 真实可访问钥匙串时判定已登录（LaunchDaemon 位于 system 域无权访问用户登录钥匙串，
-  // 不得仅凭 history.jsonl 误报已登录，需通过文件型凭据登录）。
   if (platform === 'darwin' && !isMacLaunchdEnv(effectiveEnv, platform)) {
     const checkKeychain = deps.hasMacKeychain ?? hasMacAgyKeychain
     if (await checkKeychain()) {

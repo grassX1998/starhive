@@ -9,9 +9,9 @@ import type {
   EngineStartOptions, QueueEditRequest, SendPayload, SetModelRequest,
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
-import { buildAgyMcpCatalog, type ToolState } from './agy/helpers.js'
-import { AgyInteractionStore } from './agy/interactions.js'
-import { parseAgyPlanEntries } from './agy/protocol.js'
+import { AcpInteractionStore } from './shared/acp/acpInteractionStore.js'
+import { buildAcpMcpCatalog } from './shared/acp/acpMcp.js'
+import { parseAcpPlanEntries, type ToolState } from './shared/acp/acpProtocol.js'
 import {
   DSH_CLOSE_GRACE_MS, DSH_INTERRUPT_TIMEOUT_MS, DSH_QUEUE_PREVIEW_LIMIT,
   DSH_REQUEST_TIMEOUT_MS, DSH_SESSION_INIT_TIMEOUT_MS, DSH_SIGTERM_GRACE_MS,
@@ -55,7 +55,8 @@ class DshEngineAdapter implements EngineAdapter {
   private readonly interruptTimeoutMs: number
   private readonly platform: NodeJS.Platform
   private readonly tools = new Map<string, ToolState>()
-  private readonly interactions = new AgyInteractionStore({
+  private readonly interactions = new AcpInteractionStore({
+    engineLabel: 'dsh',
     getMode: () => this.mode,
     getSessionId: () => this.sessionId,
     isActive: () => !this.closed && !this.exitEmitted,
@@ -152,7 +153,7 @@ class DshEngineAdapter implements EngineAdapter {
     })
     this.redactionGuard.reset()
     this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
-    this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
+    this.mcpServers = buildAcpMcpCatalog(options.runtime.mcpServers)
 
     const dshEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -511,7 +512,7 @@ class DshEngineAdapter implements EngineAdapter {
 
   private emitQueue(): void { this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() }) }
 
-  private emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void {
+  private emitTodo(items: ReturnType<typeof parseAcpPlanEntries>): void {
     const sig = JSON.stringify(items)
     if (sig === this.lastTodoSig) return
     this.lastTodoSig = sig

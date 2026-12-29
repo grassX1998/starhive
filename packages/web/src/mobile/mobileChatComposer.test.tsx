@@ -151,6 +151,10 @@ describe('MobileChatComposer 共享输入栏动态切换与幂等重试', () => 
     expect(stopIconBtn).toHaveAttribute('aria-label', '停止')
     expect(stopIconBtn.querySelector('svg')).not.toBeNull()
     expect(screen.getByTestId('mobile-chat-composer-shell')).toHaveClass('is-running-split')
+    const splitBar = screen.getByTestId('mobile-chat-split-bar')
+    expect(splitBar.contains(screen.getByTestId('mobile-chat-attach-btn'))).toBe(true)
+    expect(splitBar.contains(screen.getByTestId('mobile-chat-running-actions'))).toBe(true)
+    expect(splitBar.contains(screen.getByTestId('mobile-chat-composer-input'))).toBe(false)
     expect(screen.getByTestId('mobile-chat-attach-btn').querySelector('svg')).not.toBeNull()
 
     // 首次点击插话失败，再次点击重试应复用同一 clientMessageId

@@ -6,7 +6,6 @@ import { SESSION_KINDS, type ChatEngine, type SessionInfo, type SessionKind } fr
 
 import { silentLogger, type Logger } from './log.js'
 import { AGY_FORCE_FILE_STORAGE_ENV, isMacLaunchdEnv } from './shared/agyAuth.js'
-import { appendDefaultAgyModelArgs } from './shared/agyLaunch.js'
 import {
   collectSensitiveEnvValues,
   execTmuxScript,
@@ -87,6 +86,8 @@ export interface CreateInternalSessionInput {
   /** 登录 shell 内执行的命令 argv（不经过字符串拼接）。 */
   command: string[]
   kind?: string
+  /** 可选注入到内部会话的非敏感环境变量（如默认并发/线程护栏）。 */
+  env?: Readonly<Record<string, string>>
 }
 
 export interface TmuxManagerOptions {
@@ -326,10 +327,7 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
       kind === 'codex'
         ? (commands.codex ?? env.STARHIVE_BROKER_CODEX_CMD ?? 'codex')
         : (commands.agy ?? env.STARHIVE_BROKER_AGY_CMD ?? 'agy')
-    let parts = splitCommand(override)
-    if (kind === 'agy') {
-      parts = appendDefaultAgyModelArgs(parts)
-    }
+    const parts = splitCommand(override)
     if (
       kind === 'agy' &&
       agyConfigDir !== undefined &&
@@ -597,6 +595,11 @@ export function createTmuxManager(options: TmuxManagerOptions): TmuxManager {
     const kind = input.kind ?? INTERNAL_SESSION_KIND
     const command = input.command.map(shellQuote).join(' ')
     const envArgs = env.STARHIVE_SUPERVISOR ? ['-e', `STARHIVE_SUPERVISOR=${env.STARHIVE_SUPERVISOR}`] : []
+    for (const [key, value] of Object.entries(input.env ?? {})) {
+      if (key !== 'STARHIVE_SUPERVISOR' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !/[\0\r\n]/.test(value)) {
+        envArgs.push('-e', `${key}=${value}`)
+      }
+    }
     try {
       await run([
         'new-session', '-d', '-s', name, '-c', input.cwd, ...envArgs,

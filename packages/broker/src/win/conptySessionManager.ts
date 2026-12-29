@@ -5,7 +5,6 @@ import { StringDecoder } from 'node:string_decoder'
 import type { ChatEngine, SessionInfo } from '@starhive/protocol'
 
 import type { SessionBackend } from '../sessionBackend.js'
-import { appendDefaultAgyModelArgs } from '../shared/agyLaunch.js'
 import {
   splitCommand,
   TmuxOperationError,
@@ -290,10 +289,7 @@ export class WindowsConPtySessionManager implements SessionBackend {
     if (input.kind !== 'shell') {
       const configured = this.commands[input.kind]?.trim()
       const rawCmd = configured && configured.length > 0 ? configured : input.kind
-      let parts = splitCommand(rawCmd)
-      if (input.kind === 'agy') {
-        parts = appendDefaultAgyModelArgs(parts)
-      }
+      const parts = splitCommand(rawCmd)
       if (parts.length > 0 && parts[0]) {
         params['file'] = parts[0]
         params['args'] = parts.slice(1)

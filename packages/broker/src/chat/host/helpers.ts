@@ -191,6 +191,50 @@ export function evaluateAdapterStartFailure(
   }
 }
 
+/**
+ * 注入给 agent-host 与引擎子进程的默认资源/并发护栏环境变量。
+ * 仅在调用方与宿主环境均未显式覆写对应键时生效，避免并发单测/线程池打满宿主机。
+ */
+export const DEFAULT_AGENT_RUNTIME_GUARDRAIL_ENV: Readonly<Record<string, string>> = Object.freeze({
+  STARHIVE_VITEST_MAX_WORKERS: '2',
+  VITEST_MAX_WORKERS: '2',
+  UV_THREADPOOL_SIZE: '4',
+})
+
+/**
+ * 在不覆写已有显式值的前提下，向目标环境对象补齐默认运行环境护栏变量。
+ * 若 `explicitEnv` 或 `inheritedEnv` 已设置非空值，则尊重既有配置。
+ */
+export function applyDefaultRuntimeGuardrailEnv(
+  explicitEnv: Readonly<Record<string, string>> | undefined,
+  inheritedEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...(explicitEnv ?? {}) }
+  for (const [key, fallback] of Object.entries(DEFAULT_AGENT_RUNTIME_GUARDRAIL_ENV)) {
+    const explicit = merged[key]
+    if (typeof explicit === 'string' && explicit.trim().length > 0) continue
+    const inherited = inheritedEnv[key]
+    if (typeof inherited === 'string' && inherited.trim().length > 0) continue
+    merged[key] = fallback
+  }
+  return merged
+}
+
+/**
+ * 为 `tmux.createInternal`（agent-host 入口）构造默认护栏环境变量：
+ * 宿主环境已显式设置的键透传其显式值，未设置时注入默认值。
+ */
+export function buildAgentHostGuardrailEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const [key, fallback] of Object.entries(DEFAULT_AGENT_RUNTIME_GUARDRAIL_ENV)) {
+    const existing = baseEnv[key]
+    result[key] = typeof existing === 'string' && existing.trim().length > 0 ? existing : fallback
+  }
+  return result
+}
+
 /** 准备 adapter.start() 所需目录（planDir / opencode familyDir）与启动参数。 */
 export async function prepareAdapterStartOptions(params: {
   root: string
@@ -201,7 +245,7 @@ export async function prepareAdapterStartOptions(params: {
   host: AdapterHostApi
   persistMetaInBarrier: () => Promise<void>
 }): Promise<EngineStartOptions> {
-  const { root, meta, state, runtime, signal, host, persistMetaInBarrier } = params
+  const { root, meta, state, runtime, signal, host } = params
   let cwdStat: Awaited<ReturnType<typeof stat>>
   try {
     cwdStat = await stat(meta.cwd)
@@ -214,11 +258,15 @@ export async function prepareAdapterStartOptions(params: {
   const planDir = chatPaths(root, meta.chatId).planDir
   await mkdir(planDir, { recursive: true, mode: 0o700 })
   const tainted = meta.sourceTrust === 'untrusted' || (meta.taintSources?.length ?? 0) > 0
+  const guardedRuntime: EngineRuntime = {
+    ...runtime,
+    env: applyDefaultRuntimeGuardrailEnv(runtime.env),
+  }
   return {
     chatId: meta.chatId,
     cwd: meta.cwd,
     mode: meta.mode,
-    runtime,
+    runtime: guardedRuntime,
     planDir,
     ...(meta.resumeId !== undefined ? { resumeId: meta.resumeId } : {}),
     ...(meta.forkFrom !== undefined ? { forkFrom: meta.forkFrom } : {}),

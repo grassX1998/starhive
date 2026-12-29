@@ -162,13 +162,19 @@ describe('probeLocalEngineAuth', () => {
     })
   })
 
-  it('shouldForceAgyFileStorage 在 macOS launchd 或存在文件凭据时生效，保留显式覆盖与非 macOS 行为', async () => {
+  it('shouldForceAgyFileStorage 在全平台无头场景（macOS launchd / Windows / 无 D-Bus Linux）或存在文件凭据时生效，保留显式覆盖', async () => {
     const home = await tempHome()
-    expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(false)
-    expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'linux')).toBe(false)
+    // Linux 无 D-Bus 自动开启；有 D-Bus 且无文件凭据时不强制
+    expect(await shouldForceAgyFileStorage(home, {}, 'linux')).toBe(true)
+    expect(
+      await shouldForceAgyFileStorage(home, { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }, 'linux'),
+    ).toBe(false)
+    // Windows 统一保障文件存储
+    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(true)
+    // macOS 非 launchd 且无文件凭据时不强制；launchd 自动开启
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(false)
-    expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(false)
     expect(await shouldForceAgyFileStorage(home, { STARHIVE_SUPERVISOR: 'launchd' }, 'darwin')).toBe(true)
+    // 显式配置 AGY_CLI_FORCE_FILE_TOKEN_STORAGE='0' 时不覆盖
     expect(
       await shouldForceAgyFileStorage(
         home,
@@ -176,10 +182,19 @@ describe('probeLocalEngineAuth', () => {
         'darwin',
       ),
     ).toBe(false)
+    expect(
+      await shouldForceAgyFileStorage(home, { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' }, 'win32'),
+    ).toBe(false)
+    expect(
+      await shouldForceAgyFileStorage(home, { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0' }, 'linux'),
+    ).toBe(false)
 
     await mkdir(join(home, '.gemini', 'antigravity-cli'), { recursive: true })
     await writeFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'tok')
     expect(await shouldForceAgyFileStorage(home, {}, 'darwin')).toBe(true)
     expect(await shouldForceAgyFileStorage(home, {}, 'win32')).toBe(true)
+    expect(
+      await shouldForceAgyFileStorage(home, { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' }, 'linux'),
+    ).toBe(true)
   })
 })

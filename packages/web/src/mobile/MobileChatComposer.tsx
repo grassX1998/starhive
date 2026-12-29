@@ -423,69 +423,76 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           />
 
           <div className={`m-composer-body${canDynamicRunning ? ' is-split' : ''}`}>
-            {attachButton}
             {textareaEl}
-            {!isRunning ? (
-              <button
-                type="button"
-                className={`m-composer-circle-btn m-composer-send-btn${canSend ? ' is-ready' : ''}`}
-                aria-label="发送"
-                title="发送"
-                data-testid={`${testIdPrefix}-send-btn`}
-                disabled={!canSend}
-                onClick={() => void submit()}
-              >
-                {sending ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="arrowUp" />}
-              </button>
-            ) : canDynamicRunning ? (
-              <div className="m-composer-running-actions" data-testid={`${testIdPrefix}-running-actions`}>
-                <button
-                  type="button"
-                  className="m-composer-circle-btn m-composer-stop-icon"
-                  aria-label="停止"
-                  title="停止"
-                  data-testid={`${testIdPrefix}-stop-icon-btn`}
-                  disabled={!ready || aborting}
-                  onClick={onAbort}
-                >
-                  {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
-                </button>
-                {canQueue ? (
+            {canDynamicRunning ? (
+              <div className="m-composer-split-bar" data-testid={`${testIdPrefix}-split-bar`}>
+                {attachButton}
+                <div className="m-composer-running-actions" data-testid={`${testIdPrefix}-running-actions`}>
                   <button
                     type="button"
-                    className="m-composer-pill-btn"
-                    data-testid={`${testIdPrefix}-queue-btn`}
-                    disabled={!ready || sending || uploading}
-                    onClick={() => void submit('queue')}
+                    className="m-composer-circle-btn m-composer-stop-icon"
+                    aria-label="停止"
+                    title="停止"
+                    data-testid={`${testIdPrefix}-stop-icon-btn`}
+                    disabled={!ready || aborting}
+                    onClick={onAbort}
                   >
-                    {CHAT_UI.sendQueue}
+                    {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
                   </button>
-                ) : null}
-                {canSteer ? (
-                  <button
-                    type="button"
-                    className="m-composer-pill-btn is-primary"
-                    data-testid={`${testIdPrefix}-steer-btn`}
-                    disabled={!ready || sending || uploading}
-                    onClick={() => void submit('steer')}
-                  >
-                    {CHAT_UI.sendSteer}
-                  </button>
-                ) : null}
+                  {canQueue ? (
+                    <button
+                      type="button"
+                      className="m-composer-pill-btn"
+                      data-testid={`${testIdPrefix}-queue-btn`}
+                      disabled={!ready || sending || uploading}
+                      onClick={() => void submit('queue')}
+                    >
+                      {CHAT_UI.sendQueue}
+                    </button>
+                  ) : null}
+                  {canSteer ? (
+                    <button
+                      type="button"
+                      className="m-composer-pill-btn is-primary"
+                      data-testid={`${testIdPrefix}-steer-btn`}
+                      disabled={!ready || sending || uploading}
+                      onClick={() => void submit('steer')}
+                    >
+                      {CHAT_UI.sendSteer}
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ) : (
-              <button
-                type="button"
-                className="m-composer-stop-pill"
-                aria-label="停止"
-                title="停止"
-                data-testid={`${testIdPrefix}-stop-btn`}
-                disabled={!ready || aborting}
-                onClick={onAbort}
-              >
-                {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
-                <span>停止</span>
-              </button>
+              <>
+                {attachButton}
+                {!isRunning ? (
+                  <button
+                    type="button"
+                    className={`m-composer-circle-btn m-composer-send-btn${canSend ? ' is-ready' : ''}`}
+                    aria-label="发送"
+                    title="发送"
+                    data-testid={`${testIdPrefix}-send-btn`}
+                    disabled={!canSend}
+                    onClick={() => void submit()}
+                  >
+                    {sending ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="arrowUp" />}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="m-composer-stop-pill"
+                    aria-label="停止"
+                    title="停止"
+                    data-testid={`${testIdPrefix}-stop-btn`}
+                    disabled={!ready || aborting}
+                    onClick={onAbort}
+                  >
+                    {aborting ? <span className="m-btn-spinner" aria-hidden="true" /> : <Icon name="stopSolid" />}
+                    <span>停止</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
           </div>

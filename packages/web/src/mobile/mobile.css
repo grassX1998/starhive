@@ -400,7 +400,7 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(260px, 42%, calc(var(--m-usable-h, 100dvh) * 0.42));
+  max-height: min(280px, 46%, calc(var(--m-usable-h, 100dvh) * 0.46));
   padding: 6px 8px calc(8px + var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)));
   margin-bottom: var(--m-ime-effective, var(--ime-inset-bottom, 0px));
   background: var(--bg, #0f1115);
@@ -420,9 +420,11 @@ html[data-scheme='dark'] .m-badge:not(.subtle) {
   transition:
     border-color 0.16s ease,
     box-shadow 0.16s ease;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
+}
+
+.m-composer-shell.is-running-split {
+  min-height: 86px;
 }
 
 html[data-scheme='dark'] .m-composer-shell {
@@ -446,11 +448,8 @@ html[data-scheme='dark'] .m-composer-shell:focus-within {
 }
 
 .m-composer-body {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-height: 44px;
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
   background: var(--panel, #fff);
   display: flex;
   align-items: flex-end;
@@ -459,29 +458,48 @@ html[data-scheme='dark'] .m-composer-shell:focus-within {
   overflow: hidden;
 }
 
+.m-composer-body:not(.is-split) > .m-composer-attach-btn {
+  order: 1;
+}
+
+.m-composer-body:not(.is-split) > textarea {
+  order: 2;
+}
+
+.m-composer-body:not(.is-split) > .m-composer-send-btn,
+.m-composer-body:not(.is-split) > .m-composer-stop-pill {
+  order: 3;
+}
+
 html[data-scheme='dark'] .m-composer-body {
   background: var(--card, #252526);
 }
 
 .m-composer-body.is-split {
-  flex-wrap: wrap;
-  align-items: center;
-  row-gap: 4px;
-  padding: 6px 6px 5px 4px;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 82px;
+  gap: 4px;
+  padding: 6px 6px 5px 6px;
 }
 
 .m-composer-body.is-split textarea {
-  order: 1;
-  flex: 1 0 100%;
-  padding: 4px 8px;
+  flex: 1 1 auto;
+  min-height: 36px;
+  width: 100%;
+  padding: 4px 6px;
 }
 
-.m-composer-body.is-split .m-composer-attach-btn {
-  order: 2;
+.m-composer-split-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
 }
 
-.m-composer-body.is-split .m-composer-running-actions {
-  order: 3;
+.m-composer-split-bar .m-composer-running-actions {
   margin-left: auto;
 }
 
@@ -1674,11 +1692,7 @@ html[data-scheme='dark'] .m-composer-body {
 .m-queue-wrap {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(72px, 12dvh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding: 4px 6px;
+  overflow: hidden;
   border-radius: 14px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
   background: var(--panel, var(--card, #151820));
@@ -1686,27 +1700,31 @@ html[data-scheme='dark'] .m-composer-body {
 
 .m-queue-wrap .cqueue {
   max-width: 100%;
+  max-height: min(132px, 20dvh);
+  border: none;
+  border-radius: 0;
+  background: transparent;
   box-sizing: border-box;
 }
 
-.m-queue-wrap .cqi {
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 8px;
+.m-queue-wrap .cqueue-h {
+  background: transparent;
+  padding: 5px 10px;
 }
 
-.m-queue-wrap .cqi .t {
-  flex: 1 1 120px;
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+.m-queue-wrap .cqi {
+  padding: 6px 10px;
+}
+
+.m-queue-wrap .cqi-text {
+  max-height: 48px;
+  -webkit-overflow-scrolling: touch;
 }
 
 .m-queue-wrap .cqi .cqi-input {
-  flex: 1 1 140px;
+  width: 100%;
   min-width: 0;
-  min-height: 36px;
+  min-height: 34px;
   padding: 4px 8px;
   border-radius: 8px;
   border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
@@ -1716,9 +1734,9 @@ html[data-scheme='dark'] .m-composer-body {
   box-sizing: border-box;
 }
 
-.m-queue-wrap .cqi .btn {
-  min-height: 36px;
-  padding: 0 10px;
+.m-queue-wrap .cqi-actions .btn {
+  min-height: 28px;
+  padding: 0 8px;
 }
 
 /* 390px 窄屏适配气泡底部 HostAgentConfirmationActions 与关联任务回复 */
@@ -4021,7 +4039,7 @@ html[data-scheme='light'] .dev-metrics--mobile .dev-metrics-extra-list {
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
-  min-height: 0;
+  min-height: 48px;
 }
 
 .m-composer-shell {
@@ -4055,9 +4073,6 @@ html[data-scheme='dark'] .m-composer-shell.is-pull-armed {
 }
 
 .m-composer-pull-handle {
-  position: sticky;
-  top: 0;
-  z-index: 3;
   flex-shrink: 0;
   display: flex;
   align-items: center;
