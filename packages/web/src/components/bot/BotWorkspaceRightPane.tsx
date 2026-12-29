@@ -35,6 +35,7 @@ import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
 import { useBotTelemetry } from './display/useBotTelemetry'
 import { createIdeaImageBridge } from './display/useIdeaImages'
+import { buildBotUiHostMeta } from './pages'
 
 export type { BotScopedSubtasks }
 
@@ -194,36 +195,17 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   )
 
   const hostMeta = useMemo(
-    () => ({
-      tasks: subtasks.tasks,
-      decisions: subtasks.decisions,
-      confirmations: subtasks.confirmations,
-      flows: unifiedFlows,
-      triggers,
-      devices: devices.map(d => ({
-        deviceId: d.deviceId,
-        hostname: d.hostname,
-        status: d.status,
-        os: d.os,
-        arch: d.arch,
-        version: d.version,
-        lastSeenAt: d.lastSeenAt,
-        ...(d.tailnet !== undefined
-          ? {
-              tailnet: {
-                ip: d.tailnet.ip,
-                dnsName: d.tailnet.name,
-                online: d.status === 'online',
-              },
-            }
-          : {}),
-        ...(d.engines !== undefined ? { engines: d.engines } : {}),
-        ...(d.linkMode !== undefined ? { linkMode: d.linkMode } : {}),
-        ...(d.metrics !== undefined ? { metrics: d.metrics } : {}),
-      })),
-      scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
-      memorySummary: props.memorySummary ?? '',
-    }),
+    () =>
+      buildBotUiHostMeta({
+        tasks: subtasks.tasks,
+        decisions: subtasks.decisions,
+        confirmations: subtasks.confirmations,
+        flows: unifiedFlows,
+        triggers,
+        devices,
+        scopedProjects,
+        ...(props.memorySummary !== undefined ? { memorySummary: props.memorySummary } : {}),
+      }),
     [
       devices,
       props.memorySummary,

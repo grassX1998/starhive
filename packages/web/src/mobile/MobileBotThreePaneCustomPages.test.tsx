@@ -182,6 +182,7 @@ function createWorkspaceConn(options: {
 function renderWorkspace(
   conn: UiConnection,
   paneBackHandlerRef?: { current: (() => boolean) | null },
+  devices: readonly DeviceSummary[] = [DEV],
 ) {
   return render(
     <MobileBotWorkspace
@@ -190,7 +191,7 @@ function renderWorkspace(
       allBots={[BOT]}
       botSummaries={{ [BOT.id]: makeSummary(BOT.id) }}
       offlineBotIds={new Set()}
-      devices={[DEV]}
+      devices={devices}
       projects={[PROJ]}
       connection={conn}
       connectionOpen
@@ -460,5 +461,112 @@ describe('MobileBotWorkspace 方案 D 三段固定主轨与自定义页容器', 
     fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 240, clientY: 300 }] })
     expect(screen.getByTestId('mobile-bot-pane-stage')).toHaveAttribute('data-active-pane', 'chat')
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('保留这条未发送草稿')
+  })
+
+  it('向移动端沙箱注入与桌面端一致的 hostState.meta.devices/triggers/memorySummary，并实时增量推送设备指标更新', async () => {
+    const devWithMetrics: DeviceSummary = {
+      ...DEV,
+      tailnet: { ip: '100.64.0.9', name: 'gpu-node.ts.net' },
+      linkMode: 'direct',
+      metrics: {
+        cpuLoad: { load1: 0.7, load5: 0.5, load15: 0.4 },
+        cpuPercent: 25.5,
+        cpuCores: 8,
+        sampledAt: '2026-12-28T00:00:00.000Z',
+        mem: { totalBytes: 16 * 1024 ** 3, usedBytes: 8 * 1024 ** 3 },
+        disk: { totalBytes: 500 * 1024 ** 3, usedBytes: 200 * 1024 ** 3 },
+        uptimeSec: 3600,
+      },
+    }
+    const { conn } = createWorkspaceConn({ pages: [makePage('monitor', '设备监控')] })
+    const { rerender } = renderWorkspace(conn, undefined, [devWithMetrics])
+
+    fireEvent.click(await screen.findByTestId('mobile-bot-custom-pane-btn'))
+    const sandbox = await screen.findByTestId('bot-page-sandbox-monitor')
+    const iframe = sandbox.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).not.toBeNull()
+
+    const srcDoc = iframe.getAttribute('srcdoc') ?? ''
+    const token = /const TOKEN = "([0-9a-f]+)"/.exec(srcDoc)![1]!
+    const postSpy = vi.fn()
+    const fakeWin = { postMessage: postSpy } as unknown as Window
+    Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: fakeWin })
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWin,
+          data: {
+            type: 'starhive:rpc',
+            channelToken: token,
+            reqId: 'req-mobile-host-state',
+            method: 'host.getState',
+            params: {},
+          },
+        }),
+      )
+    })
+
+    await waitFor(() =>
+      expect(
+        postSpy.mock.calls.some(
+          c => c[0]?.type === 'starhive:response' && c[0]?.reqId === 'req-mobile-host-state',
+        ),
+      ).toBe(true),
+    )
+    const reply = postSpy.mock.calls.find(
+      c => c[0]?.type === 'starhive:response' && c[0]?.reqId === 'req-mobile-host-state',
+    )?.[0]
+    expect(reply?.result?.meta?.triggers).toEqual([])
+    expect(reply?.result?.meta?.memorySummary).toBe('')
+    expect(reply?.result?.meta?.devices?.[0]).toMatchObject({
+      deviceId: 'dev-1',
+      hostname: 'gpu-node',
+      status: 'online',
+      os: 'linux',
+      arch: 'x64',
+      version: '0.183.0',
+      lastSeenAt: '2026-12-28T00:00:00Z',
+      tailnet: { ip: '100.64.0.9', dnsName: 'gpu-node.ts.net', online: true },
+      linkMode: 'direct',
+      metrics: { cpuPercent: 25.5, cpuCores: 8 },
+    })
+
+    // 设备指标增量更新后，实时向移动端沙箱推送 starhive:hostState
+    postSpy.mockClear()
+    const updatedDev: DeviceSummary = {
+      ...devWithMetrics,
+      metrics: {
+        ...devWithMetrics.metrics!,
+        cpuPercent: 78.2,
+      },
+    }
+    rerender(
+      <MobileBotWorkspace
+        bot={BOT}
+        botId={BOT.id}
+        allBots={[BOT]}
+        botSummaries={{ [BOT.id]: makeSummary(BOT.id) }}
+        offlineBotIds={new Set()}
+        devices={[updatedDev]}
+        projects={[PROJ]}
+        connection={conn}
+        connectionOpen
+        canWrite
+        onOpenTask={vi.fn()}
+        onOpenQuickIdea={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() =>
+      expect(
+        postSpy.mock.calls.some(
+          c =>
+            c[0]?.type === 'starhive:hostState' &&
+            c[0]?.state?.meta?.devices?.[0]?.metrics?.cpuPercent === 78.2,
+        ),
+      ).toBe(true),
+    )
   })
 })

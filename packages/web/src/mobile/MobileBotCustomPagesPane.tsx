@@ -3,9 +3,11 @@ import {
   type BotDefinition,
   type BotUiPageDefinition,
   type CronJob,
+  type DeviceSummary,
   type HostAgentStateBoard,
   type Project,
   type ScenarioFlow,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -13,6 +15,7 @@ import { filterBotDispatchedSubtasks } from '../components/bot/BotWorkspaceRight
 import {
   BotPageErrorBoundary,
   BotPageSandbox,
+  buildBotUiHostMeta,
   useBotUiPages,
   type BotPageSwipeEvent,
   type HostBridgeSnapshot,
@@ -214,12 +217,15 @@ export function MobileBotCustomPageSkeleton({
 export interface MobileBotCustomPagesPaneProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
+  devices: readonly DeviceSummary[]
   projects: readonly Project[]
   connection: UiConnection | null
   online: boolean
   board: HostAgentStateBoard | null
   crons: readonly CronJob[]
   flows?: readonly ScenarioFlow[]
+  triggers?: readonly TaskTriggerRecord[]
+  memorySummary?: string
   uiPages: UseBotUiPagesResult
   activePageId: string | null
   onSelectPage: (pageId: string) => void
@@ -245,7 +251,7 @@ export interface MobileBotCustomPagesPaneProps {
  * - 内部受控 LRU `maxMounted = 2`，隐藏后 30s 自动回收并复用后台 / onTrimMemory 立即回收。
  */
 export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): ReactNode {
-  const { bot, allBots, projects, connection, online, uiPages, activePageId, onSelectPage, hidden } = props
+  const { bot, allBots, devices, projects, connection, online, uiPages, activePageId, onSelectPage, hidden } = props
   const [moreOpen, setMoreOpen] = useState(false)
   const activeTheme = useActiveTheme()
   const resolvedScheme = useResolvedScheme()
@@ -291,9 +297,33 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
     return (props.crons ?? []).map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
   }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
 
+  const hostMeta = useMemo(
+    () =>
+      buildBotUiHostMeta({
+        tasks: subtasks.tasks,
+        decisions: subtasks.decisions,
+        confirmations: subtasks.confirmations,
+        flows: unifiedFlows,
+        ...(props.triggers !== undefined ? { triggers: props.triggers } : {}),
+        devices,
+        scopedProjects: projects,
+        ...(props.memorySummary !== undefined ? { memorySummary: props.memorySummary } : {}),
+      }),
+    [
+      devices,
+      projects,
+      props.memorySummary,
+      props.triggers,
+      subtasks.confirmations,
+      subtasks.decisions,
+      subtasks.tasks,
+      unifiedFlows,
+    ],
+  )
+
   const hostMetaUpdatedAt = useMemo(
     () => Date.now(),
-    [subtasks, unifiedFlows, online, activePage?.id],
+    [hostMeta, online, activePage?.id],
   )
 
   const readData = useCallback(
@@ -331,44 +361,6 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
     [unifiedFlows],
   )
 
-  const buildHostState = useCallback(
-    (page: BotUiPageDefinition): HostBridgeSnapshot => ({
-      botId: bot.id,
-      botKind: bot.kind,
-      botName: bot.name,
-      pageId: page.id,
-      pageTitle: page.title,
-      scheme: resolvedScheme,
-      themeId: activeTheme.meta.id,
-      online,
-      hostDeviceId: bot.hostDeviceId,
-      activeTabId: page.id,
-      updatedAt: hostMetaUpdatedAt,
-      meta: {
-        tasks: subtasks.tasks,
-        decisions: subtasks.decisions,
-        confirmations: subtasks.confirmations,
-        flows: unifiedFlows,
-        scopedProjects: projects.map(p => ({ deviceId: p.deviceId, path: p.path })),
-      },
-    }),
-    [
-      activeTheme.meta.id,
-      bot.hostDeviceId,
-      bot.id,
-      bot.kind,
-      bot.name,
-      hostMetaUpdatedAt,
-      online,
-      projects,
-      resolvedScheme,
-      subtasks.confirmations,
-      subtasks.decisions,
-      subtasks.tasks,
-      unifiedFlows,
-    ],
-  )
-
   const { primaryPages, overflowPages } = useMemo(() => partitionMobileCustomPages(pages), [pages])
   const overflowHasBadge = useMemo(
     () => hasAnyCustomPageBadge(overflowPages, pageBadges),
@@ -383,6 +375,38 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
       .map(id => byId.get(id))
       .filter((p): p is BotUiPageDefinition => p !== undefined && p.kind !== 'proxy-embed')
   }, [mountedPageIds, pages])
+
+  const hostStatesByPageId = useMemo(() => {
+    const map = new Map<string, HostBridgeSnapshot>()
+    for (const page of mountedPages) {
+      map.set(page.id, {
+        botId: bot.id,
+        botKind: bot.kind,
+        botName: bot.name,
+        pageId: page.id,
+        pageTitle: page.title,
+        scheme: resolvedScheme,
+        themeId: activeTheme.meta.id,
+        online,
+        hostDeviceId: bot.hostDeviceId,
+        activeTabId: page.id,
+        updatedAt: hostMetaUpdatedAt,
+        meta: hostMeta,
+      })
+    }
+    return map
+  }, [
+    activeTheme.meta.id,
+    bot.hostDeviceId,
+    bot.id,
+    bot.kind,
+    bot.name,
+    hostMeta,
+    hostMetaUpdatedAt,
+    mountedPages,
+    online,
+    resolvedScheme,
+  ])
 
   const handleOpenTabFromPage = useCallback(
     (tabId: string): void => {
@@ -545,7 +569,7 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
               >
                 <BotPageSandbox
                   bundle={bundle}
-                  hostState={buildHostState(page)}
+                  hostState={hostStatesByPageId.get(page.id)!}
                   readData={readData}
                   listProjectFiles={listProjectFiles}
                   readProjectFile={readProjectFile}
