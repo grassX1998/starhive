@@ -15,7 +15,6 @@ import {
   skillEnvSecretId,
   withDeviceSkillEnvKey,
   withGlobalSkillEnv,
-  withRenamedDeviceSkillEnvKey,
   type MergedSkillEnvRow,
 } from '../../../state/agent'
 import type { AgentPanelContext } from './shared'
@@ -301,48 +300,20 @@ function DeviceSkillEnvTable(props: {
         const secretValue = 'secret' in row.value ? row.value.secret : undefined
         const literalValue = 'literal' in row.value ? row.value.literal : ''
         const isSecret = secretValue !== undefined
-        const isMasked = false
         const isInherit = row.state === 'inherit'
-        const isAdded = row.state === 'added'
-        const showDot = row.state === 'override' || row.state === 'added'
         const rowClass = `r env-row${isInherit ? ' env-inherit' : ''}`
         const secretId = secretValue?.secretId ?? skillEnvSecretId(skill.id, row.key, deviceId)
 
         return (
           <div className={rowClass} key={row.key} data-env-state={row.state}>
             <div className="env-key-cell">
-              {showDot ? <span className="env-dot" title={AGENT_UI.skills.envStateOverride} /> : null}
-              {isAdded ? (
-                <input
-                  className="inp"
-                  aria-label={`本机新增变量名 ${row.key}`}
-                  defaultValue={row.key}
-                  disabled={disabled}
-                  onBlur={event => {
-                    const nextKey = event.target.value.trim()
-                    if (
-                      nextKey !== '' &&
-                      nextKey !== row.key &&
-                      validateSkillEnvKey(nextKey).ok &&
-                      !rows.some(r => r.key === nextKey)
-                    ) {
-                      ctx.patch(draft =>
-                        withRenamedDeviceSkillEnvKey(draft, deviceId, skill.id, row.key, nextKey),
-                      )
-                    }
-                  }}
-                />
-              ) : (
-                <span className="env-key-text" title={row.key}>
-                  {row.key}
-                </span>
-              )}
+              <span className="env-key-text mono" title={row.key}>
+                {row.key}
+              </span>
               {stateBadge(row.state)}
             </div>
             <div>
-              {isMasked ? (
-                <span className="small muted">{AGENT_UI.skills.envStateMasked}</span>
-              ) : isSecret ? (
+              {isSecret ? (
                 <SecretField
                   secretId={
                     isInherit ? skillEnvSecretId(skill.id, row.key, deviceId) : secretId
@@ -373,7 +344,7 @@ function DeviceSkillEnvTable(props: {
               className="sel"
               aria-label={`环境变量类型 ${row.key}`}
               value={isSecret ? 'secret' : 'literal'}
-              disabled={disabled || isMasked}
+              disabled={disabled}
               onChange={event => {
                 const nextKind = event.target.value === 'secret' ? 'secret' : 'literal'
                 if (nextKind === 'secret') {

@@ -149,7 +149,6 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         hostEvents.push(body)
         return true
       },
-      getCronBridge: () => wired.cron,
       streamImpl: async (_route, req): Promise<LlmStreamResponse> => {
         step += 1
         if (step === 1) {
@@ -247,21 +246,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
 
     const projAgent = await wired.hostAgent.getAgent({ kind: 'project', projectPath: realProjectDir })
     expect(projAgent.summary.singleHostMode).toBe(true)
-
-    const cronJob = wired.cron.upsert({
-      scope: { kind: 'project', projectPath: realProjectDir },
-      name: '每日巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查健康度' },
-    })
-    expect(cronJob.name).toBe('每日巡检')
     expect(
       store.readMeta(hostIdForScope({ kind: 'project', projectPath: realProjectDir }))?.title,
     ).toBe('Demo 应用 · Host Agent')
 
     registerHost.stop()
-    await wired.cron.stop()
     wired.hostAgent.stop()
   })
 
@@ -485,7 +474,6 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       byName('manage_skill_source').execute({ action: 'delete', sourceId: 'team-skills' }, ctx),
     ).rejects.toThrow(/非管理角色|untrusted/)
 
-    await wired.cron.stop()
     wired.hostAgent.stop()
   })
 

@@ -16,6 +16,7 @@ import { Icon } from '../icons'
 import { getClientBridge } from '../lib/clientBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatLightbox } from './MobileChatMessageItem'
+import { MobileComposerConfigBar, type MobileComposerConfigProps } from './MobileComposerConfigBar'
 import { usePullUpToSendPref } from './mobileGesturePrefs'
 import { useMobileTextareaMaxHeight } from './useMobileViewportHeight'
 import { usePullUpToSend } from './usePullUpToSend'
@@ -78,6 +79,8 @@ export interface MobileChatComposerProps {
   onSend: (delivery?: MobileComposerDelivery, clientMessageId?: string) => Promise<boolean> | boolean
   onAbort: () => void
   onInterceptEnter?: () => boolean
+  /** Task 对话模式/模型/思考强度轻量化切换条（通过底部 ActionSheet 切换）。 */
+  configBar?: MobileComposerConfigProps
 }
 
 /**
@@ -421,6 +424,15 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
               event.target.value = ''
             }}
           />
+
+          {props.configBar !== undefined ? (
+            <MobileComposerConfigBar
+              {...props.configBar}
+              testIdPrefix={testIdPrefix}
+              busy={isRunning}
+              disabled={!ready}
+            />
+          ) : null}
 
           <div className={`m-composer-body${canDynamicRunning ? ' is-split' : ''}`}>
             {textareaEl}

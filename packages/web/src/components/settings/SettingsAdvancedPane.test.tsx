@@ -137,26 +137,12 @@ describe('SettingsAdvancedPane', () => {
       />,
     )
 
-    // 1. 默认折叠：未展开时不调用 inspectMemory
+    // 1. 默认折叠：未展开时不调用 inspectMemory，且不再渲染重复的 Dreaming 模型下拉（已收口至 Agent 配置 › 模型服务）
     expect(screen.getByTestId('memory-diagnostics-toggle').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByTestId('dream-model-select')).toBeNull()
     expect(inspectMemory).not.toHaveBeenCalled()
 
-    // 2. 配置 Dreaming 低成本模型覆盖项，且保留原有 defaultModel
-    const dreamSelect = screen.getByTestId('dream-model-select') as HTMLSelectElement
-    await waitFor(() => expect(dreamSelect.disabled).toBe(false))
-    fireEvent.change(dreamSelect, { target: { value: 'magpie::group/fast-dream' } })
-    await waitFor(() => expect(putAgentConfig).toHaveBeenCalledTimes(1))
-    const savedCfg = putAgentConfig.mock.calls[0]![0].config
-    expect(savedCfg.hostAgent?.dreamModel).toEqual({
-      providerId: 'magpie',
-      model: 'group/fast-dream',
-    })
-    expect(savedCfg.hostAgent?.defaultModel).toEqual({
-      providerId: 'magpie',
-      model: 'group/main',
-    })
-
-    // 3. 展开记忆兜底面板并只读预览 topic
+    // 2. 展开记忆兜底面板并只读预览 topic
     fireEvent.click(screen.getByTestId('memory-diagnostics-toggle'))
     await waitFor(() => expect(inspectMemory).toHaveBeenCalledWith('dev-1'))
     expect(await screen.findByTestId('memory-diagnostics-summary')).toBeTruthy()

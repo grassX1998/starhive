@@ -131,49 +131,6 @@ describe('AttentionGateEvaluator', () => {
   })
 })
 
-describe('ScenarioFlowStore legacy Cron migration', () => {
-  it('migrates legacy state/cron/jobs.json idempotently into bot:host:<deviceId>', async () => {
-    const root = makeTempRoot()
-    const cronDir = join(root, 'state', 'cron')
-    mkdirSync(cronDir, { recursive: true })
-    const legacyJob: CronJob = {
-      id: 'job_nightly',
-      scope: { kind: 'project', projectPath: '/srv/app' },
-      name: '每晚代码巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 2 * * *' },
-      gate: { requireGitChangesSinceLastRun: true },
-      action: { mode: 'plan', engine: 'agy', promptTemplate: '检查潜在 bug' },
-      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      consecutiveFailures: 0,
-    }
-    atomicWriteJsonSync(join(cronDir, 'jobs.json'), { version: 1, jobs: [legacyJob] })
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
-    })
-
-    const first = await store.migrateLegacyCronJobs('dev-root')
-    expect(first.migratedCount).toBe(1)
-    expect(first.flowIds).toEqual(['cron_job_nightly'])
-
-    const hostBotId = STARHIVE_BOT_ID
-    const flows = store.listFlows(hostBotId)
-    expect(flows).toHaveLength(1)
-    expect(flows[0]!.name).toBe('每晚代码巡检')
-    expect(flows[0]!.createdBy).toBe('cron_migration')
-    expect(flows[0]!.steps[0]!.kind).toBe('dispatch_task')
-
-    // 第二次迁移幂等，不产生重复条目
-    const second = await store.migrateLegacyCronJobs('dev-root')
-    expect(second.migratedCount).toBe(0)
-    expect(store.listFlows(hostBotId)).toHaveLength(1)
-  })
-})
-
 describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => {
   it('runs cross-node remote_check -> parallel dispatch_task -> bot_synthesize with silent vs notify gate', async () => {
     const root = makeTempRoot()

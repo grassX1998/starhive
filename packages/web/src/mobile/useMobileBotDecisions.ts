@@ -22,12 +22,13 @@ import type { HostAgentSessionState } from '../components/hostAgent/useHostAgent
 import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI } from '../copy'
 import type { ClientBridge } from '../lib/clientBridge'
+import type { BotAdaptedConnection } from '../components/bot/botConnectionAdapter'
 import { buildMobileBotConfirmationActions } from './MobileBotChatPane'
 import { classifyHostAttentionBatchAction } from './mobileShellHelpers'
 
 export interface UseMobileBotDecisionsParams {
   connection: UiConnection | null
-  adaptedConn: UiConnection | null
+  adaptedConn: BotAdaptedConnection | null
   hostDeviceId: string
   scope: HostAgentScope
   online: boolean

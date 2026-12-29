@@ -414,34 +414,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   flowStoreRef = flowStore
   flowEngineRef = flowEngine
 
-  void flowStore
-    .migrateLegacyCronJobs(input.selfDeviceId, {
-      resolveBotId: job => {
-        if (job.botId !== undefined && !job.botId.startsWith('bot:host:')) {
-          const target = registry.getBot(job.botId)
-          if (target !== undefined && target.archived !== true) return target.id
-        }
-        return STARHIVE_BOT_ID
-      },
-    })
-    .catch(err => {
-      input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
-    })
-    .finally(() => {
-      const botIds = manager.listHostedBots().map(b => b.id)
-      void flowStore
-        .migrateLegacyProposalFlows(botIds)
-        .then(res => {
-          if (res.migratedFlowIds.length > 0) {
-            input.logger.info(
-              `migrated ${res.migratedFlowIds.length} legacy proposal flow(s) to json-findings/Plan Task: ${res.migratedFlowIds.join(', ')}`,
-            )
-          }
-        })
-        .catch(err => {
-          input.logger.warn(`legacy proposal flow migration skipped: ${String(err)}`)
-        })
-    })
   flowEngine.start()
   const githubIssuePoller = new GitHubIssuePoller({
     store: flowStore,

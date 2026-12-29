@@ -1,13 +1,11 @@
-import {
-  cronJobToScenarioFlow,
-  type BotDefinition,
-  type BotUiPageDefinition,
-  type CronJob,
-  type DeviceSummary,
-  type HostAgentStateBoard,
-  type Project,
-  type ScenarioFlow,
-  type TaskTriggerRecord,
+import type {
+  BotDefinition,
+  BotUiPageDefinition,
+  DeviceSummary,
+  HostAgentStateBoard,
+  Project,
+  ScenarioFlow,
+  TaskTriggerRecord,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -222,7 +220,6 @@ export interface MobileBotCustomPagesPaneProps {
   connection: UiConnection | null
   online: boolean
   board: HostAgentStateBoard | null
-  crons: readonly CronJob[]
   flows?: readonly ScenarioFlow[]
   triggers?: readonly TaskTriggerRecord[]
   memorySummary?: string
@@ -292,10 +289,10 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
     [allBots, bot, props.board],
   )
 
-  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
-    if (props.flows !== undefined && props.flows.length > 0) return props.flows
-    return (props.crons ?? []).map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
-  }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
+  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(
+    () => props.flows ?? [],
+    [props.flows],
+  )
 
   const hostMeta = useMemo(
     () =>

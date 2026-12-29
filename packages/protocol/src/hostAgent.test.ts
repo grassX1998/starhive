@@ -13,6 +13,7 @@ import {
   hasHostAgentV1,
   hasHostAgentV2,
   hostAgentScopeSchema,
+  hostAgentSendBodySchema,
   hostAgentTaskDigestSchema,
   hostAgentTranscriptEntrySchema,
   isHostAgentRemoteOp,
@@ -44,7 +45,7 @@ describe('hostAgent.v1 protocol', () => {
     expect(uiOps['hostAgent.event'].direction).toBe('gateway->browser')
   })
 
-  it('parses broker and ui hostAgent.send frames strictly', () => {
+  it('rejects retired standalone hostAgent.send frames on both broker and ui hops', () => {
     const brokerRaw = JSON.stringify({
       t: 'req',
       id: 'req-1',
@@ -54,8 +55,7 @@ describe('hostAgent.v1 protocol', () => {
         text: '总结一下当前卡住的任务',
       },
     })
-    const parsedBroker = parseBrokerFrame(brokerRaw)
-    expect(parsedBroker.ok).toBe(true)
+    expect(parseBrokerFrame(brokerRaw).ok).toBe(false)
 
     const uiRaw = JSON.stringify({
       t: 'req',
@@ -67,8 +67,7 @@ describe('hostAgent.v1 protocol', () => {
         text: '列出所有活跃项目状态',
       },
     })
-    const parsedUi = parseUiFrame(uiRaw)
-    expect(parsedUi.ok).toBe(true)
+    expect(parseUiFrame(uiRaw).ok).toBe(false)
 
     const invalidScope = hostAgentScopeSchema.safeParse({
       kind: 'project',
@@ -94,62 +93,29 @@ describe('hostAgent.v1 protocol', () => {
     expect(job.action.mode).toBe('plan')
   })
 
-  it('validates hostAgent.send image attachments, reasoning_delta, and summary previewText', () => {
+  it('validates hostAgentSendBodySchema image attachments, reasoning_delta, and summary previewText', () => {
     // 1. 纯图片（空文案）允许发送
-    const imageOnlyBroker = parseBrokerFrame(
-      JSON.stringify({
-        t: 'req',
-        id: 'req-img-1',
-        op: 'hostAgent.send',
-        body: {
-          scope: { kind: 'project', projectPath: '/workspace/demo' },
-          text: '',
-          attachments: [
-            {
-              kind: 'image',
-              path: '/tmp/shot.png',
-              mimeType: 'image/png',
-            },
-          ],
-        },
-      }),
-    )
-    expect(imageOnlyBroker.ok).toBe(true)
-
-    const imageOnlyUi = parseUiFrame(
-      JSON.stringify({
-        t: 'req',
-        id: 'req-img-2',
-        op: 'hostAgent.send',
-        body: {
-          deviceId: 'dev-1',
-          scope: { kind: 'device' },
-          text: '   ',
-          attachments: [
-            {
-              kind: 'image',
-              path: '/tmp/shot.png',
-              mimeType: 'image/png',
-            },
-          ],
-        },
-      }),
-    )
-    expect(imageOnlyUi.ok).toBe(true)
+    expect(
+      hostAgentSendBodySchema.safeParse({
+        scope: { kind: 'project', projectPath: '/workspace/demo' },
+        text: '',
+        attachments: [
+          {
+            kind: 'image',
+            path: '/tmp/shot.png',
+            mimeType: 'image/png',
+          },
+        ],
+      }).success,
+    ).toBe(true)
 
     // 2. 空文案且无图片拒绝
-    const emptyBoth = parseBrokerFrame(
-      JSON.stringify({
-        t: 'req',
-        id: 'req-empty',
-        op: 'hostAgent.send',
-        body: {
-          scope: { kind: 'device' },
-          text: '   ',
-        },
-      }),
-    )
-    expect(emptyBoth.ok).toBe(false)
+    expect(
+      hostAgentSendBodySchema.safeParse({
+        scope: { kind: 'device' },
+        text: '   ',
+      }).success,
+    ).toBe(false)
 
     // 3. reasoning_delta 与 summary_updated.previewText 均合法
     const reasoningEvt = parseBrokerFrame(
@@ -235,10 +201,10 @@ describe('hostAgent.v1 protocol', () => {
 })
 
 describe('hostAgent.retry.v1 protocol', () => {
-  it('turn_retrying 事件与 hostAgent.retry 请求可被解析；特性依赖 hostAgent.v1', () => {
+  it('turn_retrying 事件可被解析且已退场的 hostAgent.retry 帧被拒绝；特性依赖 hostAgent.v1', () => {
     expect(hasHostAgentRetryV1(['hostAgent.retry.v1'])).toBe(false)
     expect(hasHostAgentRetryV1(['hostAgent.v1', 'hostAgent.retry.v1'])).toBe(true)
-    expect(isHostAgentV1OnlyOp('hostAgent.retry')).toBe(true)
+    expect(isHostAgentV1OnlyOp('hostAgent.retry')).toBe(false)
     const evt = parseBrokerFrame(
       JSON.stringify({
         t: 'evt',
@@ -254,7 +220,7 @@ describe('hostAgent.retry.v1 protocol', () => {
     const req = parseUiFrame(
       JSON.stringify({ t: 'req', id: '1', op: 'hostAgent.retry', body: { deviceId: 'd1', scope: { kind: 'device' } } }),
     )
-    expect(req.ok).toBe(true)
+    expect(req.ok).toBe(false)
   })
 
   it('握手专用特性不写入签名 presence：旧端封闭枚举仍可解析新设备的特性集合', () => {
@@ -420,15 +386,6 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
         futureTopLevel: 123,
       },
     })
-    const brokerParsed = parseBrokerResponse('hostAgent.get', getResPayload)
-    expect(brokerParsed.ok).toBe(true)
-    if (brokerParsed.ok && brokerParsed.frame.ok) {
-      expect('futureTopLevel' in brokerParsed.frame.body).toBe(false)
-      expect('futureProjectFlag' in (brokerParsed.frame.body.board.projectOverviews?.[0] ?? {})).toBe(false)
-    }
-    const uiParsed = parseUiResponse('hostAgent.get', getResPayload)
-    expect(uiParsed.ok).toBe(true)
-
     const remoteBoardParsed = parseBrokerResponse(
       'hostAgent.remote.board',
       JSON.stringify({

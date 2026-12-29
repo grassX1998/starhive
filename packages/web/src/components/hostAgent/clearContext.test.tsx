@@ -120,7 +120,7 @@ function makeMockConn(initial: {
       listeners.add(fn)
       return () => { listeners.delete(fn) }
     },
-  } as unknown as UiConnection
+  } as unknown as import('../bot/botConnectionAdapter').BotAdaptedConnection
 
   return {
     conn,

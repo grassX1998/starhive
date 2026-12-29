@@ -1,7 +1,5 @@
 import {
   humanizeInplaceLockedError,
-  type CronJob,
-  type CronRunRecord,
   type HostAgentModelOption,
   type HostAgentQueueItem,
   type HostAgentScope,
@@ -21,7 +19,7 @@ import {
   readCachedHostAgent,
   writeCachedHostAgent,
 } from '../../chatCore'
-import type { UiConnection } from '../../conn/UiConnection'
+import type { BotAdaptedConnection } from '../bot/botConnectionAdapter'
 import { CHAT_UI } from '../../copy'
 import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
 import { createStreamDeltaBatcher, type StreamDeltaBatcher } from '../../lib/rafBatcher'
@@ -53,7 +51,7 @@ export { scopeKeyOf, type ActiveToolStatus, type HostAgentRetryStatus }
 
 export interface UseHostAgentSessionOptions {
   enabled: boolean
-  connection: UiConnection | null
+  connection: BotAdaptedConnection | null
   deviceId: string
   scope: HostAgentScope
   botId?: string
@@ -74,7 +72,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [summary, setSummary] = useState<HostAgentSummary | null>(() => ic?.summary ?? null); const [board, setBoard] = useState<HostAgentStateBoard | null>(() => ic?.board ?? null)
   const [models, setModels] = useState<HostAgentModelOption[]>(() => ic?.models ?? []); const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>(() => ic?.entries ?? [])
   const [hasMore, setHasMore] = useState(() => ic?.hasMore ?? false); const [loadingOlder, setLoadingOlder] = useState(false)
-  const [crons, setCrons] = useState<CronJob[]>(() => ic?.crons ?? []); const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>(() => ic?.recentRuns ?? [])
   const [triggers, setTriggers] = useState<TaskTriggerRecord[]>(() => ic?.triggers ?? []); const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>(() => ic?.triggerRecentRuns ?? [])
   const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>(() => ic?.triggerTaskMeta ?? {}); const [triggersLoaded, setTriggersLoaded] = useState(() => ic?.triggers !== undefined)
   const [memoryDraft, setMemoryDraft] = useState(() => ic?.memoryDraft ?? ''); const [projectMemories, setProjectMemories] = useState<Record<string, string>>(() => ic?.projectMemories ?? {})
@@ -92,7 +89,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const metaLoadedKeyRef = useRef<string | null>(null)
   const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
-  const subscribedRef = useRef<{ conn: UiConnection; deviceId: string; hostId: string } | null>(null)
+  const subscribedRef = useRef<{ conn: BotAdaptedConnection; deviceId: string; hostId: string } | null>(null)
   const hostIdRef = useRef<string | null>(null)
   const turnStateRef = useRef<HostAgentSummary['turnState'] | undefined>(undefined)
   const scopeRef = useRef(scope)
@@ -143,7 +140,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const applyHydratedSnapshot = useCallback((snap: PersistedHostAgentSnapshot) => {
     setSummary(snap.summary); setBoard(snap.board); setModels(snap.models)
     setEntries(snap.entries); entriesRef.current = snap.entries
-    setHasMore(snap.hasMore); setCrons(snap.crons); setRecentRuns(snap.recentRuns)
+    setHasMore(snap.hasMore)
     if (snap.queue !== undefined) setQueue(snap.queue)
     if (snap.queueSupported !== undefined) setQueueSupported(snap.queueSupported)
     hostIdRef.current = snap.summary?.hostId ?? null
@@ -162,7 +159,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setSummary(cached?.summary ?? null); setBoard(cached?.board ?? null); setModels(cached?.models ?? [])
     setEntries(cached?.entries ?? []); entriesRef.current = cached?.entries ?? []
     setHasMore(cached?.hasMore ?? false); setLoadingOlder(false); setLoading(false)
-    setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
     setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggerTaskMeta(cached?.triggerTaskMeta ?? {}); setTriggersLoaded(cached?.triggers !== undefined)
     setMemoryDraft(cached?.memoryDraft ?? ''); setProjectMemories(cached?.projectMemories ?? {})
     deltaBatcherRef.current?.clear(); setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
@@ -192,13 +188,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     if (summary === null && entries.length === 0) return
     if (!isHostAgentSummaryOwnedByBot(summary, resolvedBotId)) return
     writeCachedHostAgent(connection, scopeKey, {
-      summary, board, models, entries, hasMore, crons, recentRuns,
+      summary, board, models, entries, hasMore,
       triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
     })
     getPersistentCache().scheduleWriteHostAgentSnapshot(scopeKey, {
-      summary, board, crons, recentRuns, models, entries, hasMore, queue, queueSupported,
+      summary, board, models, entries, hasMore, queue, queueSupported,
     })
-  }, [connection, scopeKey, stateOwnerKey, resolvedBotId, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
+  }, [connection, scopeKey, stateOwnerKey, resolvedBotId, summary, board, models, entries, hasMore, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
   // 作用域切换、离线禁用或组件卸载时 flush 待落盘快照、主动退订远端订阅并清理瞬态重试定时器
   useEffect(() => {
@@ -236,10 +232,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       const eagerBotSub = resolvedBotId !== undefined
       if (eagerBotSub) subscribedRef.current = { conn: connection, deviceId, hostId: resolvedBotId }
       try {
-        const [subRes, getRes, cronRes, triggerRes] = await Promise.all([
+        const [subRes, getRes, triggerRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, reqScope, fromSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
-          connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
           connection.hostAgent.listTriggers?.(deviceId, { scope: reqScope, status: 'all' }).catch(() => null) ??
             Promise.resolve(null),
         ])
@@ -287,8 +282,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         }
         if (fromSeq === undefined || epochAdvanced) setHasMore(subRes.hasMore === true)
         setEntries(prev => mergeEntriesAfterEpoch(prev, subRes.entries, serverStartSeq, epochAdvanced))
-        setCrons(cronRes.jobs)
-        setRecentRuns(cronRes.recentRuns)
         if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
           setTriggers(triggerRes.triggers)
           setTriggerRecentRuns(Array.isArray(triggerRes.recentRuns) ? triggerRes.recentRuns : [])
@@ -421,9 +414,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
             abortingRef.current = false
             setAborting(false)
           }
-          break
-        case 'crons_changed':
-          setCrons(payload.jobs)
           break
         case 'triggers_changed': {
           const nextTriggers = Array.isArray(payload.triggers) ? payload.triggers : []
@@ -611,7 +601,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const sw = stateOwnerKey !== scopeKey
   const swr = sw ? pickOwnedCachedSnapshot(readCachedHostAgent(connection, scopeKey), resolvedBotId).snapshot : undefined
   const view = pickHostAgentSessionView(sw, swr, {
-    summary, board, models, entries, hasMore, crons, recentRuns,
+    summary, board, models, entries, hasMore,
     triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
   })
   const effTriggersLoaded = sw ? swr?.triggers !== undefined : triggersLoaded
@@ -620,7 +610,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [effTriggersLoaded, view.triggers, view.board?.activeTriggersCount],
   )
   const clearError = useCallback(() => setErrorMsg(null), [])
-  const recordSendReceipt = useCallback((receipt: Omit<HostAgentSendReceiptInput, 'connection' | 'scopeKey' | 'resolvedBotId'> & { connection?: UiConnection | null; scopeKey?: string; resolvedBotId?: string }) => {
+  const recordSendReceipt = useCallback((receipt: Omit<HostAgentSendReceiptInput, 'connection' | 'scopeKey' | 'resolvedBotId'> & { connection?: BotAdaptedConnection | null; scopeKey?: string; resolvedBotId?: string }) => {
     const targetKey = receipt.scopeKey ?? scopeKey
     const written = recordHostAgentSendReceipt({ ...receipt, connection: receipt.connection ?? connection, scopeKey: targetKey, resolvedBotId: receipt.resolvedBotId ?? resolvedBotId })
     if (activeKeyRef.current !== targetKey) return
@@ -629,7 +619,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   return {
     scopeKey, summary: view.summary, setSummary, board: view.board, models: view.models, entries: view.entries,
     hasMore: view.hasMore, loadingOlder: sw ? false : loadingOlder, loadOlderHistory, loadHistoryAround,
-    crons: view.crons, recentRuns: view.recentRuns, triggers: view.triggers ?? [],
+    triggers: view.triggers ?? [],
     triggerRecentRuns: view.triggerRecentRuns ?? [], triggerTaskMeta: view.triggerTaskMeta ?? {},
     activeTriggersCount, cancelTrigger, cancelTriggersBatch, memoryDraft: view.memoryDraft, setMemoryDraft,
     projectMemories: view.projectMemories, setProjectMemoryDraft, dismissConfirmation,

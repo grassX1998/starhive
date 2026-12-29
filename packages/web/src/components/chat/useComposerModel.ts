@@ -21,9 +21,7 @@ export interface UseComposerModelParams {
   onSetModel:
     | ((patch: {
         model: string
-        variant?: string
         effort?: string
-        thinking?: boolean
       }) => Promise<boolean>)
     | undefined
 }
@@ -32,19 +30,15 @@ export interface UseComposerModelResult {
   modelGroups: GroupedModelOption[]
   activeGroupKey: string | undefined
   modelTitle: string | undefined
-  modelSupportsThinking: boolean
-  activeThinking: boolean | undefined
   effortOptions: EffortOption[]
   activeEffortValue: string | undefined
   activeEffortLabel: string | undefined
-  effortIsVariant: boolean
   modelRunningHint: string
   pickModelGroup: (group: GroupedModelOption) => void
-  toggleThinking: () => void
   pickEffortOption: (value: string) => void
 }
 
-/** 抽离输入区模型、variant/effort 与 thinking 选择逻辑，含失败回滚与外部模型变更同步。 */
+/** 抽离输入区模型与思考强度（Effort）选择逻辑，含失败回滚与外部模型变更同步。 */
 export function useComposerModel({
   features,
   catalog,
@@ -55,10 +49,9 @@ export function useComposerModel({
 }: UseComposerModelParams): UseComposerModelResult {
   const [modelChoice, setModelChoice] = useState<string | null>(null)
   const [effort, setEffort] = useState<string | undefined>(undefined)
-  const [thinking, setThinking] = useState<boolean | undefined>(undefined)
 
   const modelCatalog = features.has('setModel') ? (catalog?.models ?? []) : []
-  const currentModelId = modelChoice ?? model?.model ?? catalog?.current.model
+  const currentModelId = modelChoice ?? model?.model ?? catalog?.current?.model
   const currentModel = modelCatalog.find(item => item.id === currentModelId) ?? modelCatalog[0]
   const activeModelId = currentModel?.id
 
@@ -72,15 +65,12 @@ export function useComposerModel({
 
   const isOrchestrator = isOrchestratorModelId(activeModelId)
   const allowedEfforts = isOrchestrator ? [] : (currentModel?.efforts ?? [])
-  const modelSupportsThinking = currentModel?.thinking === true
   const activeEffort =
     effort ?? (allowedEfforts.includes(model?.effort ?? '') ? model?.effort : undefined)
-  const activeThinking = thinking ?? model?.thinking
 
   const groupedEfforts = isOrchestrator ? [] : (activeGroup?.groupedEfforts ?? [])
   const groupedEffort = isOrchestrator ? undefined : activeModelEntry?.effort
   const hasGroupedEfforts = groupedEfforts.length > 0
-  const effortIsVariant = false
 
   const effortOptions = useMemo<EffortOption[]>(() => {
     if (hasGroupedEfforts) {
@@ -102,29 +92,17 @@ export function useComposerModel({
   useEffect(() => {
     setModelChoice(null)
     setEffort(undefined)
-    setThinking(undefined)
-  }, [catalog?.current.model, model?.model])
+  }, [catalog?.current?.model, model?.model])
 
-  const switchModel = (patch: {
-    model: string
-    variant?: string
-    effort?: string
-    thinking?: boolean
-  }): void => {
+  const switchModel = (patch: { model: string; effort?: string }): void => {
     if (onSetModel === undefined) return
-    const previous = {
-      model: activeModelId,
-      effort: activeEffort,
-      thinking: activeThinking,
-    }
+    const previousEffort = activeEffort
     setModelChoice(patch.model)
     setEffort(patch.effort)
-    setThinking(patch.thinking)
     void onSetModel(patch).then(ok => {
       if (ok) return
       setModelChoice(null)
-      setEffort(previous.effort)
-      setThinking(previous.thinking)
+      setEffort(previousEffort)
     })
   }
 
@@ -143,16 +121,6 @@ export function useComposerModel({
     switchModel({
       model: id,
       ...(nextEffort === undefined ? {} : { effort: nextEffort }),
-      ...(next.thinking === true ? { thinking: activeThinking ?? false } : {}),
-    })
-  }
-
-  const toggleThinking = (): void => {
-    if (activeModelId === undefined) return
-    switchModel({
-      model: activeModelId,
-      ...(activeEffort === undefined ? {} : { effort: activeEffort }),
-      thinking: activeThinking !== true,
     })
   }
 
@@ -169,7 +137,6 @@ export function useComposerModel({
     if (allowedEfforts.length > 0 && activeModelId !== undefined) {
       switchModel({
         model: activeModelId,
-        ...(activeThinking === undefined ? {} : { thinking: activeThinking }),
         effort: value,
       })
     }
@@ -179,15 +146,11 @@ export function useComposerModel({
     modelGroups,
     activeGroupKey: activeGroup?.key,
     modelTitle,
-    modelSupportsThinking,
-    activeThinking,
     effortOptions,
     activeEffortValue,
     activeEffortLabel,
-    effortIsVariant,
     modelRunningHint,
     pickModelGroup,
-    toggleThinking,
     pickEffortOption,
   }
 }

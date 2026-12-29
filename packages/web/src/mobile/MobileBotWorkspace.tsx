@@ -565,7 +565,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                     chatsByDevice={botScopedChatsByDevice} connection={connection} connectionOpen={connectionOpen}
                     online={online} canWrite={props.canWrite}
                     {...(props.now !== undefined ? { now: props.now } : {})}
-                    board={session.board} crons={session.crons} flows={flows} flowRuns={flowRuns} busyAction={session.busyAction}
+                    board={session.board} flows={flows} flowRuns={flowRuns} busyAction={session.busyAction}
                     {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
                     {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
                     {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
@@ -594,7 +594,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                   {bot !== undefined ? (
                     <MobileBotCustomPagesPane
                       bot={bot} allBots={allBots} devices={props.devices} projects={props.projects} connection={connection} online={online}
-                      board={session.board} crons={session.crons} flows={flows}
+                      board={session.board} flows={flows}
                       triggers={session.triggers} memorySummary={session.memoryDraft}
                       uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}
                       onSelectPage={customPane.selectCustomPage} hidden={pane !== 'custom'}

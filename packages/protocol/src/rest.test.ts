@@ -22,8 +22,6 @@ import {
   apiErrorResponseSchema,
   artifactInfoSchema,
   artifactListResponseSchema,
-  artifactUploadRequestSchema,
-  artifactUploadResponseSchema,
   artifactManifestSchema,
   configResponseSchema,
   configUpdateRequestSchema,
@@ -54,7 +52,6 @@ import {
   renameDeviceRequestSchema,
   renameDeviceResponseSchema,
   updateListResponseSchema,
-  updatesQuerySchema,
 } from './index.js'
 
 const createdAt = '2026-11-15T03:00:00.000Z'
@@ -144,11 +141,6 @@ describe('REST DTO', () => {
   })
 
   it('updates 查询', () => {
-    expect(updatesQuerySchema.safeParse({ target: 'gateway', status: 'running', limit: 20 }).success).toBe(
-      true,
-    )
-    expect(updatesQuerySchema.safeParse({ status: 'nope' }).success).toBe(false)
-    expect(updatesQuerySchema.safeParse({ limit: 0 }).success).toBe(false)
     expect(updateListResponseSchema.safeParse({ updates: [update] }).success).toBe(true)
   })
 
@@ -189,16 +181,6 @@ describe('REST DTO', () => {
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'runtime' }).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'launcher' }).success).toBe(true)
     expect(artifactInfoSchema.safeParse({ ...artifact, kind: 'other' }).success).toBe(false)
-    expect(
-      artifactUploadRequestSchema.safeParse({
-        tgzBase64: 'AA==',
-        manifestBase64: 'e30=',
-        signature: 'c2ln',
-      }).success,
-    ).toBe(true)
-    expect(
-      artifactUploadResponseSchema.safeParse({ artifact }).success,
-    ).toBe(true)
     expect(artifactListResponseSchema.safeParse({ artifacts: [artifact] }).success).toBe(true)
   })
 })

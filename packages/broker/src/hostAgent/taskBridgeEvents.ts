@@ -9,7 +9,7 @@ import {
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
 } from './attentionGate.js'
-import { isCronInspectTaskMeta } from './cronAutoRecycle.js'
+import { isCronInspectTaskMeta } from './taskAutoRecycle.js'
 import type { HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 

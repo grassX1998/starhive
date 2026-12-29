@@ -1,7 +1,7 @@
 import '../../styles/agent.css'
 import '../../styles/agent-wizard.css'
 
-import { AGENT_PLUGINS, SYSTEM_SKILLS, type ChatEngine, type DeviceSummary } from '@starhive/protocol'
+import { AGENT_PLUGINS, type ChatEngine, type DeviceSummary } from '@starhive/protocol'
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -104,7 +104,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
 
   const sectionOverrides = useMemo(() => {
     if (config === undefined || scope === 'global') {
-      return { engines: 0, instructions: 0, skills: 0, mcp: 0, agents: 0 }
+      return { engines: 0, capabilities: 0 }
     }
     const overrides = config.deviceOverrides[scope] ?? {}
     const count = (predicate: (key: string) => boolean): number =>
@@ -113,19 +113,18 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       ).length
     return {
       engines: count(key => key.startsWith('engine:')),
-      instructions: count(key => key === 'instructions'),
-      skills: count(key => key.startsWith('skill:')),
-      mcp: count(key => key.startsWith('mcp:')),
-      agents: 0,
+      capabilities: count(
+        key => key === 'instructions' || key.startsWith('skill:') || key.startsWith('mcp:'),
+      ),
     }
   }, [config, scope])
 
   const counts: SectionNavCounts = useMemo(() => {
     if (config === undefined) {
       return {
-        counts: { providers: 0, engines: 0, instructions: 0, skill: 0, mcp: 0, agent: 0, usage: 0 },
-        warnings: { providers: false, mcp: false, agents: false, engines: false },
-        overrides: { providers: 0, engines: 0, instructions: 0, skills: 0, mcp: 0, agents: 0, usage: 0 },
+        counts: { engines: 0, providers: 0, capabilities: 0, usage: 0 },
+        warnings: { engines: false, providers: false, capabilities: false },
+        overrides: { engines: 0, providers: 0, capabilities: 0, usage: 0 },
       }
     }
     const visible = (kind: 'skill' | 'mcp'): number =>
@@ -138,7 +137,6 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       const compat = compatFor('mcp', item, override)
       return ENGINES.some(engine => compat[engine].level === 'off')
     })
-    const agentWarn = false
     const enginesWarn = props.devices.some(candidate =>
       ENGINES.some(
         engine =>
@@ -148,27 +146,20 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
     )
     return {
       counts: {
-        providers: providersOf(config).length,
         engines: AGENT_PLUGINS.length,
-        instructions: 0,
-        skill: SYSTEM_SKILLS.length + visible('skill'),
-        mcp: visible('mcp'),
-        agent: 0,
+        providers: providersOf(config).length,
+        capabilities: visible('skill') + visible('mcp'),
         usage: 0,
       },
       warnings: {
-        providers: missingModelSecret,
-        mcp: mcpWarn,
-        agents: agentWarn,
         engines: enginesWarn,
+        providers: missingModelSecret,
+        capabilities: mcpWarn,
       },
       overrides: {
-        providers: 0,
         engines: sectionOverrides.engines,
-        instructions: sectionOverrides.instructions,
-        skills: sectionOverrides.skills,
-        mcp: sectionOverrides.mcp,
-        agents: sectionOverrides.agents,
+        providers: 0,
+        capabilities: sectionOverrides.capabilities,
         usage: 0,
       },
     }
@@ -259,12 +250,8 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
         }
 
   const empty = config !== undefined && isEmptyConfig(config) && !forceEditor
-  const splitSection =
-    section === 'providers' ||
-    section === 'engines' ||
-    section === 'skills' ||
-    section === 'mcp'
-  const wideSection = section === 'usage'
+  const splitSection = section === 'providers' || section === 'capabilities'
+  const wideSection = section === 'engines' || section === 'usage'
 
   const body = ((): ReactNode => {
     if (controller.status === 'loading' && config === undefined) {

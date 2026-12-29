@@ -660,9 +660,12 @@ describe('system engine runtime (agy, A5)', () => {
       const emptyFallback = await noCurrent.resolve('agy', { configRev: rev })
       if ('unavailable' in emptyFallback) throw new Error(emptyFallback.unavailable.message)
       expect(emptyFallback.configRev).toBe(0)
-      expect(warns.some(msg => msg.includes(`rev ${rev}`) && msg.includes('missing engines.agy'))).toBe(
-        true,
-      )
+      expect(warns.some(msg => msg.includes(`invalid cached agent config rev ${rev}`))).toBe(true)
+      expect(
+        warns.some(
+          msg => msg.includes(`pinned agent config rev ${rev}`) && msg.includes('for agy') && msg.includes('empty config'),
+        ),
+      ).toBe(true)
 
       // 2. 存在 currentRev=110 时（通过 pinnedRevs 模拟真实活跃会话保活旧 rev 目录），自动回落到 rev 110 并正常解析 agy 与 dsh runtime
       warns.length = 0
@@ -691,8 +694,8 @@ describe('system engine runtime (agy, A5)', () => {
       expect(
         warns.some(
           msg =>
-            msg.includes(`rev ${rev}`) &&
-            msg.includes('missing engines.agy') &&
+            msg.includes(`pinned agent config rev ${rev}`) &&
+            msg.includes('for agy') &&
             msg.includes('current rev 110'),
         ),
       ).toBe(true)
@@ -703,13 +706,85 @@ describe('system engine runtime (agy, A5)', () => {
       expect(
         warns.some(
           msg =>
-            msg.includes(`rev ${rev}`) &&
-            msg.includes('missing engines.dsh') &&
+            msg.includes(`pinned agent config rev ${rev}`) &&
+            msg.includes('for dsh') &&
             msg.includes('current rev 110'),
         ),
       ).toBe(true)
     },
   )
+
+  it('旧 Schema 历史 rev（缺少 engines.agy）被自动忽略并回落到当前有效 rev', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
+    await manager.apply({
+      deliveryId: 'd110',
+      config: agyConfig(110, { instructions: { text: 'v110 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+
+    // 模拟升级前存量 rev 109：engines 不含 agy，仅在旧 systemEngines.agy 中存在
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const resolved = await manager.resolve('agy', { configRev: 109 })
+    expect('unavailable' in resolved).toBe(false)
+    if (!('unavailable' in resolved)) {
+      expect(resolved.configRev).toBe(110)
+      expect(resolved.configDir).toBe(manager.configDirFor(110, 'agy'))
+      expect(resolved.instructions).toContain('v110 instructions')
+    }
+  })
+
+  it('current 指向旧 Schema 或损坏 meta.json 时 load 安全忽略不抛错', async () => {
+    const root = await tempDir()
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    await writeFile(join(root, 'state', 'agent-config', 'current'), '109\n')
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+        codex: { status: 'ready', activeVersion: '0.1.0' },
+      }),
+      system: fakeSystem(),
+    })
+
+    const agyRuntime = await manager.resolve('agy')
+    expect('unavailable' in agyRuntime).toBe(false)
+    if (!('unavailable' in agyRuntime)) {
+      expect(agyRuntime.configRev).toBe(0)
+      expect(agyRuntime.mcpServers).toEqual([])
+    }
+    expect(manager.currentRev()).toBeNull()
+    expect(manager.currentConfig()).toBeNull()
+
+    const codexRuntime = await manager.resolve('codex')
+    expect('unavailable' in codexRuntime && codexRuntime.unavailable.reason).toBe('no-config')
+  })
 
   it('resolve 透传 system probe 刷新到的 extraPathDirs 给引擎子进程启动', async () => {
     const root = await tempDir()

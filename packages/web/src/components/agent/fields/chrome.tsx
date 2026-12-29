@@ -190,50 +190,34 @@ export function SectionNav(props: {
   counts: SectionNavCounts
   onSection: (section: string) => void
 }): ReactNode {
-  const iconFor: Record<string, IconName> = {
-    providers: 'server',
-    engines: 'agent',
-    instructions: 'book',
-    skills: 'flask',
-    mcp: 'plug',
-    usage: 'layers',
-  }
-  const runtimeEntries: Array<[string, string, string]> = [
-    ['providers', AGENT_UI.sections.providers, 'providers'],
-    ['engines', AGENT_UI.sections.engines, 'engines'],
+  const entries: Array<[string, string, string, IconName]> = [
+    ['engines', AGENT_UI.sections.engines, 'engines', 'agent'],
+    ['providers', AGENT_UI.sections.providers, 'providers', 'server'],
+    ['capabilities', AGENT_UI.sections.capabilities, 'capabilities', 'flask'],
+    ['usage', AGENT_UI.sections.usage, 'usage', 'layers'],
   ]
-  const sharedEntries: Array<[string, string, string]> = [
-    ['instructions', AGENT_UI.sections.instructions, 'instructions'],
-    ['skills', AGENT_UI.sections.skills, 'skill'],
-    ['mcp', AGENT_UI.sections.mcp, 'mcp'],
-  ]
-  const renderRow = ([id, label, countKey]: [string, string, string]): ReactNode => (
-    <button
-      key={id}
-      type="button"
-      className={`row${props.section === id ? ' sel' : ''}`}
-      aria-current={props.section === id}
-      onClick={() => props.onSection(id)}
-    >
-      <Icon name={iconFor[id] ?? 'gear'} />
-      <span className="lbl">{label}</span>
-      {props.counts.warnings[id] === true ? <span className="wdot" title="有需要处理的项" /> : null}
-      {(props.counts.overrides[id] ?? 0) > 0 ? (
-        <span className="ovtag c">{props.counts.overrides[id]} 单独</span>
-      ) : null}
-      {(props.counts.counts[countKey] ?? 0) > 0 ? (
-        <span className="cnt">{props.counts.counts[countKey]}</span>
-      ) : null}
-    </button>
-  )
   return (
     <nav className="acnav" aria-label={AGENT_UI.title}>
-      <div className="grpl">{AGENT_UI.sectionGroups.runtime}</div>
-      {runtimeEntries.map(renderRow)}
-      <div className="grpl">{AGENT_UI.sectionGroups.shared}</div>
-      {sharedEntries.map(renderRow)}
-      <div className="grpl">{AGENT_UI.sectionGroups.usage}</div>
-      {renderRow(['usage', AGENT_UI.sections.usage, 'usage'])}
+      {entries.map(([id, label, countKey, icon]) => (
+        <button
+          key={id}
+          type="button"
+          className={`row${props.section === id ? ' sel' : ''}`}
+          aria-current={props.section === id}
+          data-testid={`agent-nav-${id}`}
+          onClick={() => props.onSection(id)}
+        >
+          <Icon name={icon} />
+          <span className="lbl">{label}</span>
+          {props.counts.warnings[id] === true ? <span className="wdot" title="有需要处理的项" /> : null}
+          {(props.counts.overrides[id] ?? 0) > 0 ? (
+            <span className="ovtag c">{props.counts.overrides[id]} 单独</span>
+          ) : null}
+          {(props.counts.counts[countKey] ?? 0) > 0 ? (
+            <span className="cnt">{props.counts.counts[countKey]}</span>
+          ) : null}
+        </button>
+      ))}
     </nav>
   )
 }
