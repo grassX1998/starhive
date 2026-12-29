@@ -46,8 +46,8 @@ const VALID_STAGING_DRAFT_KINDS = new Set<StagingDraftKind>(STAGING_DRAFT_KINDS)
 const SEVERITY_RANK: Record<FlowSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
 
 /** 仅识别 `json-findings` 结构化输出块（按 3B 决策不保留 `json-proposals` 兼容解析）。 */
-const HAS_FINDING_PROTOCOL_RE = /```json-findings\b/i
-const TAGGED_FINDINGS_BLOCK_RE = /```json-findings\s*([\s\S]*?)```/gi
+const HAS_FINDING_PROTOCOL_RE = /`{3,}json-findings\b/i
+const FINDINGS_FENCE_OPEN_RE = /(`{3,})json-findings(?=[ \t]*(?:\r?\n|$|[\[{`]))/gi
 
 export function hasFindingOutputProtocol(prompt: string): boolean {
   return HAS_FINDING_PROTOCOL_RE.test(prompt)
@@ -58,6 +58,7 @@ export function buildFindingOutputProtocol(suggestedEngine: EngineName = DEFAULT
   return [
     '## 结构化输出格式（必须在回复末尾包含以下 fenced JSON 块）',
     '仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案（将自动沉淀为只读 Plan Task 待审）；若当前无值得提出的问题，必须在回复末尾输出空数组 `[]` 的 `json-findings` 代码块，切勿省略。',
+    'JSON 字符串字段（如 `context`、`proposedPlan`）内请尽量避免使用三反引号代码围栏（改用行内反引号或缩进文本），以确保 Markdown 渲染与结构化解析稳定。',
     '```json-findings',
     '[',
     '  {',
@@ -183,6 +184,87 @@ function normalizeFindingItem(raw: unknown): ParsedScoutFinding | null {
 }
 
 /**
+ * 从 `startIndex` 处的 `[` 或 `{` 启动 O(n) JSON 词法状态机，扫描最外层平衡闭合位置。
+ * 在字符串字面量内忽略反引号与括号字符，并精确处理 `\"` / `\\"` 转义，避免内嵌代码围栏截断。
+ */
+function scanBalancedJsonValue(
+  text: string,
+  startIndex: number,
+): { slice: string; endIndex: number } | null {
+  const first = text[startIndex]
+  if (first !== '[' && first !== '{') return null
+  const stack: Array<']' | '}'> = []
+  let inString = false
+  let escaped = false
+  for (let i = startIndex; i < text.length; i += 1) {
+    const ch = text[i]!
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === '\\') {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '[') {
+      stack.push(']')
+    } else if (ch === '{') {
+      stack.push('}')
+    } else if (ch === ']' || ch === '}') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return null
+      stack.pop()
+      if (stack.length === 0) {
+        return { slice: text.slice(startIndex, i + 1), endIndex: i + 1 }
+      }
+    }
+  }
+  return null
+}
+
+function skipWhitespace(text: string, from: number): number {
+  let i = from
+  while (i < text.length && /\s/.test(text[i]!)) i += 1
+  return i
+}
+
+function extractTaggedFindingCandidates(text: string): {
+  candidates: string[]
+  sawTaggedBlock: boolean
+} {
+  const candidates: string[] = []
+  let sawTaggedBlock = false
+  FINDINGS_FENCE_OPEN_RE.lastIndex = 0
+  let match: RegExpExecArray | null = FINDINGS_FENCE_OPEN_RE.exec(text)
+  while (match !== null) {
+    const fenceLen = match[1]!.length
+    const closingFence = '`'.repeat(fenceLen)
+    const bodyStart = match.index + match[0].length
+    const firstNonWs = skipWhitespace(text, bodyStart)
+    // 忽略行内空引用（如 ```json-findings```）或空围栏块，保持 missing_block 语义
+    if (firstNonWs < text.length && !text.startsWith(closingFence, firstNonWs)) {
+      sawTaggedBlock = true
+      const scanned = scanBalancedJsonValue(text, firstNonWs)
+      if (scanned !== null) {
+        const afterWs = skipWhitespace(text, scanned.endIndex)
+        const hasClosingFence = text.startsWith(closingFence, afterWs)
+        if (hasClosingFence || afterWs === text.length) {
+          candidates.push(scanned.slice)
+          if (hasClosingFence) {
+            FINDINGS_FENCE_OPEN_RE.lastIndex = afterWs + fenceLen
+          }
+        }
+      }
+    }
+    match = FINDINGS_FENCE_OPEN_RE.exec(text)
+  }
+  return { candidates, sawTaggedBlock }
+}
+
+/**
  * 从调研 Subtask 的最终助手文本中严格解析 `json-findings` 结构化数组（不回退 `json-proposals`）：
  * - `parsed`: 成功解析（含明确空数组 `[]` 表示无问题）；
  * - `empty_text`: 助手回复为空白文本；
@@ -194,15 +276,9 @@ export function extractFindingsWithStatus(text: string): FindingExtractionResult
     return { status: 'empty_text', findings: [] }
   }
 
-  const taggedCandidates: string[] = []
-  TAGGED_FINDINGS_BLOCK_RE.lastIndex = 0
-  let match: RegExpExecArray | null = TAGGED_FINDINGS_BLOCK_RE.exec(text)
-  while (match !== null) {
-    if (match[1]) taggedCandidates.push(match[1].trim())
-    match = TAGGED_FINDINGS_BLOCK_RE.exec(text)
-  }
+  const { candidates: taggedCandidates, sawTaggedBlock } = extractTaggedFindingCandidates(text)
 
-  if (taggedCandidates.length === 0) {
+  if (!sawTaggedBlock) {
     return {
       status: 'missing_block',
       findings: [],
