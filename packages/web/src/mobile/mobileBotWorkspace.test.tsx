@@ -805,12 +805,12 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     {
       label: '场景 Bot 仅归属匹配自身 botId 的任务',
       bot: BOT_B,
-      expectedIds: ['chat-beta-1'],
+      expectedIds: ['chat-beta-1', 'chat-delegated-beta'],
     },
     {
-      label: 'Starhive 主助手兜底归属无主手动任务与独立 Mission，且不串入活跃场景 Bot 任务',
+      label: 'Starhive 主助手排除活跃场景 Bot、委托任务、独立 Mission 与跨项目 Subtask，仅保留无主手动与已归档 Bot 残留任务',
       bot: { ...BOT_A, id: STARHIVE_BOT_ID, kind: 'starhive' as const },
-      expectedIds: ['chat-manual-1', 'chat-mission-standalone', 'chat-archived-bot-1'],
+      expectedIds: ['chat-manual-1', 'chat-archived-bot-1'],
     },
   ])('filterMobileChatsForBot 归属过滤：$label', ({ bot, expectedIds }) => {
     const baseChat: ChatSummary = {
@@ -832,6 +832,17 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
     ]
     const chats: ChatSummary[] = [
       { ...baseChat, chatId: 'chat-beta-1', orchestrator: { deviceId: 'dev-1', hostId: 'bot-beta', botId: 'bot-beta', boundAt: '2026-12-18T00:00:00Z' } },
+      {
+        ...baseChat,
+        chatId: 'chat-delegated-beta',
+        orchestrator: {
+          deviceId: 'dev-1',
+          hostId: 'bot-beta',
+          botId: 'bot-beta',
+          delegatedFromBotId: STARHIVE_BOT_ID,
+          boundAt: '2026-12-18T00:00:00Z',
+        },
+      },
       { ...baseChat, chatId: 'chat-manual-1' },
       {
         ...baseChat,
@@ -839,11 +850,31 @@ describe('Stage 2: Bot 工作区、草稿隔离、ForwardBlock、随手记 Idea 
         taskKind: 'orchestrator',
         orchestrator: { deviceId: 'dev-1', hostId: 'mission:chat-mission-standalone', boundAt: '2026-12-18T00:00:00Z' },
       },
+      {
+        ...baseChat,
+        chatId: 'chat-subtask-1',
+        parentTask: {
+          linkId: 'lnk-1',
+          parent: { nodeId: 'dev-1', projectPath: '/Users/dev/starhive', chatId: 'chat-beta-1' },
+          ancestors: [],
+          depth: 1,
+          relation: 'subtask',
+          goal: '只读调研',
+          idempotencyKey: 'idem-1',
+          createdAt: '2026-12-18T00:00:00Z',
+        },
+      },
       { ...baseChat, chatId: 'chat-archived-bot-1', orchestrator: { deviceId: 'dev-1', hostId: 'bot-archived', botId: 'bot-archived', boundAt: '2026-12-18T00:00:00Z' } },
       { ...baseChat, chatId: 'chat-archived-done', archived: true },
     ]
     const filtered = filterMobileChatsForBot({ 'dev-1': chats }, bot, allBots)
     expect((filtered['dev-1'] ?? []).map(c => c.chatId)).toEqual(expectedIds)
+
+    // 冷启动 allBots 为空时，绝不将其他 Scenario Bot 任务瞬时归类到 bot:starhive
+    if (bot.kind === 'starhive') {
+      const coldStartFiltered = filterMobileChatsForBot({ 'dev-1': chats }, bot, [])
+      expect((coldStartFiltered['dev-1'] ?? []).map(c => c.chatId)).toEqual(['chat-manual-1'])
+    }
   })
 
   it('助手 2-Tab（对话 / 展示区）保活切换、展示区徽标优先级、概览并入任务与 Bot 列表待审批联动', async () => {

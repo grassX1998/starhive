@@ -18,7 +18,7 @@ import {
   type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext,
   type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
-import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
+import { extractTriggerRemoteWhenTargets, TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
 
 export {
   renderTriggerText, type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult,
@@ -60,23 +60,16 @@ export class TaskTriggerEngine {
   start(): void {
     if (this.started) return
     this.started = true
-    void this.reconcileOnStart().catch(err => {
-      this.logger.warn(`taskTrigger reconcileOnStart failed: ${String(err)}`)
-    })
+    void this.reconcileOnStart().catch(err => { this.logger.warn(`taskTrigger reconcileOnStart failed: ${String(err)}`) })
     this.timer = setInterval(() => {
-      void this.tick().catch(err => {
-        this.logger.warn(`taskTrigger tick failed: ${String(err)}`)
-      })
+      void this.tick().catch(err => { this.logger.warn(`taskTrigger tick failed: ${String(err)}`) })
     }, this.tickIntervalMs)
     if (typeof this.timer.unref === 'function') this.timer.unref()
   }
 
   stop(): void {
     this.started = false
-    if (this.timer !== null) {
-      clearInterval(this.timer)
-      this.timer = null
-    }
+    if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
   }
 
   async upsertTrigger(
@@ -574,36 +567,30 @@ export class TaskTriggerEngine {
 
   private notifyChanged(): void {
     if (this.deps.onChanged === undefined) return
-    try {
-      this.deps.onChanged(this.deps.store.list({ limit: 200 }))
-    } catch (err) {
-      this.logger.warn(`taskTrigger onChanged callback failed: ${String(err)}`)
-    }
+    try { this.deps.onChanged(this.deps.store.list({ limit: 200 })) }
+    catch (err) { this.logger.warn(`taskTrigger onChanged callback failed: ${String(err)}`) }
   }
 
   private recordRun(
-    trigger: TaskTriggerRecord,
-    outcome: 'fired' | 'failed' | 'expired' | 'cancelled',
-    summary: string,
-    at: string,
-    affectedChatId?: string,
-    error?: string,
+    trigger: TaskTriggerRecord, outcome: 'fired' | 'failed' | 'expired' | 'cancelled',
+    summary: string, at: string, affectedChatId?: string, error?: string,
   ): void {
     this.deps.store.appendRun({
-      runId: `run_${randomUUID().slice(0, 12)}`,
-      triggerId: trigger.id,
-      triggerName: trigger.name,
-      outcome,
-      at,
-      actionKind: trigger.then.kind,
-      summary,
+      runId: `run_${randomUUID().slice(0, 12)}`, triggerId: trigger.id, triggerName: trigger.name,
+      outcome, at, actionKind: trigger.then.kind, summary,
       ...(affectedChatId !== undefined ? { affectedChatId } : {}),
       ...(trigger.ownerChatId !== undefined ? { ownerChatId: trigger.ownerChatId } : {}),
       ...(trigger.category !== undefined ? { category: trigger.category } : {}),
       ...(error !== undefined ? { error } : {}),
-      chainId: trigger.chainId,
-      chainDepth: trigger.chainDepth,
+      chainId: trigger.chainId, chainDepth: trigger.chainDepth,
     })
+    if (this.deps.onRemoteTargetReleased !== undefined) {
+      for (const target of extractTriggerRemoteWhenTargets(trigger)) {
+        if (!this.deps.store.hasActiveRemoteWhenTarget(target.deviceId, target.chatId, trigger.id)) {
+          this.deps.onRemoteTargetReleased(target)
+        }
+      }
+    }
   }
 
   private consumeRateLimit(nowMs: number): boolean {

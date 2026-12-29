@@ -14,6 +14,7 @@ import {
   type TaskFindingMeta,
   type TaskIntent,
   type TaskLocalMergeStrategy,
+  type TaskOrchestratorRef,
   type TaskRecyclePolicy,
   type TaskTriggerOrigin,
 } from '@starhive/protocol'
@@ -97,6 +98,7 @@ export interface HostCreateTaskInput {
   stagingDrafts?: FlowStagingDraft[]
   attachments?: readonly ChatAttachment[]
   autoEventChainDepth?: number
+  orchestrator?: TaskOrchestratorRef
 }
 
 /**
@@ -464,20 +466,26 @@ export function evaluateEventTurnLocalMergeGate(input: {
 
 export { isTaskOwnedByBot, type BotTaskOwnershipFilter } from '@starhive/protocol'
 
+/** 构造本机 Bot 派发任务的 `TaskOrchestratorRef`（供 `task.create` 原子写入与兼容回填复用）。 */
+export function buildTaskBotOrchestrator(input: {
+  selfDeviceId: string; hostname?: string
+  botId: string; botName: string; boundAt: string; delegation?: DelegatedTurnContext
+}): TaskOrchestratorRef {
+  const d = input.delegation
+  return {
+    deviceId: input.selfDeviceId, hostId: input.botId, botId: input.botId, botName: input.botName,
+    ...(d !== undefined ? { delegatedFromBotId: d.callerBotId, delegatedFromBotName: d.callerBotName, delegatedFromDeviceId: d.callerDeviceId, delegationId: d.delegationId } : {}),
+    ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
+    boundAt: input.boundAt,
+  }
+}
+
 /** 为本机由 Bot（Starhive / Scenario Bot）派发的任务写入 `meta.orchestrator.botId` 归属元信息。 */
 export async function bindTaskBotOrchestrator(input: {
   brokerRoot: string; chatId: string; selfDeviceId: string; hostname?: string
   botId: string; botName: string; boundAt: string; delegation?: DelegatedTurnContext
 }): Promise<void> {
-  const d = input.delegation
-  await patchChatMeta(input.brokerRoot, input.chatId, {
-    orchestrator: {
-      deviceId: input.selfDeviceId, hostId: input.botId, botId: input.botId, botName: input.botName,
-      ...(d !== undefined ? { delegatedFromBotId: d.callerBotId, delegatedFromBotName: d.callerBotName, delegatedFromDeviceId: d.callerDeviceId, delegationId: d.delegationId } : {}),
-      ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
-      boundAt: input.boundAt,
-    },
-  }).catch(() => undefined)
+  await patchChatMeta(input.brokerRoot, input.chatId, { orchestrator: buildTaskBotOrchestrator(input) }).catch(() => undefined)
 }
 
 export {

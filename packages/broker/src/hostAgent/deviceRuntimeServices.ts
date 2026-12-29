@@ -36,7 +36,7 @@ import { HostTaskBridge } from './taskBridge.js'
 import { createHostToolsBackend } from './toolsBackend.js'
 import type { TaskTriggerEngine } from './triggerEngine.js'
 import { countActiveTriggers } from './triggerRpc.js'
-import { createTriggerEngineForManager, resolveNodeVersionFromRemote } from './triggerWiring.js'
+import { createTriggerEngineForManager, notifyTriggersFromControlEvent, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import type { HostAgentRpcCallerContext } from './types.js'
 
 export interface DeviceRuntimeServicesOptions {
@@ -132,6 +132,8 @@ export class DeviceRuntimeServices {
       confirmations: this.confirmations,
       listManagedProjects: listManaged,
       publishControlEvent: ev => {
+        if (triggersRef !== null) notifyTriggersFromControlEvent(triggersRef, ev)
+        if (ev.triggerOnly === true) return
         this.options.onWakeControlEvent?.(ev)
       },
       onBoardInvalidated: () => {
@@ -197,6 +199,11 @@ export class DeviceRuntimeServices {
             title: target.title || target.chatId,
             relation: 'watched',
           })
+        }
+      },
+      onRemoteTargetReleased: target => {
+        if (target.deviceId !== this.remote.selfDeviceId) {
+          this.remote.tracker.untrackWatched(target.deviceId, target.chatId)
         }
       },
       publishWakeControlEvent: ev => {

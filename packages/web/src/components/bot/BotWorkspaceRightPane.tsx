@@ -46,7 +46,7 @@ export function filterBotDispatchedSubtasks(
   return filterBotOwnedSubtasks(board, {
     botId,
     botKind,
-    ...(allBots !== undefined
+    ...(allBots !== undefined && allBots.length > 0
       ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(allBots) }
       : {}),
   })

@@ -534,6 +534,7 @@ export function createTriggerEngineForManager(input: {
     projectPath?: string
     title?: string
   }) => void
+  onRemoteTargetReleased?: (target: { deviceId: string; chatId: string }) => void
   publishWakeControlEvent: (event: HostControlEvent) => void
   onWakeMission?: (missionChatId: string, stageId: string, reason?: string) => Promise<void>
   onChanged?: (triggers: TaskTriggerRecord[]) => void
@@ -554,6 +555,9 @@ export function createTriggerEngineForManager(input: {
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
     ...(input.onRemoteTargetReferenced !== undefined
       ? { onRemoteTargetReferenced: input.onRemoteTargetReferenced }
+      : {}),
+    ...(input.onRemoteTargetReleased !== undefined
+      ? { onRemoteTargetReleased: input.onRemoteTargetReleased }
       : {}),
     ...(input.onChanged !== undefined ? { onChanged: input.onChanged } : {}),
     publishWakeEvent: wake => {

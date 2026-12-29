@@ -28,7 +28,7 @@ import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAu
 import { validateHostForwardedAttachments } from './taskAttachments.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  buildTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, mergeTaskSourceTrust, normalizeApprovalDecision, pauseTaskDeliveryImpl, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostPauseTaskDeliveryInput, type HostPauseTaskDeliveryResult, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
@@ -159,7 +159,7 @@ export class HostTaskBridge {
     const effectiveFilter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
 
     for (const meta of metas) {
-      if (meta.archived === true || meta.closedAt !== undefined) continue
+      if (meta.archived === true || meta.closedAt !== undefined || meta.parentTask !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
       const proj = taskProjectOf(meta)
       if (isBotUiWorkspacePath(proj, this.deps.brokerRoot)) {
@@ -415,6 +415,8 @@ export class HostTaskBridge {
       : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围或破坏性变更，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
     const blueprintBlock = input.blueprintRef !== undefined ? await buildBlueprintRefPromptBlock({ brokerRoot: this.deps.brokerRoot, targetProjectPath: normalizedProj, blueprintRef: input.blueprintRef }) : null
     const initialText = `# ${input.title}\n\n${blueprintBlock !== null ? `${blueprintBlock}\n\n` : ''}${input.prompt}${cardGuidance}`
+    const bo = this.deps.botOwnership
+    const effectiveOrchestrator = input.orchestrator ?? (bo !== undefined ? buildTaskBotOrchestrator({ selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString(), ...(input.delegation !== undefined ? { delegation: input.delegation } : {}) }) : undefined)
     const commonBody = {
       opId: `host-${randomUUID().slice(0, 12)}`, projectPath: normalizedProj, engine, workspaceMode: resolved.workspaceMode,
       ...(input.title.trim().length > 0 ? { title: input.title.trim().slice(0, 200) } : {}),
@@ -430,6 +432,7 @@ export class HostTaskBridge {
       ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
       ...mergeTaskSourceTrust(input),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
+      ...(effectiveOrchestrator !== undefined ? { orchestrator: effectiveOrchestrator } : {}),
       clientProto: 3 as const,
     }
     const validatedAttachments = await validateHostForwardedAttachments(input.attachments)
@@ -441,14 +444,11 @@ export class HostTaskBridge {
         ...(validatedAttachments !== undefined && validatedAttachments.length > 0 ? { attachments: validatedAttachments } : {}),
       },
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
-    if (this.deps.botOwnership !== undefined) {
-      const bo = this.deps.botOwnership
-      await bindTaskBotOrchestrator({
-        brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId,
-        ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}),
-        botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString(),
-        ...(input.delegation !== undefined ? { delegation: input.delegation } : {}),
-      })
+    if (effectiveOrchestrator !== undefined) {
+      const existingMeta = await readChatMeta(this.deps.brokerRoot, res.chatId).catch(() => null)
+      if (existingMeta !== null && existingMeta.orchestrator === undefined) {
+        await patchChatMeta(this.deps.brokerRoot, res.chatId, { orchestrator: effectiveOrchestrator }).catch(() => undefined)
+      }
       chat.invalidateChatSummary?.(res.chatId)
     }
     if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, res.chatId, input.notifyOn)

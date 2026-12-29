@@ -1,5 +1,5 @@
 import {
-  isTaskOwnedByBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  isTaskOwnedByBot, shouldTaskWakeBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
@@ -343,51 +343,36 @@ export function forwardChatEventToDeviceHost(
   void syncSubtaskEventToHosts(deps.brokerRoot, body, {
     ...(deps.isIgnoredChat !== undefined ? { isIgnoredChat: deps.isIgnoredChat } : {}),
     ...(deps.summaryTracker !== undefined ? { summaryTracker: deps.summaryTracker } : {}),
+    ...(deps.botOwnership !== undefined ? { botOwnership: deps.botOwnership } : {}),
     isManagedProject: deps.isManagedProject,
-    resolveConfirmation: chatId => {
-      deps.confirmations.resolve(chatId, deps.now().toISOString())
-    },
-    clearStaleReview: chatId => {
-      deps.confirmations.resolveIfCategory(
-        chatId,
-        ['review_result', 'pr_merge'],
-        deps.now().toISOString(),
-      )
-    },
+    resolveConfirmation: chatId => { deps.confirmations.resolve(chatId, deps.now().toISOString()) },
+    clearStaleReview: chatId => { deps.confirmations.resolveIfCategory(chatId, ['review_result', 'pr_merge'], deps.now().toISOString()) },
     recordResolution: info => {
       const entry = deps.store.appendTranscriptEntry(deps.ensureMeta(), {
-        at: deps.now().toISOString(),
-        kind: 'system_event',
-        source: 'task.decision_resolved',
-        summary: info.summary,
-        projectPath: info.projectPath,
-        chatId: info.chatId,
+        at: deps.now().toISOString(), kind: 'system_event', source: 'task.decision_resolved',
+        summary: info.summary, projectPath: info.projectPath, chatId: info.chatId,
       })
       deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
-      deps.onDecisionResolved?.({
-        chatId: info.chatId,
-        ...(info.requestId !== undefined ? { requestId: info.requestId } : {}),
-      })
+      deps.onDecisionResolved?.({ chatId: info.chatId, ...(info.requestId !== undefined ? { requestId: info.requestId } : {}) })
     },
     broadcastState: deps.broadcastDeviceState,
   }).catch(() => undefined)
   void deps.taskBridge
     .translateChatEvent(body)
     .then(async ev => {
-      if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) {
-        return
-      }
-      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
-        return
+      if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) return
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined) {
+        if (!isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) return
+        if (!shouldTaskWakeBot(ev.orchestrator, deps.botOwnership)) {
+          deps.publishControlEvent({ ...ev, triggerOnly: true })
+          void deps.broadcastDeviceState().catch(() => undefined)
+          return
+        }
       }
       if (ev.source === 'task.completed' && ev.chatId !== undefined) {
         const triage = await reconcileTelemetryTriageOnTaskCompleted({
-          brokerRoot: deps.brokerRoot,
-          chatId: ev.chatId,
-          taskBridge: deps.taskBridge,
-          confirmations: deps.confirmations,
-          dedupeStore: deps.dedupeStore ?? new FindingDedupeStore(deps.brokerRoot),
-          nowIso: deps.now().toISOString(),
+          brokerRoot: deps.brokerRoot, chatId: ev.chatId, taskBridge: deps.taskBridge, confirmations: deps.confirmations,
+          dedupeStore: deps.dedupeStore ?? new FindingDedupeStore(deps.brokerRoot), nowIso: deps.now().toISOString(),
           ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
         })
         if (triage.handled) {
@@ -418,21 +403,12 @@ export function forwardRemoteStatusToDeviceHost(
   void deps.taskBridge
     .inspectRemoteStatus(chatId, status)
     .then(res => {
-      if (res.projectPath !== undefined && !deps.isManagedProject(res.projectPath)) {
-        return
-      }
+      if (res.projectPath !== undefined && !deps.isManagedProject(res.projectPath)) return
       const deliveryRecovered =
-        status.pr?.state === 'merged' ||
-        status.delivery?.phase === 'watching' ||
-        status.delivery?.phase === 'merging' ||
-        status.delivery?.phase === 'merged'
+        status.pr?.state === 'merged' || status.delivery?.phase === 'watching' || status.delivery?.phase === 'merging' || status.delivery?.phase === 'merged'
       const clearedStalePrMerge =
         deliveryRecovered && deps.confirmations !== undefined
-          ? deps.confirmations.resolveIfCategory(
-              chatId,
-              ['pr_merge'],
-              (deps.now ?? (() => new Date()))().toISOString(),
-            )
+          ? deps.confirmations.resolveIfCategory(chatId, ['pr_merge'], (deps.now ?? (() => new Date()))().toISOString())
           : false
       if (res.boardChanged || clearedStalePrMerge) {
         if (clearedStalePrMerge) deps.taskBridge.invalidateStateBoardCache()
@@ -440,19 +416,19 @@ export function forwardRemoteStatusToDeviceHost(
       }
       const ev = res.event
       if (ev === null) return
-      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
-        return
+      let effectiveEv = ev
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined) {
+        if (!isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) return
+        if (!shouldTaskWakeBot(ev.orchestrator, deps.botOwnership)) {
+          effectiveEv = { ...ev, triggerOnly: true }
+          if (!res.boardChanged && !clearedStalePrMerge) void deps.broadcastDeviceState().catch(() => undefined)
+        }
       }
-      deps.publishControlEvent(ev)
+      deps.publishControlEvent(effectiveEv)
       const triggerScope: HostAgentScope =
-        ev.projectPath !== undefined
-          ? { kind: 'project', projectPath: ev.projectPath }
-          : DEVICE_HOST_SCOPE
-      if (ev.source === 'task.ci_failed') {
-        deps.onCronEventTrigger?.('ci_failed', triggerScope)
-      } else if (ev.source === 'task.pr_merged') {
-        deps.onCronEventTrigger?.('task_merged', triggerScope)
-      }
+        ev.projectPath !== undefined ? { kind: 'project', projectPath: ev.projectPath } : DEVICE_HOST_SCOPE
+      if (ev.source === 'task.ci_failed') deps.onCronEventTrigger?.('ci_failed', triggerScope)
+      else if (ev.source === 'task.pr_merged') deps.onCronEventTrigger?.('task_merged', triggerScope)
     })
     .catch(() => undefined)
 }

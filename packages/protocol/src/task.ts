@@ -18,6 +18,7 @@ import {
   flowStagingDraftSchema,
   stagingDraftEditSchema,
 } from './flow.js'
+import { taskOrchestratorRefSchema } from './hostAgentShared.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
@@ -187,6 +188,8 @@ export const taskCreateBodyObjectSchema = z
     taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     /** 外部公开写回草稿列表（需经人工 task.executeStagingDrafts 确认后外发）。 */
     stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
+    /** 任务归属总控元信息（由 Bot / 跨设备调用方在 task.create 时原子写入，消除启动竞态）。 */
+    orchestrator: taskOrchestratorRefSchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

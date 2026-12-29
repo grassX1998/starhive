@@ -240,6 +240,11 @@ export function createSubtaskOpHandlers(
               }
             : {}),
           workspace,
+          orchestrator: {
+            deviceId: input.parent.nodeId,
+            hostId: `subtask:${input.parent.chatId}`,
+            boundAt: stamp,
+          },
           parentTask: {
             linkId: input.linkId,
             parent: input.parent,

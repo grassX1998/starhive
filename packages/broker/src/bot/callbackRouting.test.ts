@@ -15,6 +15,7 @@ import { appendChatEvent, ensureChatDir, readChatMeta, writeChatMeta } from '../
 import type { ChatManager } from '../chat/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { syncSubtaskEventToHosts } from '../hostAgent/decisionSync.js'
 import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -237,7 +238,7 @@ describe('Scenario Bot task callback routing', () => {
   })
 
   it.each([
-    ['legacy task without orchestrator', undefined],
+    ['task explicitly owned by bot:starhive', { deviceId: 'dev-root', hostId: STARHIVE_BOT_ID, botId: STARHIVE_BOT_ID, boundAt: new Date().toISOString() }],
     ['task owned by legacy bot:host:*', { deviceId: 'dev-root', hostId: 'bot:host:dev-root', botId: 'bot:host:dev-root', boundAt: new Date().toISOString() }],
     ['task whose originating scenario bot was archived', { deviceId: 'dev-root', hostId: 'bot:scn_gone', botId: 'bot:scn_gone', botName: 'Gone', boundAt: new Date().toISOString() }],
   ] as const)('falls back to bot:starhive for %s', async (_label, orchestrator) => {
@@ -943,6 +944,364 @@ describe('Scenario Bot task callback routing', () => {
       await waitUntil(() => localOkEvents.length > 0)
       expect(starhiveLlmCalls).toBe(0)
       expect(starhiveEntries).toHaveLength(0)
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  it('无主手动任务仅刷新状态板与 0-Token Trigger，绝不唤醒 bot:starhive 消耗 Token', async () => {
+    const rootDir = makeTempDir('starhive-manual-no-wake-')
+    const projectPath = join(rootDir, 'repo-app')
+    const ws = setupRootWorkspace(rootDir, 'dev-root')
+    const registry = new WorkspaceBotRegistryService(ws)
+    await registry.ensureGenesisStarhiveBot()
+
+    const chat = makeFakeChat(rootDir, projectPath)
+    let starhiveLlmCalls = 0
+    const boardEvents: HostAgentStreamEvent[] = []
+    const manager: BotManager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-root',
+      hostname: 'Root-Mac',
+      registry,
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      createBotHostAgent: (bot, stateDir) =>
+        makeHostManager({
+          rootDir,
+          projectPath,
+          chat,
+          stateDir,
+          botContext: {
+            id: bot.id,
+            kind: bot.kind,
+            name: bot.name,
+            description: bot.description,
+            personaPrompt: bot.personaPrompt,
+            hostDeviceId: bot.hostDeviceId,
+          },
+          listActiveScenarioBotIds: () => manager.listActiveScenarioBotIds(),
+          onEvent: ev => {
+            if (bot.id === STARHIVE_BOT_ID && ev.type === 'state_board') boardEvents.push(ev)
+          },
+          onLlmCall: () => { if (bot.id === STARHIVE_BOT_ID) starhiveLlmCalls += 1 },
+        }),
+    })
+
+    try {
+      const starhiveRt = manager.getOrCreateRuntime(STARHIVE_BOT_ID)
+      await writeChatMeta(rootDir, {
+        chatId: 'chat-manual-1',
+        engine: 'agy',
+        mode: 'default',
+        kind: 'task',
+        title: '用户手动创建的任务',
+        cwd: projectPath,
+        projectPath,
+        createdAt: '2026-12-29T01:00:00.000Z',
+        updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+      await writeChatMeta(rootDir, {
+        chatId: 'chat-manual-2',
+        engine: 'agy',
+        mode: 'default',
+        kind: 'task',
+        title: '无 botId 的手动任务',
+        cwd: projectPath,
+        projectPath,
+        orchestrator: { deviceId: 'dev-root', hostId: 'device:self', boundAt: '2026-12-29T01:00:00.000Z' },
+        createdAt: '2026-12-29T01:00:00.000Z',
+        updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+
+      // 显式挂在手动任务上的 0-Token 联动 Trigger 仍应正常触发（使用 send_to_task 不唤醒 LLM）
+      const { trigger } = await starhiveRt.triggers.upsertTrigger(
+        {
+          name: '手动任务完成后联动目标任务',
+          when: { kind: 'task_event', target: { chatId: 'chat-manual-1' }, on: ['completed'] },
+          then: { kind: 'send_to_task', target: { chatId: 'chat-manual-2' }, text: '继续', delivery: 'queue', includeSourceContext: false },
+        },
+        { origin: 'user' },
+      )
+
+      await manager.onChatEvent({ chatId: 'chat-manual-1', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+      await manager.onChatEvent({ chatId: 'chat-manual-2', seq: 1, event: { type: 'error', kind: 'engine', message: 'boom' } })
+      await manager.onTaskRemoteStatus('chat-manual-1', {
+        provider: 'github', host: 'github.com', ownerRepo: 'org/app', branch: 'feat/manual', baseBranch: 'main',
+        syncedAt: '2026-12-29T01:05:00.000Z',
+        pr: { number: 99, title: 'Manual PR', url: 'https://example/99', state: 'open', draft: false },
+        ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+        mergedIntoBase: false,
+      })
+      await manager.onTaskStalled({
+        chatId: 'chat-manual-2', turnId: 't1', title: '无 botId 的手动任务', engine: 'agy', projectPath,
+        runningSince: '2026-12-29T01:00:00.000Z', lastActivityAt: '2026-12-29T01:00:00.000Z',
+        stalledSince: '2026-12-29T01:10:00.000Z', silentMs: 600_000,
+      })
+
+      await waitUntil(() => starhiveRt.triggers.store.get(trigger.id)?.status === 'fired')
+      await new Promise(r => setTimeout(r, 80))
+
+      expect(starhiveLlmCalls).toBe(0)
+      expect(starhiveRt.store.readAllTranscript('device:self')).toHaveLength(0)
+      expect(boardEvents.length).toBeGreaterThan(0)
+      const board = await starhiveRt.getTaskBridge().buildStateBoard({ kind: 'device' })
+      expect(board.activeTasks.map(t => t.chatId).sort()).toEqual(['chat-manual-1', 'chat-manual-2'])
+    } finally {
+      manager.dispose()
+    }
+  })
+
+  it('RemoteTaskTracker watched 远端任务 0-Token 触发 Trigger、绝不唤醒 LLM、不混入状态板并在 Trigger 终态后自动 untrack', async () => {
+    const rootDir = makeTempDir('starhive-watched-remote-')
+    const projectPath = join(rootDir, 'repo-app')
+    const chat = makeFakeChat(rootDir, projectPath)
+    let llmCalls = 0
+    const listenerRef: { current: PeerPoolEventListener | null } = { current: null }
+    const sentToLocal: string[] = []
+    const origDispatch = chat.dispatch as ReturnType<typeof vi.fn>
+    ;(chat as unknown as { dispatch: ReturnType<typeof vi.fn> }).dispatch = vi.fn(async (op: string, body: Record<string, unknown>) => {
+      if (op === 'chat.send') sentToLocal.push(String(body.chatId))
+      return origDispatch(op, body)
+    })
+
+    const peerPool: HostRemotePeerPool = {
+      listSummaries: () => [
+        { deviceId: 'dev-remote', hostname: 'glu-research', os: 'linux', arch: 'x64', version: '0.197.0', status: 'online', lastSeenAt: '2026-12-29T01:00:00.000Z' },
+      ],
+      getSummary: id => (id === 'dev-remote' ? { deviceId: 'dev-remote', hostname: 'glu-research', os: 'linux', arch: 'x64', version: '0.197.0', status: 'online', lastSeenAt: '2026-12-29T01:00:00.000Z' } : undefined),
+      isOnline: id => id === 'dev-remote',
+      hasFeature: () => true,
+      ensureConnected: async () => true,
+      request: vi.fn(async (_devId: string, op: string) => {
+        if (op === 'hostAgent.remote.taskDetail') {
+          return { detail: { chatId: 'rem-watched-1', title: '远端量化任务', projectPath: '/remote/quant', turnState: 'running', lastSeq: 1 } }
+        }
+        if (op === 'hostAgent.remote.board') {
+          return {
+            deviceId: 'dev-remote',
+            hostname: 'glu-research',
+            managedProjects: ['/remote/quant'],
+            board: {
+              generatedAt: '2026-12-29T01:05:00.000Z',
+              scope: { kind: 'device' },
+              activeTasks: [
+                {
+                  chatId: 'rem-watched-1', title: '远端量化任务', engine: 'codex', projectPath: '/remote/quant',
+                  turnState: 'running', stallLevel: 'critical', stalledSince: '2026-12-29T01:04:00.000Z',
+                  updatedAt: '2026-12-29T01:05:00.000Z',
+                },
+                {
+                  chatId: 'rem-owner-keep', title: 'Owner 任务', engine: 'codex', projectPath: '/remote/quant',
+                  turnState: 'running', updatedAt: '2026-12-29T01:05:00.000Z',
+                },
+              ],
+              pendingDecisions: [
+                {
+                  kind: 'approval', chatId: 'rem-watched-1', projectPath: '/remote/quant', taskTitle: '远端量化任务',
+                  requestId: 'req-rem-1', summary: '审批远端命令', createdAt: '2026-12-29T01:05:00.000Z',
+                },
+              ],
+              enabledCronsCount: 0,
+            },
+          }
+        }
+        return { ok: true }
+      }) as never,
+      addEventListener: l => { listenerRef.current = l; return () => { listenerRef.current = null } },
+    }
+
+    const host = new HostAgentManager({
+      brokerRoot: rootDir,
+      hostname: 'Root-Mac',
+      getChat: () => chat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_HOST_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 10,
+      botContext: { id: STARHIVE_BOT_ID, kind: 'starhive', name: 'Starhive', description: '', personaPrompt: '', hostDeviceId: 'dev-root' },
+      remote: { selfDeviceId: 'dev-root', getSelfHostname: () => 'Root-Mac', getPeerPool: () => peerPool },
+      streamImpl: async () => {
+        llmCalls += 1
+        return { text: 'unexpected', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+      },
+    })
+
+    try {
+      await writeChatMeta(rootDir, {
+        chatId: 'local-target-1', engine: 'agy', mode: 'default', kind: 'task', title: '本地接收任务',
+        cwd: projectPath, projectPath,
+        orchestrator: { deviceId: 'dev-root', hostId: STARHIVE_BOT_ID, botId: STARHIVE_BOT_ID, boundAt: '2026-12-29T01:00:00.000Z' },
+        createdAt: '2026-12-29T01:00:00.000Z', updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+
+      // 同时追踪一条 owner 条目以验证不会被误清理
+      host.remote.tracker.track({
+        deviceId: 'dev-remote', chatId: 'rem-owner-keep', projectPath: '/remote/quant', title: 'Owner 任务', relation: 'owner',
+      })
+
+      // 挂两个触发器引用同一远端 watched 任务：一个触发后仍有另一个活跃引用，直到第二个也终态才 untrack
+      const { trigger: t1 } = await host.triggers.upsertTrigger(
+        {
+          name: '监听远端 watched 任务完成',
+          when: { kind: 'task_event', target: { deviceId: 'dev-remote', chatId: 'rem-watched-1' }, on: ['completed'] },
+          then: { kind: 'send_to_task', target: { chatId: 'local-target-1' }, text: '远端已完成', delivery: 'queue', includeSourceContext: false },
+        },
+        { origin: 'user' },
+      )
+      const { trigger: t2 } = await host.triggers.upsertTrigger(
+        {
+          name: '监听远端 watched 任务合并',
+          when: { kind: 'task_event', target: { deviceId: 'dev-remote', chatId: 'rem-watched-1' }, on: ['pr_merged'] },
+          then: { kind: 'send_to_task', target: { chatId: 'local-target-1' }, text: '远端已合并', delivery: 'queue', includeSourceContext: false },
+        },
+        { origin: 'user' },
+      )
+
+      expect(host.remote.tracker.list().some(e => e.chatId === 'rem-watched-1' && e.relation === 'watched')).toBe(true)
+
+      // 1. collectBoardOverlay 严禁混入 watched 条目
+      const overlay = await host.remote.tracker.collectBoardOverlay()
+      expect(overlay.activeTasks.some(t => t.chatId === 'rem-watched-1')).toBe(false)
+      expect(overlay.pendingDecisions.some(d => d.chatId === 'rem-watched-1')).toBe(false)
+
+      // 2. watched 远端实时事件（question_req / error / idle / remoteStatus / reconcilePeer）均不唤醒 LLM
+      listenerRef.current?.onChatEvent?.('dev-remote', { chatId: 'rem-watched-1', seq: 2, event: { type: 'error', kind: 'engine', message: 'remote err' } })
+      listenerRef.current?.onTaskRemoteStatus?.('dev-remote', {
+        chatId: 'rem-watched-1',
+        status: {
+          provider: 'github', host: 'github.com', ownerRepo: 'org/quant', branch: 'feat/q', baseBranch: 'main',
+          syncedAt: '2026-12-29T01:02:00.000Z',
+          pr: { number: 3, title: 'Q', url: 'https://example/3', state: 'open', draft: false },
+          ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+          mergedIntoBase: false,
+        },
+      })
+      await host.remote.tracker.reconcilePeer('dev-remote')
+
+      // 触发 t1（completed）-> 0-Token 触发 send_to_task，因 t2 仍 pending 暂不 untrack
+      listenerRef.current?.onChatEvent?.('dev-remote', { chatId: 'rem-watched-1', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+      await waitUntil(() => host.triggers.store.get(t1.id)?.status === 'fired')
+      expect(sentToLocal).toContain('local-target-1')
+      expect(host.remote.tracker.list().some(e => e.chatId === 'rem-watched-1')).toBe(true)
+
+      // 取消 t2 -> 无剩余活跃触发器引用 -> watched 自动 untrack，而 owner 保留
+      host.triggers.cancelTriggers({ triggerId: t2.id, reason: 'done' })
+      expect(host.remote.tracker.list().some(e => e.chatId === 'rem-watched-1')).toBe(false)
+      expect(host.remote.tracker.list().some(e => e.chatId === 'rem-owner-keep' && e.relation === 'owner')).toBe(true)
+
+      await new Promise(r => setTimeout(r, 80))
+      expect(llmCalls).toBe(0)
+      expect(host.store.readAllTranscript('device:self')).toHaveLength(0)
+    } finally {
+      host.stop()
+    }
+  })
+
+  it('跨项目 Subtask 与 syncSubtaskEventToHosts botOwnership 守卫完全隔离，绝不污染 bot:starhive', async () => {
+    const rootDir = makeTempDir('starhive-subtask-iso-')
+    const projectPath = join(rootDir, 'repo-app')
+    const ws = setupRootWorkspace(rootDir, 'dev-root')
+    const registry = new WorkspaceBotRegistryService(ws)
+    await registry.ensureGenesisStarhiveBot()
+    await registry.upsertBot({ id: 'bot:scn_dev', kind: 'scenario', name: 'Dev Bot', hostDeviceId: 'dev-root' })
+
+    const chat = makeFakeChat(rootDir, projectPath)
+    let starhiveLlmCalls = 0
+    const triggerSignals: Array<{ chatId: string; event: string }> = []
+    const manager: BotManager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-root',
+      hostname: 'Root-Mac',
+      registry,
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      getLocalTriggers: () => ({ onTaskSignal: vi.fn(async (s: { chatId: string; event: string }) => { triggerSignals.push(s); return 1 }) }) as never,
+      createBotHostAgent: (bot, stateDir) =>
+        makeHostManager({
+          rootDir,
+          projectPath,
+          chat,
+          stateDir,
+          botContext: {
+            id: bot.id, kind: bot.kind, name: bot.name, description: bot.description,
+            personaPrompt: bot.personaPrompt, hostDeviceId: bot.hostDeviceId,
+          },
+          listActiveScenarioBotIds: () => manager.listActiveScenarioBotIds(),
+          onLlmCall: () => { if (bot.id === STARHIVE_BOT_ID) starhiveLlmCalls += 1 },
+        }),
+    })
+
+    try {
+      const starhiveRt = manager.getOrCreateRuntime(STARHIVE_BOT_ID)
+      // 同时构造新格式（带 subtask: orchestrator）与历史格式（仅 parentTask）的跨项目 Subtask
+      const parentTask = {
+        linkId: 'lnk-1',
+        parent: { nodeId: 'dev-root', projectPath, chatId: 'parenttask01' },
+        ancestors: [],
+        depth: 1,
+        relation: 'subtask' as const,
+        goal: '调研跨项目接口',
+        idempotencyKey: 'idem-sub-1',
+        createdAt: '2026-12-29T01:00:00.000Z',
+      }
+      await writeChatMeta(rootDir, {
+        chatId: 'subtask-new', engine: 'agy', mode: 'default', kind: 'task', title: '新格式子任务',
+        cwd: projectPath, projectPath, parentTask,
+        orchestrator: { deviceId: 'dev-root', hostId: 'subtask:parenttask01', boundAt: '2026-12-29T01:00:00.000Z' },
+        createdAt: '2026-12-29T01:00:00.000Z', updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+      await writeChatMeta(rootDir, {
+        chatId: 'subtask-legacy', engine: 'agy', mode: 'default', kind: 'task', title: '历史格式子任务',
+        cwd: projectPath, projectPath, parentTask,
+        createdAt: '2026-12-29T01:00:00.000Z', updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+      await writeChatMeta(rootDir, {
+        chatId: 'task-other-scn', engine: 'agy', mode: 'default', kind: 'task', title: 'Dev Bot 任务',
+        cwd: projectPath, projectPath,
+        orchestrator: { deviceId: 'dev-root', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-12-29T01:00:00.000Z' },
+        createdAt: '2026-12-29T01:00:00.000Z', updatedAt: '2026-12-29T01:00:00.000Z',
+      } as never)
+
+      // 1. Subtask 不进入 bot:starhive 状态板，事件不唤醒 bot:starhive，但 localTriggers 照常收到信号以唤醒父 Task
+      const board = await starhiveRt.getTaskBridge().buildStateBoard({ kind: 'device' })
+      expect(board.activeTasks).toEqual([])
+      for (const cid of ['subtask-new', 'subtask-legacy']) {
+        await manager.onChatEvent({ chatId: cid, seq: 1, event: { type: 'turn_state', state: 'idle' } })
+        await manager.routeControlEvent({ scope: { kind: 'device' }, source: 'trigger.fired', summary: 'sub', chatId: cid, projectPath, at: '2026-12-29T01:02:00.000Z' })
+      }
+      await new Promise(r => setTimeout(r, 80))
+      expect(starhiveLlmCalls).toBe(0)
+      expect(starhiveRt.store.readAllTranscript('device:self')).toHaveLength(0)
+      expect(triggerSignals.some(s => s.chatId === 'subtask-new' && s.event === 'completed')).toBe(true)
+      expect(triggerSignals.some(s => s.chatId === 'subtask-legacy' && s.event === 'completed')).toBe(true)
+
+      // 2. syncSubtaskEventToHosts 补齐 botOwnership 守卫：非归属任务/Subtask 的审批批复不写脏 transcript、不触发无效广播
+      const recorded: unknown[] = []
+      const broadcastState = vi.fn(async () => undefined)
+      await syncSubtaskEventToHosts(
+        rootDir,
+        { chatId: 'task-other-scn', seq: 2, event: { type: 'approval_res', requestId: 'req-1', status: 'decided', decision: 'once', by: 'user' } },
+        {
+          botOwnership: { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: () => new Set(['bot:scn_dev']) },
+          isManagedProject: () => true,
+          recordResolution: info => recorded.push(info),
+          broadcastState,
+        },
+      )
+      await syncSubtaskEventToHosts(
+        rootDir,
+        { chatId: 'subtask-legacy', seq: 2, event: { type: 'approval_res', requestId: 'req-2', status: 'decided', decision: 'once', by: 'user' } },
+        {
+          botOwnership: { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: () => new Set(['bot:scn_dev']) },
+          isManagedProject: () => true,
+          recordResolution: info => recorded.push(info),
+          broadcastState,
+        },
+      )
+      expect(recorded).toHaveLength(0)
+      expect(broadcastState).not.toHaveBeenCalled()
     } finally {
       manager.dispose()
     }

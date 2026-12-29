@@ -113,6 +113,20 @@ export async function handleRemoteDeviceTaskCreate(
         ? body.taskIntent
         : 'ops'
     const attachments = parseRemoteRpcAttachments(body.attachments)
+    const orchestrator = {
+      deviceId: peerDeviceId,
+      hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
+      ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+        ? { botId: body.callerBotId.trim() }
+        : {}),
+      ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
+        ? { botName: body.callerBotName.trim() }
+        : {}),
+      ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
+        ? { hostname: body.callerHostname.trim() }
+        : {}),
+      boundAt: ctx.now().toISOString(),
+    }
     const created = await ctx.taskBridge.createTask({
       projectPath: workspacePath,
       title,
@@ -120,6 +134,7 @@ export async function handleRemoteDeviceTaskCreate(
       taskIntent,
       workspaceMode: wsMode,
       allowSharedInplace: body.allowSharedInplace !== false,
+      orchestrator,
       ...(attachments !== undefined ? { attachments } : {}),
       ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
@@ -128,20 +143,7 @@ export async function handleRemoteDeviceTaskCreate(
     })
 
     await patchChatMeta(ctx.brokerRoot, created.chatId, {
-      orchestrator: {
-        deviceId: peerDeviceId,
-        hostId: typeof body.callerHostId === 'string' ? body.callerHostId : 'device:self',
-        ...(typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
-          ? { botId: body.callerBotId.trim() }
-          : {}),
-        ...(typeof body.callerBotName === 'string' && body.callerBotName.trim().length > 0
-          ? { botName: body.callerBotName.trim() }
-          : {}),
-        ...(typeof body.callerHostname === 'string' && body.callerHostname.trim().length > 0
-          ? { hostname: body.callerHostname.trim() }
-          : {}),
-        boundAt: ctx.now().toISOString(),
-      },
+      orchestrator,
       ...(idempotencyKey !== undefined ? { remoteIdempotencyKey: idempotencyKey } : {}),
     })
     ctx.onBoardMutated?.(workspacePath)
