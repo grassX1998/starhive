@@ -14,7 +14,6 @@ import type {
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import {
-  AGY_ARGS,
   AGY_FEATURES,
   AGY_SLASH_ESCAPE,
   AgyStartError,
@@ -25,6 +24,7 @@ import {
   SESSION_INIT_TIMEOUT_MS,
   SIGTERM_GRACE_MS,
   STDERR_TAIL_CHARS,
+  buildAgyLaunchArgs,
   buildAgyMcpCatalog,
   buildAgyPromptBlocks,
   buildAgySendText,
@@ -173,16 +173,17 @@ class AgyEngineAdapter implements EngineAdapter {
     this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
 
     const agyEnv: NodeJS.ProcessEnv = { ...process.env, ...options.runtime.env, ...buildPlanEnv(options.chatId, options.planDir) }
-    if (await shouldForceAgyFileStorage(agyEnv.HOME ?? homedir(), agyEnv)) {
+    const agyHome = agyEnv.HOME ?? homedir()
+    if (await shouldForceAgyFileStorage(agyHome, agyEnv)) {
       agyEnv[AGY_FORCE_FILE_STORAGE_ENV] = '1'
     }
+    const args = await buildAgyLaunchArgs(options.runtime.configDir, agyHome)
     if (this.closed || this.closing || options.signal.aborted) {
       this.abortCleanup?.()
       this.abortCleanup = null
       throw new Error('agy adapter closed before spawn')
     }
     applyExtraPathDirs(agyEnv, options.runtime.extraPathDirs)
-    const args = options.runtime.configDir.length > 0 ? [...AGY_ARGS, '--add-dir', options.runtime.configDir] : [...AGY_ARGS]
     const child = spawn(options.runtime.binPath, args, {
       cwd: options.cwd,
       env: agyEnv,

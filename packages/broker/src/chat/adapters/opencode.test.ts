@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
 import { OpencodeEventRouter } from './opencode/events.js'
-import { prepareOpencodeTaskConfig, summariseTool } from './opencode/helpers.js'
+import {
+  buildOpencodePromptBody,
+  prepareOpencodeTaskConfig,
+  summariseTool,
+} from './opencode/helpers.js'
 import { OpencodeShellPoller } from './opencode/shellPoller.js'
 
 /**
@@ -3088,5 +3092,32 @@ describe('createOpenCodeAdapter', () => {
       harness.adapter.send({ text: 'urgent', delivery: 'interrupt', attachments: [] }),
     ).rejects.toThrow(/HTTP 500/)
     expect(Date.now() - startedAt).toBeLessThan(3_000)
+  })
+
+  it('buildOpencodePromptBody：仅图片走 files[] URI，通用附件走结构化文本不进 files[]', () => {
+    const body = buildOpencodePromptBody({
+      text: '处理这些文件',
+      attachments: [
+        { kind: 'image', path: '/tmp/screen.png', mimeType: 'image/png' },
+        { kind: 'file', path: '/w/src/index.ts', text: 'console.log(1)' },
+        {
+          kind: 'attachment',
+          path: '/home/u/.cache/starhive/chat-attachments/s1/archive.zip',
+          name: 'archive.zip',
+          mimeType: 'application/zip',
+          sizeBytes: 3 * 1024 * 1024,
+        },
+      ],
+    })
+    expect(body.files).toEqual([
+      { uri: pathToFileURL('/tmp/screen.png').href, name: 'screen.png' },
+    ])
+    const text = String(body.text ?? '')
+    expect(text).toContain('--- 附件：/w/src/index.ts ---\nconsole.log(1)')
+    expect(text).toContain(
+      '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+        '- archive.zip | application/zip | 3 MiB | /home/u/.cache/starhive/chat-attachments/s1/archive.zip',
+    )
+    expect(text).not.toContain('/tmp/screen.png')
   })
 })

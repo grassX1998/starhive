@@ -1,7 +1,9 @@
-import { readdir, readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 
 import {
+  CHAT_ATTACHMENT_DIR,
   metaString,
   parseFrontmatter,
   type ChatCatalogMcp,
@@ -395,13 +397,58 @@ export function formatAgyRpcTimeoutError(
   return new Error(redact(`${err.message}：${detail.slice(-1000)}`))
 }
 
+/**
+ * 计算 agy 启动参数与会话初始化需放行的附加目录：
+ * - 隔离配置目录 `configDir`（若非空）；
+ * - 本机用户上传附件缓存目录 `~/.cache/starhive/chat-attachments`（保障只读读取通用附件，绝不放开 `<root>/state/`）。
+ */
+export function resolveAgyAdditionalDirs(
+  configDir: string,
+  home: string = homedir(),
+): string[] {
+  const dirs: string[] = []
+  const pushUnique = (dir: string): void => {
+    const trimmed = dir.trim()
+    if (trimmed.length === 0) return
+    const normalized = resolve(trimmed)
+    if (!dirs.includes(normalized)) dirs.push(normalized)
+  }
+  if (configDir.trim().length > 0) pushUnique(configDir)
+  pushUnique(resolve(home, CHAT_ATTACHMENT_DIR))
+  return dirs
+}
+
+/** 确保本机附件缓存目录存在并构造 `agy acp --add-dir ...` 启动参数列表。 */
+export async function buildAgyLaunchArgs(
+  configDir: string,
+  home: string = homedir(),
+): Promise<string[]> {
+  const attachmentDir = resolve(home, CHAT_ATTACHMENT_DIR)
+  await mkdir(attachmentDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
+  const args = [...AGY_ARGS]
+  for (const dir of resolveAgyAdditionalDirs(configDir, home)) {
+    args.push('--add-dir', dir)
+  }
+  return args
+}
+
+/** 构造 ACP `session/new` 与 `session/resume` 的 `additionalDirectories` 字段。 */
+export function buildAgyAdditionalDirsParam(
+  configDir: string,
+  env?: Readonly<Record<string, string>>,
+): { additionalDirectories?: string[] } {
+  const home = env?.HOME ?? process.env.HOME ?? homedir()
+  const dirs = resolveAgyAdditionalDirs(configDir, home)
+  return dirs.length > 0 ? { additionalDirectories: dirs } : {}
+}
+
 /** 构造 ACP `session/prompt` 载荷块（文本 + 图片附件），空载荷抛错。 */
 export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknown[]> {
   const attachments = payload.attachments ?? []
   const prompt: unknown[] = []
   const text = buildAgySendText(payload)
   if (text.length > 0) prompt.push({ type: 'text', text })
-  prompt.push(...(await readImageBlocks(attachments, 'acp')))
+  prompt.push(...(await readImageBlocks(attachments)))
   if (prompt.length === 0) throw new Error('agy prompt is empty')
   return prompt
 }

@@ -1,83 +1,105 @@
 import { readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
 
 import { hasInplaceBranchDrift, type ChatAttachment } from '@starhive/protocol'
 
 import type { EngineRuntime } from '../../contracts.js'
 
-export type ImageBlockFormat = 'anthropic' | 'acp'
+export interface AcpImageBlock {
+  type: 'image'
+  mimeType: string
+  data: string
+}
 
 /**
- * 读取图片附件为指定引擎协议的 base64 image 内容块（host 层已校验路径与 MIME）。
- * - `'anthropic'`：Anthropic `{ type: 'image', source: { type: 'base64', media_type, data } }`
- * - `'acp'`：Agy ACP `{ type: 'image', mimeType, data }`
+ * 读取图片附件为 ACP `{ type: 'image', mimeType, data }` base64 内容块（host 层已校验路径与 MIME）。
+ * 仅消费 `kind === 'image'`，忽略 `attachment` / `file` / `selection`。
  */
 export async function readImageBlocks(
   attachments: readonly ChatAttachment[],
-  format: ImageBlockFormat,
-): Promise<unknown[]> {
-  const blocks: unknown[] = []
+): Promise<AcpImageBlock[]> {
+  const blocks: AcpImageBlock[] = []
   for (const attachment of attachments) {
     if (attachment.kind !== 'image' || attachment.mimeType === undefined) continue
     const data = (await readFile(attachment.path)).toString('base64')
-    if (format === 'anthropic') {
-      blocks.push({
-        type: 'image',
-        source: { type: 'base64', media_type: attachment.mimeType, data },
-      })
-    } else {
-      blocks.push({ type: 'image', mimeType: attachment.mimeType, data })
-    }
+    blocks.push({ type: 'image', mimeType: attachment.mimeType, data })
   }
   return blocks
 }
 
-function formatLineRangeLabel(attachment: ChatAttachment): string {
-  const { startLine, endLine } = attachment
-  if (startLine === undefined) return ''
-  if (endLine !== undefined && endLine !== startLine) return `（第 ${startLine}-${endLine} 行）`
-  return `（第 ${startLine} 行）`
+function formatHumanAttachmentSize(sizeBytes: number | undefined): string {
+  if (sizeBytes === undefined || !Number.isFinite(sizeBytes) || sizeBytes < 0) return '未知大小'
+  if (sizeBytes < 1024) return `${Math.trunc(sizeBytes)} B`
+  if (sizeBytes < 1024 * 1024) {
+    return `${(sizeBytes / 1024).toFixed(1).replace(/\.0$/, '')} KiB`
+  }
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MiB`
 }
 
-/** 将非图片附件以 `[附加选区/文件：…]` 前置拼接到用户正文之前。 */
-export function composeUserText(text: string, allAttachments: readonly ChatAttachment[]): string {
-  const attachments = allAttachments.filter(attachment => attachment.kind !== 'image')
-  if (attachments.length === 0) return text
-  const blocks = attachments.map(attachment => {
-    const label = attachment.kind === 'selection' ? '选区' : '文件'
-    const lines = formatLineRangeLabel(attachment)
-    const header = `[附加${label}：${attachment.path}${lines}]`
-    if (attachment.text === undefined || attachment.text.length === 0) return header
-    return `${header}\n\`\`\`\n${attachment.text}\n\`\`\``
+function formatGenericAttachmentBlock(
+  attachments: readonly Extract<ChatAttachment, { kind: 'attachment' }>[],
+): string {
+  const lines = attachments.map(attachment => {
+    const trimmedName = attachment.name?.trim()
+    const name =
+      trimmedName !== undefined && trimmedName.length > 0
+        ? trimmedName
+        : basename(attachment.path) || attachment.path
+    const mimeType = attachment.mimeType ?? 'application/octet-stream'
+    const size = formatHumanAttachmentSize(attachment.sizeBytes)
+    return `- ${name} | ${mimeType} | ${size} | ${attachment.path}`
   })
-  return `${blocks.join('\n\n')}\n\n${text}`
+  return `附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n${lines.join('\n')}`
 }
 
 /**
- * 将非图片附件追加到用户正文之后：
- * - `'opencode'`：`\n\n--- 附件：<path>（第 a-b 行） ---\n<body>`
- * - `'agy'`：`\n\n附加的上下文：\n- <path>:<start>-<end>\n\`\`\`\n<body>\n\`\`\``（正文在前以保留首字符转义规则）
+ * 将非图片附件追加到用户正文之后（自动忽略 `kind === 'image'`）：
+ * - `file` / `selection`：
+ *   - `'opencode'`：`--- 附件：<path>（第 a-b 行） ---\n<body>`
+ *   - `'agy'`：`附加的上下文：\n- <path>:<start>-<end>\n\`\`\`\n<body>\n\`\`\``（正文在前以保留首字符转义规则）
+ * - `attachment`（通用用户上传文件）：统一注入结构化元信息与绝对路径，交由引擎按路径读取或使用工具处理。
  */
 export function formatPrompt(
   text: string,
   attachments: readonly ChatAttachment[],
   style: 'opencode' | 'agy' = 'opencode',
 ): string {
-  if (attachments.length === 0) return text
-  if (style === 'agy') {
-    const blocks = attachments.map(attachment => {
-      const location =
-        attachment.kind === 'selection' && attachment.startLine !== undefined
-          ? `${attachment.path}:${attachment.startLine}${attachment.endLine !== undefined ? `-${attachment.endLine}` : ''}`
-          : attachment.path
-      if (attachment.text !== undefined && attachment.text.length > 0) {
-        return `- ${location}\n\`\`\`\n${attachment.text}\n\`\`\``
-      }
-      return `- ${location}`
-    })
-    return `${text}\n\n附加的上下文：\n${blocks.join('\n')}`
-  }
-  const parts = [text]
+  const contextAttachments: Array<Extract<ChatAttachment, { kind: 'file' | 'selection' }>> = []
+  const genericAttachments: Array<Extract<ChatAttachment, { kind: 'attachment' }>> = []
   for (const attachment of attachments) {
+    if (attachment.kind === 'image') continue
+    if (attachment.kind === 'attachment') {
+      genericAttachments.push(attachment)
+    } else {
+      contextAttachments.push(attachment)
+    }
+  }
+  if (contextAttachments.length === 0 && genericAttachments.length === 0) return text
+
+  const sections: string[] = []
+  if (text.length > 0) sections.push(text)
+
+  if (style === 'agy') {
+    if (contextAttachments.length > 0) {
+      const blocks = contextAttachments.map(attachment => {
+        const location =
+          attachment.kind === 'selection' && attachment.startLine !== undefined
+            ? `${attachment.path}:${attachment.startLine}${attachment.endLine !== undefined ? `-${attachment.endLine}` : ''}`
+            : attachment.path
+        if (attachment.text !== undefined && attachment.text.length > 0) {
+          return `- ${location}\n\`\`\`\n${attachment.text}\n\`\`\``
+        }
+        return `- ${location}`
+      })
+      sections.push(`附加的上下文：\n${blocks.join('\n')}`)
+    }
+    if (genericAttachments.length > 0) {
+      sections.push(formatGenericAttachmentBlock(genericAttachments))
+    }
+    return sections.join('\n\n')
+  }
+
+  for (const attachment of contextAttachments) {
     const range =
       attachment.startLine !== undefined
         ? `（第 ${attachment.startLine}-${attachment.endLine ?? attachment.startLine} 行）`
@@ -86,9 +108,12 @@ export function formatPrompt(
       attachment.text !== undefined && attachment.text.length > 0
         ? attachment.text
         : '（内容未随消息提供，请读取该文件）'
-    parts.push(`\n\n--- 附件：${attachment.path}${range} ---\n${body}`)
+    sections.push(`--- 附件：${attachment.path}${range} ---\n${body}`)
   }
-  return parts.join('')
+  if (genericAttachments.length > 0) {
+    sections.push(formatGenericAttachmentBlock(genericAttachments))
+  }
+  return sections.join('\n\n')
 }
 
 /** 仅在 Task Worktree PR 交付模式下返回待注入的 taskDeliveryBrief。 */

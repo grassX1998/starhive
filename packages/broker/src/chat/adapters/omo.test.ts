@@ -11,7 +11,11 @@ import { omoBrokerPlugin, probeOmoAuth } from '../../agentPlugins/omo.js'
 import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOmoAdapter } from './omo.js'
 import { answerOmoApproval, answerOmoQuestion } from './omo/events.js'
-import { OmoRpcClient } from './omo/protocol.js'
+import {
+  OmoRpcClient,
+  buildOmoImages,
+  buildOmoSendText,
+} from './omo/protocol.js'
 
 const temps: string[] = []
 
@@ -445,6 +449,38 @@ rl.on('line', line => {
     answerOmoQuestion(host, 'req-q', { status: 'answered', answers: { q1: ['yes'] } })
     expect(pendingUiRequests.size).toBe(0)
     expect(written).toHaveLength(2)
+  })
+
+  it('buildOmoSendText/buildOmoImages：图片仅走 images[] 不重复拼进正文，通用附件注入文本不进 images[]', async () => {
+    const dir = await makeTempDir('starhive-omo-attach-')
+    const imgPath = join(dir, 'img.png')
+    const raw = Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 6])
+    await writeFile(imgPath, raw)
+
+    const payload = {
+      text: '总结一下',
+      attachments: [
+        { kind: 'image' as const, path: imgPath, mimeType: 'image/png' as const },
+        { kind: 'file' as const, path: '/w/b.ts', text: 'const b = 2' },
+        {
+          kind: 'attachment' as const,
+          path: join(dir, 'missing-doc.docx'),
+          name: 'doc.docx',
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          sizeBytes: 2560,
+        },
+      ],
+    }
+
+    const text = buildOmoSendText(payload)
+    expect(text).not.toContain(imgPath)
+    expect(text).toContain('- /w/b.ts')
+    expect(text).toContain(
+      `- doc.docx | application/vnd.openxmlformats-officedocument.wordprocessingml.document | 2.5 KiB | ${join(dir, 'missing-doc.docx')}`,
+    )
+
+    const images = await buildOmoImages(payload)
+    expect(images).toEqual([{ type: 'image', mimeType: 'image/png', data: raw.toString('base64') }])
   })
 
   it.runIf(Boolean(process.env.STARHIVE_OMO_SMOKE_BIN))(

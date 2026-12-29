@@ -28,6 +28,7 @@ import {
   formatAgyAuthRequiredError,
   isAgyAuthRequiredError,
   isAgyNativeMode,
+  buildAgyAdditionalDirsParam,
   modeOf,
   supportsSystemPromptAppend,
   type ActiveTurn,
@@ -132,8 +133,7 @@ export async function initializeAgySession(
     options.runtime.taskProjectMemoryIndex,
   )
   const appendSupported = supportsSystemPromptAppend(init)
-  const additionalDirs =
-    options.runtime.configDir.length > 0 ? { additionalDirectories: [options.runtime.configDir] } : {}
+  const additionalDirs = buildAgyAdditionalDirsParam(options.runtime.configDir, options.runtime.env)
 
   const sessionInitTimeoutMs = host.getSessionInitTimeoutMs?.() ?? SESSION_INIT_TIMEOUT_MS
   let result: unknown

@@ -9,6 +9,7 @@ import type { ChatApprovalDecision, ChatAttachment, ChatMode } from '@starhive/p
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
 import { CodexInteractionStore } from './codex/interactions.js'
+import { buildUserInput } from './codex/protocol.js'
 import { editCodexQueue, type CodexSessionOpsHost } from './codex/sessionOps.js'
 import { CodexSubagentUsageTracker } from './codex/subagents.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
@@ -1692,5 +1693,41 @@ describe('codex 引擎适配器', () => {
     await okPromise
     expect(pendingQueue.toProtocolItems().map(i => i.clientMessageId)).toEqual(['cm-2'])
     expect(emitted).toContainEqual({ type: 'user_message_delivered', clientMessageId: 'cm-1' })
+  })
+
+  it('buildUserInput：图片走 localImage，通用附件结构化注入文本且不进入 localImage', () => {
+    const attachments: ChatAttachment[] = [
+      { kind: 'image', path: '/tmp/pic.png', mimeType: 'image/png' },
+      { kind: 'file', path: '/w/src/app.ts', text: 'export {}' },
+      {
+        kind: 'attachment',
+        path: '/home/u/.cache/starhive/chat-attachments/s1/data.csv',
+        name: 'data.csv',
+        mimeType: 'text/csv',
+        sizeBytes: 4096,
+      },
+    ]
+    const items = buildUserInput('请核对', attachments) as Array<Record<string, unknown>>
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({ type: 'localImage', path: '/tmp/pic.png' })
+    expect(items[1]).toMatchObject({ type: 'text' })
+    const text = String(items[1]?.text ?? '')
+    expect(text).toContain('请核对')
+    expect(text).toContain('- /w/src/app.ts')
+    expect(text).toContain(
+      '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+        '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+    )
+    expect(text).not.toContain('/tmp/pic.png')
+
+    const onlyGeneric = buildUserInput('', [attachments[2]!]) as Array<Record<string, unknown>>
+    expect(onlyGeneric).toEqual([
+      {
+        type: 'text',
+        text:
+          '附加的用户上传文件（已落盘，可直接读取或使用工具处理）：\n' +
+          '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
+      },
+    ])
   })
 })
