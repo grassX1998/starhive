@@ -816,7 +816,7 @@ describe('Scenario Bot task callback routing', () => {
       deviceId: remoteId.deviceId,
       signPubKey: remoteId.sign.pubKey,
       boxPubKey: remoteId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Remote-Mac',
     })
     const registry = new WorkspaceBotRegistryService(ws)
