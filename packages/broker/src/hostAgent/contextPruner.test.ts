@@ -744,22 +744,22 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(estimateTokens(mixed)).toBeGreaterThan(estimateTokens('中文架构排查'))
     expect(estimateTokens(mixed + '，补充说明。')).toBeGreaterThan(estimateTokens(mixed))
 
-    // 2. 控制面稳态水位封顶（<=28k / <=48k，未知窗口 28k / 48k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
+    // 2. 控制面稳态水位封顶（<=36k / <=60k，未知窗口 36k / 60k；活跃摘要 5k/10段 -> 2.5k/5段）与 IMAGE_TOKENS_ESTIMATE=1200
     expect(MAX_ACTIVE_COMPRESSED_TOKENS).toBe(5_000)
     expect(MAX_ACTIVE_COMPRESSED_SPANS).toBe(10)
     expect(TARGET_ACTIVE_COMPRESSED_TOKENS).toBe(2_500)
     expect(TARGET_ACTIVE_COMPRESSED_SPANS).toBe(5)
     expect(computeContextBudgets(undefined)).toEqual({
-      softBudgetTokens: 28_000,
-      hardBudgetTokens: 48_000,
+      softBudgetTokens: 36_000,
+      hardBudgetTokens: 60_000,
     })
     expect(computeContextBudgets(200_000)).toEqual({
-      softBudgetTokens: 28_000,
-      hardBudgetTokens: 48_000,
+      softBudgetTokens: 36_000,
+      hardBudgetTokens: 60_000,
     })
     expect(computeContextBudgets(1_000_000)).toEqual({
-      softBudgetTokens: 28_000,
-      hardBudgetTokens: 48_000,
+      softBudgetTokens: 36_000,
+      hardBudgetTokens: 60_000,
     })
     expect(IMAGE_TOKENS_ESTIMATE).toBe(1_200)
     expect(
@@ -923,5 +923,46 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(JSON.stringify(lowB.messages.slice(0, lowA.messages.length - 1))).toBe(
       JSON.stringify(lowA.messages.slice(0, lowA.messages.length - 1)),
     )
+
+    // 3. 单条中等体积 wireTurn（~7K–9K，低于 12K 单段阈值）即使越过软水位也不触发 2-seq 微碎片抖动压缩
+    const twoMediumTurns = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: transcript.slice(0, 4),
+      compressions: [],
+      wireTurns: wireTurns.slice(0, 2),
+      liveTailMessage: '继续排查',
+      softBudgetTokens: 8_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(twoMediumTurns.shouldAutoCompress).toBe(false)
+
+    // 4. 单条超大 wireTurn（>= 12K tokens）越过软水位时允许单段触发兜底压缩
+    const giantTurn: MaterializedWireTurn = {
+      ...wireTurns[0]!,
+      messages: [
+        wireTurns[0]!.messages[0]!,
+        wireTurns[0]!.messages[1]!,
+        {
+          role: 'user_tool_results',
+          results: [{ callId: 'c-1', name: 'get_task_detail', content: '架构排查详情日志'.repeat(1_200) }],
+        },
+        wireTurns[0]!.messages[3]!,
+      ],
+    }
+    const overGiant = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: transcript.slice(0, 4),
+      compressions: [],
+      wireTurns: [giantTurn, wireTurns[1]!],
+      liveTailMessage: '继续排查',
+      softBudgetTokens: 10_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(overGiant.shouldAutoCompress).toBe(true)
+    expect(overGiant.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 2 })
   })
 })

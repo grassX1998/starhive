@@ -45,6 +45,7 @@ export const ACTIVE_WINDOW_TURNS = 8
 export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
 export const MIN_AUTO_COMPRESS_LARGE_TOKENS = 6_000
+export const MIN_AUTO_COMPRESS_SINGLE_CHUNK_TOKENS = 12_000
 export const MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW = 32
 export const KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW = 8
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
@@ -232,7 +233,8 @@ function qualifiesForAutoCompress(
   if (target.length === 0) return false
   const entries = target.reduce((sum, c) => sum + c.entryCount, 0)
   const tokens = target.reduce((sum, c) => sum + c.tokens, 0)
-  if (tokens >= MIN_AUTO_COMPRESS_LARGE_TOKENS) return true
+  if (target.length >= 2 && tokens >= MIN_AUTO_COMPRESS_LARGE_TOKENS) return true
+  if (target.length === 1 && tokens >= MIN_AUTO_COMPRESS_SINGLE_CHUNK_TOKENS) return true
   if (entries < MIN_AUTO_COMPRESS_ENTRIES) return false
   return !enforceTokenFloor || tokens >= MIN_AUTO_COMPRESS_TOKENS
 }
@@ -268,7 +270,7 @@ function findFallbackSoftRange(
     }
   } else if (uncompressed.length >= 2) {
     const head = uncompressed.slice(0, -1)
-    if (head.reduce((sum, c) => sum + c.tokens, 0) >= MIN_AUTO_COMPRESS_LARGE_TOKENS) {
+    if (qualifiesForAutoCompress(head)) {
       return { startSeq: head[0]!.startSeq, endSeq: head[head.length - 1]!.endSeq }
     }
   }
@@ -369,7 +371,7 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   const activeWireTurns = [...(input.wireTurns ?? [])]
     .filter(wt => {
-      if (coldEndSeq > 0 && wt.turnSeq <= coldEndSeq) return false
+      if (coldEndSeq > 0 && wt.endSeq <= coldEndSeq) return false
       if (input.maxHistorySeq !== undefined && wt.turnSeq > input.maxHistorySeq) return false
       if (input.excludeSeq !== undefined && wt.turnSeq === input.excludeSeq) return false
       if (input.excludeSeqs !== undefined && input.excludeSeqs.has(wt.turnSeq)) return false

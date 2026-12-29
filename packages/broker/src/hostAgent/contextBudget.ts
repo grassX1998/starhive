@@ -8,8 +8,8 @@ import type { LlmMessage, LlmToolDefinition } from './types.js'
 
 export const IMAGE_TOKENS_ESTIMATE = 1_200
 export const DOCUMENT_TOKENS_ESTIMATE = 3_000
-export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 48_000
-export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 28_000
+export const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 60_000
+export const MAX_DYNAMIC_SOFT_BUDGET_TOKENS = 36_000
 const MIN_DYNAMIC_HARD_BUDGET_TOKENS = 2_000
 const MIN_DYNAMIC_SOFT_BUDGET_TOKENS = 1_200
 
@@ -27,7 +27,7 @@ export interface ActiveSpanWindowDecision {
   archivedCount: number
 }
 
-/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 28k / 48k；未知窗口回退 28k / 48k）。 */
+/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 36k / 60k；未知窗口回退 36k / 60k）。 */
 export function computeContextBudgets(contextWindow?: number): {
   softBudgetTokens: number
   hardBudgetTokens: number

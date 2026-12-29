@@ -9,8 +9,8 @@ import { safeSliceChars, type CompressionSpan } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export const MIN_COMPRESSION_SUMMARY_CHARS = 20
-export const DEFAULT_SUMMARIZE_TIMEOUT_MS = 45_000
-export const DEFAULT_SUMMARIZE_MAX_TOKENS = 2_048
+export const DEFAULT_SUMMARIZE_TIMEOUT_MS = 90_000
+export const DEFAULT_SUMMARIZE_MAX_TOKENS = 4_096
 const MAX_COMPRESSION_SUMMARY_CHARS = 4_000
 const MAX_DETERMINISTIC_SUMMARY_CHARS = 1_800
 const MAX_LLM_SUMMARY_INPUT_CHARS = 18_000

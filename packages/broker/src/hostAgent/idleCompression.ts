@@ -569,7 +569,14 @@ export class HostIdleCompressor {
       const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
       this.deps.store.pruneWireJournalForCompressions(DEVICE_HOST_ID, latestSpans, effectiveActiveSpanStartSeq)
       const latestSkipSeq = computeContiguousCompressedEndSeq(latestSpans, contextStartSeq)
-      const latestWireTurns = (await materializeWireTurns(this.deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > latestSkipSeq && t.turnSeq > contextStartSeq))).turns
+      const latestWireTurns = (
+        await materializeWireTurns(
+          this.deps.store
+            .readWireJournal(DEVICE_HOST_ID)
+            .filter(t => t.endSeq > latestSkipSeq && t.endSeq > contextStartSeq),
+          routeRes.route.protocol,
+        )
+      ).turns
       const actor = buildMemoryActor({ ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}), listManagedProjects: this.deps.listManagedProjects })
       const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
@@ -577,6 +584,8 @@ export class HostIdleCompressor {
       const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
       const hardBudgetTokens = baseBudgets.hardBudgetTokens
       const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(baseBudgets.softBudgetTokens, hardBudgetTokens, this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID))
+      const nextLastCompressedAt =
+        generated.length > 0 ? nowIso : meta.compression.lastCompressedAt
       const pruned = buildPrunedLlmMessages({
         systemPrefix: buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE, memoryProjection, staticTopology: extractStaticTopologyFromBoard(board), ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}) }),
         transcript: latestEntries, compressions: latestSpans,
@@ -585,7 +594,8 @@ export class HostIdleCompressor {
         liveTailMessage: latestWireTurns.length === 0 ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)) : '',
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
         softBudgetTokens, hardBudgetTokens,
-        archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'), lastCompressedAt: nowIso,
+        archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
+        ...(nextLastCompressedAt !== undefined ? { lastCompressedAt: nextLastCompressedAt } : {}),
       })
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,
@@ -600,10 +610,14 @@ export class HostIdleCompressor {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(updated, board),
       })
+      const latestActiveSpans =
+        effectiveActiveSpanStartSeq > 0
+          ? latestSpans.filter(s => s.startSeq >= effectiveActiveSpanStartSeq)
+          : latestSpans
       if (
         !this.isInterrupted(abortCtrl.signal) &&
         upgradedSpans.length > 0 &&
-        selectDeterministicUpgradeSpans(latestSpans, latestEntries, { maxCount: 1 }).length > 0
+        selectDeterministicUpgradeSpans(latestActiveSpans, latestEntries, { maxCount: 1 }).length > 0
       ) {
         this.hasPendingDeterministicUpgrade = true
       }

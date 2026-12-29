@@ -17,6 +17,7 @@ import { botDraftKey } from '../../state/persistence'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import type { PendingBotForward } from '../chat/BotForwardContext'
 import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
+import { formatHostCompressToast } from '../hostAgent/hostAgentQuickSend'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
@@ -333,9 +334,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.setSummary(prev =>
           prev !== null ? { ...prev, compression: res.compression } : prev,
         )
+        onToast(formatHostCompressToast(res))
       }
-    }, '上下文压缩已完成')
-  }, [adaptedConn, bot.hostDeviceId, ready, session])
+    })
+  }, [adaptedConn, bot.hostDeviceId, onToast, ready, session])
 
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
   const handleReopenArchivedTask = useCallback(

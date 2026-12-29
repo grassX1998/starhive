@@ -200,7 +200,22 @@ export function writeWireJournalToFile(
   atomicWriteFileSync(filePath, content)
 }
 
-/** 按压缩段与冷归档锚点精准裁剪已折叠轮次的 Wire 记录，保留活跃窗口剩余轮次。 */
+function isSeqRangeFullyCoveredBySpans(
+  startSeq: number,
+  endSeq: number,
+  sortedSpans: readonly CompressionSpan[],
+): boolean {
+  let cursor = startSeq
+  for (const s of sortedSpans) {
+    if (s.endSeq < cursor) continue
+    if (s.startSeq > cursor) return false
+    cursor = Math.max(cursor, s.endSeq + 1)
+    if (cursor > endSeq) return true
+  }
+  return cursor > endSeq
+}
+
+/** 按压缩段与冷归档锚点精准裁剪已完全覆盖轮次的 Wire 记录，保留活跃窗口及并发重叠未压缩轮次。 */
 export function pruneWireJournalForCompressionsInFile(
   filePath: string,
   spans: readonly CompressionSpan[],
@@ -208,13 +223,16 @@ export function pruneWireJournalForCompressionsInFile(
 ): { removed: number; remaining: number } {
   const existing = readWireJournalFromFile(filePath)
   if (existing.length === 0) return { removed: 0, remaining: 0 }
+  const sortedSpans = [...spans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
   const coldEndSeq =
     activeSpanStartSeq > 0
-      ? spans.filter(s => s.startSeq < activeSpanStartSeq).reduce((m, s) => Math.max(m, s.endSeq), 0)
+      ? sortedSpans
+          .filter(s => s.startSeq < activeSpanStartSeq)
+          .reduce((m, s) => Math.max(m, s.endSeq), 0)
       : 0
   const kept = existing.filter(rec => {
-    if (coldEndSeq > 0 && rec.turnSeq <= coldEndSeq) return false
-    return !spans.some(s => rec.turnSeq >= s.startSeq && rec.turnSeq <= s.endSeq)
+    if (coldEndSeq > 0 && rec.endSeq <= coldEndSeq) return false
+    return !isSeqRangeFullyCoveredBySpans(rec.turnSeq, rec.endSeq, sortedSpans)
   })
   const removed = existing.length - kept.length
   if (removed > 0) writeWireJournalToFile(filePath, kept)

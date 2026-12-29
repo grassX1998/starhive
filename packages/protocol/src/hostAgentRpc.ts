@@ -203,7 +203,11 @@ export type HostAgentRetryResponse = z.infer<typeof hostAgentRetryResponseSchema
 
 export const hostAgentCompressBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
 export const hostAgentCompressResponseSchema = z
-  .object({ hostId: hostAgentIdSchema, compression: hostAgentCompressionStatsSchema })
+  .object({
+    hostId: hostAgentIdSchema,
+    compression: hostAgentCompressionStatsSchema,
+    compressedCount: z.number().int().nonnegative().optional(),
+  })
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 

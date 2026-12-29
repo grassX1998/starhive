@@ -912,6 +912,11 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       ...(idx >= 2 ? { source: 'llm' as const } : {}),
     }))
     store.writeCompressions(DEVICE_HOST_ID, existingSpans)
+    const priorCompressedAt = '2026-12-14T08:00:00.000Z'
+    store.updateMeta({ kind: 'device' }, '2026-12-14T08:00:00.000Z', cur => ({
+      ...cur,
+      compression: { ...cur.compression, lastCompressedAt: priorCompressedAt },
+    }))
 
     const selected = selectColdMetaCompressionGroup(existingSpans)
     expect(selected).not.toBeNull()
@@ -952,6 +957,8 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       // 最近 8 段原样保留
       expect(afterSpans.slice(1).map(s => s.startSeq)).toEqual([61, 71, 81, 91, 101, 111, 121, 131])
       expect(metaPrompts).toHaveLength(1)
+      // 仅合并历史冷段时不应覆写 lastCompressedAt，避免吞掉近期 archiveDigests
+      expect(store.readMeta(DEVICE_HOST_ID)?.compression.lastCompressedAt).toBe(priorCompressedAt)
       // 原始 transcript.jsonl 完好无损
       expect(store.readAllTranscript(DEVICE_HOST_ID)).toHaveLength(140)
     } finally {

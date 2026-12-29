@@ -73,6 +73,7 @@ export interface HostAgentComposerProps {
   ) => Promise<boolean>
   onAbort: () => void
   onSelectModel: (selection: HostAgentModelSelection) => void
+  compacting?: boolean
   onCompress: () => void
   clearing?: boolean
   onClear?: () => void
@@ -510,6 +511,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               }}
               showWhenZero
               canCompact
+              compacting={props.compacting === true}
               compactDisabled={props.actionDisabled || props.isRunning}
               onCompact={props.onCompress}
               canClear={props.onClear !== undefined}
