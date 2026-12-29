@@ -123,9 +123,10 @@
     gap: 0;
     padding: 0;
     min-width: 0;
-    max-height: min(580px, 64vh);
+    max-height: min(420px, 46dvh);
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--card);
   }
 
@@ -482,9 +483,10 @@
     flex-direction: column;
     gap: 7px;
     min-width: 0;
-    max-height: min(400px, 47vh);
+    max-height: min(280px, 32dvh);
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
     flex: 1 1 auto;
     min-height: 0;
   }

@@ -57,11 +57,14 @@ import {
   selectInitialAgyModel,
 } from './retry.js'
 import type { AgyToolTracker } from './tools.js'
+import { isTopLevelWakeupToolUpdate, type AgyWakeupController, type AgyWakeupHost } from './wakeup.js'
 
 export interface AgySessionOpsHost {
   readonly tools: AgyToolTracker
   readonly interactions: AgyInteractionStore
   readonly pendingQueue: AdapterPendingQueue
+  readonly wakeup: AgyWakeupController
+  nextTurnId(): string
 
   getSessionId(): string | undefined
   setSessionId(sessionId: string): void
@@ -344,45 +347,46 @@ export async function editAgyQueue(
 }
 
 /** 处理 agy ACP `session/update` 通知，将增量文本、思考、工具、用量与目录更新映射为 AdapterEvent。 */
-export function handleAgyNotification(
-  host: AgySessionOpsHost,
-  method: string,
-  params: unknown,
-): void {
+export function handleAgyNotification(host: AgySessionOpsHost, method: string, params: unknown): void {
   if (method !== 'session/update' || !isRecord(params)) return
   const sessionId = host.getSessionId()
   if (sessionId !== undefined && params.sessionId !== sessionId) return
   const update = isRecord(params.update) ? params.update : null
   if (update === null) return
+  const wakeupHost: AgyWakeupHost = {
+    tools: host.tools, isClosed: () => host.isClosed(), isExitEmitted: () => host.isExitEmitted(),
+    getActiveTurn: () => host.getActiveTurn(), setActiveTurn: turn => host.setActiveTurn(turn),
+    nextTurnId: () => host.nextTurnId(), emitTurnStarted: turnId => host.emitEvent({ type: 'turn_started', turnId }),
+    finishWakeupTurn: turn => finishAgyTurn(host, turn, turn.promptGen, { stopReason: 'end_turn' }, undefined),
+  }
 
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {
       host.flushReasoning()
       const text = contentText(update.content)
       if (text.length === 0) return
-      const active = host.getActiveTurn()
+      const active = host.wakeup.ensureTurn(wakeupHost)
       if (active !== null) active.text += text
       host.emitEvent({ type: 'text_delta', text })
       return
     }
     case 'agent_thought_chunk': {
       const text = contentText(update.content)
-      if (text.length > 0) host.pushReasoningDelta(text)
+      if (text.length > 0) { host.wakeup.ensureTurn(wakeupHost); host.pushReasoningDelta(text) }
       return
     }
     case 'tool_call':
     case 'tool_call_update': {
-      const active = host.getActiveTurn()
+      const active = isTopLevelWakeupToolUpdate(update, sessionId, host.tools)
+        ? host.wakeup.ensureTurn(wakeupHost)
+        : host.getActiveTurn()
       if (active !== null) active.hasToolActivity = true
       host.tools.handleUpdate(update, {
-        sessionId,
-        redact: text => host.redact(text),
-        redactDetail: detail => host.redactDetail(detail),
-        onFirstSeen: () => host.flushReasoning(),
-        onTodo: items => host.emitTodo(items),
-        onQuestion: (id, questions) => host.interactions.registerQuestion(id, questions),
-        emit: event => host.emitEvent(event),
+        sessionId, redact: text => host.redact(text), redactDetail: detail => host.redactDetail(detail),
+        onFirstSeen: () => host.flushReasoning(), onTodo: items => host.emitTodo(items),
+        onQuestion: (id, questions) => host.interactions.registerQuestion(id, questions), emit: event => host.emitEvent(event),
       })
+      host.wakeup.touch(wakeupHost)
       return
     }
     case 'usage_update': {
@@ -391,10 +395,10 @@ export function handleAgyNotification(
       const size = positiveInt(update.size)
       const currentModel = host.getCurrentModel()
       host.emitEvent({
-        type: 'usage',
-        context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
+        type: 'usage', context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
         ...(currentModel !== undefined ? { model: currentModel } : {}),
       })
+      host.wakeup.touch(wakeupHost)
       return
     }
     case 'session_info_update': {
@@ -428,6 +432,7 @@ export function handleAgyNotification(
     }
     case 'plan':
       if (Array.isArray(update.entries)) host.emitTodo(parseAgyPlanEntries(update.entries))
+      host.wakeup.touch(wakeupHost)
       return
     default:
       return
@@ -452,6 +457,7 @@ export function finishAgyTurn(
     return
   }
   if (host.isExitEmitted()) {
+    host.wakeup.clearTimer()
     host.setActiveTurn(null)
     host.flushReasoning()
     host.interactions.cancelPermissions()
@@ -462,7 +468,7 @@ export function finishAgyTurn(
   const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
   const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
 
-  if (!host.isClosed() && !host.getInterruptingForSend() && !host.isTainted()) {
+  if (!turn.syntheticWakeup && !host.isClosed() && !host.getInterruptingForSend() && !host.isTainted()) {
     const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
     const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
     const isZeroSideEffect = !turn.hasToolActivity && turn.hasEmittedAssistantMessage !== true && usage === undefined
@@ -490,36 +496,23 @@ export function finishAgyTurn(
     }
   }
 
+  host.wakeup.clearTimer()
   host.setActiveTurn(null)
   host.flushReasoning()
   host.interactions.cancelPermissions()
   if (usage !== undefined) {
     const currentModel = host.getCurrentModel()
-    host.emitEvent({
-      type: 'usage',
-      ...usage,
-      ...(currentModel !== undefined ? { model: currentModel } : {}),
-    })
+    host.emitEvent({ type: 'usage', ...usage, ...(currentModel !== undefined ? { model: currentModel } : {}) })
   }
   const text = turn.text
   if (text.length > 0) host.emitEvent({ type: 'assistant_message', text })
-
   const outcome = resolveAgyTurnOutcome({
-    text,
-    stopReason,
-    hasUsage: usage !== undefined,
-    error,
-    interruptingForSend: host.getInterruptingForSend(),
-    redact: value => host.redact(value),
+    text, stopReason, hasUsage: usage !== undefined, error,
+    interruptingForSend: host.getInterruptingForSend(), redact: value => host.redact(value),
   })
   for (const event of outcome.events) host.emitEvent(event)
   const state = outcome.state
-  host.emitEvent({
-    type: 'turn_finished',
-    turnId: turn.turnId,
-    state,
-    ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
-  })
+  host.emitEvent({ type: 'turn_finished', turnId: turn.turnId, state, ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}) })
 
   if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {
     host.setInterruptingForSend(false)

@@ -60,28 +60,18 @@ function describeErrorWithCause(error: unknown): string {
 
 function assertHttpEndpointUrl(endpointUrl: string): void {
   let parsed: URL
-  try {
-    parsed = new URL(endpointUrl)
-  } catch {
-    throw new HostLlmError(`无效的 LLM 端点 URL`)
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new HostLlmError(`不受支持的 LLM 端点协议：${parsed.protocol}`)
-  }
+  try { parsed = new URL(endpointUrl) } catch { throw new HostLlmError(`无效的 LLM 端点 URL`) }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new HostLlmError(`不受支持的 LLM 端点协议：${parsed.protocol}`)
 }
 
 function parseToolInputJson(raw: string, toolName: string): Record<string, unknown> {
   const trimmed = raw.trim()
   if (trimmed.length === 0) return {}
   let parsed: unknown
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
+  try { parsed = JSON.parse(trimmed) } catch {
     throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`)
   }
-  if (!isPlainObject(parsed)) {
-    throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
-  }
+  if (!isPlainObject(parsed)) throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
   return parsed
 }
 
@@ -119,14 +109,20 @@ function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
   let compressedBreakpointIdx = -1
   for (const msg of messages) {
     if (msg.role === 'user') {
-      if (msg.images !== undefined && msg.images.length > 0) {
-        const blocks: AnthropicContentBlock[] = msg.images.map(img => ({
-          type: 'image',
-          source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
-        }))
-        if (msg.content.trim().length > 0) {
-          blocks.push({ type: 'text', text: msg.content })
-        }
+      const hasImages = msg.images !== undefined && msg.images.length > 0
+      const hasDocs = msg.documents !== undefined && msg.documents.length > 0
+      if (hasImages || hasDocs) {
+        const blocks: AnthropicContentBlock[] = [
+          ...(msg.images ?? []).map(img => ({
+            type: 'image',
+            source: { type: 'base64', media_type: img.mimeType, data: img.base64Data },
+          })),
+          ...(msg.documents ?? []).map(doc => ({
+            type: 'document',
+            source: { type: 'base64', media_type: doc.mimeType, data: doc.base64Data },
+          })),
+        ]
+        if (msg.content.trim().length > 0) blocks.push({ type: 'text', text: msg.content })
         appendAnthropicUserContent(out, blocks)
       } else {
         appendAnthropicUserContent(out, msg.content.length > 0 ? msg.content : ' ')

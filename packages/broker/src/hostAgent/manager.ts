@@ -162,7 +162,7 @@ export class HostAgentManager {
       appendAssistantSegment: (_s, segment) => appendDeviceAssistantSegment(this.helperDeps(), segment),
       launchUserTurn: (_s, text, seq, attachments, replyTo) => { this.pendingSeqs.add(DEVICE_HOST_ID, seq); this.fireUserTurn(text, seq, attachments, replyTo) },
       isStopped: () => this.stopped,
-      isDraining: () => this.lifecycle.draining, deferPendingTurn: (_s, text, seq) => this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() }),
+      isDraining: () => this.lifecycle.draining, deferPendingTurn: (_s, text, seq, attachments) => this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}), enqueuedAt: this.now().toISOString() }),
       logWarning: message => this.logger.warn(message),
     })
     this.lifecycle = new HostAgentLifecycle({
@@ -182,15 +182,15 @@ export class HostAgentManager {
         this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
         this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary: await this.buildSummary(meta) })
       },
-      resumeInterruptedTurn: async cp => { await this.runTurn({ origin: cp.origin, payloadText: cp.payloadText, currentSeq: cp.currentSeq, resumeFrom: cp }) },
-      runPendingTurn: async p => { await this.runTurn({ origin: p.origin, payloadText: p.payloadText, currentSeq: p.currentSeq }) },
+      resumeInterruptedTurn: async cp => { await this.runTurn({ origin: cp.origin, payloadText: cp.payloadText, currentSeq: cp.currentSeq, ...(cp.attachments && cp.attachments.length > 0 ? { attachments: cp.attachments } : {}), resumeFrom: cp }) },
+      runPendingTurn: async p => { await this.runTurn({ origin: p.origin, payloadText: p.payloadText, currentSeq: p.currentSeq, ...(p.attachments && p.attachments.length > 0 ? { attachments: p.attachments } : {}) }) },
       republishEvent: ev => this.publishControlEvent(ev),
       getActivePromises: () => [...this.inflightSends, ...this.activeRunPromises],
       abortAllActive: () => { for (const ctrl of this.activeAborts.values()) ctrl.abort() },
       onFlushQueuesForDrain: () => {
         for (const entry of this.queues.drainPendingForShutdown(DEVICE_HOST_SCOPE)) {
           const seq = appendDeviceQueueUserEntry(this.helperDeps(), entry.text, entry.attachments, entry.replyTo)
-          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: entry.text, enqueuedAt: this.now().toISOString() })
+          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: entry.text, ...(entry.attachments && entry.attachments.length > 0 ? { attachments: [...entry.attachments] } : {}), enqueuedAt: this.now().toISOString() })
         }
       },
       onFinalizeStop: () => { this.activeAborts.clear(); this.pendingSeqs.clear(); this.queues.clearAll(); this.chatSummaryTracker.clear() },
@@ -309,7 +309,7 @@ export class HostAgentManager {
       const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
       if (this.lifecycle.draining) {
         this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
-        this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+        this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, ...(validated && validated.length > 0 ? { attachments: [...validated] } : {}), enqueuedAt: this.now().toISOString() })
         return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
       }
       this.fireUserTurn(text, seq, validated, replyTo, opts)
@@ -326,7 +326,7 @@ export class HostAgentManager {
     if (prepared === null || this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     const { seq, validated } = prepared
     if (this.lifecycle.draining && parentSignal === undefined) {
-      this.pendingSeqs.remove(DEVICE_HOST_ID, seq); this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+      this.pendingSeqs.remove(DEVICE_HOST_ID, seq); this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, ...(validated && validated.length > 0 ? { attachments: [...validated] } : {}), enqueuedAt: this.now().toISOString() })
       return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
     }
     return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}), ...(opts?.delegationContext !== undefined ? { delegationContext: opts.delegationContext } : {}) })
@@ -398,7 +398,7 @@ export class HostAgentManager {
       failed: this.failedTurns.read(DEVICE_HOST_ID),
     })
     this.pendingSeqs.add(DEVICE_HOST_ID, failed.triggerSeq)
-    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq }).catch(error => {
+    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq, ...(failed.attachments && failed.attachments.length > 0 ? { attachments: failed.attachments } : {}) }).catch(error => {
       this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`)
     })
     return { hostId: DEVICE_HOST_ID, retriedSeq: failed.triggerSeq }
@@ -538,7 +538,7 @@ export class HostAgentManager {
     let ok = false
     this.idleCompressor.cancel()
     if (input.resumeFrom === undefined && input.parentSignal === undefined) {
-      this.lifecycle.trackQueued({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, enqueuedAt: this.now().toISOString() })
+      this.lifecycle.trackQueued({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, ...(input.attachments && input.attachments.length > 0 ? { attachments: [...input.attachments] } : {}), enqueuedAt: this.now().toISOString() })
     }
     this.queues.turnStarted(DEVICE_HOST_SCOPE)
     try {
@@ -549,7 +549,7 @@ export class HostAgentManager {
           return { ok: false, text: '（已中止）', aborted: true }
         }
         if (this.lifecycle.draining && input.parentSignal === undefined) {
-          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, enqueuedAt: this.now().toISOString() })
+          this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, currentSeq: input.currentSeq, payloadText: input.payloadText, ...(input.attachments && input.attachments.length > 0 ? { attachments: [...input.attachments] } : {}), enqueuedAt: this.now().toISOString() })
           return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行', aborted: true }
         }
         const token = this.queues.turnEntered(DEVICE_HOST_SCOPE, input.origin, {
@@ -573,7 +573,7 @@ export class HostAgentManager {
             setTurnState: (id, st) => this.turnStates.set(id, st),
             getPendingSeqs: id => this.pendingSeqs.get(id),
             clearPendingSeq: (id, seq) => this.pendingSeqs.remove(id, seq),
-            drainSteerMessages: (id, seg) => buildDrainedSteerResult(this.queues.drainSteerEntries(id, seg)),
+            drainSteerMessages: (id, seg, proto) => buildDrainedSteerResult(this.queues.drainSteerEntries(id, seg), proto),
             registerAbort: (id, ctrl) => { this.activeAborts.set(id, ctrl); if (input.origin === 'event') this.decisionGuard.begin(input.triggerEvents, ctrl) },
             clearAbort: (id, ctrl) => { if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id); this.decisionGuard.end(ctrl) },
             isStaleEventAborted: ctrl => this.decisionGuard.isStaleAborted(ctrl),

@@ -17,6 +17,7 @@ import {
 import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
 import { BLUEPRINT_REF_TOOL_SCHEMA, parseBlueprintRef } from './blueprintRefPrompt.js'
 import { formatEngineParamDescription } from './engineGuard.js'
+import { TOOL_ATTACHMENTS_SCHEMA, parseToolAttachmentsInput } from './taskAttachments.js'
 import { buildDeliveryControlTools } from './toolsDelivery.js'
 import {
   DELIVERY_OVERRIDE_SCHEMA,
@@ -119,6 +120,7 @@ export function buildScopedControlTools(
           idempotencyKey: { type: 'string' },
           ideaId: { type: 'string' },
           blueprintRef: BLUEPRINT_REF_TOOL_SCHEMA,
+          attachments: TOOL_ATTACHMENTS_SCHEMA,
         },
       },
       resultKind: 'mutation',
@@ -158,6 +160,8 @@ export function buildScopedControlTools(
         if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
         const blueprintParsed = parseBlueprintRef(input.blueprintRef)
         if (!blueprintParsed.ok) return { text: blueprintParsed.error, isError: true }
+        const attachmentsParsed = parseToolAttachmentsInput(input.attachments)
+        if (!attachmentsParsed.ok) return { text: attachmentsParsed.error, isError: true }
         const l0Auth = await authorizeEventCreateTask({
           ctx, turnUsed: turnL0Counter.used, projectPath,
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
@@ -185,6 +189,7 @@ export function buildScopedControlTools(
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined ? { idempotencyKey: asString(input.idempotencyKey) } : {}),
           ...(blueprintParsed.value !== undefined ? { blueprintRef: blueprintParsed.value } : {}),
+          ...(attachmentsParsed.value !== undefined ? { attachments: attachmentsParsed.value } : {}),
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
         if (isL0Auto) { turnL0Counter.used += 1; backend.eventAutonomy?.recordAutoAction() }
@@ -210,6 +215,7 @@ export function buildScopedControlTools(
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
+          attachments: TOOL_ATTACHMENTS_SCHEMA,
         },
       },
       resultKind: 'mutation',
@@ -224,6 +230,8 @@ export function buildScopedControlTools(
         const title = asString(input.title)
         const prompt = asString(input.prompt)
         if (!title || !prompt) return { text: '缺少必填参数 title/prompt', isError: true }
+        const attachmentsParsed = parseToolAttachmentsInput(input.attachments)
+        if (!attachmentsParsed.ok) return { text: attachmentsParsed.error, isError: true }
         const res = await backend.createDeviceTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           title, prompt,
@@ -231,6 +239,7 @@ export function buildScopedControlTools(
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+          ...(attachmentsParsed.value !== undefined ? { attachments: attachmentsParsed.value } : {}),
           taskIntent: 'ops', workspaceMode: 'inplace', allowSharedInplace: true,
         })
         return { text: JSON.stringify(res) }
@@ -257,6 +266,7 @@ export function buildScopedControlTools(
             type: 'boolean',
             description: 'user Plan: auto-start Mission',
           },
+          attachments: TOOL_ATTACHMENTS_SCHEMA,
         },
       },
       resultKind: 'mutation',
@@ -281,6 +291,8 @@ export function buildScopedControlTools(
             : 'queue'
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const taskIntent = asTaskIntent(input.taskIntent)
+        const attachmentsParsed = parseToolAttachmentsInput(input.attachments)
+        if (!attachmentsParsed.ok) return { text: attachmentsParsed.error, isError: true }
         const l0Auth = await authorizeEventSendToTask({
           ctx, turnUsed: turnL0Counter.used, scope, chatId,
           ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
@@ -295,6 +307,7 @@ export function buildScopedControlTools(
           ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(authorizeMissionStart ? { authorizeMissionStart: true } : {}),
+          ...(attachmentsParsed.value !== undefined ? { attachments: attachmentsParsed.value } : {}),
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
         if (isL0Auto && res.ok) { turnL0Counter.used += 1; backend.eventAutonomy?.recordAutoAction() }

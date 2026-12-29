@@ -211,6 +211,14 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     createTask: async input => {
       const resolvedEngine = input.engine ?? getDefaultEngine()
       if (isRemoteDevice(input.deviceId)) {
+        const remoteAttachments =
+          input.attachments !== undefined && input.attachments.length > 0
+            ? await deps.remote!.cluster.forwardAttachmentsToRemote(
+                input.deviceId,
+                input.attachments,
+                deps.homeDir !== undefined ? { home: deps.homeDir } : undefined,
+              )
+            : undefined
         const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
           title: input.title,
@@ -228,6 +236,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           ...(input.blueprintRef !== undefined ? { blueprintRef: input.blueprintRef } : {}),
+          ...(remoteAttachments !== undefined && remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
             ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }
@@ -297,14 +306,25 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         throw new Error('暂不支持跨设备签发 authorizeMissionStart 授权令牌')
       }
       const res = isRemoteDevice(input.deviceId)
-        ? await deps.remote!.cluster.sendToRemoteTask(input.deviceId, {
-            chatId: input.chatId,
-            text: input.text,
-            ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
-            ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
-            ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
-            ...(input.origin !== undefined ? { origin: input.origin } : {}),
-          })
+        ? await (async () => {
+            const remoteAttachments =
+              input.attachments !== undefined && input.attachments.length > 0
+                ? await deps.remote!.cluster.forwardAttachmentsToRemote(
+                    input.deviceId!,
+                    input.attachments,
+                    deps.homeDir !== undefined ? { home: deps.homeDir } : undefined,
+                  )
+                : undefined
+            return deps.remote!.cluster.sendToRemoteTask(input.deviceId!, {
+              chatId: input.chatId,
+              text: input.text,
+              ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+              ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+              ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
+              ...(input.origin !== undefined ? { origin: input.origin } : {}),
+              ...(remoteAttachments !== undefined && remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
+            })
+          })()
         : await deps.taskBridge.sendToTask({
             ...input,
             ...(input.authorizeMissionStart === true ? { issuedByBotId: selfBotId } : {}),
@@ -581,7 +601,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     createDeviceTask: async input => {
       if (isRemoteDevice(input.deviceId)) {
-        return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, input)
+        return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, {
+          ...input,
+          ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
+        })
       }
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       const mergedTrust = mergeTaskSourceTrust({
@@ -592,6 +615,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         taskIntent: input.taskIntent ?? 'ops', workspaceMode: input.workspaceMode ?? 'inplace', allowSharedInplace: input.allowSharedInplace ?? true,
         ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        ...(input.attachments !== undefined && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
         ...mergedTrust,
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })

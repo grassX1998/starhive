@@ -1,7 +1,8 @@
 import { z } from 'zod'
 
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
-import { MAX_CHAT_TEXT_CHARS } from './constants.js'
+import { chatAttachmentSchema } from './chatSchemas/attachments.js'
+import { MAX_CHAT_ATTACHMENTS_PER_MESSAGE, MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { engineNameSchema } from './engines.js'
 import {
   hostAgentConfirmationRecommendedActionSchema,
@@ -99,6 +100,7 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),
     blueprintRef: taskBlueprintRefSchema.optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -124,6 +126,7 @@ export const hostAgentRemoteTaskSendBodySchema = z
     origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -142,6 +145,7 @@ export const hostAgentRemoteTaskPromoteBodySchema = z
     origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -282,6 +286,7 @@ export const hostAgentRemoteDeviceTaskCreateBodySchema = z
     callerHostname: nonEmptyStringSchema.max(200).optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
     callerBotName: nonEmptyStringSchema.max(200).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -328,6 +333,7 @@ export const hostAgentRemoteTaskMergeLocalBodySchema = z
     origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -357,6 +363,7 @@ export const hostAgentRemoteTaskApplyCopyBodySchema = z
     origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 
@@ -385,6 +392,7 @@ export const hostAgentRemoteTaskRollbackBodySchema = z
     origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    attachments: z.array(chatAttachmentSchema).max(MAX_CHAT_ATTACHMENTS_PER_MESSAGE).optional(),
   })
   .strict()
 

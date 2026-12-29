@@ -216,6 +216,24 @@ describe('agy 模型占位值过滤与冷启动绑定策略', () => {
     ).toBe('flash')
   })
 
+  it.each([
+    ['gemini-pro-orchestrator', 'medium', 'gemini-pro-orchestrator'],
+    ['gemini-pro-orchestrator-neon', 'high', 'gemini-pro-orchestrator-neon'],
+    ['gemini-pro-orchestrator-carbon', 'low', 'gemini-pro-orchestrator-carbon'],
+    ['gemini-4-neon-high', 'high', 'gemini-4-neon-high'],
+    ['gemini-4-neon', 'medium', 'gemini-4-neon-medium'],
+  ])('冷启动空目录 currentModelFromOptions(%s, %s) => %s', (model, thoughtLevel, expected) => {
+    expect(
+      currentModelFromOptions(
+        [
+          { id: 'model', currentValue: model },
+          { id: 'thought_level', currentValue: thoughtLevel },
+        ],
+        [],
+      ),
+    ).toBe(expected)
+  })
+
   it('selectInitialAgyModel 与 selectColdStartRetryModels 按约定选择目标与回退模型', () => {
     expect(
       selectInitialAgyModel({

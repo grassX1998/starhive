@@ -4,6 +4,7 @@ import type {
 } from '@starhive/protocol'
 
 import {
+  DOCUMENT_TOKENS_ESTIMATE,
   IMAGE_TOKENS_ESTIMATE,
   clampSingleText,
   clampTextToTokenBudget,
@@ -24,11 +25,11 @@ import {
   DEFAULT_SOFT_BUDGET_TOKENS,
   type CompressionSpan,
 } from './store.js'
-import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
+import type { LlmDocumentBlock, LlmImageBlock, LlmMessage, LlmToolDefinition, WireAttachmentRef } from './types.js'
 import { ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
 
 export {
-  IMAGE_TOKENS_ESTIMATE, MAX_ACTIVE_COMPRESSED_SPANS, MAX_ACTIVE_COMPRESSED_TOKENS,
+  DOCUMENT_TOKENS_ESTIMATE, IMAGE_TOKENS_ESTIMATE, MAX_ACTIVE_COMPRESSED_SPANS, MAX_ACTIVE_COMPRESSED_TOKENS,
   TARGET_ACTIVE_COMPRESSED_SPANS, TARGET_ACTIVE_COMPRESSED_TOKENS, computeContextBudgets,
   computeNextActiveSpanStartSeq, estimateCompressedSpanTokens, estimateLlmMessageTokens,
   estimateTokens, estimateToolsTokens, formatColdArchiveAnchor, type ActiveSpanWindowDecision,
@@ -58,6 +59,8 @@ export interface PruneContextInput {
   activeSpanStartSeq?: number
   liveTailMessage: string
   liveTailImages?: readonly LlmImageBlock[]
+  liveTailDocuments?: readonly LlmDocumentBlock[]
+  liveTailAttachmentRefs?: readonly WireAttachmentRef[]
   /** 可选：本轮暴露给模型的工具 Schema，用于计入预算估算。 */
   tools?: readonly LlmToolDefinition[]
   /** 可选：仅包含 seq <= maxHistorySeq 的历史记录，防止并发排队消息提前混入当前轮上下文。 */
@@ -407,7 +410,11 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
     if (entry.kind === 'user') {
       const imgCount = entry.attachments?.filter(a => a.kind === 'image').length ?? 0
-      const imgPrefix = imgCount > 0 ? `[用户附带 ${imgCount} 张图片]\n` : ''
+      const fileCount = entry.attachments?.filter(a => a.kind === 'attachment').length ?? 0
+      const mediaNotes: string[] = []
+      if (imgCount > 0) mediaNotes.push(`${imgCount} 张图片`)
+      if (fileCount > 0) mediaNotes.push(`${fileCount} 个文件附件`)
+      const imgPrefix = mediaNotes.length > 0 ? `[用户附带 ${mediaNotes.join('、')}]\n` : ''
       const replyPrefix =
         entry.replyTo !== undefined
           ? `[${entry.replyTo.replyToSeq !== undefined ? `回复 #${entry.replyTo.replyToSeq}` : '引用任务'}${entry.replyTo.taskRef ? ` · Task:${entry.replyTo.taskRef.chatId}(${entry.replyTo.taskRef.title})` : ''}] `
@@ -451,7 +458,9 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
 
   const systemTokens = estimateTokens(input.systemPrefix)
   const toolsTokens = estimateToolsTokens(input.tools)
-  const tailImageTokens = (input.liveTailImages?.length ?? 0) * IMAGE_TOKENS_ESTIMATE
+  const tailImageTokens =
+    (input.liveTailImages?.length ?? 0) * IMAGE_TOKENS_ESTIMATE +
+    (input.liveTailDocuments?.length ?? 0) * DOCUMENT_TOKENS_ESTIMATE
   const maxTailTokens = Math.max(
     512,
     hardBudget - systemTokens - toolsTokens - tailImageTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
@@ -462,6 +471,12 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     content: boundedTailText,
     ...(input.liveTailImages !== undefined && input.liveTailImages.length > 0
       ? { images: input.liveTailImages }
+      : {}),
+    ...(input.liveTailDocuments !== undefined && input.liveTailDocuments.length > 0
+      ? { documents: input.liveTailDocuments }
+      : {}),
+    ...(input.liveTailAttachmentRefs !== undefined && input.liveTailAttachmentRefs.length > 0
+      ? { wireAttachmentRefs: input.liveTailAttachmentRefs }
       : {}),
   }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
