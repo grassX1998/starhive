@@ -110,13 +110,19 @@ function mergeFlowsById(localFlows: readonly ScenarioFlow[], remoteFlows: readon
   return [...map.values()]
 }
 
-function isRemoteBot(ctx: BotFlowToolContext, targetBot: BotDefinition | undefined): targetBot is BotDefinition {
+function isRemoteHostedBot(
+  ctx: BotFlowToolContext,
+  targetBot: BotDefinition | undefined,
+): targetBot is BotDefinition {
   return (
     targetBot !== undefined &&
     ctx.selfDeviceId !== undefined &&
-    targetBot.hostDeviceId !== ctx.selfDeviceId &&
-    ctx.dispatchRemoteFlowRpc !== undefined
+    targetBot.hostDeviceId !== ctx.selfDeviceId
   )
+}
+
+function isRemoteBot(ctx: BotFlowToolContext, targetBot: BotDefinition | undefined): targetBot is BotDefinition {
+  return isRemoteHostedBot(ctx, targetBot) && ctx.dispatchRemoteFlowRpc !== undefined
 }
 
 type TargetResolution =
@@ -350,6 +356,28 @@ export async function executeBotFlowTool(
       ...flowArgs,
       createdBy: flowArgs.createdBy ?? 'bot_conversation',
     })
+    if (isRemoteHostedBot(ctx, target.targetBot)) {
+      if (ctx.dispatchRemoteFlowRpc === undefined) {
+        return {
+          ok: false,
+          error: `目标 Bot "${target.targetBotId}" 宿主在远端节点 "${target.targetBot.hostDeviceId}"，但当前未配置跨节点 Flow RPC 转发器，已中止以避免误写本机存储`,
+        }
+      }
+      try {
+        const res = (await ctx.dispatchRemoteFlowRpc(target.targetBot, 'flow.upsert', {
+          flow: parsed,
+        })) as { flow?: ScenarioFlow }
+        if (res?.flow === undefined) {
+          return {
+            ok: false,
+            error: `远端节点 "${target.targetBot.hostDeviceId}" 未返回保存后的 Flow 结果`,
+          }
+        }
+        return { ok: true, botId: target.targetBotId, flow: res.flow, remoteSynced: true }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
     const saved = await ctx.store.upsertFlow(target.targetBotId, parsed)
     return { ok: true, botId: target.targetBotId, flow: saved }
   }
