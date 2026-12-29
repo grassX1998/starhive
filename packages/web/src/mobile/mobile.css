@@ -4013,3 +4013,165 @@ html[data-scheme='light'] .dev-metrics--mobile .dev-metrics-extra-list {
   background: rgba(15, 23, 42, 0.035);
   border-color: rgba(15, 23, 42, 0.12);
 }
+
+/* 移动端输入框「上拉直接发送」手势：零裁剪包裹层、顶部细抓手与浮现提示胶囊 */
+.m-composer-shell-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.m-composer-shell {
+  transition:
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.m-composer-shell.is-pulling {
+  transition:
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+  will-change: transform;
+  position: relative;
+  z-index: 16;
+}
+
+.m-composer-shell.is-pull-armed {
+  border-color: var(--run, #2563eb);
+  box-shadow:
+    0 6px 20px color-mix(in srgb, var(--run, #2563eb) 24%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--run, #2563eb) 28%, transparent);
+}
+
+html[data-scheme='dark'] .m-composer-shell.is-pull-armed {
+  border-color: var(--run, #3794ff);
+  box-shadow:
+    0 6px 22px rgba(0, 0, 0, 0.42),
+    0 0 0 2px color-mix(in srgb, var(--run, #3794ff) 32%, transparent);
+}
+
+.m-composer-pull-handle {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  padding-top: 3px;
+  background: var(--panel, #fff);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+html[data-scheme='dark'] .m-composer-pull-handle {
+  background: var(--card, #252526);
+}
+
+.m-composer-pull-handle-bar {
+  width: 28px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted, #94a3b8) 42%, transparent);
+  transition:
+    background-color 0.14s ease,
+    width 0.14s ease;
+}
+
+.m-composer-shell.is-pull-armed .m-composer-pull-handle-bar {
+  width: 34px;
+  background: var(--run, #2563eb);
+}
+
+.m-composer-pull-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--panel, #1e222d) 92%, transparent);
+  color: var(--muted, #94a3b8);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+  opacity: calc(0.35 + var(--pull-progress, 0) * 0.65);
+  transform: translate3d(-50%, calc(-1 * var(--pull-y, 0px)), 0);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+.m-composer-pull-hint.is-armed {
+  background: var(--run, #2563eb);
+  border-color: var(--run, #2563eb);
+  color: #fff;
+  opacity: 1;
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--run, #2563eb) 36%, transparent);
+}
+
+.m-composer-pull-hint-icon {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.2;
+}
+
+/* 移动端设置项轻量开关 */
+.m-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 44px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.16));
+  border-radius: 999px;
+  background: var(--hover, rgba(148, 163, 184, 0.24));
+  cursor: pointer;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease;
+}
+
+.m-switch.is-on {
+  background: var(--run, #2563eb);
+  border-color: var(--run, #2563eb);
+}
+
+.m-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-switch.is-on .m-switch-thumb {
+  transform: translateX(18px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-composer-shell,
+  .m-composer-pull-hint,
+  .m-switch,
+  .m-switch-thumb {
+    transition: none;
+  }
+}
