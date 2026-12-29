@@ -26,7 +26,7 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 
-import { silentLogger, type Logger } from '../log.js'
+import { KeyedLogThrottler, normalizeLogThrottleReason, silentLogger, type Logger } from '../log.js'
 import { toProtocolError } from '../rpc/router.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import {
@@ -127,6 +127,7 @@ export class PeerServer {
   private readonly wss: WebSocketServer
   private readonly servers = new Map<string, HttpsServer>()
   private readonly activeConns = new Set<ActivePeerConn>()
+  private readonly logThrottler = new KeyedLogThrottler()
   private boundPort = 0
 
   constructor(options: PeerServerOptions) {
@@ -302,6 +303,7 @@ export class PeerServer {
       await conn.session.close()
     }
     this.activeConns.clear()
+    this.logThrottler.clear()
     this.wss.close()
     const list = [...this.servers.values()]
     this.servers.clear()
@@ -559,13 +561,14 @@ export class PeerServer {
       stopHeartbeat: () => stopHeartbeat(),
     }
     this.activeConns.add(conn)
-    this.logger.info(`peer connected: ${peerDeviceId} (session=${session.sessionId})`)
+    const badKey = `bad-peer:${peerDeviceId}`
+    this.logThrottler.infoWhenActive(this.logger, badKey, `conn:${peerDeviceId}`, `peer connected: ${peerDeviceId} (session=${session.sessionId})`)
     this.onPeerConnected?.(peerDeviceId)
 
     const cleanup = (): void => {
       stopHeartbeat()
       if (!this.activeConns.delete(conn)) return
-      this.logger.info(`peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
+      this.logThrottler.infoWhenActive(this.logger, badKey, `disc:${peerDeviceId}`, `peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
       void session.close()
     }
     const heartbeat = attachWsHeartbeat(ws, this.pingIntervalMs, () => {
@@ -587,7 +590,9 @@ export class PeerServer {
       }
     }
 
+    let closingBadFrame = false
     ws.on('message', (data: RawData, isBinary: boolean) => {
+      if (closingBadFrame) return
       heartbeat.markAlive()
       if (isBinary) {
         const decoded = decodeTerminalFrame(rawToBuffer(data))
@@ -614,9 +619,10 @@ export class PeerServer {
           }
           return
         }
-        this.logger.warn(
-          `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`,
-        )
+        closingBadFrame = true
+        if (this.logThrottler.mark(badKey)) this.logThrottler.touch(`conn:${peerDeviceId}`)
+        const key = `bad:${peerDeviceId}:${normalizeLogThrottleReason(parsed.error.message)}`
+        this.logThrottler.warn(this.logger, key, `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`)
         ws.close(1002, 'BAD_REQUEST')
         return
       }

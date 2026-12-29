@@ -25,7 +25,7 @@ import {
 } from '@starhive/protocol'
 import { WebSocket, type RawData } from 'ws'
 
-import { silentLogger, type Logger } from '../log.js'
+import { KeyedLogThrottler, silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import {
@@ -139,6 +139,7 @@ export class MtlsPeerPool {
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
   private readonly eventHub = new PeerPoolEventHub()
   private readonly keepAliveReasons = new Set<string>()
+  private readonly logThrottler = new KeyedLogThrottler()
   private genSeq = 0
   private active = false
   private closed = false
@@ -363,7 +364,7 @@ export class MtlsPeerPool {
   }
 
   close(): void {
-    this.closed = true; this.active = false; this.keepAliveReasons.clear(); this.eventHub.clear()
+    this.closed = true; this.active = false; this.keepAliveReasons.clear(); this.eventHub.clear(); this.logThrottler.clear()
     for (const link of this.links.values()) this.teardownLink(link)
     this.links.clear()
   }
@@ -523,9 +524,9 @@ export class MtlsPeerPool {
         }
         if (code !== 1000 && code !== 1001 && code !== 4002) {
           const reasonText = reasonBuf.toString('utf8')
-          this.logger.warn(
-            `peer link ${link.deviceId} closed abnormally (code=${code}${reasonText !== '' ? `, reason=${reasonText}` : ''}, lived=${livedMs}ms)`,
-          )
+          const msg = `peer link ${link.deviceId} closed abnormally (code=${code}${reasonText !== '' ? `, reason=${reasonText}` : ''}, lived=${livedMs}ms)`
+          if (code === 1002) this.logThrottler.warn(this.logger, `close:${link.deviceId}:1002:${reasonText}`, msg)
+          else this.logger.warn(msg)
         }
         const { linkMode: _lm, ...offlineRest } = link.summary
         link.summary = { ...offlineRest, status: 'offline' }
