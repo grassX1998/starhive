@@ -291,6 +291,65 @@ describe('launcher transaction lifecycle', () => {
     expect(countEvents(root, 'v1', 'start')).toBe(1)
   })
 
+  it('halts and reaps a hung rollback target after post_rollback confirmMs timeout', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.neverReady)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.exitBeforeReady)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-post-rollback-timeout',
+      from: v1,
+      to: v2,
+      phase: 'switched',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ confirmMs: 150, termGraceMs: 100 })
+    const exit = await handle.waitExit(8_000)
+    expect(exit.code).toBe(78)
+
+    const rollbackChild = firstEvent(root, 'v1', 'start')
+    expect(rollbackChild).toBeDefined()
+    await waitFor(() => !isAlive(rollbackChild?.pid ?? 0), 'hung rollback target killed')
+
+    const txn = readTxn(root)
+    expect(txn?.phase).toBe('halted')
+    expect(txn?.reason).toBe('post_rollback_timeout')
+    expect(logHas(root, 'post_rollback_timeout')).toBe(true)
+    expect(logHas(root, 'halt')).toBe(true)
+    expect(countEvents(root, 'v1', 'start')).toBe(1)
+  })
+
+  it('clears postRollbackTimer after rollback target becomes ready without killing normal process', async () => {
+    const v1 = writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
+    const v2 = writeRelease(root, 'v2', BEHAVIOR.exitBeforeReady)
+    setCurrent(root, v2)
+    writeTxnFile(root, {
+      txnId: 'txn-post-rollback-ready',
+      from: v1,
+      to: v2,
+      phase: 'switched',
+      gen: 1,
+      startedAt: new Date().toISOString(),
+    })
+
+    const handle = launch({ confirmMs: 180, termGraceMs: 100 })
+    await waitTxnPhase('rolled_back')
+    await waitFor(() => logHas(root, 'rollback_target_ready'), 'rollback target ready')
+
+    const rollbackChild = firstEvent(root, 'v1', 'start')
+    expect(rollbackChild).toBeDefined()
+
+    // 等待超过 confirmMs，确认定时器已被清除且不会误杀已切回 normal 的旧版本进程
+    await sleep(400)
+    expect(handle.exited()).toBe(false)
+    expect(isAlive(rollbackChild?.pid ?? 0)).toBe(true)
+    expect(readTxn(root)?.phase).toBe('rolled_back')
+    expect(logHas(root, 'post_rollback_timeout')).toBe(false)
+    expect(logHas(root, 'halt')).toBe(false)
+    await handle.stop()
+  })
+
   it('halts when the rollback target is missing', async () => {
     const v2 = writeRelease(root, 'v2', BEHAVIOR.readyAndStay)
     setCurrent(root, v2)

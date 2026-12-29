@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import {
   STARHIVE_BOT_ID, areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
-  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
+  type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -109,7 +109,7 @@ export class HostAgentManager {
   private abortGeneration = 0
   private activeTurnPromise: Promise<unknown> | null = null; private readonly activeRunPromises = new Set<Promise<unknown>>(); private readonly inflightSends = new Set<Promise<unknown>>()
   private readonly now: () => Date
-  private readonly logger: Logger
+  private readonly logger: Logger; private readonly botOwnership?: BotTaskOwnershipFilter
 
   constructor(private readonly options: HostAgentManagerOptions) {
     this.now = options.now ?? (() => new Date())
@@ -124,7 +124,7 @@ export class HostAgentManager {
     const botOwnership = options.botContext ? {
       botId: options.botContext.id, botKind: options.botContext.kind, botName: options.botContext.name, selfDeviceId: options.remote?.selfDeviceId ?? options.botContext.hostDeviceId ?? 'local-self',
       ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
-    } : undefined
+    } : undefined; this.botOwnership = botOwnership
     let remoteRef: HostRemoteCoordinator | null = null; let triggersRef: TaskTriggerEngine | null = null
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot, getChat: options.getChat,
@@ -447,7 +447,7 @@ export class HostAgentManager {
     this.taskRecycler.onChatEvent(body)
     forwardChatEventToDeviceHost({
       ...this.helperDeps(), brokerRoot: this.options.brokerRoot, summaryTracker: this.chatSummaryTracker,
-      ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
+      ...(this.botOwnership !== undefined ? { botOwnership: this.botOwnership } : {}), ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
       isManagedProject: p => this.isManagedTaskProject(p),
       publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
       onDecisionResolved: info => { this.decisionGuard.onDecisionResolved(info) },
@@ -458,7 +458,7 @@ export class HostAgentManager {
     if (this.stopped) return
     this.taskBridge.invalidateStateBoardCache(); notifyTriggersFromRemoteStatus(this.triggers, chatId, status)
     forwardRemoteStatusToDeviceHost({
-      ...this.helperDeps(), isManagedProject: p => this.isManagedTaskProject(p),
+      ...this.helperDeps(), ...(this.botOwnership !== undefined ? { botOwnership: this.botOwnership } : {}), isManagedProject: p => this.isManagedTaskProject(p),
       publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)

@@ -350,6 +350,76 @@ describe('fs.write* 原子保存', () => {
       }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
+
+  it('writeBegin 后目标文件被替换为指向 deniedRoots 的 symlink：拒绝提交且不修改敏感文件并清理临时文件', async () => {
+    const home = await newDir()
+    const workDir = join(home, 'work')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(workDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+
+    const targetPath = join(workDir, 'note.txt')
+    const secretFile = join(stateDir, 'identity.json')
+    await writeFile(targetPath, 'original')
+    await writeFile(secretFile, '{"secret":"keep"}')
+
+    const { manager } = createHarness(home)
+    const { uploadId } = await manager.writeBegin({
+      path: targetPath,
+      baseSha256: sha256('original'),
+      size: 7,
+    })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('hacked!') })
+
+    // 模拟 TOCTOU：在 writeBegin 与 writeCommit 之间把目标文件替换为指向敏感文件的 symlink
+    await rm(targetPath)
+    await symlink(secretFile, targetPath)
+
+    await expect(manager.writeCommit({ uploadId })).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect(await readFile(secretFile, 'utf8')).toBe('{"secret":"keep"}')
+    expect(await tempFiles(workDir)).toEqual([])
+    expect(manager.activeUploads()).toBe(0)
+  })
+
+  it('writeBegin 后父目录被替换为指向 deniedRoots 或其他目录的 symlink：拒绝提交且不落盘', async () => {
+    const home = await newDir()
+    const workDir = join(home, 'work')
+    const backupDir = join(home, 'work-moved')
+    const otherDir = join(home, 'other')
+    const stateDir = join(home, '.local', 'share', 'starhive-broker2', 'state')
+    await mkdir(workDir, { recursive: true })
+    await mkdir(otherDir, { recursive: true })
+    await mkdir(stateDir, { recursive: true })
+
+    const targetPath = join(workDir, 'injected.txt')
+    const { manager } = createHarness(home)
+
+    // 场景 1：父目录被替换为指向 deniedRoots 的 symlink
+    const first = await manager.writeBegin({ path: targetPath, baseSha256: null, size: 7 })
+    await manager.writeChunk({ uploadId: first.uploadId, offset: 0, data: b64('payload') })
+    await rename(workDir, backupDir)
+    await symlink(stateDir, workDir)
+
+    await expect(manager.writeCommit({ uploadId: first.uploadId })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    })
+    await expect(stat(join(stateDir, 'injected.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(manager.activeUploads()).toBe(0)
+
+    // 场景 2：父目录被替换为指向另一个非敏感目录的 symlink（命中 dirRealpath 变更校验）
+    await rm(workDir)
+    await rename(backupDir, workDir)
+    const second = await manager.writeBegin({ path: targetPath, baseSha256: null, size: 7 })
+    await manager.writeChunk({ uploadId: second.uploadId, offset: 0, data: b64('payload') })
+    await rename(workDir, backupDir)
+    await symlink(otherDir, workDir)
+
+    await expect(manager.writeCommit({ uploadId: second.uploadId })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    })
+    await expect(stat(join(otherDir, 'injected.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(manager.activeUploads()).toBe(0)
+  })
 })
 
 describe('fs.mkdir / fs.rename / fs.delete', () => {
