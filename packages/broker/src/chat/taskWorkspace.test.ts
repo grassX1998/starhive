@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import type {
+  BrokerEvtBody,
   ProjectInspectResponse,
   TaskApplyCopyResponse,
   TaskArchiveResponse,
@@ -118,6 +119,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
     }
     const gitMgr = createGitManager({ home: brokerRoot, worktreesDir })
     const scmMgr = createScmManager({ brokerRoot, getGit: () => gitMgr })
+    const progressEvents: BrokerEvtBody<'task.setupProgress'>[] = []
     const chat = createChatManager({
       root: brokerRoot,
       home: brokerRoot,
@@ -125,7 +127,13 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       launcher,
       git: gitMgr,
       worktreesDir,
-      sink: { sendEvent: () => true, sendTaskSetupProgress: () => true },
+      sink: {
+        sendEvent: () => true,
+        sendTaskSetupProgress: ev => {
+          progressEvents.push(ev)
+          return true
+        },
+      },
       tasksAllowed: () => true,
       systemEnginesAllowed: () => true,
       getProjectTaskDefaults: p => scmMgr.getProjectTaskDefaults(p),
@@ -136,6 +144,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       chat,
       gitMgr,
       scmMgr,
+      progressEvents,
       cleanup: async () => {
         await chat.stop()
         for (const h of hosts.values()) h.hardStop()
@@ -1303,6 +1312,138 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         clientProto: 3,
       })) as TaskCreateResponse
       expect(afterCancel.workspace?.mode).toBe('inplace')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('blocks setupCommand execution for untrusted, readonly, and default inplace tasks on clean default branch', async () => {
+    const brokerRoot = await makeDir('sh-broker-setup-guard-')
+    const wtRoot = await makeDir('sh-wt-setup-guard-')
+    const repo = await makeDir('sh-repo-setup-guard-')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'README.md'), 'clean\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const sideEffectFile = 'setup-side-effect.txt'
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      await h.scmMgr.projectPut(repo, {
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        setupCommand: `printf 'ran\\n' >> ${sideEffectFile}`,
+      })
+
+      // 1. untrusted / explore / plan / readonly / 可写 inplace（无显式 setupCommand）均不得在主目录执行项目默认 setupCommand
+      const skipCases = [
+        {
+          opId: 'op-guard-untrusted',
+          extra: { sourceTrust: 'untrusted' as const, taintSources: ['issue:#1:@ext'] },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-explore',
+          extra: { taskIntent: 'explore' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-plan',
+          extra: { taskIntent: 'plan' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-readonly-inplace',
+          extra: { readonly: true, workspaceMode: 'inplace' as const },
+          expectedMode: 'inplace' as const,
+        },
+        {
+          opId: 'op-guard-readonly-worktree',
+          extra: { readonly: true, workspaceMode: 'worktree' as const },
+          expectedMode: 'worktree' as const,
+        },
+        {
+          opId: 'op-guard-writable-inplace-default',
+          extra: { workspaceMode: 'inplace' as const },
+          expectedMode: 'inplace' as const,
+        },
+      ]
+
+      for (const item of skipCases) {
+        const res = (await h.chat.dispatch('task.create', {
+          opId: item.opId,
+          projectPath: repo,
+          engine: 'claude',
+          clientProto: 3,
+          ...item.extra,
+        })) as TaskCreateResponse
+        expect(res.workspace?.mode).toBe(item.expectedMode)
+        const doneEv = h.progressEvents.findLast(ev => ev.opId === item.opId && ev.phase === 'done')
+        expect(doneEv?.stages.find(s => s.id === 'setup-script')?.status).toBe('skipped')
+        await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+        if (res.worktree !== undefined) {
+          await expect(lstat(join(res.worktree.path, sideEffectFile))).rejects.toMatchObject({
+            code: 'ENOENT',
+          })
+        }
+        await h.chat.dispatch('task.archive', { chatId: res.chatId, force: true, clientProto: 3 })
+      }
+
+      // 1b. 活跃 inplace 写入者持锁期间，untrusted / explore 只读任务共享读锁创建且不触发 setupCommand
+      const activeWriter = (await h.chat.dispatch('task.create', {
+        opId: 'op-guard-active-writer',
+        projectPath: repo,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const concurrentUntrusted = (await h.chat.dispatch('task.create', {
+        opId: 'op-guard-concurrent-untrusted',
+        projectPath: repo,
+        engine: 'claude',
+        sourceTrust: 'untrusted',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(concurrentUntrusted.workspace?.mode).toBe('inplace')
+      expect(concurrentUntrusted.workspace?.readonly).toBe(true)
+      await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+      await h.chat.dispatch('task.archive', { chatId: concurrentUntrusted.chatId, force: true, clientProto: 3 })
+      await h.chat.dispatch('task.archive', { chatId: activeWriter.chatId, force: true, clientProto: 3 })
+
+      // 2. untrusted / explore / plan / readonly 显式传入非空 input.setupCommand 时必须以 BAD_REQUEST 拒绝
+      const rejectCases = [
+        { opId: 'op-reject-untrusted', extra: { sourceTrust: 'untrusted' as const } },
+        { opId: 'op-reject-taint', extra: { taintSources: ['pr:#9:@ext'] } },
+        { opId: 'op-reject-explore', extra: { taskIntent: 'explore' as const } },
+        { opId: 'op-reject-plan', extra: { taskIntent: 'plan' as const } },
+        { opId: 'op-reject-readonly', extra: { readonly: true } },
+      ]
+
+      for (const item of rejectCases) {
+        await expect(
+          h.chat.dispatch('task.create', {
+            opId: item.opId,
+            projectPath: repo,
+            engine: 'claude',
+            setupCommand: `printf 'explicit\\n' >> ${sideEffectFile}`,
+            clientProto: 3,
+            ...item.extra,
+          }),
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+        await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+
+      // 3. 常规可写非污点 worktree 任务仍正常执行项目默认 setupCommand（仅作用于 worktree，不污染主目录）
+      const writableWt = (await h.chat.dispatch('task.create', {
+        opId: 'op-allow-writable-worktree',
+        projectPath: repo,
+        engine: 'claude',
+        workspaceMode: 'worktree',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(writableWt.workspace?.mode).toBe('worktree')
+      expect(await readFile(join(writableWt.worktree!.path, sideEffectFile), 'utf8')).toBe('ran\n')
+      await expect(lstat(join(repo, sideEffectFile))).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
       await h.cleanup()
     }

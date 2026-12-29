@@ -35,7 +35,7 @@ import {
   shouldUseReadonlyDetachedWorktree,
 } from './readonlyWorktree.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
-import { buildInplaceBranchHealth, resolveTaskCreateGovernance } from './taskGovernance.js'
+import { buildInplaceBranchHealth, resolveEffectiveSetupCommand, resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
 import {
   killChildGroup,
@@ -98,6 +98,9 @@ export function createTaskOpHandlers(
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     const gov = resolveTaskCreateGovernance(input)
+    if ((gov.effectiveReadonly || gov.isTainted) && (input.setupCommand?.trim().length ?? 0) > 0) {
+      throw new ChatOpError('BAD_REQUEST', '只读或外部不可信来源任务禁止执行 setupCommand')
+    }
     if (ctx.git === undefined && gov.requestedMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }
@@ -124,10 +127,6 @@ export function createTaskOpHandlers(
     const run = (async (): Promise<TaskCreateResponse> => {
       const projectPath = await ctx.resolveChatCwd(input.projectPath)
       const projectDefaults = await ctx.getProjectTaskDefaults?.(projectPath).catch(() => null)
-      const setupCommand =
-        input.setupCommand !== undefined
-          ? input.setupCommand.trim()
-          : (projectDefaults?.setupCommand?.trim() ?? '')
       const copyPatterns = input.copyPatterns ?? projectDefaults?.copyPatterns
       const mode: ChatMode = input.mode ?? defaultChatModeFor(input.engine as ChatEngine)
       if (!isChatModeFor(input.engine, mode)) {
@@ -207,7 +206,11 @@ export function createTaskOpHandlers(
         throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
       }
 
-      const effectiveSetupCommand = useReadonlyDetached ? '' : setupCommand
+      const effectiveSetupCommand = resolveEffectiveSetupCommand({
+        ...(input.setupCommand !== undefined ? { explicitSetupCommand: input.setupCommand } : {}),
+        ...(projectDefaults?.setupCommand !== undefined ? { defaultSetupCommand: projectDefaults.setupCommand } : {}),
+        effectiveReadonly, isTainted: gov.isTainted, resolvedMode, useReadonlyDetached,
+      })
       let stages = makeInitialStages(effectiveSetupCommand.length > 0)
       let currentBranch = input.branch
       let currentWorktreePath: string | undefined

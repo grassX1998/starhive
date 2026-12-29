@@ -8,6 +8,7 @@ import {
   type TaskFindingMeta,
   type TaskIntent,
   type TaskTriggerOrigin,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 import type { GitDirectoryInspection } from '../../git/localOps.js'
 
@@ -78,6 +79,36 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
     allowAutoMergeLocal: !isTainted && input.autoMergeLocal === true,
     governanceMeta,
   }
+}
+
+/**
+ * 收敛 `task.create` 实际可执行的初始化脚本：
+ * - 只读或携带外部污点（`effectiveReadonly || isTainted`）的任务严禁执行任何 `setupCommand`：
+ *   显式传入非空 `explicitSetupCommand` 时直接抛出 `BAD_REQUEST` 拒绝，项目默认脚本则静默跳过；
+ * - `useReadonlyDetached` 同样清空脚本；
+ * - `inplace` 模式跳过项目默认 `defaultSetupCommand`，仅允许非只读、非污点且调用方显式传入的脚本；
+ * - 非只读、非污点的隔离工作区（`worktree` / `copy`）按显式覆盖优先于项目默认执行。
+ */
+export function resolveEffectiveSetupCommand(input: {
+  explicitSetupCommand?: string
+  defaultSetupCommand?: string
+  effectiveReadonly: boolean
+  isTainted: boolean
+  resolvedMode: TaskWorkspaceMode
+  useReadonlyDetached: boolean
+}): string {
+  const explicit = input.explicitSetupCommand?.trim() ?? ''
+  if (input.effectiveReadonly || input.isTainted) {
+    if (explicit.length > 0) {
+      throw new ChatOpError('BAD_REQUEST', '只读或外部不可信来源任务禁止执行 setupCommand')
+    }
+    return ''
+  }
+  if (input.useReadonlyDetached) return ''
+  if (input.resolvedMode === 'inplace') return explicit
+  return input.explicitSetupCommand !== undefined
+    ? explicit
+    : (input.defaultSetupCommand?.trim() ?? '')
 }
 
 /**
