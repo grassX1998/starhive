@@ -26,6 +26,7 @@ import {
   MAX_DIFF_PATCH_CHARS,
   OUTPUT_LIMIT,
   SUMMARY_LIMIT,
+  bgPrimitivePresentation,
   type DiffSummary,
   type ToolPresentation,
   type ToolState,
@@ -239,6 +240,8 @@ export function toolPresentation(
       kind: 'plan',
     }
   }
+  const bgPres = bgPrimitivePresentation(state)
+  if (bgPres !== null) return bgPres
   if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
     const description =
       stringField(input.Role) ??

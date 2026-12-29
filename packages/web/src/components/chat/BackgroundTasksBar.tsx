@@ -1,4 +1,8 @@
-import { NON_SUBAGENT_TOOL_NAMES, type ChatTurnState } from '@starhive/protocol'
+import {
+  EXPLICIT_BG_TOOL_NAMES,
+  NON_SUBAGENT_TOOL_NAMES,
+  type ChatTurnState,
+} from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
@@ -16,13 +20,31 @@ import {
   type SubagentActivityStats,
 } from './toolKind'
 
-const EXPLICIT_BG_TOOL_NAMES = new Set(['schedule', 'monitor', 'croncreate'])
 const INTERACTIVE_QUESTION_TOOL_NAMES = new Set(['ask_question', 'askuserquestion', 'request_user_input'])
+const BG_OUTPUT_MARKER_RE =
+  /running as a background task|running in the background|已转入后台运行/i
 
-/** 判断工具输入或输出是否显式声明后台运行（run_in_background / Agy IsDaemon 或异步转后台等）。 */
+function parseToolInput(raw: string | undefined): Record<string, unknown> | null {
+  if (raw === undefined || raw.length === 0) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/** 判断工具输入或输出是否显式声明后台运行（run_in_background / Agy IsDaemon / run_workflow / swarm / schedule 或异步转后台等）。 */
 export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
-  if (EXPLICIT_BG_TOOL_NAMES.has(item.name.toLowerCase())) return true
-  if (item.output !== undefined && item.output.includes('running as a background task')) return true
+  const lower = item.name.toLowerCase()
+  if (EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
+  if (lower === 'swarm') {
+    const record = parseToolInput(item.input)
+    const action = typeof record?.['action'] === 'string' ? record['action'].toLowerCase() : undefined
+    return action === undefined || action === 'add'
+  }
+  if (item.output !== undefined && BG_OUTPUT_MARKER_RE.test(item.output)) return true
   const raw = item.input
   if (raw === undefined || raw.length === 0) return false
   if (
@@ -32,18 +54,13 @@ export function isExplicitBackgroundTool(item: ChatToolItem): boolean {
   ) {
     return false
   }
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
-    const record = parsed as Record<string, unknown>
-    return (
-      record['run_in_background'] === true ||
-      record['IsDaemon'] === true ||
-      record['background'] === true
-    )
-  } catch {
-    return false
-  }
+  const record = parseToolInput(raw)
+  if (record === null) return false
+  return (
+    record['run_in_background'] === true ||
+    record['IsDaemon'] === true ||
+    record['background'] === true
+  )
 }
 
 export function isSubagentTool(item: ChatToolItem, v3: boolean): boolean {

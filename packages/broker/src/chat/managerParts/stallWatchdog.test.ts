@@ -457,4 +457,97 @@ describe('StallWatchdog & Activity Tracking', () => {
     expect(stalled[0]?.silentMs).toBe(25 * 60_000)
     expect(stalled[0]?.activeToolSummary).toContain('npx playwright --version')
   })
+
+  it('relaxes warn/critical thresholds for agy active subagent/bgTask and gemini-pro-orchestrator* sessions, and refreshes activity on subagent progress', async () => {
+    let nowMs = Date.parse('2026-12-18T00:00:00.000Z')
+    const runtimes = new Map<string, ChatRuntime>()
+    const knownTurnStates = new Map<string, string>()
+    const stalled: TaskStalledNotice[] = []
+
+    const rtSub = createChatRuntime('chat-agy-sub')
+    rtSub.connected = true
+    observeChatActivityEvent(rtSub, 1, { type: 'turn_state', state: 'running' }, nowMs)
+    runtimes.set(rtSub.chatId, rtSub)
+    knownTurnStates.set(rtSub.chatId, 'running')
+
+    const rtOrch = createChatRuntime('chat-agy-orch')
+    rtOrch.connected = true
+    observeChatActivityEvent(rtOrch, 1, { type: 'turn_state', state: 'running' }, nowMs)
+    runtimes.set(rtOrch.chatId, rtOrch)
+    knownTurnStates.set(rtOrch.chatId, 'running')
+
+    const subTool = {
+      type: 'tool_call' as const,
+      id: 'sub-1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running' as const,
+      summary: '委派子任务 Researcher',
+      childRef: 'child-conv-1',
+    }
+    const watchdog = createStallWatchdog({
+      root: '/tmp/unused',
+      logger: silentLogger,
+      now: () => new Date(nowMs),
+      runtimes,
+      knownTurnStates,
+      isStopping: () => false,
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      onStallStateChanged: vi.fn(),
+      onTaskStalled: n => stalled.push(n),
+      inspectChat: async id =>
+        id === rtSub.chatId
+          ? makeInspect(makeMeta({ chatId: id, engine: 'agy' }), { runningTools: new Map([['sub-1', subTool]]) })
+          : makeInspect(makeMeta({ chatId: id, engine: 'agy' }), { model: { model: 'gemini-pro-orchestrator-neon' } }),
+    })
+
+    // 10m silent: exceeds default 5m/8m, but relaxed agy thresholds (12m/15m) keep both none
+    nowMs += 10 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('none')
+    expect(rtOrch.stallLevel).toBe('none')
+
+    // 12m silent: orchestrator enters warn; subagent still none (15m warn)
+    nowMs += 2 * 60_000
+    await watchdog.scanOnce()
+    expect(rtOrch.stallLevel).toBe('warn')
+    expect(rtSub.stallLevel).toBe('none')
+
+    // 15m silent: subagent enters warn; then child progress tool_call resets stallLevel and refreshes lastActivityAtMs
+    nowMs += 3 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('warn')
+
+    const refresh = observeChatActivityEvent(
+      rtSub,
+      12,
+      { type: 'tool_call', id: 'child-tc-1', parentId: 'sub-1', name: 'read_file', status: 'running', summary: 'read a.ts' },
+      nowMs + 1_000,
+    )
+    expect(refresh.summaryDirty).toBe(true)
+    expect(rtSub.stallLevel).toBe('none')
+    expect(rtSub.lastActivityAtMs).toBe(nowMs + 1_000)
+
+    // 30m total for orchestrator -> critical; subagent only 15m since refresh -> still not critical (45m threshold)
+    nowMs += 15 * 60_000 + 1_000
+    await watchdog.scanOnce()
+    expect(rtOrch.stallLevel).toBe('critical')
+    expect(rtSub.stallLevel).toBe('none')
+    expect(stalled.map(s => s.chatId)).toEqual(['chat-agy-orch'])
+
+    // 45m since subagent refresh -> subagent enters critical; tool_output resets stallLevel
+    nowMs += 30 * 60_000
+    await watchdog.scanOnce()
+    expect(rtSub.stallLevel).toBe('critical')
+    expect(stalled.map(s => s.chatId)).toEqual(['chat-agy-orch', 'chat-agy-sub'])
+
+    const outRefresh = observeChatActivityEvent(
+      rtSub,
+      13,
+      { type: 'tool_output', id: 'sub-1', cursor: 10, text: 'step 3 done' },
+      nowMs + 1_000,
+    )
+    expect(outRefresh.summaryDirty).toBe(true)
+    expect(rtSub.stallLevel).toBe('none')
+  })
 })

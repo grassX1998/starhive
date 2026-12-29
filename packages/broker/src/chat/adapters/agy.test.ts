@@ -197,10 +197,15 @@ rl.on('line', function (line) {
   }
   if (message.method === 'session/cancel') {
     if (process.env.FAKE_AGY_IGNORE_CANCEL === '1') return
-    if (held !== null) {
-      send({ id: held, result: { stopReason: 'cancelled' } })
-      held = null
+    const delayMs = Number(process.env.FAKE_AGY_CANCEL_DELAY_MS || '0')
+    const finishCancel = () => {
+      if (held !== null) {
+        send({ id: held, result: { stopReason: 'cancelled' } })
+        held = null
+      }
     }
+    if (delayMs > 0) setTimeout(finishCancel, delayMs)
+    else finishCancel()
     return
   }
   if (message.method === 'session/prompt') {
@@ -219,6 +224,62 @@ rl.on('line', function (line) {
     update({ sessionUpdate: 'usage_update', used: 0, size: 1000 })
     if (text.indexOf('steer-done') >= 0) {
       chunk('agent_message_chunk', 'steered-ok')
+      endTurn(message.id)
+      return
+    }
+    if (text.indexOf('bg-primitives') >= 0) {
+      tool('tool_call', 'wf_1', {
+        name: 'run_workflow', kind: 'other', status: 'in_progress',
+        title: 'Run fan-out', rawInput: { Description: '批量审计' },
+      })
+      tool('tool_call_update', 'wf_1', {
+        status: 'completed', rawOutput: { taskId: 'wf-task-1', status: 'running', output: 'Workflow running in the background (TaskId: wf-task-1)' },
+      })
+      tool('tool_call', 'sw_1', {
+        name: 'swarm', kind: 'other', status: 'in_progress',
+        title: 'Add worker', rawInput: { action: 'add', name: 'worker-1', brief: 'check tests' },
+      })
+      tool('tool_call_update', 'sw_1', { status: 'completed', rawOutput: { output: 'spawned worker-1' } })
+      tool('tool_call', 'sw_status', {
+        name: 'swarm', kind: 'other', status: 'in_progress',
+        title: 'Swarm status', rawInput: { action: 'status' },
+      })
+      tool('tool_call_update', 'sw_status', { status: 'completed', rawOutput: { output: 'worker-1: working' } })
+      tool('tool_call', 'sch_1', {
+        name: 'schedule', kind: 'other', status: 'in_progress',
+        title: 'Cron check', rawInput: { CronExpression: '*/5 * * * *', Prompt: 'poll ci' },
+      })
+      tool('tool_call_update', 'sch_1', { status: 'completed', rawOutput: { taskId: 'sch-task-1', output: 'scheduled' } })
+      tool('tool_call', 'cmd_bg_1', {
+        name: 'run_command', kind: 'execute', status: 'in_progress',
+        title: 'pnpm build', rawInput: { CommandLine: 'pnpm build', WaitMsBeforeAsync: 500 },
+      })
+      tool('tool_call_update', 'cmd_bg_1', {
+        status: 'completed', rawOutput: { taskId: 'bg-cmd-1', output: 'Command is still running in the background (TaskId: bg-cmd-1)' },
+      })
+      tool('tool_call', 'cmd_sync_1', {
+        name: 'run_command', kind: 'execute', status: 'in_progress',
+        title: 'echo ok', rawInput: { CommandLine: 'echo ok', WaitMsBeforeAsync: 5000 },
+      })
+      tool('tool_call_update', 'cmd_sync_1', {
+        status: 'completed', rawOutput: { exit_code: 0, output: 'ok' },
+      })
+      chunk('agent_message_chunk', 'bg-started')
+      endTurn(message.id)
+      return
+    }
+    if (text.indexOf('bg-kill') >= 0) {
+      tool('tool_call', 'kill_cmd', {
+        name: 'manage_task', kind: 'other', status: 'in_progress',
+        title: 'Kill bg cmd', rawInput: { Action: 'kill', TaskId: 'bg-cmd-1' },
+      })
+      tool('tool_call_update', 'kill_cmd', { status: 'completed', rawOutput: { output: 'killed bg-cmd-1' } })
+      tool('tool_call', 'kill_sw', {
+        name: 'swarm', kind: 'other', status: 'in_progress',
+        title: 'Kill worker', rawInput: { action: 'kill', name: 'worker-1' },
+      })
+      tool('tool_call_update', 'kill_sw', { status: 'completed', rawOutput: { output: 'killed worker-1' } })
+      chunk('agent_message_chunk', 'bg-killed')
       endTurn(message.id)
       return
     }
@@ -602,6 +663,7 @@ describe('agy 引擎适配器', () => {
         'mcpStatus',
         'subagents',
         'childHistory',
+        'stopTask',
         'export',
       ],
       mcp: [{ name: 'files', state: 'connected' }],
@@ -2176,5 +2238,72 @@ describe('agy 引擎适配器', () => {
       reason: 'user_interrupt',
     })
     expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
+  })
+
+  it('纳管 run_workflow / swarm / schedule 与超 WaitMsBeforeAsync 后台 run_command，支持 manage_task/swarm kill 与 stopTask 单任务解卡', async () => {
+    const ctx = await newFakeContext()
+    const adapter = await startAdapter(ctx)
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'bg-primitives' })
+    const turn1 = await cursor.until('turn_finished')
+    const toolEvents = filterEvents(turn1, 'tool_call')
+    const latestById = new Map(toolEvents.map(ev => [ev.id, ev]))
+
+    // 异步原语在 ACP completed 后仍保持 running，且同步工具正常 succeeded
+    expect(latestById.get('wf_1')).toMatchObject({ status: 'running', kind: 'workflow' })
+    expect(latestById.get('sw_1')).toMatchObject({ status: 'running', kind: 'swarm' })
+    expect(latestById.get('sch_1')).toMatchObject({ status: 'running', kind: 'schedule' })
+    expect(latestById.get('cmd_bg_1')).toMatchObject({ status: 'running', kind: 'shell' })
+    expect(latestById.get('cmd_bg_1')?.output).toContain('running in the background')
+    expect(latestById.get('sw_status')).toMatchObject({ status: 'succeeded' })
+    expect(latestById.get('cmd_sync_1')).toMatchObject({ status: 'succeeded' })
+
+    // manage_task(kill) 与 swarm(kill) 收敛对应后台任务
+    await adapter.send({ text: 'bg-kill' })
+    const turn2 = await cursor.until('turn_finished')
+    const settledIds = new Map(filterEvents(turn2, 'tool_call').map(ev => [ev.id, ev]))
+    expect(settledIds.get('cmd_bg_1')).toMatchObject({ status: 'cancelled' })
+    expect(settledIds.get('sw_1')).toMatchObject({ status: 'cancelled' })
+
+    // stopTask 手动停止仍在运行的 run_workflow，对未知 toolId 返回 false 交由 host 兜底
+    expect(await adapter.stopTask!({ toolId: 'wf_1' })).toBe(true)
+    const stopEv = await cursor.until('tool_call')
+    expect(findEvent(stopEv, 'tool_call')).toMatchObject({
+      id: 'wf_1',
+      status: 'failed',
+      output: '后台任务已停止',
+    })
+    expect(await adapter.stopTask!({ toolId: 'unknown_bg' })).toBe(false)
+  })
+
+  it('分级中断超时：慢清理略超第一阶段宽限时重发 session/cancel 并发提示而不强杀进程，清理完成后后续轮次正常', async () => {
+    const ctx = await newFakeContext()
+    const adapter = await startAdapter(ctx, {
+      runtime: { env: { FAKE_AGY_LOG: ctx.logPath, FAKE_AGY_CANCEL_DELAY_MS: '120' } },
+      adapterOptions: { interruptTimeoutMs: 50, interruptHardTimeoutMs: 400 },
+    })
+    const cursor = eventCursor(adapter)
+    await cursor.until('catalog')
+
+    await adapter.send({ text: 'hold' })
+    await cursor.until('turn_started')
+    await adapter.interrupt()
+
+    const interrupted = await cursor.until('turn_finished')
+    expect(filterEvents(interrupted, 'notice').some(n => n.code === 'agy_interrupt_waiting')).toBe(true)
+    expect(findEvent(interrupted, 'turn_finished')).toMatchObject({
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    expect(filterEvents(interrupted, 'exited')).toHaveLength(0)
+    const cancelCount = (await readMessages(ctx)).filter(m => m.method === 'session/cancel').length
+    expect(cancelCount).toBeGreaterThanOrEqual(2)
+
+    // 引擎未被强杀，下一轮正常执行
+    await adapter.send({ text: 'hello' })
+    const nextTurn = await cursor.until('turn_finished')
+    expect(findEvent(nextTurn, 'turn_finished')).toMatchObject({ state: 'completed' })
   })
 })

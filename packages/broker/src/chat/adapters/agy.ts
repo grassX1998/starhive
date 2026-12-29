@@ -14,40 +14,16 @@ import type {
 } from '../contracts.js'
 import { buildPlanEnv } from '../shared/planEnv.js'
 import {
-  AGY_FEATURES,
-  AGY_SLASH_ESCAPE,
-  AgyStartError,
-  CLOSE_GRACE_MS,
-  INTERRUPT_TIMEOUT_MS,
-  QUEUE_PREVIEW_LIMIT,
-  REQUEST_TIMEOUT_MS,
-  SESSION_INIT_TIMEOUT_MS,
-  SIGTERM_GRACE_MS,
-  STDERR_TAIL_CHARS,
-  buildAgyLaunchArgs,
-  buildAgyMcpCatalog,
-  buildAgyPromptBlocks,
-  buildAgySendText,
-  escapeLeadingSlash,
-  formatAgyRpcTimeoutError,
-  isAgyMode,
-  isAgyNativeMode,
-  readAgyChildHistory,
-  scanAgyDirectorySkills,
-  type ActiveTurn,
+  AGY_FEATURES, AGY_SLASH_ESCAPE, AgyStartError, CLOSE_GRACE_MS, INTERRUPT_HARD_TIMEOUT_MS,
+  INTERRUPT_TIMEOUT_MS, QUEUE_PREVIEW_LIMIT, REQUEST_TIMEOUT_MS, SESSION_INIT_TIMEOUT_MS,
+  SIGTERM_GRACE_MS, STDERR_TAIL_CHARS, buildAgyLaunchArgs, buildAgyMcpCatalog,
+  buildAgyPromptBlocks, buildAgySendText, escapeLeadingSlash, formatAgyRpcTimeoutError,
+  isAgyMode, isAgyNativeMode, readAgyChildHistory, scanAgyDirectorySkills, type ActiveTurn,
 } from './agy/helpers.js'
 import { AgyInteractionStore } from './agy/interactions.js'
+import { classifyWarning, parseAgyPlanEntries, usageFromResult } from './agy/protocol.js'
 import {
-  classifyWarning,
-  parseAgyPlanEntries,
-  usageFromResult,
-} from './agy/protocol.js'
-import {
-  editAgyQueue,
-  finishAgyTurn,
-  handleAgyNotification,
-  initializeAgySession,
-  switchAgyModel,
+  editAgyQueue, finishAgyTurn, handleAgyNotification, initializeAgySession, switchAgyModel,
   type AgySessionOpsHost,
 } from './agy/sessionOps.js'
 import { AgyToolTracker } from './agy/tools.js'
@@ -57,11 +33,7 @@ import { isRecord } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
 import { appendTail, cleanupExitedProcessGroup, terminateChildProcess, waitForExit } from './shared/process.js'
 import {
-  applyExtraPathDirs,
-  collectSecretValues,
-  createRedactedEventEmitter,
-  redactSecrets,
-  redactToolDetail,
+  applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets, redactToolDetail,
 } from './shared/redactor.js'
 import { TransientTurnRetryBudget, type TransientTurnRetryBudgetOptions } from './shared/transientTurnRetry.js'
 
@@ -72,6 +44,7 @@ export interface AgyAdapterOptions {
   requestTimeoutMs?: number
   sessionInitTimeoutMs?: number
   interruptTimeoutMs?: number
+  interruptHardTimeoutMs?: number
   retryDelaysMs?: readonly number[]
   turnRetryDelaysMs?: readonly number[]
   turnRetryBudget?: TransientTurnRetryBudgetOptions
@@ -86,6 +59,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private readonly rpc: NdjsonRpcTransport
   private readonly sessionInitTimeoutMs: number
   private readonly interruptTimeoutMs: number
+  private readonly interruptHardTimeoutMs: number
   private readonly tools: AgyToolTracker
   private readonly wakeup: AgyWakeupController
   private readonly interactions = new AgyInteractionStore({
@@ -152,6 +126,9 @@ class AgyEngineAdapter implements EngineAdapter {
     )
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? SESSION_INIT_TIMEOUT_MS
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? INTERRUPT_TIMEOUT_MS
+    this.interruptHardTimeoutMs =
+      options.interruptHardTimeoutMs ??
+      (options.interruptTimeoutMs !== undefined ? options.interruptTimeoutMs * 2 : INTERRUPT_HARD_TIMEOUT_MS)
     this.tools = new AgyToolTracker(options.subagentPollMs)
     this.wakeup = new AgyWakeupController(options.wakeupIdleMs)
     this.turnRetryBudget = new TransientTurnRetryBudget(options.turnRetryBudget)
@@ -293,6 +270,16 @@ class AgyEngineAdapter implements EngineAdapter {
 
   async childHistory(req: { childRef: string; cursor?: string }): Promise<ChatChildHistoryResponse> { return readAgyChildHistory(req) }
 
+  async stopTask(req: { toolId: string; childRef?: string }): Promise<boolean> {
+    if (this.closed || this.exitEmitted) return false
+    return this.tools.stopTrackedTask(req, {
+      sessionId: this.sessionId,
+      redact: text => this.redact(text),
+      redactDetail: detail => redactToolDetail(detail, text => this.redact(text)),
+      emit: event => this.redactionGuard.emit(event),
+    })
+  }
+
   close(): Promise<void> {
     if (this.closePromise !== null) return this.closePromise
     this.closed = true
@@ -346,13 +333,29 @@ class AgyEngineAdapter implements EngineAdapter {
 
   private armInterruptTimer(turn: ActiveTurn, promptGen: number): void {
     this.clearInterruptTimer()
+    const isStale = (): boolean =>
+      this.closed || this.exitEmitted || this.active !== turn || turn.promptGen !== promptGen
     this.interruptTimer = setTimeout(() => {
       this.interruptTimer = null
-      if (this.closed || this.exitEmitted || this.active !== turn || turn.promptGen !== promptGen) return
-      this.interruptingForSend = false
-      this.autoDrainPaused = true
-      this.finishTurn(turn, promptGen, { stopReason: 'cancelled' }, undefined)
-      void this.close()
+      if (isStale()) return
+      if (this.sessionId !== undefined) {
+        this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })
+      }
+      this.redactionGuard.emit({
+        type: 'notice',
+        level: 'info',
+        code: 'agy_interrupt_waiting',
+        message: '正在等待 Antigravity 清理当前轮次与后台子代理，若继续无响应将回收进程…',
+      })
+      this.interruptTimer = setTimeout(() => {
+        this.interruptTimer = null
+        if (isStale()) return
+        this.interruptingForSend = false
+        this.autoDrainPaused = true
+        this.finishTurn(turn, promptGen, { stopReason: 'cancelled' }, undefined)
+        void this.close()
+      }, this.interruptHardTimeoutMs)
+      this.interruptTimer.unref?.()
     }, this.interruptTimeoutMs)
     this.interruptTimer.unref?.()
   }
