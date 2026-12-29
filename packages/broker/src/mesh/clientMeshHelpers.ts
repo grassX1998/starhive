@@ -15,11 +15,13 @@ import type { Logger } from '../log.js'
 import {
   BrokerAutoUpdateController,
   BrokerDirectReleaseService,
+  createReleaseRetentionScheduler,
   WORKSPACE_AUTO_UPDATE_KEY,
   WORKSPACE_RELEASE_PROXY_SECRET,
   WORKSPACE_RELEASE_SOURCE_KEY,
   WORKSPACE_RELEASE_TOKEN_SECRET,
   type PeerAutoUpdateTransport,
+  type ReleaseRetentionScheduler,
 } from '../releases/index.js'
 import type { BrokerClientOptions } from '../rpc/clientTypes.js'
 import type { Updater } from '../updater.js'
@@ -84,6 +86,7 @@ export interface BrokerZeroHubServices {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
   autoUpdater: BrokerAutoUpdateController | null
+  releaseRetention: ReleaseRetentionScheduler | null
 }
 
 /** 按配置创建 Zero-Hub AgentConfig 同步服务、直连 GitHub Releases 服务与自动更新编排器。 */
@@ -183,17 +186,33 @@ export function createBrokerZeroHubServices(input: {
       },
     })
   }
-  return { workspaceAgentConfig, directReleases, autoUpdater }
+  const releaseRetention =
+    input.root !== null
+      ? createReleaseRetentionScheduler({
+          root: input.root,
+          isUpdating: () => input.updater?.isUpdating() ?? false,
+          logger: input.logger,
+        })
+      : null
+  return { workspaceAgentConfig, directReleases, autoUpdater, releaseRetention }
+}
+
+/** Broker 首次就绪后触发的节点后台维护任务（自动更新评估与延迟 releases 保留清理）。 */
+export function onBrokerZeroHubReady(zh: BrokerZeroHubServices): void {
+  zh.autoUpdater?.scheduleEvaluate('startup')
+  zh.releaseRetention?.schedule()
 }
 
 export function stopBrokerZeroHubServices(input: {
   workspaceAgentConfig: WorkspaceAgentConfigService | null
   directReleases: BrokerDirectReleaseService | null
   autoUpdater: BrokerAutoUpdateController | null
+  releaseRetention?: ReleaseRetentionScheduler | null
 }): void {
   input.workspaceAgentConfig?.stopAutoSync()
   input.autoUpdater?.close()
   input.directReleases?.stop()
+  input.releaseRetention?.stop()
 }
 
 /** 按配置或自动探测初始化 Broker 侧 `tailnet-admin` 能力服务。 */
