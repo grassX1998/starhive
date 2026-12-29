@@ -6,7 +6,7 @@ import type {
   HostAgentSendOutcome,
   HostAgentTaskConfirmation,
 } from '@starhive/protocol'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   buildConfirmationReplyContext,
@@ -75,6 +75,14 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null)
   const [busyDecisionKey, setBusyDecisionKey] = useState<string | null>(null)
+  const activeScopeKeyRef = useRef(session.scopeKey)
+  activeScopeKeyRef.current = session.scopeKey
+
+  useEffect(() => {
+    setConfirmBusy(false)
+    setConfirmingItemId(null)
+    setBusyDecisionKey(null)
+  }, [session.scopeKey])
 
   const queuedConfirmations = useQueuedConfirmations(session.queue, session.scopeKey, isRunning)
   const canQueueSend = online && canWrite && adaptedConn !== null && (!isRunning || session.queueSupported)
@@ -102,6 +110,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   const handleApproveDecision = useCallback(
     async (item: HostAgentPendingDecision, decision: ChatApprovalDecision): Promise<void> => {
       if (connection === null || !online || !canWrite || busyDecisionKey !== null) return
+      const originScopeKey = activeScopeKeyRef.current
       const key = `${item.chatId}:${item.requestId}`
       setBusyDecisionKey(key)
       try {
@@ -111,6 +120,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
           item.requestId,
           decision,
         )
+        if (activeScopeKeyRef.current !== originScopeKey) return
         bridge.haptic(decision === 'reject' ? 'warning' : 'success')
         onToast(
           decision === 'once'
@@ -121,9 +131,13 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         )
         await session.reloadAll()
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '审批提交失败')
+        if (activeScopeKeyRef.current === originScopeKey) {
+          onToast(err instanceof Error ? err.message : '审批提交失败')
+        }
       } finally {
-        setBusyDecisionKey(prev => (prev === key ? null : prev))
+        if (activeScopeKeyRef.current === originScopeKey) {
+          setBusyDecisionKey(prev => (prev === key ? null : prev))
+        }
       }
     },
     [bridge, busyDecisionKey, canWrite, connection, hostDeviceId, onToast, online, session],
@@ -132,19 +146,25 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   const handleAnswerDecision = useCallback(
     async (item: HostAgentPendingDecision, answers: Record<string, string[]>): Promise<void> => {
       if (connection === null || !online || !canWrite || busyDecisionKey !== null) return
+      const originScopeKey = activeScopeKeyRef.current
       const key = `${item.chatId}:${item.requestId}`
       setBusyDecisionKey(key)
       try {
         await connection.chatAnswer(item.deviceId ?? hostDeviceId, item.chatId, item.requestId, {
           answers,
         })
+        if (activeScopeKeyRef.current !== originScopeKey) return
         bridge.haptic('success')
         onToast('已提交回答')
         await session.reloadAll()
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '回答提交失败')
+        if (activeScopeKeyRef.current === originScopeKey) {
+          onToast(err instanceof Error ? err.message : '回答提交失败')
+        }
       } finally {
-        setBusyDecisionKey(prev => (prev === key ? null : prev))
+        if (activeScopeKeyRef.current === originScopeKey) {
+          setBusyDecisionKey(prev => (prev === key ? null : prev))
+        }
       }
     },
     [bridge, busyDecisionKey, canWrite, connection, hostDeviceId, onToast, online, session],
@@ -153,19 +173,25 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
   const handleCancelDecision = useCallback(
     async (item: HostAgentPendingDecision): Promise<void> => {
       if (connection === null || !online || !canWrite || busyDecisionKey !== null) return
+      const originScopeKey = activeScopeKeyRef.current
       const key = `${item.chatId}:${item.requestId}`
       setBusyDecisionKey(key)
       try {
         await connection.chatAnswer(item.deviceId ?? hostDeviceId, item.chatId, item.requestId, {
           cancel: true,
         })
+        if (activeScopeKeyRef.current !== originScopeKey) return
         bridge.haptic('light')
         onToast('已跳过提问')
         await session.reloadAll()
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '跳过提问失败')
+        if (activeScopeKeyRef.current === originScopeKey) {
+          onToast(err instanceof Error ? err.message : '跳过提问失败')
+        }
       } finally {
-        setBusyDecisionKey(prev => (prev === key ? null : prev))
+        if (activeScopeKeyRef.current === originScopeKey) {
+          setBusyDecisionKey(prev => (prev === key ? null : prev))
+        }
       }
     },
     [bridge, busyDecisionKey, canWrite, connection, hostDeviceId, onToast, online, session],
@@ -176,6 +202,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       if (!canQueueSend || confirmBusy || queuedConfirmations.queuedIds.has(item.id)) return
       const quick = classifyConfirmationQuickAction(item)
       if (quick.kind !== 'explicit') return
+      const originScopeKey = activeScopeKeyRef.current
       setConfirmBusy(true)
       setConfirmingItemId(item.id)
       pinToBottom()
@@ -189,6 +216,7 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
           buildConfirmationReplyContext(item),
           opts,
         )
+        if (activeScopeKeyRef.current !== originScopeKey) return
         const isQueued = res?.outcome === 'queued'
         if (isQueued && opts !== undefined) {
           queuedConfirmations.markQueued(item.id, opts.clientMessageId)
@@ -199,10 +227,14 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
         )
         if (!isQueued) await session.reloadAll()
       } catch (err) {
-        onToast(err instanceof Error ? err.message : '确认发送失败')
+        if (activeScopeKeyRef.current === originScopeKey) {
+          onToast(err instanceof Error ? err.message : '确认发送失败')
+        }
       } finally {
-        setConfirmBusy(false)
-        setConfirmingItemId(null)
+        if (activeScopeKeyRef.current === originScopeKey) {
+          setConfirmBusy(false)
+          setConfirmingItemId(null)
+        }
       }
     },
     [
@@ -228,10 +260,12 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
       onToast('所选推荐确认均已在排队中')
       return
     }
+    const originScopeKey = activeScopeKeyRef.current
     setConfirmBusy(true)
     try {
       const outcomes: (HostAgentSendOutcome | undefined)[] = []
       for (const { item, action } of targets) {
+        if (activeScopeKeyRef.current !== originScopeKey) return
         const opts = buildQuickQueueSendOptions(session.queueSupported)
         const res = await adaptedConn.hostAgent.send(
           hostDeviceId,
@@ -242,18 +276,23 @@ export function useMobileBotDecisions(params: UseMobileBotDecisionsParams) {
           opts,
         )
         outcomes.push(res?.outcome)
-        if (res?.outcome === 'queued' && opts !== undefined) {
+        if (activeScopeKeyRef.current === originScopeKey && res?.outcome === 'queued' && opts !== undefined) {
           queuedConfirmations.markQueued(item.id, opts.clientMessageId)
         }
       }
+      if (activeScopeKeyRef.current !== originScopeKey) return
       bridge.haptic('success')
       const toastMsg = formatQuickSendBatchToast(outcomes)
       if (toastMsg !== null) onToast(toastMsg)
       if (outcomes.some(o => o !== 'queued')) await session.reloadAll()
     } catch (err) {
-      onToast(err instanceof Error ? err.message : '推荐确认发送失败')
+      if (activeScopeKeyRef.current === originScopeKey) {
+        onToast(err instanceof Error ? err.message : '推荐确认发送失败')
+      }
     } finally {
-      setConfirmBusy(false)
+      if (activeScopeKeyRef.current === originScopeKey) {
+        setConfirmBusy(false)
+      }
     }
   }, [
     adaptedConn,

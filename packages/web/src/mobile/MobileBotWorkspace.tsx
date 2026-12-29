@@ -128,7 +128,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [sending, setSending] = useState(false)
-  const [enterAnim, setEnterAnim] = useState('')
+  const [enterAnim, setEnterAnim] = useState(() => (props.switchDirection === 'up' || props.switchDirection === 'down' ? `m-ws-enter-${props.switchDirection}-a` : ''))
   const enterFlipRef = useRef(false)
   const botIdRef = useRef(botId); botIdRef.current = botId
   const viewportRef = useRef<HTMLDivElement | null>(null)

@@ -377,7 +377,17 @@ export class PersistentCacheStore {
     this.scheduleTask(`host:${scopeKey}`, () => this.writeHostAgentSnapshot(scopeKey, input))
   }
 
+  cancelScheduledHostAgentWrite(scopeKey: string): void {
+    const taskKey = `host:${scopeKey}`
+    const existing = this.pendingTimers.get(taskKey)
+    if (existing !== undefined) {
+      clearTimeout(existing)
+      this.pendingTimers.delete(taskKey)
+    }
+  }
+
   async deleteHostAgentSnapshot(scopeKey: string): Promise<void> {
+    this.cancelScheduledHostAgentWrite(scopeKey)
     const workspaceId = await this.resolveWorkspaceId()
     if (workspaceId === null) return
     const db = await this.openDb()

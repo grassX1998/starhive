@@ -15,7 +15,12 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { getPersistentCache, type PersistedHostAgentSnapshot } from '../../cache'
-import { getAdaptedBotId, readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
+import {
+  deleteCachedHostAgent,
+  getAdaptedBotId,
+  readCachedHostAgent,
+  writeCachedHostAgent,
+} from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
@@ -25,12 +30,15 @@ import {
   appendLiveToolStart,
   applyBoardToSummary,
   applyCancelledTriggers,
+  isHostAgentSummaryOwnedByBot,
   isHostAgentTransientError,
   isHostAgentUnsupportedError,
   markLiveToolEnded,
   mergeEntriesAfterEpoch,
   mergeEntriesBySeq,
   normalizeHostPath,
+  pickHostAgentSessionView,
+  pickOwnedCachedSnapshot,
   resolveRetryFailedTurnMessage,
   sameHostScope,
   scopeKeyOf,
@@ -56,8 +64,11 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const scopeKey = scopeKeyOf(deviceId, scope, resolvedBotId)
 
   const initCached = useRef<ReturnType<typeof readCachedHostAgent> | null>(null)
-  if (initCached.current === null) initCached.current = readCachedHostAgent(connection, scopeKey)
+  if (initCached.current === null) {
+    initCached.current = pickOwnedCachedSnapshot(readCachedHostAgent(connection, scopeKey), resolvedBotId).snapshot
+  }
   const ic = initCached.current
+  const [stateOwnerKey, setStateOwnerKey] = useState<string>(scopeKey)
   const [summary, setSummary] = useState<HostAgentSummary | null>(() => ic?.summary ?? null)
   const [board, setBoard] = useState<HostAgentStateBoard | null>(() => ic?.board ?? null)
   const [models, setModels] = useState<HostAgentModelOption[]>(() => ic?.models ?? [])
@@ -86,7 +97,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const metaLoadedKeyRef = useRef<string | null>(null)
   const initializedKeyRef = useRef<string | null>(null)
   const activeKeyRef = useRef(scopeKey)
-  const stateOwnerKeyRef = useRef(scopeKey)
   const subscribedRef = useRef<{ conn: UiConnection; deviceId: string; hostId: string } | null>(null)
   const hostIdRef = useRef<string | null>(null)
   const turnStateRef = useRef<HostAgentSummary['turnState'] | undefined>(undefined)
@@ -114,11 +124,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   }, [])
 
   activeKeyRef.current = scopeKey
-  hostIdRef.current = summary?.hostId ?? null
-  turnStateRef.current = summary?.turnState
   scopeRef.current = scope
-  entriesRef.current = entries
-  contextStartSeqRef.current = summary?.contextStartSeq ?? 0
+  if (stateOwnerKey === scopeKey) {
+    hostIdRef.current = summary?.hostId ?? null
+    turnStateRef.current = summary?.turnState
+    entriesRef.current = entries
+    contextStartSeqRef.current = summary?.contextStartSeq ?? 0
+  }
 
   const resetStreamUi = useCallback(() => {
     deltaBatcherRef.current?.clear()
@@ -145,10 +157,11 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   useEffect(() => {
     clearTransientRetry()
     transientRetryAttemptRef.current = 0
-    const cached = readCachedHostAgent(connection, scopeKey)
+    const { snapshot: cached, stale } = pickOwnedCachedSnapshot(readCachedHostAgent(connection, scopeKey), resolvedBotId)
+    if (stale) { deleteCachedHostAgent(connection, scopeKey); void getPersistentCache().deleteHostAgentSnapshot(scopeKey) }
     loadSeqRef.current += 1
     metaLoadedKeyRef.current = null; initializedKeyRef.current = null; loadingOlderRef.current = false
-    stateOwnerKeyRef.current = scopeKey
+    setStateOwnerKey(scopeKey)
     setSummary(cached?.summary ?? null); setBoard(cached?.board ?? null); setModels(cached?.models ?? [])
     setEntries(cached?.entries ?? []); entriesRef.current = cached?.entries ?? []
     setHasMore(cached?.hasMore ?? false); setLoadingOlder(false); setLoading(false)
@@ -162,23 +175,28 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     contextStartSeqRef.current = cached?.summary?.contextStartSeq ?? 0
     retryingFailedRef.current = false; setRetryingFailedTurn(false); setRetryFailedTurnError(null)
     setErrorMsg(null); setUnsupported(false)
-    if (cached === undefined && getPersistentCache().isAvailable()) {
-      let cancelled = false
-      const p = getPersistentCache().readHostAgentSnapshot(scopeKey).then(snap => {
-        if (cancelled || snap === null || activeKeyRef.current !== scopeKey || initializedKeyRef.current === scopeKey) return
-        applyHydratedSnapshot(snap)
-      }).finally(() => { if (idbHydratePromiseRef.current === p) idbHydratePromiseRef.current = null })
-      idbHydratePromiseRef.current = p
-      return () => { cancelled = true }
+    if (cached === undefined) {
+      getPersistentCache().cancelScheduledHostAgentWrite(scopeKey)
+      if (getPersistentCache().isAvailable()) {
+        let cancelled = false
+        const p = getPersistentCache().readHostAgentSnapshot(scopeKey).then(snap => {
+          if (cancelled || snap === null || activeKeyRef.current !== scopeKey || initializedKeyRef.current === scopeKey) return
+          if (!isHostAgentSummaryOwnedByBot(snap.summary, resolvedBotId)) { void getPersistentCache().deleteHostAgentSnapshot(scopeKey); return }
+          applyHydratedSnapshot(snap)
+        }).finally(() => { if (idbHydratePromiseRef.current === p) idbHydratePromiseRef.current = null })
+        idbHydratePromiseRef.current = p
+        return () => { cancelled = true }
+      }
     }
     idbHydratePromiseRef.current = null
     return undefined
-  }, [connection, scopeKey, applyHydratedSnapshot, clearTransientRetry])
+  }, [connection, scopeKey, resolvedBotId, applyHydratedSnapshot, clearTransientRetry])
 
-  // 将当前作用域最新快照写入内存 SWR + 防抖 IDB（严格校验 ownerKey 防跨设备/Bot 污染）
+  // 将当前作用域最新快照写入内存 SWR + 防抖 IDB（stateOwnerKey 与 state 同源，杜绝同 commit 跨 Bot 污染）
   useEffect(() => {
-    if (stateOwnerKeyRef.current !== scopeKey) return
+    if (stateOwnerKey !== scopeKey) return
     if (summary === null && entries.length === 0) return
+    if (!isHostAgentSummaryOwnedByBot(summary, resolvedBotId)) return
     writeCachedHostAgent(connection, scopeKey, {
       summary, board, models, entries, hasMore, crons, recentRuns,
       triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
@@ -186,7 +204,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     getPersistentCache().scheduleWriteHostAgentSnapshot(scopeKey, {
       summary, board, crons, recentRuns, models, entries, hasMore,
     })
-  }, [connection, scopeKey, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
+  }, [connection, scopeKey, stateOwnerKey, resolvedBotId, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
   // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅并清理瞬态重试定时器
   useEffect(() => {
@@ -311,11 +329,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     const earliestSeq = entriesRef.current[0]?.seq
     if (earliestSeq === undefined || earliestSeq <= contextStartSeqRef.current + 1) { setHasMore(false); return }
     const reqScope = scopeRef.current; const reqKey = scopeKeyOf(deviceId, reqScope, resolvedBotId)
+    const reqLoadSeq = loadSeqRef.current; const reqStartSeq = contextStartSeqRef.current
     loadingOlderRef.current = true; setLoadingOlder(true)
     try {
       const res = await connection.hostAgent.history(deviceId, reqScope, { beforeSeq: earliestSeq, limit: 30 })
-      if (activeKeyRef.current !== reqKey) return
-      setEntries(prev => mergeEntriesBySeq(prev, res.entries))
+      if (activeKeyRef.current !== reqKey || loadSeqRef.current !== reqLoadSeq || contextStartSeqRef.current !== reqStartSeq) return
+      setEntries(prev => mergeEntriesBySeq(prev, res.entries.filter(item => item.seq > reqStartSeq)))
       setHasMore(res.hasMore && res.entries.length > 0)
     } catch (err) {
       if (activeKeyRef.current === reqKey) onToast(`加载历史消息失败：${err instanceof Error ? err.message : String(err)}`)
@@ -356,9 +375,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       }
       if (ev.type !== 'host-agent-event') return
       if (ev.deviceId !== deviceId) return
+      const expectedHostId = hostIdRef.current ?? resolvedBotId ?? null
       const matches =
-        hostIdRef.current !== null
-          ? ev.hostId === hostIdRef.current
+        expectedHostId !== null
+          ? ev.hostId === expectedHostId
           : sameHostScope(ev.scope, scopeRef.current)
       if (!matches) return
       const payload = ev.event
@@ -439,7 +459,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       }
     })
     return () => { if (triggerMetaTimer !== null) clearTimeout(triggerMetaTimer); unsub() }
-  }, [enabled, connection, deviceId, scopeKey, reloadAll])
+  }, [enabled, connection, deviceId, scopeKey, resolvedBotId, reloadAll])
 
   const runAction = useCallback(
     async (
@@ -474,33 +494,25 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [onToast],
   )
 
-  const loadHistoryAround = useCallback(
-    async (seq: number): Promise<boolean> => {
-      if (!enabled || !connection?.hostAgent || !deviceId) return false
-      if (entriesRef.current.some(item => item.seq === seq)) return true
-      const reqScope = scopeRef.current
-      const reqKey = scopeKeyOf(deviceId, reqScope, resolvedBotId)
-      try {
-        const res = await connection.hostAgent.history(deviceId, reqScope, {
-          aroundSeq: seq,
-          limit: 60,
-        })
-        if (activeKeyRef.current !== reqKey) return false
-        setEntries(prev => mergeEntriesBySeq(prev, res.entries))
-        return res.entries.some(item => item.seq === seq)
-      } catch (err) {
-        if (activeKeyRef.current === reqKey) {
-          onToast(`定位历史消息失败：${err instanceof Error ? err.message : String(err)}`)
-        }
-        return false
-      }
-    },
-    [enabled, connection, deviceId, onToast],
-  )
+  const loadHistoryAround = useCallback(async (seq: number): Promise<boolean> => {
+    if (!enabled || !connection?.hostAgent || !deviceId) return false
+    if (entriesRef.current.some(item => item.seq === seq)) return true
+    const reqScope = scopeRef.current; const reqKey = scopeKeyOf(deviceId, reqScope, resolvedBotId)
+    const reqLoadSeq = loadSeqRef.current; const reqStartSeq = contextStartSeqRef.current
+    try {
+      const res = await connection.hostAgent.history(deviceId, reqScope, { aroundSeq: seq, limit: 60 })
+      if (activeKeyRef.current !== reqKey || loadSeqRef.current !== reqLoadSeq || contextStartSeqRef.current !== reqStartSeq) return false
+      const valid = res.entries.filter(item => item.seq > reqStartSeq)
+      setEntries(prev => mergeEntriesBySeq(prev, valid))
+      return valid.some(item => item.seq === seq)
+    } catch (err) {
+      if (activeKeyRef.current === reqKey) onToast(`定位历史消息失败：${err instanceof Error ? err.message : String(err)}`)
+      return false
+    }
+  }, [enabled, connection, deviceId, resolvedBotId, onToast])
 
   const setProjectMemoryDraft = useCallback((projectPath: string, next: string): void => {
-    const norm = normalizeHostPath(projectPath)
-    setProjectMemories(prev => ({ ...prev, [norm]: next }))
+    setProjectMemories(prev => ({ ...prev, [normalizeHostPath(projectPath)]: next }))
   }, [])
 
   const abortTurn = useCallback(async (): Promise<void> => {
@@ -558,91 +570,73 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     }
   }, [connection, deviceId])
 
-  const dismissConfirmation = useCallback(
-    async (chatId: string, targetDeviceId?: string): Promise<boolean> => {
-      if (!connection?.hostAgent || !deviceId) return false
-      return runAction(async () => {
-        await connection.hostAgent.dismissConfirmation(deviceId, chatId, targetDeviceId)
-        await reloadAll()
-      }, '已标记已阅')
-    },
-    [connection, deviceId, reloadAll, runAction],
-  )
+  const dismissConfirmation = useCallback(async (chatId: string, targetDeviceId?: string): Promise<boolean> => {
+    if (!connection?.hostAgent || !deviceId) return false
+    return runAction(async () => {
+      await connection.hostAgent.dismissConfirmation(deviceId, chatId, targetDeviceId)
+      await reloadAll()
+    }, '已标记已阅')
+  }, [connection, deviceId, reloadAll, runAction])
 
-  const queueEdit = useCallback(
-    async (
-      clientMessageId: string,
-      version: number,
-      op: 'cancel' | 'steer' | 'replace',
-      text?: string,
-    ): Promise<boolean> => {
-      if (!connection?.hostAgent || !deviceId) return false
-      try {
-        // 队列以 broker 推送的 `queue` 事件为准，避免迟到的响应快照覆盖更新的队列状态。
-        await connection.hostAgent.queueEdit(deviceId, {
-          scope: scopeRef.current,
-          clientMessageId,
-          version,
-          op,
-          ...(text !== undefined ? { text } : {}),
-        })
-        return true
-      } catch {
-        onToast(
-          op === 'cancel' ? CHAT_UI.queueCancelFailed : op === 'steer' ? CHAT_UI.queueSteerFailed : CHAT_UI.queueEditFailed,
-        )
-        return false
+  const queueEdit = useCallback(async (
+    clientMessageId: string, version: number, op: 'cancel' | 'steer' | 'replace', text?: string,
+  ): Promise<boolean> => {
+    if (!connection?.hostAgent || !deviceId) return false
+    try {
+      // 队列以 broker 推送的 `queue` 事件为准，避免迟到的响应快照覆盖更新的队列状态。
+      await connection.hostAgent.queueEdit(deviceId, { scope: scopeRef.current, clientMessageId, version, op, ...(text !== undefined ? { text } : {}) })
+      return true
+    } catch {
+      onToast(op === 'cancel' ? CHAT_UI.queueCancelFailed : op === 'steer' ? CHAT_UI.queueSteerFailed : CHAT_UI.queueEditFailed)
+      return false
+    }
+  }, [connection, deviceId, onToast])
+
+  const cancelTriggersBatch = useCallback(async (triggerIds: readonly string[], reason?: string): Promise<boolean> => {
+    if (!connection?.hostAgent?.cancelTrigger || !deviceId || triggerIds.length === 0) return false
+    const toastMsg = triggerIds.length > 1 ? `已取消 ${triggerIds.length} 条触发器` : '已取消触发器'
+    return runAction(async isStillCurrent => {
+      const cancelledIds: string[] = []
+      for (const triggerId of triggerIds) {
+        const res = await connection.hostAgent.cancelTrigger(deviceId, { scope: scopeRef.current, triggerId, ...(reason !== undefined ? { reason } : {}) })
+        cancelledIds.push(...res.cancelledIds)
       }
-    },
-    [connection, deviceId, onToast],
-  )
-
-  const cancelTriggersBatch = useCallback(
-    async (triggerIds: readonly string[], reason?: string): Promise<boolean> => {
-      if (!connection?.hostAgent?.cancelTrigger || !deviceId || triggerIds.length === 0) return false
-      const toastMsg = triggerIds.length > 1 ? `已取消 ${triggerIds.length} 条触发器` : '已取消触发器'
-      return runAction(async isStillCurrent => {
-        const cancelledIds: string[] = []
-        for (const triggerId of triggerIds) {
-          const res = await connection.hostAgent.cancelTrigger(deviceId, {
-            scope: scopeRef.current, triggerId, ...(reason !== undefined ? { reason } : {}),
-          })
-          cancelledIds.push(...res.cancelledIds)
-        }
-        if (!isStillCurrent() || cancelledIds.length === 0) return
-        setTriggers(prev => {
-          const next = applyCancelledTriggers(prev, cancelledIds, reason)
-          setBoard(cur => (cur ? { ...cur, activeTriggersCount: countActiveTriggers(next) } : cur))
-          return next
-        })
-      }, toastMsg)
-    },
-    [connection, deviceId, runAction],
-  )
+      if (!isStillCurrent() || cancelledIds.length === 0) return
+      setTriggers(prev => {
+        const next = applyCancelledTriggers(prev, cancelledIds, reason)
+        setBoard(cur => (cur ? { ...cur, activeTriggersCount: countActiveTriggers(next) } : cur))
+        return next
+      })
+    }, toastMsg)
+  }, [connection, deviceId, runAction])
 
   const cancelTrigger = useCallback((triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason), [cancelTriggersBatch])
-  const sw = stateOwnerKeyRef.current !== scopeKey
-  const swr = sw ? readCachedHostAgent(connection, scopeKey) : undefined
-  const effTriggers = sw ? (swr?.triggers ?? []) : triggers; const effBoard = sw ? (swr?.board ?? null) : board
+  const sw = stateOwnerKey !== scopeKey
+  const swr = sw ? pickOwnedCachedSnapshot(readCachedHostAgent(connection, scopeKey), resolvedBotId).snapshot : undefined
+  const view = pickHostAgentSessionView(sw, swr, {
+    summary, board, models, entries, hasMore, crons, recentRuns,
+    triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
+  })
   const effTriggersLoaded = sw ? swr?.triggers !== undefined : triggersLoaded
-  const activeTriggersCount = useMemo(() => (effTriggersLoaded ? countActiveTriggers(effTriggers) : (effBoard?.activeTriggersCount ?? 0)), [effTriggersLoaded, effTriggers, effBoard?.activeTriggersCount])
+  const activeTriggersCount = useMemo(
+    () => (effTriggersLoaded ? countActiveTriggers(view.triggers ?? []) : (view.board?.activeTriggersCount ?? 0)),
+    [effTriggersLoaded, view.triggers, view.board?.activeTriggersCount],
+  )
+  const clearError = useCallback(() => setErrorMsg(null), [])
   return {
-    scopeKey, summary: sw ? (swr?.summary ?? null) : summary, setSummary, board: effBoard,
-    models: sw ? (swr?.models ?? []) : models, entries: sw ? (swr?.entries ?? []) : entries,
-    hasMore: sw ? (swr?.hasMore ?? false) : hasMore, loadingOlder: sw ? false : loadingOlder,
-    loadOlderHistory, loadHistoryAround, crons: sw ? (swr?.crons ?? []) : crons, recentRuns: sw ? (swr?.recentRuns ?? []) : recentRuns,
-    triggers: effTriggers, triggerRecentRuns: sw ? (swr?.triggerRecentRuns ?? []) : triggerRecentRuns,
-    triggerTaskMeta: sw ? (swr?.triggerTaskMeta ?? {}) : triggerTaskMeta, activeTriggersCount,
-    cancelTrigger, cancelTriggersBatch, memoryDraft: sw ? (swr?.memoryDraft ?? '') : memoryDraft, setMemoryDraft,
-    projectMemories: sw ? (swr?.projectMemories ?? {}) : projectMemories, setProjectMemoryDraft, dismissConfirmation,
+    scopeKey, summary: view.summary, setSummary, board: view.board, models: view.models, entries: view.entries,
+    hasMore: view.hasMore, loadingOlder: sw ? false : loadingOlder, loadOlderHistory, loadHistoryAround,
+    crons: view.crons, recentRuns: view.recentRuns, triggers: view.triggers ?? [],
+    triggerRecentRuns: view.triggerRecentRuns ?? [], triggerTaskMeta: view.triggerTaskMeta ?? {},
+    activeTriggersCount, cancelTrigger, cancelTriggersBatch, memoryDraft: view.memoryDraft, setMemoryDraft,
+    projectMemories: view.projectMemories, setProjectMemoryDraft, dismissConfirmation,
     streamingText: sw ? '' : streamingText, streamingReasoning: sw ? '' : streamingReasoning,
     retryStatus: sw ? null : retryStatus, liveTools: sw ? [] : liveTools,
-    queue: sw ? (swr?.queue ?? []) : queue, setQueue, queueSupported: sw ? (swr?.queueSupported ?? false) : queueSupported, queueEdit,
+    queue: view.queue ?? [], setQueue, queueSupported: view.queueSupported ?? false, queueEdit,
     loading: sw ? false : loading, busyAction, aborting: sw ? false : aborting, abortTurn,
     clearing: sw ? false : clearing, clearContext, retryingFailedTurn: sw ? false : retryingFailedTurn,
     retryFailedTurnError: sw ? null : retryFailedTurnError, retryFailedTurn,
-    errorMsg: sw ? null : errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
-    unsupported: sw ? false : unsupported, reloadAll, runAction,
+    errorMsg: sw ? null : errorMsg, clearError, unsupported: sw ? false : unsupported, reloadAll, runAction,
   }
 }
 

@@ -122,7 +122,8 @@ export class HostTaskBridge {
 
   async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
-    const key = `${opts?.includeAllBots ? 'all' : (this.deps.botOwnership?.botId ?? 'device')}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
+    const ownerBucket = opts?.includeAllBots ? (this.deps.botOwnership !== undefined ? 'all:summary' : 'all:device') : (this.deps.botOwnership?.botId ?? 'device')
+    const key = `${ownerBucket}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter, opts))
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     const activeTriggersCount = this.deps.countActiveTriggers?.()
@@ -269,8 +270,9 @@ export class HostTaskBridge {
 
     activeTasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
+    const skipBotPrivateState = opts?.includeAllBots === true && this.deps.botOwnership !== undefined
     let allConfirmations: HostAgentTaskConfirmation[] = []
-    if (this.deps.confirmations !== undefined) {
+    if (!skipBotPrivateState && this.deps.confirmations !== undefined) {
       for (const cid of this.deps.getExtraActiveChatIds?.() ?? []) allActiveChatIds.add(cid)
       allConfirmations = this.deps.confirmations.reconcile(
         allActiveChatIds,
@@ -316,7 +318,7 @@ export class HostTaskBridge {
     }
 
     const activeTriggersCount = this.deps.countActiveTriggers?.()
-      const recentAutoArchived = this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
+    const recentAutoArchived = !skipBotPrivateState && this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
     return {
       generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
       pendingTaskConfirmations: filteredConfirmations.slice(0, 200), enabledCronsCount,

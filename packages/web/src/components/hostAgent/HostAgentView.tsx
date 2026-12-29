@@ -11,7 +11,7 @@ import type {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { useHostAgentChatController } from '../../chatCore'
+import { getAdaptedBotId, useHostAgentChatController } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
@@ -87,7 +87,8 @@ function sanitizeImageBucket(raw: string): string {
  * - 待拍板决策与待审提案统一由 `DecisionDeck` 承载，与 Host Agent 运行态完全解耦。
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
-  const viewKey = scopeKeyOf(props.deviceId, props.scope)
+  const resolvedBotId = getAdaptedBotId(props.connection)
+  const viewKey = scopeKeyOf(props.deviceId, props.scope, resolvedBotId)
   const draftKey = props.draftKeyOverride ?? `host:${viewKey}`
 
   const [draftText, setDraftText] = useState(() => readChatDraft(draftKey))

@@ -520,8 +520,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
               <main className="m-workspace-col">
                 {activeBotId !== undefined ? (
-                  <MobileBotWorkspace
-                    bot={activeBot}
+                  <MobileBotWorkspace key={activeBotId} bot={activeBot}
                     botId={activeBotId}
                     switchDirection={botSwitchDirection}
                     allBots={bots}

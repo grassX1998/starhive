@@ -11,13 +11,19 @@ import { useMemo } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
-import { clearAllInMemoryChatCaches } from '../chatCore'
+import {
+  clearAllInMemoryChatCaches,
+  readCachedHostAgent,
+  writeCachedHostAgent,
+} from '../chatCore'
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
 import { useBots } from '../hooks/useBots'
 import { useDeviceChats } from '../hooks/useDeviceChats'
 import { MobileBotsView } from '../mobile/MobileBotsView'
+import { useMobileBotDecisions } from '../mobile/useMobileBotDecisions'
+import { useMobileBotFlows } from '../mobile/useMobileBotTaskActions'
 import { createInMemoryIdbFactory } from '../test/inMemoryIdb'
 import { PersistentCacheStore, setPersistentCacheForTest } from './persistentStore'
 
@@ -284,5 +290,226 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     )
     expect(ideasList).not.toHaveBeenCalled()
     expect(listPages).not.toHaveBeenCalled()
+  })
+
+  it('复用 hook 实例快切 Bot（A→B→C→B）绝不把 A 状态写入 B 的内存 SWR 或 IDB，也不触发 fromSeq 错位混拼', async () => {
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 15 })
+    await store.setActiveWorkspaceId('ws-switch-race')
+    setPersistentCacheForTest(store)
+
+    let releaseBetaFirst = (): void => undefined
+    let betaCalls = 0
+    const { conn, subscribeSpy } = makeMockBotConnection({
+      onSubscribe: async (botId, fromSeq) => {
+        if (botId === 'bot:alpha') {
+          return {
+            summary: makeSummary(botId, 10),
+            entries: [makeEntry(9, 'alpha-9'), makeEntry(10, 'alpha-10')],
+          }
+        }
+        if (botId === 'bot:beta') {
+          betaCalls += 1
+          if (betaCalls === 1) {
+            await new Promise<void>(resolve => { releaseBetaFirst = resolve })
+          }
+          // 若前端被污染而传了 fromSeq=10，beta（lastSeq=3）将返回空增量
+          const entries = fromSeq !== undefined && fromSeq >= 3 ? [] : [makeEntry(1, 'beta-1'), makeEntry(3, 'beta-3')]
+          return { summary: makeSummary(botId, 3), entries }
+        }
+        return { summary: makeSummary(botId, 1), entries: [makeEntry(1, 'gamma-1')] }
+      },
+    })
+
+    const { result, rerender } = renderHook(
+      ({ botId }) => {
+        const adapted = useMemo(() => createBotConnectionAdapter(conn, botId, 'dev-1'), [botId])
+        return useHostAgentSession({
+          enabled: true,
+          connection: adapted,
+          deviceId: 'dev-1',
+          scope: DEVICE_SCOPE,
+          botId,
+          onToast: vi.fn(),
+        })
+      },
+      { initialProps: { botId: 'bot:alpha' } },
+    )
+
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([9, 10]))
+
+    // 切到 bot:beta（其首次 subscribe 挂起）：同 commit 内绝不能把 alpha 写入 beta 缓存桶
+    rerender({ botId: 'bot:beta' })
+    expect(readCachedHostAgent(conn, 'bot:bot:beta')).toBeUndefined()
+    // 等超过 writeDebounceMs（15ms），确认 IDB 中 bot:beta 仍为空（未被 alpha 幽灵定时器写脏）
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(await store.readHostAgentSnapshot('bot:bot:beta')).toBeNull()
+
+    // 在 beta 尚未返回前切到 gamma，再切回 beta
+    rerender({ botId: 'bot:gamma' })
+    await waitFor(() => expect(entryText(result.current.entries[0])).toBe('gamma-1'))
+
+    rerender({ botId: 'bot:beta' })
+    releaseBetaFirst()
+    await waitFor(() => expect(result.current.entries.map(e => entryText(e))).toEqual(['beta-1', 'beta-3']))
+    // 断言对 bot:beta 的每次 subscribe 从未携带 alpha 的 lastSeq=10
+    const betaSubCalls = subscribeSpy.mock.calls.filter(([id]) => id === 'bot:beta')
+    expect(betaSubCalls.length).toBeGreaterThanOrEqual(2)
+    for (const [, fromSeq] of betaSubCalls) {
+      expect(fromSeq).toBeUndefined()
+    }
+  })
+
+  it('历史遗留的跨 Bot 污染 SWR/IDB 快照在打开目标 Bot 时自动丢弃自愈', async () => {
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 10 })
+    await store.setActiveWorkspaceId('ws-self-heal')
+    // 注入一条历史被污染的 IDB 快照：key 是 bot:beta，但 summary.hostId 是 bot:alpha
+    await store.writeHostAgentSnapshot('bot:bot:beta', {
+      summary: makeSummary('bot:alpha', 10),
+      board: null,
+      crons: [],
+      recentRuns: [],
+      models: [],
+      entries: [makeEntry(10, 'stale-alpha-10')],
+      hasMore: false,
+    })
+    setPersistentCacheForTest(store)
+
+    const { conn, subscribeSpy } = makeMockBotConnection({
+      onSubscribe: async (botId, fromSeq) => ({
+        summary: makeSummary(botId, 2),
+        entries: fromSeq === undefined ? [makeEntry(1, 'clean-beta-1'), makeEntry(2, 'clean-beta-2')] : [],
+      }),
+    })
+    // 同时向内存 SWR 注入脏快照
+    writeCachedHostAgent(conn, 'bot:bot:beta', {
+      summary: makeSummary('bot:alpha', 10),
+      board: null,
+      models: [],
+      entries: [makeEntry(10, 'stale-alpha-mem')],
+      hasMore: false,
+      crons: [],
+      recentRuns: [],
+      memoryDraft: '',
+      projectMemories: {},
+      queue: [],
+      queueSupported: false,
+    })
+
+    const adapted = createBotConnectionAdapter(conn, 'bot:beta', 'dev-1')
+    const { result } = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adapted,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:beta',
+        onToast: vi.fn(),
+      }),
+    )
+
+    // 脏快照被拦截：不渲染 stale-alpha，并以 fromSeq=undefined 全量拉回 beta 真实记录
+    expect(result.current.entries).toEqual([])
+    await waitFor(() => expect(result.current.entries.map(e => entryText(e))).toEqual(['clean-beta-1', 'clean-beta-2']))
+    expect(subscribeSpy).toHaveBeenCalledWith('bot:beta', undefined)
+  })
+
+  it('移动端 useMobileBotFlows 与 useMobileBotDecisions 切 Bot 时隔离异步响应与忙碌态', async () => {
+    let resolveFlowsA: (v: { flows: Array<{ id: string }>; recentRuns: [] }) => void = () => undefined
+    let resolveApproveA: () => void = () => undefined
+    const conn = {
+      bot: {
+        listFlows: vi.fn((botId: string) =>
+          botId === 'bot:a'
+            ? new Promise(resolve => { resolveFlowsA = resolve })
+            : Promise.resolve({ flows: [{ id: 'flow-b' }], recentRuns: [] }),
+        ),
+      },
+      approveChat: vi.fn(() => new Promise<void>(resolve => { resolveApproveA = resolve })),
+    } as unknown as UiConnection
+
+    const flowsHook = renderHook(
+      ({ botId }) =>
+        useMobileBotFlows({
+          botId,
+          connection: conn,
+          online: true,
+          runAction: async fn => fn(() => true),
+          onToast: vi.fn(),
+        }),
+      { initialProps: { botId: 'bot:a' } },
+    )
+
+    flowsHook.rerender({ botId: 'bot:b' })
+    await waitFor(() => expect(flowsHook.result.current.flows.map(f => f.id)).toEqual(['flow-b']))
+    // bot:a 的慢响应晚到，不应覆盖 bot:b 的 flows
+    await act(async () => {
+      resolveFlowsA({ flows: [{ id: 'flow-a-stale' }], recentRuns: [] })
+      await Promise.resolve()
+    })
+    expect(flowsHook.result.current.flows.map(f => f.id)).toEqual(['flow-b'])
+
+    // 验证 useMobileBotDecisions 切 Bot 重置 busy 且旧回调不触发新 Bot reloadAll
+    const reloadA = vi.fn(async () => undefined)
+    const reloadB = vi.fn(async () => undefined)
+    const makeSession = (scopeKey: string, reloadAll: () => Promise<void>) =>
+      ({
+        scopeKey,
+        board: null,
+        queue: [],
+        queueSupported: true,
+        reloadAll,
+      }) as unknown as Parameters<typeof useMobileBotDecisions>[0]['session']
+
+    const decHook = renderHook(
+      ({ scopeKey, reloadAll }) =>
+        useMobileBotDecisions({
+          connection: conn,
+          adaptedConn: conn,
+          hostDeviceId: 'dev-1',
+          scope: DEVICE_SCOPE,
+          online: true,
+          canWrite: true,
+          isRunning: false,
+          sending: false,
+          setSending: vi.fn(),
+          session: makeSession(scopeKey, reloadAll),
+          bridge: { haptic: vi.fn() } as unknown as Parameters<typeof useMobileBotDecisions>[0]['bridge'],
+          pinToBottom: vi.fn(),
+          startReply: vi.fn(),
+          setDraft: vi.fn(),
+          openChatPane: vi.fn(),
+          focusComposer: vi.fn(),
+          onToast: vi.fn(),
+        }),
+      { initialProps: { scopeKey: 'bot:bot:a', reloadAll: reloadA } },
+    )
+
+    let approvePromise: Promise<void> | undefined
+    act(() => {
+      approvePromise = decHook.result.current.handleApproveDecision(
+        {
+          chatId: 'c1',
+          requestId: 'r1',
+          kind: 'approval',
+          summary: 'cmd',
+          projectPath: '/p',
+          taskTitle: 't',
+          createdAt: '2026-12-29T00:00:00.000Z',
+        },
+        'once',
+      )
+    })
+    expect(decHook.result.current.busyDecisionKey).toBe('c1:r1')
+
+    decHook.rerender({ scopeKey: 'bot:bot:b', reloadAll: reloadB })
+    expect(decHook.result.current.busyDecisionKey).toBeNull()
+
+    await act(async () => {
+      resolveApproveA()
+      await approvePromise
+    })
+    expect(reloadB).not.toHaveBeenCalled()
   })
 })
