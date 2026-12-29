@@ -7,6 +7,7 @@ import {
   MAX_AGENT_BLOB_CHUNK_BYTES,
   buildImportScanResponse,
   collectSecretRefs,
+  effectiveAgentConfigSchema,
   getAgentPlugin,
   resolveAgyMcpServers,
   systemSkillsFingerprintData,
@@ -139,6 +140,14 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   const revDir = (rev: number): string => join(stateDir, String(rev))
   const engineDir = (rev: number, engine: EngineName): string => join(revDir(rev), engine)
 
+  function parseDiskEffectiveConfig(raw: unknown, rev: number): EffectiveAgentConfig | null {
+    const parsed = effectiveAgentConfigSchema.safeParse(raw)
+    if (parsed.success) return parsed.data
+    const summary = parsed.error.issues.slice(0, 3).map(i => `${i.path.join('.') || '<root>'}: ${i.message}`).join('; ')
+    logger.warn(`ignoring invalid cached agent config rev ${rev}: ${summary}`)
+    return null
+  }
+
   async function load(): Promise<void> {
     if (loaded) return
     loaded = true
@@ -147,11 +156,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       if (!REV_PATTERN.test(pointer)) return
       const rev = Number.parseInt(pointer, 10)
       if (!Number.isSafeInteger(rev) || rev < 0) return
-      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
-        config?: EffectiveAgentConfig
-      }
+      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as { config?: unknown } | null
+      const config = parseDiskEffectiveConfig(meta?.config, rev)
+      if (config === null) return
       currentRev = rev
-      currentConfig = meta.config ?? null
+      currentConfig = config
       currentFingerprint = await readFingerprint(rev)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -342,10 +351,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   async function readRevConfig(rev: number): Promise<EffectiveAgentConfig | null> {
     try {
-      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as {
-        config?: EffectiveAgentConfig
-      }
-      return meta.config ?? null
+      const meta = JSON.parse(await readFile(join(revDir(rev), META_FILE), 'utf8')) as { config?: unknown } | null
+      return parseDiskEffectiveConfig(meta?.config, rev)
     } catch {
       return null
     }

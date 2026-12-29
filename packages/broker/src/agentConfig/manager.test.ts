@@ -583,6 +583,78 @@ describe('system engine runtime (agy, A5)', () => {
     })
   })
 
+  it('旧 Schema 历史 rev（缺少 engines.agy）被自动忽略并回落到当前有效 rev', async () => {
+    const root = await tempDir()
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+      system: fakeSystem(),
+    })
+    await manager.apply({
+      deliveryId: 'd110',
+      config: agyConfig(110, { instructions: { text: 'v110 instructions' }, mcp: [] }),
+      secrets: {},
+    })
+
+    // 模拟升级前存量 rev 109：engines 不含 agy，仅在旧 systemEngines.agy 中存在
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const resolved = await manager.resolve('agy', { configRev: 109 })
+    expect('unavailable' in resolved).toBe(false)
+    if (!('unavailable' in resolved)) {
+      expect(resolved.configRev).toBe(110)
+      expect(resolved.configDir).toBe(manager.configDirFor(110, 'agy'))
+      expect(resolved.instructions).toContain('v110 instructions')
+    }
+  })
+
+  it('current 指向旧 Schema 或损坏 meta.json 时 load 安全忽略不抛错', async () => {
+    const root = await tempDir()
+    const legacy109Dir = join(root, 'state', 'agent-config', '109')
+    await mkdir(legacy109Dir, { recursive: true })
+    await writeFile(join(root, 'state', 'agent-config', 'current'), '109\n')
+    const legacyConfig = {
+      ...makeConfig(109),
+      engines: {
+        codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+      },
+      systemEngines: { agy: { enabled: true } },
+    }
+    await writeFile(join(legacy109Dir, 'meta.json'), `${JSON.stringify({ config: legacyConfig }, null, 2)}\n`)
+
+    const { manager } = makeManager({
+      root,
+      engines: fakeEngines({
+        agy: { status: 'ready', activeVersion: '1.5.18' },
+        codex: { status: 'ready', activeVersion: '0.1.0' },
+      }),
+      system: fakeSystem(),
+    })
+
+    const agyRuntime = await manager.resolve('agy')
+    expect('unavailable' in agyRuntime).toBe(false)
+    if (!('unavailable' in agyRuntime)) {
+      expect(agyRuntime.configRev).toBe(0)
+      expect(agyRuntime.mcpServers).toEqual([])
+    }
+    expect(manager.currentRev()).toBeNull()
+    expect(manager.currentConfig()).toBeNull()
+
+    const codexRuntime = await manager.resolve('codex')
+    expect('unavailable' in codexRuntime && codexRuntime.unavailable.reason).toBe('no-config')
+  })
+
   it('resolve 透传 system probe 刷新到的 extraPathDirs 给引擎子进程启动', async () => {
     const root = await tempDir()
     const extraDirs = ['C:\\Users\\demo\\AppData\\Roaming\\npm', 'C:\\Program Files\\nodejs']
