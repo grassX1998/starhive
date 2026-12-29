@@ -647,4 +647,58 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     hub.close()
   })
+
+  it('pushes authoritative active bots.changed on devices.subscribe and resume only for bot.v1 clients', async () => {
+    const activeBot = {
+      id: 'bot:scn_mind_journal',
+      kind: 'scenario' as const,
+      name: '灵感随记',
+      avatar: '📓',
+      description: '',
+      personaPrompt: '',
+      hostDeviceId: 'dev-1',
+      attentionPolicy: { notifyMinSeverity: 'high' as const, autoHandleRoutine: true },
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+    const archivedBot = {
+      ...activeBot,
+      id: 'bot:scn_archived',
+      name: '已归档',
+      archived: true,
+    }
+    const hub = new MeshUiHub({
+      router: makeRouter(),
+      listBots: () => [activeBot, archivedBot],
+      logger: silentLogger,
+      pingIntervalMs: 0,
+    })
+
+    const wsBot = new FakeWebSocket()
+    const wsLegacy = new FakeWebSocket()
+    hub.attach(wsBot as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'])
+    hub.attach(wsLegacy as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    for (const [id, op] of [
+      ['sub-1', 'devices.subscribe'],
+      ['res-1', 'resume'],
+    ] as const) {
+      wsBot.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
+      wsLegacy.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
+    }
+    await new Promise(resolve => setImmediate(resolve))
+
+    const botEvents = wsBot.sent.filter(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'bots.changed',
+    ) as Array<{ body: { bots: Array<{ id: string }> } }>
+    expect(botEvents).toHaveLength(2)
+    expect(botEvents[0]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
+    expect(botEvents[1]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
+
+    const legacyBotEvents = wsLegacy.sent.filter(
+      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'bots.changed',
+    )
+    expect(legacyBotEvents).toHaveLength(0)
+    hub.close()
+  })
 })

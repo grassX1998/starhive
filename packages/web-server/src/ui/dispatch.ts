@@ -63,6 +63,11 @@ function assertUiWriteAllowed(conn: UiConnection, op: string): void {
   }
 }
 
+/** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，向已协商 `bot.v1` 的连接补推权威 Bot 列表。 */
+export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], conn: UiConnection): boolean {
+  return (op === 'devices.subscribe' || op === 'resume') && hasBotV1(conn.features)
+}
+
 export async function dispatchUiRequest(
   ctx: UiDispatchContext,
   conn: UiConnection,

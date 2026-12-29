@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
+  WORKSPACE_BOTS_REGISTRY_KEY,
   workspaceSnapshotSchema,
   type ClientMode,
   type DesktopPairingState,
@@ -235,11 +236,17 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       },
       getPeerFeatures: peerId => nextPool.getPeerFeatures(peerId),
     })
+    const botRegistry = new WorkspaceBotRegistryService(rt)
     rt.addListeners({
       onDirectoryChanged: doc => {
         nextPool.syncDirectory(doc)
         for (const summary of router.listSummaries()) {
           uiHub.deviceStatus(summary)
+        }
+      },
+      onStateChanged: delta => {
+        if (delta.ns2?.some(entry => entry.data.key === WORKSPACE_BOTS_REGISTRY_KEY) === true) {
+          uiHub.botsChanged({ bots: botRegistry.listBots({ includeArchived: false }) })
         }
       },
       onDeviceRevoked: deviceId => {
@@ -283,6 +290,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     nextPool.setActive(true)
     rt.startBackgroundSync()
     clientMode = 'paired'
+    uiHub.botsChanged({ bots: botRegistry.listBots({ includeArchived: false }) })
   }
 
   if (options.initialIdentity !== undefined) {
