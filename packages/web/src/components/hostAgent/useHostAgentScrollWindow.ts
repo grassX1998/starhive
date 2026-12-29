@@ -5,14 +5,24 @@ const STICKY_BOTTOM_THRESHOLD_PX = 48
 const LOAD_OLDER_TOP_THRESHOLD_PX = 140
 const MAX_SCROLL_MEMORY_ENTRIES = 32
 const ANCHOR_STABILIZE_WINDOW_MS = 400
+const USER_SCROLL_INERTIA_MS = 800
+const SCROLL_UP_EPSILON_PX = 2
 
 export type HostAgentScrollMemory =
   | { mode: 'bottom'; lastSeenSeq: number }
   | { mode: 'anchor'; anchorSeq: number; offsetTop: number; lastSeenSeq: number }
 
+type ScrollWindowMode = 'pinned' | 'restoring-anchor' | 'reading-history'
+
 const scrollMemoryMap = new Map<string, HostAgentScrollMemory>()
 
-function readScrollMemory(viewKey: string): HostAgentScrollMemory | undefined {
+/** 纯读取（无副作用），可在 React render 阶段安全调用。 */
+function peekScrollMemory(viewKey: string): HostAgentScrollMemory | undefined {
+  return scrollMemoryMap.get(viewKey)
+}
+
+/** 读取并刷新 LRU 顺序，仅在 effect 阶段调用。 */
+function touchScrollMemory(viewKey: string): HostAgentScrollMemory | undefined {
   const existing = scrollMemoryMap.get(viewKey)
   if (existing === undefined) return undefined
   scrollMemoryMap.delete(viewKey)
@@ -96,11 +106,12 @@ export interface UseHostAgentScrollWindowParams {
 }
 
 /**
- * Host Agent 消息流滚动窗口（方案 A 混合智能模式）：
- * - 按 `viewKey` 内存 LRU 记忆阅读位置（底部粘底 vs 历史 `entry.seq` 逻辑锚点），无 `key` 复用切换零串态；
- * - 切入或冷启动首包到达时在 `useLayoutEffect` 同步完成定位，消除首帧旧像素残留；
- * - 监听外层视口与内层 `.cmessages` 内容高度变化，覆盖 `.m-cv-item` 展开与异步图片/卡片撑高；
- * - 程序化滚动回声过滤与用户手势即时接管，绝不与用户抢滚动条。
+ * Host Agent 消息流滚动窗口（显式 3 态状态机 + 用户滚动意图门禁）：
+ * - 单一真相源状态机：`pinned` / `restoring-anchor` / `reading-history`；
+ * - 核心不变量：`pinned` 只能由真实向上滚动打破，任何 `.m-cv-item` 排版、卡片/图片异步撑高、
+ *   软键盘重排或 SWR → WS 分阶段回填绝不解除 `pinned`、绝不写入脏历史锚点；
+ * - 按 `viewKey` 内存 LRU 记忆阅读位置（底部粘底 vs 历史 `entry.seq` 逻辑锚点），
+ *   同时兼容移动端 `key={activeBotId}` 重挂载与桌面端复用切换。
  */
 export function useHostAgentScrollWindow({
   viewKey,
@@ -115,8 +126,10 @@ export function useHostAgentScrollWindow({
   const listRef = useRef<HTMLDivElement>(null)
   const olderSentinelRef = useRef<HTMLDivElement>(null)
 
-  const initialMemory = readScrollMemory(viewKey)
-  const pinnedRef = useRef(initialMemory?.mode !== 'anchor')
+  const initialMemory = peekScrollMemory(viewKey)
+  const modeRef = useRef<ScrollWindowMode>(
+    initialMemory?.mode === 'anchor' ? 'restoring-anchor' : 'pinned',
+  )
   const prevViewKeyRef = useRef<string | null>(null)
   const viewKeyRef = useRef(viewKey)
   viewKeyRef.current = viewKey
@@ -147,26 +160,51 @@ export function useHostAgentScrollWindow({
   const programmaticTargetTopRef = useRef(0)
   const programmaticGenRef = useRef(0)
 
+  const touchActiveRef = useRef(false)
+  const pointerActiveRef = useRef(false)
+  const userIntentUntilRef = useRef(0)
+  const observedMetricsRef = useRef<{ scrollTop: number; scrollHeight: number; clientHeight: number } | null>(null)
+
   const [showJumpBottom, setShowJumpBottom] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
 
   const restoreAnchorSeq = initialMemory?.mode === 'anchor' ? initialMemory.anchorSeq : null
 
-  const markProgrammaticScroll = useCallback((node: HTMLElement): void => {
-    programmaticGuardRef.current = true
-    programmaticTargetTopRef.current = node.scrollTop
-    const gen = ++programmaticGenRef.current
-    const release = (): void => {
-      if (programmaticGenRef.current === gen) {
-        programmaticGuardRef.current = false
-      }
-    }
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(release)
-    } else {
-      queueMicrotask(release)
+  const hasActiveUserIntent = useCallback((): boolean => {
+    return (
+      touchActiveRef.current ||
+      pointerActiveRef.current ||
+      Date.now() <= userIntentUntilRef.current
+    )
+  }, [])
+
+  const recordObservedMetrics = useCallback((node: HTMLElement): void => {
+    observedMetricsRef.current = {
+      scrollTop: node.scrollTop,
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
     }
   }, [])
+
+  const markProgrammaticScroll = useCallback(
+    (node: HTMLElement): void => {
+      programmaticGuardRef.current = true
+      programmaticTargetTopRef.current = node.scrollTop
+      recordObservedMetrics(node)
+      const gen = ++programmaticGenRef.current
+      const release = (): void => {
+        if (programmaticGenRef.current === gen) {
+          programmaticGuardRef.current = false
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(release)
+      } else {
+        queueMicrotask(release)
+      }
+    },
+    [recordObservedMetrics],
+  )
 
   const applyProgrammaticScroll = useCallback(
     (node: HTMLElement, targetTop: number): void => {
@@ -182,7 +220,7 @@ export function useHostAgentScrollWindow({
       requestAnimationFrame(() => {
         if (
           listRef.current !== node ||
-          !pinnedRef.current ||
+          modeRef.current !== 'pinned' ||
           pendingRestoreRef.current !== null ||
           prependAnchorRef.current !== null
         ) {
@@ -190,13 +228,28 @@ export function useHostAgentScrollWindow({
         }
         if (node.scrollHeight - node.scrollTop - node.clientHeight > 2) {
           applyProgrammaticScroll(node, node.scrollHeight)
+        } else {
+          recordObservedMetrics(node)
         }
         if (framesLeft > 1) {
           scheduleBottomSettle(node, framesLeft - 1)
         }
       })
     },
-    [applyProgrammaticScroll],
+    [applyProgrammaticScroll, recordObservedMetrics],
+  )
+
+  const enterPinnedMode = useCallback(
+    (key: string, seenSeq: number): void => {
+      modeRef.current = 'pinned'
+      activeAnchorRef.current = null
+      anchorStabilizeUntilRef.current = 0
+      lastSeenSeqRef.current = seenSeq
+      writeScrollMemory(key, { mode: 'bottom', lastSeenSeq: seenSeq })
+      setShowJumpBottom(false)
+      setUnreadCount(0)
+    },
+    [],
   )
 
   const restoreForTarget = useCallback(
@@ -210,8 +263,8 @@ export function useHostAgentScrollWindow({
       if (target?.mode === 'anchor') {
         const located = scrollToAnchorElement(node, target.anchorSeq, target.offsetTop)
         if (located) {
+          modeRef.current = 'restoring-anchor'
           markProgrammaticScroll(node)
-          pinnedRef.current = false
           activeAnchorRef.current = {
             anchorSeq: target.anchorSeq,
             offsetTop: target.offsetTop,
@@ -225,17 +278,11 @@ export function useHostAgentScrollWindow({
           return
         }
       }
-      pinnedRef.current = true
-      activeAnchorRef.current = null
-      anchorStabilizeUntilRef.current = 0
-      lastSeenSeqRef.current = curLastSeq
-      writeScrollMemory(key, { mode: 'bottom', lastSeenSeq: curLastSeq })
+      enterPinnedMode(key, curLastSeq)
       applyProgrammaticScroll(node, node.scrollHeight)
       scheduleBottomSettle(node)
-      setShowJumpBottom(false)
-      setUnreadCount(0)
     },
-    [applyProgrammaticScroll, markProgrammaticScroll, scheduleBottomSettle],
+    [applyProgrammaticScroll, enterPinnedMode, markProgrammaticScroll, scheduleBottomSettle],
   )
 
   const triggerLoadOlder = useCallback((): void => {
@@ -267,15 +314,20 @@ export function useHostAgentScrollWindow({
       loadingOlderRef.current = false
       activeAnchorRef.current = null
       anchorStabilizeUntilRef.current = 0
+      touchActiveRef.current = false
+      pointerActiveRef.current = false
+      userIntentUntilRef.current = 0
+      observedMetricsRef.current = null
 
-      const target = readScrollMemory(viewKey)
+      const target = touchScrollMemory(viewKey)
       if (entries.length === 0) {
         pendingRestoreRef.current = target ?? { mode: 'bottom', lastSeenSeq: 0 }
-        pinnedRef.current = target?.mode !== 'anchor'
+        modeRef.current = target?.mode === 'anchor' ? 'restoring-anchor' : 'pinned'
         lastSeenSeqRef.current = target?.lastSeenSeq ?? 0
         setShowJumpBottom(false)
         setUnreadCount(0)
         if (node.scrollTop !== 0) applyProgrammaticScroll(node, 0)
+        else recordObservedMetrics(node)
         return
       }
 
@@ -286,13 +338,8 @@ export function useHostAgentScrollWindow({
 
     if (entries.length === 0) {
       if (pendingRestoreRef.current === null) {
-        pinnedRef.current = true
-        activeAnchorRef.current = null
-        anchorStabilizeUntilRef.current = 0
-        lastSeenSeqRef.current = 0
-        writeScrollMemory(viewKey, { mode: 'bottom', lastSeenSeq: 0 })
-        setShowJumpBottom(false)
-        setUnreadCount(0)
+        enterPinnedMode(viewKey, 0)
+        recordObservedMetrics(node)
       }
       return
     }
@@ -312,13 +359,14 @@ export function useHostAgentScrollWindow({
       const delta = node.scrollHeight - anchor.scrollHeight
       if (delta > 0) {
         applyProgrammaticScroll(node, anchor.scrollTop + delta)
+      } else {
+        recordObservedMetrics(node)
       }
       return
     }
 
-    if (pinnedRef.current) {
-      lastSeenSeqRef.current = lastSeq
-      writeScrollMemory(viewKey, { mode: 'bottom', lastSeenSeq: lastSeq })
+    if (modeRef.current === 'pinned') {
+      enterPinnedMode(viewKey, lastSeq)
       applyProgrammaticScroll(node, node.scrollHeight)
       scheduleBottomSettle(node)
       return
@@ -337,30 +385,40 @@ export function useHostAgentScrollWindow({
     lastSeq,
     loadingOlder,
     applyProgrammaticScroll,
+    enterPinnedMode,
+    recordObservedMetrics,
     restoreForTarget,
     scheduleBottomSettle,
   ])
 
-  // 监听外层视口与内层 `.cmessages` 高度变化（软键盘、composer 增高、.m-cv-item 展开、图片/卡片回填）
+  // 监听外层视口与内层 `.cmessages` 高度变化 + 用户滚动意图门禁
   useEffect(() => {
     const node = listRef.current
-    if (node === null || typeof ResizeObserver === 'undefined') return
+    if (node === null) return
 
     const onResize = (): void => {
       if (pendingRestoreRef.current !== null || prependAnchorRef.current !== null) return
-      if (pinnedRef.current) {
+      if (modeRef.current === 'pinned') {
         applyProgrammaticScroll(node, node.scrollHeight)
         scheduleBottomSettle(node)
         return
       }
       const activeAnchor = activeAnchorRef.current
-      if (activeAnchor !== null && Date.now() <= anchorStabilizeUntilRef.current) {
+      if (
+        modeRef.current === 'restoring-anchor' &&
+        activeAnchor !== null &&
+        Date.now() <= anchorStabilizeUntilRef.current
+      ) {
         if (scrollToAnchorElement(node, activeAnchor.anchorSeq, activeAnchor.offsetTop)) {
           markProgrammaticScroll(node)
         }
         return
       }
-      // 非恢复稳定期内（如用户上翻历史后 .m-cv-item 展开撑高内容），刷新视口实际可见锚点
+      if (modeRef.current === 'restoring-anchor') {
+        modeRef.current = 'reading-history'
+        anchorStabilizeUntilRef.current = 0
+      }
+      // 非恢复稳定期内（用户阅读历史时 .m-cv-item 展开撑高内容），刷新视口实际可见锚点
       const refreshed = captureTopVisibleAnchor(node)
       if (refreshed !== null) {
         activeAnchorRef.current = refreshed
@@ -371,41 +429,60 @@ export function useHostAgentScrollWindow({
           lastSeenSeq: lastSeenSeqRef.current,
         })
       }
+      recordObservedMetrics(node)
     }
 
-    const resizeObserver = new ResizeObserver(onResize)
-    resizeObserver.observe(node)
-    let observedChild = node.firstElementChild
-    if (observedChild !== null) resizeObserver.observe(observedChild)
+    let resizeObserver: ResizeObserver | null = null
+    let mutationObserver: MutationObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(onResize)
+      resizeObserver.observe(node)
+      let observedChild = node.firstElementChild
+      if (observedChild !== null) resizeObserver.observe(observedChild)
 
-    const mutationObserver =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            const nextChild = node.firstElementChild
-            if (nextChild === observedChild) return
-            if (observedChild !== null) resizeObserver.unobserve(observedChild)
-            observedChild = nextChild
-            if (observedChild !== null) resizeObserver.observe(observedChild)
-          })
-        : null
-    mutationObserver?.observe(node, { childList: true })
+      if (typeof MutationObserver !== 'undefined') {
+        mutationObserver = new MutationObserver(() => {
+          const nextChild = node.firstElementChild
+          if (nextChild === observedChild) return
+          if (observedChild !== null) resizeObserver?.unobserve(observedChild)
+          observedChild = nextChild
+          if (observedChild !== null) resizeObserver?.observe(observedChild)
+        })
+        mutationObserver.observe(node, { childList: true })
+      }
+    }
 
-    const onUserIntent = (): void => {
+    const releaseAnchorStabilize = (): void => {
       programmaticGuardRef.current = false
+      if (modeRef.current === 'restoring-anchor') {
+        modeRef.current = 'reading-history'
+      }
       anchorStabilizeUntilRef.current = 0
     }
-    node.addEventListener('touchstart', onUserIntent, { passive: true })
-    node.addEventListener('wheel', onUserIntent, { passive: true })
-    node.addEventListener('pointerdown', onUserIntent, { passive: true })
+    const onTouchStart = (): void => { touchActiveRef.current = true; userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS; releaseAnchorStabilize() }
+    const onTouchEnd = (): void => { touchActiveRef.current = false; userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS }
+    const onPointerDown = (): void => { pointerActiveRef.current = true; userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS; releaseAnchorStabilize() }
+    const onPointerUp = (): void => { pointerActiveRef.current = false; userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS }
+    const onWheel = (): void => { userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS; releaseAnchorStabilize() }
+    const onKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === 'PageUp' || ev.key === 'ArrowUp' || ev.key === 'Home') {
+        userIntentUntilRef.current = Date.now() + USER_SCROLL_INERTIA_MS
+        releaseAnchorStabilize()
+      }
+    }
+    const listeners: ReadonlyArray<readonly [string, EventListener]> = [
+      ['touchstart', onTouchStart], ['touchend', onTouchEnd], ['touchcancel', onTouchEnd],
+      ['pointerdown', onPointerDown], ['pointerup', onPointerUp], ['pointercancel', onPointerUp],
+      ['wheel', onWheel], ['keydown', onKeyDown as EventListener],
+    ]
+    for (const [evName, handler] of listeners) node.addEventListener(evName, handler, { passive: true })
 
     return () => {
-      resizeObserver.disconnect()
+      resizeObserver?.disconnect()
       mutationObserver?.disconnect()
-      node.removeEventListener('touchstart', onUserIntent)
-      node.removeEventListener('wheel', onUserIntent)
-      node.removeEventListener('pointerdown', onUserIntent)
+      for (const [evName, handler] of listeners) node.removeEventListener(evName, handler)
     }
-  }, [applyProgrammaticScroll, markProgrammaticScroll, scheduleBottomSettle])
+  }, [applyProgrammaticScroll, markProgrammaticScroll, recordObservedMetrics, scheduleBottomSettle])
 
   useEffect(() => {
     const root = listRef.current
@@ -417,7 +494,7 @@ export function useHostAgentScrollWindow({
       items => {
         if (
           items.some(entry => entry.isIntersecting) &&
-          !pinnedRef.current &&
+          modeRef.current === 'reading-history' &&
           pendingRestoreRef.current === null
         ) {
           triggerLoadOlder()
@@ -434,28 +511,55 @@ export function useHostAgentScrollWindow({
     if (node === null) return
     if (pendingRestoreRef.current !== null) return
     if (programmaticGuardRef.current) {
-      if (Math.abs(node.scrollTop - programmaticTargetTopRef.current) <= 2) return
+      if (Math.abs(node.scrollTop - programmaticTargetTopRef.current) <= SCROLL_UP_EPSILON_PX) {
+        recordObservedMetrics(node)
+        return
+      }
       programmaticGuardRef.current = false
     }
 
     const distance = node.scrollHeight - node.scrollTop - node.clientHeight
     const nearBottom = distance <= STICKY_BOTTOM_THRESHOLD_PX
-    pinnedRef.current = nearBottom
 
     if (nearBottom) {
-      activeAnchorRef.current = null
-      anchorStabilizeUntilRef.current = 0
-      lastSeenSeqRef.current = lastSeqRef.current
-      writeScrollMemory(viewKeyRef.current, {
-        mode: 'bottom',
-        lastSeenSeq: lastSeqRef.current,
-      })
-      setUnreadCount(0)
-      setShowJumpBottom(false)
+      enterPinnedMode(viewKeyRef.current, lastSeqRef.current)
+      recordObservedMetrics(node)
       return
     }
 
+    const prev = observedMetricsRef.current
+    const userIntent = hasActiveUserIntent()
+
+    // 核心不变量：pinned 状态下，已有真实可滚动布局时，非用户手势导致的布局/卡片撑高绝不解除 pinned
+    if (modeRef.current === 'pinned' && prev !== null && prev.scrollHeight > prev.clientHeight) {
+      const grew =
+        node.scrollHeight > prev.scrollHeight + 1 || node.clientHeight < prev.clientHeight - 1
+      const didNotMoveUp = node.scrollTop >= prev.scrollTop - SCROLL_UP_EPSILON_PX
+      const minorDriftWithGrowth = grew && Math.abs(node.scrollTop - prev.scrollTop) <= 4
+      if ((grew && didNotMoveUp) || (!userIntent && (didNotMoveUp || minorDriftWithGrowth))) {
+        applyProgrammaticScroll(node, node.scrollHeight)
+        scheduleBottomSettle(node)
+        return
+      }
+    }
+
+    // 锚点恢复稳定期内若无用户意图，继续维持锚点而不被中间重排写脏
+    if (
+      modeRef.current === 'restoring-anchor' &&
+      !userIntent &&
+      Date.now() <= anchorStabilizeUntilRef.current &&
+      activeAnchorRef.current !== null
+    ) {
+      if (scrollToAnchorElement(node, activeAnchorRef.current.anchorSeq, activeAnchorRef.current.offsetTop)) {
+        markProgrammaticScroll(node)
+      }
+      return
+    }
+
+    modeRef.current = 'reading-history'
     anchorStabilizeUntilRef.current = 0
+    recordObservedMetrics(node)
+
     const captured = captureTopVisibleAnchor(node)
     if (captured !== null) {
       activeAnchorRef.current = captured
@@ -480,35 +584,27 @@ export function useHostAgentScrollWindow({
     ) {
       triggerLoadOlder()
     }
-  }, [hasMore, loadingOlder, triggerLoadOlder])
+  }, [
+    applyProgrammaticScroll,
+    enterPinnedMode,
+    hasActiveUserIntent,
+    hasMore,
+    loadingOlder,
+    markProgrammaticScroll,
+    recordObservedMetrics,
+    scheduleBottomSettle,
+    triggerLoadOlder,
+  ])
 
   const jumpToBottom = useCallback((): void => {
     const node = listRef.current
-    pinnedRef.current = true
-    activeAnchorRef.current = null
-    anchorStabilizeUntilRef.current = 0
-    lastSeenSeqRef.current = lastSeqRef.current
-    writeScrollMemory(viewKeyRef.current, {
-      mode: 'bottom',
-      lastSeenSeq: lastSeqRef.current,
-    })
-    setShowJumpBottom(false)
-    setUnreadCount(0)
+    enterPinnedMode(viewKeyRef.current, lastSeqRef.current)
     if (node !== null) applyProgrammaticScroll(node, node.scrollHeight)
-  }, [applyProgrammaticScroll])
+  }, [applyProgrammaticScroll, enterPinnedMode])
 
   const pinToBottom = useCallback((): void => {
-    pinnedRef.current = true
-    activeAnchorRef.current = null
-    anchorStabilizeUntilRef.current = 0
-    lastSeenSeqRef.current = lastSeqRef.current
-    writeScrollMemory(viewKeyRef.current, {
-      mode: 'bottom',
-      lastSeenSeq: lastSeqRef.current,
-    })
-    setShowJumpBottom(false)
-    setUnreadCount(0)
-  }, [])
+    enterPinnedMode(viewKeyRef.current, lastSeqRef.current)
+  }, [enterPinnedMode])
 
   return {
     listRef,

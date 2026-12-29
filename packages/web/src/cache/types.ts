@@ -7,6 +7,7 @@ import type {
   CronRunRecord,
   DeviceSummary,
   HostAgentModelOption,
+  HostAgentQueueItem,
   HostAgentStateBoard,
   HostAgentSummary,
   HostAgentTranscriptEntry,
@@ -83,6 +84,8 @@ export interface PersistedHostAgentSnapshot {
   lastSeq: number
   contextStartSeq: number
   hasMore: boolean
+  queue?: HostAgentQueueItem[]
+  queueSupported?: boolean
   updatedAt: number
   accessedAt: number
 }
@@ -95,6 +98,8 @@ export interface HostAgentSnapshotInput {
   models: readonly HostAgentModelOption[]
   entries: readonly HostAgentTranscriptEntry[]
   hasMore: boolean
+  queue?: readonly HostAgentQueueItem[]
+  queueSupported?: boolean
 }
 
 export interface PersistedChatSnapshot {
