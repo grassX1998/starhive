@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import {
-  parseLegacySourceTrust,
   telemetryFindingInboxItemSchema,
   type SourceTrust,
   type TaskFindingSeverity,
@@ -186,16 +185,7 @@ export class TelemetryFindingInboxStore {
       const items: TelemetryFindingInboxItem[] = []
       if (Array.isArray(raw.items)) {
         for (const entry of raw.items) {
-          let normalized: unknown = entry
-          if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
-            const rec = entry as Record<string, unknown>
-            if ('trustTier' in rec && rec['sourceTrust'] === undefined) {
-              const { trustTier, ...rest } = rec
-              const migrated = parseLegacySourceTrust(trustTier)
-              if (migrated !== undefined) normalized = { ...rest, sourceTrust: migrated }
-            }
-          }
-          const parsed = telemetryFindingInboxItemSchema.safeParse(normalized)
+          const parsed = telemetryFindingInboxItemSchema.safeParse(entry)
           if (parsed.success) items.push(parsed.data)
         }
       }

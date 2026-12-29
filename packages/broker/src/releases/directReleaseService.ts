@@ -19,7 +19,7 @@ import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
-import { AutoUpdateGuardStore } from './autoUpdateState.js'
+import { AutoUpdateGuardStore, type RetryableAutoUpdateEntry } from './autoUpdateState.js'
 import {
   diagnoseReleaseSyncHttpFailure,
   formatReleaseSyncError,
@@ -541,8 +541,12 @@ export class BrokerDirectReleaseService {
     return this.guard.getNextRetryAtMs(target)
   }
 
-  recordTransientFailure(target: string, version: string, reason: string): void {
-    this.guard.recordTransientFailure(target, version, reason)
+  recordTransientFailure(
+    target: string,
+    version: string,
+    reason: string,
+  ): RetryableAutoUpdateEntry | undefined {
+    return this.guard.recordTransientFailure(target, version, reason)
   }
 
   markVersionSkipped(target: string, version: string, reason: string): void {

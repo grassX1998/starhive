@@ -3,6 +3,7 @@ import {
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
+  type HostAgentReplyContext,
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
   type MissionGetResponse,
@@ -14,47 +15,65 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
 import { BotForwardContext, useBotForwardController } from '../components/chat/BotForwardContext'
+import { BootstrapRecoveryBar } from '../components/shell/BootstrapRecoveryBar'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
-import { getClientBridge } from '../lib/clientBridge'
-import { chatOwnerProject, projectForCwd } from '../state/projects'
+import type { BootstrapRetryState } from '../hooks/useAppConnection'
+import { useNativeClientUpdate } from '../hooks/useDesktopClientUpdate'
+import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
 import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
-import { MobileBotsView } from './MobileBotsView'
+import { MobileBotRail } from './MobileBotRail'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
 import { MobileChatPage } from './MobileChatPage'
-import { MobileDevicesView } from './MobileDevicesView'
-import { MobileInboxView } from './MobileInboxView'
+import { MobileNodesDrawer } from './MobileNodesDrawer'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
 import { MobileSettingsView } from './MobileSettingsView'
 import {
   blurFocusedInput,
-  countMobileBotAttention,
-  countMobilePendingApprovals,
+  buildMobileChatReplyContext,
+  filterProjectScopedMobileData,
+  readStoredMobileActiveBotId,
+  resolveMobileTaskOwnerBotId,
   resolveMobileTaskRoute,
+  sortMobileBots,
+  writeStoredMobileActiveBotId,
 } from './mobileShellHelpers'
-import { MobileTasksView } from './MobileTasksView'
 import { MobileTerminalPage } from './MobileTerminalPage'
+import { MobileUpdateBanner } from './MobileUpdateBanner'
+import { buildMobileUrgentInbox } from './mobileUrgentInbox'
+import { MobileUrgentInboxSheet } from './MobileUrgentInboxSheet'
 import { quickApproveMobileChat, useMobileHostConfirmations } from './useMobileHostConfirmations'
+import { useMobileViewportSync } from './useMobileViewportHeight'
+import { useReconnectGracePeriod } from './useReconnectGracePeriod'
 import './mobile.css'
 
-export type MobileTab = 'inbox' | 'bots' | 'tasks' | 'nodes'
-
 type MobileRoute =
-  | { kind: 'tabs' }
   | { kind: 'settings' }
-  | { kind: 'bot-detail'; botId: string; prefillPrompt?: string }
   | { kind: 'project'; project: Project }
   | { kind: 'chat'; deviceId: string; chat: ChatSummary }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
+
+interface ActiveBotIntent {
+  botId: string
+  prefillPrompt?: string
+  initialReplyTo?: HostAgentReplyContext
+  replyNonce?: number
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusNonce?: number
+}
 
 export interface MobileShellProps {
   api: ApiClient
   connection: UiConnection | null
   connectionPhase: string
   gatewayInfo: GatewayInfoResponse | undefined
+  bootstrapRetry?: BootstrapRetryState
+  onRetryBootstrap?: () => void
+  onPaired?: () => void
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
@@ -73,35 +92,37 @@ export interface MobileShellProps {
   now: number
   onCreateShell: (deviceId: string, cwd: string) => void
   onRefreshChats: (deviceId: string) => void
+  onRefreshDevices?: () => void
   onToast: (message: string) => void
   onLogout: () => void
 }
 
-/**
- * Android / 移动端独立根壳层（按需懒加载，零 `monaco-editor` 引入）：
- * - 底部 4-Tab（待办 / 助手 / 任务 / 节点）+ 顶栏 `⚙️ 设置` 推入全屏路由；
- * - 严格按优先级消费 Android 返回键：
- *   `关闭 Bottom Sheet / 弹窗 → 收起软键盘 → 全屏二级详情页退栈 → 切回待办首页 → 2 秒内双击退出`；
- * - 顶部 2px 细条重连指示器，前后台切回仅在 `idle` 态安全唤醒重连。
- */
 export function MobileShell(props: MobileShellProps): ReactNode {
   const { onToast } = props
+  useMobileViewportSync()
   const bridge = useMemo(() => getClientBridge(), [])
-  const [tab, setTab] = useState<MobileTab>('inbox')
+  const nativeUpdate = useNativeClientUpdate()
+  const [selectedBotId, setSelectedBotId] = useState<string | undefined>(readStoredMobileActiveBotId)
+  const [botIntent, setBotIntent] = useState<ActiveBotIntent | null>(null)
   const [stack, setStack] = useState<MobileRoute[]>([])
+  const [urgentInboxOpen, setUrgentInboxOpen] = useState(false)
+  const [nodesDrawerOpen, setNodesDrawerOpen] = useState(false)
   const [quickIdeaOpen, setQuickIdeaOpen] = useState(false)
   const [quickIdeaBotId, setQuickIdeaBotId] = useState<string | undefined>(undefined)
   const [ideaRefreshNonce, setIdeaRefreshNonce] = useState(0)
   const lastBackAtRef = useRef(0)
+  const notifFocusNonceRef = useRef(0)
+  const replyNonceRef = useRef(0)
+  const workspaceBackRef = useRef<(() => boolean) | null>(null)
   const backStackApiRef = useRef<{
     register: (h: () => boolean) => () => void
     dispatch: () => boolean
   } | null>(null)
 
-  const stateRef = useRef({ stackLen: 0, tab: 'inbox' as MobileTab, onToast })
-  stateRef.current = { stackLen: stack.length, tab, onToast }
+  const stateRef = useRef({ stackLen: 0, onToast })
+  stateRef.current = { stackLen: stack.length, onToast }
 
-  const currentRoute: MobileRoute = stack[stack.length - 1] ?? { kind: 'tabs' }
+  const currentRoute: MobileRoute | undefined = stack[stack.length - 1]
 
   const pushRoute = useCallback((route: MobileRoute): void => {
     setStack(prev => [...prev, route])
@@ -120,10 +141,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
         popRoute()
         return true
       }
-      if (stateRef.current.tab !== 'inbox') {
-        setTab('inbox')
-        return true
-      }
+      if (workspaceBackRef.current?.()) return true
       const nowMs = Date.now()
       if (nowMs - lastBackAtRef.current < 2_000) {
         bridge.exitApp()
@@ -135,15 +153,12 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     })
   }, [bridge, popRoute])
 
-  // 前后台切回静默重连（仅在 idle 状态触发，避免并发孤儿 socket）
+  // 前后台切回：reconnecting 清退避立刻重连，open 态轻量探活并在半开僵尸态踢断重连
   const connRef = useRef(props.connection)
   connRef.current = props.connection
   useEffect(() => {
     return bridge.onAppResume(() => {
-      const conn = connRef.current
-      if (conn && conn.state === 'idle') {
-        conn.connect()
-      }
+      connRef.current?.handleForegroundResume()
     })
   }, [bridge])
 
@@ -161,14 +176,41 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     onToast: props.onToast,
   })
 
-  const switchOrPushBot = useCallback((botId: string): void => {
-    setStack(prev => {
-      const top = prev[prev.length - 1]
-      if (top?.kind === 'bot-detail') {
-        return [...prev.slice(0, -1), { kind: 'bot-detail', botId }]
-      }
-      return [...prev, { kind: 'bot-detail', botId }]
-    })
+  const sortedBotEntries = useMemo(
+    () =>
+      sortMobileBots({
+        bots,
+        botSummaries,
+        offlineBotIds,
+        chatsByDevice: props.chatsByDevice,
+      }),
+    [botSummaries, bots, offlineBotIds, props.chatsByDevice],
+  )
+
+  const activeBotId = useMemo(() => {
+    if (selectedBotId !== undefined && sortedBotEntries.some(e => e.bot.id === selectedBotId)) {
+      return selectedBotId
+    }
+    return sortedBotEntries[0]?.bot.id
+  }, [selectedBotId, sortedBotEntries])
+
+  const prevBotRef = useRef<{ id: string | undefined; idx: number; dir: 'up' | 'down' | null }>({ id: undefined, idx: -1, dir: null })
+  const activeBotIndex = activeBotId !== undefined ? sortedBotEntries.findIndex(e => e.bot.id === activeBotId) : -1
+  if (prevBotRef.current.id !== activeBotId) {
+    prevBotRef.current = { id: activeBotId, idx: activeBotIndex, dir: prevBotRef.current.id !== undefined && prevBotRef.current.idx >= 0 && activeBotIndex >= 0 ? (activeBotIndex >= prevBotRef.current.idx ? 'down' : 'up') : null }
+  }
+  const botSwitchDirection = prevBotRef.current.dir
+
+  useEffect(() => {
+    if (activeBotId !== undefined) writeStoredMobileActiveBotId(activeBotId)
+  }, [activeBotId])
+
+  const activateBot = useCallback((botId: string, intent?: Omit<ActiveBotIntent, 'botId'>): void => {
+    setSelectedBotId(botId)
+    setBotIntent(intent !== undefined ? { botId, ...intent } : null)
+    setStack([])
+    setUrgentInboxOpen(false)
+    setNodesDrawerOpen(false)
   }, [])
 
   const {
@@ -178,40 +220,55 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   } = useBotForwardController({
     bots,
     offlineBotIds,
-    activateBot: switchOrPushBot,
+    activateBot: botId => activateBot(botId),
     onToast: props.onToast,
   })
 
-  const devMap = useMemo(
-    () => new Map(props.devices.map(d => [d.deviceId, d])),
+  const devMap = useMemo(() => new Map(props.devices.map(d => [d.deviceId, d])), [props.devices])
+  const onlineDeviceCount = useMemo(
+    () => props.devices.filter(d => d.status === 'online').length,
     [props.devices],
   )
 
   const defaultCwdFor = (deviceId: string): string => devMap.get(deviceId)?.home ?? '~'
 
-  const pendingApprovalsTotal = useMemo(
-    () => countMobilePendingApprovals(props.chatsByDevice, props.unifiedAttention),
-    [props.chatsByDevice, props.unifiedAttention],
-  )
-
-  const botAttentionTotal = useMemo(
-    () => countMobileBotAttention(bots, botSummaries, offlineBotIds),
-    [botSummaries, bots, offlineBotIds],
+  const urgentSummary = useMemo(
+    () =>
+      buildMobileUrgentInbox({
+        devices: props.devices,
+        chatsByDevice: props.chatsByDevice,
+        ...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {}),
+      }),
+    [props.chatsByDevice, props.devices, props.unifiedAttention],
   )
 
   const handleOpenSettings = useCallback((): void => {
+    setUrgentInboxOpen(false)
+    setNodesDrawerOpen(false)
     pushRoute({ kind: 'settings' })
   }, [pushRoute])
 
   const handleOpenBot = useCallback(
     (botId: string, prefillPrompt?: string): void => {
-      pushRoute({
-        kind: 'bot-detail',
-        botId,
-        ...(prefillPrompt !== undefined ? { prefillPrompt } : {}),
-      })
+      activateBot(botId, prefillPrompt !== undefined ? { prefillPrompt } : undefined)
     },
-    [pushRoute],
+    [activateBot],
+  )
+
+  const handleQuoteTaskToBot = useCallback(
+    (chat: ChatSummary, device?: DeviceSummary, deviceId?: string): void => {
+      const targetBotId = resolveMobileTaskOwnerBotId(chat, bots)
+      const replyTo = buildMobileChatReplyContext({
+        chat,
+        ...(device !== undefined ? { device } : {}),
+        ...(deviceId !== undefined ? { deviceId } : {}),
+      })
+      const replyNonce = ++replyNonceRef.current
+      activateBot(targetBotId, { initialReplyTo: replyTo, replyNonce })
+      bridge.haptic('light')
+      onToast(`已引用任务「${replyTo.taskRef?.title ?? '任务'}」`)
+    },
+    [activateBot, bots, bridge, onToast],
   )
 
   const handleOpenHost = useCallback(
@@ -223,7 +280,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
           return
         }
       }
-      setTab('nodes')
+      setNodesDrawerOpen(true)
     },
     [props.projects, pushRoute],
   )
@@ -251,19 +308,31 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [props, pushRoute],
   )
 
+  const handleOpenBotFromNotification = useCallback(
+    (target: Extract<DesktopNotificationTarget, { kind: 'bot' }>): void => {
+      const focusNonce = ++notifFocusNonceRef.current
+      activateBot(target.botId, {
+        ...(target.reportSeq !== undefined ? { focusReportSeq: target.reportSeq } : {}),
+        ...(target.confirmationId !== undefined ? { focusConfirmationId: target.confirmationId } : {}),
+        focusNonce,
+      })
+    },
+    [activateBot],
+  )
+
   // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / 设置
   useEffect(() => {
     return bridge.onNotificationClick(target => {
       if (target === undefined) return
       if (target.kind === 'bot') {
-        handleOpenBot(target.botId)
+        handleOpenBotFromNotification(target)
       } else if (target.kind === 'chat') {
         handleOpenTaskById(target.chatId)
       } else if (target.kind === 'workspace-settings') {
         handleOpenSettings()
       }
     })
-  }, [bridge, handleOpenBot, handleOpenSettings, handleOpenTaskById])
+  }, [bridge, handleOpenBotFromNotification, handleOpenSettings, handleOpenTaskById])
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
@@ -287,11 +356,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     }
   }
 
-  const handleQuickApproveChat = (
-    deviceId: string,
-    chat: ChatSummary,
-    decision: 'once' | 'reject',
-  ): Promise<void> =>
+  const handleQuickApproveChat = (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject'): Promise<void> =>
     quickApproveMobileChat({
       connection: props.connection,
       deviceId,
@@ -303,37 +368,25 @@ export function MobileShell(props: MobileShellProps): ReactNode {
       onToast: props.onToast,
     })
 
-  const handleCreateChat = async (
-    deviceId: string,
-    cwd: string,
-    engine: ChatEngine,
-    firstMessage: string,
-  ): Promise<void> => {
+  const handleCreateChat = async (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string): Promise<void> => {
     if (props.connection === null) {
       props.onToast('连接尚未就绪，请稍候重试')
       throw new Error('connection unavailable')
     }
     try {
       const created = await props.connection.createChat(deviceId, engine, cwd)
-      if (firstMessage) {
-        await props.connection.sendChat(deviceId, created.chatId, firstMessage)
-      }
+      if (firstMessage) await props.connection.sendChat(deviceId, created.chatId, firstMessage)
       props.onRefreshChats(deviceId)
       const nowIso = new Date().toISOString()
       pushRoute({
         kind: 'chat',
         deviceId,
         chat: {
-          chatId: created.chatId,
-          engine,
-          cwd,
-          mode: 'default',
+          chatId: created.chatId, engine, cwd, mode: 'default',
           turnState: firstMessage ? 'running' : 'idle',
-          pendingApprovals: 0,
-          lastSeq: 0,
+          pendingApprovals: 0, lastSeq: 0,
           title: firstMessage.slice(0, 48) || undefined,
-          createdAt: nowIso,
-          updatedAt: nowIso,
+          createdAt: nowIso, updatedAt: nowIso,
         },
       })
     } catch (error) {
@@ -342,15 +395,34 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     }
   }
 
+  const activeBot = activeBotId !== undefined ? bots.find(b => b.id === activeBotId) : undefined
+  const activeIntent = botIntent !== null && botIntent.botId === activeBotId ? botIntent : null
+  const showReconnectBar = useReconnectGracePeriod(props.connectionPhase)
+
   return (
     <MobileBackStackProvider apiRef={backStackApiRef}>
       <BotForwardContext.Provider value={botForwardContextValue}>
         <div className="m-shell" data-testid="mobile-shell">
-          {props.connectionPhase !== 'open' ? (
+          {showReconnectBar ? (
             <div className="m-reconnect-bar" role="status" aria-label="正在重连" />
           ) : null}
+          <BootstrapRecoveryBar
+            api={props.api}
+            bootstrapRetry={props.bootstrapRetry}
+            onRetryNow={props.onRetryBootstrap ?? (() => undefined)}
+            onPaired={props.onPaired ?? (() => undefined)}
+            onToast={props.onToast}
+          />
+          {currentRoute?.kind !== 'settings' ? (
+            <MobileUpdateBanner
+              updateState={nativeUpdate.updateState}
+              onInstall={nativeUpdate.installUpdate}
+              onDismiss={nativeUpdate.dismissUpdateVersion}
+              onToast={props.onToast}
+            />
+          ) : null}
 
-          {currentRoute.kind === 'settings' ? (
+          {currentRoute?.kind === 'settings' ? (
             <MobileSettingsView
               key="settings"
               api={props.api}
@@ -361,241 +433,187 @@ export function MobileShell(props: MobileShellProps): ReactNode {
               onToast={props.onToast}
               onLogout={props.onLogout}
             />
-          ) : currentRoute.kind === 'bot-detail' ? (
+          ) : currentRoute?.kind === 'chat' ? (
+            <MobileChatPage
+              key={`chat:${currentRoute.deviceId}:${currentRoute.chat.chatId}`}
+              connection={props.connection}
+              deviceId={currentRoute.deviceId}
+              deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
+              {...(devMap.get(currentRoute.deviceId)?.home !== undefined ? { deviceHome: devMap.get(currentRoute.deviceId)!.home } : {})}
+              projectPath={currentRoute.chat.cwd}
+              summary={currentRoute.chat}
+              connectionOpen={props.connectionPhase === 'open'}
+              deviceOnline={devMap.get(currentRoute.deviceId)?.status === 'online'}
+              onBack={popRoute}
+              onOpenTerminal={() => pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })}
+              onArchived={() => props.onRefreshChats(currentRoute.deviceId)}
+              onReopened={() => props.onRefreshChats(currentRoute.deviceId)}
+              onToast={props.onToast}
+            />
+          ) : currentRoute?.kind === 'terminal' ? (
+            <MobileTerminalPage
+              key={`term:${currentRoute.deviceId}:${currentRoute.sessionName ?? ''}`}
+              connection={props.connection}
+              deviceId={currentRoute.deviceId}
+              deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
+              sessions={props.sessionsByDevice[currentRoute.deviceId] ?? []}
+              initialSessionName={currentRoute.sessionName}
+              onBack={popRoute}
+              onCreateShell={() =>
+                props.onCreateShell(currentRoute.deviceId, defaultCwdFor(currentRoute.deviceId))
+              }
+              onToast={props.onToast}
+            />
+          ) : currentRoute?.kind === 'project' ? (
             (() => {
-              const bot = bots.find(b => b.id === currentRoute.botId)
+              const projDev = devMap.get(currentRoute.project.deviceId)
+              const { projChats, projSessions } = filterProjectScopedMobileData({
+                project: currentRoute.project,
+                projects: props.projects,
+                device: projDev,
+                chats: props.chatsByDevice[currentRoute.project.deviceId] ?? [],
+                sessions: props.sessionsByDevice[currentRoute.project.deviceId] ?? [],
+              })
               return (
-                <MobileBotWorkspace
-                  key={`bot:${currentRoute.botId}`}
-                  bot={bot}
-                  botId={currentRoute.botId}
-                  allBots={bots}
-                  botSummaries={botSummaries}
-                  offlineBotIds={offlineBotIds}
-                  devices={props.devices}
-                  projects={props.projects}
+                <MobileProjectDetail
+                  key={`proj:${currentRoute.project.deviceId}:${currentRoute.project.path}`}
+                  project={currentRoute.project}
+                  device={projDev}
+                  chats={projChats}
+                  sessions={projSessions}
                   connection={props.connection}
-                  connectionOpen={props.connectionPhase === 'open'}
-                  canWrite={props.canWrite}
-                  fallbackConfirmations={confirmationsByAttentionId[`bot:${currentRoute.botId}`] ?? []}
-                  {...(currentRoute.prefillPrompt !== undefined
-                    ? { initialPrefillPrompt: currentRoute.prefillPrompt }
-                    : {})}
-                  pendingForwardPrefill={pendingForward}
-                  onConsumeForwardPrefill={consumePendingForward}
-                  ideaRefreshNonce={ideaRefreshNonce}
+                  now={props.now}
                   onBack={popRoute}
-                  onSwitchBot={switchOrPushBot}
-                  onOpenTask={handleOpenTaskById}
-                  onOpenQuickIdea={handleOpenQuickIdea}
-                  onToast={props.onToast}
+                  onOpenChat={chat =>
+                    pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
+                  }
+                  onQuoteTask={chat =>
+                    handleQuoteTaskToBot(chat, projDev, currentRoute.project.deviceId)
+                  }
+                  onOpenTerminal={sessionName =>
+                    pushRoute({
+                      kind: 'terminal',
+                      deviceId: currentRoute.project.deviceId,
+                      ...(sessionName !== undefined ? { sessionName } : {}),
+                    })
+                  }
+                  onCreateShell={() =>
+                    props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)
+                  }
                 />
               )
             })()
-          ) : currentRoute.kind === 'chat' ? (
-          <MobileChatPage
-            key={`chat:${currentRoute.deviceId}:${currentRoute.chat.chatId}`}
-            connection={props.connection}
-            deviceId={currentRoute.deviceId}
-            deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
-            {...(devMap.get(currentRoute.deviceId)?.home !== undefined
-              ? { deviceHome: devMap.get(currentRoute.deviceId)!.home }
-              : {})}
-            projectPath={currentRoute.chat.cwd}
-            summary={currentRoute.chat}
-            connectionOpen={props.connectionPhase === 'open'}
-            deviceOnline={devMap.get(currentRoute.deviceId)?.status === 'online'}
-            onBack={popRoute}
-            onOpenTerminal={() => pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })}
-            onArchived={() => props.onRefreshChats(currentRoute.deviceId)}
-            onToast={props.onToast}
-          />
-        ) : currentRoute.kind === 'terminal' ? (
-          <MobileTerminalPage
-            key={`term:${currentRoute.deviceId}:${currentRoute.sessionName ?? ''}`}
-            connection={props.connection}
-            deviceId={currentRoute.deviceId}
-            deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
-            sessions={props.sessionsByDevice[currentRoute.deviceId] ?? []}
-            initialSessionName={currentRoute.sessionName}
-            onBack={popRoute}
-            onCreateShell={() =>
-              props.onCreateShell(currentRoute.deviceId, defaultCwdFor(currentRoute.deviceId))
-            }
-            onToast={props.onToast}
-          />
-        ) : currentRoute.kind === 'project' ? (
-          (() => {
-            const projDev = devMap.get(currentRoute.project.deviceId)
-            const projChats = (props.chatsByDevice[currentRoute.project.deviceId] ?? []).filter(
-              c =>
-                !c.archived &&
-                chatOwnerProject(props.projects, currentRoute.project.deviceId, c, projDev?.home)
-                  ?.path === currentRoute.project.path,
-            )
-            const taskWorktreePaths = new Set(
-              projChats.filter(c => c.kind === 'task').map(c => c.cwd),
-            )
-            const projSessions = (
-              props.sessionsByDevice[currentRoute.project.deviceId] ?? []
-            ).filter(
-              s =>
-                projectForCwd(props.projects, currentRoute.project.deviceId, s.cwd, projDev?.home)
-                  ?.path === currentRoute.project.path || taskWorktreePaths.has(s.cwd),
-            )
-            return (
-              <MobileProjectDetail
-                key={`proj:${currentRoute.project.deviceId}:${currentRoute.project.path}`}
-                project={currentRoute.project}
-                device={projDev}
-                chats={projChats}
-                sessions={projSessions}
-                connection={props.connection}
-                now={props.now}
-                onBack={popRoute}
-                onOpenChat={chat =>
-                  pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
-                }
-                onOpenTerminal={sessionName =>
-                  pushRoute({
-                    kind: 'terminal',
-                    deviceId: currentRoute.project.deviceId,
-                    ...(sessionName !== undefined ? { sessionName } : {}),
-                  })
-                }
-                onCreateShell={() =>
-                  props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)
-                }
-              />
-            )
-          })()
-        ) : (
-          <>
-            {tab === 'inbox' ? (
-              <MobileInboxView
-                devices={props.devices}
-                projects={props.projects}
-                chatsByDevice={props.chatsByDevice}
-                {...(props.unifiedAttention !== undefined
-                  ? { attentionItems: props.unifiedAttention }
-                  : {})}
-                {...(props.chatApprovalPreviews !== undefined
-                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                  : {})}
-                {...(props.enabledEnginesByDevice !== undefined
-                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                  : {})}
-                confirmationsByAttentionId={confirmationsByAttentionId}
-                canWrite={props.canWrite}
-                now={props.now}
-                connectionPhase={props.connectionPhase}
-                onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
-                onOpenBot={handleOpenBot}
-                onOpenHost={handleOpenHost}
-                onConfirmHostRecommended={handleConfirmHostRecommended}
-                onCreateChat={handleCreateChat}
-                onApproveJoinRequest={handleApproveJoinRequest}
-                onRejectJoinRequest={handleRejectJoinRequest}
-                onQuickApproveChat={handleQuickApproveChat}
-                {...(bots.some(b => b.archived !== true)
-                  ? { onOpenQuickIdea: () => handleOpenQuickIdea(undefined) }
-                  : {})}
+          ) : (
+            <div className="m-shell-body" data-testid="mobile-shell-body">
+              <MobileBotRail
+                entries={sortedBotEntries}
+                activeBotId={activeBotId}
+                urgentBadgeCount={urgentSummary.badgeCount}
+                hasSoftUrgent={urgentSummary.softCount > 0}
+                onlineDeviceCount={onlineDeviceCount}
+                totalDeviceCount={props.devices.length}
+                onSelectBot={botId => activateBot(botId)}
+                onOpenUrgentInbox={() => setUrgentInboxOpen(true)}
+                onOpenNodesDrawer={() => setNodesDrawerOpen(true)}
                 onOpenSettings={handleOpenSettings}
               />
-            ) : tab === 'bots' ? (
-              <MobileBotsView
-                bots={bots}
-                botSummaries={botSummaries}
-                offlineBotIds={offlineBotIds}
-                devices={props.devices}
-                connection={props.connection}
-                connectionOpen={props.connectionPhase === 'open'}
-                onOpenBot={handleOpenBot}
-                onOpenQuickIdea={handleOpenQuickIdea}
-                onOpenSettings={handleOpenSettings}
-              />
-            ) : tab === 'tasks' ? (
-              <MobileTasksView
-                devices={props.devices}
-                projects={props.projects}
-                chatsByDevice={props.chatsByDevice}
-                connection={props.connection}
-                connectionOpen={props.connectionPhase === 'open'}
-                {...(props.initialMissionDataByChatId !== undefined
-                  ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                  : {})}
-                {...(props.chatApprovalPreviews !== undefined
-                  ? { chatApprovalPreviews: props.chatApprovalPreviews }
-                  : {})}
-                {...(props.enabledEnginesByDevice !== undefined
-                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
-                  : {})}
-                canWrite={props.canWrite}
-                now={props.now}
-                onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
-                onOpenStageTask={handleOpenTaskById}
-                onCreateChat={handleCreateChat}
-                onQuickApproveChat={handleQuickApproveChat}
-                onOpenSettings={handleOpenSettings}
-              />
-            ) : (
-              <MobileDevicesView
-                devices={props.devices}
-                projects={props.projects}
-                sessionsByDevice={props.sessionsByDevice}
-                onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
-                onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}
-                onOpenProject={project => pushRoute({ kind: 'project', project })}
-                onOpenSettings={handleOpenSettings}
-              />
-            )}
 
-            <nav className="m-tabbar" aria-label="主导航">
-              <button
-                type="button"
-                className={`m-tab${tab === 'inbox' ? ' active' : ''}`}
-                data-testid="mobile-tab-inbox"
-                onClick={() => setTab('inbox')}
-              >
-                <span>待办</span>
-                {pendingApprovalsTotal > 0 ? (
-                  <span className="m-badge" style={{ position: 'absolute', top: 4, right: '22%' }}>
-                    {pendingApprovalsTotal}
-                  </span>
-                ) : null}
-              </button>
-              <button
-                type="button"
-                className={`m-tab${tab === 'bots' ? ' active' : ''}`}
-                data-testid="mobile-tab-bots"
-                onClick={() => setTab('bots')}
-              >
-                <span>助手</span>
-                {botAttentionTotal > 0 ? (
-                  <span className="m-badge" style={{ position: 'absolute', top: 4, right: '22%' }}>
-                    {botAttentionTotal}
-                  </span>
-                ) : null}
-              </button>
-              <button
-                type="button"
-                className={`m-tab${tab === 'tasks' ? ' active' : ''}`}
-                data-testid="mobile-tab-tasks"
-                onClick={() => setTab('tasks')}
-              >
-                <span>任务</span>
-              </button>
-              <button
-                type="button"
-                className={`m-tab${tab === 'nodes' ? ' active' : ''}`}
-                data-testid="mobile-tab-nodes"
-                onClick={() => setTab('nodes')}
-              >
-                <span>节点</span>
-              </button>
-            </nav>
-          </>
-        )}
+              <main className="m-workspace-col">
+                {activeBotId !== undefined ? (
+                  <MobileBotWorkspace key={activeBotId} bot={activeBot}
+                    botId={activeBotId}
+                    switchDirection={botSwitchDirection}
+                    allBots={bots}
+                    botSummaries={botSummaries}
+                    offlineBotIds={offlineBotIds}
+                    devices={props.devices}
+                    projects={props.projects}
+                    chatsByDevice={props.chatsByDevice}
+                    {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
+                    {...(props.chatApprovalPreviews !== undefined ? { chatApprovalPreviews: props.chatApprovalPreviews } : {})}
+                    {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
+                    connection={props.connection}
+                    connectionOpen={props.connectionPhase === 'open'}
+                    canWrite={props.canWrite}
+                    now={props.now}
+                    fallbackConfirmations={confirmationsByAttentionId[`bot:${activeBotId}`] ?? []}
+                    {...(activeIntent?.prefillPrompt !== undefined ? { initialPrefillPrompt: activeIntent.prefillPrompt } : {})}
+                    {...(activeIntent?.initialReplyTo !== undefined ? { initialReplyTo: activeIntent.initialReplyTo } : {})}
+                    {...(activeIntent?.replyNonce !== undefined ? { replyNonce: activeIntent.replyNonce } : {})}
+                    {...(activeIntent?.focusReportSeq !== undefined ? { focusReportSeq: activeIntent.focusReportSeq } : {})}
+                    {...(activeIntent?.focusConfirmationId !== undefined ? { focusConfirmationId: activeIntent.focusConfirmationId } : {})}
+                    {...(activeIntent?.focusNonce !== undefined ? { focusNonce: activeIntent.focusNonce } : {})}
+                    pendingForwardPrefill={pendingForward}
+                    onConsumeForwardPrefill={consumePendingForward}
+                    ideaRefreshNonce={ideaRefreshNonce}
+                    paneBackHandlerRef={workspaceBackRef}
+                    onSwitchBot={botId => activateBot(botId)}
+                    onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+                    onOpenTask={handleOpenTaskById}
+                    onCreateChat={handleCreateChat}
+                    onQuickApproveChat={handleQuickApproveChat}
+                    onOpenQuickIdea={handleOpenQuickIdea}
+                    onRefreshChats={props.onRefreshChats}
+                    onToast={props.onToast}
+                  />
+                ) : (
+                  <div className="m-empty-workspace" data-testid="mobile-empty-workspace">
+                    <header className="m-appbar m-appbar-compact">
+                      <div className="m-appbar-meta">
+                        <strong className="m-appbar-bot-name">Starhive</strong>
+                        <small className="m-appbar-bot-sub">
+                          {props.connectionPhase === 'open' ? '暂无可用助手' : '正在同步助手列表…'}
+                        </small>
+                      </div>
+                    </header>
+                    <div className="m-scroll">
+                      <div className="muted small" style={{ textAlign: 'center', marginTop: 48 }}>
+                        当前工作区暂无可用场景助手，可点击左下角「🖥️」查看节点与项目。
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </main>
+            </div>
+          )}
+
+          <MobileNodesDrawer
+            open={nodesDrawerOpen}
+            devices={props.devices}
+            projects={props.projects}
+            sessionsByDevice={props.sessionsByDevice}
+            connectionPhase={props.connectionPhase}
+            {...(props.onRefreshDevices !== undefined ? { onRefreshDevices: props.onRefreshDevices } : {})}
+            onClose={() => setNodesDrawerOpen(false)}
+            onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
+            onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}
+            onOpenProject={project => pushRoute({ kind: 'project', project })}
+          />
+
+          <MobileUrgentInboxSheet
+            open={urgentInboxOpen}
+            devices={props.devices}
+            chatsByDevice={props.chatsByDevice}
+            {...(props.unifiedAttention !== undefined
+              ? { attentionItems: props.unifiedAttention }
+              : {})}
+            {...(props.chatApprovalPreviews !== undefined
+              ? { chatApprovalPreviews: props.chatApprovalPreviews }
+              : {})}
+            confirmationsByAttentionId={confirmationsByAttentionId}
+            canWrite={props.canWrite}
+            now={props.now}
+            onClose={() => setUrgentInboxOpen(false)}
+            onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+            onQuoteTask={(device, chat) => handleQuoteTaskToBot(chat, device, device.deviceId)}
+            onOpenBot={handleOpenBot}
+            onOpenHost={handleOpenHost}
+            onConfirmHostRecommended={handleConfirmHostRecommended}
+            onApproveJoinRequest={handleApproveJoinRequest}
+            onRejectJoinRequest={handleRejectJoinRequest}
+            onQuickApproveChat={handleQuickApproveChat}
+          />
+
           <MobileQuickIdeaSheet
             open={quickIdeaOpen}
             {...(quickIdeaBotId !== undefined ? { defaultBotId: quickIdeaBotId } : {})}

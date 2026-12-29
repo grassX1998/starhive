@@ -2,7 +2,6 @@ import {
   AGENT_PLUGIN_BY_ID,
   collectAllAgentConfigSecretRefs,
   ENGINE_NAMES,
-  MANAGED_ENGINES,
 } from '@starhive/protocol'
 import type {
   AgentConfig,
@@ -13,31 +12,24 @@ import type {
   DeviceOverride,
   EngineName,
   EngineUseMap,
-  ManagedEngine,
   McpServer,
   Skill,
-  Subagent,
 } from '@starhive/protocol'
 
-import type { DeviceOverrideMode } from './providers'
+/** 设备覆盖三态（protocol 只导出 schema，这里给本地类型别名）。 */
+export type DeviceOverrideMode = 'inherit' | 'custom' | 'off'
 
-/**
- * Agent 配置按引擎 map 的键集合：只含托管引擎（A3）。系统引擎 agy 的开关在顶层
- * `systemEngines`，不进入 engines / defaultModels / models / byEngine。
- */
-export const ENGINES: readonly ManagedEngine[] = MANAGED_ENGINES
+/** 支持配置 Provider/订阅模式的引擎集合（codex / dsh）。 */
+export type ConfigurableProviderEngine = 'codex' | 'dsh'
+
+export const ENGINES: readonly ConfigurableProviderEngine[] = ['codex', 'dsh']
 
 export const ALL_ENGINES: readonly EngineName[] = ENGINE_NAMES
 
-export const ENGINE_LABEL: Record<ChatEngine, string> = {
-  agy: AGENT_PLUGIN_BY_ID.agy.label,
-  claude: AGENT_PLUGIN_BY_ID.claude.label,
-  codex: AGENT_PLUGIN_BY_ID.codex.label,
-  opencode: AGENT_PLUGIN_BY_ID.opencode.label,
-  dsh: AGENT_PLUGIN_BY_ID.dsh.label,
-}
+export const ENGINE_LABEL: Record<ChatEngine, string> = Object.fromEntries(
+  ENGINE_NAMES.map(engine => [engine, AGENT_PLUGIN_BY_ID[engine].label]),
+) as Record<ChatEngine, string>
 
-/** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */
 export const MODEL_ALIASES: readonly string[] = [
   'main',
   'flash',
@@ -50,7 +42,6 @@ export const MODEL_ALIASES: readonly string[] = [
   'observer',
 ]
 
-/** 子代理工具六类；broker 负责映射到各引擎真实权限键。 */
 export const TOOL_KEYS: readonly string[] = ['read', 'search', 'edit', 'run', 'web', 'mcp']
 
 export type AgentSection =
@@ -82,18 +73,16 @@ export function itemKey(kind: AgentConfigItemKind, id: string): string {
 
 export function splitItemKey(key: string): { kind: AgentConfigItemKind; id: string } | undefined {
   const [kind, ...rest] = key.split(':')
-  if (kind !== 'skill' && kind !== 'mcp' && kind !== 'agent') return undefined
+  if (kind !== 'skill' && kind !== 'mcp') return undefined
   const id = rest.join(':')
   if (id === '') return undefined
   return { kind, id }
 }
 
-export type AgentItem = Skill | McpServer | Subagent
+export type AgentItem = Skill | McpServer
 
 export function listFor(config: AgentConfig, kind: AgentConfigItemKind): AgentItem[] {
-  if (kind === 'skill') return config.skills
-  if (kind === 'mcp') return config.mcp
-  return config.agents
+  return kind === 'skill' ? config.skills : config.mcp
 }
 
 export function withListFor(
@@ -102,8 +91,7 @@ export function withListFor(
   list: AgentItem[],
 ): AgentConfig {
   if (kind === 'skill') return { ...config, skills: list as Skill[] }
-  if (kind === 'mcp') return { ...config, mcp: list as McpServer[] }
-  return { ...config, agents: list as Subagent[] }
+  return { ...config, mcp: list as McpServer[] }
 }
 
 export function findItem(config: AgentConfig, key: string): AgentItem | undefined {
@@ -120,9 +108,10 @@ export function visibleItems(
 ): AgentItem[] {
   return listFor(config, kind).filter(
     item =>
-      item.onlyDevice === undefined ||
+      item.onlyDevices === undefined ||
+      item.onlyDevices.length === 0 ||
       isGlobalScope(scope) ||
-      item.onlyDevice === scope,
+      item.onlyDevices.includes(scope),
   )
 }
 
@@ -138,11 +127,10 @@ export function overrideFor(
 export type EffectiveMode = 'global' | DeviceOverrideMode | 'only'
 
 export function effectiveMode(item: AgentItem, override: DeviceOverride | undefined): EffectiveMode {
-  if (item.onlyDevice !== undefined) return 'only'
+  if (item.onlyDevices !== undefined && item.onlyDevices.length > 0) return 'only'
   return override?.mode ?? 'global'
 }
 
-/** 字段值：设备「单独设置」里写过的字段优先，否则取全局值。 */
 export function fieldValue<T extends AgentItem, K extends keyof T>(
   item: T,
   override: DeviceOverride | undefined,
@@ -162,7 +150,6 @@ export function isFieldOverridden(override: DeviceOverride | undefined, field: s
   return Object.prototype.hasOwnProperty.call(override.fields, field)
 }
 
-/** 合并设备字段补丁后的条目（用于兼容判断；保留 engines 的按引擎合并语义）。 */
 export function mergedItem<T extends AgentItem>(item: T, override: DeviceOverride | undefined): T {
   if (override?.mode !== 'custom' || override.fields === undefined) return item
   const fields = override.fields as Record<string, unknown>
@@ -269,7 +256,6 @@ export function withOverrideMode(
   return { ...config, deviceOverrides }
 }
 
-/** 设为某个引擎启用/停用；设备范围自定义时写设备字段补丁（支持全部四引擎，含 agy）。 */
 export function withEngineToggle(
   config: AgentConfig,
   scope: Scope,
@@ -313,27 +299,21 @@ export function withNewItem(
   scope: Scope,
   id: string,
 ): AgentConfig {
-  const engines: EngineUseMap = {
-    claude: { enabled: true },
-    codex: { enabled: true },
-    opencode: { enabled: true },
-    dsh: { enabled: true },
-    agy: { enabled: true },
-  }
+  const engines = Object.fromEntries(
+    ENGINE_NAMES.map(engine => [engine, { enabled: true }]),
+  ) as EngineUseMap
   let item: AgentItem
   if (kind === 'skill') {
     item = { id, name: id, description: '', body: '', files: [], engines }
-  } else if (kind === 'mcp') {
+  } else {
     item = {
       id,
       name: id,
       transport: { type: 'stdio', command: '' },
       engines,
     }
-  } else {
-    item = { id, name: id, description: '', prompt: '', tools: 'all', engines }
   }
-  if (!isGlobalScope(scope)) item = { ...item, onlyDevice: scope }
+  if (!isGlobalScope(scope)) item = { ...item, onlyDevices: [scope] }
   return withListFor(config, kind, [...listFor(config, kind), item])
 }
 
@@ -359,10 +339,10 @@ export function withOnlyDevice(
   const list = listFor(config, parsed.kind).map(item => {
     if (item.id !== parsed.id) return item
     if (onlyDevice === undefined) {
-      const { onlyDevice: _removed, ...rest } = item
+      const { onlyDevices: _removed, ...rest } = item
       return rest as AgentItem
     }
-    return { ...item, onlyDevice } as AgentItem
+    return { ...item, onlyDevices: [onlyDevice] } as AgentItem
   })
   return withListFor(config, parsed.kind, list)
 }
@@ -393,7 +373,6 @@ export function nameError(
   return ''
 }
 
-/** 界面上把 blob 内容视为空（编辑器只处理内联正文）。 */
 export function textValue(value: AgentText): string {
   return typeof value === 'string' ? value : ''
 }

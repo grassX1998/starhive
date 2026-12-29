@@ -1,11 +1,8 @@
 import {
   CHAT_IMAGE_MIME_TYPES,
   MAX_CHAT_IMAGE_BYTES,
-  MAX_CHAT_IMAGES_PER_MESSAGE,
-  type ChatAttachment,
   type ChatImageMimeType,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import type { UiConnection } from '../../conn/UiConnection'
@@ -15,12 +12,12 @@ import type { UiConnection } from '../../conn/UiConnection'
  *
  * 图片不内联进 chat.send：先经 fs.mkdir + fs.write* 上传到设备
  * `~/.cache/starhive/chat-images/<chatId>/`，再以 `{kind:'image', path, mimeType}` 引用。
- * agent-host 按路径读取并交给引擎（Claude 内联 base64、Codex localImage、OpenCode file://）。
+ * agent-host 按路径读取并交给引擎（Codex localImage、OpenCode file://、Agy ACP base64）。
  */
 
 export const CHAT_IMAGE_DIR = '.cache/starhive/chat-images'
 
-/** 超过此边长的图片在上传前缩放（Claude 会把长边 >1568 的图再缩小，留余量）。 */
+/** 超过此边长的图片在上传前缩放（控制大图体积与多模态编码开销）。 */
 const MAX_IMAGE_EDGE = 2000
 
 const EXTENSIONS: Record<ChatImageMimeType, string> = {
@@ -172,12 +169,12 @@ function previewKey(deviceId: string, path: string): string {
   return `${deviceId}\n${path}`
 }
 
-function createObjectUrl(blob: Blob): string | null {
+export function createChatImageObjectUrl(blob: Blob): string | null {
   if (typeof URL.createObjectURL !== 'function') return null
   return URL.createObjectURL(blob)
 }
 
-function revokeObjectUrl(url: string | undefined): void {
+export function revokeChatImageObjectUrl(url: string | undefined): void {
   if (url === undefined || !url.startsWith('blob:')) return
   if (typeof URL.revokeObjectURL === 'function') {
     URL.revokeObjectURL(url)
@@ -185,6 +182,14 @@ function revokeObjectUrl(url: string | undefined): void {
   for (const listener of previewEvictionListeners) {
     listener(url)
   }
+}
+
+function createObjectUrl(blob: Blob): string | null {
+  return createChatImageObjectUrl(blob)
+}
+
+function revokeObjectUrl(url: string | undefined): void {
+  revokeChatImageObjectUrl(url)
 }
 
 function touchPreviewLru(key: string, entry: PreviewCacheEntry): void {
@@ -252,148 +257,4 @@ export function resetChatImagePreviews(): void {
     if (entry.url !== undefined) revokeObjectUrl(entry.url)
   }
   previews.clear()
-}
-
-// ---------------------------------------------------------------------------
-// 输入区待发送图片
-// ---------------------------------------------------------------------------
-
-export interface PendingChatImage {
-  id: string
-  name: string
-  /** 本地预览（object URL）；环境不支持时缺省。 */
-  previewUrl?: string
-  status: 'uploading' | 'ready' | 'error'
-  attachment?: ChatAttachment
-  error?: string
-}
-
-export interface ChatImagesController {
-  images: readonly PendingChatImage[]
-  /** 有图片仍在上传，发送需等待。 */
-  uploading: boolean
-  /** 已上传成功、可随消息发送的附件。 */
-  attachments: ChatAttachment[]
-  add: (files: readonly File[]) => void
-  remove: (id: string) => void
-  clear: () => void
-}
-
-let imageCounter = 0
-
-export function useChatImages(options: {
-  connection: UiConnection | null
-  deviceId: string
-  chatId: string
-  home: string | undefined
-  onNotice: (message: string) => void
-}): ChatImagesController {
-  const [images, setImages] = useState<PendingChatImage[]>([])
-  const optionsRef = useRef(options)
-  optionsRef.current = options
-  const countRef = useRef(0)
-  countRef.current = images.length
-  const ownedPreviewUrlsRef = useRef(new Set<string>())
-  const mounted = useRef(true)
-
-  useEffect(() => {
-    mounted.current = true
-    const owned = ownedPreviewUrlsRef.current
-    return () => {
-      mounted.current = false
-      for (const url of owned) revokeObjectUrl(url)
-      owned.clear()
-    }
-  }, [])
-
-  const patch = useCallback((id: string, update: Partial<PendingChatImage>) => {
-    if (!mounted.current) return
-    setImages(current => current.map(image => (image.id === id ? { ...image, ...update } : image)))
-  }, [])
-
-  const upload = useCallback(
-    async (id: string, file: File) => {
-      const { connection, deviceId, chatId, home } = optionsRef.current
-      if (connection === null) {
-        patch(id, { status: 'error', error: CHAT_UI.imageUploadFailed })
-        return
-      }
-      try {
-        const prepared = await prepareChatImage(file)
-        const path = chatImagePath(home, chatId, prepared.mimeType)
-        await connection.makeDirectory(deviceId, chatImageDir(home, chatId))
-        await connection.writeFileBytes(deviceId, path, prepared.bytes, null)
-        const url = createObjectUrl(new Blob([prepared.bytes as BlobPart], { type: prepared.mimeType }))
-        if (url !== null) rememberChatImagePreview(deviceId, path, url)
-        patch(id, {
-          status: 'ready',
-          attachment: { kind: 'image', path, mimeType: prepared.mimeType },
-        })
-      } catch (error) {
-        patch(id, {
-          status: 'error',
-          error: error instanceof ChatImageError ? error.message : CHAT_UI.imageUploadFailed,
-        })
-      }
-    },
-    [patch],
-  )
-
-  const add = useCallback(
-    (files: readonly File[]) => {
-      const room = MAX_CHAT_IMAGES_PER_MESSAGE - countRef.current
-      if (room <= 0) {
-        optionsRef.current.onNotice(CHAT_UI.imageLimit(MAX_CHAT_IMAGES_PER_MESSAGE))
-        return
-      }
-      if (files.length > room) {
-        optionsRef.current.onNotice(CHAT_UI.imageLimit(MAX_CHAT_IMAGES_PER_MESSAGE))
-      }
-      const accepted = files.slice(0, room)
-      countRef.current += accepted.length
-      const entries = accepted.map(file => {
-        imageCounter += 1
-        const previewUrl = createObjectUrl(file)
-        if (previewUrl !== null) ownedPreviewUrlsRef.current.add(previewUrl)
-        const entry: PendingChatImage = {
-          id: `img-${imageCounter}`,
-          name: file.name !== '' ? file.name : CHAT_UI.pastedImage,
-          status: 'uploading',
-          ...(previewUrl === null ? {} : { previewUrl }),
-        }
-        return { entry, file }
-      })
-      setImages(current => [...current, ...entries.map(item => item.entry)])
-      for (const { entry, file } of entries) void upload(entry.id, file)
-    },
-    [upload],
-  )
-
-  const remove = useCallback((id: string) => {
-    setImages(current => {
-      const target = current.find(image => image.id === id)
-      if (target?.previewUrl !== undefined) {
-        ownedPreviewUrlsRef.current.delete(target.previewUrl)
-        revokeObjectUrl(target.previewUrl)
-      }
-      return current.filter(image => image.id !== id)
-    })
-  }, [])
-
-  const clear = useCallback(() => {
-    for (const url of ownedPreviewUrlsRef.current) revokeObjectUrl(url)
-    ownedPreviewUrlsRef.current.clear()
-    setImages([])
-  }, [])
-
-  return {
-    images,
-    uploading: images.some(image => image.status === 'uploading'),
-    attachments: images.flatMap(image =>
-      image.status === 'ready' && image.attachment !== undefined ? [image.attachment] : [],
-    ),
-    add,
-    remove,
-    clear,
-  }
 }

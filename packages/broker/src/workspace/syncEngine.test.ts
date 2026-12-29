@@ -150,14 +150,14 @@ async function createBaseCluster(): Promise<TestCluster> {
     deviceId: gluId.deviceId,
     signPubKey: gluId.sign.pubKey,
     boxPubKey: gluId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'hub-node',
   })
   mbaStore.approveDevice({
     deviceId: resId.deviceId,
     signPubKey: resId.sign.pubKey,
     boxPubKey: resId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'gpu-node',
   })
 
@@ -181,7 +181,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'MacBook Pro',
     })
     await mba.broadcastLocalDelta(approveDelta)
@@ -231,7 +231,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'MacBook Pro',
     })
     const mba2 = net.register(
@@ -393,7 +393,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: wslId.deviceId,
       signPubKey: wslId.sign.pubKey,
       boxPubKey: wslId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'dev-workstation',
       grantSecretKeys: ['anthropic'],
     })
@@ -420,7 +420,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: subId.deviceId,
       signPubKey: subId.sign.pubKey,
       boxPubKey: subId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Secondary Mac',
     })
     const { delta: secDelta } = mba.store.putSecret('openai', 'sk-openai-v1')
@@ -482,7 +482,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: mba2Id.deviceId,
       signPubKey: mba2Id.sign.pubKey,
       boxPubKey: mba2Id.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Bad Clock Mac',
     })
     await mba.broadcastLocalDelta(approveDelta)
@@ -581,7 +581,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: wslId.deviceId,
       signPubKey: wslId.sign.pubKey,
       boxPubKey: wslId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'WSL',
     })
     await mba.broadcastLocalDelta(addWsl)
@@ -729,14 +729,14 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: fastId.deviceId,
       signPubKey: fastId.sign.pubKey,
       boxPubKey: fastId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Fast Trusted',
     })
     rootStore.approveDevice({
       deviceId: doomedId.deviceId,
       signPubKey: doomedId.sign.pubKey,
       boxPubKey: doomedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Doomed Trusted',
     })
 
@@ -1042,7 +1042,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       deviceId: subTrustedId.deviceId,
       signPubKey: subTrustedId.sign.pubKey,
       boxPubKey: subTrustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Sub Trusted',
     })
     nowMs.value += 1_000

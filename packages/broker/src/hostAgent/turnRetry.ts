@@ -1,7 +1,12 @@
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { HostAgentModelSelection } from '@starhive/protocol'
+import {
+  MAX_CHAT_ATTACHMENTS_PER_MESSAGE,
+  chatAttachmentSchema,
+  type ChatAttachment,
+  type HostAgentModelSelection,
+} from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -60,6 +65,8 @@ export interface FailedHostTurnRecord {
   origin: HostTurnOrigin
   /** 原始 LLM 载荷（与首跑完全一致，避免重放时被截断或改写）。 */
   payloadText: string
+  /** 可选：原始随消息附带的附件列表（供手动重试完整保留附件）。 */
+  attachments?: ChatAttachment[]
   /** 触发条目 seq（user / system_event），重放时从历史中排除以免与实时尾部重复。 */
   triggerSeq: number
   /** 失败时写入的 error 条目 seq。 */
@@ -75,12 +82,21 @@ function parseFailedTurnRecord(value: unknown): FailedHostTurnRecord | null {
   if (value === null || typeof value !== 'object') return null
   const r = value as Record<string, unknown>
   if (r.origin !== 'user' && r.origin !== 'event') return null
-  if (typeof r.payloadText !== 'string' || r.payloadText.length === 0) return null
+  if (typeof r.payloadText !== 'string') return null
   if (typeof r.triggerSeq !== 'number' || !Number.isInteger(r.triggerSeq) || r.triggerSeq <= 0) return null
   if (typeof r.errorSeq !== 'number' || !Number.isInteger(r.errorSeq) || r.errorSeq <= 0) return null
+  const attachments: ChatAttachment[] = []
+  if (Array.isArray(r.attachments)) {
+    for (const item of r.attachments.slice(0, MAX_CHAT_ATTACHMENTS_PER_MESSAGE)) {
+      const parsed = chatAttachmentSchema.safeParse(item)
+      if (parsed.success) attachments.push(parsed.data)
+    }
+  }
+  if (r.payloadText.length === 0 && attachments.length === 0) return null
   return {
     origin: r.origin,
     payloadText: r.payloadText,
+    ...(attachments.length > 0 ? { attachments } : {}),
     triggerSeq: r.triggerSeq,
     errorSeq: r.errorSeq,
     sideEffects: r.sideEffects === true,

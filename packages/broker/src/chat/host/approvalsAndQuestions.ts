@@ -394,11 +394,7 @@ export class HostInteractionController {
         if (decision === 'reject') {
           throw new ChatOpError('BAD_REQUEST', '拒绝计划时不能指定 nextMode')
         }
-        const allowedPlanModes = meta.engine === 'claude' ? ['default', 'acceptEdits'] : []
-        if (
-          !isChatModeFor(meta.engine, nextMode) ||
-          (allowedPlanModes.length > 0 && !allowedPlanModes.includes(nextMode))
-        ) {
+        if (!isChatModeFor(meta.engine, nextMode)) {
           throw new ChatOpError('BAD_REQUEST', `计划批准不支持切换到模式 ${nextMode}`)
         }
       }

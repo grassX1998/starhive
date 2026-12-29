@@ -138,6 +138,7 @@ export async function proxyHttpRequest(
       const headers = buildUpstreamRequestHeaders(req, target, false, injectedCookie)
       let settled = false
       let currentUpstreamReq: http.ClientRequest | undefined
+      let currentUpstreamRes: IncomingMessage | undefined
 
       const finish = (): void => {
         if (settled) return
@@ -148,10 +149,13 @@ export async function proxyHttpRequest(
       }
 
       const abortUpstream = (): void => {
+        finish()
+        if (currentUpstreamRes !== undefined && !currentUpstreamRes.destroyed) {
+          currentUpstreamRes.destroy()
+        }
         if (currentUpstreamReq !== undefined && !currentUpstreamReq.destroyed) {
           currentUpstreamReq.destroy()
         }
-        finish()
       }
 
       const onResClose = (): void => {
@@ -161,17 +165,33 @@ export async function proxyHttpRequest(
       req.on('aborted', abortUpstream)
       res.on('close', onResClose)
 
-      const pipeUpstreamResponse = (upstreamRes: IncomingMessage): void => {
+      const pipeUpstreamResponse = (
+        upstreamRes: IncomingMessage,
+        onPrePipeError: (err: Error) => void,
+        prePipeError: Error | undefined,
+      ): void => {
+        if (
+          prePipeError !== undefined ||
+          ((upstreamRes.destroyed || upstreamRes.aborted) && !upstreamRes.complete)
+        ) {
+          logger.warn(
+            `proxy upstream response error (${target.config.id}): ${prePipeError?.message ?? 'upstream response aborted before piping'}`,
+          )
+          if (!res.writableEnded) res.destroy()
+          finish()
+          return
+        }
         const outHeaders = buildDownstreamResponseHeaders(upstreamRes.headers, target, isTls)
         res.writeHead(upstreamRes.statusCode ?? 502, outHeaders)
         res.flushHeaders()
-        upstreamRes.pipe(res)
-        upstreamRes.on('end', finish)
         upstreamRes.on('error', err => {
           logger.warn(`proxy upstream response error (${target.config.id}): ${err.message}`)
           if (!res.writableEnded) res.destroy()
           finish()
         })
+        upstreamRes.off('error', onPrePipeError)
+        upstreamRes.pipe(res)
+        upstreamRes.on('end', finish)
         upstreamRes.on('close', () => {
           if (!upstreamRes.complete && !res.writableEnded) {
             res.destroy()
@@ -191,6 +211,13 @@ export async function proxyHttpRequest(
           timeout: PROXY_HTTP_TIMEOUT_MS,
         },
         upstreamRes => {
+          let upstreamResError: Error | undefined
+          const onPrePipeUpstreamResError = (err: Error): void => {
+            upstreamResError = err
+          }
+          upstreamRes.on('error', onPrePipeUpstreamResError)
+          currentUpstreamRes = upstreamRes
+
           if (upstreamRes.statusCode === 401 && autoAuthEnabled && authCache !== undefined) {
             authCache.invalidate(target.config.id)
             if (allowRetryOn401) {
@@ -198,40 +225,42 @@ export async function proxyHttpRequest(
               void authCache
                 .getCookie(target, { forceRefresh: true })
                 .then(refreshed => {
-                  if (req.destroyed || res.destroyed || res.writableEnded) {
-                    upstreamRes.resume()
+                  if (settled || req.destroyed || res.destroyed || res.writableEnded) {
+                    if (!upstreamRes.destroyed) upstreamRes.destroy()
                     finish()
                     return
                   }
                   if (refreshed !== undefined) {
-                    upstreamRes.resume()
+                    settled = true
+                    currentUpstreamRes = undefined
                     req.off('aborted', abortUpstream)
                     res.off('close', onResClose)
-                    settled = true
+                    if (!upstreamRes.destroyed) upstreamRes.destroy()
                     void forwardOnce(refreshed, false).then(resolveProxy)
                     return
                   }
-                  pipeUpstreamResponse(upstreamRes)
-                  upstreamRes.resume()
+                  pipeUpstreamResponse(upstreamRes, onPrePipeUpstreamResError, upstreamResError)
+                  if (!upstreamRes.destroyed) upstreamRes.resume()
                 })
                 .catch(() => {
-                  if (req.destroyed || res.destroyed || res.writableEnded) {
-                    upstreamRes.resume()
+                  if (settled || req.destroyed || res.destroyed || res.writableEnded) {
+                    if (!upstreamRes.destroyed) upstreamRes.destroy()
                     finish()
                     return
                   }
-                  pipeUpstreamResponse(upstreamRes)
-                  upstreamRes.resume()
+                  pipeUpstreamResponse(upstreamRes, onPrePipeUpstreamResError, upstreamResError)
+                  if (!upstreamRes.destroyed) upstreamRes.resume()
                 })
               return
             }
           }
-          pipeUpstreamResponse(upstreamRes)
+          pipeUpstreamResponse(upstreamRes, onPrePipeUpstreamResError, upstreamResError)
         },
       )
       currentUpstreamReq = upstreamReq
 
       upstreamReq.on('error', err => {
+        if (settled) return
         logger.warn(`proxy upstream request error (${target.config.id}): ${err.message}`)
         if (!res.headersSent) {
           sendJson(req, res, 502, {
@@ -380,8 +409,11 @@ export async function proxyWebSocketUpgrade(
     })
 
     upstreamReq.on('response', upstreamRes => {
+      upstreamRes.on('error', () => {
+        // 丢弃非 101 响应流时吸收底层中断错误，避免未捕获异常。
+      })
       if (settled) {
-        upstreamRes.resume()
+        if (!upstreamRes.destroyed) upstreamRes.destroy()
         return
       }
       settled = true
@@ -389,7 +421,7 @@ export async function proxyWebSocketUpgrade(
       clientSocket.off('error', onClientError)
       const status = upstreamRes.statusCode ?? 502
       const reason = upstreamRes.statusMessage || 'Bad Gateway'
-      upstreamRes.resume()
+      if (!upstreamRes.destroyed) upstreamRes.destroy()
 
       if (status === 401 && allowRetryOn401 && authCache !== undefined && !clientSocket.destroyed) {
         authCache.invalidate(target.config.id)
@@ -471,9 +503,11 @@ function probeProxyTargetHealthOnce(
         timeout: timeoutMs,
       },
       res => {
+        res.on('error', () => {
+          // 探活仅关心状态码，主动销毁响应流时吸收底层中断错误。
+        })
         const statusCode = res.statusCode ?? 500
-        res.resume()
-        res.destroy()
+        if (!res.destroyed) res.destroy()
         const latencyMs = Math.max(0, Date.now() - startedAt)
         const online =
           target.config.kind === 'dsh'

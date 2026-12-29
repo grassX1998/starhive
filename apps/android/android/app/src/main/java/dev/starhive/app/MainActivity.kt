@@ -4,9 +4,15 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -18,10 +24,12 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.journeyapps.barcodescanner.ScanContract
@@ -29,6 +37,7 @@ import com.journeyapps.barcodescanner.ScanOptions
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Starhive Android pure client entry activity (`deviceKind = "client"`).
@@ -40,7 +49,28 @@ import java.util.UUID
 class MainActivity : AppCompatActivity() {
     companion object {
         internal const val IMAGE_MIME_TYPE = "image/*"
+        internal const val ANY_MIME_TYPE = "*/*"
         internal const val CAMERA_CACHE_DIR = "camera_uploads"
+        internal const val HARD_RESUME_BACKGROUND_THRESHOLD_MS =
+            WebViewBackgroundFreezeController.DEFAULT_WS_DISCONNECT_DELAY_MS
+        internal const val SILENT_UPDATE_COLD_START_DELAY_MS = 4_000L
+
+        private val IMAGE_EXTENSIONS = setOf(
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif",
+        )
+
+        internal fun shouldHardResetOnResume(
+            pausedAtElapsedMs: Long?,
+            nowElapsedMs: Long,
+            networkChangedWhilePaused: Boolean,
+            webSocketsDisconnected: Boolean = false,
+            thresholdMs: Long = HARD_RESUME_BACKGROUND_THRESHOLD_MS,
+        ): Boolean {
+            if (networkChangedWhilePaused) return true
+            if (!webSocketsDisconnected) return false
+            if (pausedAtElapsedMs == null) return false
+            return (nowElapsedMs - pausedAtElapsedMs) >= thresholdMs
+        }
 
         internal fun computeInsetsCssScript(
             systemBarTopPx: Int,
@@ -59,23 +89,42 @@ class MainActivity : AppCompatActivity() {
         }
 
         internal fun resolveAcceptedImageMime(acceptTypes: Array<String>?): String {
-            // Security boundary: WebView file chooser only permits image/* selection.
-            if (acceptTypes == null || acceptTypes.isEmpty()) return IMAGE_MIME_TYPE
-            val hasImage = acceptTypes.any { raw ->
-                val t = raw.trim().lowercase()
-                t.startsWith("image/") || t == ".png" || t == ".jpg" || t == ".jpeg" || t == ".webp" || t == ".gif"
+            if (acceptTypes == null || acceptTypes.isEmpty()) return ANY_MIME_TYPE
+            val tokens = acceptTypes
+                .flatMap { it.split(',') }
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return ANY_MIME_TYPE
+            val allImage = tokens.all { t ->
+                t.startsWith("image/") || t in IMAGE_EXTENSIONS
             }
-            return if (hasImage) IMAGE_MIME_TYPE else IMAGE_MIME_TYPE
+            return if (allImage) IMAGE_MIME_TYPE else ANY_MIME_TYPE
+        }
+
+        internal fun buildQrScanOptions(): ScanOptions {
+            return ScanOptions().apply {
+                setCaptureActivity(PortraitCaptureActivity::class.java)
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("")
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+                setBarcodeImageEnabled(false)
+            }
         }
     }
 
+    private lateinit var app: StarhiveApplication
     private lateinit var vault: IdentityVault
+    private lateinit var tsnetController: TsnetController
+    private lateinit var dedupeStore: ConfirmationDedupeStore
+    private lateinit var webBundleManager: AndroidWebBundleManager
     private lateinit var pairingClient: PairingClient
     private lateinit var proxyServer: LocalProxyServer
     private lateinit var webView: WebView
     private lateinit var bridge: StarhiveBridgePlugin
+    private lateinit var freezeController: WebViewBackgroundFreezeController
 
-    private var pendingQrCallback: ((String?) -> Unit)? = null
+    private var pendingQrCallback: ((QrScanOutcome) -> Unit)? = null
     private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
     private var pendingNotificationTargetJson: String? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -84,18 +133,84 @@ class MainActivity : AppCompatActivity() {
     private var lastInsetsScript: String? = null
     private var pageFinished = false
 
+    @Volatile
+    private var pausedAtElapsedMs: Long? = null
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        if (granted && ::dedupeStore.isInitialized && ::vault.isInitialized) {
+            NotificationSettingsController.onNotificationPermissionGranted(
+                context = applicationContext,
+                dedupeStore = dedupeStore,
+                isPaired = vault.isPaired(),
+            )
+        }
         val cb = pendingNotificationPermissionCallback
         pendingNotificationPermissionCallback = null
         cb?.invoke(granted)
     }
 
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (pendingQrCallback == null) return@registerForActivityResult
+        if (granted) {
+            launchPortraitQrScanner()
+        } else {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("需要相机权限才能扫描二维码，请在系统设置中授予相机权限"))
+        }
+    }
+
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val cb = pendingQrCallback
         pendingQrCallback = null
-        cb?.invoke(result?.contents)
+        val contents = result?.contents
+        if (contents.isNullOrBlank()) {
+            cb?.invoke(QrScanOutcome.Cancelled)
+        } else {
+            cb?.invoke(QrScanOutcome.Success(contents))
+        }
+    }
+
+    private fun startQrScanFlow(callback: (QrScanOutcome) -> Unit) {
+        // Guard concurrent scan calls so previous Promise never hangs
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
+        pendingQrCallback = null
+
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            callback(QrScanOutcome.Error("当前设备未检测到可用摄像头，请改用复制粘贴配对码"))
+            return
+        }
+
+        pendingQrCallback = callback
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            launchPortraitQrScanner()
+        } else {
+            try {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            } catch (_: Exception) {
+                val cb = pendingQrCallback
+                pendingQrCallback = null
+                cb?.invoke(QrScanOutcome.Error("无法请求相机权限，请在系统设置中开启后重试"))
+            }
+        }
+    }
+
+    private fun launchPortraitQrScanner() {
+        try {
+            qrLauncher.launch(buildQrScanOptions())
+        } catch (_: Exception) {
+            val cb = pendingQrCallback
+            pendingQrCallback = null
+            cb?.invoke(QrScanOutcome.Error("无法启动扫码界面，请重试或改用粘贴配对码"))
+        }
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -181,15 +296,53 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureNotificationPermissionAndSync() {
+        if (!::dedupeStore.isInitialized || !::vault.isInitialized || !vault.isPaired()) return
+        if (LocalNotificationHelper.canPostNotifications(this)) {
+            NotificationSettingsController.onNotificationPermissionGranted(
+                context = applicationContext,
+                dedupeStore = dedupeStore,
+                isPaired = true,
+            )
+            NotificationSyncService.syncWithSettings(applicationContext)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !dedupeStore.hasPromptedNotificationPermission()
+        ) {
+            dedupeStore.markNotificationPermissionPrompted()
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
+    private fun applySystemBarAppearance(isLight: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = isLight
+        controller.isAppearanceLightNavigationBars = isLight
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        val isNightMode =
+            (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        applySystemBarAppearance(isLight = !isNightMode)
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
-        vault = IdentityVault(applicationContext)
-        pairingClient = PairingClient(vault) {
+        app = StarhiveApplication.from(this)
+        vault = app.vault
+        tsnetController = app.tsnetController
+        dedupeStore = app.dedupeStore
+        webBundleManager = AndroidWebBundleManager(
+            bundlesRootDir = File(filesDir, "web-bundles"),
+        )
+        webBundleManager.prepareActiveBundleOnBoot()
+        if (vault.isPaired()) {
+            app.ensureNetworkReadyPreferringLan()
+            ensureNotificationPermissionAndSync()
+        }
+        pairingClient = PairingClient(vault, tsnetController) {
             runOnUiThread {
+                ensureNotificationPermissionAndSync()
                 if (::webView.isInitialized) webView.reload()
             }
         }
@@ -197,7 +350,14 @@ class MainActivity : AppCompatActivity() {
             context = applicationContext,
             vault = vault,
             pairingClient = pairingClient,
+            tsnetController = tsnetController,
+            webBundleManager = webBundleManager,
+            sessionStore = app.sessionStore,
             onRevokedCallback = { reason ->
+                NotificationWatchdogWorker.cancel(applicationContext)
+                NotificationSyncService.stop(applicationContext)
+                dedupeStore.clearAll()
+                app.powerModeController.clearAll()
                 // Let JS `onHostRevoked` show the revocation toast and switch cleanly to onboarding without clobbering it
                 if (::bridge.isInitialized) bridge.dispatchRevokedToJs(reason)
             },
@@ -224,17 +384,12 @@ class MainActivity : AppCompatActivity() {
             webView = webView,
             vault = vault,
             proxyServer = proxyServer,
+            tsnetController = tsnetController,
+            webBundleManager = webBundleManager,
+            dedupeStore = dedupeStore,
+            powerModeController = app.powerModeController,
             launchQrScanner = { callback ->
-                // Guard concurrent scan calls so previous Promise never hangs
-                pendingQrCallback?.invoke(null)
-                pendingQrCallback = callback
-                val opts = ScanOptions().apply {
-                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    setPrompt("扫描 Starhive 节点配对二维码")
-                    setBeepEnabled(false)
-                    setOrientationLocked(true)
-                }
-                qrLauncher.launch(opts)
+                startQrScanFlow(callback)
             },
             requestNotificationPermission = { callback ->
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
@@ -257,6 +412,7 @@ class MainActivity : AppCompatActivity() {
             allowUniversalAccessFromFileURLs = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             mediaPlaybackRequiresUserGesture = true
+            setSupportMultipleWindows(true)
         }
         val allowedOrigin = "http://127.0.0.1:$loopbackPort"
         val allowedOriginUri = Uri.parse(allowedOrigin)
@@ -295,7 +451,14 @@ class MainActivity : AppCompatActivity() {
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return !isAllowedLoopbackUri(request?.url)
+                val uri = request?.url
+                if (isAllowedLoopbackUri(uri)) {
+                    return false
+                }
+                if (request?.isForMainFrame != false) {
+                    ExternalUrlLauncher.openExternal(this@MainActivity, uri?.toString(), loopbackPort)
+                }
+                return true
             }
 
             override fun shouldInterceptRequest(
@@ -328,12 +491,24 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageFinished = true
+                val isAllowedLoopback = isAllowedLoopbackUri(url?.let { Uri.parse(it) })
                 val script = lastInsetsScript
-                if (script != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (script != null && isAllowedLoopback) {
                     view?.evaluateJavascript(script, null)
                 }
+                if (isAllowedLoopback) {
+                    webBundleManager.markActiveBundleHealthy()
+                    // Fallback sync for older WebViews without DOCUMENT_START_SCRIPT so status bar
+                    // contrast always matches the active web scheme on onboarding & main views.
+                    view?.evaluateJavascript("document.documentElement.dataset.scheme || ''") { raw ->
+                        val scheme = raw?.trim()?.trim('"')
+                        if (scheme == "light" || scheme == "dark") {
+                            applySystemBarAppearance(isLight = scheme == "light")
+                        }
+                    }
+                }
                 val queuedTarget = pendingNotificationTargetJson
-                if (queuedTarget != null && isAllowedLoopbackUri(url?.let { Uri.parse(it) })) {
+                if (queuedTarget != null && isAllowedLoopback) {
                     pendingNotificationTargetJson = null
                     bridge.dispatchNotificationClickToJs(queuedTarget)
                 }
@@ -341,6 +516,60 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?,
+            ): Boolean {
+                if (!isUserGesture || view == null) return false
+                val hitUrl = view.hitTestResult?.extra
+                if (!hitUrl.isNullOrBlank() && ExternalUrlLauncher.isSafeExternalUrl(hitUrl, loopbackPort)) {
+                    ExternalUrlLauncher.openExternal(this@MainActivity, hitUrl, loopbackPort)
+                    return false
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val disposed = AtomicBoolean(false)
+                val tempWebView = WebView(this@MainActivity)
+                val destroyTemp = {
+                    if (disposed.compareAndSet(false, true)) {
+                        tempWebView.destroy()
+                    }
+                }
+                tempWebView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        subView: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        ExternalUrlLauncher.openExternal(
+                            this@MainActivity,
+                            request?.url?.toString(),
+                            loopbackPort,
+                        )
+                        destroyTemp()
+                        return true
+                    }
+
+                    override fun shouldInterceptRequest(
+                        subView: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse {
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
+                    }
+                }
+                tempWebView.postDelayed({ destroyTemp() }, 3_000L)
+                transport.webView = tempWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -352,16 +581,20 @@ class MainActivity : AppCompatActivity() {
 
                 pendingFileChooserCallback = filePathCallback
                 val mime = resolveAcceptedImageMime(fileChooserParams?.acceptTypes)
+                val imageOnly = mime == IMAGE_MIME_TYPE
                 val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = mime
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(IMAGE_MIME_TYPE))
+                    if (imageOnly) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(IMAGE_MIME_TYPE))
+                    }
                     if (fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
-                val cameraIntent = createCameraCaptureIntent()
-                val chooserIntent = Intent.createChooser(pickIntent, "选择图片").apply {
+                val cameraIntent = if (imageOnly) createCameraCaptureIntent() else null
+                val chooserTitle = if (imageOnly) "选择图片" else "选择文件"
+                val chooserIntent = Intent.createChooser(pickIntent, chooserTitle).apply {
                     if (cameraIntent != null) {
                         putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
                     }
@@ -397,6 +630,65 @@ class MainActivity : AppCompatActivity() {
         val bootUrl = proxyServer.bootstrapUrl()
         bridge.onWebViewUrlChanged(bootUrl)
         webView.loadUrl(bootUrl)
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        freezeController = WebViewBackgroundFreezeController(
+            scheduleDelayed = { delayMs, task ->
+                mainHandler.postDelayed(task, delayMs)
+                Runnable { mainHandler.removeCallbacks(task) }
+            },
+            onNotifyBackground = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnBackground==='function')window.__starhiveAndroidOnBackground();}catch(_){}",
+                        null,
+                    )
+                }
+            },
+            onNotifyForeground = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnForeground==='function')window.__starhiveAndroidOnForeground();}catch(_){}",
+                        null,
+                    )
+                }
+            },
+            onDisconnectWebSockets = {
+                if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
+            },
+            onFreezeWebView = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.onPause()
+                    webView.pauseTimers()
+                }
+            },
+            onUnfreezeWebView = {
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.resumeTimers()
+                    webView.onResume()
+                }
+            },
+            onNotifyTrimMemory = { level ->
+                if (!isFinishing && !isDestroyed && ::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "try{if(typeof window.__starhiveAndroidOnTrimMemory==='function')window.__starhiveAndroidOnTrimMemory($level);}catch(_){}",
+                        null,
+                    )
+                }
+            },
+            onCloseIdleConnections = {
+                if (::tsnetController.isInitialized) tsnetController.closeIdleConnections()
+            },
+        )
+
+        webView.postDelayed(
+            {
+                if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
+                    bridge.triggerSilentUpdateCheckIfDue()
+                }
+            },
+            SILENT_UPDATE_COLD_START_DELAY_MS,
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -412,14 +704,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::app.isInitialized) app.onActivityStarted()
+        if (::freezeController.isInitialized) freezeController.onForeground()
+    }
+
+    override fun onStop() {
+        if (::freezeController.isInitialized) freezeController.onBackground()
+        if (::app.isInitialized) app.onActivityStopped()
+        super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::freezeController.isInitialized) freezeController.onTrimMemory(level)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        pausedAtElapsedMs = SystemClock.elapsedRealtime()
+    }
+
     override fun onResume() {
         super.onResume()
-        if (::bridge.isInitialized) bridge.dispatchResumeToJs()
+        if (::bridge.isInitialized) {
+            bridge.resumePendingInstallIfAuthorized()
+            bridge.triggerSilentUpdateCheckIfDue()
+        }
+        val pausedAt = pausedAtElapsedMs
+        pausedAtElapsedMs = null
+        val wsDisconnected = if (::freezeController.isInitialized) {
+            freezeController.consumeWebSocketsDisconnected()
+        } else {
+            false
+        }
+        val netChanged = pausedAt != null && ::app.isInitialized && app.hasNetworkChangedSince(pausedAt)
+
+        val needHardReset = shouldHardResetOnResume(
+            pausedAtElapsedMs = pausedAt,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            networkChangedWhilePaused = netChanged,
+            webSocketsDisconnected = wsDisconnected,
+        )
+        if (!needHardReset) {
+            if (::bridge.isInitialized) bridge.dispatchResumeToJs()
+            return
+        }
+
+        val finishResume = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::bridge.isInitialized) {
+                    bridge.dispatchResumeToJs()
+                }
+            }
+        }
+        if (::tsnetController.isInitialized) {
+            tsnetController.rebind(onComplete = finishResume)
+        } else {
+            finishResume()
+        }
     }
 
     override fun onDestroy() {
+        if (::freezeController.isInitialized) freezeController.onDestroy()
         cancelPendingFileChooser()
-        pendingQrCallback?.invoke(null)
+        pendingQrCallback?.invoke(QrScanOutcome.Cancelled)
         pendingQrCallback = null
         pendingNotificationPermissionCallback?.invoke(false)
         pendingNotificationPermissionCallback = null

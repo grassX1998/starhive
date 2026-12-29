@@ -167,35 +167,29 @@ export function mergeWorkspaceDelta(input: {
       }
     }
 
-    // 先处理 Root 签发的吊销（优先撤权被吊销的次级 Trusted），普通 Trusted 吊销在 members 合并后处理，
-    // 确保同帧到达的 (member + trusted revoke) 可完成目标成员归属核验并保持冷启动完整性。
-    const deferredNonRootRevokes: NonNullable<Ns1Delta['revoked']> = []
+    // 吊销记录仅认 WorkspaceRootKey 签名，优先于 members/checkpoint 生效（Revoke-Wins）。
     for (const rev of delta.ns1.revoked ?? []) {
-      if (isSignedByRoot(state.ns1, WORKSPACE_DOMAIN_SEP.revoke, rev.data, rev.signature)) {
-        if (!verifyRevokeRecord(state.ns1, rev)) {
-          rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
-          continue
+      if (!verifyRevokeRecord(state.ns1, rev)) {
+        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
+        continue
+      }
+      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
+      const existingRev = state.ns1.revoked[rev.data.deviceId]
+      const existingSignedByRoot =
+        existingRev !== undefined &&
+        isSignedByRoot(
+          state.ns1,
+          WORKSPACE_DOMAIN_SEP.revoke,
+          existingRev.data,
+          existingRev.signature,
+        )
+      if (existingRev === undefined || !existingSignedByRoot) {
+        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
+        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
+        if (existingRev === undefined) {
+          kickedDevices.push(rev.data.deviceId)
+          delete state.ns4[rev.data.deviceId]
         }
-        if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-        const existingRev = state.ns1.revoked[rev.data.deviceId]
-        const existingSignedByRoot =
-          existingRev !== undefined &&
-          isSignedByRoot(
-            state.ns1,
-            WORKSPACE_DOMAIN_SEP.revoke,
-            existingRev.data,
-            existingRev.signature,
-          )
-        if (existingRev === undefined || !existingSignedByRoot) {
-          state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
-          ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-          if (existingRev === undefined) {
-            kickedDevices.push(rev.data.deviceId)
-            delete state.ns4[rev.data.deviceId]
-          }
-        }
-      } else {
-        deferredNonRootRevokes.push(rev)
       }
     }
 
@@ -250,20 +244,6 @@ export function mergeWorkspaceDelta(input: {
         for (const [reqId, req] of Object.entries(state.ns3.requests)) {
           if (req.data.deviceId === mem.data.deviceId) delete state.ns3.requests[reqId]
         }
-      }
-    }
-
-    for (const rev of deferredNonRootRevokes) {
-      if (!verifyRevokeRecord(state.ns1, rev)) {
-        rejectedReasons.push(`ns1.revoke:${rev.data.deviceId}:invalid_sig`)
-        continue
-      }
-      if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-      if (state.ns1.revoked[rev.data.deviceId] === undefined) {
-        state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
-        ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-        kickedDevices.push(rev.data.deviceId)
-        delete state.ns4[rev.data.deviceId]
       }
     }
 

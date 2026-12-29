@@ -263,7 +263,7 @@ export type FlowStep =
       kind: 'dispatch_task' // 在领地内指定设备/项目派发编码或巡检 Task
       target: { deviceId: string; projectPath?: string } | { tag: string }
       mode: 'readonly_scout' | 'worktree_task'
-      engine: 'claude' | 'codex' | 'opencode' | 'agy'
+      engine: 'codex' | 'opencode' | 'agy' | 'dsh' | 'omo'
       model?: string
       promptTemplate: string // 支持 {{prev.stepId.summary}} 变量引用
       parallel?: boolean // 当 target 匹配多台设备/项目时并行扇出
@@ -376,7 +376,7 @@ export interface ScenarioFlow {
 │  [+ 新建 Scenario Bot]   │                                             │                          │
 │  Agent · 网络 · 设置     │  ┌────────────────────────────────────────┐ │                          │
 │                          │  │ 给 Proxy Ops 发消息，或 /flow 创建流程… │ │                          │
-│                          │  │ [模型: Claude]          [发送 ↵]       │ │                          │
+│                          │  │ [模型: 默认]            [发送 ↵]       │ │                          │
 │                          │  └────────────────────────────────────────┘ │                          │
 └──────────────────────────┴─────────────────────────────────────────────┴──────────────────────────┘
 ```

@@ -102,7 +102,7 @@ async function setup(features: string[]) {
     home,
     tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     chatSupported: true,
     chat: { runtimeProvider, launcher },
@@ -156,14 +156,14 @@ describe('agy meta 回滚保护（serializeChatMeta）', () => {
     const agy = serializeChatMeta(base)
     expect('engine' in agy).toBe(false)
     expect(agy.engineExt).toBe('agy')
-    const claude = serializeChatMeta({ ...base, engine: 'claude', mode: 'plan' })
-    expect(claude.engine).toBe('claude')
-    expect('engineExt' in claude).toBe(false)
+    const codex = serializeChatMeta({ ...base, engine: 'codex', mode: 'full-access' })
+    expect(codex.engine).toBe('codex')
+    expect('engineExt' in codex).toBe(false)
   })
 
   it('writeChatMeta 删掉磁盘上已有的 engine；normalizeMeta 读 engine ?? engineExt 并校验', async () => {
     const root = await newDir('starhive-agy-meta-')
-    await writeChatMeta(root, { ...base, engine: 'claude', mode: 'plan' })
+    await writeChatMeta(root, { ...base, engine: 'agy', mode: 'plan' })
     const path = chatPaths(root, base.chatId).metaPath
     // 模拟磁盘上残留 engine 键与未来字段。
     const raw = JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>
@@ -271,11 +271,11 @@ describe('gateway 未协商 engines.v2', () => {
       engine: 'agy',
       cwd: home,
     })) as { chatId: string }
-    const { chatId: claudeChat } = (await connection.request('chat.create', {
-      engine: 'claude',
+    const { chatId: codexChat } = (await connection.request('chat.create', {
+      engine: 'codex',
       cwd: home,
     })) as { chatId: string }
-    expect(await listIds(connection)).toEqual(expect.arrayContaining([agyChat, claudeChat]))
+    expect(await listIds(connection)).toEqual(expect.arrayContaining([agyChat, codexChat]))
 
     // gateway 回滚到不支持 engines.v2 的版本：重连后重新协商。
     gateway.features = [...V1]
@@ -284,7 +284,7 @@ describe('gateway 未协商 engines.v2', () => {
     const hello = await second.waitForHello(5_000)
     expect(hello.engines).toBeDefined()
 
-    expect(await listIds(second)).toEqual([claudeChat])
+    expect(await listIds(second)).toEqual([codexChat])
     await expect(
       second.request('chat.subscribe', { chatId: agyChat, fromSeq: 0, subscriptionId: 's-agy' }),
     ).rejects.toThrow(/PROTOCOL_UNSUPPORTED/)
@@ -300,8 +300,8 @@ describe('gateway 未协商 engines.v2', () => {
       second.request('chat.create', { engine: 'agy', cwd: home }),
     ).rejects.toThrow(/PROTOCOL_UNSUPPORTED/)
     await expect(
-      second.request('chat.subscribe', { chatId: claudeChat, fromSeq: 0 }),
-    ).resolves.toMatchObject({ summary: { engine: 'claude' } })
+      second.request('chat.subscribe', { chatId: codexChat, fromSeq: 0 }),
+    ).resolves.toMatchObject({ summary: { engine: 'codex' } })
   })
 })
 

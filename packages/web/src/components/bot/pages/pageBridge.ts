@@ -1,16 +1,114 @@
 import type {
+  BotUiBundleFile,
   BotUiListProjectFilesResponse,
+  BotUiPageBundle,
   BotUiReadDataResponse,
   BotUiReadProjectFileResponse,
 } from '@starhive/protocol'
 
 import type { ResolvedScheme } from '../../../state/persistence'
 import { themeToCssVars, type StarhiveTheme } from '../../../theme'
+import { sanitizeDownloadFilename } from '../../editor/fileDownload'
+import { resolveBundleRelative } from './moduleSpecifierRewriter'
 
 /** 4A 交互回流限频：单页 10 秒内最多 10 次请求，防止弹窗或预填轰炸。 */
 export const BOT_PAGE_INTERACTION_LIMIT = 10
 export const BOT_PAGE_INTERACTION_WINDOW_MS = 10_000
 const MAX_PREFILL_CHARS = 16_000
+const BOT_PAGE_SWIPE_MAX_DX = 2_000
+
+export type BotPageSwipePhase = 'start' | 'move' | 'end' | 'cancel'
+
+export type BotPageAssetMode = 'preview' | 'download'
+export type BotPageAssetPreviewKind = 'pdf' | 'image' | 'download'
+
+export interface BotPageOpenAssetRequest {
+  file?: BotUiBundleFile
+  path: string
+  mode: BotPageAssetMode
+  filename: string
+}
+
+export interface BotPageOpenAssetResult {
+  opened: boolean
+  mode: BotPageAssetMode
+  path: string
+  filename: string
+}
+
+const SAFE_PREVIEW_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/x-icon',
+  'image/bmp',
+  'image/avif',
+])
+
+const ACTIVE_CONTENT_EXTS = new Set(['html', 'htm', 'svg', 'xml', 'xhtml', 'js', 'mjs', 'cjs'])
+
+/** 解析并校验页面静态资源路径，强制命中当前 `bundle.files` 白名单。 */
+export function resolveBundleAssetFile(
+  bundle: Pick<BotUiPageBundle, 'entry' | 'files'>,
+  rawPath: string,
+): BotUiBundleFile {
+  const idx = bundle.entry.lastIndexOf('/')
+  const entryDir = idx === -1 ? '' : bundle.entry.slice(0, idx)
+  const resolved = resolveBundleRelative(entryDir, rawPath)
+  if (resolved === null || resolved.length === 0) {
+    throw new Error('资源路径非法或超出当前页面目录')
+  }
+  const matched = bundle.files.find(file => file.path === resolved)
+  if (matched === undefined) {
+    throw new Error(`页面 Bundle 中不存在资源：${resolved}`)
+  }
+  return matched
+}
+
+/** 按需将 `BotUiBundleFile` 解码为二进制字节数组。 */
+export function decodeBundleFileBytes(file: BotUiBundleFile): Uint8Array<ArrayBuffer> {
+  if (file.encoding === 'base64') {
+    const binary = atob(file.content)
+    const buffer = new ArrayBuffer(binary.length)
+    const bytes = new Uint8Array(buffer)
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i)
+    }
+    return bytes
+  }
+  const encoded = new TextEncoder().encode(file.content)
+  const buffer = new ArrayBuffer(encoded.byteLength)
+  const copy = new Uint8Array(buffer)
+  copy.set(encoded)
+  return copy
+}
+
+/**
+ * 判定 Bundle 静态资源的宿主呈现方式（反 XSS 严格白名单）：
+ * - 仅 `.pdf` (`application/pdf`) 与安全位图图片允许内联预览；
+ * - HTML / SVG / XML / JS 等主动可执行内容及所有其他类型强制降级为安全下载（`application/octet-stream`）。
+ */
+export function classifyAssetPreviewKind(file: BotUiBundleFile): BotPageAssetPreviewKind {
+  const mime = file.mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
+  const dotIdx = file.path.lastIndexOf('.')
+  const ext = dotIdx === -1 ? '' : file.path.slice(dotIdx + 1).toLowerCase()
+  if (ACTIVE_CONTENT_EXTS.has(ext)) {
+    return 'download'
+  }
+  if (mime === 'application/pdf' && ext === 'pdf') {
+    return 'pdf'
+  }
+  if (SAFE_PREVIEW_IMAGE_MIMES.has(mime)) {
+    return 'image'
+  }
+  return 'download'
+}
+
+export interface BotPageSwipeEvent {
+  phase: BotPageSwipePhase
+  dx?: number
+}
 
 /** L1 宿主只读投影快照。 */
 export interface HostBridgeSnapshot {
@@ -67,8 +165,13 @@ export interface PageBridgeHandlers {
   runFlow: (flowId: string) => Promise<unknown>
   resolveFlowName?: (flowId: string) => string | undefined
   openExternal?: (url: string) => void
+  openAsset?: (
+    request: BotPageOpenAssetRequest,
+  ) => Promise<BotPageOpenAssetResult> | BotPageOpenAssetResult
   onReady?: () => void
   onRuntimeError?: (error: PageRuntimeError) => void
+  /** 移动端沙箱内右滑返回宿主轨道的桥接回调（独立于 4A 限频）。 */
+  onSwipe?: (event: BotPageSwipeEvent) => void
 }
 
 export interface CreateBotPageBridgeOptions {
@@ -76,6 +179,7 @@ export interface CreateBotPageBridgeOptions {
   channelToken: string
   pageId: string
   pageTitle: string
+  bundle?: Pick<BotUiPageBundle, 'entry' | 'files'>
   handlers: PageBridgeHandlers
   /** 测试可注入时钟函数，默认 Date.now。 */
   now?: () => number
@@ -137,11 +241,12 @@ function requireNonEmptyString(value: unknown, field: string, maxLength = 512): 
 
 /** 创建宿主侧 `postMessage` Bridge，负责源与令牌校验、L1+L2+4A 调度与 10 req/10s 限频。 */
 export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPageBridge {
-  const { getIframe, channelToken, pageId, pageTitle, handlers } = options
+  const { getIframe, channelToken, pageId, pageTitle, bundle, handlers } = options
   const now = options.now ?? Date.now
   const hostWindow = options.hostWindow ?? window
   const interactionTimestamps: number[] = []
   let disposed = false
+  let swipeActive = false
 
   const postToIframe = (payload: Record<string, unknown>): void => {
     if (disposed) return
@@ -248,6 +353,43 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
         return { opened: true }
       }
 
+      case 'ui.openAsset': {
+        enforceInteractionRateLimit()
+        if (handlers.openAsset === undefined) {
+          throw new Error('当前宿主未启用页面资源打开能力')
+        }
+        const rawPath = requireNonEmptyString(params.path, 'path', 512)
+        const mode: BotPageAssetMode = params.mode === 'download' ? 'download' : 'preview'
+        const rawFilename =
+          params.filename !== undefined ? requireNonEmptyString(params.filename, 'filename', 256) : undefined
+        if (bundle !== undefined) {
+          const file = resolveBundleAssetFile(bundle, rawPath)
+          const safeFilename = sanitizeDownloadFilename(
+            rawFilename ?? file.path.split('/').pop() ?? file.path,
+          )
+          const effectiveMode: BotPageAssetMode =
+            mode === 'preview' && classifyAssetPreviewKind(file) === 'download' ? 'download' : mode
+          return handlers.openAsset({
+            file,
+            path: file.path,
+            mode: effectiveMode,
+            filename: safeFilename,
+          })
+        }
+        const resolved = resolveBundleRelative('', rawPath)
+        if (resolved === null || resolved.length === 0) {
+          throw new Error('资源路径非法或超出当前页面目录')
+        }
+        const safeFilename = sanitizeDownloadFilename(
+          rawFilename ?? resolved.split('/').pop() ?? resolved,
+        )
+        return handlers.openAsset({
+          path: resolved,
+          mode,
+          filename: safeFilename,
+        })
+      }
+
       default:
         throw new Error(`不支持的 Bridge 方法：${method}`)
     }
@@ -277,6 +419,36 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
         ...(typeof event.data.lineno === 'number' ? { lineno: event.data.lineno } : {}),
         ...(typeof event.data.colno === 'number' ? { colno: event.data.colno } : {}),
       })
+      return
+    }
+
+    if (msgType === 'starhive:swipe') {
+      if (handlers.onSwipe === undefined) return
+      const phase = event.data.phase
+      if (phase === 'start') {
+        swipeActive = true
+        handlers.onSwipe({ phase: 'start' })
+        return
+      }
+      if (!swipeActive) return
+      if (phase === 'cancel') {
+        swipeActive = false
+        handlers.onSwipe({ phase: 'cancel' })
+        return
+      }
+      if (phase === 'move' || phase === 'end') {
+        const rawDx = event.data.dx
+        if (typeof rawDx !== 'number' || !Number.isFinite(rawDx)) {
+          if (phase === 'end') {
+            swipeActive = false
+            handlers.onSwipe({ phase: 'cancel' })
+          }
+          return
+        }
+        const clampedDx = Math.max(-BOT_PAGE_SWIPE_MAX_DX, Math.min(BOT_PAGE_SWIPE_MAX_DX, rawDx))
+        if (phase === 'end') swipeActive = false
+        handlers.onSwipe({ phase, dx: clampedDx })
+      }
       return
     }
 
@@ -322,6 +494,10 @@ export function createBotPageBridge(options: CreateBotPageBridgeOptions): BotPag
     },
     dispose: () => {
       disposed = true
+      if (swipeActive) {
+        swipeActive = false
+        handlers.onSwipe?.({ phase: 'cancel' })
+      }
       hostWindow.removeEventListener('message', handleMessage)
     },
   }

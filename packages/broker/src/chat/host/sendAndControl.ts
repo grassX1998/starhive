@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import {
   chatQueueEditBodySchema,
   chatSendBodySchema,
@@ -24,7 +26,7 @@ import type {
   SetModelRequest,
 } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { prepareImageAttachments } from '../images.js'
+import { prepareChatAttachments } from '../attachments.js'
 import {
   appendChatAnchor,
   computeMessageActions,
@@ -126,7 +128,11 @@ export class HostSendAndControlOps {
     }
     const rawAttachments = payload.attachments
     const attachments =
-      rawAttachments === undefined ? undefined : await prepareImageAttachments(rawAttachments)
+      rawAttachments === undefined
+        ? undefined
+        : await prepareChatAttachments(rawAttachments, {
+            deniedRoots: [resolve(this.ctx.root, 'state')],
+          })
     const outgoing: SendPayload = {
       ...payload,
       ...(attachments !== undefined && attachments.length > 0
@@ -192,7 +198,6 @@ export class HostSendAndControlOps {
               id: messageId,
               nativeSession,
               generation,
-              ...(preAnchor.claude !== undefined ? { claude: preAnchor.claude } : {}),
               ...(preAnchor.opencode !== undefined ? { opencode: preAnchor.opencode } : {}),
             }
             this.ctx.events.setAnchor(messageId, recordedAnchor)
@@ -364,13 +369,6 @@ export class HostSendAndControlOps {
     const target = this.ctx.events.catalogModels().find(model => model.id === parsed.data.model)
     if (target === undefined) {
       throw new ChatOpError('BAD_REQUEST', '模型不在本对话的目录内')
-    }
-    if (
-      parsed.data.variant !== undefined &&
-      target.variants !== undefined &&
-      !target.variants.includes(parsed.data.variant)
-    ) {
-      throw new ChatOpError('BAD_REQUEST', 'variant 不在该模型允许的取值内')
     }
     if (
       parsed.data.effort !== undefined &&

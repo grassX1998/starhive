@@ -33,7 +33,7 @@ const NOW = '2026-12-15T10:00:00.000Z'
 function makeMeta(chatId: string, overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'bypassPermissions',
     title: `Task ${chatId}`,

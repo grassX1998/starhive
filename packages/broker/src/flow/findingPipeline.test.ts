@@ -141,7 +141,7 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
           kind: 'dispatch_task',
           target: { deviceId: 'dev-1', projectPath },
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: 'check',
           awaitCompletion: true,
         },
@@ -163,7 +163,7 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
       const meta: ChatMeta = {
         chatId,
         kind: 'task',
-        engine: 'claude',
+        engine: 'agy',
         cwd: input.projectPath,
         projectPath: input.projectPath,
         mode: 'bypassPermissions',
@@ -314,7 +314,7 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
     await writeChatMeta(root, {
       chatId: 'adopted-plan-1',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       cwd: projectPath,
       projectPath,
       mode: 'bypassPermissions',

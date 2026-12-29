@@ -1,10 +1,8 @@
-import type { EngineName, ManagedEngine } from '@starhive/protocol'
+import type { EngineName } from '@starhive/protocol'
 
 import { agyBrokerPlugin } from './agy.js'
-import { claudeBrokerPlugin } from './claude.js'
 import { codexBrokerPlugin } from './codex.js'
 import { dshBrokerPlugin } from './dsh.js'
-import { opencodeBrokerPlugin } from './opencode.js'
 import type { BrokerAgentPlugin } from './types.js'
 
 /**
@@ -13,17 +11,13 @@ import type { BrokerAgentPlugin } from './types.js'
  */
 export const BROKER_AGENT_PLUGINS: readonly BrokerAgentPlugin[] = [
   agyBrokerPlugin,
-  claudeBrokerPlugin,
   codexBrokerPlugin,
-  opencodeBrokerPlugin,
   dshBrokerPlugin,
 ]
 
 export const BROKER_AGENT_PLUGIN_BY_ID: Readonly<Record<EngineName, BrokerAgentPlugin>> = {
   agy: agyBrokerPlugin,
-  claude: claudeBrokerPlugin,
   codex: codexBrokerPlugin,
-  opencode: opencodeBrokerPlugin,
   dsh: dshBrokerPlugin,
 }
 
@@ -31,15 +25,9 @@ export function getBrokerAgentPlugin<T extends EngineName>(engine: T): BrokerAge
   return BROKER_AGENT_PLUGIN_BY_ID[engine] as BrokerAgentPlugin<T>
 }
 
-export function listManagedBrokerPlugins(): readonly BrokerAgentPlugin<ManagedEngine>[] {
-  return [claudeBrokerPlugin, codexBrokerPlugin, opencodeBrokerPlugin, dshBrokerPlugin]
-}
-
 export { agyBrokerPlugin, buildAcpMcpServers, type AcpMcpServerEntry } from './agy.js'
-export { claudeBrokerPlugin } from './claude.js'
 export { codexBrokerPlugin } from './codex.js'
 export { DSH_PATCH_FILENAME, dshBrokerPlugin, probeDshAuth } from './dsh.js'
-export { opencodeBrokerPlugin } from './opencode.js'
 export * from './shared/helpers.js'
 export * from './shared/instructionsAndSkills.js'
 export * from './types.js'

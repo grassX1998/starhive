@@ -16,8 +16,10 @@ import {
 } from '../src/txn'
 import {
   BEHAVIOR,
+  cleanupRootProcesses,
   countEvents,
   ensureBuild,
+  findLingeringRootPids,
   logHas,
   makeRoot,
   setCurrent,
@@ -40,14 +42,17 @@ describe('launcher rollback bypass & txn safety', () => {
 
   afterEach(async () => {
     for (const handle of handles.splice(0)) {
-      await handle.killNow().catch(() => undefined)
+      await handle.stop().catch(() => undefined)
     }
     try {
       chmodSync(stateDir(root), 0o755)
     } catch {
       // ignore
     }
+    await cleanupRootProcesses(root)
+    const lingering = findLingeringRootPids(root)
     rmSync(root, { recursive: true, force: true })
+    expect(lingering).toEqual([])
   })
 
   it('enters confirm window and rolls back when child switches current then exits non-75', async () => {

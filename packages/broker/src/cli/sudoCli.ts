@@ -15,7 +15,7 @@ function resolveCliRoot(rootArg?: string): string {
   return resolve(rootArg ?? process.env['STARHIVE_ROOT'] ?? DEFAULT_ROOT)
 }
 
-/** 运行 `starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>]`。 */
+/** 运行 `starhive-broker sudod [--socket <path>] [--uid <n>] [--gid <n>] [--policy <path>] [--audit <path>] [--auth-token-file <path>] [--broker-root <dir>] [--broker-home <dir>]`。 */
 export async function runSudodCommand(
   argv: string[],
   logger: Logger,
@@ -23,6 +23,11 @@ export async function runSudodCommand(
   let socketPath: string | undefined
   let allowedUid: number | undefined
   let allowedGid: number | undefined
+  let policyPath: string | undefined
+  let auditPath: string | undefined
+  let authTokenPath: string | undefined
+  let brokerRoot: string | undefined
+  let brokerHome: string | undefined
 
   for (let i = 1; i < argv.length; i += 1) {
     const a = argv[i]
@@ -32,6 +37,16 @@ export async function runSudodCommand(
       allowedUid = Number.parseInt(argv[++i]!, 10)
     } else if (a === '--gid' && argv[i + 1] !== undefined) {
       allowedGid = Number.parseInt(argv[++i]!, 10)
+    } else if (a === '--policy' && argv[i + 1] !== undefined) {
+      policyPath = argv[++i]
+    } else if (a === '--audit' && argv[i + 1] !== undefined) {
+      auditPath = argv[++i]
+    } else if (a === '--auth-token-file' && argv[i + 1] !== undefined) {
+      authTokenPath = argv[++i]
+    } else if (a === '--broker-root' && argv[i + 1] !== undefined) {
+      brokerRoot = argv[++i]
+    } else if (a === '--broker-home' && argv[i + 1] !== undefined) {
+      brokerHome = argv[++i]
     } else {
       logger.error(`sudod: 未知参数 ${a ?? ''}`)
       return 2
@@ -42,6 +57,11 @@ export async function runSudodCommand(
     socketPath: resolveSudodSocketPath(socketPath),
     ...(allowedUid !== undefined && Number.isFinite(allowedUid) ? { allowedUid } : {}),
     ...(allowedGid !== undefined && Number.isFinite(allowedGid) ? { allowedGid } : {}),
+    ...(policyPath !== undefined ? { policyPath } : {}),
+    ...(auditPath !== undefined ? { auditPath } : {}),
+    ...(authTokenPath !== undefined ? { authTokenPath } : {}),
+    ...(brokerRoot !== undefined ? { brokerRoot } : {}),
+    ...(brokerHome !== undefined ? { brokerHome } : {}),
     logger,
   })
   logger.info(`starhive-sudod listening on ${handle.socketPath}`)
@@ -195,7 +215,7 @@ export async function runSudoCommand(
           return 0
         } catch {
           const svc = new SudoService({ root, logger })
-          stdout.write(`${JSON.stringify(svc.listAudit(limit), null, 2)}\n`)
+          stdout.write(`${JSON.stringify(await svc.listAudit(limit), null, 2)}\n`)
           return 0
         }
       }

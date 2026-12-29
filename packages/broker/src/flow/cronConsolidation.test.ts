@@ -114,7 +114,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
       eventCtx,
     )
     expect(draftRes.isError).toBeUndefined()
-    expect(draftRes.text).toContain('"__starhiveCard": "flow_draft"')
+    expect(JSON.parse(draftRes.text)).toMatchObject({ __starhiveCard: 'flow_draft' })
 
     // 4 个写工具在事件轮受 Origin Gate 硬拦截
     for (const writeName of ['upsert_flow', 'toggle_flow', 'delete_flow', 'run_flow_now']) {

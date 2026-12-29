@@ -11,51 +11,27 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  */
 
 /**
- * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
- * 只在协商了 `engines.v2` 的连接上出现。
+ * 引擎集合（唯一来源，三引擎对称架构：agy / codex / dsh）。
  */
-export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode', 'dsh'] as const
+export const ENGINE_NAMES = ['agy', 'codex', 'dsh'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
 export type EngineName = z.infer<typeof engineNameSchema>
 
+/** 3 天滚动升级窗口内已下线引擎集合（历史对话只读查看与配置剥离使用）。 */
+export const RETIRED_ENGINE_NAMES = ['opencode', 'omo'] as const
+
+export const retiredEngineNameSchema = z.enum(RETIRED_ENGINE_NAMES)
+
+export type RetiredEngineName = z.infer<typeof retiredEngineNameSchema>
+
+export function isRetiredEngine(engine: string): engine is RetiredEngineName {
+  return (RETIRED_ENGINE_NAMES as readonly string[]).includes(engine)
+}
+
 /** 系统默认执行引擎（新建任务 / Host Agent 派发 / 提案审批 / Cron 等的唯一默认值）。 */
 export const DEFAULT_ENGINE: EngineName = 'agy'
-
-/** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['claude', 'codex', 'opencode', 'dsh'] as const satisfies readonly EngineName[]
-
-export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
-
-export type ManagedEngine = z.infer<typeof managedEngineNameSchema>
-
-/** 系统引擎：设备自己安装并自我更新，凭据是设备本机登录（A1/A2）。 */
-export const SYSTEM_ENGINES = ['agy'] as const satisfies readonly EngineName[]
-
-export const systemEngineNameSchema = z.enum(SYSTEM_ENGINES)
-
-export type SystemEngine = z.infer<typeof systemEngineNameSchema>
-
-export function isManagedEngine(engine: string): engine is ManagedEngine {
-  return (MANAGED_ENGINES as readonly string[]).includes(engine)
-}
-
-export function isSystemEngine(engine: string): engine is SystemEngine {
-  return (SYSTEM_ENGINES as readonly string[]).includes(engine)
-}
-
-/** 按引擎区分的模型别名（defaultModels / modelByEngine 共用）。 */
-export const engineModelMapSchema = z
-  .object({
-    claude: z.string().min(1).max(128).optional(),
-    codex: z.string().min(1).max(128).optional(),
-    opencode: z.string().min(1).max(128).optional(),
-    dsh: z.string().min(1).max(128).optional(),
-  })
-  .strict()
-
-export type EngineModelMap = z.infer<typeof engineModelMapSchema>
 
 /** 托管引擎安装锁表覆盖的平台（与 `DevicePlatform` 对齐；各引擎按平台提供条目，如 `agy` 支持 `win32-x64`）。 */
 export const ENGINE_PLATFORMS = [
@@ -109,25 +85,20 @@ export type EngineStatus = z.infer<typeof engineStatusSchema>
 
 /**
  * 引擎状态；整体可选，挂在 hello / heartbeat / DeviceSummary 上。
- * 三个托管引擎必填；系统引擎 agy 可选（缺失 = missing），只在两跳都协商
- * `engines.v2` 时出现（A4）。
+ * 使用默认 strip 容错（非 strict），在 3 天滚动升级窗口内静默剥离旧节点可能上报的已废弃引擎键。
  */
-export const engineStatusMapSchema = z
-  .object({
-    claude: engineStatusSchema,
-    codex: engineStatusSchema,
-    opencode: engineStatusSchema,
-    agy: engineStatusSchema.optional(),
-    dsh: engineStatusSchema.optional(),
-  })
-  .strict()
+export const engineStatusMapSchema = z.object({
+  agy: engineStatusSchema.optional(),
+  codex: engineStatusSchema.optional(),
+  dsh: engineStatusSchema.optional(),
+})
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 引擎状态；agy / dsh 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
+/** 引擎状态；任意引擎键缺失时按 missing 处理（保证三引擎对称与滚动升级兼容）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined
-  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' ? { status: 'missing' } : undefined)
+  return map[engine] ?? { status: 'missing' }
 }
 
 /** 按设备的引擎安装策略；默认 auto。 */
@@ -139,19 +110,26 @@ export type EngineInstallPolicy = z.infer<typeof engineInstallPolicySchema>
 
 export const DEFAULT_ENGINE_INSTALL_POLICY: EngineInstallPolicy = 'auto'
 
-/** sha512 SRI：`sha512-` + base64 摘要，解码后必须正好 64 字节。 */
+/** sha512/sha256 SRI：`sha512-`（64 字节）或 `sha256-`（32 字节）+ base64 摘要。 */
 export const integritySchema = z
   .string()
-  .regex(/^sha512-[A-Za-z0-9+/]+={0,2}$/, 'integrity must be a sha512 SRI string')
-  .refine(value => base64DecodedBytes(value.slice('sha512-'.length)) === 64, {
-    message: 'sha512 integrity must decode to 64 bytes',
-  })
+  .regex(/^(sha512|sha256)-[A-Za-z0-9+/]+={0,2}$/, 'integrity must be a sha512 or sha256 SRI string')
+  .refine(
+    value =>
+      value.startsWith('sha512-')
+        ? base64DecodedBytes(value.slice('sha512-'.length)) === 64
+        : base64DecodedBytes(value.slice('sha256-'.length)) === 32,
+    {
+      message: 'integrity must decode to 64 bytes (sha512) or 32 bytes (sha256)',
+    },
+  )
 
-/** 各引擎允许的官方 tarball 下载 URL 前缀（安全白名单）。 */
-export const ENGINE_TARBALL_URL_PREFIXES: Readonly<Partial<Record<EngineName, string>>> = {
-  claude: 'https://registry.npmjs.org/',
+/** 各引擎允许的官方下载 URL 前缀（安全白名单）。 */
+export const ENGINE_TARBALL_URL_PREFIXES: Readonly<
+  Partial<Record<EngineName, string | readonly string[]>>
+> = {
   codex: 'https://registry.npmjs.org/',
-  opencode: 'https://registry.npmjs.org/',
+  dsh: 'https://registry.npmjs.org/',
   agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
 }
 
@@ -161,17 +139,25 @@ export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
 ]
 
 export function isAllowedEngineTarballUrl(engine: EngineName, url: string): boolean {
-  const prefix = ENGINE_TARBALL_URL_PREFIXES[engine]
-  return prefix !== undefined && url.startsWith(prefix)
+  const allowed = ENGINE_TARBALL_URL_PREFIXES[engine]
+  if (allowed === undefined) return false
+  if (typeof allowed === 'string') return url.startsWith(allowed)
+  return allowed.some(prefix => url.startsWith(prefix))
 }
 
-/** 锁定清单条目。bin 为归档解包后的相对可执行文件路径。 */
+const NPM_PACKAGE_NAME_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/
+
+/** 锁定清单条目。bin 为归档解包或隔离前缀安装后的相对可执行文件路径。 */
 export interface EngineLockEntry {
   version: string
   tarballUrl: string
   integrity: string
   bin: string
   unpackedSize: number
+  /** 安装策略：缺省按 tarballUrl 推断（tarball / standalone binary）；'npm-package' 表示隔离前缀 npm install。 */
+  installKind?: 'npm-package' | undefined
+  /** installKind === 'npm-package' 时的 npm 包名（如 `@deepseek-ai/dsh`）。 */
+  npmPackage?: string | undefined
 }
 
 export const engineLockEntrySchema = z
@@ -184,7 +170,7 @@ export const engineLockEntrySchema = z
         value => ALLOWED_ENGINE_TARBALL_PREFIXES.some(prefix => value.startsWith(prefix)),
         {
           message:
-            'tarballUrl must be on https://registry.npmjs.org/ or https://storage.googleapis.com/antigravity-public/antigravity-cli/',
+            'tarballUrl must be on an allowed official engine download prefix',
         },
       ),
     integrity: integritySchema,
@@ -199,6 +185,13 @@ export const engineLockEntrySchema = z
         message: 'bin must not contain .. segments',
       }),
     unpackedSize: z.number().int().positive(),
+    installKind: z.literal('npm-package').optional(),
+    npmPackage: z
+      .string()
+      .min(1)
+      .max(214)
+      .regex(NPM_PACKAGE_NAME_RE, 'npmPackage must be a valid npm package name')
+      .optional(),
   })
   .strict()
 
@@ -209,13 +202,13 @@ export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
   Partial<Record<EnginePlatform, EngineLockEntry>>
 
 export type EngineLockMap = Readonly<
-  Record<'agy' | 'claude' | 'codex' | 'opencode', EngineLockByPlatform> &
+  Record<'agy' | 'codex', EngineLockByPlatform> &
     Partial<Record<EngineName, EngineLockByPlatform>>
 >
 
 /**
- * 引擎锁定清单：四个内置锁表引擎 × 对应平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）；
- * dsh 等系统自管 CLI 无内置 tarball 锁表。
+ * 引擎锁定清单：内置锁表引擎 × 对应平台（codex 来自 npm registry，agy 来自官方 manifest）；
+ * dsh 等 npm-package 托管 CLI 无内置 tarball 锁表。
  * 数值现场核对（2026-11-27；agy win32-x64 核对 2026-12-09）。本常量编进已签名的 broker 制品；gateway 下发
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
@@ -258,34 +251,6 @@ export const ENGINE_LOCK: EngineLockMap = {
       unpackedSize: 245461240,
     },
   },
-  claude: {
-    'linux-x64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz',
-      integrity: 'sha512-f4JWhzwYutJIHScC7/dYOPX6s28tt7ZADhsOi8zwOHq5fFPEuUeChh2NMfinSg0GrUckYxaeebC4h0DqiKzLcw==',
-      bin: 'package/claude',
-      unpackedSize: 402326322,
-    },
-    'darwin-arm64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.332.tgz',
-      integrity:
-        'sha512-L/F5mypyB7SK59cesiAqGv1bVNd+8xTn0LF5kV6EGL6UMhofVJMFlokhDRoxNzANNC5i/5JdzfJyDOKUbZObiA==',
-      bin: 'package/claude',
-      unpackedSize: 383795857,
-    },
-    'darwin-x64': {
-      version: '2.1.332',
-      tarballUrl:
-        'https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-x64/-/claude-code-darwin-x64-2.1.332.tgz',
-      integrity:
-        'sha512-i0GV2ejBOeHMXs+XPCd1IaJj1GV3VdZl8hiQD6hLMR/N7f4Nt8q4Edj1GYJCKXPLJa/zsE9Uv6r9rZ/ldVFQPQ==',
-      bin: 'package/claude',
-      unpackedSize: 397278633,
-    },
-  },
   codex: {
     'linux-x64': {
       version: '0.172.0',
@@ -311,33 +276,6 @@ export const ENGINE_LOCK: EngineLockMap = {
         'sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==',
       bin: 'package/vendor/x86_64-apple-darwin/bin/codex',
       unpackedSize: 427390886,
-    },
-  },
-  opencode: {
-    'linux-x64': {
-      version: '2.4.2',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.4.2.tgz',
-      integrity:
-        'sha512-ixF2h06p99LEAreP0DRTqX2IgBLkKNbnRNNrBk0a40k48SVx3l0YxcJOHdoujiXWm97K4LjWXQ7fCS0nHw2lXA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 275282331,
-    },
-    'darwin-arm64': {
-      version: '2.4.2',
-      tarballUrl:
-        'https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.4.2.tgz',
-      integrity:
-        'sha512-vQr0GEmoWTqtd1u0JTmakB9Gy4E1gXGssEPTNc4rJAcXpWhcjnXaDqJ8VgD8cuC/qLz9BTC8aiGhEALMJ32GcA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 240164369,
-    },
-    'darwin-x64': {
-      version: '2.4.2',
-      tarballUrl: 'https://registry.npmjs.org/@opencode/cli-darwin-x64/-/cli-darwin-x64-2.4.2.tgz',
-      integrity:
-        'sha512-YaklyUG54X/Y9kouEvlnCzck5xKSb64LWKUMMDt0SZYXGC+St8cHiuBQGV5ovrgmGDmQk0Ao/gjREaT5wxzhsA==',
-      bin: 'package/bin/opencode',
-      unpackedSize: 242912717,
     },
   },
 }
@@ -378,7 +316,7 @@ export type EnginesStatusBody = z.infer<typeof enginesStatusBodySchema>
 
 /**
  * `engines.updateSystem`：gateway → broker。
- * 通知设备触发引擎原生自更新（`claude update` / `codex update` / `opencode upgrade` / `agy update`）；
+ * 通知设备触发引擎原生自更新（`codex update` / `agy update`）；
  * ACK 只表示已受理，进度与最新版本号经 `engines.status` 上报。
  */
 export const enginesUpdateSystemBodySchema = z
@@ -393,9 +331,6 @@ export type EnginesUpdateSystemBody = z.infer<typeof enginesUpdateSystemBodySche
 export const ENGINE_LOGIN_METHODS = [
   'device',
   'browser',
-  'claudeai',
-  'console',
-  'opencode',
   'openai',
   'google',
 ] as const
@@ -429,7 +364,7 @@ export const engineLoginSessionSnapshotSchema = z
     status: engineLoginSessionStatusSchema,
     /** 解析出的 OAuth / 设备码授权网页链接。 */
     authUrl: z.string().min(1).max(4096).optional(),
-    /** 设备码流程的一次性验证码（如 Codex / OpenCode）。 */
+    /** 设备码流程的一次性验证码（如 Codex）。 */
     userCode: z.string().min(1).max(64).optional(),
     /** 是否需要用户在浏览器授权后将授权码或回调链接回填给 Broker。 */
     needsInput: z.boolean(),

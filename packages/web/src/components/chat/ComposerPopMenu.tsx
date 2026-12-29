@@ -189,20 +189,12 @@ export function ComposerPopMenu({
       </div>,
     )
   } else if (pop === 'model') {
-    items.push(
-      <div className="mg" key="mg">
-        {CHAT_UI.modelMenuTitle}
-      </div>,
-    )
-    if (modelGroups.length === 0) {
-      items.push(
-        <div className="mg muted" key="empty">
-          {CHAT_UI.modelUnavailable}
-        </div>,
-      )
-    }
-    modelGroups.forEach(group => {
+    const standardGroups = modelGroups.filter(group => group.category !== 'orchestrator')
+    const orchestratorGroups = modelGroups.filter(group => group.category === 'orchestrator')
+    const activeGroup = modelGroups.find(group => group.key === activeGroupKey)
+    const renderModelItem = (group: GroupedModelOption): ReactNode => {
       const selected = group.key === activeGroupKey
+      const isOrchestrator = group.category === 'orchestrator'
       const caps: string[] = []
       if (group.thinking === true) caps.push(CHAT_UI.modelCapThinking)
       if (group.contextWindow !== undefined) {
@@ -212,7 +204,41 @@ export function ComposerPopMenu({
             : `${Math.round(group.contextWindow / 1000)}k`,
         )
       }
-      items.push(
+      if (isOrchestrator) {
+        return (
+          <button
+            key={group.key}
+            type="button"
+            className={`mi orchestrator-mi${selected ? ' on' : ''}`}
+            data-testid={`model-option-${group.key}`}
+            onClick={() => {
+              onPickModelGroup(group)
+              onClosePop()
+            }}
+          >
+            <span className="mchk" aria-hidden="true">
+              {selected ? <Icon name="check" /> : null}
+            </span>
+            <span className="mi-body">
+              <span className="mi-head">
+                <span className="nm" title={group.label}>
+                  {group.label}
+                </span>
+                <span className="ccap orchestrator-badge">{CHAT_UI.modelOrchestratorBadge}</span>
+                {caps.map(cap => (
+                  <span className="ccap" key={cap}>
+                    {cap}
+                  </span>
+                ))}
+              </span>
+              {group.note === undefined || group.note === '' ? null : (
+                <span className="mi-note">{group.note}</span>
+              )}
+            </span>
+          </button>
+        )
+      }
+      return (
         <button
           key={group.key}
           type="button"
@@ -236,26 +262,39 @@ export function ComposerPopMenu({
               {cap}
             </span>
           ))}
-        </button>,
+        </button>
       )
-    })
-    if (engine === 'claude' && modelSupportsThinking) {
-      items.push(<div className="msep" key="sep" />)
+    }
+
+    items.push(
+      <div className="mg" key="mg">
+        {CHAT_UI.modelMenuTitle}
+      </div>,
+    )
+    if (modelGroups.length === 0) {
       items.push(
-        <div className="opt" key="thinking">
-          <span className="grow">
-            思考（Thinking）<small>{CHAT_UI.modelThinkingHint}</small>
-          </span>
-          <button
-            type="button"
-            className={`ctog${activeThinking === true ? ' on' : ''}`}
-            aria-label={CHAT_UI.modelThinking}
-            aria-pressed={activeThinking === true}
-            onClick={onToggleThinking}
-          />
+        <div className="mg muted" key="empty">
+          {CHAT_UI.modelUnavailable}
         </div>,
       )
-    } else if (engine !== 'claude' && effortOptions.length === 0) {
+    }
+    standardGroups.forEach(group => {
+      items.push(renderModelItem(group))
+    })
+    if (orchestratorGroups.length > 0) {
+      if (standardGroups.length > 0) {
+        items.push(<div className="msep" key="orchestrator-sep" />)
+      }
+      items.push(
+        <div className="mg orchestrator-mg" key="orchestrator-mg" data-testid="model-group-orchestrator">
+          {CHAT_UI.modelOrchestratorGroupTitle}
+        </div>,
+      )
+      orchestratorGroups.forEach(group => {
+        items.push(renderModelItem(group))
+      })
+    }
+    if (effortOptions.length === 0 && activeGroup?.category !== 'orchestrator') {
       items.push(<div className="msep" key="sep" />)
       items.push(
         <div className="opt muted small" key="none">

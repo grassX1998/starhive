@@ -494,3 +494,28 @@ export async function executeHostGracefulFinish(ctx: HostGracefulFinishContext):
   await ctx.removeLock().catch(() => undefined)
   ctx.destroySocket()
 }
+
+/** 并发关闭去重后的适配器集合并在超时前等待退出，避免信号退出截断子进程树清理。 */
+export async function closeAdaptersWithTimeout(
+  adapters: readonly (EngineAdapter | null)[],
+  timeoutMs: number,
+): Promise<void> {
+  const unique = [...new Set(adapters.filter((a): a is EngineAdapter => a !== null))]
+  if (unique.length === 0) return
+  const closing = Promise.allSettled(unique.map(adapter => adapter.close().catch(() => undefined)))
+  if (timeoutMs <= 0) {
+    void closing
+    return
+  }
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([
+      closing,
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}

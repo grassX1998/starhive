@@ -12,8 +12,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 0 12px;
-  max-height: 62%;
-  overflow: auto;
+  max-height: min(420px, 45%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cdock:empty {
   display: none;
@@ -340,15 +341,39 @@
   bottom: calc(100% + 6px);
   min-width: min(260px, calc(100cqi - 56px));
   max-width: min(320px, calc(100cqi - 24px));
-  max-height: 360px;
+  max-height: min(340px, 45dvh);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   z-index: var(--z-popover);
 }
 .cctx-pop {
-  max-height: 360px;
+  max-height: min(340px, 45dvh);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 6px;
+}
+.cctx-pop.cctx-ring-pop {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.cctx-pop-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+}
+.cctx-pop-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  background: var(--menu-bg, var(--card));
 }
 .cctx-pop .mg {
   padding: 4px 6px;

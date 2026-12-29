@@ -123,7 +123,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         {
           chatId: 't-manual',
           title: '手动创建任务',
-          engine: 'claude',
+          engine: 'agy',
           projectPath: '/srv/caddy',
           deviceId: 'hk-gw',
           turnState: 'idle',
@@ -339,6 +339,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.click(taskCard)
     expect(onEnterTask).toHaveBeenCalledWith('t-cert', '/srv/caddy', 'hk-gw')
 
+    // 默认未开启视觉降噪；当同屏 DecisionDeck 可见时，HostControlPanel 标记中性降噪态
+    expect(screen.getByTestId('host-control-panel')).toHaveAttribute('data-alerts-deemphasized', 'false')
+
     // 点击去拍板联动焦点决策
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledTimes(1)
@@ -402,7 +405,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
           kind: 'dispatch_task' as const,
           target: { deviceId: 'hk-gw', projectPath: '/srv/caddy' },
           mode: 'readonly_scout' as const,
-          engine: 'claude' as const,
+          engine: 'agy' as const,
           promptTemplate: '检查核心回归问题',
           awaitCompletion: true,
           autoRecycleWorktree: true,
@@ -443,7 +446,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       />,
     )
 
-    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (1/1)')
+    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('自动化规则 (1/1)')
 
     // 开关与立即运行通过 Unified Flow 面板转发
     fireEvent.click(screen.getByRole('switch', { name: '切换 Flow 每日回归巡检' }))

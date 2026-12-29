@@ -144,35 +144,29 @@ export function effectiveProxyTargetAuth(
   return target.kind === 'dsh' ? { type: 'dsh-broker' } : { type: 'none' }
 }
 
-export const webProxyPublicTargetSchema = z
-  .object({
-    id: webProxyTargetIdSchema,
-    label: z.string().trim().min(1).max(64),
-    kind: webProxyTargetKindSchema,
-    mountPath: z.string().startsWith('/proxy/').endsWith('/'),
-    autoAuth: z.boolean().optional(),
-  })
-  .strict()
+export const webProxyPublicTargetSchema = z.object({
+  id: webProxyTargetIdSchema,
+  label: z.string().trim().min(1).max(64),
+  kind: webProxyTargetKindSchema,
+  mountPath: z.string().startsWith('/proxy/').endsWith('/'),
+  autoAuth: z.boolean().optional(),
+})
 export type WebProxyPublicTarget = z.infer<typeof webProxyPublicTargetSchema>
 
-export const webProxyTargetsResponseSchema = z
-  .object({
-    targets: z.array(webProxyPublicTargetSchema).max(WEB_PROXY_MAX_TARGETS),
-  })
-  .strict()
+export const webProxyTargetsResponseSchema = z.object({
+  targets: z.array(webProxyPublicTargetSchema).max(WEB_PROXY_MAX_TARGETS),
+})
 export type WebProxyTargetsResponse = z.infer<typeof webProxyTargetsResponseSchema>
 
-export const webProxyHealthResponseSchema = z
-  .object({
-    id: webProxyTargetIdSchema,
-    online: z.boolean(),
-    statusCode: z.number().int().min(100).max(599).optional(),
-    authRequired: z.boolean().optional(),
-    latencyMs: z.number().int().nonnegative(),
-    checkedAt: timestampSchema,
-    error: z.string().max(256).optional(),
-  })
-  .strict()
+export const webProxyHealthResponseSchema = z.object({
+  id: webProxyTargetIdSchema,
+  online: z.boolean(),
+  statusCode: z.number().int().min(100).max(599).optional(),
+  authRequired: z.boolean().optional(),
+  latencyMs: z.number().int().nonnegative(),
+  checkedAt: timestampSchema,
+  error: z.string().max(256).optional(),
+})
 export type WebProxyHealthResponse = z.infer<typeof webProxyHealthResponseSchema>
 
 /** 节点本地 Web 服务配置。 */
@@ -383,12 +377,10 @@ export const nodeWebConfigSetBodySchema = z
 
 export type NodeWebConfigSetBody = z.infer<typeof nodeWebConfigSetBodySchema>
 
-export const nodeWebConfigResponseSchema = z
-  .object({
-    config: nodeWebConfigSchema,
-    urls: z.array(nonEmptyStringSchema),
-  })
-  .strict()
+export const nodeWebConfigResponseSchema = z.object({
+  config: nodeWebConfigSchema,
+  urls: z.array(nonEmptyStringSchema),
+})
 
 export type NodeWebConfigResponse = z.infer<typeof nodeWebConfigResponseSchema>
 

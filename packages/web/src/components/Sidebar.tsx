@@ -10,6 +10,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AGENT_UI, type ConnectionPhase } from '../copy'
+import { useDevicesMetricsSync } from '../hooks/useDevicesMetricsSync'
 import { isMac } from '../hooks/useHotkeys'
 import { Icon } from '../icons'
 import type { ActiveSelection, DeviceGroups, WorkspaceState } from '../state/workspaceState'
@@ -102,6 +103,7 @@ export interface SidebarProps {
   onDeviceInfo: (deviceId: string) => void
   onDeviceMenu: (event: ReactMouseEvent, deviceId: string) => void
   onDeviceUpdate: (deviceId: string, version: string) => void
+  onRefreshDevices?: () => void
   onClearNew: (deviceId: string) => void
   onAddDevice: () => void
   onAgentConfig: () => void
@@ -112,6 +114,8 @@ export interface SidebarProps {
   onPalette: () => void
   onUnsupported: (message: string) => void
   unifiedAttention?: readonly UnifiedAttentionItem[]
+  /** 同屏 BotWorkspace DecisionDeck 可见时，侧栏收件箱与角标降噪为中性态。 */
+  deemphasizeAlerts?: boolean
   canManageWorkspace?: boolean
   inboxBusyIds?: ReadonlySet<string>
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
@@ -158,6 +162,12 @@ export function Sidebar(props: SidebarProps): ReactNode {
     if (props.onSidebarTabChange !== undefined) props.onSidebarTabChange(next)
     else setLocalSidebarTab(next)
   }
+
+  useDevicesMetricsSync({
+    active: sidebarTab === 'hosts',
+    connectionPhase: props.connection,
+    ...(props.onRefreshDevices !== undefined ? { onRefreshDevices: props.onRefreshDevices } : {}),
+  })
 
   // 合并 groups 与 devices，确保即使部分测试仅传 devices 而未传对应 groups 也不会丢失设备
   const effectiveGroups = useMemo<DeviceGroups[]>(() => {
@@ -332,17 +342,20 @@ export function Sidebar(props: SidebarProps): ReactNode {
               className={`side-tab${sidebarTab === 'scenarios' ? ' on' : ''}`}
               onClick={() => setSidebarTab('scenarios')}
             >
-              <span>Scenario</span>
+              <span>助手</span>
               {botQueue.actionCount > 0 ? (
-                <span className="tq-badge warn" title={`${botQueue.actionCount} 个 Bot 待拍板`}>
+                <span
+                  className={`tq-badge ${props.deemphasizeAlerts === true ? 'muted' : 'warn'}`}
+                  title={`${botQueue.actionCount} 个助手待拍板`}
+                >
                   {botQueue.actionCount}
                 </span>
               ) : botQueue.unreadCount > 0 ? (
-                <span className="tq-badge unread" title={`${botQueue.unreadCount} 个 Bot 有新回复`}>
+                <span className="tq-badge unread" title={`${botQueue.unreadCount} 个助手有新回复`}>
                   {botQueue.unreadCount}
                 </span>
               ) : botQueue.runningCount > 0 ? (
-                <span className="tq-cnt" title={`${botQueue.runningCount} 个 Bot 运行中`}>
+                <span className="tq-cnt" title={`${botQueue.runningCount} 个助手运行中`}>
                   {botQueue.runningCount}
                 </span>
               ) : null}
@@ -424,6 +437,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <SidebarAttentionInbox
           items={effectiveAttention}
           canWrite={props.canWrite}
+          {...(props.deemphasizeAlerts !== undefined
+            ? { deemphasizeAlerts: props.deemphasizeAlerts }
+            : {})}
           splitContainerRef={splitRef}
           {...(props.canManageWorkspace !== undefined
             ? { canManageWorkspace: props.canManageWorkspace }

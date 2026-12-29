@@ -11,7 +11,7 @@ function makeSnapshot(overrides: Partial<AgentRuntimeSnapshot> = {}): AgentRunti
   return {
     deviceId: 'dev-1',
     chatId: 'chat-1',
-    engine: 'opencode',
+    engine: 'codex',
     title: '测试会话',
     turnState: 'idle',
     mode: 'build',

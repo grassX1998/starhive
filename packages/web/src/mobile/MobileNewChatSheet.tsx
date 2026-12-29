@@ -15,6 +15,7 @@ export interface MobileNewChatSheetProps {
   open: boolean
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  defaultDeviceId?: string
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   onClose: () => void
   onCreateChat: (
@@ -34,8 +35,14 @@ export function MobileNewChatSheet(props: MobileNewChatSheetProps): ReactNode {
   const [creating, setCreating] = useState(false)
 
   const onlineDevices = props.devices.filter(d => d.status === 'online')
-  const activeDevId = onlineDevices.some(d => d.deviceId === selectedDeviceId)
-    ? selectedDeviceId
+  const preferredDeviceId =
+    selectedDeviceId ||
+    (props.defaultDeviceId !== undefined &&
+    onlineDevices.some(d => d.deviceId === props.defaultDeviceId)
+      ? props.defaultDeviceId
+      : '')
+  const activeDevId = onlineDevices.some(d => d.deviceId === preferredDeviceId)
+    ? preferredDeviceId
     : (onlineDevices[0]?.deviceId ?? '')
   const activeDevice = onlineDevices.find(d => d.deviceId === activeDevId)
   const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)

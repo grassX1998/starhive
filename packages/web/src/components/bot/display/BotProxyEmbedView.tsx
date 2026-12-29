@@ -1,4 +1,5 @@
 import {
+  toForwardCompatibleSchema,
   webProxyHealthResponseSchema,
   webProxyTargetsResponseSchema,
   type BotUiPageDefinition,
@@ -7,6 +8,7 @@ import {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
+import { getClientBridge } from '../../../lib/clientBridge'
 import styles from './BotProxyEmbedView.module.css'
 
 export interface BotProxyEmbedViewProps {
@@ -110,7 +112,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyTargetsResponseSchema.parse(await res.json())
+      const parsed = toForwardCompatibleSchema(webProxyTargetsResponseSchema).parse(await res.json())
       setServerTargets(parsed.targets)
     } catch (err) {
       setTargetsError(err instanceof Error ? err.message : String(err))
@@ -167,7 +169,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`)
       }
-      const parsed = webProxyHealthResponseSchema.parse(await res.json())
+      const parsed = toForwardCompatibleSchema(webProxyHealthResponseSchema).parse(await res.json())
       setHealth(parsed)
     } catch (err) {
       setHealth({
@@ -213,12 +215,7 @@ export function BotProxyEmbedView(props: BotProxyEmbedViewProps): ReactNode {
     if (activeTarget === null) return
     const fullUrl = resolveProxyUrl(activeTarget.mountPath)
     if (fullUrl === null) return
-    const desktop = typeof window !== 'undefined' ? window.__STARHIVE_DESKTOP__ : undefined
-    if (desktop !== undefined) {
-      void desktop.openExternal(fullUrl)
-      return
-    }
-    window.open(fullUrl, '_blank', 'noopener')
+    void getClientBridge().openExternal(fullUrl)
   }, [activeTarget, resolveProxyUrl])
 
   const handleSubmitToken = useCallback(

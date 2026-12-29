@@ -1,5 +1,6 @@
 export const DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS = 6_000
-export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 9_000
+export const DEFAULT_TASK_DETAIL_SLICE_MAX_CHARS = 8_000
+export const MAX_TASK_DETAIL_TEXT_SLICE_CHARS = 8_000
 
 export interface TaskDetailTextOptions {
   textOffset?: number
@@ -13,6 +14,8 @@ export interface TaskDetailTextMeta {
   mode: 'full' | 'head_tail' | 'slice'
   offset?: number
   nextOffset?: number
+  remainingChars?: number
+  nextParallelOffsets?: number[]
   omittedChars?: number
 }
 
@@ -108,7 +111,7 @@ export function formatHeadTailText(
   const includeOffsetHint = options?.includeOffsetHint === true
   const makeMarker = (omitted: number, nextOffset: number): string =>
     includeOffsetHint
-      ? `\n…[中间省略 ${omitted} 字；可传 textOffset=${nextOffset} 继续读取完整内容]…\n`
+      ? `\n…[中间省略 ${omitted} 字；可传 textOffset=${nextOffset}&textMaxChars=${MAX_TASK_DETAIL_TEXT_SLICE_CHARS} 继续读取，多段可在同一步并行分页拉取]…\n`
       : `\n…[中间省略 ${omitted} 字]…\n`
 
   const maxMarkerLen = makeMarker(text.length, text.length).length
@@ -190,7 +193,7 @@ export function formatTaskDetailAssistantText(
   }
 
   let start = normalized.textOffset ?? 0
-  const maxChars = normalized.textMaxChars ?? DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS
+  const maxChars = normalized.textMaxChars ?? DEFAULT_TASK_DETAIL_SLICE_MAX_CHARS
   if (start >= totalChars) {
     return {
       text: '',
@@ -231,6 +234,12 @@ export function formatTaskDetailAssistantText(
 
   const slice = rawText.slice(start, end)
   const truncated = end < totalChars
+  const nextParallelOffsets: number[] = []
+  if (truncated) {
+    for (let next = end; next < totalChars && nextParallelOffsets.length < 4; next += maxChars) {
+      nextParallelOffsets.push(next)
+    }
+  }
   return {
     text: slice,
     meta: {
@@ -239,8 +248,40 @@ export function formatTaskDetailAssistantText(
       truncated,
       mode: 'slice',
       offset: start,
-      ...(truncated ? { nextOffset: end } : {}),
+      ...(truncated
+        ? {
+            nextOffset: end,
+            remainingChars: totalChars - end,
+            nextParallelOffsets,
+          }
+        : {}),
     },
+  }
+}
+
+/** 判定是否为 `textOffset > 0` 的续页切片请求。 */
+export function isTaskDetailContinuationSlice(options?: TaskDetailTextOptions): boolean {
+  const normalized = normalizeTaskDetailTextOptions(options)
+  return normalized?.textOffset !== undefined && normalized.textOffset > 0
+}
+
+/** 续页（`textOffset > 0`）轻量载荷投影：仅保留定位字段与切片正文，且将 `lastAssistantTextMeta` 置于正文之前。 */
+export function projectTaskDetailSlicePayload(
+  raw: Record<string, unknown>,
+  options?: TaskDetailTextOptions,
+): Record<string, unknown> {
+  if (!isTaskDetailContinuationSlice(options)) return raw
+  return {
+    ...(raw.chatId !== undefined ? { chatId: raw.chatId } : {}),
+    ...(raw.title !== undefined ? { title: raw.title } : {}),
+    ...(raw.turnState !== undefined ? { turnState: raw.turnState } : {}),
+    ...(raw.deviceId !== undefined ? { deviceId: raw.deviceId } : {}),
+    ...(raw.deviceHostname !== undefined ? { deviceHostname: raw.deviceHostname } : {}),
+    ...(raw.isRemote !== undefined ? { isRemote: raw.isRemote } : {}),
+    ...(raw.lastAssistantTextMeta !== undefined
+      ? { lastAssistantTextMeta: raw.lastAssistantTextMeta }
+      : {}),
+    ...(raw.lastAssistantText !== undefined ? { lastAssistantText: raw.lastAssistantText } : {}),
   }
 }
 

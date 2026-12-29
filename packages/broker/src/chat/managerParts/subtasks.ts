@@ -7,7 +7,6 @@ import {
   MAX_SUBTASKS_PER_TASK,
   defaultChatModeFor,
   isChatModeFor,
-  isSystemEngine,
   subtaskArchiveBodySchema,
   subtaskCreateBodySchema,
   subtaskDetailBodySchema,
@@ -31,7 +30,6 @@ import { ChatOpError } from '../errors.js'
 import {
   buildChatSummary,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   patchChatMeta,
@@ -109,7 +107,7 @@ export function createSubtaskOpHandlers(
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.create engine')
     }
-    if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
+    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     if (ctx.git === undefined && input.workspaceMode === 'worktree') {
@@ -259,13 +257,9 @@ export function createSubtaskOpHandlers(
           baseSeq: 0,
           hostInstances: [],
           pendingNativeConfirms: [],
-          ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
 
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') {
-          await ensureOpencodeFamilyDir(root, chatId)
-        }
         await writeChatMeta(root, meta)
         await ctx.ensureHost(chatId)
 
@@ -386,7 +380,7 @@ export function createSubtaskOpHandlers(
         error instanceof ChatOpError &&
         error.code === 'UNSUPPORTED_BY_DEVICE'
       ) {
-        // 不支持 steer 的引擎（如 Claude）自动回退为 queue，并在返回体明确告知实际投递策略。
+        // 不支持 steer 的引擎自动回退为 queue，并在返回体明确告知实际投递策略。
         effectiveDelivery = 'queue'
         sendRes = await sendToHost(effectiveDelivery)
       } else {

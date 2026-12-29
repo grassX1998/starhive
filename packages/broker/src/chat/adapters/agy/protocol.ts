@@ -26,6 +26,7 @@ import {
   MAX_DIFF_PATCH_CHARS,
   OUTPUT_LIMIT,
   SUMMARY_LIMIT,
+  bgPrimitivePresentation,
   type DiffSummary,
   type ToolPresentation,
   type ToolState,
@@ -210,6 +211,22 @@ export function toolPresentation(
       kind: 'message',
     }
   }
+  if (lowerName === 'update_steps') {
+    const rawSteps = Array.isArray(input.steps) ? input.steps.filter(isRecord) : []
+    const valid = rawSteps.filter(s => (stringField(s.title) ?? stringField(s.content) ?? stringField(s.text)) !== undefined)
+    if (valid.length === 0) return { summary: '更新执行步骤', kind: 'steps' }
+    const done = valid.filter(s => {
+      const st = typeof s.status === 'string' ? s.status.toLowerCase() : ''
+      return st === 'done' || st === 'completed'
+    }).length
+    const active = valid.find(s => {
+      const st = typeof s.status === 'string' ? s.status.toLowerCase() : ''
+      return st === 'in_progress' || st === 'inprogress'
+    })
+    const activeTitle = active !== undefined ? (stringField(active.title) ?? stringField(active.content) ?? stringField(active.text)) : undefined
+    const head = `执行步骤 · ${done}/${valid.length}`
+    return { summary: activeTitle !== undefined ? truncate(`${head} · ${activeTitle}`, SUMMARY_LIMIT) : head, kind: 'steps' }
+  }
   if (lowerName === 'exit_plan_mode') {
     const planText = stringField(input.plan)
     const firstLine = planText
@@ -223,6 +240,8 @@ export function toolPresentation(
       kind: 'plan',
     }
   }
+  const bgPres = bgPrimitivePresentation(state)
+  if (bgPres !== null) return bgPres
   if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
     const description =
       stringField(input.Role) ??
@@ -326,19 +345,27 @@ export function usageFromResult(usage: Record<string, unknown>): Pick<ChatUsageS
   return Object.keys(turn).length > 0 ? { turn } : undefined
 }
 
-/**
- * config_option_update 只给基础模型（`gemini-4-neon`）与思考档（`medium`）；目录里是组合 id
- * （`gemini-4-neon-medium`）。组合在目录里优先，否则基础 id 在目录里时用基础 id。
- */
+const AGY_PLACEHOLDER_MODEL_PATTERN = /^(?:none|unspecified|null|undefined)$/i
+const AGY_NO_EFFORT_SUFFIX_MODEL_PATTERN = /(?:^|-)orchestrator(?:$|-)|-(?:minimal|low|medium|high|xhigh|max)$/i
+
+/** 规范化 ACP 模型标识：去除空白并过滤空串与 None/unspecified 等占位值。 */
+export function normalizeAgyModelId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length === 0 || AGY_PLACEHOLDER_MODEL_PATTERN.test(trimmed) ? undefined : trimmed.slice(0, 200)
+}
+
+/** config_option_update 只给基础模型与思考档；空目录冷启动时避免对 orchestrator 等无 effort 后缀模型误拼 `-${level}`。 */
 export function currentModelFromOptions(options: unknown, models: readonly ChatCatalogModel[]): string | undefined {
   if (!Array.isArray(options)) return undefined
   const valueOf = (id: string): string | undefined => {
     const option = options.find(item => isRecord(item) && item.id === id)
     return isRecord(option) && typeof option.currentValue === 'string' ? option.currentValue : undefined
   }
-  const base = valueOf('model')
+  const base = normalizeAgyModelId(valueOf('model'))
   if (base === undefined) return undefined
-  const level = valueOf('thought_level')
+  const level = normalizeAgyModelId(valueOf('thought_level'))
+  if (models.length === 0) return level === undefined || AGY_NO_EFFORT_SUFFIX_MODEL_PATTERN.test(base) ? base : `${base}-${level}`
   const ids = new Set(models.map(model => model.id))
   if (level !== undefined && ids.has(`${base}-${level}`)) return `${base}-${level}`
   return ids.has(base) ? base : undefined
@@ -355,13 +382,15 @@ export function parseAgyPlanEntries(raw: unknown): ChatTodoItem[] {
     const trimmed = rawText.trim()
     if (trimmed.length === 0) continue
     const text = truncate(trimmed, 2000)
-    const rawStatus = typeof entry.status === 'string' ? entry.status : ''
+    const rawStatus = typeof entry.status === 'string' ? entry.status.toLowerCase() : ''
     const status: ChatTodoItem['status'] =
       rawStatus === 'completed' || rawStatus === 'done'
         ? 'completed'
-        : rawStatus === 'in_progress' || rawStatus === 'inProgress'
+        : rawStatus === 'in_progress' || rawStatus === 'inprogress'
           ? 'in_progress'
-          : 'pending'
+          : rawStatus === 'skipped' || rawStatus === 'failed' || rawStatus === 'cancelled' || rawStatus === 'canceled'
+            ? 'cancelled'
+            : 'pending'
     const rawId = typeof entry.id === 'string' ? entry.id.trim() : ''
     items.push({
       ...(rawId.length > 0 && rawId.length <= 128 ? { id: rawId } : {}),
@@ -547,22 +576,19 @@ export function parseAgySessionModels(result: unknown): {
   const seen = new Set<string>()
   const models: ChatCatalogModel[] = []
   for (const entry of available) {
-    const id = typeof entry.modelId === 'string' ? entry.modelId.slice(0, 200) : ''
-    if (id.length === 0 || seen.has(id)) continue
+    const id = normalizeAgyModelId(entry.modelId)
+    if (id === undefined || seen.has(id)) continue
     seen.add(id)
     models.push({
       id,
-      ...(typeof entry.name === 'string' && entry.name.length > 0
-        ? { label: entry.name.slice(0, 200) }
-        : {}),
+      ...(typeof entry.name === 'string' && entry.name.length > 0 ? { label: entry.name.slice(0, 200) } : {}),
       ...(id === DEFAULT_AGY_MODEL ? { default: true } : {}),
     })
     if (models.length >= 256) break
   }
-  let currentModel: string | undefined
-  if (typeof rawModels.currentModelId === 'string' && rawModels.currentModelId.length > 0) {
-    currentModel = rawModels.currentModelId.slice(0, 200)
-    if (!seen.has(currentModel) && models.length < 256) models.push({ id: currentModel })
+  const currentModel = normalizeAgyModelId(rawModels.currentModelId)
+  if (currentModel !== undefined && !seen.has(currentModel) && models.length < 256) {
+    models.push({ id: currentModel })
   }
   return { models, currentModel }
 }

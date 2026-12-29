@@ -55,7 +55,7 @@ async function setup(): Promise<Context> {
     home,
     tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
+    toolsDetector: async () => ({ codex: false, opencode: false }),
     tailnetDetector: async () => null,
     timeouts: {
       reconnectMinMs: 60,

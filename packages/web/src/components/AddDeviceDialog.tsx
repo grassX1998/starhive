@@ -45,11 +45,7 @@ export interface AddDeviceDialogProps {
   createClientInvite?: () => Promise<WorkspaceInviteResponse>
   /** 二维码弹窗期间轮询待审批入域申请，检测到新申请后原地切换为 SAS 核对审批卡。 */
   pollPendingRequests?: () => Promise<WorkspacePendingJoinRequest[]>
-  onApproveJoinRequest?: (
-    requestId: string,
-    role: 'trusted' | 'untrusted',
-    hostname: string,
-  ) => Promise<void>
+  onApproveJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   isRoot?: boolean
   /** 跳转到「设置 → 工作区成员」审批待处理申请。 */
@@ -286,7 +282,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       onClick={() => {
                         setJoinActionBusy(true)
                         void props
-                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'untrusted', pendingJoinReq.hostname)
+                          .onApproveJoinRequest?.(pendingJoinReq.requestId, pendingJoinReq.hostname)
                           .then(() => {
                             setPendingJoinReq(null)
                             props.onClose()
@@ -295,25 +291,6 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       }}
                     >
                       批准入域
-                    </button>
-                  ) : null}
-                  {props.isRoot && props.onApproveJoinRequest !== undefined ? (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={joinActionBusy}
-                      onClick={() => {
-                        setJoinActionBusy(true)
-                        void props
-                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'trusted', pendingJoinReq.hostname)
-                          .then(() => {
-                            setPendingJoinReq(null)
-                            props.onClose()
-                          })
-                          .finally(() => setJoinActionBusy(false))
-                      }}
-                    >
-                      批准为 Trusted
                     </button>
                   ) : null}
                   {props.onRejectJoinRequest !== undefined ? (
@@ -384,8 +361,8 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                   >
                     <svg
                       data-testid="add-device-client-qr"
-                      width={196}
-                      height={196}
+                      width={240}
+                      height={240}
                       viewBox={`0 0 ${clientQrSvg.viewBoxSize} ${clientQrSvg.viewBoxSize}`}
                       shapeRendering="crispEdges"
                       role="img"
@@ -394,6 +371,10 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       <rect width={clientQrSvg.viewBoxSize} height={clientQrSvg.viewBoxSize} fill="#ffffff" />
                       <path d={clientQrSvg.path} fill="#000000" />
                     </svg>
+                  </div>
+                ) : clientInvite.pairingToken ? (
+                  <div className="mark-err small" style={{ marginBottom: 10 }}>
+                    配对令牌超出二维码容量，请点击下方复制配对码粘贴
                   </div>
                 ) : null}
                 <div className="muted small" style={{ marginBottom: 10 }}>

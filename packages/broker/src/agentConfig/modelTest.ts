@@ -3,16 +3,10 @@ import { request as httpsRequest } from 'node:https'
 import { connect as tlsConnect } from 'node:tls'
 
 import {
-  MANAGED_ENGINES,
-  effectiveEngineAuthOf,
-  effectiveProvidersOf,
   type AgentConfigModelTestCheck,
   type AgentConfigModelTestResponse,
   type ChatErrorKind,
   type EffectiveAgentConfig,
-  type EngineAuthConfig,
-  type ManagedEngine,
-  type ModelEntry,
   type ModelProtocol,
   type ProviderConfig,
 } from '@starhive/protocol'
@@ -272,72 +266,37 @@ async function postJson(
   })
 }
 
-function allProviderCatalogEntries(provider: ProviderConfig): ModelEntry[] {
-  return [
-    ...(provider.models?.claude ?? []),
-    ...(provider.models?.codex ?? []),
-    ...(provider.models?.opencode ?? []),
-  ]
-}
-
 function pickModelForProtocol(
   protocol: ModelProtocol,
   provider: ProviderConfig,
-  authMap: Record<ManagedEngine, EngineAuthConfig>,
   config: EffectiveAgentConfig,
 ): string | undefined {
-  const authDefaultOf = (engine: ManagedEngine): string | undefined => {
-    const entry = authMap[engine]
-    return entry.mode === 'provider' && entry.providerId === provider.id
+  const defaultModelOf = (engine: 'codex' | 'dsh'): string | undefined => {
+    const entry = config.engines[engine]
+    return entry.authMode === 'provider' && entry.providerId === provider.id
       ? entry.defaultModel
       : undefined
   }
-  const catalogEntries = allProviderCatalogEntries(provider)
-  const nativeForProtocol = catalogEntries.find(entry => entry.protocols?.includes(protocol))?.id
-
-  if (protocol === 'anthropic-messages') {
-    return (
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode') ??
-      nativeForProtocol ??
-      provider.models?.claude?.[0]?.id ??
-      provider.models?.opencode?.[0]?.id ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.opencode ??
-      authDefaultOf('codex') ??
-      provider.models?.codex?.[0]?.id ??
-      config.model?.defaultModels.codex
-    )
-  }
+  const firstCatalogModel = provider.models?.[0]?.id
 
   if (protocol === 'openai-responses') {
     return (
-      authDefaultOf('codex') ??
-      nativeForProtocol ??
-      provider.models?.codex?.[0]?.id ??
-      config.model?.defaultModels.codex ??
-      authDefaultOf('claude') ??
-      authDefaultOf('opencode')
+      defaultModelOf('codex') ??
+      firstCatalogModel ??
+      defaultModelOf('dsh')
     )
   }
 
   return (
-    nativeForProtocol ??
-    authDefaultOf('claude') ??
-    authDefaultOf('codex') ??
-    authDefaultOf('opencode') ??
-    provider.models?.claude?.[0]?.id ??
-    provider.models?.codex?.[0]?.id ??
-    provider.models?.opencode?.[0]?.id ??
-    config.model?.defaultModels.claude ??
-    config.model?.defaultModels.codex ??
-    config.model?.defaultModels.opencode
+    defaultModelOf('dsh') ??
+    firstCatalogModel ??
+    defaultModelOf('codex')
   )
 }
 
 function protocolsToTest(
   provider: ProviderConfig,
-  authMap: Record<ManagedEngine, EngineAuthConfig>,
+  config: EffectiveAgentConfig,
   requestedProtocol?: ModelProtocol,
 ): ModelProtocol[] {
   if (requestedProtocol !== undefined) return [requestedProtocol]
@@ -345,13 +304,21 @@ function protocolsToTest(
     return [...provider.protocols]
   }
   const protocols: ModelProtocol[] = ['anthropic-messages']
-  const codexAuth = authMap.codex
+  const codex = config.engines.codex
   if (
-    codexAuth.mode === 'provider' &&
-    codexAuth.providerId === provider.id &&
-    (codexAuth.defaultModel !== undefined || (provider.models?.codex?.length ?? 0) > 0)
+    codex.authMode === 'provider' &&
+    codex.providerId === provider.id &&
+    (codex.defaultModel !== undefined || (provider.models?.length ?? 0) > 0)
   ) {
     protocols.push('openai-responses')
+  }
+  const dsh = config.engines.dsh
+  if (
+    dsh.authMode === 'provider' &&
+    dsh.providerId === provider.id &&
+    (dsh.defaultModel !== undefined || (provider.models?.length ?? 0) > 0)
+  ) {
+    protocols.push('openai-chat')
   }
   return protocols
 }
@@ -395,11 +362,7 @@ function buildProtocolProbe(
   model: string,
   key: string,
 ): { url: string; headers: Record<string, string>; body: string } {
-  const rawBase =
-    protocol === 'anthropic-messages'
-      ? (provider.anthropicBaseUrl ?? provider.baseUrl)
-      : (provider.openaiBaseUrl ?? provider.baseUrl)
-  const url = buildProtocolEndpointUrl(rawBase, protocol)
+  const url = buildProtocolEndpointUrl(provider.baseUrl, protocol)
 
   if (protocol === 'anthropic-messages') {
     return {
@@ -471,17 +434,7 @@ export async function runModelConnectivityTest(
   if (config === null) {
     return { ok: false, kind: 'internal', message: '未配置模型服务' }
   }
-  const resolveInput = {
-    model: config.model ?? {
-      name: '未配置',
-      baseUrl: 'https://unused.invalid',
-      keySecret: { secretId: 'unused' },
-      defaultModels: {},
-    },
-    ...(config.providers !== undefined ? { providers: config.providers } : {}),
-    ...(config.engineAuth !== undefined ? { engineAuth: config.engineAuth } : {}),
-  }
-  const providers = effectiveProvidersOf(resolveInput)
+  const providers = config.providers ?? []
   const targetProvider =
     providerId !== undefined ? providers.find(item => item.id === providerId) : providers[0]
   if (targetProvider === undefined) {
@@ -496,26 +449,23 @@ export async function runModelConnectivityTest(
     return { ok: false, kind: 'auth', message: '缺少模型服务密钥' }
   }
 
-  const authMap = effectiveEngineAuthOf(resolveInput)
   const baseSecretValues = [key, ...extractUrlSecrets(targetProvider.proxyUrl)]
-  const targetProtocols = protocolsToTest(targetProvider, authMap, protocol)
+  const targetProtocols = protocolsToTest(targetProvider, config, protocol)
   const plan: Array<{ protocol: ModelProtocol; model: string }> = []
   for (const proto of targetProtocols) {
-    const model = pickModelForProtocol(proto, targetProvider, authMap, config)
+    const model = pickModelForProtocol(proto, targetProvider, config)
     if (model !== undefined) plan.push({ protocol: proto, model })
   }
 
   if (plan.length === 0) {
-    const fallbackModel =
-      MANAGED_ENGINES.map(engine => authMap[engine]).find(
+    const fallbackModel = (['dsh', 'codex'] as const)
+      .map(engine => config.engines[engine])
+      .find(
         item =>
-          item.mode === 'provider' &&
+          item.authMode === 'provider' &&
           item.providerId === targetProvider.id &&
           item.defaultModel !== undefined,
-      )?.defaultModel ??
-      config.model?.defaultModels.claude ??
-      config.model?.defaultModels.codex ??
-      config.model?.defaultModels.opencode
+      )?.defaultModel
     if (fallbackModel === undefined) {
       return { ok: false, kind: 'internal', message: '未配置默认模型' }
     }

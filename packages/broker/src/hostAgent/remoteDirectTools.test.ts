@@ -79,7 +79,7 @@ async function seedTask(brokerRoot: string, chatId: string, projectPath: string)
   mkdirSync(chatPaths(brokerRoot, chatId).dir, { recursive: true })
   await writeChatMeta(brokerRoot, {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,

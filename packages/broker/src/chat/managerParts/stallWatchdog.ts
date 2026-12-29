@@ -1,8 +1,10 @@
+import { stat } from 'node:fs/promises'
+
 import type { ChatStallLevel, ChatStreamEvent, ChatSummary, TaskIntent } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
-import { loadChatState, readChatMeta, type ChatMeta } from '../log.js'
-import type { ReconstructedChat } from '../storage/state-reducer.js'
+import { chatPaths, listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../log.js'
+import { countRunningTasks, type ReconstructedChat } from '../storage/state-reducer.js'
 import type {
   ChatActivitySnapshot,
   ChatRuntime,
@@ -19,9 +21,21 @@ export const DEFAULT_STALL_THRESHOLDS: StallThresholdConfig = {
   withToolCriticalMs: 20 * 60_000,
 }
 
+/** `agy` 含活跃子代理/后台任务或 Orchestrator 模型会话的放宽静默阈值，减少长程执行误报。 */
+export const AGY_LONG_RUNNING_STALL_THRESHOLDS: StallThresholdConfig = {
+  noToolWarnMs: 12 * 60_000,
+  noToolCriticalMs: 30 * 60_000,
+  withToolWarnMs: 15 * 60_000,
+  withToolCriticalMs: 45 * 60_000,
+}
+
+export function isAgyOrchestratorModel(modelId: string | undefined): boolean {
+  return typeof modelId === 'string' && modelId.trim().toLowerCase().startsWith('gemini-pro-orchestrator')
+}
+
 const ACTIVE_TOOL_SUMMARY_MAX_CHARS = 200
 const SUBSTANTIVE_ACTIVITY_TYPES = new Set<ChatStreamEvent['type']>([
-  'text_delta', 'reasoning_delta', 'tool_call', 'message', 'usage',
+  'text_delta', 'reasoning_delta', 'tool_call', 'tool_output', 'message', 'usage',
   'todo', 'file_diff', 'approval_req', 'approval_res', 'question_req', 'question_res',
 ])
 
@@ -86,6 +100,55 @@ export function observeChatActivityEvent(
   return { summaryDirty: false }
 }
 
+/**
+ * 冷启动/重连水合内存态活跃度：以 `events.jsonl` mtimeMs（钳位至 `<= nowMs`）保留真实最后落盘时间，
+ * 避免 Broker 自动更新重连后将 20m 卡死计时重置为 `nowMs`；不覆盖已由实时流更新的活跃时间。
+ */
+export async function hydrateChatActivityFromState(
+  root: string,
+  runtime: ChatRuntime,
+  meta: ChatMeta,
+  state: Pick<ReconstructedChat, 'turnState' | 'runningTools' | 'lastSeq'>,
+  nowMs: number,
+): Promise<boolean> {
+  if (state.turnState !== 'running') return false
+  const metaUpdatedMs = Date.parse(meta.updatedAt)
+  const fallbackMs = Number.isFinite(metaUpdatedMs) ? Math.min(metaUpdatedMs, nowMs) : nowMs
+  const eventsStat = await stat(chatPaths(root, meta.chatId).eventsPath).catch(() => null)
+  const diskActivityMs =
+    eventsStat !== null && Number.isFinite(eventsStat.mtimeMs)
+      ? Math.min(eventsStat.mtimeMs, nowMs)
+      : fallbackMs
+
+  let hydrated = false
+  if (runtime.runningSinceMs === null) {
+    runtime.runningSinceMs = Math.min(fallbackMs, diskActivityMs)
+    hydrated = true
+  }
+  if (runtime.lastActivityAtMs === null) {
+    runtime.lastActivityAtMs = diskActivityMs
+    runtime.lastActivityKind ??= 'hydrated'
+    hydrated = true
+  }
+  if (runtime.currentTurnId === null) {
+    runtime.currentTurnId = `t${state.lastSeq}`
+    hydrated = true
+  }
+  if (state.runningTools.size > 0) {
+    for (const [id, tool] of state.runningTools) {
+      if (!runtime.activeTools.has(id)) {
+        runtime.activeTools.set(id, formatToolLabel(tool.name, tool.summary))
+        hydrated = true
+      }
+    }
+    if (runtime.activeTools.size > 0 && runtime.activeToolSummary === null) {
+      runtime.activeToolSummary = truncateSummary([...runtime.activeTools.values()].join(', '))
+      hydrated = true
+    }
+  }
+  return hydrated
+}
+
 /** 读取内存态活跃度快照（非 running 时返回 undefined）。 */
 export function buildChatActivitySnapshot(
   runtime: ChatRuntime | undefined,
@@ -134,7 +197,9 @@ export function isReadonlyStallProbeAllowed(meta: {
 
 export interface StallWatchdogInspectResult {
   meta: ChatMeta
-  state: Pick<ReconstructedChat, 'turnState' | 'pending' | 'questions' | 'runningTools' | 'lastSeq'>
+  state: Pick<ReconstructedChat, 'turnState' | 'pending' | 'questions' | 'runningTools' | 'lastSeq'> & {
+    model?: ReconstructedChat['model']
+  }
 }
 
 export interface StallWatchdogDeps {
@@ -143,6 +208,7 @@ export interface StallWatchdogDeps {
   now: () => Date
   runtimes: Map<string, ChatRuntime>
   knownTurnStates: Map<string, string>
+  runtimeFor?: (chatId: string) => ChatRuntime
   isStopping: () => boolean
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   onStallStateChanged: (chatId: string) => void
@@ -165,6 +231,7 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
   const probedTurns = new Set<string>()
   let timer: NodeJS.Timeout | null = null
   let scanning = false
+  let initialDiskScanDone = false
 
   const inspectChat =
     deps.inspectChat ??
@@ -218,6 +285,9 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       }
       return
     }
+    if (runtime.runningSinceMs === null || runtime.lastActivityAtMs === null) {
+      await hydrateChatActivityFromState(deps.root, runtime, meta, state, nowMs)
+    }
     if (runtime.runningSinceMs === null) runtime.runningSinceMs = nowMs
     if (runtime.lastActivityAtMs === null) runtime.lastActivityAtMs = runtime.runningSinceMs
     const turnId = runtime.currentTurnId ?? `t${state.lastSeq}`
@@ -230,7 +300,14 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
         [...state.runningTools.values()].map(t => formatToolLabel(t.name, t.summary)).join(', '),
       )
     }
-    const thresholds: StallThresholdConfig = { ...DEFAULT_STALL_THRESHOLDS, ...deps.options?.resolveThresholds?.(meta) }
+    const bgCounts = countRunningTasks(state.runningTools, state.turnState)
+    const isAgyLongRunning =
+      meta.engine === 'agy' &&
+      (bgCounts.runningSubagents > 0 ||
+        bgCounts.runningBgTasks > 0 ||
+        isAgyOrchestratorModel(state.model?.model))
+    const baseThresholds = isAgyLongRunning ? AGY_LONG_RUNNING_STALL_THRESHOLDS : DEFAULT_STALL_THRESHOLDS
+    const thresholds: StallThresholdConfig = { ...baseThresholds, ...deps.options?.resolveThresholds?.(meta) }
     const warnMs = hasRunningTools ? thresholds.withToolWarnMs : thresholds.noToolWarnMs
     const criticalMs = hasRunningTools ? thresholds.withToolCriticalMs : thresholds.noToolCriticalMs
     const silentMs = Math.max(0, nowMs - runtime.lastActivityAtMs)
@@ -281,6 +358,19 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
       const candidateIds = new Set<string>()
       for (const [chatId, state] of deps.knownTurnStates) if (state === 'running') candidateIds.add(chatId)
       for (const [chatId, runtime] of deps.runtimes) if (runtime.runningSinceMs !== null) candidateIds.add(chatId)
+      if (!initialDiskScanDone) {
+        initialDiskScanDone = true
+        const metas = await listChatMetas(deps.root).catch(() => [])
+        for (const meta of metas) {
+          if (deps.isStopping()) break
+          if (meta.closedAt !== undefined || meta.archived === true || candidateIds.has(meta.chatId)) continue
+          const inspected = await inspectChat(meta.chatId)
+          if (inspected === null || inspected.state.turnState !== 'running') continue
+          deps.knownTurnStates.set(meta.chatId, 'running')
+          if (!deps.runtimes.has(meta.chatId)) deps.runtimeFor?.(meta.chatId)
+          candidateIds.add(meta.chatId)
+        }
+      }
       for (const chatId of candidateIds) {
         if (deps.isStopping()) break
         await scanOneChat(chatId, nowMs)

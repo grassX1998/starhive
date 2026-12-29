@@ -25,13 +25,13 @@ import type { UiConnection } from '../../conn/UiConnection'
 import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import styles from '../hostAgent/HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
-import type { BotOnboardingBridge } from './BotRightCanvasOverview'
-import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
+import { BotDefaultOverviewPage, type BotOnboardingBridge } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
 import { useBotTelemetry } from './display/useBotTelemetry'
 import { createIdeaImageBridge } from './display/useIdeaImages'
+import { buildBotUiHostMeta } from './pages'
 
 export type { BotScopedSubtasks }
 
@@ -76,6 +76,7 @@ export interface BotWorkspaceRightPaneProps {
   onRequestMemoryInspect?: () => void
   headerActions?: ReactNode
   subtasks: BotScopedSubtasks
+  deemphasizeAlerts?: boolean
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   compression?: HostAgentCompressionStats | undefined
   triggers?: readonly TaskTriggerRecord[]
@@ -179,27 +180,23 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         hostDeviceId: bot.hostDeviceId,
         botId: bot.id,
         ...(hostDeviceHome !== undefined ? { hostHome: hostDeviceHome } : {}),
+        ...(props.onToast !== undefined ? { onNotice: props.onToast } : {}),
       }),
-    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection],
+    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection, props.onToast],
   )
 
   const hostMeta = useMemo(
-    () => ({
-      tasks: subtasks.tasks,
-      decisions: subtasks.decisions,
-      confirmations: subtasks.confirmations,
-      flows: unifiedFlows,
-      triggers,
-      devices: devices.map(d => ({
-        deviceId: d.deviceId,
-        hostname: d.hostname,
-        status: d.status,
-        os: d.os,
-        arch: d.arch,
-      })),
-      scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
-      memorySummary: props.memorySummary ?? '',
-    }),
+    () =>
+      buildBotUiHostMeta({
+        tasks: subtasks.tasks,
+        decisions: subtasks.decisions,
+        confirmations: subtasks.confirmations,
+        flows: unifiedFlows,
+        triggers,
+        devices,
+        scopedProjects,
+        ...(props.memorySummary !== undefined ? { memorySummary: props.memorySummary } : {}),
+      }),
     [
       devices,
       props.memorySummary,
@@ -286,6 +283,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             hostName={hostName}
             hostOffline={hostOffline}
             subtasks={subtasks}
+            {...(props.deemphasizeAlerts !== undefined ? { deemphasizeAlerts: props.deemphasizeAlerts } : {})}
             {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
             unifiedFlows={unifiedFlows}
             flowRuns={props.flowRuns ?? []}

@@ -2,16 +2,17 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, scenarioFlowUpsertInputSchema,
+  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
-  type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
+  type TaskIntent, type TaskOrchestratorRef, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
+import type { HostControlEvent } from '../hostAgent/eventBus.js'
 import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
@@ -19,7 +20,7 @@ import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { findHostedBotIdsWithPendingRecycles } from '../hostAgent/taskAutoRecycle.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import type { TaskTriggerEngine } from '../hostAgent/triggerEngine.js'
-import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
+import { notifyTriggersFromRemoteStatus, resolveLocalTriggerEventFromChatEvent } from '../hostAgent/triggerWiring.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -34,9 +35,14 @@ import {
 } from './delegation.js'
 import type { BotIdeaRpcHandler } from './ideaRpc.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
+import {
+  assertPlainBotRpcPayload,
+  dispatchBotFlowRpc,
+  prepareHostAgentBotRpcBody,
+} from './rpcValidation.js'
 import type { BotUiRpcHandler } from './uiRpc.js'
-import type { BotUiWatcher } from './uiWatcher.js'
-import { safeBotDirName } from './uiWorkspace.js'
+import { validateBotUiWorkspaceSync, type BotUiReconcileResult, type BotUiWatcher } from './uiWatcher.js'
+import { BotUiWorkspace, safeBotDirName } from './uiWorkspace.js'
 
 export interface BotInstanceMeta {
   botId: string
@@ -181,28 +187,14 @@ export class BotManager {
     this.ideaRpc = deps.ideaRpc
   }
 
-  attachFlowRuntime(
-    flowStore: ScenarioFlowStore,
-    flowEngine: ScenarioFlowEngine,
-    pollers: Array<{ stop: () => void }> = [],
-  ): void {
-    this.flowStore = flowStore
-    this.flowEngine = flowEngine
-    this.flowPollers = pollers
-  }
+  attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine, pollers: Array<{ stop: () => void }> = []): void { this.flowStore = flowStore; this.flowEngine = flowEngine; this.flowPollers = pollers }
+  attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void { this.uiRpc = uiRpc; this.uiWatcher = uiWatcher }
+  attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void { this.ideaRpc = ideaRpc }
+  attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void { this.telemetryRpc = telemetryRpc; this.telemetryAggregator = telemetryAggregator }
 
-  attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void {
-    this.uiRpc = uiRpc
-    this.uiWatcher = uiWatcher
-  }
-
-  attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void {
-    this.ideaRpc = ideaRpc
-  }
-
-  attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void {
-    this.telemetryRpc = telemetryRpc
-    this.telemetryAggregator = telemetryAggregator
+  /** 将节点资源指标百分比上报给 ScenarioFlowEngine（未挂载流引擎时静默返回空数组）。 */
+  reportMetric(deviceId: string, metric: 'cpu' | 'mem' | 'disk', value: number): Promise<unknown[]> {
+    return this.flowEngine?.reportMetric(deviceId, metric, value) ?? Promise.resolve([])
   }
 
   private delegationDeps(): BotDelegationDeps {
@@ -280,21 +272,33 @@ export class BotManager {
     }
   }
 
-  /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则无主/历史 `bot:host:*` 统一归口 `bot:starhive`。 */
-  private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
-    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    const botId = meta?.orchestrator?.botId?.trim()
+  /** 按单一归属原则解析事件目标运行时：独立 Mission 与远端活跃 Bot 返回 null，本机活跃 Bot 异常不兜底，仅无主/历史/已归档 Bot 任务归口本机 `bot:starhive`。 */
+  private resolveOwnerRuntime(orchestrator: TaskOrchestratorRef | undefined): HostAgentManager | null {
+    if (isStandaloneMissionOrchestrator(orchestrator)) return null
+    const botId = orchestrator?.botId?.trim()
     if (botId !== undefined && botId.length > 0 && !botId.startsWith('bot:host:')) {
       const bot = this.deps.registry.getBot(botId)
-      if (bot !== undefined && bot.archived !== true && bot.hostDeviceId === this.deps.selfDeviceId) {
-        try { return { target: this.getOrCreateRuntime(bot.id), projectPath: meta?.projectPath } } catch { /* fallback */ }
+      if (bot !== undefined && bot.archived !== true) {
+        if (bot.hostDeviceId !== this.deps.selfDeviceId) return null
+        try { return this.getOrCreateRuntime(bot.id) } catch { return null }
       }
     }
     const starhiveBot = this.deps.registry.getBot(STARHIVE_BOT_ID)
     if (starhiveBot !== undefined && starhiveBot.archived !== true && starhiveBot.hostDeviceId === this.deps.selfDeviceId) {
-      try { return { target: this.getOrCreateRuntime(STARHIVE_BOT_ID), projectPath: meta?.projectPath } } catch { /* fallback */ }
+      try { return this.getOrCreateRuntime(STARHIVE_BOT_ID) } catch { return null }
     }
-    return { target: null, projectPath: meta?.projectPath }
+    return null
+  }
+
+  private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    return { target: this.resolveOwnerRuntime(meta?.orchestrator), projectPath: meta?.projectPath }
+  }
+
+  /** 按事件关联任务归属路由设备级控制事件（Trigger wake / 远端追踪控制事件），避免硬编码直投 `bot:starhive`。 */
+  async routeControlEvent(ev: HostControlEvent): Promise<void> {
+    const orchestrator = ev.orchestrator ?? (ev.chatId !== undefined && ev.chatId.trim().length > 0 ? (await readChatMeta(this.deps.brokerRoot, ev.chatId).catch(() => null))?.orchestrator : undefined)
+    this.resolveOwnerRuntime(orchestrator)?.publishControlEvent(ev)
   }
 
   /** 路由本地 Task 实时流事件到发起方 Bot（无主/历史 `bot:host:*` 归口 `bot:starhive`），并通知设备级 Triggers。 */
@@ -311,10 +315,7 @@ export class BotManager {
     }
     const localTriggers = this.deps.getLocalTriggers?.() ?? null
     if (localTriggers !== null) {
-      const mapped =
-        evType === 'error' ? ('error' as const)
-          : evType === 'question_req' || evType === 'approval_req' ? ('decision_needed' as const)
-            : isTurnDone ? ('completed' as const) : null
+      const mapped = await resolveLocalTriggerEventFromChatEvent({ brokerRoot: this.deps.brokerRoot, body })
       if (mapped !== null) void localTriggers.onTaskSignal({ chatId: body.chatId, event: mapped }).catch(() => undefined)
     }
   }
@@ -338,6 +339,10 @@ export class BotManager {
   async onTaskCopyApplied(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskCopyApplied(chatId) }
   getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return undefined }
   async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy) }
+  notifyBoardMutated(chatId?: string): void {
+    if (chatId !== undefined) { void this.resolveLocalEventContext(chatId).then(({ target }) => target?.notifyBoardMutated()).catch(() => undefined); return }
+    for (const rt of this.runtimes.values()) rt.notifyBoardMutated()
+  }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(
@@ -347,38 +352,39 @@ export class BotManager {
     callerPeer?: BotDelegationCallerPeer,
   ): Promise<unknown> {
     const bot = this.requireHostedBot(botId)
+    const safePayload = assertPlainBotRpcPayload(payload, `bot.rpc(${action})`)
     if (action.startsWith('ui.')) {
       if (this.uiRpc === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot UI workspace service is not initialized')
       }
-      return this.uiRpc.dispatch(bot, action, payload)
+      return this.uiRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('ideas.')) {
       if (this.ideaRpc === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Idea service is not initialized')
       }
-      return this.ideaRpc.dispatch(bot, action, payload)
+      return this.ideaRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('telemetry.')) {
       if (this.telemetryRpc === undefined) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Telemetry service is not initialized')
-      return this.telemetryRpc.dispatch(bot, action, payload)
+      return this.telemetryRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('flow.')) {
-      return this.dispatchFlowRpc(bot, action, payload)
+      return dispatchBotFlowRpc({ flowStore: this.flowStore, flowEngine: this.flowEngine }, bot.id, action, safePayload)
     }
     if (action === 'delegate') {
-      return handleIncomingBotDelegation(this.delegationDeps(), bot, payload, undefined, callerPeer)
+      return handleIncomingBotDelegation(this.delegationDeps(), bot, safePayload, undefined, callerPeer)
     }
     if (action === 'delegationCallback') {
-      return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, payload, callerPeer)
+      return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, safePayload, callerPeer)
     }
+    const body = prepareHostAgentBotRpcBody(action, safePayload)
     const runtime = this.getOrCreateRuntime(bot.id)
-    const body = { scope: DEVICE_HOST_SCOPE, ...payload }
     const rawResult = await runtime.dispatch(`hostAgent.${action}`, body)
     if (action === 'send') {
       this.store.touchInteraction(bot.id, this.now().getTime())
     }
-    if (action === 'configure' && typeof payload.memory === 'string' && this.deps.registry.canWrite()) {
+    if (action === 'configure' && typeof body.memory === 'string' && this.deps.registry.canWrite()) {
       const bundle = this.memoryStore.exportBotMemoryBundleV2(bot.id)
       await this.deps.registry.writeMemorySnapshot(bot.id, bundle).catch(() => undefined)
     }
@@ -409,31 +415,6 @@ export class BotManager {
       }
     }
     return patched ?? result
-  }
-
-  private async dispatchFlowRpc(
-    bot: BotDefinition,
-    action: BotRpcAction,
-    payload: Record<string, unknown>,
-  ): Promise<unknown> {
-    if (this.flowStore === undefined || this.flowEngine === undefined) {
-      throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'ScenarioFlow runtime is not initialized')
-    }
-    if (action === 'flow.list') return { flows: this.flowStore.listFlows(bot.id), recentRuns: this.flowStore.listRecentRuns(bot.id, 30) }
-    if (action === 'flow.get') { const f = this.flowStore.getFlow(bot.id, String(payload.flowId ?? '')); if (f === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${String(payload.flowId ?? '')}"`); return { flow: f } }
-    if (action === 'flow.runs') {
-      const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined
-      const limit = typeof payload.limit === 'number' ? Math.min(100, Math.max(1, payload.limit)) : 30
-      return { runs: this.flowStore.listRecentRuns(bot.id, limit, flowId) }
-    }
-    if (action === 'flow.upsert') return { flow: await this.flowStore.upsertFlow(bot.id, scenarioFlowUpsertInputSchema.parse(payload.flow ?? payload)) }
-    if (action === 'flow.toggle') return { flow: await this.flowStore.toggleFlow(bot.id, String(payload.flowId ?? ''), Boolean(payload.enabled)) }
-    if (action === 'flow.delete') return { deleted: await this.flowStore.deleteFlow(bot.id, String(payload.flowId ?? '')) }
-    if (action === 'flow.runNow') {
-      const started = this.flowEngine.startFlowNow(bot.id, String(payload.flowId ?? ''), { forceNotify: true })
-      return { run: started.run, accepted: started.accepted }
-    }
-    throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */
@@ -480,6 +461,26 @@ export class BotManager {
   async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(opts.reason); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
   dispose(): void { this.flowEngine?.stop(this.drainingReason ?? 'manual'); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
+
+  /** 幂等初始化托管 Bot 的自定义 UI 工作区与本地 Git 快照底座。 */
+  async ensureBotUiWorkspace(botId: string): Promise<string> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiRpc !== undefined) return this.uiRpc.ensureWorkspace(bot.id)
+    return new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).ensureWorkspace(bot.id)
+  }
+
+  /** 对指定托管 Bot 的 UI 工作区执行校验与广播对账（Fail-Closed）。 */
+  async reconcileBotUiWorkspace(botId: string): Promise<BotUiReconcileResult> {
+    const bot = this.requireHostedBot(botId)
+    if (this.uiWatcher !== undefined) {
+      this.uiWatcher.watchBot(bot.id)
+      return this.uiWatcher.reconcileBotWorkspace(bot.id, 'all')
+    }
+    const check = validateBotUiWorkspaceSync(new BotUiWorkspace({ brokerRoot: this.deps.brokerRoot }).dirFor(bot.id))
+    return check.valid
+      ? { pagesBroadcast: false, dataBroadcast: false, uiValid: true }
+      : { pagesBroadcast: false, dataBroadcast: false, uiValid: false, uiInvalidReason: check.reason }
+  }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
@@ -559,11 +560,17 @@ export class BotManager {
       const bridge = this.deps.getLocalTaskBridge()
       if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
-        const created = await bridge.createTask(common)
+        const created = await bridge.createTask({
+          ...common,
+          ...(input.autoRecycleWorktree === true
+            ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' }
+            : {}),
+        })
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
           ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),
         })
+        this.runtimes.get(bot.id)?.notifyBoardMutated()
         return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {
         throw await this.enrichLocalInplaceConflictError(error)
@@ -577,7 +584,8 @@ export class BotManager {
     })) as HostAgentRemoteTaskCreateResponse
     if (this.deps.createBotHostAgent !== undefined || this.runtimes.has(bot.id)) {
       try {
-        this.getOrCreateRuntime(bot.id).remote.tracker.track({
+        const rt = this.getOrCreateRuntime(bot.id)
+        rt.remote.tracker.track({
           deviceId: input.targetDeviceId,
           chatId: created.chatId,
           projectPath: created.projectPath,
@@ -585,6 +593,7 @@ export class BotManager {
           ...(input.engine !== undefined ? { engine: input.engine } : {}),
           relation: 'owner',
         })
+        rt.notifyBoardMutated()
       } catch {
         // 运行时不可用时不阻塞派发结果返回
       }

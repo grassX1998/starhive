@@ -23,7 +23,6 @@ import {
   type ItemListRow,
 } from '../AgentConfigFields'
 import {
-  builtinSkillStateInScope,
   fieldValue,
   findItem,
   inferSkillRelativePath,
@@ -35,8 +34,6 @@ import {
   nameError,
   nextItemId,
   textValue,
-  withBuiltinSkillDeviceMode,
-  withBuiltinSkillToggle,
   withNewItem,
   withOverrideMode,
   withoutOverrideField,
@@ -149,26 +146,13 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
     off: false,
   }
 
-  const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => {
-    const state = builtinSkillStateInScope(ctx.config, ctx.scope, skill.id)
-    const activePlugins = AGENT_PLUGINS.filter(p => state.enabled && state.engines[p.id]).length
-    return {
-      id: `${SYSTEM_SKILL_PREFIX}${skill.id}`,
-      name: skill.name,
-      description: skill.description,
-      tags: (
-        <>
-          <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
-          {activePlugins < AGENT_PLUGINS.length ? (
-            <span className="ovtag">
-              {activePlugins}/{AGENT_PLUGINS.length}
-            </span>
-          ) : null}
-        </>
-      ),
-      off: !state.enabled || activePlugins === 0,
-    }
-  })
+  const builtinRows: ItemListRow[] = SYSTEM_SKILLS.map(skill => ({
+    id: `${SYSTEM_SKILL_PREFIX}${skill.id}`,
+    name: skill.name,
+    description: skill.description,
+    tags: <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>,
+    off: false,
+  }))
 
   const subscribedSkills: Skill[] = []
   const unsubscribedSkills: Skill[] = []
@@ -249,8 +233,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
       : selectedId
     const builtinSkill = SYSTEM_SKILLS.find(item => item.id === builtinId)
     if (builtinSkill !== undefined) {
-      const state = builtinSkillStateInScope(ctx.config, ctx.scope, builtinSkill.id)
-      const editable = ctx.canWrite && (globalScope || state.overrideMode === 'custom')
       const briefPlugin = AGENT_PLUGINS.find(p => p.id === briefEngine) ?? AGENT_PLUGINS[0]!
       return (
         <>
@@ -262,57 +244,23 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                 {builtinSkill.name}
                 <span className="ovtag sys">{AGENT_UI.skills.builtinTag}</span>
               </h2>
-              <span className="grow" />
-              {globalScope ? (
-                <SegControl
-                  value={state.enabled ? 'on' : 'off'}
-                  options={[
-                    ['on', '全局启用'],
-                    ['off', '全局停用'],
-                  ]}
-                  disabled={!ctx.canWrite}
-                  label={`${builtinSkill.name} 全局开关`}
-                  onChange={choice =>
-                    ctx.patch(draft =>
-                      withBuiltinSkillToggle(draft, 'global', builtinSkill.id, {
-                        enabled: choice === 'on',
-                      }),
-                    )
-                  }
-                />
-              ) : null}
             </div>
-
-            {!globalScope ? (
-              <OverrideBar
-                title={builtinSkill.name}
-                host={ctx.host}
-                mode={state.overrideMode}
-                disabled={!ctx.canWrite}
-                onChange={next =>
-                  ctx.patch(draft =>
-                    withBuiltinSkillDeviceMode(draft, ctx.scope, builtinSkill.id, next),
-                  )
-                }
-              />
-            ) : null}
 
             <div className="ovbar sys-skill-note" role="note">
               <div className="l">
                 {AGENT_UI.skills.builtinBannerTitle}
                 <small>
-                  正文随 Starhive 版本托管维护（只读），可按全局、设备或单个 Agent 插件独立启停；各插件依自身声明自动选择目录落盘或内联注入统一指令流。
+                  正文随 Starhive 版本托管维护（只读），由平台自动按各引擎契约注入。
                 </small>
               </div>
             </div>
 
             <div className="sect">
-              各 Agent 插件投递与启停
+              各 Agent 插件投递方式
               <span className="grow" />
             </div>
             <div className="grp">
               {AGENT_PLUGINS.map(plugin => {
-                const on = state.enabled && state.engines[plugin.id]
                 const isDir = plugin.capabilities.skills.delivery === 'directory'
                 return (
                   <div className="gi" key={plugin.id}>
@@ -329,23 +277,6 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
                     <span className={`pill ${isDir ? 'na' : 'sys'}`}>
                       {isDir ? '目录 + 引导' : '指令内联'}
                     </span>
-                    <SegControl
-                      value={on ? 'on' : 'off'}
-                      options={[
-                        ['on', '启用'],
-                        ['off', '停用'],
-                      ]}
-                      disabled={!editable || !state.enabled}
-                      label={`${builtinSkill.name} 在 ${plugin.label} 的开关`}
-                      onChange={choice =>
-                        ctx.patch(draft =>
-                          withBuiltinSkillToggle(draft, ctx.scope, builtinSkill.id, {
-                            engine: plugin.id,
-                            engineEnabled: choice === 'on',
-                          }),
-                        )
-                      }
-                    />
                   </div>
                 )
               })}
@@ -443,8 +374,9 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
     format: AGENT_UI.skills.nameErrorFormat,
     duplicate: AGENT_UI.skills.nameErrorDuplicate,
   })
+  const hasOnlyDevices = item.onlyDevices !== undefined && item.onlyDevices.length > 0
   const attachmentsEditable =
-    contentEditable && (globalScope || item.onlyDevice === ctx.scope)
+    contentEditable && (globalScope || (hasOnlyDevices && item.onlyDevices!.includes(ctx.scope)))
   const envDisabled = !ctx.canWrite || !subscribed || mode === 'off'
 
   return (
@@ -458,7 +390,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
 
         {!subscribed ? (
           <SkillUnsubscribedBanner ctx={ctx} skill={item} linkedRepoSource={linkedRepoSource} />
-        ) : !globalScope && item.onlyDevice === undefined ? (
+        ) : !globalScope && !hasOnlyDevices ? (
           <OverrideBar
             title={item.name}
             host={ctx.host}
@@ -489,6 +421,7 @@ export function SkillsPanel(ctx: AgentPanelContext): ReactNode {
             ) : null}
 
             <SkillScopeSection
+              key={item.id}
               ctx={ctx}
               skill={item}
               linkedRepoSource={linkedRepoSource}

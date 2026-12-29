@@ -1,6 +1,7 @@
 import type {
   BotDefinition,
   BotScopedSubtasks,
+  ChatEngine,
   DeviceSummary,
   HostAgentAutoArchivedTask,
   HostAgentCompressionStats,
@@ -16,6 +17,7 @@ import type {
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import type { ApiClient } from '../../../api/client'
 import { basename } from '../../../copy'
 import { Button } from '../../../ui'
 import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
@@ -23,7 +25,6 @@ import { HostControlPanel } from '../../hostAgent/HostControlPanel'
 import hostStyles from '../../hostAgent/HostWorkspace.module.css'
 import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
 import { computeOnboardingReadiness } from '../../onboarding/readiness'
-import type { BotOnboardingBridge } from '../BotRightCanvasOverview'
 import { FlowPanel } from '../FlowPanel'
 import {
   readOnboardingDismissed,
@@ -41,6 +42,15 @@ import type { UseBotIdeasResult } from './useBotIdeas'
 import type { UseBotTelemetryResult } from './useBotTelemetry'
 import type { IdeaImageBridge } from './useIdeaImages'
 
+export interface BotOnboardingBridge {
+  api?: ApiClient
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
+  onOpenFolder?: (deviceId: string) => void
+  onActivateProject?: (projectKey: string) => void
+  onAddDevice?: () => void
+  onDismissChange?: (dismissed: boolean) => void
+}
+
 export interface BotDefaultOverviewPageProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
@@ -51,6 +61,8 @@ export interface BotDefaultOverviewPageProps {
   hostName: string
   hostOffline: boolean
   subtasks: BotScopedSubtasks
+  /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，HostControlPanel 降噪为中性态。 */
+  deemphasizeAlerts?: boolean
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   unifiedFlows: readonly ScenarioFlow[]
   flowRuns: readonly ScenarioFlowRunRecord[]
@@ -166,6 +178,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
   const hasOnboardingFlow = isStarhive && onboarding?.api !== undefined
   const showOnboarding =
     hasOnboardingFlow && (manualRecall !== null || (!dismissed && !readiness.allReady))
+  const coldOnboardingMode = hasOnboardingFlow && !readiness.allReady && !dismissed
 
   const reopenOnboarding = (mode: OnboardingPanelMode): void => {
     writeOnboardingDismissed(false)
@@ -240,7 +253,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                 onClick={props.onCreateBot}
                 data-testid="overview-create-bot-btn"
               >
-                + 新建场景 Bot
+                + 新建场景助手
               </Button>
             ) : null}
             {hasOnboardingFlow && !showOnboarding ? (
@@ -270,39 +283,41 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           </div>
         </div>
 
-        <div className={shellStyles.heroGovRow} data-testid="bot-governance-row">
-          <div className={shellStyles.govItems}>
-            <span>{`全集群 ${onlineDevices.length}/${devices.length} 在线`}</span>
-            <span>· 纳管项目 {scopedProjects.length}</span>
-            {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
-            <span>· 待调研 Idea {backlogIdeaCount}</span>
-            <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
-            <span className={shellStyles.govMeter}>
-              · 🧠 上下文 {budgetPct !== undefined ? `${budgetPct}%` : formatCompactTokens(usedTokens)}
-              {budgetPct !== undefined ? (
-                <span className={shellStyles.govMeterTrack} aria-hidden="true">
-                  <span className={shellStyles.govMeterFill} style={{ width: `${budgetPct}%` }} />
-                </span>
-              ) : null}
-              {hardBudget !== undefined ? (
-                <span>
-                  {formatCompactTokens(usedTokens)}/{formatCompactTokens(hardBudget)}
-                </span>
-              ) : null}
-            </span>
+        {!coldOnboardingMode ? (
+          <div className={shellStyles.heroGovRow} data-testid="bot-governance-row">
+            <div className={shellStyles.govItems}>
+              <span>{`全集群 ${onlineDevices.length}/${devices.length} 在线`}</span>
+              <span>· 纳管项目 {scopedProjects.length}</span>
+              {isStarhive ? <span>· 场景助手 {scenarioBots.length}</span> : null}
+              <span>· 待调研 Idea {backlogIdeaCount}</span>
+              <span>· 自动化规则 {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
+              <span className={shellStyles.govMeter}>
+                · 🧠 上下文 {budgetPct !== undefined ? `${budgetPct}%` : formatCompactTokens(usedTokens)}
+                {budgetPct !== undefined ? (
+                  <span className={shellStyles.govMeterTrack} aria-hidden="true">
+                    <span className={shellStyles.govMeterFill} style={{ width: `${budgetPct}%` }} />
+                  </span>
+                ) : null}
+                {hardBudget !== undefined ? (
+                  <span>
+                    {formatCompactTokens(usedTokens)}/{formatCompactTokens(hardBudget)}
+                  </span>
+                ) : null}
+              </span>
+            </div>
+            <button
+              type="button"
+              className={`${shellStyles.heroGovToggle} ${govOpen ? shellStyles.heroGovToggleOpen : ''}`}
+              aria-expanded={govOpen}
+              data-testid="bot-governance-toggle"
+              onClick={() => setGovOpen(v => !v)}
+            >
+              {govOpen ? '收起 ▴' : '宿主 / 项目 / Dreaming ▾'}
+            </button>
           </div>
-          <button
-            type="button"
-            className={`${shellStyles.heroGovToggle} ${govOpen ? shellStyles.heroGovToggleOpen : ''}`}
-            aria-expanded={govOpen}
-            data-testid="bot-governance-toggle"
-            onClick={() => setGovOpen(v => !v)}
-          >
-            {govOpen ? '收起 ▴' : '宿主 / 项目 / Dreaming ▾'}
-          </button>
-        </div>
+        ) : null}
 
-        {govOpen ? (
+        {!coldOnboardingMode && govOpen ? (
           <div className={shellStyles.govDrawer} data-testid="bot-governance-drawer">
             <div className={shellStyles.govBox} data-testid="bot-scope-panel">
               <div className={shellStyles.govBoxHead}>
@@ -394,18 +409,22 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
         ) : null}
       </section>
 
-      <div
-        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
-        data-testid="bot-overview-columns"
-      >
-        <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
-          <HostControlPanel
-            key={bot.id}
-            embedded
-            kpiTestIdPrefix="overview-kpi"
-            {...(props.ideasState !== undefined
-              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
-              : {})}
+      {!coldOnboardingMode ? (
+        <div
+          className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
+          data-testid="bot-overview-columns"
+        >
+          <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
+            <HostControlPanel
+              key={bot.id}
+              embedded
+              kpiTestIdPrefix="overview-kpi"
+              {...(props.deemphasizeAlerts !== undefined
+                ? { deemphasizeAlerts: props.deemphasizeAlerts }
+                : {})}
+              {...(props.ideasState !== undefined
+                ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
+                : {})}
             title="子任务"
             viewerBotId={bot.id}
             tasks={subtasks.tasks}
@@ -498,6 +517,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           />
         </div>
       </div>
+      ) : null}
     </div>
   )
 }

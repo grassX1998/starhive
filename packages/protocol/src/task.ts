@@ -12,6 +12,7 @@ import {
   chatModeSchema,
   validateChatEngineMode,
 } from './chatSchemas/primitives.js'
+import { validateChatSendBody } from './chatSchemas/rpcCore.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import {
   flowStagingDraftSchema,
@@ -27,6 +28,7 @@ import {
   chatTaskWorkspaceSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskCreateWorkspaceModeSchema,
   taskDeliveryModeSchema,
   taskEmptyRepoStrategySchema,
@@ -35,6 +37,7 @@ import {
   taskIntentSchema,
   taskLocalMergeStrategySchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -49,11 +52,13 @@ export {
   TASK_RECYCLE_POLICIES,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  taskBlueprintRefSchema,
   taskDeliveryModeSchema,
   taskFindingMetaSchema,
   taskFindingSeveritySchema,
   taskIntentSchema,
   taskRecyclePolicySchema,
+  type TaskBlueprintRef,
   type TaskDeliveryMode,
   type TaskFindingMeta,
   type TaskFindingSeverity,
@@ -119,6 +124,7 @@ export const taskInitialInputSchema = z
     mentions: z.array(chatMentionSchema).max(64).optional(),
   })
   .strict()
+  .superRefine(validateChatSendBody)
 
 export type TaskInitialInput = z.infer<typeof taskInitialInputSchema>
 
@@ -173,6 +179,8 @@ export const taskCreateBodyObjectSchema = z
     recyclePolicy: taskRecyclePolicySchema.optional(),
     /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
     findingMeta: taskFindingMetaSchema.optional(),
+    /** 二次派发补修/后续任务的蓝图防忘引用（Broker 解析并在首轮 Prompt 头部注入 ≤400 字只读提示块）。 */
+    blueprintRef: taskBlueprintRefSchema.optional(),
     /** 来源信任级别（trusted / untrusted）；untrusted 或携带 taintSources 时强制锁定只读 Plan。 */
     sourceTrust: sourceTrustSchema.optional(),
     /** 外部污点来源列表（非空时强制锁定只读 Plan）。 */
@@ -345,7 +353,7 @@ export const taskSetIntentBodySchema = z
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     /** 热切消息投递方式（缺省 queue）。 */
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝切出只读/Plan。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝切出只读/Plan。 */
     humanConfirmed: z.boolean().optional(),
     /** 默认 false；仅在显式允许留在 Git 主目录原地执行时放行。 */
     allowInplaceExecute: z.boolean().optional(),
@@ -412,7 +420,7 @@ export const taskPromoteWorkspaceBodySchema = z
     /** 供 Bot / 调用方注入的已拍板方案与约束，置顶写入交接包。 */
     handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝晋升。 */
+    /** 是否来自人工显式操作；对携带外部 Taint 的任务仅 true 时放行，缺省或 false 一律拒绝晋升。 */
     humanConfirmed: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

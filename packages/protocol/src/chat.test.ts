@@ -39,7 +39,7 @@ const at = '2026-11-20T03:00:00.000Z'
 
 const summary = {
   chatId,
-  engine: 'claude',
+  engine: 'agy',
   cwd: '/home/user/project',
   mode: 'bypassPermissions',
   title: '修复断线审批恢复',
@@ -61,7 +61,7 @@ interface ReqCase {
 const chatReqCases: ReqCase[] = [
   {
     op: 'chat.create',
-    body: { engine: 'claude', cwd: '/home/user/project', mode: 'plan' },
+    body: { engine: 'agy', cwd: '/home/user/project', mode: 'plan' },
     response: { chatId },
     invalid: { engine: 'gemini', cwd: '/home/user/project' },
   },
@@ -188,31 +188,19 @@ describe('chatId 与枚举', () => {
   })
 
   it('引擎与各引擎原生模式', () => {
-    expect(CHAT_ENGINES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
-    expect(CHAT_ENGINE_MODES.claude.modes).toEqual([
-      'default',
-      'acceptEdits',
-      'plan',
-      'bypassPermissions',
-    ])
+    expect(CHAT_ENGINES).toEqual(['agy', 'codex', 'dsh'])
     expect(CHAT_ENGINE_MODES.codex.modes).toEqual(['read-only', 'auto', 'full-access'])
-    expect(CHAT_ENGINE_MODES.opencode.modes).toEqual(['orchestrator', 'build', 'plan'])
     expect(CHAT_ENGINE_MODES.dsh.modes).toEqual(['default', 'bypassPermissions'])
-    // 用户 11-21 指定：默认模式放宽限制。
-    expect(defaultChatModeFor('claude')).toBe('bypassPermissions')
+    // 默认模式放宽限制。
     expect(defaultChatModeFor('codex')).toBe('full-access')
-    expect(defaultChatModeFor('opencode')).toBe('build')
     expect(defaultChatModeFor('dsh')).toBe('bypassPermissions')
   })
 
   it('isChatModeFor / chatModeSchemaFor 按引擎限制模式', () => {
-    expect(isChatModeFor('claude', 'plan')).toBe(true)
-    expect(isChatModeFor('claude', 'full-access')).toBe(false)
+    expect(isChatModeFor('agy', 'plan')).toBe(true)
+    expect(isChatModeFor('agy', 'full-access')).toBe(false)
     expect(isChatModeFor('codex', 'full-access')).toBe(true)
     expect(isChatModeFor('codex', 'build')).toBe(false)
-    expect(isChatModeFor('opencode', 'orchestrator')).toBe(true)
-    expect(isChatModeFor('opencode', 'build')).toBe(true)
-    expect(isChatModeFor('opencode', 'acceptEdits')).toBe(false)
     expect(isChatModeFor('dsh', 'default')).toBe(true)
     expect(isChatModeFor('dsh', 'bypassPermissions')).toBe(true)
     expect(isChatModeFor('dsh', 'accept-edits')).toBe(false)
@@ -224,17 +212,17 @@ describe('chatId 与枚举', () => {
 
   it('host 握手版本固定为 1，lastSeq 非负', () => {
     expect(HOST_PROTO).toBe(1)
-    expect(hostHelloSchema.safeParse({ hostProto: HOST_PROTO, chatId, engine: 'claude', lastSeq: 0 }).success).toBe(
+    expect(hostHelloSchema.safeParse({ hostProto: HOST_PROTO, chatId, engine: 'agy', lastSeq: 0 }).success).toBe(
       true,
     )
-    expect(hostHelloSchema.safeParse({ hostProto: 0, chatId, engine: 'claude', lastSeq: 0 }).success).toBe(
+    expect(hostHelloSchema.safeParse({ hostProto: 0, chatId, engine: 'agy', lastSeq: 0 }).success).toBe(
       false,
     )
     expect(hostHelloSchema.safeParse({ hostProto: 1, chatId, engine: 'gemini', lastSeq: 0 }).success).toBe(
       false,
     )
     expect(
-      hostHelloSchema.safeParse({ hostProto: 1, chatId, engine: 'claude', lastSeq: -1 }).success,
+      hostHelloSchema.safeParse({ hostProto: 1, chatId, engine: 'agy', lastSeq: -1 }).success,
     ).toBe(false)
   })
 })
@@ -251,14 +239,11 @@ describe('chat.create 的 engine/mode 匹配', () => {
   })
 
   it('engine 与 mode 不匹配时被拒', () => {
-    expect(chatCreateBodySchema.safeParse({ engine: 'claude', cwd: '/tmp', mode: 'build' }).success).toBe(
+    expect(chatCreateBodySchema.safeParse({ engine: 'agy', cwd: '/tmp', mode: 'build' }).success).toBe(
       false,
     )
     expect(
       chatCreateBodySchema.safeParse({ engine: 'codex', cwd: '/tmp', mode: 'acceptEdits' }).success,
-    ).toBe(false)
-    expect(
-      chatCreateBodySchema.safeParse({ engine: 'opencode', cwd: '/tmp', mode: 'full-access' }).success,
     ).toBe(false)
     expect(
       chatCreateBodySchema.safeParse({ engine: 'dsh', cwd: '/tmp', mode: 'accept-edits' }).success,

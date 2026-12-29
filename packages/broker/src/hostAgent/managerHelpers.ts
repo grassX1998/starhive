@@ -1,14 +1,15 @@
 import {
-  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  isTaskOwnedByBot, summarizeBotBoardCounts, type BotTaskOwnershipFilter, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { captureHostTranscriptDigest } from '../telemetry/sessionDigest.js'
 import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
-import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
+import { buildHostPreviewText, loadHostAttachmentsForTurn } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
@@ -200,9 +201,17 @@ export async function processDeviceEventBatch(
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
       : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
   let board = await fetchBoard()
+  if (suppressedOnly) {
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+      type: 'summary_updated',
+      summary: await deps.buildSummary(meta, board),
+    })
+    return { wokeTurn: false, autoArchivedCount: 0 }
+  }
 
   let effectiveEvents = batch.events
-  if (!suppressedOnly && !batch.circuitBrokenOnly) {
+  if (!batch.circuitBrokenOnly) {
     const gate = await evaluateEventBatchAttentionGate(
       batch.events,
       board,
@@ -277,7 +286,7 @@ export async function processDeviceEventBatch(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
 
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  if (suppressedOnly || batch.circuitBrokenOnly || !routeRes.ok) {
+  if (batch.circuitBrokenOnly || !routeRes.ok) {
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
       type: 'summary_updated',
       summary: await deps.buildSummary(meta, board),
@@ -319,6 +328,7 @@ export function forwardChatEventToDeviceHost(
     dedupeStore?: FindingDedupeStore
     logger?: Logger
     summaryTracker?: ChatSummaryChangeTracker
+    botOwnership?: BotTaskOwnershipFilter
     isIgnoredChat?: (chatId: string) => boolean
     isManagedProject: (projectPath: string) => boolean
     ensureMeta: () => HostAgentMetaRecord
@@ -367,6 +377,9 @@ export function forwardChatEventToDeviceHost(
       if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) {
         return
       }
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
+        return
+      }
       if (ev.source === 'task.completed' && ev.chatId !== undefined) {
         const triage = await reconcileTelemetryTriageOnTaskCompleted({
           brokerRoot: deps.brokerRoot,
@@ -392,6 +405,7 @@ export function forwardRemoteStatusToDeviceHost(
   deps: {
     taskBridge: HostTaskBridge
     confirmations?: TaskConfirmationStore
+    botOwnership?: BotTaskOwnershipFilter
     now?: () => Date
     isManagedProject: (projectPath: string) => boolean
     broadcastDeviceState: () => Promise<void>
@@ -421,10 +435,14 @@ export function forwardRemoteStatusToDeviceHost(
             )
           : false
       if (res.boardChanged || clearedStalePrMerge) {
+        if (clearedStalePrMerge) deps.taskBridge.invalidateStateBoardCache()
         void deps.broadcastDeviceState().catch(() => undefined)
       }
       const ev = res.event
       if (ev === null) return
+      if (deps.botOwnership !== undefined && ev.deviceId === undefined && !isTaskOwnedByBot(ev.orchestrator, deps.botOwnership)) {
+        return
+      }
       deps.publishControlEvent(ev)
       const triggerScope: HostAgentScope =
         ev.projectPath !== undefined
@@ -445,6 +463,7 @@ export function appendDeviceQueueUserEntry(
     ensureMeta: () => HostAgentMetaRecord
     store: HostAgentStore
     confirmations: TaskConfirmationStore
+    taskBridge: HostTaskBridge
     now: () => Date
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     broadcastDeviceState: () => Promise<void>
@@ -466,6 +485,7 @@ export function appendDeviceQueueUserEntry(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
   if (replyTo?.taskRef !== undefined) {
     deps.confirmations.markReplied(replyTo.taskRef.chatId, entry.seq, nowIso)
+    deps.taskBridge.invalidateStateBoardCache()
     if (broadcastReplied) void deps.broadcastDeviceState()
   }
   return entry.seq
@@ -495,33 +515,43 @@ export function appendDeviceAssistantSegment(
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
 }
 
-/** 把排水出的插话条目组装为可注入 LLM 的文本与图片块。 */
-export async function buildDrainedSteerResult(drained: {
-  entries: readonly DrainedSteerEntry[]
-  segmented: boolean
-}): Promise<HostSteerDrainResult> {
+/** 把排水出的插话条目组装为可注入 LLM 的文本、多模态块与轻量附件引用。 */
+export async function buildDrainedSteerResult(
+  drained: { entries: readonly DrainedSteerEntry[]; segmented: boolean },
+  routeProtocol: SupportedHostLlmProtocol = 'openai-chat',
+): Promise<HostSteerDrainResult> {
   const texts: string[] = []
   let imagesByIndex: Map<number, readonly LlmImageBlock[]> | undefined
+  let documentsByIndex: Map<number, readonly import('./types.js').LlmDocumentBlock[]> | undefined
+  let attachmentRefsByIndex: Map<number, readonly import('./types.js').WireAttachmentRef[]> | undefined
   for (let i = 0; i < drained.entries.length; i += 1) {
     const entry = drained.entries[i]!
     const parts: string[] = []
     if (entry.replyTo !== undefined) {
-      const refPart =
-        entry.replyTo.taskRef !== undefined
-          ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）`
-          : ''
-      parts.push(`【引用回复 #${entry.replyTo.replyToSeq}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
+      const refPart = entry.replyTo.taskRef !== undefined ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）` : ''
+      const lead = entry.replyTo.replyToSeq !== undefined ? `引用回复 #${entry.replyTo.replyToSeq}` : '引用任务'
+      parts.push(`【${lead}${refPart}】> ${entry.replyTo.quotedExcerpt}`)
     }
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {
-      const { blocks, missingNotes } = await loadHostImageBlocks(entry.attachments)
-      if (blocks.length > 0) { (imagesByIndex ??= new Map()).set(i, blocks) }
-      if (missingNotes.length > 0) parts.push(...missingNotes)
-      if (entry.text.trim().length === 0 && blocks.length > 0) parts.push('（请结合附带图片分析并答复）')
+      const loaded = await loadHostAttachmentsForTurn(entry.attachments, routeProtocol)
+      if (loaded.images.length > 0) (imagesByIndex ??= new Map()).set(i, loaded.images)
+      if (loaded.documents.length > 0) (documentsByIndex ??= new Map()).set(i, loaded.documents)
+      if (loaded.wireAttachmentRefs.length > 0) (attachmentRefsByIndex ??= new Map()).set(i, loaded.wireAttachmentRefs)
+      if (loaded.contextNotes.length > 0) parts.push(...loaded.contextNotes)
+      if (entry.text.trim().length === 0 && (loaded.images.length > 0 || loaded.documents.length > 0 || loaded.contextNotes.length > 0)) {
+        parts.push('（请结合附带附件分析并答复）')
+      }
     }
     texts.push(`${HOST_STEER_PREFIX}${parts.join('\n')}`)
   }
-  return { texts, ...(imagesByIndex !== undefined ? { imagesByIndex } : {}), segmented: drained.segmented }
+  return {
+    texts,
+    ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
+    ...(documentsByIndex !== undefined ? { documentsByIndex } : {}),
+    ...(attachmentRefsByIndex !== undefined ? { attachmentRefsByIndex } : {}),
+    segmented: drained.segmented,
+  }
 }
 
 export interface ExternalAutoArchivedTaskInput {
@@ -584,6 +614,36 @@ export async function recordExternalAutoArchivedTask(
     summary: await deps.buildSummary(hostMeta, board),
   })
   deps.onAutoArchived?.(input.chatId)
+}
+
+export function captureHostTranscriptBestEffort(input: {
+  brokerRoot: string
+  hostDir: string
+  botId?: string
+  deviceId?: string
+  title?: string
+  homeDir?: string
+  now: Date
+  closed?: boolean
+  sync?: boolean
+}): void {
+  const run = (): void => {
+    try {
+      captureHostTranscriptDigest(input.brokerRoot, {
+        hostDir: input.hostDir,
+        ...(input.botId !== undefined ? { botId: input.botId } : {}),
+        ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+        ...(input.closed === true ? { closed: true } : {}),
+        now: input.now,
+      })
+    } catch {
+      // best-effort telemetry capture
+    }
+  }
+  if (input.sync === true) run()
+  else queueMicrotask(run)
 }
 
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'

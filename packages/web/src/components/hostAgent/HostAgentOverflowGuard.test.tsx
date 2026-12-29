@@ -60,7 +60,7 @@ describe('Host Agent 消息列表横向防溢出样式契约', () => {
     expect(rulesFor(deckCss, '.cardStack')).toContain('padding: 0')
     expect(rulesFor(deckCss, '.deck .cardItem')).toContain('border: 0')
     expect(rulesFor(deckCss, '.body')).toContain('overflow-x: hidden')
-    expect(rulesFor(deckCss, '.body')).toContain('max-height: min(400px, 47vh)')
+    expect(rulesFor(deckCss, '.body')).toContain('max-height: min(280px, 32dvh)')
     expect(rulesFor(deckCss, '.body::-webkit-scrollbar')).toContain('width: 6px')
   })
 

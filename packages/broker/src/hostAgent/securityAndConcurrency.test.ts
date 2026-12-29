@@ -206,7 +206,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       projectPath: '/workspace/app-a',
       title: 'Fix bug',
       prompt: 'Details here',
-      engine: 'claude',
+      engine: 'agy',
       model: 'claude-sonnet-4',
     })
 
@@ -426,7 +426,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     const meta: ChatMeta = {
       chatId: 'local-1',
       kind: 'task',
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: '/wt/1',
       projectPath: '/workspace/local',
@@ -461,7 +461,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       chatId,
       kind: 'task',
       title,
-      engine: 'claude',
+      engine: 'agy',
       mode: 'default',
       cwd: `${root}/${chatId}`,
       projectPath: proj,

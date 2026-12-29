@@ -10,6 +10,8 @@ import type { AgentConfigManager } from './agentConfig/index.js'
 import type { AgentRuntimeProvider } from './chat/contracts.js'
 import type { ChatManager } from './chat/manager.js'
 import type { EngineManager } from './engines/index.js'
+import { MetricsSampler } from './metrics.js'
+import { reportDeviceMetricsToFlowEngine } from './metricsReporter.js'
 import {
   bootstrapBrokerPeerServer,
   createBrokerMeshEndpoints,
@@ -79,6 +81,7 @@ export class BrokerClient {
   private readonly services: BrokerServices
   private readonly tmuxProbe: TmuxProbe
   private readonly heartbeat: HeartbeatController
+  private readonly metricsSampler: MetricsSampler
   private readonly transport: BrokerWsTransport
   private readonly localProjects: LocalProjectsStore | null
   private readonly localUsage: LocalUsageStore | null
@@ -221,6 +224,13 @@ export class BrokerClient {
       workspace: this.workspace, webController: this.webController,
     })
     runtimeRef = this.runtime
+    this.metricsSampler = new MetricsSampler({
+      onSampled: metrics => {
+        this.runtime.fanoutMetrics(metrics)
+        this.localWebService?.notifySelfSummaryChanged()
+        reportDeviceMetricsToFlowEngine(this.services.botManager, this.deviceId, metrics)
+      },
+    })
 
     this.zh = createBrokerZeroHubServices({
       root: cfg.root, deviceId: this.deviceId, zeroHub: cfg.zeroHub, workspace: this.workspace,
@@ -270,6 +280,7 @@ export class BrokerClient {
       workspaceAgentConfig: this.zh.workspaceAgentConfig,
       directReleases: this.zh.directReleases,
       onPeerOnlineForAutoUpdate: () => this.zh.autoUpdater?.scheduleEvaluate('peer_online'),
+      onMetricsUpdated: (deviceId, metrics) => reportDeviceMetricsToFlowEngine(this.services.botManager, deviceId, metrics),
       meshOptions: cfg.meshOptions,
       getSelfSummary: () => this.buildLocalSummary(),
       getTailnetIp: () => this.lastTailnet?.ip,
@@ -304,20 +315,11 @@ export class BrokerClient {
   }
 
   /** 给 agent-host 车道取引擎运行时（引擎未安装/无配置/缺密钥时返回 unavailable）。 */
-  get runtimeProvider(): AgentRuntimeProvider | null {
-    return this.services.agentConfig
-  }
-
+  get runtimeProvider(): AgentRuntimeProvider | null { return this.services.agentConfig }
   /** 引擎安装器（host 车道用 retain/release 登记运行中的引擎版本）。 */
-  get engineManager(): EngineManager | null {
-    return this.services.engines
-  }
-
+  get engineManager(): EngineManager | null { return this.services.engines }
   /** Agent 配置管理器（host 车道用 retainRev/releaseRev 登记运行中的配置 rev）。 */
-  get agentConfigManager(): AgentConfigManager | null {
-    return this.services.agentConfig
-  }
-
+  get agentConfigManager(): AgentConfigManager | null { return this.services.agentConfig }
   /** 当前连接或 Zero-Hub / Peer 会话协商到的特性。 */
   get negotiatedFeatures(): readonly BrokerFeature[] {
     return this.cfg.zeroHub ? this.requestedFeatures() : [...this.transport.negotiatedFeatures]
@@ -383,18 +385,14 @@ export class BrokerClient {
   /** mesh.v1：构造本机实时 DeviceSummary（供 PeerServer / LocalWeb 使用）。 */
   buildLocalSummary(): DeviceSummary {
     const web = this.webController?.getConfig().config
+    const metrics = this.metricsSampler?.latest()
     return buildBrokerLocalSummary({
-      deviceId: this.deviceId,
-      hostname: this.cfg.hostname,
-      os: this.cfg.os,
-      arch: this.cfg.arch,
-      version: this.cfg.version,
-      home: this.cfg.home,
+      deviceId: this.deviceId, hostname: this.cfg.hostname, os: this.cfg.os, arch: this.cfg.arch,
+      version: this.cfg.version, home: this.cfg.home,
       hasChat: this.cfg.chatSupported && this.services.chat !== null,
       hasTailnetPolicy: this.tailnetPolicy !== null,
-      tailnet: this.lastTailnet,
-      engines: this.services.engines,
-      peerPort: this.peerPort,
+      tailnet: this.lastTailnet, engines: this.services.engines, peerPort: this.peerPort,
+      ...(metrics !== undefined ? { metrics } : {}),
       ...(web !== undefined ? { web } : {}),
     })
   }
@@ -436,6 +434,7 @@ export class BrokerClient {
         : `connecting to gateway as ${this.deviceId}`,
     )
     startBrokerBackgroundServices(this.services, this.cfg.tmuxManaged, this.tmuxProbe, this.cfg.logger)
+    this.metricsSampler.start()
     if (this.cfg.meshOptions?.releaseAutoCheck === true) this.zh.directReleases?.start()
     if (this.cfg.root !== null && this.cfg.meshOptions?.controlSocket === true) {
       this.controlServer = new LocalControlServer({
@@ -547,6 +546,7 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
+    this.metricsSampler.stop()
     if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
     this.tailnetWatcher?.stop(); this.tailnetWatcher = null
     stopBrokerZeroHubServices(this.zh)
@@ -572,7 +572,10 @@ export class BrokerClient {
       peerPort: this.peerPort, webController: this.webController,
       onTailnetDetected: tailnet => {
         this.lastTailnet = tailnet
-        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) void this.peerServer.ensureHost(tailnet.ip)
+        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) {
+          const ps = this.peerServer
+          void ps.ensureHost(tailnet.ip).then(() => this.localWebService?.setPeerPort(ps.port, ps.boundHosts))
+        }
       },
       onHelloState: (connGen, configRev, params) => {
         this.connGen = connGen; this.configRev = configRev; this.configParams = params; this.applyConfig()

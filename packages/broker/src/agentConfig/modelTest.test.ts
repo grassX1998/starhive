@@ -56,12 +56,6 @@ function makeEffectiveConfig(baseUrl: string, extra?: Partial<EffectiveAgentConf
     rev: 1,
     updatedAt: '2026-12-03T00:00:00.000Z',
     deviceId: 'dev-1',
-    model: {
-      name: 'magpie',
-      baseUrl,
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { claude: 'group/main', codex: 'codex/gpt-6.2-sol' },
-    },
     providers: [
       {
         id: 'magpie',
@@ -71,19 +65,13 @@ function makeEffectiveConfig(baseUrl: string, extra?: Partial<EffectiveAgentConf
         protocols: ['anthropic-messages', 'openai-responses'],
       },
     ],
-    engineAuth: {
-      claude: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
-      codex: { mode: 'provider', providerId: 'magpie', defaultModel: 'codex/gpt-6.2-sol' },
-      opencode: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
-    },
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
     engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'codex/gpt-6.2-sol' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
     },
     ...extra,
   }
@@ -172,31 +160,24 @@ describe('runModelConnectivityTest', () => {
       deviceId: 'dev-1',
       rev: 1,
       updatedAt: '2026-01-01T00:00:00.000Z',
-      model: {
-        name: 'Local',
-        baseUrl: `${baseUrl}/v1/messages?api-version=2025`,
-        keySecret: { secretId: 'k1' },
-        defaultModels: { claude: 'claude-sonnet' },
-      },
       providers: [
         {
           id: 'p1',
           name: 'Local',
           baseUrl: `${baseUrl}/v1/messages?api-version=2025`,
           protocols: ['anthropic-messages'],
+          models: [{ id: 'claude-sonnet' }],
           keySecret: { secretId: 'k1' },
         },
       ],
-      engineAuth: {
-        claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-sonnet' },
-        codex: { mode: 'subscription' },
-        opencode: { mode: 'subscription' },
-      },
       instructions: { text: '' },
       skills: [],
       mcp: [],
-      agents: [],
-      engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+      engines: {
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'subscription' },
+        dsh: { enabled: true, authMode: 'subscription' },
+      },
     }
 
     const res = await runModelConnectivityTest({
@@ -218,6 +199,7 @@ describe('runModelConnectivityTest', () => {
             name: 'Public',
             baseUrl: 'https://api.example.com',
             protocols: ['anthropic-messages'],
+            models: [{ id: 'claude-sonnet' }],
             proxyMode: 'proxy',
             keySecret: { secretId: 'k1' },
           },

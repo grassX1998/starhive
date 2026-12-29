@@ -7,7 +7,6 @@ import {
   hasTasksV1,
   isChatV3OnlyOp,
   isHostAgentRemoteOp,
-  isSystemEngine,
   isTasksV1DiffBaseBody,
   protocolError,
   type BrokerEvtBody,
@@ -135,10 +134,11 @@ export async function dispatchBrokerRequest(
       if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
         throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
       }
+      const resolvedCwd = await assertCwdAllowed(ctx, frame.body.cwd)
       return {
         session: await ctx.tmux.create({
           ...frame.body,
-          cwd: ctx.resolveCwd(frame.body.cwd),
+          cwd: resolvedCwd,
         }),
       }
     }
@@ -389,7 +389,7 @@ export async function dispatchBrokerRequest(
       return requireCodeReviewService(ctx.codeReview, frame.op).getReviews(frame.body.chatId)
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
@@ -397,7 +397,7 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.updateSystem': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.systemEngines === null) {
@@ -418,7 +418,7 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      if (frame.body.engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
@@ -520,6 +520,9 @@ export async function dispatchBrokerRequest(
             `${frame.op} requires chat.v3 negotiation`,
           )
         }
+        if (frame.op === 'chat.create' && typeof frame.body.cwd === 'string' && frame.body.cwd.length > 0) {
+          await assertCwdAllowed(ctx, frame.body.cwd)
+        }
         const result = await ctx.chat.dispatch(frame.op, frame.body)
         if (frame.op === 'chat.list') {
           const list = result as ChatListResponse
@@ -531,6 +534,13 @@ export async function dispatchBrokerRequest(
       if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
         if (!ctx.chatCapable || ctx.chat === null) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires chat service`)
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
+        if (
+          (frame.op === 'task.create' || frame.op === 'project.inspect' || frame.op === 'project.gitInit') &&
+          typeof frame.body.projectPath === 'string' &&
+          frame.body.projectPath.length > 0
+        ) {
+          await assertCwdAllowed(ctx, frame.body.projectPath)
+        }
         return ctx.chat.dispatch(frame.op, frame.body)
       }
       if (frame.op === 'mission.create' || frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control' || frame.op === 'mission.updateStages') {

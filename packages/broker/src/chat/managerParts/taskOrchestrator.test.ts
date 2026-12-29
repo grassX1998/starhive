@@ -12,6 +12,7 @@ import {
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
+import { buildSummaryFromCached } from './replay.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
 import type { ChatManagerOpsContext } from './types.js'
@@ -86,7 +87,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     const res = await handlers.handleTaskCreate({
       opId: 'op-orch-create-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       title: '多阶段发布编排',
       missionGoal: '依次完成 3 个模块改造并回归',
@@ -107,7 +108,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     const dup = await handlers.handleTaskCreate({
       opId: 'op-orch-create-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
     })
     expect(dup).toEqual(res)
@@ -149,7 +150,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     await handlers.handleTaskCreate({
       opId: 'op-orch-2',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       title: '编排测试',
     })
@@ -158,7 +159,7 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     await ensureChatDir(root, 'child0000001')
     const childMeta: ChatMeta = {
       chatId: 'child0000001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       kind: 'task',
@@ -200,5 +201,42 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
     expect((await readChatMeta(root, 'child0000001'))?.archived).toBe(true)
     expect((await readChatMeta(root, 'orch00000002'))?.archived).toBe(true)
     expect((await readMissionLedger(root, 'orch00000002'))?.phase).toBe('completed')
+  })
+
+  it('buildSummaryFromCached preserves meta.orchestrator for chat.list consumers', () => {
+    const meta: ChatMeta = {
+      chatId: 'scntask00001',
+      engine: 'agy',
+      cwd: '/repo/gluttonous',
+      mode: 'default',
+      kind: 'task',
+      projectPath: '/repo/gluttonous',
+      orchestrator: {
+        deviceId: 'dev-remote-glu',
+        hostId: 'bot:scn_gluttonous_trade',
+        botId: 'bot:scn_gluttonous_trade',
+        boundAt: '2026-12-11T12:00:00.000Z',
+      },
+      createdAt: '2026-12-11T12:00:00.000Z',
+      updatedAt: '2026-12-11T12:05:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }
+    const summary = buildSummaryFromCached(
+      meta,
+      {
+        sig: 'sig-1',
+        turnState: 'running',
+        mode: 'default',
+        lastSeq: 5,
+        pendingApprovals: 1,
+        runningSubagents: 0,
+        runningBgTasks: 0,
+      },
+      true,
+    )
+    expect(summary.orchestrator).toEqual(meta.orchestrator)
   })
 })

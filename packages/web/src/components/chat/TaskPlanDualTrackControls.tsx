@@ -199,6 +199,7 @@ export function TaskPlanDualTrackControls({
       const res = await connection.promoteTaskWorkspace(deviceId, {
         chatId: chat.chatId,
         targetMode,
+        humanConfirmed: true,
         ...(targetMode === 'worktree' && trimmedBaseRef !== '' ? { baseRef: trimmedBaseRef } : {}),
         ...(targetMode === 'worktree' && trimmedBranch !== '' ? { branch: trimmedBranch } : {}),
         ...(targetMode === 'worktree' ? { fetchRemote } : {}),

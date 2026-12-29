@@ -298,6 +298,7 @@ export class ScenarioFlowStore {
       silentCount: patch.silent ? cur.silentCount + 1 : cur.silentCount,
     }
     this.writeLocalStatsMap(botId, statsMap)
+    this.deps.onFlowsChanged?.(botId, this.listFlows(botId))
   }
 
   getAutoDispatchCountToday(botId: string, flowId: string, dayKey: string): number {
@@ -328,6 +329,7 @@ export class ScenarioFlowStore {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const validated = scenarioFlowRunRecordSchema.parse(run)
     appendFileSync(this.localRunsPath(botId), `${JSON.stringify(validated)}\n`, { mode: 0o600 })
+    this.deps.onFlowsChanged?.(botId, this.listFlows(botId))
   }
 
   listRecentRuns(botId: string, limit = 30, flowId?: string): ScenarioFlowRunRecord[] {

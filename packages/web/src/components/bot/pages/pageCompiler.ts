@@ -20,6 +20,8 @@ export interface CompileBotPageOptions {
   theme: StarhiveTheme
   scheme: ResolvedScheme
   channelToken: string
+  /** 移动端启用沙箱内右滑返回宿主轨道手势桥接（桌面端默认关闭）。 */
+  enableSwipeBack?: boolean
 }
 
 export interface CompiledBotPage {
@@ -294,7 +296,7 @@ function injectIntoDocument(rawHtml: string, headPrelude: string, scheme: Resolv
 
 /** 将 `BotUiPageBundle` 编译为严格离线沙箱 `srcDoc`。 */
 export function compileBotPageBundle(options: CompileBotPageOptions): CompiledBotPage {
-  const { bundle, theme, scheme, channelToken } = options
+  const { bundle, theme, scheme, channelToken, enableSwipeBack = false } = options
   const filesByPath = new Map<string, BotUiBundleFile>()
   for (const file of bundle.files) {
     filesByPath.set(file.path, file)
@@ -319,7 +321,7 @@ export function compileBotPageBundle(options: CompileBotPageOptions): CompiledBo
     cspMeta,
     buildThemeStyleTag(theme, scheme),
     importMapTag,
-    buildSdkBootstrapScript(channelToken, scheme),
+    buildSdkBootstrapScript(channelToken, scheme, { enableSwipeBack }),
   ]
     .filter(Boolean)
     .join('\n')

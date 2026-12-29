@@ -11,17 +11,14 @@ function makeAgentConfig(): AgentConfig {
   return {
     rev: 5,
     updatedAt: '2026-12-15T10:00:00Z',
-    model: {
-      name: 'default',
-      baseUrl: 'https://api.example.invalid',
-      keySecret: { secretId: 'k1' },
-      defaultModels: { claude: 'group/main' },
-    },
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: { claude: { enabled: true }, codex: { enabled: true }, opencode: { enabled: true } },
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+    },
     deviceOverrides: {},
     providers: [
       {
@@ -29,12 +26,10 @@ function makeAgentConfig(): AgentConfig {
         name: 'Magpie',
         baseUrl: 'https://api.example.invalid',
         keySecret: { secretId: 'k1' },
-        models: {
-          claude: [
-            { id: 'group/main', label: 'Main' },
-            { id: 'group/fast-dream', label: 'Fast Dream' },
-          ],
-        },
+        models: [
+          { id: 'group/main', label: 'Main' },
+          { id: 'group/fast-dream', label: 'Fast Dream' },
+        ],
       },
     ],
     hostAgent: {
@@ -152,7 +147,7 @@ describe('SettingsAdvancedPane', () => {
     fireEvent.change(dreamSelect, { target: { value: 'magpie::group/fast-dream' } })
     await waitFor(() => expect(putAgentConfig).toHaveBeenCalledTimes(1))
     const savedCfg = putAgentConfig.mock.calls[0]![0].config
-    expect(savedCfg.hostAgent?.dreamModelSelection).toEqual({
+    expect(savedCfg.hostAgent?.dreamModel).toEqual({
       providerId: 'magpie',
       model: 'group/fast-dream',
     })

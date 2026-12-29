@@ -81,7 +81,7 @@ describe('AddDeviceDialog', () => {
       inviteCode: 'INV-QR-1234',
       inviteHash: 'a'.repeat(64),
       expiresAt: EXPIRES,
-      pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ0IjoiZGVtbyJ9',
+      pairingToken: 'starhive-pair-v2:eyJ2IjoyLCJ0IjoiZGVtbyJ9',
     }))
 
     render(
@@ -115,7 +115,7 @@ describe('AddDeviceDialog', () => {
         inviteCode: 'INV-QR-5678',
         inviteHash: 'b'.repeat(64),
         expiresAt: EXPIRES,
-        pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ0IjoiZGVtbyJ9',
+        pairingToken: 'starhive-pair-v2:eyJ2IjoyLCJ0IjoiZGVtbyJ9',
       }))
       const pollPendingRequests = vi.fn(async () => [
         {
@@ -139,6 +139,7 @@ describe('AddDeviceDialog', () => {
         <AddDeviceDialog
           devices={[]}
           initialTab="client"
+          isRoot={true}
           createToken={createToken}
           createClientInvite={createClientInvite}
           pollPendingRequests={pollPendingRequests}
@@ -152,9 +153,10 @@ describe('AddDeviceDialog', () => {
       await vi.advanceTimersByTimeAsync(2100)
       expect(await screen.findByTestId('add-device-sas-card')).toBeInTheDocument()
       expect(screen.getByTestId('add-device-sas-code')).toHaveTextContent('654 321')
+      expect(screen.queryByText('批准为 Trusted')).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByTestId('add-device-sas-approve'))
-      await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-qr-1', 'untrusted', 'Pixel-9'))
+      await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-qr-1', 'Pixel-9'))
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()

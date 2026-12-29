@@ -9,9 +9,8 @@ import type { AgentPanelContext } from './shared'
 afterEach(cleanup)
 
 const ENGINES_ALL = {
-  claude: { enabled: true },
   codex: { enabled: true },
-  opencode: { enabled: true },
+  dsh: { enabled: true },
   agy: { enabled: true },
 }
 
@@ -50,7 +49,7 @@ function makeCtx(
     readOnly: false,
     dirty: false,
     devices: SAMPLE_DEVICES,
-    deviceStatus: { 'dev-a': { supportsV6: true }, 'dev-b': { supportsV6: true } },
+    deviceStatus: { 'dev-a': { supportsV8: true }, 'dev-b': { supportsV8: true } },
     deviceRoles: { 'dev-a': 'root', 'dev-b': 'member' },
     liveEngines: {},
     selection: { skill: selectedId },
@@ -145,7 +144,7 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
       <SkillsPanel
         {...makeCtx(config, '__skill_sources__', {
           patch: globalPatch,
-          deviceStatus: { 'dev-a': { supportsV6: false }, 'dev-b': { supportsV6: true } },
+          deviceStatus: { 'dev-a': { supportsV8: false }, 'dev-b': { supportsV8: true } },
         })}
       />,
     )
@@ -277,7 +276,7 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
       },
     })
 
-    // 2. 屏蔽另一条继承键 MASK_KEY -> 写入 null
+    // 2. 复原已覆写键（平面键值覆盖，不再支持 null 屏蔽）
     const patch2 = vi.fn()
     rerender(
       <SkillsPanel
@@ -288,43 +287,8 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
         })}
       />,
     )
-    const maskButtons = screen.getAllByRole('button', { name: '屏蔽' })
-    fireEvent.click(maskButtons[1]!)
-    const afterMask = runPatched(patch2, afterOverride)
-    expect(afterMask.deviceOverrides['dev-a']?.['skill:repo-sk']?.fields?.env).toEqual({
-      ENDPOINT_URL: { literal: 'https://local.example.com' },
-      MASK_KEY: null,
-    })
-
-    // 3. 恢复被屏蔽键与复原已覆写键
-    const patch3 = vi.fn()
-    rerender(
-      <SkillsPanel
-        {...makeCtx(afterMask, 'repo-sk', {
-          scope: 'dev-a',
-          host: 'alpha-host',
-          patch: patch3,
-        })}
-      />,
-    )
-    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
-    const afterUnmask = runPatched(patch3, afterMask)
-    expect(afterUnmask.deviceOverrides['dev-a']?.['skill:repo-sk']?.fields?.env).toEqual({
-      ENDPOINT_URL: { literal: 'https://local.example.com' },
-    })
-
-    const patch4 = vi.fn()
-    rerender(
-      <SkillsPanel
-        {...makeCtx(afterUnmask, 'repo-sk', {
-          scope: 'dev-a',
-          host: 'alpha-host',
-          patch: patch4,
-        })}
-      />,
-    )
     fireEvent.click(screen.getByRole('button', { name: '复原' }))
-    const afterRestore = runPatched(patch4, afterUnmask)
+    const afterRestore = runPatched(patch2, afterOverride)
     expect(afterRestore.deviceOverrides['dev-a']).toBeUndefined()
   })
 
@@ -515,6 +479,68 @@ describe('agentConfig.v6 SkillsPanel & SkillSourcesSection interactions', () => 
     expect(switchBtns.length).toBeGreaterThanOrEqual(3)
     fireEvent.click(switchBtns[1]!)
     expect(onChangeScope).toHaveBeenCalledWith('global')
+  })
+
+  it('resets SkillScopeSection explicitSelected state when switching skills or clearing targets', () => {
+    const config: AgentConfig = {
+      ...emptyAgentConfig('2026-04-01T00:00:00.000Z'),
+      skills: [
+        {
+          id: 'sk-selected',
+          name: 'sk-selected',
+          description: 'restricted skill',
+          body: 'a',
+          files: [],
+          engines: ENGINES_ALL,
+          onlyDevices: ['dev-a'],
+        },
+        {
+          id: 'sk-all',
+          name: 'sk-all',
+          description: 'global skill',
+          body: 'b',
+          files: [],
+          engines: ENGINES_ALL,
+        },
+        {
+          id: 'sk-all-2',
+          name: 'sk-all-2',
+          description: 'second global skill',
+          body: 'c',
+          files: [],
+          engines: ENGINES_ALL,
+        },
+      ],
+    }
+
+    // 1. 选中仅限指定设备的 Skill 后，切换到全局所有设备 Skill 不残留「指定设备」态
+    const { rerender } = render(<SkillsPanel {...makeCtx(config, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all')} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    // 2. 在无可用设备时显式点击「指定设备」触发 explicitSelected，再切到另一 Skill 应重置为「所有设备」
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all', { devices: [] })} />)
+    fireEvent.click(screen.getByRole('button', { name: '指定设备' }))
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-all-2', { devices: [] })} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
+
+    // 3. 同一 Skill 外部清空 onlyDevices（如放弃修改/重载）后也应回落到「所有设备」
+    rerender(<SkillsPanel {...makeCtx(config, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('true')
+    const clearedConfig: AgentConfig = {
+      ...config,
+      skills: config.skills.map(s => (s.id === 'sk-selected' ? { ...s, onlyDevices: undefined } : s)),
+    }
+    rerender(<SkillsPanel {...makeCtx(clearedConfig, 'sk-selected')} />)
+    expect(screen.getByRole('button', { name: '所有设备' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: '指定设备' }).getAttribute('aria-pressed')).toBe('false')
   })
 })
 

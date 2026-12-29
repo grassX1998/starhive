@@ -17,6 +17,7 @@ import type { CodexTitleGenerator } from './title.js'
 
 export interface CodexSessionOpsHost {
   isClosed(): boolean
+  isExitEmitted(): boolean
   getThreadId(): string | undefined
   setThreadId(threadId: string): void
   getCwd(): string
@@ -283,6 +284,11 @@ export async function editCodexQueue(
   const threadId = host.getThreadId()
   if (req.op === 'steer' && activeTurnId !== undefined && threadId !== undefined) {
     const { item } = host.pendingQueue.requireQueued(req.clientMessageId)
+    if (item.payload.shell !== undefined || item.payload.command !== undefined) {
+      throw new Error('codex adapter cannot steer shell or command message')
+    }
+    host.pendingQueue.markSending(item)
+    host.emitQueue()
     const input = buildUserInput(
       item.payload.text,
       item.payload.attachments ?? [],
@@ -290,12 +296,20 @@ export async function editCodexQueue(
       undefined,
       item.payload.mentions,
     )
-    await host.request('turn/steer', {
-      threadId,
-      expectedTurnId: activeTurnId,
-      input,
-    })
+    try {
+      await host.request('turn/steer', {
+        threadId,
+        expectedTurnId: activeTurnId,
+        input,
+      })
+    } catch (error) {
+      if (!host.isClosed() && !host.isExitEmitted() && host.pendingQueue.restoreQueued(item)) {
+        host.emitQueue()
+      }
+      throw error
+    }
     host.pendingQueue.remove(item)
+    if (!host.pendingQueue.hasInterrupt()) host.setInterruptingForSend(false)
     host.emitQueue()
     host.emitEvent({ type: 'user_message_delivered', clientMessageId: item.clientMessageId })
     return

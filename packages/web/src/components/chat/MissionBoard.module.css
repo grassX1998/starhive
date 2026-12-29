@@ -362,6 +362,44 @@
     color: var(--err);
   }
 
+  .badgeCrossWs {
+    background: color-mix(in srgb, var(--pri) 13%, transparent);
+    color: var(--pri);
+    border: 1px solid color-mix(in srgb, var(--pri) 26%, transparent);
+  }
+
+  .wsBadge {
+    display: inline-flex;
+    align-items: center;
+    max-width: 120px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .wsBadgeBotUi {
+    background: color-mix(in srgb, var(--pri) 14%, transparent);
+    color: var(--pri);
+    border: 1px solid color-mix(in srgb, var(--pri) 28%, transparent);
+  }
+
+  .wsBadgeDeviceWs {
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+
+  .wsBadgeProject {
+    background: var(--side);
+    color: var(--muted);
+    border: 1px solid var(--line);
+  }
+
   /* =========================================================================
      Main Split Body: Top-to-Bottom Vertical DAG + Right Inspector Drawer
      ========================================================================= */
@@ -727,6 +765,13 @@
     pointer-events: none;
   }
 
+  .drawerScrim {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    background: var(--scrim-soft);
+  }
+
   .board[data-overlay-drawer='true'] .drawer {
     position: absolute;
     right: 0;
@@ -735,13 +780,31 @@
     width: min(350px, 100%);
     max-width: 100%;
     z-index: 20;
-    background: var(--card, var(--bg));
+    background: var(--card);
+    border-left: 1px solid var(--line-strong);
     box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
+    opacity: 1;
+    transform: translateX(0);
+    visibility: visible;
+    transition: transform 180ms ease;
+  }
+
+  :global(html[data-scheme='dark']) .board[data-overlay-drawer='true'] .drawer:not(.drawerClosed) {
+    box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
   }
 
   .board[data-overlay-drawer='true'] .drawerClosed {
-    width: 0;
+    width: min(350px, 100%);
+    border-left-width: 1px;
+    opacity: 1;
+    transform: translateX(100%);
+    visibility: hidden;
     box-shadow: none;
+    pointer-events: none;
+  }
+
+  .board[data-overlay-drawer='true'] .drawerFooter {
+    background: var(--card);
   }
 
   .drawerHeader {
@@ -998,6 +1061,51 @@
     border-left-color: var(--err);
   }
 
+  .stageNodeTimeGate {
+    border-left: 3px dashed color-mix(in srgb, var(--warn) 65%, transparent);
+  }
+
+  .stageNodeTimeGate.statusCompleted {
+    border-left-style: solid;
+    border-left-color: var(--ok);
+  }
+
+  .stageNodeBackoff {
+    border-left: 3px solid color-mix(in srgb, var(--warn) 72%, transparent);
+    background: color-mix(in srgb, var(--m-warn-soft) 32%, var(--card));
+  }
+
+  .timeGateKindTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    white-space: nowrap;
+  }
+
+  .timeGateWaitTag {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .backoffTag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+    white-space: nowrap;
+  }
+
   .verifyTagGroup {
     display: inline-flex;
     align-items: center;
@@ -1241,6 +1349,180 @@
     word-break: break-word;
   }
 
+  .verifyRtmBadge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--m-run-soft);
+    color: var(--m-run-tx);
+    border: 1px solid color-mix(in srgb, var(--run) 28%, transparent);
+    white-space: nowrap;
+  }
+
+  .verifyRtmList {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .verifyRtmRow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    border-left-width: 3px;
+    border-left-color: var(--ok);
+    background: var(--side);
+  }
+
+  .verifyRtmRowFail {
+    border-color: color-mix(in srgb, var(--err) 35%, transparent);
+    border-left-color: var(--err);
+    background: color-mix(in srgb, var(--m-err-soft) 65%, var(--card));
+  }
+
+  .verifyRtmRowWaived {
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+    border-left-color: var(--warn);
+    background: color-mix(in srgb, var(--m-warn-soft) 55%, var(--card));
+  }
+
+  .verifyRtmHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .verifyRtmMeta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .verifyRtmId {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+
+  .verifyRtmStatus {
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+    letter-spacing: 0.02em;
+  }
+
+  .verifyRtmStatusMet {
+    background: var(--m-ok-soft);
+    color: var(--m-ok-tx);
+  }
+
+  .verifyRtmStatusUnmet,
+  .verifyRtmStatusMissing {
+    background: var(--m-err-soft);
+    color: var(--err);
+  }
+
+  .verifyRtmStatusWaived {
+    background: var(--m-warn-soft);
+    color: var(--warn-tx);
+  }
+
+  .verifyRtmKind {
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .verifyRtmMandatory {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--m-run-soft);
+    color: var(--m-run-tx);
+  }
+
+  .verifyRtmOwnerBtn {
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .verifyRtmOwnerBtn:hover {
+    border-color: var(--run);
+    color: var(--m-run-tx);
+  }
+
+  .verifyRtmSummary {
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .verifyRtmEvidence {
+    font-size: 11px;
+    line-height: 1.42;
+    color: var(--muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .verifyRtmWaive {
+    font-size: 11px;
+    line-height: 1.42;
+    color: var(--warn-tx);
+    background: var(--m-warn-soft);
+    padding: 3px 6px;
+    border-radius: 5px;
+    word-break: break-word;
+  }
+
+  .verifyRtmMandatoryWarn {
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.4;
+    color: var(--err);
+    background: var(--m-err-soft);
+    border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+    padding: 3px 6px;
+    border-radius: 5px;
+  }
+
   @media (max-width: 1120px) {
     .drawer {
       position: absolute;
@@ -1250,12 +1532,31 @@
       width: min(350px, 88vw);
       max-width: 88vw;
       z-index: 20;
+      background: var(--card);
+      border-left: 1px solid var(--line-strong);
       box-shadow: -12px 0 32px rgba(0, 0, 0, 0.18);
+      opacity: 1;
+      transform: translateX(0);
+      visibility: visible;
+      transition: transform 180ms ease;
+    }
+
+    :global(html[data-scheme='dark']) .drawer:not(.drawerClosed) {
+      box-shadow: -12px 0 32px rgba(0, 0, 0, 0.45);
     }
 
     .drawerClosed {
-      width: 0;
+      width: min(350px, 88vw);
+      border-left-width: 1px;
+      opacity: 1;
+      transform: translateX(100%);
+      visibility: hidden;
       box-shadow: none;
+      pointer-events: none;
+    }
+
+    .drawerFooter {
+      background: var(--card);
     }
   }
 

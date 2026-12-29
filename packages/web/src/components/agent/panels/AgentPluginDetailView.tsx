@@ -1,38 +1,32 @@
 import {
-  ENGINE_LOCK,
-  isManagedEngine,
   type DeviceSummary,
   type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
   type EngineVersionCheckItem,
   type ProviderConfig,
-  type SystemEngine,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { AGENT_UI } from '../../../copy'
+import { AGENT_UI, formatEngineVersionLabel } from '../../../copy'
 import { Icon } from '../../../icons'
 import { SegControl } from '../AgentConfigFields'
 import {
   defaultModelOptionsFor,
-  deviceEngineEnabled,
   engineAuthInScope,
-  engineAutoUpdateSummary,
   isGlobalScope,
-  subagentsForPlugin,
   systemEngineDeviceChoice,
   systemEngineEnabledIn,
   systemEngineGlobalEnabled,
   withEngineAuthDeviceMode,
   withEngineAuthInScope,
-  withEngineAutoUpdatePluginChoice,
   withSystemEngineDevice,
   withSystemEngineEnabled,
-  type PluginAutoUpdateChoice,
+  type ConfigurableProviderEngine,
   type SystemEngineDeviceChoice,
 } from '../../../state/agent'
 import type { WebAgentPlugin } from '../plugins/types'
+import { AgentPluginVersionSection } from './AgentPluginVersionSection'
 import { PluginDevicesTab } from './PluginDevicesTab'
 import type { AgentPanelContext } from './shared'
 
@@ -70,45 +64,31 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   const { ctx, plugin, providers, devices } = props
   const descriptor = plugin.descriptor
   const engine = descriptor.id
-  const managed = isManagedEngine(engine)
+  const managedEngine: ConfigurableProviderEngine | null = engine === 'agy' ? null : engine
+  const managed = managedEngine !== null
   const ExtensionsSection = plugin.ExtensionsSection
   const SubagentsSection = plugin.SubagentsSection
-  const hasSubagents = SubagentsSection !== undefined
+  const hasSubagents = false
 
   const [subtab, setSubtab] = useState<PluginDetailSubtab>('config')
-  const [versionInput, setVersionInput] = useState(props.targetVersion)
-  useEffect(() => {
-    setVersionInput(props.targetVersion)
-  }, [engine, props.targetVersion])
   useEffect(() => {
     if (!hasSubagents && subtab === 'subagents') setSubtab('config')
   }, [hasSubagents, subtab])
 
-  const builtinLockedVersion = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
-  const hasCustomTarget = ctx.config.engineVersions?.[engine] !== undefined
-  const latestVersion = props.versionCheckItem?.latestVersion
-  const hasNewerVersion =
-    latestVersion !== undefined &&
-    latestVersion.replace(/^v/i, '') !== props.targetVersion.replace(/^v/i, '')
-
-  const autoUpdate = engineAutoUpdateSummary(ctx.config)
-  const autoChoice = autoUpdate.choiceFor(engine)
-  const autoEffective = autoUpdate.effectiveFor(engine)
-
-  const subagentCount = subagentsForPlugin(ctx.config, ctx.scope, engine).length
+  const subagentCount = 0
 
   const isGlobal = isGlobalScope(ctx.scope)
-  const managedAuth = managed ? engineAuthInScope(ctx.config, ctx.scope, engine) : undefined
-  const managedGlobalAuth = managed ? engineAuthInScope(ctx.config, 'global', engine) : undefined
-  const globalSystemEnabled = !managed
-    ? systemEngineGlobalEnabled(ctx.config, engine as SystemEngine)
-    : true
+  const managedAuth =
+    managedEngine !== null ? engineAuthInScope(ctx.config, ctx.scope, managedEngine) : undefined
+  const managedGlobalAuth =
+    managedEngine !== null ? engineAuthInScope(ctx.config, 'global', managedEngine) : undefined
+  const globalSystemEnabled = !managed ? systemEngineGlobalEnabled(ctx.config, 'agy') : true
   const systemEnabledInScope = !managed
-    ? systemEngineEnabledIn(ctx.config, engine as SystemEngine, ctx.scope)
+    ? systemEngineEnabledIn(ctx.config, 'agy', ctx.scope)
     : true
 
   const headerToggle = (): ReactNode => {
-    if (managed && managedAuth !== undefined && managedGlobalAuth !== undefined) {
+    if (managedEngine !== null && managedAuth !== undefined && managedGlobalAuth !== undefined) {
       const globalProvider =
         providers.find(item => item.id === managedGlobalAuth.providerId) ?? providers[0]
       const globalSummary =
@@ -127,7 +107,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
             label={`${descriptor.label} 启用状态`}
             onChange={choice =>
               ctx.patch(draft =>
-                withEngineAuthInScope(draft, ctx.scope, engine, {
+                withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                   enabled: choice === 'on',
                 }),
               )
@@ -146,13 +126,12 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           disabled={!ctx.canWrite}
           label={`${descriptor.label} 在 ${ctx.host} 上`}
           onChange={overrideMode =>
-            ctx.patch(draft => withEngineAuthDeviceMode(draft, ctx.scope, engine, overrideMode))
+            ctx.patch(draft => withEngineAuthDeviceMode(draft, ctx.scope, managedEngine, overrideMode))
           }
         />
       )
     }
 
-    const sysEngine = engine as SystemEngine
     if (isGlobal) {
       return (
         <SegControl
@@ -164,14 +143,14 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           disabled={!ctx.canWrite}
           label={`${descriptor.label} 启用状态`}
           onChange={value =>
-            ctx.patch(draft => withSystemEngineEnabled(draft, sysEngine, value === 'on'))
+            ctx.patch(draft => withSystemEngineEnabled(draft, 'agy', value === 'on'))
           }
         />
       )
     }
     return (
       <SegControl<SystemEngineDeviceChoice>
-        value={systemEngineDeviceChoice(ctx.config, sysEngine, ctx.scope)}
+        value={systemEngineDeviceChoice(ctx.config, 'agy', ctx.scope)}
         options={[
           ['inherit', AGENT_UI.engines.systemInherit(globalSystemEnabled)],
           ['on', AGENT_UI.engines.systemOn],
@@ -180,7 +159,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         disabled={!ctx.canWrite}
         label={`${descriptor.label} 在 ${ctx.host} 上`}
         onChange={value =>
-          ctx.patch(draft => withSystemEngineDevice(draft, sysEngine, ctx.scope, value))
+          ctx.patch(draft => withSystemEngineDevice(draft, 'agy', ctx.scope, value))
         }
       />
     )
@@ -209,10 +188,10 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         ? AGENT_UI.enginesV2.defaultModelInheritGlobal(managedGlobalAuth.defaultModel)
         : AGENT_UI.enginesV2.defaultModelPlaceholder
     const modelChoice =
-      managed && managedAuth !== undefined
+      managedEngine !== null && managedAuth !== undefined
         ? defaultModelOptionsFor({
             mode: managedAuth.mode,
-            engine,
+            engine: managedEngine,
             provider: selectedProvider,
             currentModel: selectValue === '' ? undefined : selectValue,
           })
@@ -221,160 +200,20 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     return (
       <>
         {isGlobal ? (
-          <>
-            <div className="sect">
-              版本与自动热更新
-              <span className="grow" />
-              {ctx.canWrite ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={props.checkingUpdates}
-                  onClick={props.onCheckEngineUpdates}
-                >
-                  <Icon name="refresh" />
-                  {props.checkingUpdates
-                    ? AGENT_UI.enginesV2.checkingUpdates
-                    : AGENT_UI.enginesV2.checkUpdates}
-                </button>
-              ) : null}
-            </div>
-            <div className="grp">
-              <div className="gi">
-                <div className="l">
-                  Broker 托管目标版本（
-                  <span className="mono">
-                    {props.targetVersion === 'system'
-                      ? '本机自管'
-                      : `v${props.targetVersion.replace(/^v/i, '')}`}
-                  </span>
-                  ）
-                  <small>
-                    {`${AGENT_UI.enginesV2.builtinLock(builtinLockedVersion)}${
-                      latestVersion !== undefined
-                        ? ` · ${AGENT_UI.enginesV2.latestNpm(latestVersion)}${hasNewerVersion ? `（${AGENT_UI.enginesV2.updateAvailable}）` : `（${AGENT_UI.enginesV2.upToDate}）`}`
-                        : props.versionCheckItem?.error !== undefined
-                          ? ` · 检查失败：${props.versionCheckItem.error}`
-                          : ''
-                    }`}
-                  </small>
-                </div>
-                {ctx.canWrite ? (
-                  <div className="chips">
-                    {hasNewerVersion && latestVersion !== undefined ? (
-                      <button
-                        type="button"
-                        className="btn sm pri"
-                        disabled={props.applyingVersion}
-                        onClick={() => props.onApplyEngineVersion(engine, latestVersion)}
-                      >
-                        <Icon name="up" />
-                        {props.applyingVersion
-                          ? AGENT_UI.enginesV2.applyingVersion
-                          : AGENT_UI.enginesV2.upgradeToLatest(latestVersion)}
-                      </button>
-                    ) : null}
-                    {descriptor.lifecycle.supportsArbitraryVersion ? (
-                      <>
-                        <input
-                          type="text"
-                          className="inp"
-                          style={{ width: 120 }}
-                          aria-label={`${descriptor.label} 目标版本号`}
-                          value={versionInput}
-                          disabled={props.applyingVersion}
-                          onChange={event => setVersionInput(event.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn sm"
-                          disabled={
-                            props.applyingVersion ||
-                            versionInput.trim() === '' ||
-                            versionInput.trim().replace(/^v/i, '') ===
-                              props.targetVersion.replace(/^v/i, '')
-                          }
-                          onClick={() => props.onApplyEngineVersion(engine, versionInput.trim())}
-                        >
-                          {props.applyingVersion
-                            ? AGENT_UI.enginesV2.applyingVersion
-                            : AGENT_UI.enginesV2.applyVersion}
-                        </button>
-                      </>
-                    ) : null}
-                    {hasCustomTarget ? (
-                      <button
-                        type="button"
-                        className="btn sm ghost"
-                        disabled={props.applyingVersion}
-                        onClick={() => props.onApplyEngineVersion(engine, null)}
-                      >
-                        {AGENT_UI.enginesV2.resetToBuiltin}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="gi">
-                <div className="l">
-                  自动热更新策略
-                  <small>
-                    当前生效：
-                    {autoEffective
-                      ? '已开启（定时检查官方最新版、解析三平台 sha512 锁表并自动热下发至在线设备，不中断进行中对话）'
-                      : '已关闭（仅手动切换目标版本或下发安装）'}
-                  </small>
-                </div>
-                <SegControl<PluginAutoUpdateChoice>
-                  value={autoChoice}
-                  options={[
-                    ['inherit', `跟随全局（${autoUpdate.globalEnabled ? '开' : '关'}）`],
-                    ['on', '开启'],
-                    ['off', '关闭'],
-                  ]}
-                  disabled={!ctx.canWrite}
-                  label={`${descriptor.label} 自动热更新策略`}
-                  onChange={choice =>
-                    ctx.patch(draft => withEngineAutoUpdatePluginChoice(draft, engine, choice))
-                  }
-                />
-              </div>
-
-              <div className="gi">
-                <div className="l">
-                  批量下发与同步
-                  <small>{AGENT_UI.engines.systemHint(descriptor.label, props.targetVersion)}</small>
-                </div>
-                {ctx.canWrite ? (
-                  <div className="chips">
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      disabled={updatingEngine}
-                      onClick={() => props.onUpdateAllSystem(engine)}
-                    >
-                      <Icon name="up" />
-                      {updatingEngine
-                        ? AGENT_UI.enginesV2.agyUpdatingAll
-                        : AGENT_UI.enginesV2.agyUpdateAll}
-                    </button>
-                    {ctx.api.runEngineAutoUpdate !== undefined ? (
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={props.runningAutoUpdate}
-                        onClick={() => props.onRunAutoUpdate(engine)}
-                      >
-                        <Icon name="refresh" />
-                        立即热更检查
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </>
+          <AgentPluginVersionSection
+            ctx={ctx}
+            descriptor={descriptor}
+            targetVersion={props.targetVersion}
+            versionCheckItem={props.versionCheckItem}
+            checkingUpdates={props.checkingUpdates}
+            applyingVersion={props.applyingVersion}
+            updatingEngine={updatingEngine}
+            runningAutoUpdate={props.runningAutoUpdate}
+            onCheckEngineUpdates={props.onCheckEngineUpdates}
+            onApplyEngineVersion={props.onApplyEngineVersion}
+            onUpdateAllSystem={props.onUpdateAllSystem}
+            onRunAutoUpdate={props.onRunAutoUpdate}
+          />
         ) : null}
 
         <div className="sect">
@@ -396,7 +235,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         </div>
 
         <div className="grp">
-          {managed && managedAuth !== undefined && modelChoice !== undefined ? (
+          {managedEngine !== null && managedAuth !== undefined && modelChoice !== undefined ? (
             <>
               <div className="gi">
                 <div className="l">
@@ -419,7 +258,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                   label={`${descriptor.label} 鉴权方式`}
                   onChange={mode =>
                     ctx.patch(draft =>
-                      withEngineAuthInScope(draft, ctx.scope, engine, { mode }),
+                      withEngineAuthInScope(draft, ctx.scope, managedEngine, { mode }),
                     )
                   }
                 />
@@ -440,7 +279,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                           disabled={!ctx.canWrite || providers.length === 0}
                           onChange={event =>
                             ctx.patch(draft =>
-                              withEngineAuthInScope(draft, ctx.scope, engine, {
+                              withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                                 providerId: event.target.value,
                               }),
                             )
@@ -474,7 +313,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                         onChange={event => {
                           const v = event.target.value
                           ctx.patch(draft =>
-                            withEngineAuthInScope(draft, ctx.scope, engine, {
+                            withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                               defaultModel: v === '' ? undefined : v,
                             }),
                           )
@@ -559,9 +398,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           <Icon name={plugin.icon} />
           {descriptor.label}
           <span className="pill ok">
-            {props.targetVersion === 'system'
-              ? 'Broker 托管 · 本机自管'
-              : `Broker 托管 · v${props.targetVersion.replace(/^v/i, '')}`}
+            {`Broker 托管 · ${formatEngineVersionLabel(props.targetVersion)}`}
           </span>
         </h2>
         <span className="grow" />

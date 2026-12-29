@@ -42,8 +42,8 @@ export function HostAgentDefaultModelCard(props: HostAgentDefaultModelCardProps)
         <div className="l">
           Host Agent 默认模型
           <small>
-            所有采用「自动路由」的设备与项目 Host Agent 默认使用此模型；不影响 Claude / Codex /
-            OpenCode 对话引擎的默认模型。单个 Host Agent 仍可在对话底部按需单独覆盖。
+            所有采用「自动路由」的设备与项目 Host Agent 默认使用此模型；不影响 Codex /
+            DSH 对话引擎的默认模型。单个 Host Agent 仍可在对话底部按需单独覆盖。
             {missingKey ? '（注意：所选 Provider 尚未填写 API Key）' : ''}
           </small>
         </div>

@@ -29,7 +29,7 @@ function makePlanChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'plan00000001',
     title: '架构方案设计',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'default',
     kind: 'task',
@@ -177,6 +177,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(promoteTaskWorkspace).toHaveBeenCalledWith('dev-1', {
         chatId: 'plan00000001',
         targetMode: 'worktree',
+        humanConfirmed: true,
         baseRef: 'release/v2',
         branch: 'feat/custom-plan',
         fetchRemote: false,
@@ -193,6 +194,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
         chatId: 'plan00000001',
         taskIntent: 'execute',
+        humanConfirmed: true,
         allowInplaceExecute: true,
       }),
     )
@@ -247,6 +249,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(promoteTaskWorkspace).toHaveBeenCalledWith('dev-1', {
         chatId: 'expl00000001',
         targetMode: 'worktree',
+        humanConfirmed: true,
         fetchRemote: true,
       }),
     )
@@ -449,7 +452,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       chatId: 'miss00000001',
       title: '4 阶段落地 Mission',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskKind: 'orchestrator',
       updatedAt: NOW,
@@ -497,7 +500,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     render(
       <MessageList
         items={items}
-        engine="claude"
+        engine="agy"
         onOpenDiff={vi.fn()}
       />,
     )

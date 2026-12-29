@@ -39,7 +39,7 @@ function makeTask(patch: Partial<HostAgentTaskDigest> = {}): HostAgentTaskDigest
   return {
     chatId: 't-default',
     title: '默认任务',
-    engine: 'claude',
+    engine: 'agy',
     projectPath: '/workspace/starhive',
     turnState: 'idle',
     updatedAt: '2026-12-04T06:00:00.000Z',

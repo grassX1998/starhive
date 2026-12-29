@@ -1,55 +1,116 @@
+import { DEFAULT_AGY_MODEL } from '@starhive/protocol'
+
 import {
-  abortableSleep,
   errorMessageOf,
   isPermanentErrorMessage,
   isTransientErrorMessage,
   retryWithBackoff,
   type RetryAttemptInfo,
 } from '../../../shared/retry.js'
+import {
+  TRANSIENT_TURN_CONTINUE_PROMPT,
+  TRANSIENT_TURN_RETRY_DELAYS_MS,
+  isRetryableTransientTurnError,
+  runDelayedTurnRetry,
+} from '../shared/transientTurnRetry.js'
 
 /** agy bridge 细粒度重试退避：最多 2 次（1s → 3s）。 */
 export const AGY_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000]
 
-/** agy 单轮中途上游瞬时错误自动续跑退避：最多 2 次（2s → 5s）。 */
-export const AGY_TURN_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000]
+/** agy 单轮中途上游瞬时错误自动续跑退避：最多 2 次（3s → 10s）。 */
+export const AGY_TURN_RETRY_DELAYS_MS: readonly number[] = TRANSIENT_TURN_RETRY_DELAYS_MS
 
 /** agy 冷启动握手空模型目录导致首轮 `plan model not specified` 的有界退避重试（合计 72s，覆盖后台目录刷新窗口）。 */
 export const AGY_COLD_START_RETRY_DELAYS_MS: readonly number[] = [
   2_000, 5_000, 10_000, 15_000, 20_000, 20_000,
 ]
 
-/** 自动续跑发给 agy 同一会话的轻量提示词（上下文已保留已完成工具结果，不重放写操作）。 */
-export const AGY_AUTO_CONTINUE_PROMPT = '上一轮因上游瞬时错误中断，请从中断处继续未完成的工作。'
+/** 自动续跑发给 agy 同一会话的带幂等约束续跑提示词。 */
+export const AGY_AUTO_CONTINUE_PROMPT = TRANSIENT_TURN_CONTINUE_PROMPT
 
-/** agy 冷启动模型目录尚未拉取完成时，首轮 `session/prompt` 报出的执行器构造失败告警。 */
+/** agy 冷启动模型目录尚未拉取完成时，首轮 `session/prompt` 报出的执行器构造失败告警或 JSON-RPC 错误。 */
 const AGY_COLD_START_MODEL_WARNING_PATTERN =
-  /^⚠\s*failed to construct executor:\s*plan model not specified\b/i
+  /^(?:agy\s+JSON-RPC\s+-?\d+:\s*)?(?:⚠\s*)?failed to construct executor:\s*plan model not specified\b/i
 
-/** 判定 agy 尾部 `⚠` 告警是否为冷启动模型未就绪导致的执行器初始化失败。 */
+/** 判定 agy 尾部告警或 JSON-RPC 错误是否为冷启动模型未就绪导致的执行器初始化失败。 */
 export function isAgyColdStartModelWarning(warning: string): boolean {
   return AGY_COLD_START_MODEL_WARNING_PATTERN.test(warning.trim())
 }
 
-/** 明确可安全在原 sessionId 自动续跑的上游瞬时传输错误告警（排除 auth/quota/永久错误）。 */
-const AGY_TRANSIENT_TURN_WARNING_PATTERNS: readonly RegExp[] = [
-  /^⚠\s*NOT_FOUND\s*\(code\s*404\)\s*:\s*Requested entity was not found\.?$/i,
-  /^⚠\s*There was a network issue connecting to the server\b/i,
-]
+/** 握手初始化阶段决定是否需要显式调用 `session/set_model` 及目标模型。 */
+export function selectInitialAgyModel(input: {
+  requestedModel: string | undefined
+  isNewSession: boolean
+  models: readonly { id: string }[]
+  currentModel: string | undefined
+}): string | undefined {
+  if (input.requestedModel !== undefined) return input.requestedModel
+  const hasDefault = input.models.some(entry => entry.id === DEFAULT_AGY_MODEL)
+  if (input.isNewSession && hasDefault) return DEFAULT_AGY_MODEL
+  if (input.currentModel === undefined && input.models.length > 0) {
+    return hasDefault ? DEFAULT_AGY_MODEL : input.models[0]!.id
+  }
+  return undefined
+}
+
+/** 计算冷启动重试 `beforeSend` 阶段需尝试绑定的候选模型列表（未指定模型时第 1 次保留本机默认，第 2 次起自愈绑定）。 */
+export function selectColdStartRetryModels(input: {
+  requestedModel: string | undefined
+  currentModel: string | undefined
+  models: readonly { id: string }[]
+  attempt: number
+}): string[] {
+  if (input.requestedModel !== undefined) {
+    return input.requestedModel === input.currentModel ? [] : [input.requestedModel]
+  }
+  if (input.currentModel !== undefined || input.attempt < 2) return []
+  const candidates: string[] = [DEFAULT_AGY_MODEL]
+  const firstCatalogModel = input.models[0]?.id
+  if (firstCatalogModel !== undefined && firstCatalogModel !== DEFAULT_AGY_MODEL) {
+    candidates.push(firstCatalogModel)
+  }
+  return candidates
+}
+
+/** 在冷启动重试派发前尝试按候选顺序绑定模型（失败静默降级至下一候选或下一轮退避）。 */
+export async function bindAgyColdStartRetryModel(input: {
+  sessionId: string | undefined
+  requestedModel: string | undefined
+  getCurrentModel: () => string | undefined
+  models: readonly { id: string }[]
+  attempt: number
+  isStale: () => boolean
+  request: (method: string, params: unknown) => Promise<unknown>
+  updateCurrentModel: (model: string, publish?: boolean) => void
+}): Promise<void> {
+  const candidates = selectColdStartRetryModels({
+    requestedModel: input.requestedModel,
+    currentModel: input.getCurrentModel(),
+    models: input.models,
+    attempt: input.attempt,
+  })
+  for (const modelId of candidates) {
+    if (input.isStale() || input.getCurrentModel() === modelId) return
+    try {
+      await input.request('session/set_model', { sessionId: input.sessionId, modelId })
+      if (!input.isStale()) input.updateCurrentModel(modelId, true)
+      return
+    } catch {
+      // 模型目录可能仍在后台刷新，尝试候选回退或交由下一轮退避继续判定
+    }
+  }
+}
+
+/** agy 专属的已知上游瞬时 404 告警（普通 404 由共享黑名单拦截，仅放行此精确已知抖动）。 */
+const AGY_KNOWN_TRANSIENT_404_WARNING_PATTERN =
+  /^⚠\s*NOT_FOUND\s*\(code\s*404\)\s*:\s*Requested entity was not found\.?$/i
 
 /** 判定 agy 尾部 `⚠` 告警是否属于可安全自动续跑的上游瞬时传输错误。 */
 export function isAgyTransientTurnWarning(warning: string): boolean {
   const trimmed = warning.trim()
-  return AGY_TRANSIENT_TURN_WARNING_PATTERNS.some(pattern => pattern.test(trimmed))
-}
-
-/** 将自动续跑信息格式化为面向用户的提示文本。 */
-export function formatAgyTurnRetryNotice(
-  warning: string,
-  info: { attempt: number; maxRetries: number; delayMs: number },
-): string {
-  const seconds = Math.round(info.delayMs / 100) / 10
-  const clean = warning.trim().replace(/^⚠\s*/, '').slice(0, 300)
-  return `检测到上游瞬时错误（${clean}），${seconds}s 后正在自动续跑 (${info.attempt}/${info.maxRetries})`
+  if (!trimmed.startsWith('⚠')) return false
+  if (AGY_KNOWN_TRANSIENT_404_WARNING_PATTERN.test(trimmed)) return true
+  return isRetryableTransientTurnError(trimmed.replace(/^⚠\s*/, ''))
 }
 
 /** 将冷启动模型未就绪重试信息格式化为面向用户的提示文本。 */
@@ -61,6 +122,8 @@ export function formatAgyColdStartRetryNotice(
   const clean = warning.trim().replace(/^⚠\s*/, '').slice(0, 300)
   return `Antigravity 模型尚未就绪（${clean}），${seconds}s 后将重发原始请求 (${info.attempt}/${info.maxRetries})`
 }
+
+export { runDelayedTurnRetry as runAgyDelayedRetry }
 
 /** 引擎/通道已不可用或鉴权失败：重试不可能成功，必须立即失败。 */
 const AGY_FATAL_PATTERNS: readonly RegExp[] = [
@@ -118,30 +181,4 @@ export function requestAgyWithRetry(options: AgyRetryRequestOptions): Promise<un
 export function formatAgyRetryNotice(label: string, info: RetryAttemptInfo): string {
   const seconds = Math.round(info.delayMs / 100) / 10
   return `${label}失败（${errorMessageOf(info.error).slice(0, 300)}），${seconds}s 后正在自动重试 (${info.attempt}/${info.maxRetries})`
-}
-
-/** 执行一次可被 AbortSignal 立即打断的退避延迟重试（供中途续跑与冷启动原样重发复用）。 */
-export function runAgyDelayedRetry(options: {
-  delayMs: number
-  signal: AbortSignal
-  isStale: () => boolean
-  beforeSend?: () => Promise<void>
-  onBeforeDispatch: () => void
-  dispatch: () => Promise<void>
-  onError: (error: Error) => void
-}): void {
-  void (async () => {
-    await abortableSleep(options.delayMs, options.signal)
-    if (options.isStale()) return
-    if (options.beforeSend !== undefined) {
-      await options.beforeSend()
-      if (options.isStale()) return
-    }
-    options.onBeforeDispatch()
-    try {
-      await options.dispatch()
-    } catch (error) {
-      options.onError(error instanceof Error ? error : new Error(String(error)))
-    }
-  })()
 }

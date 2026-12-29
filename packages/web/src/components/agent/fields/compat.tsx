@@ -1,4 +1,4 @@
-import { ENGINE_NAMES, MANAGED_ENGINES, type EngineName, type EngineUseMap } from '@starhive/protocol'
+import { ENGINE_NAMES, type EngineName, type EngineUseMap } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { AGENT_UI } from '../../../copy'
@@ -14,19 +14,19 @@ export interface CompatView {
 export function isEngineEnabledInMap(
   engines: EngineUseMap,
   engine: EngineName,
-  kind?: 'skill' | 'mcp' | 'agent',
+  kind?: 'skill' | 'mcp',
 ): boolean {
   const entry = engines[engine]
   if (entry !== undefined) return entry.enabled
   if (engine === 'agy' && kind === 'mcp') {
-    return MANAGED_ENGINES.some(managed => engines[managed]?.enabled === true)
+    return engines.codex?.enabled === true || engines.dsh?.enabled === true
   }
   return false
 }
 
 export function EngineRow(props: {
   itemKey: string
-  kind?: 'skill' | 'mcp' | 'agent'
+  kind?: 'skill' | 'mcp'
   engines: EngineUseMap
   compat: Record<EngineName, CompatView>
   disabled: boolean
@@ -91,7 +91,7 @@ export function EngineRow(props: {
 }
 
 export function CompatCard(props: {
-  kind: 'skill' | 'mcp' | 'agent'
+  kind: 'skill' | 'mcp'
   compat: Record<EngineName, CompatView>
   engines: EngineUseMap
   editable: boolean
@@ -100,8 +100,6 @@ export function CompatCard(props: {
   const bad = ENGINE_NAMES.filter(engine => props.compat[engine].level !== 'full')
   if (bad.length === 0) return null
   const allOff = bad.every(engine => props.compat[engine].level === 'off')
-  const ask = props.kind === 'agent' && props.compat.codex.level === 'confirm'
-  const chosen = ask && props.engines.codex.confirmed === true
   return (
     <div className={`cc${allOff ? ' err' : ''}`}>
       <div className="h">
@@ -120,31 +118,6 @@ export function CompatCard(props: {
           )
         })}
       </ul>
-      {ask ? (
-        <div className="ops">
-          <button
-            type="button"
-            className="btn sm"
-            disabled={!props.editable}
-            onClick={() => props.onChoose('instr')}
-          >
-            {AGENT_UI.compat.codexInstr}
-          </button>
-          <button
-            type="button"
-            className="btn sm"
-            disabled={!props.editable}
-            onClick={() => props.onChoose('off')}
-          >
-            {AGENT_UI.compat.codexOff}
-          </button>
-          {chosen ? (
-            <button type="button" className="lnk" onClick={() => props.onChoose('reset')}>
-              {AGENT_UI.compat.rechoose}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
     </div>
   )
 }

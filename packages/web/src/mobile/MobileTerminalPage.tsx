@@ -303,7 +303,13 @@ export function MobileTerminalPage(props: MobileTerminalPageProps): ReactNode {
       </div>
 
       <form
-        style={{ display: 'flex', gap: 6, padding: '6px 8px', background: 'var(--bg-2, #151820)' }}
+        style={{
+          display: 'flex',
+          gap: 6,
+          padding: '6px 8px',
+          background: 'var(--panel, var(--card, #151820))',
+          borderTop: '1px solid var(--line, rgba(255, 255, 255, 0.08))',
+        }}
         onSubmit={e => {
           e.preventDefault()
           if (!termKey || props.connection === null) return

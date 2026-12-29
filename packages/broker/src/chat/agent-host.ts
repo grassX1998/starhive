@@ -18,15 +18,9 @@ import {
   shouldSkipPassiveAdapterStart, type AdapterStartFailureState,
 } from './host/helpers.js'
 import {
-  buildHostHelloMessage,
-  connectHostSocketOnce,
-  consumeAdapterEvents,
-  dispatchHostOp,
-  executeHostClose,
-  executeHostEngineExit,
-  executeHostGracefulFinish,
-  isImmediateHostOp,
-  resolveHostEndpoint,
+  buildHostHelloMessage, closeAdaptersWithTimeout, connectHostSocketOnce, consumeAdapterEvents,
+  dispatchHostOp, executeHostClose, executeHostEngineExit, executeHostGracefulFinish,
+  isImmediateHostOp, resolveHostEndpoint,
 } from './host/ipcDispatch.js'
 import { SessionPlanWatcher } from './host/planWatcher.js'
 import { HostSendAndControlOps } from './host/sendAndControl.js'
@@ -89,6 +83,7 @@ class AgentHostRuntime {
   private readonly cancelledOpIds = new Set<string>()
   private closed = false
   private hardStopped = false
+  private shutdownPromise: Promise<void> | null = null
 
   constructor(options: AgentHostOptions) {
     this.options = options
@@ -169,19 +164,20 @@ class AgentHostRuntime {
   }
 
   hardStop(): void {
+    void this.shutdown(0)
+  }
+
+  shutdown(timeoutMs = 3_500): Promise<void> {
+    if (this.shutdownPromise !== null) return this.shutdownPromise
     this.hardStopped = true
     this.closed = true
-    this.planWatcher?.close()
-    this.planWatcher = null
-    this.abort.abort()
-    this.adapterAbort?.abort()
-    this.adapterAbort = null
-    void this.adapter?.close().catch(() => undefined)
-    void this.adapterStarting?.close().catch(() => undefined)
-    this.adapter = null
-    this.adapterStarting = null
-    this.adapterStarted = false
+    this.planWatcher?.close(); this.planWatcher = null
+    this.abort.abort(); this.adapterAbort?.abort(); this.adapterAbort = null
+    const toClose = [this.adapter, this.adapterStarting]
+    this.adapter = null; this.adapterStarting = null; this.adapterStarted = false
     this.socket?.destroy()
+    this.shutdownPromise = closeAdaptersWithTimeout(toClose, timeoutMs)
+    return this.shutdownPromise
   }
 
   async run(): Promise<void> {
@@ -636,6 +632,7 @@ export function startAgentHost(options: AgentHostOptions): AgentHostHandle {
   return {
     done,
     hardStop: () => runtime.hardStop(),
+    shutdown: timeoutMs => runtime.shutdown(timeoutMs),
     get instance() {
       return runtime.hostInstance
     },

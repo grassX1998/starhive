@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Starhive</string>
+    <string name="qr_scanner_title">扫描配对二维码</string>
+    <string name="qr_scanner_close">关闭</string>
+    <string name="qr_scanner_torch_on">开灯</string>
+    <string name="qr_scanner_torch_off">关灯</string>
+    <string name="qr_scanner_hint">将 Starhive 配对二维码放入框内即可自动识别</string>
 </resources>

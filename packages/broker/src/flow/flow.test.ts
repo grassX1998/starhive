@@ -197,7 +197,7 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
           kind: 'dispatch_task',
           target: 'all_devices',
           mode: 'readonly_scout',
-          engine: 'claude',
+          engine: 'agy',
           promptTemplate: '核查前序输出: {{prev.check.summary}}',
           parallel: true,
         },
