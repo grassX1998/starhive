@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import { CHAT_ATTACHMENT_DIR } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { AdapterConfirmError } from '../contracts.js'
@@ -2240,7 +2240,12 @@ describe('agy 引擎适配器', () => {
       state: 'interrupted',
       reason: 'user_interrupt',
     })
-    expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
+    await vi.waitFor(
+      async () => {
+        expect((await readMessages(intCtx)).some(m => m.method === 'session/cancel')).toBe(true)
+      },
+      { timeout: 2_000, interval: 20 },
+    )
   })
 
   it('纳管 run_workflow / swarm / schedule 与超 WaitMsBeforeAsync 后台 run_command，支持 manage_task/swarm kill 与 stopTask 单任务解卡', async () => {
