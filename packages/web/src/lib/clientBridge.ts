@@ -204,6 +204,7 @@ export interface ClientBridge {
   readonly supportsLocalBrokerAttach: boolean
   readonly supportsNativeUpdates: boolean
   readonly supportsBackgroundSync: boolean
+  readonly supportsNotificationDiagnostics: boolean
   resolveWsUrl(): Promise<string>
   resolveProxyOrigin(): Promise<string | null>
   openExternal(url: string): Promise<void>
@@ -334,6 +335,8 @@ export function getClientBridge(): ClientBridge {
       kind === 'android' &&
       typeof android?.getNotificationSettings === 'function' &&
       typeof android?.setNotificationSettings === 'function',
+    supportsNotificationDiagnostics:
+      kind === 'android' && typeof android?.sendTestNotification === 'function',
 
     async resolveWsUrl(): Promise<string> {
       if (desktop !== undefined) {
@@ -580,7 +583,10 @@ export function getClientBridge(): ClientBridge {
       return writeWebNotificationSettings(patch)
     },
     async sendTestNotification(): Promise<TestNotificationResult> {
-      if (android?.sendTestNotification !== undefined) return android.sendTestNotification()
+      if (android !== undefined) {
+        if (typeof android.sendTestNotification === 'function') return android.sendTestNotification()
+        return { sent: false, reason: 'shell_outdated' }
+      }
       if (typeof Notification === 'undefined') return { sent: false, reason: 'unsupported' }
       if (Notification.permission !== 'granted') return { sent: false, reason: 'permission_denied' }
       try {

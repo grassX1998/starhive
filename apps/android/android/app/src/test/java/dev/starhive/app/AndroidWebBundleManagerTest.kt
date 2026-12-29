@@ -443,4 +443,67 @@ class AndroidWebBundleManagerTest {
         assertEquals("0.175.0", shellRes.getString("version"))
         assertFalse(shellUpdater.isHotUpdateActive())
     }
+
+    @Test
+    fun updaterOrchestration_triggersApkUpgradeWhenSameVersionHotOtaViolatesMinAndroidShellVersion() {
+        val kp = CryptoUtils.generateEd25519KeyPair()
+        val pubPem = toPublicKeyPem(kp.pubKey)
+        val hotTgz = buildTarGzBytes(listOf(TarEntrySpec("web/index.html", "<html>hot-0.187.0</html>".toByteArray())))
+        val (compatibleManifest, compatibleSig) =
+            buildSignedManifest("0.187.0", hotTgz, kp.privKey, minAndroidShellVersion = "0.170.0")
+        val (gatedManifest, gatedSig) =
+            buildSignedManifest("0.187.0", hotTgz, kp.privKey, minAndroidShellVersion = "0.187.0")
+        val apkBytes = "fake-apk-0.187.0".toByteArray()
+        val apkSha = sha256Hex(apkBytes)
+
+        var activeManifest = compatibleManifest
+        var activeSig = compatibleSig
+        val client = mockClient { req ->
+            when (req.url.toString()) {
+                AndroidApkUpdater.GITHUB_RELEASES_LATEST_WEB -> bytesResponse(
+                    req,
+                    302,
+                    headers = mapOf("Location" to "https://github.com/grassX1998/starhive/releases/tag/v0.187.0"),
+                )
+                "https://github.com/grassX1998/starhive/releases/download/v0.187.0/latest-desktop-bundle.json" ->
+                    bytesResponse(req, 200, activeManifest)
+                "https://github.com/grassX1998/starhive/releases/download/v0.187.0/latest-desktop-bundle.json.sig" ->
+                    bytesResponse(req, 200, activeSig.toByteArray())
+                "https://github.com/grassX1998/starhive/releases/download/v0.187.0/starhive-desktop-bundle-0.187.0-any.tgz" ->
+                    bytesResponse(req, 200, hotTgz)
+                "https://github.com/grassX1998/starhive/releases/download/v0.187.0/Starhive-0.187.0-android-arm64.apk.sha256" ->
+                    bytesResponse(req, 200, "$apkSha  Starhive-0.187.0-android-arm64.apk\n".toByteArray())
+                "https://github.com/grassX1998/starhive/releases/download/v0.187.0/Starhive-0.187.0-android-arm64.apk" ->
+                    bytesResponse(req, 200, apkBytes)
+                else -> bytesResponse(req, 404)
+            }
+        }
+
+        // Old shell 0.180.0 hot-updates to Web 0.187.0 first
+        val mgr = AndroidWebBundleManager(File(tempFolder.root, "orch-same-ver"), "0.180.0", pubPem, client)
+        val updater = AndroidApkUpdater(
+            currentVersion = "0.180.0",
+            httpClient = client,
+            prefsStore = InMemoryApkUpdatePrefsStore(initialPolicy = AutoUpdatePolicy.WIFI_ONLY.wireValue),
+            isUnmeteredNetwork = { true },
+            updatesDirProvider = { File(tempFolder.root, "updates-same-ver") },
+            webBundleManager = mgr,
+        )
+        assertEquals("downloaded", updater.checkForUpdates(force = true, autoDownload = true).getString("status"))
+        assertTrue(updater.applyPendingHotUpdate {})
+        assertEquals("0.187.0", mgr.effectiveVersion())
+
+        // Compatible minAndroidShellVersion (0.170.0 <= 0.180.0) stays idle without forcing APK
+        val idleRes = updater.checkForUpdates(force = true, autoDownload = false)
+        assertEquals("idle", idleRes.getString("status"))
+        assertEquals("hot", idleRes.getString("mode"))
+
+        // When release requires newer shell (0.187.0 > 0.180.0), same-version Web OTA must NOT lock out APK upgrade
+        activeManifest = gatedManifest
+        activeSig = gatedSig
+        val shellRes = updater.checkForUpdates(force = true, autoDownload = false)
+        assertEquals("available", shellRes.getString("status"))
+        assertEquals("shell", shellRes.getString("mode"))
+        assertEquals("0.187.0", shellRes.getString("version"))
+    }
 }
