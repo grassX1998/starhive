@@ -3,12 +3,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 
 /**
- * 本地假模型服务：回放 Anthropic Messages API（Claude Code 与 OpenCode 共用）。
+ * 本地假模型服务：回放 Anthropic Messages API SSE 协议。
  *
- * - Claude Code 请求 `POST /v1/messages`；OpenCode 的 anthropic-compatible provider
- *   请求 `POST /messages`（无 `/v1` 前缀）。两者都按同一 SSE 协议回放。
- * - 脚本由最后一条 user 消息里的关键字选择，覆盖三引擎实际会用的工具名。
- * - 收到 tool_result 后回一条纯文本，让引擎继续下一步。
+ * - 同时支持 `POST /v1/messages` 与 `POST /messages`（无 `/v1` 前缀），均按同一 SSE 协议回放。
+ * - 脚本由最后一条 user 消息里的关键字选择，覆盖实际会用的工具名。
+ * - 收到 tool_result 后回一条纯文本，让调用方继续下一步。
  * - 记录请求摘要供断言；请求头里的 canary 密钥不落盘、不导出。
  */
 

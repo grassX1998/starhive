@@ -253,7 +253,7 @@ describe('agent config apply', () => {
       expect(failed.error.message).not.toContain('SENTINEL')
     }
     expect(await readFile(join(root, 'state', 'agent-config', 'current'), 'utf8')).toBe('2\n')
-    await expect(readState(root, 3, 'claude/CLAUDE.md')).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readState(root, 3, 'codex/instructions.md')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('失败时保留旧 current，且不留下半成品目录', async () => {
@@ -679,58 +679,12 @@ describe('system engine runtime (agy, A5)', () => {
 
 describe('agent config scan', () => {
   async function writeFixtureHome(home: string): Promise<string> {
-    const claude = join(home, '.claude')
     const codex = join(home, '.codex')
-    await mkdir(join(claude, 'skills', 'commit-zh', 'scripts'), { recursive: true })
-    await mkdir(join(claude, 'agents'), { recursive: true })
-    await mkdir(join(claude, 'plugins', 'bar'), { recursive: true })
     await mkdir(join(codex, 'skills', '.system', 'builtin'), { recursive: true })
     await mkdir(join(codex, 'skills', 'commit-zh', 'scripts'), { recursive: true })
     await mkdir(join(codex, 'agents'), { recursive: true })
 
     const bigBody = `${'B'.repeat(MAX_AGENT_INLINE_CONTENT_BYTES + 1024)}END-MARKER`
-    await writeFile(
-      join(claude, 'skills', 'commit-zh', 'SKILL.md'),
-      `---\nname: commit-zh\ndescription: Chinese commits\n---\n\n${bigBody}\n`,
-    )
-    const script = '#!/bin/sh\necho committed\n'
-    await writeFile(join(claude, 'skills', 'commit-zh', 'scripts', 'run.sh'), script, {
-      mode: 0o755,
-    })
-    await writeFile(
-      join(claude, 'agents', 'oracle.md'),
-      '---\nname: oracle\ndescription: Review agent\ntools: Read, Grep\n---\n\nBe careful.\n',
-    )
-    await writeFile(join(claude, 'CLAUDE.md'), 'Claude global instructions\n')
-    await writeFile(
-      join(claude, 'settings.json'),
-      JSON.stringify({
-        env: {
-          ANTHROPIC_BASE_URL: 'https://magpie.example',
-          ANTHROPIC_AUTH_TOKEN: 'SENTINEL-CLAUDE-TOKEN',
-          ANTHROPIC_MODEL: 'group/main',
-        },
-        hooks: { Stop: [] },
-        enabledPlugins: { 'plugin-market@foo': true },
-      }),
-    )
-    await writeFile(
-      join(home, '.claude.json'),
-      JSON.stringify({
-        mcpServers: {
-          wolai: {
-            command: 'node',
-            args: ['wolai.mjs'],
-            env: { WOLAI_TOKEN: 'SENTINEL-MCP-TOKEN', WOLAI_BASE: 'https://wolai.example' },
-          },
-          remote: {
-            type: 'http',
-            url: 'https://remote.example/mcp',
-            headers: { Authorization: 'Bearer SENTINEL-HEADER', 'X-Trace': 'trace' },
-          },
-        },
-      }),
-    )
 
     await writeFile(join(codex, 'AGENTS.md'), 'Codex global instructions\n')
     await writeFile(
@@ -782,7 +736,6 @@ describe('agent config scan', () => {
 
     const scan = await manager.scan()
     const serialized = JSON.stringify(scan)
-    expect(serialized).not.toContain('SENTINEL-CLAUDE-TOKEN')
     expect(serialized).not.toContain('SENTINEL-MCP-TOKEN')
     expect(serialized).not.toContain('SENTINEL-HEADER')
     expect(utf8ByteLength(JSON.stringify({ t: 'res', id: 0, ok: true, body: scan }))).toBeLessThan(
@@ -795,10 +748,10 @@ describe('agent config scan', () => {
     expect(scan.plugins).toEqual([])
     expect(scan.agents.map(item => item.name).sort()).toEqual(['reviewer'])
 
-    const claudeSkill = scan.skills.find(skill => skill.name === 'commit-zh')
-    expect(claudeSkill).toBeDefined()
-    expect(typeof claudeSkill!.body).toBe('object')
-    const bodyRef = claudeSkill!.body as { blob: string; size: number }
+    const codexSkill = scan.skills.find(skill => skill.name === 'commit-zh')
+    expect(codexSkill).toBeDefined()
+    expect(typeof codexSkill!.body).toBe('object')
+    const bodyRef = codexSkill!.body as { blob: string; size: number }
     expect(bodyRef.size).toBeGreaterThan(MAX_AGENT_INLINE_CONTENT_BYTES)
 
     // 分块拉回大正文，末尾 marker 必须原样返回。
@@ -819,7 +772,7 @@ describe('agent config scan', () => {
     expect(body).toBe(`\n${bigBody}`)
     expect(sha256(body)).toBe(bodyRef.blob)
 
-    const file = claudeSkill!.files.find(item => item.path === 'scripts/run.sh')
+    const file = codexSkill!.files.find(item => item.path === 'scripts/run.sh')
     expect(file).toBeDefined()
     expect(file!.executable).toBe(true)
     const fileChunk = await manager.scanBlobGet({
@@ -948,8 +901,6 @@ describe('agent config model test', () => {
     })
     const root = await tempDir()
     const home = await tempDir()
-    await mkdir(join(home, '.claude'), { recursive: true })
-    await writeFile(join(home, '.claude', '.credentials.json'), '{"claudeAiOauth":{"ok":true}}')
     await mkdir(join(home, '.codex'), { recursive: true })
     await writeFile(join(home, '.codex', 'auth.json'), '{"tokens":{"access_token":"tok"}}')
 

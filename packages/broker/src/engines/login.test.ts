@@ -62,9 +62,9 @@ class FakePty implements LoginPtyProcess {
 
 describe('engine login parsers & security guards', () => {
   it('extractHttpsUrls 支持 OSC-8 超链接与 TUI 折行拼接', () => {
-    const claudeRaw =
-      'If the browser did not open, visit:\r\n\x1b]8;;https://claude.ai/oauth/authorize?z-abc123\x07\x1b[94mhttps://claude.ai/oauth/authorize?z-abc123\x1b[39m\x1b]8;;\x07\r\n'
-    expect(extractHttpsUrls(claudeRaw)).toEqual(['https://claude.ai/oauth/authorize?z-abc123'])
+    const osc8Raw =
+      'If the browser did not open, visit:\r\n\x1b]8;;https://auth.example.com/oauth/authorize?z-abc123\x07\x1b[94mhttps://auth.example.com/oauth/authorize?z-abc123\x1b[39m\x1b]8;;\x07\r\n'
+    expect(extractHttpsUrls(osc8Raw)).toEqual(['https://auth.example.com/oauth/authorize?z-abc123'])
 
     const agyWrapped = [
       ' https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=107100',

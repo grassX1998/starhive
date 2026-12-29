@@ -1,11 +1,20 @@
 import {
   summarizeBotBoardCounts,
+  type ChatAttachment,
+  type HostAgentDelivery,
+  type HostAgentQueueItem,
+  type HostAgentReplyContext,
   type HostAgentScope,
+  type HostAgentSendResponse,
   type HostAgentStateBoard,
   type HostAgentSummary,
   type HostAgentTranscriptEntry,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
+
+import { getPersistentCache } from '../../cache'
+import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
+import type { UiConnection } from '../../conn/UiConnection'
 
 export interface ActiveToolStatus {
   callId: string
@@ -245,4 +254,128 @@ export function applyCancelledTriggers(
         }
       : item,
   )
+}
+
+export interface HostAgentSendReceiptInput {
+  connection: UiConnection | null
+  scopeKey: string
+  resolvedBotId?: string
+  text: string
+  attachments?: readonly ChatAttachment[]
+  replyTo?: HostAgentReplyContext
+  delivery?: HostAgentDelivery
+  clientMessageId?: string
+  res: HostAgentSendResponse
+  nowIso?: string
+}
+
+export interface HostAgentSendReceiptResult {
+  entry?: HostAgentTranscriptEntry
+  queueItem?: HostAgentQueueItem
+}
+
+function buildQueueItemPreview(text: string, attachments?: readonly ChatAttachment[]): string {
+  const trimmed = text.trim()
+  if (trimmed.length > 0) return trimmed.slice(0, 500)
+  const count = attachments?.length ?? 0
+  return count > 0 ? `[附件 ×${count}]` : ''
+}
+
+export function upsertHostAgentQueueItem(
+  prev: readonly HostAgentQueueItem[],
+  item: HostAgentQueueItem,
+): HostAgentQueueItem[] {
+  const idx = prev.findIndex(existing => existing.clientMessageId === item.clientMessageId)
+  if (idx === -1) return [...prev, item]
+  const next = [...prev]
+  next[idx] = item
+  return next
+}
+
+/**
+ * 将 `hostAgent.send` 服务端回执（acceptedSeq / queued / steered）直接落入目标 scopeKey 的
+ * 内存 SWR 与 IndexedDB，抗“发完立即切 Bot 卸载断订阅”导致的缓存丢消息。
+ */
+export function recordHostAgentSendReceipt(
+  input: HostAgentSendReceiptInput,
+): HostAgentSendReceiptResult {
+  const { connection, scopeKey, resolvedBotId, text, attachments, replyTo, delivery, res } = input
+  if (res == null) return {}
+  const at = input.nowIso ?? new Date().toISOString()
+
+  let entry: HostAgentTranscriptEntry | undefined
+  if (typeof res.acceptedSeq === 'number' && Number.isFinite(res.acceptedSeq) && res.acceptedSeq > 0) {
+    entry = {
+      seq: res.acceptedSeq,
+      kind: 'user',
+      text,
+      at,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+      ...(replyTo !== undefined ? { replyTo } : {}),
+    }
+  }
+
+  let queueItem: HostAgentQueueItem | undefined
+  if (res.outcome === 'queued' || res.outcome === 'steered') {
+    const cmId = res.clientMessageId ?? input.clientMessageId
+    if (cmId !== undefined && cmId.length > 0) {
+      const effectiveDelivery = res.outcome === 'steered' ? 'steer' : (delivery ?? 'queue')
+      queueItem = {
+        clientMessageId: cmId,
+        preview: buildQueueItemPreview(text, attachments),
+        delivery: effectiveDelivery,
+        state: 'queued',
+        version: 1,
+        actions: effectiveDelivery === 'steer' ? ['cancel', 'replace'] : ['cancel', 'steer', 'replace'],
+      }
+    }
+  }
+
+  if (entry === undefined && queueItem === undefined) return {}
+
+  const owned = pickOwnedCachedSnapshot(readCachedHostAgent(connection, scopeKey), resolvedBotId).snapshot
+  const nextEntries =
+    entry !== undefined ? mergeEntriesBySeq(owned?.entries ?? [], [entry]) : (owned?.entries ?? [])
+  const nextQueue =
+    queueItem !== undefined ? upsertHostAgentQueueItem(owned?.queue ?? [], queueItem) : (owned?.queue ?? [])
+  const nextQueueSupported = queueItem !== undefined ? true : (owned?.queueSupported ?? false)
+  const nextSummary =
+    owned?.summary != null && entry !== undefined
+      ? { ...owned.summary, lastSeq: Math.max(owned.summary.lastSeq, entry.seq) }
+      : (owned?.summary ?? null)
+
+  if (nextSummary !== null || nextEntries.length > 0) {
+    writeCachedHostAgent(connection, scopeKey, {
+      summary: nextSummary,
+      board: owned?.board ?? null,
+      models: owned?.models ?? [],
+      entries: nextEntries,
+      hasMore: owned?.hasMore ?? false,
+      crons: owned?.crons ?? [],
+      recentRuns: owned?.recentRuns ?? [],
+      ...(owned?.triggers !== undefined ? { triggers: owned.triggers } : {}),
+      ...(owned?.triggerRecentRuns !== undefined ? { triggerRecentRuns: owned.triggerRecentRuns } : {}),
+      ...(owned?.triggerTaskMeta !== undefined ? { triggerTaskMeta: owned.triggerTaskMeta } : {}),
+      memoryDraft: owned?.memoryDraft ?? '',
+      projectMemories: owned?.projectMemories ?? {},
+      queue: nextQueue,
+      queueSupported: nextQueueSupported,
+    })
+    void getPersistentCache().writeHostAgentSnapshot(scopeKey, {
+      summary: nextSummary,
+      board: owned?.board ?? null,
+      crons: owned?.crons ?? [],
+      recentRuns: owned?.recentRuns ?? [],
+      models: owned?.models ?? [],
+      entries: nextEntries,
+      hasMore: owned?.hasMore ?? false,
+      queue: nextQueue,
+      queueSupported: nextQueueSupported,
+    })
+  }
+
+  return {
+    ...(entry !== undefined ? { entry } : {}),
+    ...(queueItem !== undefined ? { queueItem } : {}),
+  }
 }

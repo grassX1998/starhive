@@ -430,9 +430,9 @@ describe('ChatColumn：对话列', () => {
   })
 
   it('自更新失败但已有可用版本（activeVersion）时不弹警告且可继续对话；无版本失败才提示查看原因', async () => {
-    const claudeChat = makeSummary({ chatId: 'clchat12345', engine: 'agy', mode: 'default', title: 'claude 对话' })
+    const agyChat = makeSummary({ chatId: 'clchat12345', engine: 'agy', mode: 'default', title: 'agy 对话' })
     const codexChat = makeSummary({ chatId: 'cxchat12345', engine: 'codex', mode: 'default', title: 'codex 对话' })
-    const connection = makeConnection([claudeChat, codexChat])
+    const connection = makeConnection([agyChat, codexChat])
     const device = makeDevice({
       caps: ['chat'],
       tools: { codex: false, agy: true },
@@ -446,7 +446,7 @@ describe('ChatColumn：对话列', () => {
         {...makeProps({
           device,
           connection: connection as unknown as ChatColumnProps['connection'],
-          activeChatId: claudeChat.chatId,
+          activeChatId: agyChat.chatId,
         })}
       />,
     )

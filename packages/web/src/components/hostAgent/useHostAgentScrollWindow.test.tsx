@@ -316,4 +316,73 @@ describe('useHostAgentScrollWindow', () => {
     expect(box.scrollTop).toBe(2000 - 600)
     expect(getByTestId('jump-bottom').textContent).toBe('no')
   })
+
+  it('切回 Bot 后 .m-cv-item/卡片异步撑高触发非用户 scroll 时保持 pinned 贴底，绝不写入脏锚点', async () => {
+    const entriesOld = makeEntries(20, 1)
+    const { getByTestId, rerender } = render(
+      <ScrollHarness viewKey="bot:cards" entries={entriesOld} />,
+    )
+    const box = getByTestId('scroll-box')
+    const metrics = setupScrollMetrics(box, { clientHeight: 600, itemHeight: 100 })
+
+    // 切离再切回（模拟 key={activeBotId} 或无 key 切换），先以旧快照贴底
+    rerender(<ScrollHarness viewKey="bot:other" entries={makeEntries(5, 1)} />)
+    metrics.setScrollHeight(2000)
+    rerender(<ScrollHarness viewKey="bot:cards" entries={entriesOld} />)
+    expect(box.scrollTop).toBe(1400)
+
+    // 等超过 2 帧 rAF（确保单帧 programmaticGuard 已释放）
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 40))
+    })
+
+    // 模拟 .m-cv-item 与派发任务/触发器卡片异步排版撑高 scrollHeight（2000 -> 3400）并派发异步 scroll 事件
+    // 此时 scrollTop 仍停留在 1400（distance = 1400 > 48px），但无用户上滑意图
+    metrics.setScrollHeight(3400)
+    fireEvent.scroll(box)
+
+    // 断言：绝不翻为非 pinned、自动重新贴底、不弹出「回到底部」
+    expect(box.scrollTop).toBe(3400 - 600)
+    expect(getByTestId('jump-bottom').textContent).toBe('no')
+
+    // 阶段 2：subscribe 补回最新 14 分钟消息，应继续保持贴底
+    const entriesLatest = makeEntries(30, 1)
+    metrics.setScrollHeight(4600)
+    rerender(<ScrollHarness viewKey="bot:cards" entries={entriesLatest} />)
+    expect(box.scrollTop).toBe(4600 - 600)
+    expect(getByTestId('jump-bottom').textContent).toBe('no')
+
+    // 再次切离并切回，确认没有被写入脏历史锚点
+    rerender(<ScrollHarness viewKey="bot:other" entries={makeEntries(5, 1)} />)
+    rerender(<ScrollHarness viewKey="bot:cards" entries={entriesLatest} />)
+    expect(getByTestId('restore-anchor').textContent).toBe('none')
+    expect(box.scrollTop).toBe(4600 - 600)
+  })
+
+  it('用户真实手势上滑（touchstart + scrollTop 减小）切入 reading-history 并精确记忆锚点', () => {
+    const entries = makeEntries(25, 1)
+    const { getByTestId, rerender } = render(
+      <ScrollHarness viewKey="bot:touch" entries={entries} />,
+    )
+    const box = getByTestId('scroll-box')
+    const metrics = setupScrollMetrics(box, { clientHeight: 600, itemHeight: 100 })
+
+    // 先在真实高度下贴底
+    metrics.setScrollHeight(2500)
+    rerender(<ScrollHarness viewKey="bot:touch" entries={[...entries]} />)
+    expect(box.scrollTop).toBe(1900)
+
+    // 用户触摸并向上滑动到 seq=10（offset=0）
+    fireEvent.touchStart(box)
+    box.scrollTop = 900
+    fireEvent.scroll(box)
+    fireEvent.touchEnd(box)
+    expect(getByTestId('jump-bottom').textContent).toBe('yes')
+
+    // 切走再切回，应恢复到 seq=10
+    rerender(<ScrollHarness viewKey="bot:other" entries={makeEntries(5, 1)} />)
+    metrics.setScrollHeight(2500)
+    rerender(<ScrollHarness viewKey="bot:touch" entries={entries} />)
+    expect(getByTestId('restore-anchor').textContent).toBe('10')
+  })
 })

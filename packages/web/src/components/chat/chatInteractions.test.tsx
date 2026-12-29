@@ -91,7 +91,7 @@ function questionRequest(): ChatQuestionRequestEvent {
 describe('chat.v3 问题卡', () => {
   it('多选 + allowOther + 必答校验，提交逐题答案', () => {
     const onAnswer = vi.fn()
-    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={onAnswer} onCancel={vi.fn()} />)
+    render(<QuestionCard request={questionRequest()} engineLabel="Codex" disabled={false} onAnswer={onAnswer} onCancel={vi.fn()} />)
     const submit = screen.getByRole('button', { name: CHAT_UI.questionSubmit })
     expect(submit).toBeDisabled()
 
@@ -111,7 +111,7 @@ describe('chat.v3 问题卡', () => {
 
   it('取消回答走独立回调', () => {
     const onCancel = vi.fn()
-    render(<QuestionCard request={questionRequest()} engineLabel="Claude" disabled={false} onAnswer={vi.fn()} onCancel={onCancel} />)
+    render(<QuestionCard request={questionRequest()} engineLabel="Codex" disabled={false} onAnswer={vi.fn()} onCancel={onCancel} />)
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.questionCancel }))
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
@@ -141,7 +141,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview')}
         disabled={false}
         onDecide={onDecide}
@@ -158,7 +158,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview', 'proposalEdit')}
         disabled={false}
         onDecide={onDecide}
@@ -180,7 +180,7 @@ describe('chat.v3 提案审阅卡', () => {
     render(
       <ProposalCard
         request={editEvent}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview')}
         disabled={false}
         onDecide={onDecide}
@@ -214,7 +214,7 @@ describe('chat.v3 提案审阅卡', () => {
             patchRef: { blobId: 'b-patch', bytes: 16, sha256: 'a'.repeat(64), mime: 'text/plain' },
           },
         }}
-        engineLabel="Claude"
+        engineLabel="Codex"
         features={features('proposalReview')}
         disabled={false}
         loadBlob={loadBlob}
@@ -438,7 +438,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
-  it('不支持 steer 时（如 Claude）运行中自动回退为默认 Enter 排队、修饰键 Enter 立即发送', async () => {
+  it('不支持 steer 时（如 AGY）运行中自动回退为默认 Enter 排队、修饰键 Enter 立即发送', async () => {
     const onSendV3 = vi.fn(async () => true)
     render(
       <ChatComposer
@@ -494,7 +494,7 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     )
   })
 
-  it('Antigravity 的模型目录只有 id 与名称：走非 Claude 路径，无变体/力度也能切换', async () => {
+  it('Antigravity 的模型目录只有 id 与名称：无变体/力度也能切换', async () => {
     const agyCatalog: ChatCatalogResponse = {
       configRev: 0,
       features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
