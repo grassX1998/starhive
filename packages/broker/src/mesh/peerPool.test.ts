@@ -1568,4 +1568,212 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     const projectsRes = await pool.request(peerId.deviceId, 'projects.list', {})
     expect(projectsRes).toEqual({ projects: [] })
   })
+
+  it('PeerServer guards burst bad frames (5 frames -> 1 warn + 1002), throttles reconnect spam within 60s, and immediately emits new error types', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-log-throttle-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('throttle-self')
+    const peerId = generateDeviceIdentity('throttle-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    const warns: string[] = []
+    const infos: string[] = []
+    let sessionSeq = 0
+    const fakeRuntime: DeviceRuntime = {
+      createSession: () =>
+        ({
+          sessionId: `sess-thr-${++sessionSeq}`,
+          negotiated: ['mesh.v1'],
+          dispatch: async () => ({}),
+          writeTerminal: () => undefined,
+          close: async () => undefined,
+        }) as unknown as PeerSession,
+    } as unknown as DeviceRuntime
+
+    const peerServer = new PeerServer({
+      runtime: fakeRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => selfId.deviceId,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-throttle',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.197.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: [],
+      }),
+      logger: {
+        debug: () => undefined,
+        info: msg => infos.push(msg),
+        warn: msg => warns.push(msg),
+        error: () => undefined,
+      },
+      pingIntervalMs: 0,
+    })
+    cleanups.push(() => peerServer.close())
+    const { port } = await peerServer.listen(['127.0.0.1'], 0)
+
+    const connectAndSend = async (frames: readonly string[]): Promise<{ code: number; reason: string }> => {
+      const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/peer`, {
+        key: selfTls.keyPem,
+        cert: selfTls.certPem,
+        rejectUnauthorized: false,
+      })
+      cleanups.push(() => { ws.terminate() })
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve())
+        ws.once('error', reject)
+      })
+      const closed = new Promise<{ code: number; reason: string }>(resolve => {
+        ws.once('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }))
+      })
+      for (const frame of frames) ws.send(frame)
+      const res = await closed
+      await vi.waitFor(() => expect(peerServer.activeConnectionCount).toBe(0), { timeout: 2_000 })
+      return res
+    }
+
+    const badRoleFrame = (memberIndex: number): string =>
+      JSON.stringify({
+        t: 'evt',
+        op: 'workspace.sync',
+        body: {
+          type: 'sync.delta',
+          workspaceId: `ws_${'a'.repeat(26)}`,
+          delta: {
+            ns1: {
+              members: Array.from({ length: memberIndex + 1 }, (_, i) => ({
+                data: {
+                  workspaceId: `ws_${'a'.repeat(26)}`,
+                  deviceId: `dev_${i}`,
+                  signPubKey: 'pk',
+                  boxPubKey: 'bk',
+                  role: i === memberIndex ? 'BAD ROLE!' : 'member',
+                  label: 'n',
+                  approvedAt: '2026-12-29T00:00:00.000Z',
+                  approvedBy: 'dev_root',
+                  hlc: { pt: 1000, lc: i, nodeId: 'dev_root' },
+                },
+                signerDeviceId: 'dev_root',
+                signature: 'sig',
+              })),
+            },
+          },
+        },
+      })
+
+    // 1. 单连接连发 5 帧坏包：closingBadFrame 守卫生效，仅记 1 次 warn + 1002 关闭
+    expect(await connectAndSend(Array.from({ length: 5 }, () => badRoleFrame(1)))).toEqual({
+      code: 1002,
+      reason: 'BAD_REQUEST',
+    })
+    expect(warns).toHaveLength(1)
+    expect(warns[0]).toContain('1002 BAD_REQUEST')
+    expect(infos.filter(m => m.startsWith('peer connected:'))).toHaveLength(1)
+    expect(infos.filter(m => m.startsWith('peer disconnected:'))).toHaveLength(1)
+
+    // 2. 60s 内重连再发同类坏包（换数组下标 3）：warn 及 connected/disconnected info 均不重复刷屏
+    expect(await connectAndSend([badRoleFrame(3)])).toEqual({ code: 1002, reason: 'BAD_REQUEST' })
+    expect(await connectAndSend([badRoleFrame(2)])).toEqual({ code: 1002, reason: 'BAD_REQUEST' })
+    expect(warns).toHaveLength(1)
+    expect(infos.filter(m => m.startsWith('peer connected:'))).toHaveLength(1)
+    expect(infos.filter(m => m.startsWith('peer disconnected:'))).toHaveLength(1)
+
+    // 3. 新错误类型（非法 JSON）必须立即透出 warn，不得被旧 key 吞掉
+    expect(await connectAndSend(['{not-json'])).toEqual({ code: 1002, reason: 'BAD_REQUEST' })
+    expect(warns).toHaveLength(2)
+    expect(warns[1]).toContain('1002 BAD_REQUEST')
+  })
+
+  it('MtlsPeerPool throttles repeated abnormal code=1002 close warns within 60s', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-1002-log-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('pool-1002-self')
+    const peerId = generateDeviceIdentity('pool-1002-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    let openCount = 0
+    const wss = new WebSocketServer({ noServer: true })
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (_req, res) => { res.statusCode = 404; res.end() },
+    )
+    server.on('upgrade', (req, socket, head) => {
+      wss.handleUpgrade(req, socket, head, ws => {
+        openCount += 1
+        setTimeout(() => ws.close(1002, 'BAD_REQUEST'), 5)
+      })
+    })
+    cleanups.push(async () => {
+      for (const client of wss.clients) client.terminate()
+      wss.close()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    const poolWarns: string[] = []
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      reconnectMinMs: 25,
+      reconnectMaxMs: 50,
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: msg => poolWarns.push(msg),
+        error: () => undefined,
+      },
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'legacy-1002',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.150.0',
+          peerPort: port,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    await vi.waitFor(() => expect(openCount).toBeGreaterThanOrEqual(3), { timeout: 2_000 })
+    const close1002Warns = poolWarns.filter(m => m.includes('closed abnormally (code=1002'))
+    expect(close1002Warns).toHaveLength(1)
+  })
 })

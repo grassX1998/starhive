@@ -87,11 +87,18 @@ export const workspaceRoleSchema = z.enum(['root', 'member'])
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
 
 /**
- * NS1 已签名 `member.data.role` 持久化只读验签容错 schema：
- * 存量历史已签名 NS1 成员记录中可能仍存有 `'trusted' | 'untrusted'`，删除会导致既有工作区启动加载验签失败；
- * 新写入统一使用 `workspaceRoleSchema`（`'root' | 'member'`），运行时由 `resolveEffectiveRole()` / `normalizeWorkspaceRole()` 归一化。
+ * NS1 已签名 `member.data.role` 前向兼容校验 schema：
+ * - 存量历史已签名 NS1 成员记录可能存有 `'trusted' | 'untrusted'`，未来版本亦可能引入新角色标识；
+ *   放宽为受限标识符可避免旧节点在 `workspace.sync` 帧解析阶段因未知枚举直接 1002 BAD_REQUEST 断链。
+ * - NS1 成员记录在合并与落盘前必须通过 Root 公钥密码学验签，因此未知角色标识不可由未授权节点伪造注入。
+ * - 新写入统一使用 `workspaceRoleSchema`（`'root' | 'member'`），消费侧通过 `resolveEffectiveRole()` /
+ *   `normalizeWorkspaceRole()` 将所有非 `'root'` 角色归一为 `'member'`。
  */
-export const memberRecordRoleSchema = z.enum(['root', 'member', 'trusted', 'untrusted'])
+export const memberRecordRoleSchema = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9._-]+$/)
 export type MemberRecordRole = z.infer<typeof memberRecordRoleSchema>
 
 export function normalizeWorkspaceRole(role: MemberRecordRole): WorkspaceRole {
