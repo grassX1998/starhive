@@ -278,7 +278,7 @@ export class HostAgentManager {
     const page = fromSeq !== undefined
       ? this.store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: Math.max(fromSeq, minAfterSeq), minAfterSeq, limit: 200 })
       : this.store.readTranscriptPage(DEVICE_HOST_ID, { minAfterSeq, limit: 30 })
-    return { hostId: DEVICE_HOST_ID, summary: await this.buildSummary(meta, board, filter), board, entries: page.entries, hasMore: fromSeq !== undefined ? false : page.hasMore, queue: this.queues.snapshot(DEVICE_HOST_SCOPE) }
+    return { hostId: DEVICE_HOST_ID, summary: await this.buildSummary(meta, board, filter), board, entries: page.entries, hasMore: page.hasMore, queue: this.queues.snapshot(DEVICE_HOST_SCOPE) }
   }
 
   async getHistory(scopeInput: HostAgentScope, beforeSeqOrOptions?: number | { beforeSeq?: number; aroundSeq?: number; limit?: number }, limit?: number): Promise<HostAgentHistoryResponse> {

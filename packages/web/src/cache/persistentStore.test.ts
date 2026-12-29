@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatItem } from '../state/chat/types'
 import { createInMemoryIdbFactory } from '../test/inMemoryIdb'
 import { PersistentCacheStore } from './persistentStore'
-import { MAX_CHAT_ITEMS, MAX_HOST_AGENT_ENTRIES } from './types'
+import { CACHE_SCHEMA_VERSION, MAX_CHAT_ITEMS, MAX_HOST_AGENT_ENTRIES } from './types'
 
 function makeEntry(seq: number, text = `msg-${seq}`): HostAgentTranscriptEntry {
   return {
@@ -186,7 +186,8 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     expect(await store.readChatSnapshot('dev-1', 'c66')).not.toBeNull()
   })
 
-  it('Schema 版本升级时在 onupgradeneeded 删库重建，不留旧版本脏数据', async () => {
+  it('默认 Schema 版本为 2，且 v1 升级到 v2 时在 onupgradeneeded 删库重建，不留旧版本跨 Bot 脏数据', async () => {
+    expect(CACHE_SCHEMA_VERSION).toBe(2)
     const idb = createInMemoryIdbFactory()
     const v1 = new PersistentCacheStore({ idbFactory: idb, schemaVersion: 1 })
     await v1.setActiveWorkspaceId('ws-mig')
@@ -202,7 +203,7 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     expect(await v1.readHostAgentSnapshot('bot:starhive')).not.toBeNull()
     await v1.close()
 
-    const v2 = new PersistentCacheStore({ idbFactory: idb, schemaVersion: 2 })
+    const v2 = new PersistentCacheStore({ idbFactory: idb })
     expect(await v2.readMeta()).toBeNull()
     expect(await v2.readHostAgentSnapshot('bot:starhive')).toBeNull()
     await v2.setActiveWorkspaceId('ws-mig')
@@ -269,24 +270,15 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
     await expect(store.clearAll()).resolves.toBeUndefined()
   })
 
-  it('持久化 queue/queueSupported、60 条裁剪自动置 hasMore=true，并支持防抖窗口内立即 flush', async () => {
+  it('持久化 ownerBotId/queueSupported、不落盘瞬态 queue、直写入口取消挂起防抖写防止反写竞态', async () => {
     const idb = createInMemoryIdbFactory()
-    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 5000 })
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 40 })
     await store.setActiveWorkspaceId('ws-flush')
 
     const entries = Array.from({ length: 65 }, (_, i) => makeEntry(i + 1))
-    const queue = [
-      {
-        clientMessageId: 'cm-q1',
-        preview: '排队消息 1',
-        delivery: 'queue' as const,
-        state: 'queued' as const,
-        version: 1,
-        actions: ['cancel' as const, 'steer' as const, 'replace' as const],
-      },
-    ]
 
     store.scheduleWriteHostAgentSnapshot('bot:ops', {
+      ownerBotId: 'bot:ops',
       summary: makeSummary('bot:ops', 65),
       board: null,
       crons: [],
@@ -294,21 +286,44 @@ describe('PersistentCacheStore (IndexedDB SWR 跨端缓存引擎)', () => {
       models: [],
       entries,
       hasMore: false,
-      queue,
       queueSupported: true,
     })
 
-    // 5000ms 防抖未到期前，立即 flushHostAgentWrite 应直接落盘
+    // 防抖未到期前，立即 flushHostAgentWrite 应直接落盘
     await store.flushHostAgentWrite('bot:ops')
     const snap = await store.readHostAgentSnapshot('bot:ops')
     expect(snap).not.toBeNull()
+    expect(snap!.ownerBotId).toBe('bot:ops')
     expect(snap!.entries).toHaveLength(MAX_HOST_AGENT_ENTRIES)
     expect(snap!.hasMore).toBe(true)
     expect(snap!.queueSupported).toBe(true)
-    expect(snap!.queue).toEqual(queue)
+    expect((snap as unknown as Record<string, unknown>).queue).toBeUndefined()
+
+    // 验证 writeHostAgentSnapshot 入口立即取消同一 scopeKey 的旧防抖写，杜绝 40ms 后反写旧数据
+    store.scheduleWriteHostAgentSnapshot('bot:race', {
+      ownerBotId: 'bot:race',
+      summary: makeSummary('bot:race', 1),
+      board: null,
+      models: [],
+      entries: [makeEntry(1, 'stale-debounced')],
+      hasMore: false,
+    })
+    await store.writeHostAgentSnapshot('bot:race', {
+      ownerBotId: 'bot:race',
+      summary: makeSummary('bot:race', 2),
+      board: null,
+      models: [],
+      entries: [makeEntry(1, 'fresh-1'), makeEntry(2, 'fresh-2')],
+      hasMore: false,
+    })
+    await new Promise(r => setTimeout(r, 70))
+    const raceSnap = await store.readHostAgentSnapshot('bot:race')
+    expect(raceSnap?.entries.map(e => e.seq)).toEqual([1, 2])
+    expect(raceSnap?.lastSeq).toBe(2)
 
     // flushAllPendingWrites 覆盖剩余挂起写入
     store.scheduleWriteHostAgentSnapshot('bot:other', {
+      ownerBotId: 'bot:other',
       summary: makeSummary('bot:other', 2),
       board: null,
       crons: [],

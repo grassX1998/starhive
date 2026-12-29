@@ -320,6 +320,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     connection,
     adaptedConn,
     hostDeviceId,
+    resolvedBotId: botId,
     scope: BOT_DEVICE_SCOPE,
     online,
     canWrite: props.canWrite,

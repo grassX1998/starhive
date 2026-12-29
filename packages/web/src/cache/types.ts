@@ -7,7 +7,6 @@ import type {
   CronRunRecord,
   DeviceSummary,
   HostAgentModelOption,
-  HostAgentQueueItem,
   HostAgentStateBoard,
   HostAgentSummary,
   HostAgentTranscriptEntry,
@@ -17,7 +16,7 @@ import type {
 import type { ChatItem } from '../state/chat/types'
 
 export const CACHE_DB_NAME = 'starhive_cache_v1'
-export const CACHE_SCHEMA_VERSION = 1
+export const CACHE_SCHEMA_VERSION = 2
 
 export const CACHE_STORES = {
   meta: 'meta',
@@ -75,6 +74,7 @@ export interface PersistedHostAgentSnapshot {
   key: string
   workspaceId: string
   scopeKey: string
+  ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
   crons?: CronJob[]
@@ -84,13 +84,13 @@ export interface PersistedHostAgentSnapshot {
   lastSeq: number
   contextStartSeq: number
   hasMore: boolean
-  queue?: HostAgentQueueItem[]
   queueSupported?: boolean
   updatedAt: number
   accessedAt: number
 }
 
 export interface HostAgentSnapshotInput {
+  ownerBotId?: string
   summary: HostAgentSummary | null
   board: HostAgentStateBoard | null
   crons?: readonly CronJob[]
@@ -98,7 +98,6 @@ export interface HostAgentSnapshotInput {
   models: readonly HostAgentModelOption[]
   entries: readonly HostAgentTranscriptEntry[]
   hasMore: boolean
-  queue?: readonly HostAgentQueueItem[]
   queueSupported?: boolean
 }
 

@@ -352,6 +352,20 @@ describe('HostAgentManager integration (Round 3)', () => {
     expect(incr.entries.length).toBe(0)
     expect(incr.hasMore).toBe(false)
 
+    // 当增量超出单页 200 条上限时，subscribeAgent(fromSeq) 必须返回真实 hasMore: true（不硬编码 false）
+    const meta = manager.store.readMeta('device:self')!
+    for (let i = 0; i < 205; i += 1) {
+      manager.store.appendTranscriptEntry(meta, {
+        at: '2026-12-29T00:00:00.000Z',
+        kind: 'assistant',
+        text: `bulk-${i}`,
+        origin: 'user',
+      })
+    }
+    const truncatedIncr = await manager.subscribeAgent(scope, sub.entries[sub.entries.length - 1]!.seq)
+    expect(truncatedIncr.entries.length).toBe(200)
+    expect(truncatedIncr.hasMore).toBe(true)
+
     manager.stop()
   })
 
