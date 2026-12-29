@@ -11,6 +11,7 @@ import {
   CACHE_SCHEMA_VERSION,
   CACHE_STORES,
   MAX_CHAT_SNAPSHOTS,
+  MAX_HOST_AGENT_ENTRIES,
   MAX_HOST_AGENT_SNAPSHOTS,
   META_RECORD_KEY,
   type CacheMetaPatch,
@@ -80,7 +81,7 @@ export class PersistentCacheStore {
   private dbPromise: Promise<IDBDatabase | null> | null = null
   private activeWorkspaceId: string | null = null
   private clearListeners = new Set<() => void>()
-  private pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private pendingTasks = new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> }>()
   private pendingMetaPatch: CacheMetaPatch | null = null
 
   constructor(options: PersistentCacheStoreOptions = {}) {
@@ -124,8 +125,8 @@ export class PersistentCacheStore {
   }
 
   private cancelAllPendingWrites(): void {
-    for (const timer of this.pendingTimers.values()) clearTimeout(timer)
-    this.pendingTimers.clear()
+    for (const task of this.pendingTasks.values()) clearTimeout(task.timer)
+    this.pendingTasks.clear()
     this.pendingMetaPatch = null
   }
 
@@ -365,7 +366,9 @@ export class PersistentCacheStore {
       entries,
       lastSeq,
       contextStartSeq,
-      hasMore: input.hasMore,
+      hasMore: input.hasMore || input.entries.length > MAX_HOST_AGENT_ENTRIES,
+      ...(input.queue !== undefined ? { queue: [...input.queue] } : {}),
+      ...(input.queueSupported !== undefined ? { queueSupported: input.queueSupported } : {}),
       updatedAt: ts,
       accessedAt: ts,
     }
@@ -379,11 +382,28 @@ export class PersistentCacheStore {
 
   cancelScheduledHostAgentWrite(scopeKey: string): void {
     const taskKey = `host:${scopeKey}`
-    const existing = this.pendingTimers.get(taskKey)
+    const existing = this.pendingTasks.get(taskKey)
     if (existing !== undefined) {
-      clearTimeout(existing)
-      this.pendingTimers.delete(taskKey)
+      clearTimeout(existing.timer)
+      this.pendingTasks.delete(taskKey)
     }
+  }
+
+  async flushHostAgentWrite(scopeKey: string): Promise<void> {
+    const taskKey = `host:${scopeKey}`
+    const existing = this.pendingTasks.get(taskKey)
+    if (existing === undefined) return
+    clearTimeout(existing.timer)
+    this.pendingTasks.delete(taskKey)
+    await existing.run()
+  }
+
+  async flushAllPendingWrites(): Promise<void> {
+    if (this.pendingTasks.size === 0) return
+    const tasks = [...this.pendingTasks.values()]
+    this.pendingTasks.clear()
+    for (const task of tasks) clearTimeout(task.timer)
+    await Promise.allSettled(tasks.map(task => task.run()))
   }
 
   async deleteHostAgentSnapshot(scopeKey: string): Promise<void> {
@@ -544,17 +564,37 @@ export class PersistentCacheStore {
   }
 
   private scheduleTask(taskKey: string, fn: () => Promise<void>): void {
-    const existing = this.pendingTimers.get(taskKey)
-    if (existing !== undefined) clearTimeout(existing)
+    const existing = this.pendingTasks.get(taskKey)
+    if (existing !== undefined) clearTimeout(existing.timer)
+    const run = async (): Promise<void> => {
+      try {
+        await fn()
+      } catch {
+        // 静默容错
+      }
+    }
     const timer = setTimeout(() => {
-      this.pendingTimers.delete(taskKey)
-      void fn()
+      this.pendingTasks.delete(taskKey)
+      void run()
     }, this.writeDebounceMs)
-    this.pendingTimers.set(taskKey, timer)
+    this.pendingTasks.set(taskKey, { timer, run })
   }
 }
 
 let activeStore = new PersistentCacheStore()
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      void activeStore.flushAllPendingWrites()
+    }
+  })
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    void activeStore.flushAllPendingWrites()
+  })
+}
 
 export function getPersistentCache(): PersistentCacheStore {
   return activeStore

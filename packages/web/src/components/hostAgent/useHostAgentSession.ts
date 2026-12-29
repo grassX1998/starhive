@@ -39,11 +39,13 @@ import {
   normalizeHostPath,
   pickHostAgentSessionView,
   pickOwnedCachedSnapshot,
+  recordHostAgentSendReceipt,
   resolveRetryFailedTurnMessage,
   sameHostScope,
   scopeKeyOf,
   type ActiveToolStatus,
   type HostAgentRetryStatus,
+  type HostAgentSendReceiptInput,
 } from './hostAgentSessionHelpers'
 import { countActiveTriggers } from './taskTriggerFormat'
 
@@ -69,20 +71,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   }
   const ic = initCached.current
   const [stateOwnerKey, setStateOwnerKey] = useState<string>(scopeKey)
-  const [summary, setSummary] = useState<HostAgentSummary | null>(() => ic?.summary ?? null)
-  const [board, setBoard] = useState<HostAgentStateBoard | null>(() => ic?.board ?? null)
-  const [models, setModels] = useState<HostAgentModelOption[]>(() => ic?.models ?? [])
-  const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>(() => ic?.entries ?? [])
-  const [hasMore, setHasMore] = useState(() => ic?.hasMore ?? false)
-  const [loadingOlder, setLoadingOlder] = useState(false)
-  const [crons, setCrons] = useState<CronJob[]>(() => ic?.crons ?? [])
-  const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>(() => ic?.recentRuns ?? [])
-  const [triggers, setTriggers] = useState<TaskTriggerRecord[]>(() => ic?.triggers ?? [])
-  const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>(() => ic?.triggerRecentRuns ?? [])
-  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>(() => ic?.triggerTaskMeta ?? {})
-  const [triggersLoaded, setTriggersLoaded] = useState(() => ic?.triggers !== undefined)
-  const [memoryDraft, setMemoryDraft] = useState(() => ic?.memoryDraft ?? '')
-  const [projectMemories, setProjectMemories] = useState<Record<string, string>>(() => ic?.projectMemories ?? {})
+  const [summary, setSummary] = useState<HostAgentSummary | null>(() => ic?.summary ?? null); const [board, setBoard] = useState<HostAgentStateBoard | null>(() => ic?.board ?? null)
+  const [models, setModels] = useState<HostAgentModelOption[]>(() => ic?.models ?? []); const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>(() => ic?.entries ?? [])
+  const [hasMore, setHasMore] = useState(() => ic?.hasMore ?? false); const [loadingOlder, setLoadingOlder] = useState(false)
+  const [crons, setCrons] = useState<CronJob[]>(() => ic?.crons ?? []); const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>(() => ic?.recentRuns ?? [])
+  const [triggers, setTriggers] = useState<TaskTriggerRecord[]>(() => ic?.triggers ?? []); const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>(() => ic?.triggerRecentRuns ?? [])
+  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>(() => ic?.triggerTaskMeta ?? {}); const [triggersLoaded, setTriggersLoaded] = useState(() => ic?.triggers !== undefined)
+  const [memoryDraft, setMemoryDraft] = useState(() => ic?.memoryDraft ?? ''); const [projectMemories, setProjectMemories] = useState<Record<string, string>>(() => ic?.projectMemories ?? {})
   const [streamingText, setStreamingText] = useState(''); const [streamingReasoning, setStreamingReasoning] = useState('')
   const [retryStatus, setRetryStatus] = useState<HostAgentRetryStatus | null>(null); const [liveTools, setLiveTools] = useState<ActiveToolStatus[]>([])
   const [queue, setQueue] = useState<HostAgentQueueItem[]>(() => ic?.queue ?? []); const [queueSupported, setQueueSupported] = useState(() => ic?.queueSupported ?? false)
@@ -149,6 +144,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setSummary(snap.summary); setBoard(snap.board); setModels(snap.models)
     setEntries(snap.entries); entriesRef.current = snap.entries
     setHasMore(snap.hasMore); setCrons(snap.crons); setRecentRuns(snap.recentRuns)
+    if (snap.queue !== undefined) setQueue(snap.queue)
+    if (snap.queueSupported !== undefined) setQueueSupported(snap.queueSupported)
     hostIdRef.current = snap.summary?.hostId ?? null
     contextStartSeqRef.current = snap.contextStartSeq
   }, [])
@@ -175,18 +172,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     contextStartSeqRef.current = cached?.summary?.contextStartSeq ?? 0
     retryingFailedRef.current = false; setRetryingFailedTurn(false); setRetryFailedTurnError(null)
     setErrorMsg(null); setUnsupported(false)
-    if (cached === undefined) {
-      getPersistentCache().cancelScheduledHostAgentWrite(scopeKey)
-      if (getPersistentCache().isAvailable()) {
-        let cancelled = false
-        const p = getPersistentCache().readHostAgentSnapshot(scopeKey).then(snap => {
-          if (cancelled || snap === null || activeKeyRef.current !== scopeKey || initializedKeyRef.current === scopeKey) return
-          if (!isHostAgentSummaryOwnedByBot(snap.summary, resolvedBotId)) { void getPersistentCache().deleteHostAgentSnapshot(scopeKey); return }
-          applyHydratedSnapshot(snap)
-        }).finally(() => { if (idbHydratePromiseRef.current === p) idbHydratePromiseRef.current = null })
-        idbHydratePromiseRef.current = p
-        return () => { cancelled = true }
-      }
+    if (cached === undefined && getPersistentCache().isAvailable()) {
+      let cancelled = false
+      const p = getPersistentCache().readHostAgentSnapshot(scopeKey).then(snap => {
+        if (cancelled || snap === null || activeKeyRef.current !== scopeKey || initializedKeyRef.current === scopeKey) return
+        if (!isHostAgentSummaryOwnedByBot(snap.summary, resolvedBotId)) { void getPersistentCache().deleteHostAgentSnapshot(scopeKey); return }
+        applyHydratedSnapshot(snap)
+      }).finally(() => { if (idbHydratePromiseRef.current === p) idbHydratePromiseRef.current = null })
+      idbHydratePromiseRef.current = p
+      return () => { cancelled = true }
     }
     idbHydratePromiseRef.current = null
     return undefined
@@ -202,14 +196,15 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
     })
     getPersistentCache().scheduleWriteHostAgentSnapshot(scopeKey, {
-      summary, board, crons, recentRuns, models, entries, hasMore,
+      summary, board, crons, recentRuns, models, entries, hasMore, queue, queueSupported,
     })
   }, [connection, scopeKey, stateOwnerKey, resolvedBotId, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
-  // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅并清理瞬态重试定时器
+  // 作用域切换、离线禁用或组件卸载时 flush 待落盘快照、主动退订远端订阅并清理瞬态重试定时器
   useEffect(() => {
     if (!enabled) { setLoading(false); clearTransientRetry(); transientRetryAttemptRef.current = 0 }
     return () => {
+      void getPersistentCache().flushHostAgentWrite(scopeKey)
       clearTransientRetry(); deltaBatcherRef.current?.clear()
       const sub = subscribedRef.current
       if (sub === null) return
@@ -623,6 +618,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [effTriggersLoaded, view.triggers, view.board?.activeTriggersCount],
   )
   const clearError = useCallback(() => setErrorMsg(null), [])
+  const recordSendReceipt = useCallback((receipt: Omit<HostAgentSendReceiptInput, 'connection' | 'scopeKey' | 'resolvedBotId'> & { connection?: UiConnection | null; scopeKey?: string; resolvedBotId?: string }) => {
+    const targetKey = receipt.scopeKey ?? scopeKey
+    const written = recordHostAgentSendReceipt({ ...receipt, connection: receipt.connection ?? connection, scopeKey: targetKey, resolvedBotId: receipt.resolvedBotId ?? resolvedBotId })
+    if (activeKeyRef.current !== targetKey) return
+    if (written.entry !== undefined && written.entry.seq > contextStartSeqRef.current) setEntries(prev => mergeEntriesBySeq(prev, [written.entry!]))
+  }, [connection, resolvedBotId, scopeKey])
   return {
     scopeKey, summary: view.summary, setSummary, board: view.board, models: view.models, entries: view.entries,
     hasMore: view.hasMore, loadingOlder: sw ? false : loadingOlder, loadOlderHistory, loadHistoryAround,
@@ -636,7 +637,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     loading: sw ? false : loading, busyAction, aborting: sw ? false : aborting, abortTurn,
     clearing: sw ? false : clearing, clearContext, retryingFailedTurn: sw ? false : retryingFailedTurn,
     retryFailedTurnError: sw ? null : retryFailedTurnError, retryFailedTurn,
-    errorMsg: sw ? null : errorMsg, clearError, unsupported: sw ? false : unsupported, reloadAll, runAction,
+    errorMsg: sw ? null : errorMsg, clearError, unsupported: sw ? false : unsupported, reloadAll, runAction, recordSendReceipt,
   }
 }
 

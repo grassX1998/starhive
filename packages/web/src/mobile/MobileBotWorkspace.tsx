@@ -128,8 +128,10 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
   const [sending, setSending] = useState(false)
-  const [enterAnim, setEnterAnim] = useState(() => (props.switchDirection === 'up' || props.switchDirection === 'down' ? `m-ws-enter-${props.switchDirection}-a` : ''))
-  const enterFlipRef = useRef(false)
+  const enterAnim =
+    props.switchDirection === 'up' || props.switchDirection === 'down'
+      ? `m-ws-enter-${props.switchDirection}-a`
+      : ''
   const botIdRef = useRef(botId); botIdRef.current = botId
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const trackRef = useRef<HTMLDivElement | null>(null)
@@ -209,7 +211,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const draftKey = botDraftKey(botId)
   const [draft, setDraft] = useState(() => readChatDraft(draftKey))
-  const prevDraftKeyRef = useRef(draftKey)
   const appliedInitialPrefillRef = useRef<string | undefined>(undefined)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
@@ -267,22 +268,10 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
 
   const loadImage = useMemo(() => createMobileBotImageLoader(connection, hostDeviceId), [connection, hostDeviceId])
 
-  // 切换 Bot 时按 `bot:${botId}` 严格就地重置所有局部状态（无卸载重建），并触发 120ms 方向微过渡
+  // 持久化当前 Bot 草稿（MobileShell 通过 key={activeBotId} 隔离每个 Bot 实例生命周期）
   useEffect(() => {
-    if (prevDraftKeyRef.current !== draftKey) {
-      prevDraftKeyRef.current = draftKey
-      setDraft(readChatDraft(draftKey)); setPane('chat'); setDisplayMounted(false)
-      customPane.resetForBotSwitch(botId)
-      setMenuOpen(false); setClearConfirmOpen(false); setLightbox(null); setSending(false)
-      filePreview.close(); images.clear()
-      if (props.switchDirection === 'up' || props.switchDirection === 'down') {
-        enterFlipRef.current = !enterFlipRef.current
-        setEnterAnim(`m-ws-enter-${props.switchDirection}-${enterFlipRef.current ? 'a' : 'b'}`)
-      }
-      return
-    }
     writeChatDraft(draftKey, draft)
-  }, [botId, draft, draftKey])
+  }, [draft, draftKey])
 
   // 接收待办页预填草稿（安全追加，绝不自动发送）
   useEffect(() => {
@@ -402,9 +391,12 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     const qKey = entrySeq !== undefined ? continueQueueKey(entrySeq) : undefined
     if (qKey !== undefined && decisions.queuedIds.has(qKey)) return
     scroll.pinToBottom()
+    const prompt = continuePromptForStopKind(stopKind)
     const opts = buildQuickQueueSendOptions(session.queueSupported)
+    const originScopeKey = session.scopeKey; const originConn = adaptedConn; const originBotId = botId
     await session.runAction(async () => {
-      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, continuePromptForStopKind(stopKind), undefined, undefined, opts)
+      const res = await originConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, prompt, undefined, undefined, opts)
+      session.recordSendReceipt({ connection: originConn, scopeKey: originScopeKey, resolvedBotId: originBotId, text: prompt, ...(opts !== undefined ? { delivery: opts.delivery, clientMessageId: opts.clientMessageId } : {}), res })
       if (res?.outcome === 'queued') {
         if (qKey !== undefined && opts !== undefined) decisions.markQueued(qKey, opts.clientMessageId)
         onToast(CHAT_UI.sendQueued)
@@ -445,13 +437,14 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     if (images.attachments.length === 0 && isClearCommand(text)) { handleRequestClear(); return false }
     if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) return false
     if (images.uploading) { onToast('图片正在上传，请稍候…'); return false }
-    const originBotId = botId
+    const originBotId = botId; const originScopeKey = session.scopeKey; const originConn = adaptedConn
     setSending(true); scroll.pinToBottom()
     try {
       const attachments = images.attachments.length > 0 ? images.attachments : undefined
       const replyContext = reply.replyTo ?? undefined
       const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
-      const res = await adaptedConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments, replyContext, opts)
+      const res = await originConn.hostAgent.send(hostDeviceId, BOT_DEVICE_SCOPE, text, attachments, replyContext, opts)
+      session.recordSendReceipt({ connection: originConn, scopeKey: originScopeKey, resolvedBotId: originBotId, text, ...(attachments !== undefined ? { attachments } : {}), ...(replyContext !== undefined ? { replyTo: replyContext } : {}), ...(delivery !== undefined ? { delivery } : {}), ...(clientMessageId !== undefined ? { clientMessageId } : {}), res })
       if (delivery !== undefined) {
         if (res.outcome === 'queued') onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
         else if (res.outcome === 'steered') onToast(CHAT_UI.sendSteerQueued)

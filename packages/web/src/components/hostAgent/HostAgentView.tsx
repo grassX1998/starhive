@@ -313,12 +313,13 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   ): Promise<boolean> => {
     if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
-    const originDraftKey = draftKey
+    const originDraftKey = draftKey; const originScopeKey = state.scopeKey; const originConn = conn; const originBotId = resolvedBotId
     const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
       const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
-      const res = opts !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts) : rep !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep) : att !== undefined ? await conn.hostAgent.send(props.deviceId, props.scope, text, att) : await conn.hostAgent.send(props.deviceId, props.scope, text)
+      const res = opts !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts) : rep !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att, rep) : att !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att) : await originConn.hostAgent.send(props.deviceId, props.scope, text)
+      state.recordSendReceipt({ connection: originConn, scopeKey: originScopeKey, ...(originBotId !== undefined ? { resolvedBotId: originBotId } : {}), text, ...(att !== undefined ? { attachments: att } : {}), ...(rep !== undefined ? { replyTo: rep } : {}), ...(delivery !== undefined ? { delivery } : {}), ...(clientMessageId !== undefined ? { clientMessageId } : {}), res })
       if (!isStillCurrent()) return
       onOutcome?.(res.outcome)
       if (delivery === undefined) return

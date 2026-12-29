@@ -512,4 +512,97 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     })
     expect(reloadB).not.toHaveBeenCalled()
   })
+
+  it('发送消息拿到 acceptedSeq/queued 回执时即便已切 Bot 卸载也直写原 Bot SWR+IDB，且冷启动水合恢复 queue 与卸载 flush', async () => {
+    const idb = createInMemoryIdbFactory()
+    const store = new PersistentCacheStore({ idbFactory: idb, writeDebounceMs: 5000 })
+    await store.setActiveWorkspaceId('ws-send-cache')
+    setPersistentCacheForTest(store)
+
+    const { conn } = makeMockBotConnection({
+      onSubscribe: async botId => ({
+        summary: makeSummary(botId, 2),
+        entries: [makeEntry(1, `${botId}-1`), makeEntry(2, `${botId}-2`)],
+      }),
+    })
+
+    const adaptedA = createBotConnectionAdapter(conn, 'bot:alpha', 'dev-1')
+    const hookA = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adaptedA,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:alpha',
+        onToast: vi.fn(),
+      }),
+    )
+
+    await waitFor(() => expect(hookA.result.current.entries).toHaveLength(2))
+    const recordReceipt = hookA.result.current.recordSendReceipt
+
+    // 在 5000ms 防抖窗口内切 Bot 卸载：cleanup 自动 flush，不丢快照
+    hookA.unmount()
+    await waitFor(async () => {
+      const flushed = await store.readHostAgentSnapshot('bot:bot:alpha')
+      expect(flushed?.entries.map(e => e.seq)).toEqual([1, 2])
+    })
+
+    // 模拟在卸载/切 Bot 后才收到 hostAgent.send 的 acceptedSeq=3 与 queued 回执
+    recordReceipt({
+      connection: adaptedA,
+      scopeKey: 'bot:bot:alpha',
+      resolvedBotId: 'bot:alpha',
+      text: '刚发的用户消息',
+      res: { hostId: 'bot:alpha', acceptedSeq: 3 },
+    })
+    recordReceipt({
+      connection: adaptedA,
+      scopeKey: 'bot:bot:alpha',
+      resolvedBotId: 'bot:alpha',
+      text: '排队中的补充消息',
+      delivery: 'queue',
+      clientMessageId: 'cm-queued-1',
+      res: { hostId: 'bot:alpha', outcome: 'queued', clientMessageId: 'cm-queued-1' },
+    })
+
+    // 内存 SWR 立即包含刚发的消息（seq=3）和排队消息
+    const memSnap = readCachedHostAgent(conn, 'bot:bot:alpha')
+    expect(memSnap?.entries.map(e => e.seq)).toEqual([1, 2, 3])
+    expect(entryText(memSnap?.entries[2])).toBe('刚发的用户消息')
+    expect(memSnap?.queue?.map(q => q.clientMessageId)).toEqual(['cm-queued-1'])
+
+    // 等待 IDB 写入完成，然后清空内存 SWR 模拟冷启动，验证 IDB 水合恢复用户消息与 queue
+    await waitFor(async () => {
+      const idbSnap = await store.readHostAgentSnapshot('bot:bot:alpha')
+      expect(idbSnap?.entries.map(e => e.seq)).toEqual([1, 2, 3])
+      expect(idbSnap?.queue?.map(q => q.clientMessageId)).toEqual(['cm-queued-1'])
+    })
+
+    clearAllInMemoryChatCaches()
+    // 慢网络（subscribe 挂起），验证冷启动从 IDB 直接回显刚发的用户消息与排队条
+    const slowConn = {
+      ...conn,
+      bot: {
+        ...conn.bot,
+        subscribe: vi.fn(() => new Promise(() => undefined)),
+      },
+    } as unknown as UiConnection
+    const adaptedSlow = createBotConnectionAdapter(slowConn, 'bot:alpha', 'dev-1')
+    const coldHook = renderHook(() =>
+      useHostAgentSession({
+        enabled: true,
+        connection: adaptedSlow,
+        deviceId: 'dev-1',
+        scope: DEVICE_SCOPE,
+        botId: 'bot:alpha',
+        onToast: vi.fn(),
+      }),
+    )
+
+    await waitFor(() => expect(coldHook.result.current.entries.map(e => e.seq)).toEqual([1, 2, 3]))
+    expect(entryText(coldHook.result.current.entries[2])).toBe('刚发的用户消息')
+    expect(coldHook.result.current.queueSupported).toBe(true)
+    expect(coldHook.result.current.queue.map(q => q.preview)).toEqual(['排队中的补充消息'])
+  })
 })
