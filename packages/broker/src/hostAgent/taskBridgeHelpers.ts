@@ -2,6 +2,7 @@ import {
   areProjectPathsEqual,
   buildMissionProgress,
   type ChatApprovalDecision,
+  type ChatAttachment,
   type FlowStagingDraft,
   type SourceTrust,
   type HostAgentPendingDecision,
@@ -94,6 +95,7 @@ export interface HostCreateTaskInput {
   sourceTrust?: SourceTrust
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]
+  attachments?: readonly ChatAttachment[]
   autoEventChainDepth?: number
 }
 

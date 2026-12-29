@@ -17,6 +17,7 @@ import type { KeyedLock } from '../shared/keyedLock.js'
 import { ensureDeviceWorkspace } from './deviceWorkspace.js'
 import type { RegisterProjectInput, RegisterProjectResult } from './projectAdmin.js'
 import { normalizeProjectPath } from './store.js'
+import { parseRemoteRpcAttachments } from './taskAttachments.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { PeerEffectiveRole } from './types.js'
 
@@ -111,6 +112,7 @@ export async function handleRemoteDeviceTaskCreate(
       body.taskIntent === 'ops'
         ? body.taskIntent
         : 'ops'
+    const attachments = parseRemoteRpcAttachments(body.attachments)
     const created = await ctx.taskBridge.createTask({
       projectPath: workspacePath,
       title,
@@ -118,6 +120,7 @@ export async function handleRemoteDeviceTaskCreate(
       taskIntent,
       workspaceMode: wsMode,
       allowSharedInplace: body.allowSharedInplace !== false,
+      ...(attachments !== undefined ? { attachments } : {}),
       ...(typeof body.engine === 'string' ? { engine: body.engine as EngineName } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.branch === 'string' ? { branch: body.branch } : {}),

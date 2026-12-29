@@ -440,10 +440,12 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
 
     const [, sentInput] = sendUserMessageWithDelivery.mock.calls[0]!
     expect(sentInput.delivery).toBe('queue')
-    expect(sentInput.attachments).toEqual([{ kind: 'image', path: existingImg, mimeType: 'image/png' }])
+    expect(sentInput.attachments).toEqual([
+      { kind: 'image', path: existingImg, mimeType: 'image/png', sizeBytes: 9 },
+    ])
     expect(sentInput.text).toContain(existingImg)
     expect(sentInput.text).toContain(missingImg)
-    expect(sentInput.text).toContain('缺失附图')
+    expect(sentInput.text).toContain('缺失附件')
     expect(sentInput.text).toContain('结合你直接看到的截图视觉内容提炼关键信息')
 
     // Exceeding max image count yields friendly Chinese error
@@ -457,5 +459,58 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
       code: 'BAD_REQUEST',
       message: `单条 Idea 最多支持 ${BOT_IDEA_MAX_IMAGES} 张图片，请删减后重试`,
     })
+  })
+
+  it('stores generic attachments, cleans up orphan files, and forwards them in promoteToTask', async () => {
+    const root = makeTempRoot()
+    const fakeHome = makeTempRoot()
+    const bot = createGenesisStarhiveBot('dev-root')
+    const store = new BotIdeaStore({ brokerRoot: root, homeDir: fakeHome })
+    const attDir = join(fakeHome, BOT_IDEA_IMAGE_DIR, safeBotIdeaDirName(bot.id))
+    mkdirSync(attDir, { recursive: true })
+    const pdfPath = join(attDir, 'design.pdf')
+    const orphanPath = join(attDir, 'old.txt')
+    writeFileSync(pdfPath, Buffer.from('%PDF-1.4\n%%EOF\n'))
+    writeFileSync(orphanPath, 'stale notes', 'utf8')
+
+    const sendUserMessageWithDelivery = vi
+      .fn()
+      .mockResolvedValue({ hostId: 'device:self', acceptedSeq: 11, outcome: 'started' })
+    const rpc = new BotIdeaRpcHandler({
+      store,
+      homeDir: fakeHome,
+      getRuntime: () => ({ sendUserMessageWithDelivery }),
+    })
+
+    const { idea } = (await rpc.dispatch(bot, 'ideas.upsert', {
+      title: '通用附件想法',
+      attachments: [
+        { kind: 'attachment', path: pdfPath, mimeType: 'application/pdf', name: 'design.pdf', sizeBytes: 15 },
+        { kind: 'attachment', path: orphanPath, mimeType: 'text/plain', name: 'old.txt', sizeBytes: 11 },
+      ],
+    })) as { idea: BotIdeaItem }
+    expect(idea.attachments).toHaveLength(2)
+
+    // 移除 orphanPath，触发孤儿清理
+    await rpc.dispatch(bot, 'ideas.upsert', {
+      id: idea.id,
+      attachments: [
+        { kind: 'attachment', path: pdfPath, mimeType: 'application/pdf', name: 'design.pdf', sizeBytes: 15 },
+      ],
+    })
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(existsSync(orphanPath)).toBe(false)
+    expect(existsSync(pdfPath)).toBe(true)
+
+    const promoted = (await rpc.dispatch(bot, 'ideas.promoteToTask', {
+      ideaId: idea.id,
+    })) as { accepted: boolean }
+    expect(promoted.accepted).toBe(true)
+    const [, sentInput] = sendUserMessageWithDelivery.mock.calls[0]!
+    expect(sentInput.attachments).toEqual([
+      { kind: 'attachment', path: pdfPath, mimeType: 'application/pdf', name: 'design.pdf', sizeBytes: 15 },
+    ])
+    expect(sentInput.text).toContain(pdfPath)
+    expect(sentInput.text).toContain('attachments')
   })
 })

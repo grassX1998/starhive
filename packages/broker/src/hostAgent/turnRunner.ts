@@ -4,10 +4,10 @@ import type {
   HostAgentToolCallInfo, HostAgentTurnState,
 } from '@starhive/protocol'
 
-import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { ResolvedHostLlmRoute, SupportedHostLlmProtocol } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import { errorMessageOf } from '../shared/retry.js'
-import { loadHostImageBlocks } from './attachments.js'
+import { loadHostAttachmentsForTurn } from './attachments.js'
 import { areTriggerEventsStale } from './attentionGate.js'
 import type { HostPendingTurnRecord, HostTurnCheckpoint, HostTurnInterruptReason } from './checkpointStore.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
@@ -41,16 +41,14 @@ import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse, WireAttachmentRef } from './types.js'
 import {
   buildReplyInjectionPrefix,
   closeWireTurnMessages,
-  extractReadableImageRefs,
   materializeWireTurns,
   resolveLatestBaselineSnapshot,
   resolveNextWireEpoch,
   toStoredWireMessages,
-  type WireImageRef,
 } from './wireJournal.js'
 
 export interface ExecuteHostTurnDeps {
@@ -93,6 +91,7 @@ export interface ExecuteHostTurnDeps {
   drainSteerMessages?: (
     hostId: string,
     segment: HostSteerSegment,
+    routeProtocol: SupportedHostLlmProtocol,
   ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
@@ -144,6 +143,7 @@ export async function executeHostTurn(
       origin,
       currentSeq,
       payloadText,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       enqueuedAt: deps.now().toISOString(),
     })
     return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
@@ -161,6 +161,7 @@ export async function executeHostTurn(
     deps.recordFailedTurn?.(hostId, {
       origin,
       payloadText,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       triggerSeq: currentSeq,
       errorSeq: errEntry.seq,
       sideEffects: false,
@@ -188,6 +189,7 @@ export async function executeHostTurn(
       origin,
       currentSeq,
       payloadText,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       startedAt,
       interruptedAt: deps.now().toISOString(),
       reason,
@@ -216,7 +218,7 @@ export async function executeHostTurn(
   let wireCtx:
     | {
         tail: LlmMessage
-        imageRefs: WireImageRef[]
+        attachmentRefs: WireAttachmentRef[]
         snapshot: CompactLiveBoardSnapshot
         isBaseline: boolean
         epoch: number
@@ -230,7 +232,7 @@ export async function executeHostTurn(
       epoch: wireCtx.epoch,
       at,
       isBaseline: wireCtx.isBaseline,
-      messages: toStoredWireMessages(closeWireTurnMessages([wireCtx.tail, ...extra], fallback), wireCtx.imageRefs),
+      messages: toStoredWireMessages(closeWireTurnMessages([wireCtx.tail, ...extra], fallback), wireCtx.attachmentRefs),
       boardSnapshot: wireCtx.snapshot,
     })
   }
@@ -299,23 +301,23 @@ export async function executeHostTurn(
     const rawWireTurns = deps.store.readWireJournal(hostId).filter(
       t => t.turnSeq > skipCompressedSeq && t.turnSeq > contextStartSeq && !excludeSeqs.has(t.turnSeq),
     )
-    const { turns: materializedWireTurns, imageLimitExceeded } = await materializeWireTurns(rawWireTurns)
+    const { turns: materializedWireTurns, imageLimitExceeded } = await materializeWireTurns(rawWireTurns, routeRes.route.protocol)
     const compactSnapshot = extractCompactLiveBoardSnapshot(board, pendingTriggers)
     const prevSnapshot = resolveLatestBaselineSnapshot(rawWireTurns)
-    const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
+    const loadedAtt = await loadHostAttachmentsForTurn(attachments, routeRes.route.protocol)
     const replyInjection = replyTo !== undefined
       ? buildReplyInjectionPrefix({ readTranscriptEntryBySeq: seq => deps.store.readTranscriptEntryBySeq(hostId, seq), memoryStore: deps.memoryStore, replyTo, board })
       : ''
+    const hasLoadedMedia = loadedAtt.images.length > 0 || loadedAtt.documents.length > 0 || loadedAtt.contextNotes.length > 0
     const effectivePayload = [
       origin === 'event' ? EVENT_TURN_RULES_PROMPT : '',
       replyInjection,
       resumeFrom !== undefined ? buildRecoveryTailPayload(payloadText.trim(), resumeFrom) : payloadText.trim(),
-      ...missingNotes,
-      payloadText.trim().length === 0 && liveTailImages.length > 0 ? '（请结合附带图片分析并答复）' : '',
+      ...loadedAtt.contextNotes,
+      payloadText.trim().length === 0 && hasLoadedMedia ? '（请结合附带附件分析并答复）' : '',
     ].filter(Boolean).join('\n\n')
     const composed = composeImmutableTurnPayload({ effectivePayload, snapshot: compactSnapshot, ...(prevSnapshot !== undefined ? { prevSnapshot } : {}) })
     const wireEpoch = resolveNextWireEpoch(rawWireTurns, composed.isBaseline)
-    const tailImageRefs = extractReadableImageRefs(attachments, liveTailImages.length)
 
     const tools = buildHostControlTools(scope, deps.store, toolsBackend, {
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
@@ -335,13 +337,15 @@ export async function executeHostTurn(
       ...(imageLimitExceeded ? { wireImageLimitExceeded: true } : {}),
       ...(meta.activeSpanStartSeq !== undefined && meta.activeSpanStartSeq > 0 ? { activeSpanStartSeq: meta.activeSpanStartSeq } : {}),
       excludeSeqs, liveTailMessage: composed.payload,
-      ...(liveTailImages.length > 0 ? { liveTailImages } : {}),
+      ...(loadedAtt.images.length > 0 ? { liveTailImages: loadedAtt.images } : {}),
+      ...(loadedAtt.documents.length > 0 ? { liveTailDocuments: loadedAtt.documents } : {}),
+      ...(loadedAtt.wireAttachmentRefs.length > 0 ? { liveTailAttachmentRefs: loadedAtt.wireAttachmentRefs } : {}),
       tools: exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
       archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined ? { lastCompressedAt: meta.compression.lastCompressedAt } : {}),
     })
     const sentTail = pruned.messages[pruned.messages.length - 1]
-    if (sentTail !== undefined) wireCtx = { tail: sentTail, imageRefs: tailImageRefs, snapshot: compactSnapshot, isBaseline: composed.isBaseline, epoch: wireEpoch }
+    if (sentTail !== undefined) wireCtx = { tail: sentTail, attachmentRefs: loadedAtt.wireAttachmentRefs, snapshot: compactSnapshot, isBaseline: composed.isBaseline, epoch: wireEpoch }
 
     const writeToolNames = new Set(
       tools.filter(tool => tool.resultKind === 'mutation' || tool.resultKind === 'safe_mutation').map(t => t.name),
@@ -385,7 +389,7 @@ export async function executeHostTurn(
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
       ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
       ...(origin === 'user' && !priorMutation && drainSteer !== undefined
-        ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
+        ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment, routeRes.route.protocol) }
         : {}),
       retry: {
         delaysMs: deps.retryDelaysMs ?? HOST_TURN_RETRY_DELAYS_MS,
@@ -599,6 +603,7 @@ export async function executeHostTurn(
     deps.recordFailedTurn?.(hostId, {
       origin,
       payloadText,
+      ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       triggerSeq: currentSeq,
       errorSeq: errEntry.seq,
       sideEffects,

@@ -1,5 +1,6 @@
 import {
   DEFAULT_ENGINE,
+  type ChatAttachment,
   type EngineName,
   type TaskApplyCopyResponse,
   type TaskDiffResponse,
@@ -197,6 +198,8 @@ export async function createRemoteDeviceTaskBackend(
     taskIntent?: TaskIntent
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
+    attachments?: readonly ChatAttachment[]
+    homeDir?: string
   },
 ): Promise<{
   deviceId: string
@@ -207,6 +210,14 @@ export async function createRemoteDeviceTaskBackend(
   workspaceMode?: string
 }> {
   const resolvedEngine = input.engine ?? deps.getDefaultEngine?.() ?? DEFAULT_ENGINE
+  const remoteAttachments =
+    input.attachments !== undefined && input.attachments.length > 0
+      ? await deps.remote.cluster.forwardAttachmentsToRemote(
+          deviceId,
+          input.attachments,
+          input.homeDir !== undefined ? { home: input.homeDir } : undefined,
+        )
+      : undefined
   const res = await deps.remote.cluster.createRemoteDeviceTask(deviceId, {
     title: input.title,
     prompt: input.prompt,
@@ -217,6 +228,7 @@ export async function createRemoteDeviceTaskBackend(
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
     ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+    ...(remoteAttachments !== undefined && remoteAttachments.length > 0 ? { attachments: remoteAttachments } : {}),
     callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
     ...(deps.botContext !== undefined
       ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }
