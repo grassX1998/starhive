@@ -18,6 +18,7 @@ import {
 } from '../chatCore'
 import { createBotConnectionAdapter } from '../components/bot/botConnectionAdapter'
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
+import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { useBots } from '../hooks/useBots'
 import { useDeviceChats } from '../hooks/useDeviceChats'
@@ -604,5 +605,78 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     expect(entryText(coldHook.result.current.entries[2])).toBe('刚发的用户消息')
     expect(coldHook.result.current.queueSupported).toBe(true)
     expect(coldHook.result.current.queue.map(q => q.preview)).toEqual(['排队中的补充消息'])
+  })
+
+  it('切 Bot 时在途 subscribe 尚未返回即刻触发 unsubscribe，且 WS 断线重连后携带 fromSeq 补齐不丢消息', async () => {
+    let releaseAlphaSub = (): void => undefined
+    let betaSeq = 1
+    const emptyBoard = {
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      enabledCronsCount: 0,
+    }
+    const listeners = new Set<(ev: ConnectionEvent) => void>()
+    const unsubscribeSpy = vi.fn(async () => ({}))
+    const subscribeSpy = vi.fn(async (botId: string, fromSeq?: number) => {
+      if (botId === 'bot:alpha') {
+        await new Promise<void>(resolve => { releaseAlphaSub = resolve })
+        return { summary: makeSummary(botId, 1), board: emptyBoard, entries: [makeEntry(1, 'a-1')], hasMore: false }
+      }
+      if (fromSeq === 1 && betaSeq === 2) {
+        return { summary: makeSummary(botId, 2), board: emptyBoard, entries: [makeEntry(2, 'b-missed-during-offline')], hasMore: false }
+      }
+      return { summary: makeSummary(botId, 1), board: emptyBoard, entries: [makeEntry(1, 'b-1')], hasMore: false }
+    })
+    const conn = {
+      subscribe: (fn: (ev: ConnectionEvent) => void) => {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      },
+      bot: {
+        subscribe: subscribeSpy,
+        unsubscribe: unsubscribeSpy,
+        get: vi.fn(async (botId: string) => ({ summary: makeSummary(botId, 1), board: emptyBoard, models: [], memory: '' })),
+        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
+        listTriggers: vi.fn(async () => ({ triggers: [], recentRuns: [], taskMeta: {} })),
+      },
+    } as unknown as UiConnection
+
+    const { result, rerender } = renderHook(
+      ({ botId }) => {
+        const adapted = useMemo(() => createBotConnectionAdapter(conn, botId, 'dev-1'), [botId])
+        return useHostAgentSession({
+          enabled: true,
+          connection: adapted,
+          deviceId: 'dev-1',
+          scope: DEVICE_SCOPE,
+          botId,
+          onToast: vi.fn(),
+        })
+      },
+      { initialProps: { botId: 'bot:alpha' } },
+    )
+
+    // bot:alpha 的 subscribe 仍在途时立即切到 bot:beta，应 0ms 立即发出 unsubscribe('bot:alpha')
+    await waitFor(() => expect(subscribeSpy).toHaveBeenCalledWith('bot:alpha', undefined))
+    rerender({ botId: 'bot:beta' })
+    expect(unsubscribeSpy).toHaveBeenCalledWith('bot:alpha')
+    expect(unsubscribeSpy).toHaveBeenCalledTimes(1)
+
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([1]))
+    // 迟到的 alpha subscribe 返回后不应重复调用 unsubscribe
+    await act(async () => {
+      releaseAlphaSub()
+      await Promise.resolve()
+    })
+    expect(unsubscribeSpy).toHaveBeenCalledTimes(1)
+
+    // 模拟 WS 断线重连（state: 'open'），前端应携带当前 lastSeq=1 重新 subscribe 补齐离线期间错过的 seq=2
+    betaSeq = 2
+    act(() => {
+      for (const fn of listeners) fn({ type: 'state', state: 'open' })
+    })
+    await waitFor(() => expect(result.current.entries.map(e => e.seq)).toEqual([1, 2]))
+    expect(subscribeSpy).toHaveBeenLastCalledWith('bot:beta', 1)
   })
 })

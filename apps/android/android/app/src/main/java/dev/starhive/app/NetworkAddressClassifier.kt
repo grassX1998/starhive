@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicReference
  * never treated as direct LAN endpoints even when advertised in legacy Broker `lanIps` / hints.
  */
 object NetworkAddressClassifier {
-    const val LAN_PROBE_TIMEOUT_MS = 1_400L
+    const val LAN_PROBE_TIMEOUT_MS = 500L
     private val IPV6_LINK_LOCAL_PREFIX = Regex("^fe[89ab][0-9a-f]:")
 
     fun normalizeHost(raw: String): String =

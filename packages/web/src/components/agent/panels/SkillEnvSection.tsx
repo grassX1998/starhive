@@ -2,7 +2,6 @@ import {
   validateSkillEnvKey,
   type DeviceOverride,
   type Skill,
-  type SkillEnvOverrideValue,
   type SkillEnvValue,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -258,11 +257,11 @@ function DeviceSkillEnvTable(props: {
   const [draftAdded, setDraftAdded] = useState<{ key: string; literal: string } | null>(null)
   const overrideEnv =
     override?.mode === 'custom'
-      ? (override.fields?.env as Record<string, SkillEnvOverrideValue> | undefined)
+      ? (override.fields?.env as Record<string, SkillEnvValue> | undefined)
       : undefined
   const rows: MergedSkillEnvRow[] = buildDeviceSkillEnvRows(skill.env, overrideEnv)
 
-  const setKey = (key: string, value: SkillEnvOverrideValue | undefined): void => {
+  const setKey = (key: string, value: SkillEnvValue | undefined): void => {
     ctx.patch(draft => withDeviceSkillEnvKey(draft, deviceId, skill.id, key, value))
   }
 
@@ -271,7 +270,6 @@ function DeviceSkillEnvTable(props: {
     if (state === 'override') {
       return <span className="ovtag c">{AGENT_UI.skills.envStateOverride}</span>
     }
-    if (state === 'masked') return <span className="ovtag x">{AGENT_UI.skills.envStateMasked}</span>
     return <span className="ovtag c">{AGENT_UI.skills.envStateAdded}</span>
   }
 
@@ -303,11 +301,11 @@ function DeviceSkillEnvTable(props: {
         const secretValue = 'secret' in row.value ? row.value.secret : undefined
         const literalValue = 'literal' in row.value ? row.value.literal : ''
         const isSecret = secretValue !== undefined
-        const isMasked = row.state === 'masked'
+        const isMasked = false
         const isInherit = row.state === 'inherit'
         const isAdded = row.state === 'added'
         const showDot = row.state === 'override' || row.state === 'added'
-        const rowClass = `r env-row${isInherit ? ' env-inherit' : ''}${isMasked ? ' env-masked' : ''}`
+        const rowClass = `r env-row${isInherit ? ' env-inherit' : ''}`
         const secretId = secretValue?.secretId ?? skillEnvSecretId(skill.id, row.key, deviceId)
 
         return (
@@ -391,44 +389,14 @@ function DeviceSkillEnvTable(props: {
               <option value="secret">{AGENT_UI.mcp.secret}</option>
             </select>
             <div className="env-actions">
-              {row.state === 'inherit' ? (
+              {row.state === 'override' ? (
                 <button
                   type="button"
                   className="btn sm ghost"
                   disabled={disabled}
-                  onClick={() => setKey(row.key, null)}
-                >
-                  {AGENT_UI.skills.envActionMask}
-                </button>
-              ) : null}
-              {row.state === 'override' ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    disabled={disabled}
-                    onClick={() => setKey(row.key, undefined)}
-                  >
-                    {AGENT_UI.skills.envActionRestore}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    disabled={disabled}
-                    onClick={() => setKey(row.key, null)}
-                  >
-                    {AGENT_UI.skills.envActionMask}
-                  </button>
-                </>
-              ) : null}
-              {row.state === 'masked' ? (
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={disabled}
                   onClick={() => setKey(row.key, undefined)}
                 >
-                  {AGENT_UI.skills.envActionUnmask}
+                  {AGENT_UI.skills.envActionRestore}
                 </button>
               ) : null}
               {row.state === 'added' ? (

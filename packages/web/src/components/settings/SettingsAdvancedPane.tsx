@@ -46,7 +46,7 @@ export function SettingsAdvancedPane({
   }, [api])
 
   const options = agentConfig !== null ? hostAgentDefaultModelOptions(agentConfig) : []
-  const current = agentConfig?.hostAgent?.dreamModelSelection
+  const current = agentConfig?.hostAgent?.dreamModel
   const currentValue =
     current?.providerId !== undefined && current?.model !== undefined
       ? `${current.providerId}::${current.model}`

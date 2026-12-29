@@ -32,6 +32,7 @@ function makeConn(): UiConnection {
     watches: new Map(),
     chats: new Set(),
     chatSubscriptionIds: new Map(),
+    bots: new Set(),
     hostAgents: new Set(),
     closed: false,
   } as unknown as UiConnection

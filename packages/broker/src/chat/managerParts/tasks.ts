@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
+  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor,
   taskArchiveBodySchema, taskCancelSetupBodySchema, taskCreateBodySchema,
   type BrokerEvtBody, type ChatEngine, type ChatMode, type ChatTaskWorkspace, type ProjectVcsKind,
   type TaskArchiveResponse, type TaskCreateResponse, type TaskWorkspaceMode,
@@ -72,7 +72,7 @@ export function createTaskOpHandlers(
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.create engine')
     }
-    if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
+    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     const gov = resolveTaskCreateGovernance(input)

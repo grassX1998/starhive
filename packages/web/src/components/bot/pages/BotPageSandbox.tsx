@@ -20,7 +20,7 @@ import {
   subscribePageVisibility,
   subscribeTrimMemory,
 } from '../../../lib/pageLifecycle'
-import { triggerBrowserDownload } from '../../editor/fileDownload'
+import { encodeBytesToBase64, triggerBrowserDownload } from '../../editor/fileDownload'
 import { BotAssetPreviewOverlay, type BotAssetPreviewState } from './BotAssetPreviewOverlay'
 import { BotPageConfirmDialog } from './BotPageConfirmDialog'
 import {
@@ -113,6 +113,8 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
   const [runtimeError, setRuntimeError] = useState<SandboxErrorState | null>(null)
   const [rollingBack, setRollingBack] = useState(false)
   const [previewAsset, setPreviewAsset] = useState<BotAssetPreviewState | null>(null)
+  const [assetNotice, setAssetNotice] = useState<string | null>(null)
+  const assetNoticeTimerRef = useRef<number | null>(null)
   const [confirmQueue, setConfirmQueue] = useState<PendingConfirmItem[]>([])
   const confirmQueueRef = useRef<PendingConfirmItem[]>([])
   confirmQueueRef.current = confirmQueue
@@ -198,6 +200,25 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
     })
   }, [])
 
+  const showAssetNotice = useCallback((message: string): void => {
+    setAssetNotice(message)
+    if (assetNoticeTimerRef.current !== null) {
+      window.clearTimeout(assetNoticeTimerRef.current)
+    }
+    assetNoticeTimerRef.current = window.setTimeout(() => {
+      assetNoticeTimerRef.current = null
+      setAssetNotice(null)
+    }, 3_500)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (assetNoticeTimerRef.current !== null) {
+        window.clearTimeout(assetNoticeTimerRef.current)
+      }
+    }
+  }, [])
+
   useEffect(() => {
     if (hidden) {
       setPreviewAsset(null)
@@ -247,14 +268,62 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
             void getClientBridge().openExternal(url)
           }
         },
-        openAsset: ({ file, path, mode, filename }) => {
+        openAsset: async ({ file, path, mode, filename }) => {
           const targetFile = file ?? resolveBundleAssetFile(bundle, path)
           const previewKind = classifyAssetPreviewKind(targetFile)
+          const clientBridge = getClientBridge()
+          const targetMime =
+            targetFile.mimeType.split(';', 1)[0]?.trim().toLowerCase() || 'application/octet-stream'
+
           if (mode === 'download' || previewKind === 'download') {
             const bytes = decodeBundleFileBytes(targetFile)
-            triggerBrowserDownload([bytes], filename)
+            if (clientBridge.kind === 'android' && clientBridge.supportsNativeFileSave) {
+              const base64 =
+                targetFile.encoding === 'base64' ? targetFile.content : encodeBytesToBase64(bytes)
+              const saveRes = await clientBridge.saveLocalFile({
+                base64,
+                filename,
+                mimeType: targetMime,
+              })
+              showAssetNotice(
+                saveRes.saved
+                  ? `已保存 ${saveRes.filename ?? filename} 到下载目录`
+                  : `保存 ${filename} 失败`,
+              )
+              return { opened: saveRes.saved, mode: 'download', path: targetFile.path, filename }
+            }
+            triggerBrowserDownload([bytes], filename, { mimeType: targetMime })
             return { opened: true, mode: 'download', path: targetFile.path, filename }
           }
+
+          if (clientBridge.kind === 'android' && clientBridge.supportsNativeFileOpen) {
+            const base64 =
+              targetFile.encoding === 'base64'
+                ? targetFile.content
+                : encodeBytesToBase64(decodeBundleFileBytes(targetFile))
+            const openRes = await clientBridge.openLocalFile({
+              base64,
+              filename,
+              mimeType: targetMime,
+            })
+            if (openRes.opened) {
+              return { opened: true, mode: 'preview', path: targetFile.path, filename }
+            }
+            if (openRes.reason === 'no_handler' && clientBridge.supportsNativeFileSave) {
+              const saveRes = await clientBridge.saveLocalFile({
+                base64,
+                filename,
+                mimeType: targetMime,
+              })
+              showAssetNotice(
+                saveRes.saved
+                  ? `未检测到可用的阅读器应用，已将 ${saveRes.filename ?? filename} 保存到下载目录`
+                  : `未检测到可用的阅读器应用，且保存 ${filename} 失败`,
+              )
+              return { opened: saveRes.saved, mode: 'download', path: targetFile.path, filename }
+            }
+          }
+
           setPreviewAsset({ file: targetFile, filename, previewKind })
           return { opened: true, mode: 'preview', path: targetFile.path, filename }
         },
@@ -299,7 +368,7 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
       }
       setConfirmQueue([])
     }
-  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enableSwipeBack, enqueueConfirm, readyTimeoutMs, recycled, subscribeDataPush])
+  }, [bundle.page.id, bundle.page.title, bundle.rev, channelToken, compiled.result, enableSwipeBack, enqueueConfirm, readyTimeoutMs, recycled, showAssetNotice, subscribeDataPush])
 
   useEffect(() => {
     bridgeRef.current?.pushTheme(activeTheme, resolvedScheme)
@@ -383,6 +452,17 @@ function BotPageSandboxInner(props: BotPageSandboxProps): ReactNode {
         asset={previewAsset}
         onClose={() => setPreviewAsset(null)}
       />
+
+      {assetNotice !== null ? (
+        <div
+          className={styles.assetNotice}
+          role="status"
+          aria-live="polite"
+          data-testid="bot-page-asset-notice"
+        >
+          {assetNotice}
+        </div>
+      ) : null}
     </div>
   )
 }

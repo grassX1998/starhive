@@ -2,11 +2,11 @@ import {
   ENGINE_COMPAT_REASONS,
   type AgentCompatItemView,
   type AgentConfigItemKind,
+  type AgentPluginDescriptor,
   type EngineCompatResult,
-  type ManagedAgentPluginDescriptor,
 } from './types.js'
 
-export const DSH_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'dsh'> = {
+export const DSH_AGENT_PLUGIN: AgentPluginDescriptor<'dsh'> = {
   id: 'dsh',
   label: 'DeepSeek Harness',
   shortLabel: 'DSH',

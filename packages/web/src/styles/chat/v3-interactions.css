@@ -417,9 +417,57 @@
 .ccomposer > .cpop.mode-pop .mi .ds {
   text-align: right;
 }
+.ccomposer > .cpop.model-pop {
+  width: min(340px, calc(100% - 24px));
+}
 .ccomposer > .cpop.model-pop .mi .nm,
 .ccomposer > .cpop.effort-pop .mi .nm {
   flex: 1;
+}
+.ccomposer > .cpop.model-pop .mi.orchestrator-mi {
+  height: auto;
+  min-height: 44px;
+  align-items: flex-start;
+  padding: 6px 8px;
+}
+.ccomposer > .cpop.model-pop .mi.orchestrator-mi .mchk {
+  margin-top: 2px;
+}
+.ccomposer > .cpop.model-pop .mi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.ccomposer > .cpop.model-pop .mi-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ccomposer > .cpop.model-pop .mi-note {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: normal;
+  word-break: break-word;
+}
+.ccomposer > .cpop.model-pop .mi.on .mi-note,
+.ccomposer > .cpop.model-pop .mi:hover .mi-note {
+  color: inherit;
+  opacity: 0.85;
+}
+.ccomposer > .cpop.model-pop .orchestrator-badge {
+  color: var(--pri);
+  border-color: color-mix(in srgb, var(--pri) 35%, var(--line));
+}
+.ccomposer > .cpop.model-pop .mi.on .orchestrator-badge,
+.ccomposer > .cpop.model-pop .mi:hover .orchestrator-badge {
+  color: inherit;
+  border-color: currentColor;
+  opacity: 0.85;
 }
 .ccomposer > .cpop .mi .ds {
   flex: 1;

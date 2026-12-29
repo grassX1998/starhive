@@ -64,19 +64,22 @@ function makeConfig(): EffectiveAgentConfig {
     rev: 1,
     updatedAt: '2026-11-21T00:00:00.000Z',
     deviceId: 'device-test-1',
-    model: {
-      name: 'magpie',
-      baseUrl: 'https://magpie.example',
-      keySecret: { secretId: 'magpie-key' },
-      defaultModels: { codex: 'group/codex' },
-    },
+    providers: [
+      {
+        id: 'magpie',
+        name: 'magpie',
+        baseUrl: 'https://magpie.example',
+        keySecret: { secretId: 'magpie-key' },
+      },
+    ],
     instructions: { text: 'hello' },
     engines: {
-      codex: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'magpie', defaultModel: 'group/codex' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'magpie' },
     },
     skills: [],
     mcp: [],
-    agents: [],
   }
 }
 

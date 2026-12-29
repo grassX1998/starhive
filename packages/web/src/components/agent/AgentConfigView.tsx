@@ -111,14 +111,12 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       Object.entries(overrides).filter(
         ([key, value]) => value.mode !== 'inherit' && predicate(key),
       ).length
-    const systemOverride = config.systemEngines?.agy?.devices?.[scope] !== undefined ? 1 : 0
     return {
-      engines:
-        count(key => key.startsWith('engineAuth:') || key.startsWith('agent:')) + systemOverride,
+      engines: count(key => key.startsWith('engine:')),
       instructions: count(key => key === 'instructions'),
-      skills: count(key => key.startsWith('skill:') || key.startsWith('builtinSkill:')),
+      skills: count(key => key.startsWith('skill:')),
       mcp: count(key => key.startsWith('mcp:')),
-      agents: count(key => key.startsWith('agent:')),
+      agents: 0,
     }
   }, [config, scope])
 
@@ -130,7 +128,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
         overrides: { providers: 0, engines: 0, instructions: 0, skills: 0, mcp: 0, agents: 0, usage: 0 },
       }
     }
-    const visible = (kind: 'skill' | 'mcp' | 'agent'): number =>
+    const visible = (kind: 'skill' | 'mcp'): number =>
       visibleItems(config, kind, scope).length
     const missingModelSecret = requiredProviderSecretIds(config, scope).some(
       id => controller.secrets[id]?.set !== true,
@@ -140,10 +138,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
       const compat = compatFor('mcp', item, override)
       return ENGINES.some(engine => compat[engine].level === 'off')
     })
-    const agentWarn = visibleItems(config, 'agent', scope).some(item => {
-      const override = overrideFor(config, scope, itemKey('agent', item.id))
-      return compatFor('agent', item, override).codex.level === 'confirm'
-    })
+    const agentWarn = false
     const enginesWarn = props.devices.some(candidate =>
       ENGINES.some(
         engine =>
@@ -158,7 +153,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
         instructions: 0,
         skill: SYSTEM_SKILLS.length + visible('skill'),
         mcp: visible('mcp'),
-        agent: visible('agent'),
+        agent: 0,
         usage: 0,
       },
       warnings: {

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 import {
   CHAT_ENGINES, TASK_INTENTS, TASK_RECYCLE_POLICIES, chatWorktreeSchema, chatTaskWorkspaceSchema,
-  defaultChatModeFor, isChatModeFor, isRetiredEngine, isSystemEngine, linkedSubtaskRefSchema,
+  defaultChatModeFor, isChatModeFor, isRetiredEngine, linkedSubtaskRefSchema,
   parentTaskLinkSchema, taskOrchestratorRefSchema,
   type ChatEngine, type LinkedSubtaskRef, type RetiredEngineName, type TaskIntent, type TaskRecyclePolicy,
 } from '@starhive/protocol'
@@ -277,7 +277,7 @@ export function serializeChatMeta(meta: ChatMeta): Record<string, unknown> {
     const { retiredEngine, ...rest } = meta
     return { ...rest, engine: retiredEngine }
   }
-  if (!isSystemEngine(meta.engine)) return { ...meta }
+  if (meta.engine !== 'agy') return { ...meta }
   const { engine, ...rest } = meta
   return { ...rest, engineExt: engine }
 }
@@ -299,7 +299,7 @@ export async function writeChatMeta(root: string, meta: ChatMeta): Promise<void>
     const serialized = serializeChatMeta(meta)
     const merged: Record<string, unknown> =
       existing === null ? serialized : { ...existing, ...serialized }
-    if (isSystemEngine(meta.engine)) delete merged.engine
+    if (meta.engine === 'agy') delete merged.engine
     else delete merged.engineExt
     await writeJsonAtomic(paths.metaPath, merged)
   })
@@ -409,7 +409,7 @@ export async function persistHostChatMeta(
     if (hostMeta.planFiles !== undefined) merged.planFiles = hostMeta.planFiles
     if (hostMeta.forkFrom !== undefined) merged.forkFrom = hostMeta.forkFrom
     else delete merged.forkFrom
-    if (isSystemEngine(hostMeta.engine)) {
+    if (hostMeta.engine === 'agy') {
       merged.engineExt = hostMeta.engine
       delete merged.engine
     } else {

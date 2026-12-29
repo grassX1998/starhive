@@ -1,7 +1,6 @@
 import {
   ENGINE_LOCK,
   engineStatusOf as protocolEngineStatusOf,
-  isManagedEngine,
   type ChatEngine,
   type DeviceSummary,
   type EngineInstallPolicy,
@@ -256,14 +255,13 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
               : (protocolEngineStatusOf(live, engine) ?? { status: 'missing' })
           const effective = props.probedEngines[device.deviceId]?.[engine] ?? status
           const auth = effective.auth
-          const managed = isManagedEngine(engine)
           const enabled = deviceEngineEnabled(ctx.config, device.deviceId, engine)
-          const modeOnDevice = managed
-            ? engineAuthInScope(ctx.config, device.deviceId, engine).mode
-            : 'subscription'
+          const modeOnDevice =
+            engine === 'agy'
+              ? 'subscription'
+              : engineAuthInScope(ctx.config, device.deviceId, engine).mode
           const targetVersion =
             props.targetVersions?.[engine] ??
-            ctx.config.engineVersions?.[engine]?.version ??
             ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
           const devicePolicy = props.devicePolicies?.[device.deviceId]
           const loginCmd = plugin.descriptor.auth.loginCommand

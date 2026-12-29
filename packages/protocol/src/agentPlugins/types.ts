@@ -3,8 +3,6 @@ import type {
   EngineLockByPlatform,
   EngineName,
   EnginePlatform,
-  ManagedEngine,
-  SystemEngine,
 } from '../engines.js'
 
 /** 模型通信协议（供 Provider 同步与插件匹配共用）。 */
@@ -22,7 +20,7 @@ export const AGENT_AUTH_MODES = ['provider', 'subscription'] as const
 export type AgentAuthMode = (typeof AGENT_AUTH_MODES)[number]
 
 /** 共享条目兼容校验类别。 */
-export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp', 'agent'] as const
+export const AGENT_CONFIG_ITEM_KINDS = ['skill', 'mcp'] as const
 
 export type AgentConfigItemKind = (typeof AGENT_CONFIG_ITEM_KINDS)[number]
 
@@ -239,9 +237,3 @@ export interface AgentPluginDescriptor<TId extends EngineName = EngineName> {
   readonly builtinSkillAdapter: BuiltinSkillAdapterHints
   compat(kind: AgentConfigItemKind, item: AgentCompatItemView): EngineCompatResult
 }
-
-export type ManagedAgentPluginDescriptor<TId extends ManagedEngine = ManagedEngine> =
-  AgentPluginDescriptor<TId>
-
-export type SystemAgentPluginDescriptor<TId extends SystemEngine = SystemEngine> =
-  AgentPluginDescriptor<TId>

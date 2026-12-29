@@ -82,6 +82,7 @@ function makeFakeConn(): UiConnection {
     watches: new Map(),
     chats: new Set(),
     chatSubscriptionIds: new Map(),
+    bots: new Set(),
     truncatedExecs: new Set(),
     principal: { kind: 'local-admin', id: 'local-admin', role: 'admin', authMethod: 'token' },
     verifyAuth: () => true,

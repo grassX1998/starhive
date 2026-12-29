@@ -319,26 +319,27 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
       printUsage()
       return 2
     }
-    // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，
-    // 这里绝不读取凭据、也不访问 gateway。
+    // agent-host 由 broker 在 tmux 内拉起；运行时（含密钥）只经私有 socket 下发，绝不读凭据或访问 gateway。
     const host = startAgentHost({ chatId: command.chatId, root: command.root, logger })
+    let shutdownPromise: Promise<void> | null = null
     const onSignal = (): void => {
-      host.hardStop()
+      if (shutdownPromise !== null) return
+      const keepAlive = setInterval(() => {}, 1_000)
+      const hardTimer = setTimeout(() => { clearInterval(keepAlive); process.exit(0) }, 4_000)
+      shutdownPromise = host.shutdown(3_500).finally(() => {
+        clearTimeout(hardTimer); clearInterval(keepAlive)
+      })
     }
-    process.once('SIGTERM', onSignal)
-    process.once('SIGINT', onSignal)
-    process.once('SIGHUP', onSignal)
-    void host.done
-      .catch(error => {
-        logger.error(`agent-host exited: ${(error as Error).message}`)
-        process.exitCode = 1
-      })
-      .finally(() => {
-        process.off('SIGTERM', onSignal)
-        process.off('SIGINT', onSignal)
-        process.off('SIGHUP', onSignal)
-      })
-    return 0
+    process.once('SIGTERM', onSignal); process.once('SIGINT', onSignal); process.once('SIGHUP', onSignal)
+    let exitCode = 0
+    try { await host.done } catch (error) {
+      logger.error(`agent-host exited: ${(error as Error).message}`)
+      exitCode = 1
+    } finally {
+      process.off('SIGTERM', onSignal); process.off('SIGINT', onSignal); process.off('SIGHUP', onSignal)
+    }
+    if (shutdownPromise !== null) await shutdownPromise
+    return exitCode
   }
 
   if (command.name === 'trust') {

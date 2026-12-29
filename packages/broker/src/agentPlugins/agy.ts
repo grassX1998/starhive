@@ -7,7 +7,6 @@ import {
   type EffectiveAgentConfig,
   type EngineAuthStatus,
   type McpServer,
-  type Subagent,
 } from '@starhive/protocol'
 
 import {
@@ -21,9 +20,7 @@ import { createAgyAdapter } from '../chat/adapters/agy.js'
 import { collectMcpSecretEnv, collectSkillEnv, readJsonObject } from './shared/helpers.js'
 import {
   engineInstructionsFromBlobs,
-  joinInstructions,
   renderDirectorySkills,
-  textOf,
   withSystemSkillInstructions,
 } from './shared/instructionsAndSkills.js'
 import type {
@@ -72,37 +69,6 @@ export function buildAcpMcpServers(
   return result
 }
 
-function agyAgentMarkdown(agent: Subagent, prompt: string): string {
-  const lines = ['---', `name: ${agent.name}`, `description: ${agent.description}`]
-  if (agent.model !== undefined) lines.push(`model: ${agent.model}`)
-  if (agent.tools !== 'all') lines.push(`tools: ${agent.tools.join(', ')}`)
-  lines.push('---', '', prompt, '')
-  return lines.join('\n')
-}
-
-function buildAgySubagentInstructions(
-  config: EffectiveAgentConfig,
-  configDir?: string,
-): string {
-  const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
-  if (enabledAgents.length === 0) return ''
-  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
-  const lines: string[] = [
-    '## Starhive 自定义 Subagents',
-    '委派下列已启用角色时，先按需读取对应规范文件，再通过 `define_subagent` + `invoke_subagent` 调用：',
-  ]
-  enabledAgents.forEach((agent, index) => {
-    const safe = agentNames[index] ?? safeName(agent.name)
-    const toolsText = agent.tools === 'all' ? '全部工具' : `仅允许：${agent.tools.join(', ')}`
-    const fileRef =
-      configDir !== undefined && configDir.length > 0
-        ? `\`${configDir}/agents/${safe}.md\``
-        : `\`agents/${safe}.md\``
-    lines.push(`- **${agent.name}**（${toolsText}，规范：${fileRef}）：${agent.description}`)
-  })
-  return lines.join('\n')
-}
-
 function buildAgyEnv(
   config: EffectiveAgentConfig,
   secrets: SecretValueLookup,
@@ -113,31 +79,26 @@ function buildAgyEnv(
   if (isMacLaunchdEnv() && process.env[AGY_FORCE_FILE_STORAGE_ENV] === undefined) {
     env[AGY_FORCE_FILE_STORAGE_ENV] = '1'
   }
-  return { env }
+  return {
+    env,
+    ...(config.engines.agy.defaultModel !== undefined ? { model: config.engines.agy.defaultModel } : {}),
+  }
 }
 
 /**
  * Antigravity 的统一指令合成：
- * 统一 AGENTS.md 管线（通用正文 + 设备追加 + `byEngine.agy.append` + 内置 Skills 引导 + 自定义 Subagents 注册表）。
+ * 统一 AGENTS.md 管线（通用正文 + 设备追加 + 内置 Skills 引导）。
  */
 function renderAgyInstructions(
   config: EffectiveAgentConfig,
   blobs: ReadonlyMap<string, Buffer>,
-  configDir?: string,
 ): string {
-  const withSkills = withSystemSkillInstructions(
-    engineInstructionsFromBlobs(config, 'agy', blobs),
-    'agy',
-    config,
-  )
-  const subagentsBlock = buildAgySubagentInstructions(config, configDir)
-  return joinInstructions([withSkills, subagentsBlock])
+  return withSystemSkillInstructions(engineInstructionsFromBlobs(config, 'agy', blobs), 'agy')
 }
 
 /**
  * 渲染 Antigravity 隔离配置目录（`<rev>/agy/`）：
- * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 已启用内置 Skills，通过 `--add-dir` 原生发现）
- * - `agents/<name>.md`（已启用的自定义 Subagents 规范文档）
+ * - `.agents/skills/<name>/SKILL.md`（用户自定义 Skills + 附件 + 内置 Skills，通过 `--add-dir` 原生发现）
  *
  * 注意：不在 `<rev>/agy/` 下写入 `AGENTS.md`——该目录会通过 `--add-dir` 挂载给 `agy acp`，
  * 若同时存在 `AGENTS.md` 与 rev 根 `agy-instructions.md`（ACP `systemPrompt.append` 通道），
@@ -149,17 +110,6 @@ function renderAgyConfig(context: RenderContext): RenderedEngine {
   const files: RenderedFile[] = []
 
   renderDirectorySkills(files, config, 'agy', blobs, '.agents/skills')
-
-  const enabledAgents = config.agents.filter(agent => agent.engines.agy?.enabled === true)
-  const agentNames = uniqueSafeNames(enabledAgents.map(agent => agent.name))
-  enabledAgents.forEach((agent, index) => {
-    const name = agentNames[index] ?? safeName(agent.name)
-    files.push({
-      path: `agents/${name}.md`,
-      data: Buffer.from(agyAgentMarkdown(agent, textOf(agent.prompt, blobs)), 'utf8'),
-      executable: false,
-    })
-  })
 
   return {
     engine: 'agy',

@@ -15,19 +15,22 @@ function baseConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
     rev: 1,
     updatedAt: '2026-01-01T00:00:00.000Z',
-    model: {
-      name: 'default',
-      baseUrl: 'https://api.example.com',
-      keySecret: { secretId: 'model' },
-      defaultModels: { codex: 'main' },
+    engines: {
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'default', defaultModel: 'main' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'default' },
     },
+    providers: [
+      {
+        id: 'default',
+        name: 'default',
+        baseUrl: 'https://api.example.com',
+        keySecret: { secretId: 'model' },
+      },
+    ],
     instructions: { text: '' },
     skills: [],
     mcp: [],
-    agents: [],
-    engines: {
-      codex: { enabled: true },
-    },
     deviceOverrides: {},
     ...overrides,
   }

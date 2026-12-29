@@ -4,11 +4,18 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import type { EngineAdapter } from '../contracts.js'
 import { createAgyAdapter } from './agy.js'
 import { createCodexAdapter } from './codex.js'
 import { createDshAdapter } from './dsh.js'
 
+const adapters: EngineAdapter[] = []
 const dirs: string[] = []
+
+function trackAdapter<T extends EngineAdapter>(adapter: T): T {
+  adapters.push(adapter)
+  return adapter
+}
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))
@@ -17,6 +24,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 afterEach(async () => {
+  await Promise.allSettled(adapters.splice(0).map(adapter => adapter.close()))
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true })
   }
@@ -36,7 +44,7 @@ describe('adapter lifecycle hardening', () => {
     process.on('uncaughtException', onUncaught)
 
     try {
-      const adapter = createCodexAdapter()
+      const adapter = trackAdapter(createCodexAdapter())
       const ac = new AbortController()
       await expect(
         adapter.start({
@@ -66,7 +74,7 @@ describe('adapter lifecycle hardening', () => {
   })
 
   it('agy adapter deduplicates concurrent close() calls', async () => {
-    const adapter = createAgyAdapter()
+    const adapter = trackAdapter(createAgyAdapter())
     const p1 = adapter.close()
     const p2 = adapter.close()
     expect(p1).toBe(p2)
@@ -96,7 +104,7 @@ setTimeout(() => process.exit(1), 30)
         { mode: 0o755 },
       )
 
-      const adapter = factory()
+      const adapter = trackAdapter(factory())
       await expect(
         adapter.start({
           chatId: `chat-${engine}-pgroup`,

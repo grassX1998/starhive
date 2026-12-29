@@ -53,6 +53,14 @@ data class TsnetStoredConfig(
     val hostname: String = "",
 )
 
+data class LastConnectedEndpoint(
+    val deviceId: String,
+    val host: String,
+    val webPort: Int,
+    val isLan: Boolean,
+    val networkSignature: String = "",
+)
+
 /**
  * Hardware-backed Android Keystore identity vault (`identity.enc`) & workspace snapshot storage.
  *
@@ -125,6 +133,34 @@ class IdentityVault(private val context: Context) {
                 onBeforeFallback()
                 generate(false)
             }
+        }
+
+        internal fun serializeLastConnectedEndpoint(endpoint: LastConnectedEndpoint): String {
+            return JSONObject()
+                .put("v", VAULT_VERSION)
+                .put("deviceId", endpoint.deviceId.trim())
+                .put("host", endpoint.host.trim())
+                .put("webPort", endpoint.webPort)
+                .put("isLan", endpoint.isLan)
+                .put("networkSignature", endpoint.networkSignature.trim())
+                .toString()
+        }
+
+        internal fun parseLastConnectedEndpoint(raw: String): LastConnectedEndpoint? {
+            return runCatching {
+                val obj = JSONObject(raw)
+                val deviceId = obj.optString("deviceId").trim()
+                val host = obj.optString("host").trim()
+                val webPort = obj.optInt("webPort", 0)
+                if (deviceId.isEmpty() || host.isEmpty() || webPort !in 1..65535) return@runCatching null
+                LastConnectedEndpoint(
+                    deviceId = deviceId,
+                    host = host,
+                    webPort = webPort,
+                    isLan = NetworkAddressClassifier.isEffectiveLanHost(host, obj.optBoolean("isLan", false)),
+                    networkSignature = obj.optString("networkSignature").trim(),
+                )
+            }.getOrNull()
         }
 
         /**
@@ -245,8 +281,11 @@ class IdentityVault(private val context: Context) {
     private val tsnetConfigFile = File(workspaceDir, "tsnet-config.enc")
     private val snapshotFile = File(workspaceDir, "snapshot.json")
     private val hintsFile = File(workspaceDir, "pairing-hints.json")
+    private val lastEndpointFile = File(workspaceDir, "last-endpoint.json")
     private val tsnetDir = File(context.filesDir, "tsnet")
     private var cachedIdentity: DeviceIdentityRecord? = null
+    private var cachedLastEndpoint: LastConnectedEndpoint? = null
+    private var lastEndpointLoaded = false
 
     fun tsnetStateDir(): File = tsnetDir
 
@@ -398,6 +437,7 @@ class IdentityVault(private val context: Context) {
             persistIdentity(candidateIdentity)
             cachedIdentity = candidateIdentity
         }
+        clearLastConnectedEndpointLocked()
         saveSnapshot(snapshot)
         val rawRole = memberData.optString("role", "member")
         return wsId to (if (rawRole == "root") "root" else "member")
@@ -503,11 +543,57 @@ class IdentityVault(private val context: Context) {
         return CryptoUtils.signEd25519Base64Url(payload, id.signPrivKey)
     }
 
+    fun saveLastConnectedEndpoint(endpoint: LastConnectedEndpoint) {
+        synchronized(lock) {
+            if (endpoint.deviceId.isBlank() || endpoint.host.isBlank() || endpoint.webPort !in 1..65535) return
+            val normalized = endpoint.copy(
+                deviceId = endpoint.deviceId.trim(),
+                host = endpoint.host.trim(),
+                isLan = NetworkAddressClassifier.isEffectiveLanHost(endpoint.host, endpoint.isLan),
+                networkSignature = endpoint.networkSignature.trim(),
+            )
+            if (lastEndpointLoaded && cachedLastEndpoint == normalized) return
+            cachedLastEndpoint = normalized
+            lastEndpointLoaded = true
+            runCatching {
+                atomicWrite(
+                    lastEndpointFile,
+                    serializeLastConnectedEndpoint(normalized).toByteArray(Charsets.UTF_8),
+                )
+            }
+        }
+    }
+
+    fun readLastConnectedEndpoint(): LastConnectedEndpoint? = synchronized(lock) {
+        if (lastEndpointLoaded) return cachedLastEndpoint
+        lastEndpointLoaded = true
+        if (!lastEndpointFile.exists()) {
+            cachedLastEndpoint = null
+            return null
+        }
+        val parsed = runCatching {
+            parseLastConnectedEndpoint(String(AtomicFile(lastEndpointFile).readFully(), Charsets.UTF_8))
+        }.getOrNull()
+        cachedLastEndpoint = parsed
+        return parsed
+    }
+
+    fun clearLastConnectedEndpoint() = synchronized(lock) {
+        clearLastConnectedEndpointLocked()
+    }
+
+    private fun clearLastConnectedEndpointLocked() {
+        cachedLastEndpoint = null
+        lastEndpointLoaded = true
+        if (lastEndpointFile.exists()) runCatching { AtomicFile(lastEndpointFile).delete() }
+    }
+
     /** Wipes workspace state, embedded tsnet state/CA cache, AND rotates device identity on revocation/reset. */
     fun wipeAllIdentityAndWorkspace() = synchronized(lock) {
         if (snapshotFile.exists()) AtomicFile(snapshotFile).delete()
         if (hintsFile.exists()) AtomicFile(hintsFile).delete()
         if (identityFile.exists()) AtomicFile(identityFile).delete()
+        clearLastConnectedEndpointLocked()
         wipeTsnetState()
         cachedIdentity = null
     }

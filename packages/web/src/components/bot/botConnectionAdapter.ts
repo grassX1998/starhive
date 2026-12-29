@@ -66,7 +66,8 @@ export function createBotConnectionAdapter(
         hostId: botId,
         summary: normalizeBotSummary(res.summary, botId),
       })),
-    unsubscribe: () => botClient.unsubscribe(botId),
+    unsubscribe: () =>
+      typeof botClient?.unsubscribe === 'function' ? botClient.unsubscribe(botId) : Promise.resolve({}),
     history: (_deviceId, _scope, options) =>
       botClient.history(botId, options).then(res => ({
         ...res,

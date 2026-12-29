@@ -173,7 +173,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             const rev = agentConfigRef.currentRev()
             const cfg = agentConfigRef.currentConfig()
             if (rev === null || rev <= 0 || cfg === null) return null
-            if (cfg.systemEngines?.agy?.enabled === false) return null
+            if (!cfg.engines.agy.enabled) return null
             return agentConfigRef.configDirFor(rev, 'agy')
           },
           resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,

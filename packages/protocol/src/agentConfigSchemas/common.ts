@@ -36,11 +36,6 @@ export const skillEnvValueSchema = agentConfigValueSchema
 
 export type SkillEnvValue = AgentConfigValue
 
-/** agentConfig.v6：单设备 Skill env 覆写值（`null` 表示在该设备显式屏蔽全局继承键）。 */
-export const skillEnvOverrideValueSchema = z.union([skillEnvValueSchema, z.null()])
-
-export type SkillEnvOverrideValue = z.infer<typeof skillEnvOverrideValueSchema>
-
 /** 标准 POSIX 环境变量名（仅允许大写字母、数字与下划线，不能以数字开头）。 */
 export const SKILL_ENV_KEY_RE = /^[A-Z_][A-Z0-9_]*$/
 
@@ -107,12 +102,6 @@ export const skillEnvMapSchema = z
     message: 'skill env must not exceed 128 entries',
   })
 
-export const skillEnvOverrideMapSchema = z
-  .record(skillEnvKeySchema, skillEnvOverrideValueSchema)
-  .refine(record => Object.keys(record).length <= 128, {
-    message: 'skill env override must not exceed 128 entries',
-  })
-
 /**
  * 大内容（Skill 正文、子代理 prompt、全局指令）：
  * ≤ 64 KiB（UTF-8）可内联字符串；超过则写 `{blob: sha256, size}`，内容存
@@ -153,8 +142,8 @@ export type EngineUse = z.infer<typeof engineUseSchema>
 
 const engineUseMapObjectSchema = z
   .object({
-    codex: engineUseSchema,
     agy: engineUseSchema.optional(),
+    codex: engineUseSchema.optional(),
     dsh: engineUseSchema.optional(),
   })
   .strict()
@@ -168,8 +157,8 @@ export const engineUsePatchSchema = engineUseSchema.partial()
 
 export const engineUseMapPatchSchema = z
   .object({
-    codex: engineUsePatchSchema.optional(),
     agy: engineUsePatchSchema.optional(),
+    codex: engineUsePatchSchema.optional(),
     dsh: engineUsePatchSchema.optional(),
   })
   .strict()

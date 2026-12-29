@@ -207,12 +207,14 @@ describe('MeshWebServer engine management routes', () => {
         config: {
           rev: 7,
           updatedAt: now,
-          model: { name: 'm', baseUrl: 'https://a.invalid', keySecret: { secretId: 'k' }, defaultModels: {} },
+          engines: {
+            agy: { enabled: true, authMode: 'subscription' },
+            codex: { enabled: true, authMode: 'provider' },
+            dsh: { enabled: true, authMode: 'provider' },
+          },
           instructions: { text: '' },
           skills: [],
           mcp: [],
-          agents: [],
-          engines: { codex: { enabled: true } },
           deviceOverrides: {},
         },
         secrets: {},

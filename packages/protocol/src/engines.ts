@@ -11,8 +11,7 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  */
 
 /**
- * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
- * 只在协商了 `engines.v2` 的连接上出现。
+ * 引擎集合（唯一来源，三引擎对称架构：agy / codex / dsh）。
  */
 export const ENGINE_NAMES = ['agy', 'codex', 'dsh'] as const
 
@@ -33,38 +32,6 @@ export function isRetiredEngine(engine: string): engine is RetiredEngineName {
 
 /** 系统默认执行引擎（新建任务 / Host Agent 派发 / 提案审批 / Cron 等的唯一默认值）。 */
 export const DEFAULT_ENGINE: EngineName = 'agy'
-
-/** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['codex', 'dsh'] as const satisfies readonly EngineName[]
-
-export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
-
-export type ManagedEngine = z.infer<typeof managedEngineNameSchema>
-
-/** 系统引擎：设备自己安装并自我更新，凭据是设备本机登录（A1/A2）。 */
-export const SYSTEM_ENGINES = ['agy'] as const satisfies readonly EngineName[]
-
-export const systemEngineNameSchema = z.enum(SYSTEM_ENGINES)
-
-export type SystemEngine = z.infer<typeof systemEngineNameSchema>
-
-export function isManagedEngine(engine: string): engine is ManagedEngine {
-  return (MANAGED_ENGINES as readonly string[]).includes(engine)
-}
-
-export function isSystemEngine(engine: string): engine is SystemEngine {
-  return (SYSTEM_ENGINES as readonly string[]).includes(engine)
-}
-
-/** 按引擎区分的模型别名（defaultModels / modelByEngine 共用）。 */
-export const engineModelMapSchema = z
-  .object({
-    codex: z.string().min(1).max(128).optional(),
-    dsh: z.string().min(1).max(128).optional(),
-  })
-  .strict()
-
-export type EngineModelMap = z.infer<typeof engineModelMapSchema>
 
 /** 托管引擎安装锁表覆盖的平台（与 `DevicePlatform` 对齐；各引擎按平台提供条目，如 `agy` 支持 `win32-x64`）。 */
 export const ENGINE_PLATFORMS = [
@@ -121,17 +88,17 @@ export type EngineStatus = z.infer<typeof engineStatusSchema>
  * 使用默认 strip 容错（非 strict），在 3 天滚动升级窗口内静默剥离旧节点可能上报的已废弃引擎键。
  */
 export const engineStatusMapSchema = z.object({
-  codex: engineStatusSchema,
   agy: engineStatusSchema.optional(),
+  codex: engineStatusSchema.optional(),
   dsh: engineStatusSchema.optional(),
 })
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 引擎状态；agy / dsh 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
+/** 引擎状态；任意引擎键缺失时按 missing 处理（保证三引擎对称与滚动升级兼容）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined
-  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' ? { status: 'missing' } : undefined)
+  return map[engine] ?? { status: 'missing' }
 }
 
 /** 按设备的引擎安装策略；默认 auto。 */

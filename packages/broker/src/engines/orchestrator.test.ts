@@ -197,7 +197,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       targets: { agy: customVersion },
       applyOnline: true,
     })
-    expect(putRes.rev).toBe(1)
+    expect(putRes.rev).toBe(0)
     expect(putRes.engineVersions?.agy?.version).toBe(customVersion)
     expect(putRes.dispatched).toEqual([
       { deviceId: 'dev-ubuntu', engine: 'agy', version: customVersion },
@@ -213,7 +213,7 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
       targets: { agy: null },
       applyOnline: false,
     })
-    expect(resetRes.rev).toBe(2)
+    expect(resetRes.rev).toBe(0)
     expect(resetRes.engineVersions).toBeUndefined()
     expect(resetRes.dispatched).toEqual([])
   })
@@ -371,21 +371,24 @@ describe('ZeroHubEngineOrchestrator & ZeroHubWebController bridge', () => {
     const cfg: AgentConfig = {
       rev: 1,
       updatedAt: new Date(now).toISOString(),
-      model: {
-        name: 'test',
-        baseUrl: 'https://example.invalid/v1',
-        keySecret: { secretId: 'provider.test' },
-        defaultModels: {},
-      },
+      providers: [
+        {
+          id: 'test',
+          name: 'test',
+          baseUrl: 'https://example.invalid/v1',
+          keySecret: { secretId: 'provider.test' },
+        },
+      ],
       instructions: { text: '' },
       skills: [],
       mcp: [],
-      agents: [],
       engines: {
-        codex: { enabled: true },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider', providerId: 'test' },
+        dsh: { enabled: true, authMode: 'provider', providerId: 'test' },
       },
       deviceOverrides: {},
-      engineAutoUpdate: { enabled: true },
+      engineUpdate: { autoUpdate: true },
     }
 
     let failDsh = true

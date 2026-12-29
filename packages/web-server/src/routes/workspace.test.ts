@@ -349,12 +349,14 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     let storedConfig: import('@starhive/protocol').AgentConfig = {
       rev: 1,
       updatedAt: '2026-04-01T00:00:00.000Z',
-      model: {
-        name: 'Default',
-        baseUrl: 'https://api.example.com',
-        keySecret: { secretId: 'model.key' },
-        defaultModels: {},
-      },
+      providers: [
+        {
+          id: 'default',
+          name: 'Default',
+          baseUrl: 'https://api.example.com',
+          keySecret: { secretId: 'model.key' },
+        },
+      ],
       instructions: { text: '' },
       skillSources: [
         {
@@ -385,9 +387,10 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         },
       ],
       mcp: [],
-      agents: [],
       engines: {
-        codex: { enabled: true },
+        agy: { enabled: true, authMode: 'subscription' },
+        codex: { enabled: true, authMode: 'provider' },
+        dsh: { enabled: true, authMode: 'provider' },
       },
       deviceOverrides: {},
     }

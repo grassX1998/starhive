@@ -509,7 +509,7 @@ describe('chat.v3 第二批：编辑提案', () => {
 describe('chat.v3 第二批：模型目录与 setModel', () => {
   const models: ModelEntry[] = [
     { id: 'group/main' },
-    { id: 'group/alt', efforts: ['low'], thinking: true },
+    { id: 'group/alt', label: 'Alt', contextWindow: 128000 },
   ]
 
   it('catalog.models 合成默认模型 + 运行时目录；setModel 只能在目录内', async () => {
@@ -529,10 +529,10 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
     }
     expect(catalog.models).toEqual([
       { id: 'group/main', default: true },
-      { id: 'group/alt', efforts: ['low'], thinking: true },
+      { id: 'group/alt', label: 'Alt', contextWindow: 128000 },
     ])
 
-    // 验证 runtime.models 带 pricing / protocols 等扩展元信息时被严格白名单投影，不污染 chat.catalog
+    // 验证 runtime.models 带 pricing 等扩展元信息时被严格白名单投影，不污染 chat.catalog
     const richRoot = await newRoot()
     const richFrames: Frame[] = []
     const richModels: ModelEntry[] = [
@@ -540,13 +540,11 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
         id: 'group/main',
         label: '主力',
         pricing: { inputPer1M: 4, outputPer1M: 20 },
-        protocols: ['anthropic-messages', 'openai-responses'],
       },
       {
         id: 'vm2apicc/claude-fable-5-2',
         label: 'Claude Fable 5.2',
         pricing: { inputPer1M: 8, outputPer1M: 40 },
-        protocols: ['anthropic-messages'],
       },
     ]
     const richManager = makeManager(

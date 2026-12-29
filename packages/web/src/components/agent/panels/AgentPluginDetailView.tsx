@@ -1,12 +1,10 @@
 import {
-  isManagedEngine,
   type DeviceSummary,
   type EngineInstallPolicy,
   type EngineName,
   type EngineStatus,
   type EngineVersionCheckItem,
   type ProviderConfig,
-  type SystemEngine,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
@@ -17,7 +15,6 @@ import {
   defaultModelOptionsFor,
   engineAuthInScope,
   isGlobalScope,
-  subagentsForPlugin,
   systemEngineDeviceChoice,
   systemEngineEnabledIn,
   systemEngineGlobalEnabled,
@@ -25,6 +22,7 @@ import {
   withEngineAuthInScope,
   withSystemEngineDevice,
   withSystemEngineEnabled,
+  type ConfigurableProviderEngine,
   type SystemEngineDeviceChoice,
 } from '../../../state/agent'
 import type { WebAgentPlugin } from '../plugins/types'
@@ -66,30 +64,31 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
   const { ctx, plugin, providers, devices } = props
   const descriptor = plugin.descriptor
   const engine = descriptor.id
-  const managed = isManagedEngine(engine)
+  const managedEngine: ConfigurableProviderEngine | null = engine === 'agy' ? null : engine
+  const managed = managedEngine !== null
   const ExtensionsSection = plugin.ExtensionsSection
   const SubagentsSection = plugin.SubagentsSection
-  const hasSubagents = SubagentsSection !== undefined
+  const hasSubagents = false
 
   const [subtab, setSubtab] = useState<PluginDetailSubtab>('config')
   useEffect(() => {
     if (!hasSubagents && subtab === 'subagents') setSubtab('config')
   }, [hasSubagents, subtab])
 
-  const subagentCount = subagentsForPlugin(ctx.config, ctx.scope, engine).length
+  const subagentCount = 0
 
   const isGlobal = isGlobalScope(ctx.scope)
-  const managedAuth = managed ? engineAuthInScope(ctx.config, ctx.scope, engine) : undefined
-  const managedGlobalAuth = managed ? engineAuthInScope(ctx.config, 'global', engine) : undefined
-  const globalSystemEnabled = !managed
-    ? systemEngineGlobalEnabled(ctx.config, engine as SystemEngine)
-    : true
+  const managedAuth =
+    managedEngine !== null ? engineAuthInScope(ctx.config, ctx.scope, managedEngine) : undefined
+  const managedGlobalAuth =
+    managedEngine !== null ? engineAuthInScope(ctx.config, 'global', managedEngine) : undefined
+  const globalSystemEnabled = !managed ? systemEngineGlobalEnabled(ctx.config, 'agy') : true
   const systemEnabledInScope = !managed
-    ? systemEngineEnabledIn(ctx.config, engine as SystemEngine, ctx.scope)
+    ? systemEngineEnabledIn(ctx.config, 'agy', ctx.scope)
     : true
 
   const headerToggle = (): ReactNode => {
-    if (managed && managedAuth !== undefined && managedGlobalAuth !== undefined) {
+    if (managedEngine !== null && managedAuth !== undefined && managedGlobalAuth !== undefined) {
       const globalProvider =
         providers.find(item => item.id === managedGlobalAuth.providerId) ?? providers[0]
       const globalSummary =
@@ -108,7 +107,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
             label={`${descriptor.label} 启用状态`}
             onChange={choice =>
               ctx.patch(draft =>
-                withEngineAuthInScope(draft, ctx.scope, engine, {
+                withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                   enabled: choice === 'on',
                 }),
               )
@@ -127,13 +126,12 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           disabled={!ctx.canWrite}
           label={`${descriptor.label} 在 ${ctx.host} 上`}
           onChange={overrideMode =>
-            ctx.patch(draft => withEngineAuthDeviceMode(draft, ctx.scope, engine, overrideMode))
+            ctx.patch(draft => withEngineAuthDeviceMode(draft, ctx.scope, managedEngine, overrideMode))
           }
         />
       )
     }
 
-    const sysEngine = engine as SystemEngine
     if (isGlobal) {
       return (
         <SegControl
@@ -145,14 +143,14 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
           disabled={!ctx.canWrite}
           label={`${descriptor.label} 启用状态`}
           onChange={value =>
-            ctx.patch(draft => withSystemEngineEnabled(draft, sysEngine, value === 'on'))
+            ctx.patch(draft => withSystemEngineEnabled(draft, 'agy', value === 'on'))
           }
         />
       )
     }
     return (
       <SegControl<SystemEngineDeviceChoice>
-        value={systemEngineDeviceChoice(ctx.config, sysEngine, ctx.scope)}
+        value={systemEngineDeviceChoice(ctx.config, 'agy', ctx.scope)}
         options={[
           ['inherit', AGENT_UI.engines.systemInherit(globalSystemEnabled)],
           ['on', AGENT_UI.engines.systemOn],
@@ -161,7 +159,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         disabled={!ctx.canWrite}
         label={`${descriptor.label} 在 ${ctx.host} 上`}
         onChange={value =>
-          ctx.patch(draft => withSystemEngineDevice(draft, sysEngine, ctx.scope, value))
+          ctx.patch(draft => withSystemEngineDevice(draft, 'agy', ctx.scope, value))
         }
       />
     )
@@ -190,10 +188,10 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         ? AGENT_UI.enginesV2.defaultModelInheritGlobal(managedGlobalAuth.defaultModel)
         : AGENT_UI.enginesV2.defaultModelPlaceholder
     const modelChoice =
-      managed && managedAuth !== undefined
+      managedEngine !== null && managedAuth !== undefined
         ? defaultModelOptionsFor({
             mode: managedAuth.mode,
-            engine,
+            engine: managedEngine,
             provider: selectedProvider,
             currentModel: selectValue === '' ? undefined : selectValue,
           })
@@ -237,7 +235,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         </div>
 
         <div className="grp">
-          {managed && managedAuth !== undefined && modelChoice !== undefined ? (
+          {managedEngine !== null && managedAuth !== undefined && modelChoice !== undefined ? (
             <>
               <div className="gi">
                 <div className="l">
@@ -260,7 +258,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                   label={`${descriptor.label} 鉴权方式`}
                   onChange={mode =>
                     ctx.patch(draft =>
-                      withEngineAuthInScope(draft, ctx.scope, engine, { mode }),
+                      withEngineAuthInScope(draft, ctx.scope, managedEngine, { mode }),
                     )
                   }
                 />
@@ -281,7 +279,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                           disabled={!ctx.canWrite || providers.length === 0}
                           onChange={event =>
                             ctx.patch(draft =>
-                              withEngineAuthInScope(draft, ctx.scope, engine, {
+                              withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                                 providerId: event.target.value,
                               }),
                             )
@@ -315,7 +313,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
                         onChange={event => {
                           const v = event.target.value
                           ctx.patch(draft =>
-                            withEngineAuthInScope(draft, ctx.scope, engine, {
+                            withEngineAuthInScope(draft, ctx.scope, managedEngine, {
                               defaultModel: v === '' ? undefined : v,
                             }),
                           )

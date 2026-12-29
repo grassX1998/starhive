@@ -1,6 +1,4 @@
 import {
-  ENGINE_NAMES,
-  MANAGED_ENGINES,
   MAX_AGENT_BLOB_CHUNK_BYTES,
   type AgentConfig,
   type AgentConfigImportApplyRequest,
@@ -16,11 +14,9 @@ import {
   type ImportMcpServer,
   type ImportScan,
   type McpServer,
-  type ModelCatalog,
   type ModelEntry,
   type ProviderConfig,
   type Skill,
-  type Subagent,
 } from '@starhive/protocol'
 import type { PeerRouter } from '@starhive/web-server'
 
@@ -102,24 +98,22 @@ async function fetchModelsFromEndpoint(
   return parseRemoteModels(json)
 }
 
-function mergeModelsIntoCatalog(
-  existing: ModelCatalog | undefined,
+function mergeModelsIntoList(
+  existing: readonly ModelEntry[] | undefined,
   models: ModelEntry[],
-): ModelCatalog {
-  const next: ModelCatalog = { ...(existing ?? {}) }
-  for (const engine of MANAGED_ENGINES) {
-    const prevById = new Map((existing?.[engine] ?? []).map(item => [item.id, item]))
-    next[engine] = models.map(entry => {
-      const prev = prevById.get(entry.id)
-      return prev === undefined ? entry : { ...prev, ...entry }
-    })
-  }
-  return next
+): ModelEntry[] {
+  const prevById = new Map((existing ?? []).map(item => [item.id, item]))
+  return models.map(entry => {
+    const prev = prevById.get(entry.id)
+    return prev === undefined ? entry : { ...prev, ...entry }
+  })
 }
 
 function defaultEngineUseMap(): EngineUseMap {
   return {
+    agy: { enabled: true },
     codex: { enabled: true },
+    dsh: { enabled: true },
   }
 }
 
@@ -147,7 +141,7 @@ function convertImportMcp(item: ImportMcpServer, onlyDevice: string | undefined)
     id: item.id,
     name: item.name,
     engines: defaultEngineUseMap(),
-    ...(onlyDevice !== undefined ? { onlyDevice } : {}),
+    ...(onlyDevice !== undefined ? { onlyDevices: [onlyDevice] } : {}),
     ...(item.startupTimeoutSec !== undefined ? { startupTimeoutSec: item.startupTimeoutSec } : {}),
     ...(item.toolTimeoutSec !== undefined ? { toolTimeoutSec: item.toolTimeoutSec } : {}),
   }
@@ -269,7 +263,7 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
       const baseUrl =
         body.providerId === provider.id && body.baseUrl !== undefined
           ? body.baseUrl
-          : (provider.openaiBaseUrl ?? provider.baseUrl)
+          : provider.baseUrl
       const secretId =
         body.providerId === provider.id && body.secretId !== undefined
           ? body.secretId
@@ -298,7 +292,7 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
       if (models === undefined) return provider
       return {
         ...provider,
-        models: mergeModelsIntoCatalog(provider.models, models),
+        models: mergeModelsIntoList(provider.models, models),
       }
     })
     const putRes = await agentConfig.put({
@@ -360,20 +354,12 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
     const blobRefs = new Set<string>()
     if (body.selection.instructions && scan.instructions !== undefined) {
       collectBlobRefsFromText(scan.instructions.text, blobRefs)
-      for (const engine of ENGINE_NAMES) {
-        collectBlobRefsFromText(scan.instructions.byEngine?.[engine]?.append, blobRefs)
-      }
     }
     const selectedSkillMap = new Map((body.selection.skills ?? []).map(item => [item.id, item]))
     for (const skill of scan.skills) {
       if (!selectedSkillMap.has(skill.id)) continue
       collectBlobRefsFromText(skill.body, blobRefs)
       for (const file of skill.files) blobRefs.add(file.sha256)
-    }
-    const selectedAgentMap = new Map((body.selection.agents ?? []).map(item => [item.id, item]))
-    for (const agent of scan.agents) {
-      if (!selectedAgentMap.has(agent.id)) continue
-      collectBlobRefsFromText(agent.prompt, blobRefs)
     }
     for (const sha256 of blobRefs) {
       await pullScanBlob(deviceId, scan.scanId, sha256)
@@ -383,27 +369,49 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
       ...current,
       skills: [...current.skills],
       mcp: [...current.mcp],
-      agents: [...current.agents],
       deviceOverrides: { ...current.deviceOverrides },
     }
 
-    if (body.selection.model && scan.model !== undefined) {
-      const modelPatch = {
-        ...(scan.model.name !== undefined ? { name: scan.model.name } : {}),
-        ...(scan.model.baseUrl !== undefined ? { baseUrl: scan.model.baseUrl } : {}),
-        ...(scan.model.defaultModels !== undefined
-          ? { defaultModels: { ...next.model.defaultModels, ...scan.model.defaultModels } }
-          : {}),
+    if (body.selection.model && scan.model !== undefined && scan.model.baseUrl !== undefined) {
+      const providerName = scan.model.name ?? 'Imported'
+      const providerId =
+        providerName
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+          .slice(0, 64) || 'imported'
+      const providers = [...(next.providers ?? [])]
+      if (!providers.some(p => p.id === providerId)) {
+        providers.push({
+          id: providerId,
+          name: providerName,
+          baseUrl: scan.model.baseUrl,
+          keySecret: { secretId: `provider.${providerId}` },
+        })
       }
-      if (scopeDeviceId === undefined) {
-        next = { ...next, model: { ...next.model, ...modelPatch } }
-      } else {
-        const deviceMap = { ...(next.deviceOverrides[scopeDeviceId] ?? {}) }
-        deviceMap.model = {
-          mode: 'custom',
-          fields: { ...(deviceMap.model?.fields ?? {}), ...modelPatch },
-        }
-        next.deviceOverrides[scopeDeviceId] = deviceMap
+      next = {
+        ...next,
+        providers,
+        engines: {
+          ...next.engines,
+          codex: {
+            ...next.engines.codex,
+            authMode: 'provider',
+            providerId,
+            ...(scan.model.defaultModels?.codex !== undefined
+              ? { defaultModel: scan.model.defaultModels.codex }
+              : {}),
+          },
+          dsh: {
+            ...next.engines.dsh,
+            authMode: 'provider',
+            providerId,
+            ...(scan.model.defaultModels?.dsh !== undefined
+              ? { defaultModel: scan.model.defaultModels.dsh }
+              : {}),
+          },
+        },
       }
     }
 
@@ -430,7 +438,7 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
         body: found.body,
         files: found.files,
         engines: defaultEngineUseMap(),
-        ...(onlyDevice !== undefined ? { onlyDevice } : {}),
+        ...(onlyDevice !== undefined ? { onlyDevices: [onlyDevice] } : {}),
       }
       const idx = next.skills.findIndex(item => item.id === imported.id)
       if (idx === -1) next.skills.push(imported)
@@ -444,25 +452,6 @@ export function createZeroHubAgentOps(params: CreateZeroHubAgentOpsParams) {
       const idx = next.mcp.findIndex(item => item.id === imported.id)
       if (idx === -1) next.mcp.push(imported)
       else if (sel.overwrite) next.mcp[idx] = imported
-    }
-
-    for (const sel of body.selection.agents ?? []) {
-      const found = scan.agents.find(item => item.id === sel.id)
-      if (found === undefined) continue
-      const imported: Subagent = {
-        id: found.id,
-        name: found.name,
-        description: found.description,
-        prompt: found.prompt,
-        ...(found.model !== undefined ? { model: found.model } : {}),
-        ...(found.modelByEngine !== undefined ? { modelByEngine: found.modelByEngine } : {}),
-        tools: found.tools,
-        engines: defaultEngineUseMap(),
-        ...(onlyDevice !== undefined ? { onlyDevice } : {}),
-      }
-      const idx = next.agents.findIndex(item => item.id === imported.id)
-      if (idx === -1) next.agents.push(imported)
-      else if (sel.overwrite) next.agents[idx] = imported
     }
 
     const putRes = await agentConfig.put({ rev: body.expectedRev, config: next })

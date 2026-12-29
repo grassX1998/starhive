@@ -21,7 +21,6 @@ import {
   githubReleasesResponseSchema,
   githubSyncRequestSchema,
   githubSyncResponseSchema,
-  pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
   removeDeviceResponseSchema,
@@ -276,13 +275,6 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       if (method === 'PUT' && controller.putAgentConfig !== undefined) {
         assertCanWrite(principal, workspaceInfo, '修改 Agent 配置')
         const body = parsePayload(agentConfigPutRequestSchema, await readJsonBody(req))
-        const knownDeviceIds = router.listSummaries().map(d => d.deviceId)
-        if (body.config.systemEngines !== undefined) {
-          body.config = {
-            ...body.config,
-            systemEngines: pruneSystemEngineDevices(body.config.systemEngines, knownDeviceIds),
-          }
-        }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {
           sendJson(

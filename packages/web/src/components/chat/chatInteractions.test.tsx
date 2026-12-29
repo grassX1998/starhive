@@ -587,6 +587,67 @@ describe('chat.v3 输入区：命令、提及、shell、排队与模型', () => 
     expect(onSetModel).toHaveBeenCalledWith({ model: 'carbon-medium' })
   })
 
+  it('Orchestrator 模型展示独立分组与说明，选中时隐藏 Effort 控件且切回普通模型恢复 (AC-8)', async () => {
+    const agyCatalog: ChatCatalogResponse = {
+      configRev: 0,
+      features: ['usage', 'toolOutput', 'interrupt', 'setModel'],
+      commands: [],
+      models: [
+        { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', default: true },
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+        { id: 'gemini-pro-orchestrator-carbon', label: 'Orchestrator (Carbon)' },
+      ],
+      current: { model: 'gemini-4-neon-medium' },
+      agents: [],
+      skills: [],
+      mcp: [],
+    }
+    const onSetModel = vi.fn(async () => true)
+    render(
+      <ChatComposer
+        {...composerProps({
+          engine: 'agy',
+          mode: 'default',
+          modes: ['default', 'accept-edits', 'plan'],
+          features: features('usage', 'toolOutput', 'interrupt', 'setModel'),
+          catalog: agyCatalog,
+          model: { model: 'gemini-4-neon-medium' },
+          onSetModel,
+        })}
+      />,
+    )
+
+    const modelPill = screen.getByRole('button', { name: CHAT_UI.modelMenuTitle })
+    expect(modelPill).toHaveTextContent('Gemini 4 Neon')
+    expect(screen.getByRole('button', { name: '思考力度' })).toHaveTextContent('Medium')
+
+    // 打开模型下拉框：应展示 Orchestrator 分组标题、角标与说明
+    fireEvent.click(modelPill)
+    expect(screen.getByTestId('model-group-orchestrator')).toHaveTextContent(
+      CHAT_UI.modelOrchestratorGroupTitle,
+    )
+    const orchNeonOption = screen.getByTestId('model-option-gemini-pro-orchestrator-neon')
+    expect(orchNeonOption).toHaveTextContent('Orchestrator (Neon)')
+    expect(orchNeonOption).toHaveTextContent(CHAT_UI.modelOrchestratorBadge)
+    expect(orchNeonOption).toHaveTextContent(CHAT_UI.modelOrchestratorNote)
+
+    // 切换到 Orchestrator (Neon)：模型回显更新、Effort 控件隐藏
+    fireEvent.click(orchNeonOption)
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-pro-orchestrator-neon' })
+    await waitFor(() => expect(modelPill).toHaveTextContent('Orchestrator (Neon)'))
+    expect(screen.queryByRole('button', { name: '思考力度' })).toBeNull()
+
+    // 再次打开菜单：不展示无意义的 modelNoVariant 提示，切回 Gemini 4 Neon 后恢复 Effort
+    fireEvent.click(modelPill)
+    expect(screen.queryByText(CHAT_UI.modelNoVariant)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Gemini 4 Neon' }))
+    expect(onSetModel).toHaveBeenLastCalledWith({ model: 'gemini-4-neon-medium' })
+    await waitFor(() => expect(modelPill).toHaveTextContent('Gemini 4 Neon'))
+    expect(screen.getByRole('button', { name: '思考力度' })).toHaveTextContent('Medium')
+  })
+
   it('v3 运行中允许切模式；v2 运行中仍禁用', () => {
     const { rerender } = render(
       <ChatComposer {...composerProps({ busy: true, features: features('queue'), allowRuntimeMode: true })} />,

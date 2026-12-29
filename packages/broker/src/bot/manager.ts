@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator, scenarioFlowUpsertInputSchema,
+  STARHIVE_BOT_ID, isStandaloneMissionOrchestrator,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
   type TaskIntent, type TaskOrchestratorRef, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
@@ -35,6 +35,11 @@ import {
 } from './delegation.js'
 import type { BotIdeaRpcHandler } from './ideaRpc.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
+import {
+  assertPlainBotRpcPayload,
+  dispatchBotFlowRpc,
+  prepareHostAgentBotRpcBody,
+} from './rpcValidation.js'
 import type { BotUiRpcHandler } from './uiRpc.js'
 import { validateBotUiWorkspaceSync, type BotUiReconcileResult, type BotUiWatcher } from './uiWatcher.js'
 import { BotUiWorkspace, safeBotDirName } from './uiWorkspace.js'
@@ -347,38 +352,39 @@ export class BotManager {
     callerPeer?: BotDelegationCallerPeer,
   ): Promise<unknown> {
     const bot = this.requireHostedBot(botId)
+    const safePayload = assertPlainBotRpcPayload(payload, `bot.rpc(${action})`)
     if (action.startsWith('ui.')) {
       if (this.uiRpc === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot UI workspace service is not initialized')
       }
-      return this.uiRpc.dispatch(bot, action, payload)
+      return this.uiRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('ideas.')) {
       if (this.ideaRpc === undefined) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Idea service is not initialized')
       }
-      return this.ideaRpc.dispatch(bot, action, payload)
+      return this.ideaRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('telemetry.')) {
       if (this.telemetryRpc === undefined) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Telemetry service is not initialized')
-      return this.telemetryRpc.dispatch(bot, action, payload)
+      return this.telemetryRpc.dispatch(bot, action, safePayload)
     }
     if (action.startsWith('flow.')) {
-      return this.dispatchFlowRpc(bot, action, payload)
+      return dispatchBotFlowRpc({ flowStore: this.flowStore, flowEngine: this.flowEngine }, bot.id, action, safePayload)
     }
     if (action === 'delegate') {
-      return handleIncomingBotDelegation(this.delegationDeps(), bot, payload, undefined, callerPeer)
+      return handleIncomingBotDelegation(this.delegationDeps(), bot, safePayload, undefined, callerPeer)
     }
     if (action === 'delegationCallback') {
-      return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, payload, callerPeer)
+      return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, safePayload, callerPeer)
     }
+    const body = prepareHostAgentBotRpcBody(action, safePayload)
     const runtime = this.getOrCreateRuntime(bot.id)
-    const body = { scope: DEVICE_HOST_SCOPE, ...payload }
     const rawResult = await runtime.dispatch(`hostAgent.${action}`, body)
     if (action === 'send') {
       this.store.touchInteraction(bot.id, this.now().getTime())
     }
-    if (action === 'configure' && typeof payload.memory === 'string' && this.deps.registry.canWrite()) {
+    if (action === 'configure' && typeof body.memory === 'string' && this.deps.registry.canWrite()) {
       const bundle = this.memoryStore.exportBotMemoryBundleV2(bot.id)
       await this.deps.registry.writeMemorySnapshot(bot.id, bundle).catch(() => undefined)
     }
@@ -409,31 +415,6 @@ export class BotManager {
       }
     }
     return patched ?? result
-  }
-
-  private async dispatchFlowRpc(
-    bot: BotDefinition,
-    action: BotRpcAction,
-    payload: Record<string, unknown>,
-  ): Promise<unknown> {
-    if (this.flowStore === undefined || this.flowEngine === undefined) {
-      throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'ScenarioFlow runtime is not initialized')
-    }
-    if (action === 'flow.list') return { flows: this.flowStore.listFlows(bot.id), recentRuns: this.flowStore.listRecentRuns(bot.id, 30) }
-    if (action === 'flow.get') { const f = this.flowStore.getFlow(bot.id, String(payload.flowId ?? '')); if (f === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${String(payload.flowId ?? '')}"`); return { flow: f } }
-    if (action === 'flow.runs') {
-      const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined
-      const limit = typeof payload.limit === 'number' ? Math.min(100, Math.max(1, payload.limit)) : 30
-      return { runs: this.flowStore.listRecentRuns(bot.id, limit, flowId) }
-    }
-    if (action === 'flow.upsert') return { flow: await this.flowStore.upsertFlow(bot.id, scenarioFlowUpsertInputSchema.parse(payload.flow ?? payload)) }
-    if (action === 'flow.toggle') return { flow: await this.flowStore.toggleFlow(bot.id, String(payload.flowId ?? ''), Boolean(payload.enabled)) }
-    if (action === 'flow.delete') return { deleted: await this.flowStore.deleteFlow(bot.id, String(payload.flowId ?? '')) }
-    if (action === 'flow.runNow') {
-      const started = this.flowEngine.startFlowNow(bot.id, String(payload.flowId ?? ''), { forceNotify: true })
-      return { run: started.run, accepted: started.accepted }
-    }
-    throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */

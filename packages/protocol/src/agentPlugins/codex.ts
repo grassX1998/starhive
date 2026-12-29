@@ -3,11 +3,11 @@ import {
   ENGINE_COMPAT_REASONS,
   type AgentCompatItemView,
   type AgentConfigItemKind,
+  type AgentPluginDescriptor,
   type EngineCompatResult,
-  type ManagedAgentPluginDescriptor,
 } from './types.js'
 
-export const CODEX_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'codex'> = {
+export const CODEX_AGENT_PLUGIN: AgentPluginDescriptor<'codex'> = {
   id: 'codex',
   label: 'Codex',
   shortLabel: 'Codex',
@@ -84,9 +84,6 @@ export const CODEX_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'codex'> = {
     referenceSkillFile: true,
   },
   compat(kind: AgentConfigItemKind, item: AgentCompatItemView): EngineCompatResult {
-    if (kind === 'agent' && item.tools !== undefined && item.tools !== 'all') {
-      return { level: 'confirm', reasons: [ENGINE_COMPAT_REASONS.codexAgentTools] }
-    }
     if (kind === 'mcp' && item.transport?.type === 'sse') {
       return { level: 'off', reasons: [ENGINE_COMPAT_REASONS.codexMcpSse] }
     }
