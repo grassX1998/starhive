@@ -8,6 +8,7 @@ import { getClientBridge, type TailnetProbeInfo } from '../lib/clientBridge'
 import { setSchemePref } from '../state/appearance'
 import { Button, StatusDot } from '../ui'
 import { MobileAppUpdateCard } from './MobileAppUpdateCard'
+import { usePullUpToSendPref } from './mobileGesturePrefs'
 import { MobileNotificationSettingsCard } from './MobileNotificationSettingsCard'
 
 export interface MobileSettingsViewProps {
@@ -25,6 +26,7 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
   const [tailnetProbe, setTailnetProbe] = useState<TailnetProbeInfo | null>(null)
   const [probingTailnet, setProbingTailnet] = useState(false)
+  const [pullUpToSend, setPullUpToSend] = usePullUpToSendPref()
   const appearance = useResolvedScheme()
 
   const runTailnetProbe = useCallback(async (): Promise<void> => {
@@ -187,6 +189,35 @@ export function MobileSettingsView(props: MobileSettingsViewProps): ReactNode {
         </section>
 
         <MobileNotificationSettingsCard bridge={bridge} onToast={props.onToast} />
+
+        <section style={{ marginBottom: 18 }}>
+          <h4 style={{ margin: '0 0 8px' }}>交互手势</h4>
+          <div className="m-card" style={{ cursor: 'default' }} data-testid="mobile-gesture-settings-card">
+            <div className="m-card-row" style={{ justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="m-card-title">上拉输入框发送</div>
+                <div className="muted small" style={{ marginTop: 2 }}>
+                  按住底部输入框向上拉并松手直接发送消息，便于左手单手操作
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={pullUpToSend}
+                aria-label="上拉输入框发送"
+                data-testid="mobile-pull-up-send-toggle"
+                className={`m-switch${pullUpToSend ? ' is-on' : ''}`}
+                onClick={() => {
+                  const next = !pullUpToSend
+                  setPullUpToSend(next)
+                  props.onToast(next ? '已开启上拉输入框发送' : '已关闭上拉输入框发送')
+                }}
+              >
+                <span className="m-switch-thumb" />
+              </button>
+            </div>
+          </div>
+        </section>
 
         <section style={{ marginBottom: 18 }}>
           <h4 style={{ margin: '0 0 8px' }}>外观主题</h4>

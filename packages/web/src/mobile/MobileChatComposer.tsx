@@ -5,7 +5,7 @@ import {
   type HostAgentTaskDigest,
   type HostAgentTaskRef,
 } from '@starhive/protocol'
-import { useCallback, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from 'react'
 
 import type { PendingChatImage } from '../components/chat/chatImages'
 import { ComposerQueueBar } from '../components/chat/ComposerQueueBar'
@@ -13,8 +13,11 @@ import { newClientMessageId } from '../components/chat/composerUtils'
 import { useAutoResizeTextarea } from '../components/chat/useAutoResizeTextarea'
 import { basename, CHAT_UI } from '../copy'
 import { Icon } from '../icons'
+import { getClientBridge } from '../lib/clientBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileChatLightbox } from './MobileChatMessageItem'
+import { usePullUpToSendPref } from './mobileGesturePrefs'
+import { usePullUpToSend } from './usePullUpToSend'
 
 const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
@@ -113,8 +116,11 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     onInterceptEnter,
   } = props
 
+  const bridge = useMemo(() => getClientBridge(), [])
+  const [pullPrefEnabled] = usePullUpToSendPref()
   const [previewLightbox, setPreviewLightbox] = useState<{ url: string; path: string } | null>(null)
   const [replyTaskSheetOpen, setReplyTaskSheetOpen] = useState(false)
+  const shellRef = useRef<HTMLDivElement | null>(null)
   const innerTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const innerFileInputRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = props.fileInputRef ?? innerFileInputRef
@@ -157,6 +163,33 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
     const ok = await onSend(delivery, clientMessageId)
     if (ok) pendingSendRef.current = null
   }
+
+  const pullDelivery: MobileComposerDelivery | undefined = !isRunning
+    ? undefined
+    : canSteer
+      ? 'steer'
+      : canQueue
+        ? 'queue'
+        : undefined
+  const pullSendEnabled = pullPrefEnabled && canSend && (!isRunning || pullDelivery !== undefined)
+  const pullActionLabel =
+    pullDelivery === 'steer'
+      ? CHAT_UI.sendSteer
+      : pullDelivery === 'queue'
+        ? CHAT_UI.sendQueue
+        : '发送'
+
+  const pull = usePullUpToSend({
+    enabled: pullSendEnabled,
+    shellRef,
+    textareaRef: innerTextareaRef,
+    onTriggerSend: () => void submit(pullDelivery),
+    onArmedChange: isArmed => {
+      if (isArmed) bridge.haptic('medium')
+    },
+  })
+
+  const pullHintLabel = pull.armed ? `松手${pullActionLabel}` : `上拉${pullActionLabel}`
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing) return
@@ -210,10 +243,38 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
           </div>
         ) : null}
 
-        <div
-          className={`m-composer-shell${canDynamicRunning ? ' is-running-split' : ''}${!ready ? ' is-disabled' : ''}`}
-          data-testid={`${testIdPrefix}-composer-shell`}
-        >
+        <div className="m-composer-shell-wrap">
+          {pull.pulling ? (
+            <div
+              className={`m-composer-pull-hint${pull.armed ? ' is-armed' : ''}`}
+              role="status"
+              aria-live="polite"
+              data-testid={`${testIdPrefix}-pull-send-hint`}
+              data-pull-armed={pull.armed ? 'true' : 'false'}
+            >
+              <Icon name="arrowUp" className="m-composer-pull-hint-icon" />
+              <span>{pullHintLabel}</span>
+            </div>
+          ) : null}
+
+          <div
+            ref={shellRef}
+            className={`m-composer-shell${canDynamicRunning ? ' is-running-split' : ''}${!ready ? ' is-disabled' : ''}${pull.armed ? ' is-pull-armed' : ''}`}
+            data-testid={`${testIdPrefix}-composer-shell`}
+            data-pull-send-enabled={pullSendEnabled ? 'true' : 'false'}
+            data-pull-send-active={pull.pulling ? 'true' : undefined}
+            {...pull.bind}
+          >
+            {pullSendEnabled ? (
+              <div
+                className="m-composer-pull-handle"
+                data-pull-send-handle="true"
+                data-testid={`${testIdPrefix}-pull-send-handle`}
+                aria-hidden="true"
+              >
+                <span className="m-composer-pull-handle-bar" />
+              </div>
+            ) : null}
           {replyTo !== undefined && replyTo !== null ? (() => {
             const canJump = replyTo.replyToSeq !== undefined && onJumpToReplySeq !== undefined
             const canSwitchTask =
@@ -413,6 +474,7 @@ export function MobileChatComposer(props: MobileChatComposerProps): ReactNode {
                 <span>停止</span>
               </button>
             )}
+          </div>
           </div>
         </div>
       </div>
