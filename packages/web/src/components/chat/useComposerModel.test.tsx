@@ -81,32 +81,19 @@ describe('useComposerModel', () => {
     })
     await waitFor(() => expect(result.current.activeEffortValue).toBe('medium'))
 
-    // 切到 Claude 模型并打开 Thinking -> 成功保持
+    // 切到 Claude 模型 -> 成功保持
     const claudeGroup = result.current.modelGroups.find(group => group.key === 'claude-sonnet')!
     act(() => {
       result.current.pickModelGroup(claudeGroup)
     })
     expect(onSetModel).toHaveBeenLastCalledWith({
       model: 'claude-sonnet',
-      thinking: false,
     })
     await act(async () => {
       resolveSetModel(true)
       await Promise.resolve()
     })
-
-    act(() => {
-      result.current.toggleThinking()
-    })
-    expect(onSetModel).toHaveBeenLastCalledWith({
-      model: 'claude-sonnet',
-      thinking: true,
-    })
-    await act(async () => {
-      resolveSetModel(true)
-      await Promise.resolve()
-    })
-    expect(result.current.activeThinking).toBe(true)
+    expect(result.current.activeGroupKey).toBe('claude-sonnet')
 
     // 外部服务端模型变化时清理本地临时选择
     rerender({ model: { model: 'gpt-5-low' } })

@@ -35,13 +35,14 @@ export const AGENT_UI = {
   },
 
   sections: {
-    providers: 'Provider',
-    engines: 'Agents',
-    instructions: '统一 AGENTS.md',
+    providers: '模型服务',
+    engines: '引擎',
+    capabilities: '能力',
+    instructions: '全局指令',
     skills: 'Skills',
-    mcp: 'MCP 服务',
+    mcp: 'MCP',
     agents: 'Subagents',
-    usage: '用量与费用',
+    usage: '用量',
   },
 
   sectionGroups: {

@@ -23,11 +23,8 @@ export interface ComposerBarProps {
   canSetModel: boolean
   modelTitle?: string
   modelLabel?: string
-  modelSupportsThinking: boolean
-  activeThinking?: boolean
   hasEffortOptions: boolean
   activeEffortLabel?: string
-  effortIsVariant: boolean
   usage?: ChatUsageState
   contextLimit?: number
   compaction?: ContextRingCompactionStats
@@ -58,11 +55,8 @@ export function ComposerBar({
   canSetModel,
   modelTitle,
   modelLabel,
-  modelSupportsThinking,
-  activeThinking,
   hasEffortOptions,
   activeEffortLabel,
-  effortIsVariant,
   usage,
   contextLimit,
   compaction,
@@ -146,8 +140,8 @@ export function ComposerBar({
             <button
               type="button"
               className="cpill ceffort-btn"
-              title={effortIsVariant ? '切换 Variant' : '切换思考力度（Effort）'}
-              aria-label={effortIsVariant ? 'Variant' : '思考力度'}
+              title="切换思考力度（Effort）"
+              aria-label="思考力度"
               disabled={offline}
               onClick={() => onTogglePop('effort')}
             >

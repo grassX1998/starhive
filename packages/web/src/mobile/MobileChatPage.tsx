@@ -1,11 +1,11 @@
-import { isSubtaskSummary, type ChatSendV3Input, type ChatSummary } from '@starhive/protocol'
+import { isSubtaskSummary, type ChatMode, type ChatSendV3Input, type ChatSummary } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { createSessionBlobLoader } from '../components/chat/chatBlobCache'
 import { downloadRemoteAttachment, useChatAttachments } from '../components/chat/chatAttachments'
 import { loadChatImagePreview } from '../components/chat/chatImages'
 import type { FileAttachmentCardTarget } from '../components/chat/FileAttachmentCard'
-import { catalogFeatureSet } from '../components/chat/chatViewHelpers'
+import { catalogFeatureSet, resolveChatModes } from '../components/chat/chatViewHelpers'
 import { newClientMessageId } from '../components/chat/composerUtils'
 import type { PlanDecision } from '../components/chat/PlanCard'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
@@ -409,6 +409,41 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }
 
+  const handleSetMode = useCallback(
+    async (mode: ChatMode): Promise<void> => {
+      if (props.connection === null || typeof props.connection.setChatMode !== 'function') return
+      try {
+        await props.connection.setChatMode(props.deviceId, props.summary.chatId, mode)
+        bridge.haptic('light')
+      } catch (error) {
+        props.onToast(error instanceof Error ? error.message : '切换模式失败')
+      }
+    },
+    [bridge, props.connection, props.deviceId, props.onToast, props.summary.chatId],
+  )
+
+  const handleSetModel = useCallback(
+    async (patch: { model: string; effort?: string }): Promise<boolean> => {
+      if (props.connection === null || typeof props.connection.chatSetModel !== 'function') {
+        return false
+      }
+      try {
+        await props.connection.chatSetModel(props.deviceId, props.summary.chatId, patch)
+        bridge.haptic('light')
+        return true
+      } catch (error) {
+        props.onToast(error instanceof Error ? error.message : '切换模型失败')
+        return false
+      }
+    },
+    [bridge, props.connection, props.deviceId, props.onToast, props.summary.chatId],
+  )
+
+  const availableModes = useMemo(
+    () => resolveChatModes(state, catalog),
+    [state, catalog],
+  )
+
   const title = chatTitle(state) || props.summary.title?.trim() || `${props.summary.engine} 对话`
   const silentMins = computeSilentMinutes(stallSummary)
   const stallTool = stallSummary.activeToolSummary?.trim()
@@ -504,6 +539,17 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             onQueueEdit={handleQueueEdit} images={images.images}
             onAddImages={files => images.add(files)} onRemoveImage={id => images.remove(id)}
             onSend={handleSend} onAbort={() => void handleStop()}
+            configBar={{
+              engine: props.summary.engine,
+              mode: state.mode,
+              modes: availableModes,
+              allowRuntimeMode: v3Ready,
+              features,
+              catalog,
+              ...(state.model !== undefined ? { model: state.model } : {}),
+              onSetMode: mode => void handleSetMode(mode),
+              onSetModel: handleSetModel,
+            }}
           />
         </>
       )}

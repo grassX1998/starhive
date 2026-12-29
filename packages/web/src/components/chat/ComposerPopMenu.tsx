@@ -35,11 +35,8 @@ export interface ComposerPopMenuProps {
   modeHint: string
   modelGroups: readonly GroupedModelOption[]
   activeGroupKey: string | undefined
-  modelSupportsThinking: boolean
-  activeThinking: boolean | undefined
   effortOptions: readonly EffortOption[]
   activeEffortValue: string | undefined
-  effortIsVariant: boolean
   modelRunningHint: string
   canQueue: boolean
   canSteer: boolean
@@ -48,7 +45,6 @@ export interface ComposerPopMenuProps {
   onClosePop: () => void
   onPickMode: (mode: ChatMode) => void
   onPickModelGroup: (group: GroupedModelOption) => void
-  onToggleThinking: () => void
   onPickEffortOption: (value: string) => void
   onDeliver: (delivery?: ChatSendDelivery) => void
 }
@@ -64,11 +60,8 @@ export function ComposerPopMenu({
   modeHint,
   modelGroups,
   activeGroupKey,
-  modelSupportsThinking,
-  activeThinking,
   effortOptions,
   activeEffortValue,
-  effortIsVariant,
   modelRunningHint,
   canQueue,
   canSteer,
@@ -77,7 +70,6 @@ export function ComposerPopMenu({
   onClosePop,
   onPickMode,
   onPickModelGroup,
-  onToggleThinking,
   onPickEffortOption,
   onDeliver,
 }: ComposerPopMenuProps): ReactNode {
@@ -310,7 +302,7 @@ export function ComposerPopMenu({
   } else if (pop === 'effort') {
     items.push(
       <div className="mg" key="mg">
-        {effortIsVariant ? 'Variant' : '思考力度（Effort）'}
+        思考力度（Effort）
       </div>,
     )
     effortOptions.forEach(option => {

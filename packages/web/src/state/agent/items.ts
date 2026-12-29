@@ -45,19 +45,15 @@ export const MODEL_ALIASES: readonly string[] = [
 export const TOOL_KEYS: readonly string[] = ['read', 'search', 'edit', 'run', 'web', 'mcp']
 
 export type AgentSection =
-  | 'providers'
   | 'engines'
-  | 'instructions'
-  | 'skills'
-  | 'mcp'
+  | 'providers'
+  | 'capabilities'
   | 'usage'
 
 export const AGENT_SECTIONS: readonly AgentSection[] = [
-  'providers',
   'engines',
-  'instructions',
-  'skills',
-  'mcp',
+  'providers',
+  'capabilities',
   'usage',
 ]
 

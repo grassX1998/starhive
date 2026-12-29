@@ -176,15 +176,11 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
     modelGroups,
     activeGroupKey,
     modelTitle,
-    modelSupportsThinking,
-    activeThinking,
     effortOptions,
     activeEffortValue,
     activeEffortLabel,
-    effortIsVariant,
     modelRunningHint,
     pickModelGroup,
-    toggleThinking,
     pickEffortOption,
   } = useComposerModel({
     features,
@@ -528,11 +524,8 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         modeHint={modeHint}
         modelGroups={modelGroups}
         activeGroupKey={activeGroupKey}
-        modelSupportsThinking={modelSupportsThinking}
-        activeThinking={activeThinking}
         effortOptions={effortOptions}
         activeEffortValue={activeEffortValue}
-        effortIsVariant={effortIsVariant}
         modelRunningHint={modelRunningHint}
         canQueue={canQueue}
         canSteer={canSteer}
@@ -541,7 +534,6 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         onClosePop={closePop}
         onPickMode={props.onSetMode}
         onPickModelGroup={pickModelGroup}
-        onToggleThinking={toggleThinking}
         onPickEffortOption={pickEffortOption}
         onDeliver={deliver}
       />
@@ -609,11 +601,8 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         canSetModel={features.has('setModel')}
         {...(modelTitle === undefined ? {} : { modelTitle })}
         {...(props.modelLabel === undefined ? {} : { modelLabel: props.modelLabel })}
-        modelSupportsThinking={modelSupportsThinking}
-        {...(activeThinking === undefined ? {} : { activeThinking })}
         hasEffortOptions={effortOptions.length > 0}
         {...(activeEffortLabel === undefined ? {} : { activeEffortLabel })}
-        effortIsVariant={effortIsVariant}
         {...(props.usage === undefined ? {} : { usage: props.usage })}
         {...(props.contextLimit === undefined ? {} : { contextLimit: props.contextLimit })}
         {...(props.compaction === undefined ? {} : { compaction: props.compaction })}
