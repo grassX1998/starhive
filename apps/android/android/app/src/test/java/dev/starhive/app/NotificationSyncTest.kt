@@ -322,7 +322,7 @@ class NotificationSyncTest {
         assertNull(patch.decisionsEnabled)
 
         assertEquals(
-            LocalNotificationHelper.CHANNEL_CONFIRMATIONS_ID,
+            LocalNotificationHelper.CHANNEL_URGENT_ID,
             NotificationSettingsController.parseChannelArg("""{"channel":"confirmations"}"""),
         )
         assertNull(NotificationSettingsController.parseChannelArg("{}"))
