@@ -6,6 +6,9 @@ import {
   FileTooLargeToDownloadError,
   MAX_DOWNLOAD_FILE_BYTES,
   downloadRemoteFile,
+  encodeBytesToBase64,
+  inferDownloadMimeType,
+  triggerBrowserDownload,
   type RemoteFileDownloadClient,
 } from './fileDownload'
 
@@ -181,5 +184,84 @@ describe('downloadRemoteFile', () => {
     await expect(downloadRemoteFile(client, 'dev-1', '/repo/link.bin', 512)).rejects.toBeInstanceOf(
       FileTooLargeToDownloadError,
     )
+  })
+
+  it('Android 原生壳层支持 saveLocalFile 时，triggerBrowserDownload 与 downloadRemoteFile 路由至原生保存并跳过 blob 锚点下载', async () => {
+    const saveLocalFile = vi.fn(async () => ({
+      saved: true,
+      filename: 'handbook.pdf',
+      location: 'Downloads/Starhive',
+    }))
+    const origAndroid = window.__STARHIVE_ANDROID__
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(),
+      scanQrCode: vi.fn(),
+      probeTailnet: vi.fn(),
+      openExternal: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+      saveLocalFile,
+    }
+    const spy = spyBrowserDownload()
+    try {
+      const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%%EOF')
+      triggerBrowserDownload([pdfBytes], '../handbook.pdf')
+      expect(saveLocalFile).toHaveBeenCalledTimes(1)
+      expect(saveLocalFile).toHaveBeenCalledWith({
+        base64: encodeBytesToBase64(pdfBytes),
+        filename: 'handbook.pdf',
+        mimeType: 'application/pdf',
+      })
+      expect(spy.createObjectURL).not.toHaveBeenCalled()
+      expect(spy.clicked).toHaveLength(0)
+
+      // 远端附件下载（Chat / Idea FileAttachmentCard 链路）同样走原生 saveLocalFile
+      const client: RemoteFileDownloadClient = {
+        statFile: vi.fn(async () => ({
+          type: 'file' as const,
+          size: pdfBytes.byteLength,
+          mtimeMs: 1,
+          mode: 0o644,
+          isBinary: true,
+        })),
+        readFileChunks: vi.fn(async () => [pdfBytes]),
+      }
+      const savedName = await downloadRemoteFile(client, 'dev-1', '/tmp/spec.pdf', undefined, 'spec.pdf', 'application/pdf')
+      expect(savedName).toBe('handbook.pdf')
+      expect(saveLocalFile).toHaveBeenCalledTimes(2)
+      expect(saveLocalFile).toHaveBeenLastCalledWith({
+        base64: encodeBytesToBase64(pdfBytes),
+        filename: 'spec.pdf',
+        mimeType: 'application/pdf',
+      })
+      expect(inferDownloadMimeType('notes.md')).toBe('text/markdown')
+      expect(inferDownloadMimeType('unknown.xyz')).toBe('application/octet-stream')
+    } finally {
+      window.__STARHIVE_ANDROID__ = origAndroid
+      spy.restore()
+    }
+  })
+
+  it('Android 旧壳层未暴露 saveLocalFile 时安全回退到标准浏览器 Blob 下载', () => {
+    const origAndroid = window.__STARHIVE_ANDROID__
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(),
+      scanQrCode: vi.fn(),
+      probeTailnet: vi.fn(),
+      openExternal: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+    }
+    const spy = spyBrowserDownload()
+    try {
+      triggerBrowserDownload([new Uint8Array([1, 2, 3])], 'legacy.bin')
+      expect(spy.createObjectURL).toHaveBeenCalledTimes(1)
+      expect(spy.clicked).toEqual([{ href: 'blob:mock-download-url', download: 'legacy.bin' }])
+    } finally {
+      window.__STARHIVE_ANDROID__ = origAndroid
+      spy.restore()
+    }
   })
 })

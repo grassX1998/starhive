@@ -263,6 +263,8 @@ class StarhiveBridgePlugin(
             probeTailnet: function() { return callAsync('probeTailnet'); },
             openTailscaleApp: function() { return callAsync('openTailscaleApp'); },
             openExternal: function(url) { return callAsync('openExternal', { url: String(url || '') }); },
+            openLocalFile: function(payload) { return callAsync('openLocalFile', payload || {}); },
+            saveLocalFile: function(payload) { return callAsync('saveLocalFile', payload || {}); },
             syncStatusBarTheme: function(theme) { return callAsync('syncStatusBarTheme', { theme: theme }); },
             haptic: function(kind) { return callAsync('haptic', { kind: kind }); },
             getUpdateState: function() { return callAsync('getUpdateState'); },
@@ -443,6 +445,38 @@ class StarhiveBridgePlugin(
                 activity.runOnUiThread {
                     val ok = ExternalUrlLauncher.openExternal(activity, safeUrl, proxyServer.port)
                     resolveJs(callId, true, ok.toString())
+                }
+            }
+            "openLocalFile" -> ioExecutor.execute {
+                try {
+                    val decoded = LocalFileHelper.decodePayload(argJson, blockApkInstallMime = true)
+                    val file = LocalFileHelper.prepareOpenFile(activity, decoded)
+                    activity.runOnUiThread {
+                        val res = runCatching {
+                            LocalFileHelper.launchViewIntent(activity, file, decoded)
+                        }.getOrElse { err ->
+                            JSONObject()
+                                .put("opened", false)
+                                .put("filename", decoded.filename)
+                                .put("reason", err.message ?: "open_failed")
+                        }
+                        resolveJs(callId, true, res.toString())
+                    }
+                } catch (e: Exception) {
+                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "openLocalFile failed").toString())
+                }
+            }
+            "saveLocalFile" -> ioExecutor.execute {
+                try {
+                    val decoded = LocalFileHelper.decodePayload(argJson, blockApkInstallMime = false)
+                    val res = LocalFileHelper.saveToDownloadsOrShare(activity, decoded) { chooser ->
+                        activity.runOnUiThread {
+                            runCatching { activity.startActivity(chooser) }
+                        }
+                    }
+                    resolveJs(callId, true, res.toString())
+                } catch (e: Exception) {
+                    resolveJs(callId, false, JSONObject().put("error", e.message ?: "saveLocalFile failed").toString())
                 }
             }
             "syncStatusBarTheme" -> {
