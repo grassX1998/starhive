@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { createEngineManager, type EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe, SystemProbeResult } from '../engines/system.js'
-import { silentLogger } from '../log.js'
+import { silentLogger, type Logger } from '../log.js'
 import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
 import { AGENT_CONFIG_RENDER_SCHEMA_VERSION } from './render.js'
 
@@ -130,6 +130,7 @@ function makeManager(options: {
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> & Partial<Pick<SystemEngineProbe, 'current'>>
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   blobs?: Map<string, Buffer>
+  logger?: Logger
   modelTestFetch?: typeof fetch
 }): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
   const { getter, calls } = blobGetterFrom(options.blobs ?? new Map())
@@ -140,7 +141,7 @@ function makeManager(options: {
     ...(options.system !== undefined ? { system: options.system } : {}),
     ...(options.pinnedRevs !== undefined ? { pinnedRevs: options.pinnedRevs } : {}),
     requestBlob: getter,
-    logger: silentLogger,
+    logger: options.logger ?? silentLogger,
     ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
   })
   return { manager, calls }
@@ -582,6 +583,133 @@ describe('system engine runtime (agy, A5)', () => {
       unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
     })
   })
+
+  it.each([
+    {
+      name: 'rev 109（含 engines.codex/opencode 与 systemEngines.agy，缺 engines.agy/dsh）',
+      rev: 109,
+      legacyConfig: {
+        rev: 109,
+        updatedAt: '2026-12-28T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 109' },
+        engines: {
+          codex: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+          opencode: { enabled: true, authMode: 'provider', providerId: 'magpie' },
+        },
+        systemEngines: { agy: { enabled: true } },
+        skills: [],
+        mcp: [],
+      },
+    },
+    {
+      name: 'rev 98（含 engines.codex 与 systemEngines.agy.defaultModel，缺 engines.agy）',
+      rev: 98,
+      legacyConfig: {
+        rev: 98,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 98' },
+        engines: {
+          codex: { enabled: true, authMode: 'subscription' },
+        },
+        systemEngines: { agy: { enabled: true, defaultModel: 'gemini-3-pro' } },
+        skills: [],
+        mcp: [],
+      },
+    },
+    {
+      name: 'rev 16（极早期旧快照，engines 字段缺失）',
+      rev: 16,
+      legacyConfig: {
+        rev: 16,
+        updatedAt: '2026-10-01T00:00:00.000Z',
+        deviceId: 'device-1',
+        providers: [],
+        instructions: { text: 'legacy 16' },
+        skills: [],
+        mcp: [],
+      },
+    },
+  ])(
+    '历史 pinned 快照缺少 engines[engine] 时安全回落到 currentRev 并记录 warn：$name',
+    async ({ rev, legacyConfig }) => {
+      const root = await tempDir()
+      const warns: string[] = []
+      const warnLogger: Logger = {
+        ...silentLogger,
+        warn: (message: string) => {
+          warns.push(message)
+        },
+      }
+      await mkdir(join(root, 'state', 'agent-config', String(rev)), { recursive: true })
+      await writeFile(
+        join(root, 'state', 'agent-config', String(rev), 'meta.json'),
+        JSON.stringify({ config: legacyConfig }),
+      )
+
+      // 1. 尚无 currentConfig 时，agy 安全回落为空配置（不抛 TypeError）并记录 warn
+      const { manager: noCurrent } = makeManager({
+        root,
+        engines: fakeEngines({ agy: { status: 'ready', activeVersion: '1.5.18' } }),
+        system: fakeSystem(),
+        logger: warnLogger,
+      })
+      const emptyFallback = await noCurrent.resolve('agy', { configRev: rev })
+      if ('unavailable' in emptyFallback) throw new Error(emptyFallback.unavailable.message)
+      expect(emptyFallback.configRev).toBe(0)
+      expect(warns.some(msg => msg.includes(`rev ${rev}`) && msg.includes('missing engines.agy'))).toBe(
+        true,
+      )
+
+      // 2. 存在 currentRev=110 时（通过 pinnedRevs 模拟真实活跃会话保活旧 rev 目录），自动回落到 rev 110 并正常解析 agy 与 dsh runtime
+      warns.length = 0
+      const { manager } = makeManager({
+        root,
+        engines: fakeEngines({
+          agy: { status: 'ready', activeVersion: '1.5.18' },
+          dsh: { status: 'ready', activeVersion: '0.2.0' },
+        }),
+        system: fakeSystem(),
+        pinnedRevs: () => [rev],
+        logger: warnLogger,
+      })
+      const applied = await manager.apply({
+        deliveryId: 'd110',
+        config: agyConfig(110, { instructions: { text: 'current 110 instructions' }, mcp: [] }),
+        secrets: { 'magpie-key': 'KEY-110' },
+      })
+      expect(applied.ok).toBe(true)
+
+      const agyRuntime = await manager.resolve('agy', { configRev: rev })
+      if ('unavailable' in agyRuntime) throw new Error(agyRuntime.unavailable.message)
+      expect(agyRuntime.configRev).toBe(110)
+      expect(agyRuntime.instructions).toContain('current 110 instructions')
+      expect(agyRuntime.configDir).toBe(manager.configDirFor(110, 'agy'))
+      expect(
+        warns.some(
+          msg =>
+            msg.includes(`rev ${rev}`) &&
+            msg.includes('missing engines.agy') &&
+            msg.includes('current rev 110'),
+        ),
+      ).toBe(true)
+
+      const dshRuntime = await manager.resolve('dsh', { configRev: rev })
+      if ('unavailable' in dshRuntime) throw new Error(dshRuntime.unavailable.message)
+      expect(dshRuntime.configRev).toBe(110)
+      expect(
+        warns.some(
+          msg =>
+            msg.includes(`rev ${rev}`) &&
+            msg.includes('missing engines.dsh') &&
+            msg.includes('current rev 110'),
+        ),
+      ).toBe(true)
+    },
+  )
 
   it('resolve 透传 system probe 刷新到的 extraPathDirs 给引擎子进程启动', async () => {
     const root = await tempDir()

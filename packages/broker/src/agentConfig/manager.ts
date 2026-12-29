@@ -405,25 +405,29 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const pinned = pin?.configRev
     if (pinned !== undefined && pinned > 0 && pinned !== currentRev) {
       const pinnedConfig = await readRevConfig(pinned)
+      const hasEngineConfig = pinnedConfig?.engines?.[engine] !== undefined
       const dirOk =
         !requireEngineDir ||
         (pinnedConfig !== null &&
+          hasEngineConfig &&
           (await stat(engineDir(pinned, engine)).then(
             stats => stats.isDirectory(),
             () => false,
           )))
-      if (pinnedConfig !== null && dirOk) {
+      if (pinnedConfig !== null && hasEngineConfig && dirOk) {
         return { rev: pinned, config: pinnedConfig }
       }
+      const missingReason =
+        pinnedConfig !== null && !hasEngineConfig ? `missing engines.${engine}` : 'missing'
       if (currentRev !== null && currentConfig !== null) {
         logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to current rev ${currentRev}`,
+          `pinned agent config rev ${pinned} ${missingReason} for ${engine}; falling back to current rev ${currentRev}`,
         )
         return { rev: currentRev, config: currentConfig }
       }
       if (!requireEngineDir) {
         logger.warn(
-          `pinned agent config rev ${pinned} missing for ${engine}; falling back to empty config`,
+          `pinned agent config rev ${pinned} ${missingReason} for ${engine}; falling back to empty config`,
         )
       }
       return { rev: null, config: null }
@@ -440,7 +444,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const resolved = await resolvePinnedConfig(engine, pin, false)
     const rev = resolved.rev ?? 0
     const config = resolved.config
-    if (config !== null && !config.engines.agy.enabled) {
+    const engineConfig = config?.engines?.agy
+    if (engineConfig?.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
     pinRevAndEngine(rev, engine, installed.version)
@@ -462,7 +467,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(extraPathDirs !== undefined && extraPathDirs.length > 0 ? { extraPathDirs } : {}),
       authMode: 'subscription',
       mcpServers,
-      ...(config?.engines.agy.defaultModel !== undefined ? { model: config.engines.agy.defaultModel } : {}),
+      ...(engineConfig?.defaultModel !== undefined ? { model: engineConfig.defaultModel } : {}),
       ...(instructions.length > 0 ? { instructions } : {}),
       ...(config !== null ? { taskDeliveryBrief: renderTaskScopedSkillBriefs(engine) } : {}),
     }
@@ -483,10 +488,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
     const label = getAgentPlugin(engine).label
     const { rev: resolvedRev, config } = await resolvePinnedConfig(engine, pin, true)
-    if (resolvedRev === null || config === null) {
+    const engineConfig = config?.engines?.[engine]
+    if (resolvedRev === null || config === null || engineConfig === undefined) {
       return { unavailable: { reason: 'no-config', message: '尚未下发 Agent 配置' } }
     }
-    if (!config.engines[engine].enabled) {
+    if (engineConfig.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
     const resolvedProvider = resolveEngineProvider(config, engine)

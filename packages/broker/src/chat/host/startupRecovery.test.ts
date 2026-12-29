@@ -33,6 +33,7 @@ import {
 import { ADAPTER_INIT_OP_TIMEOUT_MS, resolveHostOpTimeoutMs } from '../wire.js'
 import { delayWithAbort, formatRuntimeUnavailableMessage, startErrorKind } from './helpers.js'
 import { connectHostSocketOnce } from './ipcDispatch.js'
+import { HostSendAndControlOps } from './sendAndControl.js'
 import { buildOpSnapshot } from './snapshotAndLog.js'
 import {
   deliverHelloHandshake,
@@ -624,6 +625,58 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       await manager2.stop()
     }
   })
+
+  it.each(['queue', 'steer', 'interrupt'] as const)(
+    'adapter === null 时 opSend(delivery=%s) 返回 SERVICE_UNAVAILABLE 真实原因而非 UNSUPPORTED_BY_DEVICE',
+    async delivery => {
+      const root = await mkdtemp(join(tmpdir(), 'starhive-unavail-delivery-'))
+      dirs.push(root)
+      const chatId = 'unavail00001'
+      const meta = {
+        chatId,
+        engine: 'agy' as const,
+        cwd: root,
+        mode: 'default',
+        createdAt: '2026-12-29T07:05:00.000Z',
+        updatedAt: '2026-12-29T07:05:00.000Z',
+        configRev: 109,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      }
+      const state = reconstructChat(meta, [])
+      let catalogCalls = 0
+      const ops = new HostSendAndControlOps({
+        root,
+        chatId,
+        logger: silentLogger,
+        events: {
+          ensureAdapterCatalog: async () => {
+            catalogCalls += 1
+          },
+          getCatalog: () => ({ features: [] }),
+        } as unknown as import('./adapterEvents.js').HostAdapterEventHandler,
+        getMeta: () => meta,
+        getState: () => state,
+        getAdapter: () => null,
+        getUnavailableReason: () => '缺少模型服务密钥',
+        persistMetaInBarrier: async () => undefined,
+        record: async () => undefined,
+      })
+
+      await expect(
+        ops.opSend({
+          clientMessageId: `msg-${delivery}`,
+          delivery,
+          input: { kind: 'prompt', text: 'hello' },
+        }),
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: '引擎运行时不可用：缺少模型服务密钥',
+      })
+      expect(catalogCalls).toBe(0)
+    },
+  )
 
   it('hello 握手等待异步 sendHostRuntime 落定后再放行发送，且断连时不误 resolve waiters', async () => {
     const root = await mkdtemp(join(tmpdir(), 'starhive-hello-race-'))

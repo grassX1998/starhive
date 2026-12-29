@@ -68,16 +68,13 @@ export class HostSendAndControlOps {
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
 
-    let payload: SendPayload
-    let displayText: string
+    let parsedV3: ChatSendV3Body | undefined
+    let payload!: SendPayload
+    let displayText!: string
     if ('input' in body || 'clientMessageId' in body) {
       const parsed = chatSendV3BodySchema.safeParse({ chatId: meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
-      await this.ctx.events.ensureAdapterCatalog()
-      const features = new Set(this.ctx.events.getCatalog()?.features ?? [])
-      const built = this.buildSendPayload(parsed.data, features)
-      payload = built.payload
-      displayText = built.displayText
+      parsedV3 = parsed.data
     } else {
       const parsed = chatSendBodySchema.safeParse({ chatId: meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
@@ -86,6 +83,19 @@ export class HostSendAndControlOps {
         ...(parsed.data.attachments !== undefined ? { attachments: parsed.data.attachments } : {}),
       }
       displayText = parsed.data.text
+    }
+
+    const adapter = this.ctx.getAdapter()
+    if (adapter === null) {
+      throw runtimeUnavailableError(this.ctx.getUnavailableReason)
+    }
+
+    if (parsedV3 !== undefined) {
+      await this.ctx.events.ensureAdapterCatalog()
+      const features = new Set(this.ctx.events.getCatalog()?.features ?? [])
+      const built = this.buildSendPayload(parsedV3, features)
+      payload = built.payload
+      displayText = built.displayText
     }
 
     const state = this.ctx.getState()
@@ -118,10 +128,6 @@ export class HostSendAndControlOps {
       }
     }
 
-    const adapter = this.ctx.getAdapter()
-    if (adapter === null) {
-      throw runtimeUnavailableError(this.ctx.getUnavailableReason)
-    }
     // 无 delivery（普通发送）仍要求空闲；排队/插话/立即发送允许运行中提交。
     if (payload.delivery === undefined && state !== null && state.turnState === 'running') {
       throw new ChatOpError('CHAT_BUSY', '对话正在生成中')
