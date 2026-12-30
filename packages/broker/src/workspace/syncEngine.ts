@@ -89,13 +89,20 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  /** 与新建立连接的 Peer 立即启动一次反熵握手。 */
+  /** 与新建立连接的 Peer 立即启动一次反熵握手，并补推本机自签名 NS4 Presence 防启动期空推与 NS1 饿死。 */
   async onPeerConnected(peerId: string): Promise<void> {
     if (this.store.isRevoked(peerId)) {
       this.transport.disconnectPeer(peerId, 'device_revoked')
       return
     }
     await this.transport.send(peerId, this.buildHello())
+    if (!this.store.isMember(this.store.identity.deviceId)) return
+    const selfPresence = this.store.getPeerPresence(this.store.identity.deviceId)
+    if (selfPresence === undefined) return
+    const delta = this.filterDeltaForPeer(peerId, { ns4: [selfPresence] })
+    if (delta !== null) {
+      await this.transport.send(peerId, { type: 'sync.delta', workspaceId: this.store.workspaceId, delta })
+    }
   }
 
   /** 兼容未声明 `tasks.v2` 的旧版节点，避免推送其无法解析的 NS4 特性位导致断链循环。 */
@@ -162,41 +169,24 @@ export class WorkspaceSyncEngine {
       return
     }
     const parsed = workspaceSyncMessageSchema.safeParse(raw)
-    if (!parsed.success) return
+    if (!parsed.success) {
+      this.callbacks.onRejected?.(fromPeerId, ['sync_frame:invalid_schema'])
+      return
+    }
     const msg = parsed.data
     if (msg.workspaceId !== this.store.workspaceId) return
 
     switch (msg.type) {
-      case 'sync.hello':
-        await this.handleHello(fromPeerId, msg)
-        return
-      case 'sync.delta':
-        await this.handleIncomingDelta(fromPeerId, msg.delta, false)
-        return
-      case 'sync.bucketDiffReq':
-        await this.handleBucketDiffReq(fromPeerId, msg.buckets)
-        return
-      case 'sync.bucketDiffRes':
-        await this.handleBucketDiffRes(fromPeerId, msg.differingBuckets)
-        return
-      case 'sync.keyIndexReq':
-        await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets)
-        return
-      case 'sync.keyIndexRes':
-        await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets, msg.epochs)
-        return
-      case 'sync.getEntriesReq':
-        await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys)
-        return
-      case 'sync.getEntriesRes':
-        await this.handleIncomingDelta(fromPeerId, msg.delta, msg.namespace === 'ns1')
-        return
-      case 'sync.getBlobsReq':
-        await this.handleGetBlobsReq(fromPeerId, msg.sha256s)
-        return
-      case 'sync.getBlobsRes':
-        await this.handleGetBlobsRes(fromPeerId, msg.blobs)
-        return
+      case 'sync.hello': await this.handleHello(fromPeerId, msg); return
+      case 'sync.delta': await this.handleIncomingDelta(fromPeerId, msg.delta, false); return
+      case 'sync.bucketDiffReq': await this.handleBucketDiffReq(fromPeerId, msg.buckets); return
+      case 'sync.bucketDiffRes': await this.handleBucketDiffRes(fromPeerId, msg.differingBuckets); return
+      case 'sync.keyIndexReq': await this.handleKeyIndexReq(fromPeerId, msg.namespace, msg.buckets); return
+      case 'sync.keyIndexRes': await this.handleKeyIndexRes(fromPeerId, msg.namespace, msg.index, msg.buckets, msg.epochs); return
+      case 'sync.getEntriesReq': await this.handleGetEntriesReq(fromPeerId, msg.namespace, msg.keys); return
+      case 'sync.getEntriesRes': await this.handleIncomingDelta(fromPeerId, msg.delta, msg.namespace === 'ns1'); return
+      case 'sync.getBlobsReq': await this.handleGetBlobsReq(fromPeerId, msg.sha256s); return
+      case 'sync.getBlobsRes': await this.handleGetBlobsRes(fromPeerId, msg.blobs); return
       case 'sync.snapshotReq':
         await this.transport.send(fromPeerId, {
           type: 'sync.snapshotRes',
@@ -204,9 +194,7 @@ export class WorkspaceSyncEngine {
           snapshot: this.filterSnapshotForPeer(fromPeerId, this.store.getSnapshot()),
         })
         return
-      case 'sync.snapshotRes':
-        await this.handleSnapshotRes(fromPeerId, msg.snapshot)
-        return
+      case 'sync.snapshotRes': await this.handleSnapshotRes(fromPeerId, msg.snapshot); return
     }
   }
 

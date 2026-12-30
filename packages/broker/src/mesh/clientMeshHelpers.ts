@@ -447,10 +447,14 @@ export async function bootstrapBrokerPeerServer(ctx: {
     isRevoked: id => ctx.workspace!.isRevoked(id),
     classifyPeerCert: cert => ctx.workspace!.classifyPeerCert(cert),
     onPeerConnected: peerId => {
-      void ctx.workspace!.onPeerConnected(peerId).catch(() => undefined)
+      void ctx.workspace!.onPeerConnected(peerId).catch(error => {
+        ctx.logger.debug(`workspace onPeerConnected(${peerId}) failed: ${String(error)}`)
+      })
     },
     onWorkspaceSync: (peerId, msg) => {
-      void ctx.workspace!.handleSyncMessage(peerId, msg).catch(() => undefined)
+      void ctx.workspace!.handleSyncMessage(peerId, msg).catch(error => {
+        ctx.logger.debug(`workspace handleSyncMessage(${peerId}) failed: ${String(error)}`)
+      })
     },
     pairingHandler: {
       precheckSubmit: remoteIp => pairRegistry.precheckSubmit(remoteIp),
@@ -469,30 +473,34 @@ export async function bootstrapBrokerPeerServer(ctx: {
     supportedFeatures: ctx.requestedFeatures,
     logger: ctx.logger,
   })
-  const listenRes = await listenPeerWithRetry(server, hosts, requestedPort, ctx.isStopping, ctx.logger)
-  ctx.localWebService?.setPeerPort(listenRes.port, listenRes.bound)
-  ctx.onPeerServerCreated(server)
-
+  // 先绑定同步传输层再开始监听，避免首批入站 Peer 在 listen -> attach 窗口建连时漏推握手与本机 NS4 Presence。
   attachWorkspacePeerTransport({
     workspace: ctx.workspace,
     getPeerServer: () => server,
     getPeerPool: ctx.getActivePeerPool,
   })
-  await publishBrokerSelfPresence({
-    deviceId: ctx.deviceId,
-    workspace: ctx.workspace,
-    tailnet: lastTailnet,
-    boundHosts: listenRes.bound,
-    peerPort: listenRes.port,
-    hostname: ctx.hostname,
-    os: ctx.os,
-    arch: ctx.arch,
-    version: ctx.version,
-    home: ctx.home,
-    webController: ctx.webController,
-    requestedFeatures: ctx.requestedFeatures,
-    buildLocalSummary: ctx.buildLocalSummary,
-  }).catch(error => {
+  const listenRes = await listenPeerWithRetry(server, hosts, requestedPort, ctx.isStopping, ctx.logger)
+  ctx.localWebService?.setPeerPort(listenRes.port, listenRes.bound)
+  ctx.onPeerServerCreated(server)
+
+  const publishSelfPresence = (): Promise<void> =>
+    publishBrokerSelfPresence({
+      deviceId: ctx.deviceId,
+      workspace: ctx.workspace!,
+      tailnet: lastTailnet,
+      boundHosts: listenRes.bound,
+      peerPort: listenRes.port,
+      hostname: ctx.hostname,
+      os: ctx.os,
+      arch: ctx.arch,
+      version: ctx.version,
+      home: ctx.home,
+      webController: ctx.webController,
+      requestedFeatures: ctx.requestedFeatures,
+      buildLocalSummary: ctx.buildLocalSummary,
+    })
+
+  await publishSelfPresence().catch(error => {
     ctx.logger.warn(`workspace initial presence update failed: ${(error as Error).message}`)
   })
   ctx.getActivePeerPool()?.syncDirectory(ctx.workspace.toPeerDirectoryDocument())
@@ -504,9 +512,21 @@ export async function bootstrapBrokerPeerServer(ctx: {
     })
   }
   if (ctx.localWebService !== null) {
+    const prevWeb = ctx.webController?.getConfig().config
     await ctx.localWebService.startIfEnabled().catch(error => {
       ctx.logger.warn(`local web autostart failed: ${(error as Error).message}`)
     })
+    const nextWeb = ctx.webController?.getConfig().config
+    if (
+      nextWeb !== undefined &&
+      (nextWeb.enabled !== prevWeb?.enabled ||
+        nextWeb.port !== prevWeb?.port ||
+        nextWeb.bind !== prevWeb?.bind)
+    ) {
+      await publishSelfPresence().catch(error => {
+        ctx.logger.warn(`workspace post-web presence update failed: ${(error as Error).message}`)
+      })
+    }
   }
   if (ctx.meshOptions?.peerHosts === undefined && !ctx.isStopping()) {
     const watcher = new TailnetWatcher({

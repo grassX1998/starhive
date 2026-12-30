@@ -279,7 +279,7 @@ export class BrokerClient {
       workspace: this.workspace,
       workspaceAgentConfig: this.zh.workspaceAgentConfig,
       directReleases: this.zh.directReleases,
-      onPeerOnlineForAutoUpdate: () => this.zh.autoUpdater?.scheduleEvaluate('peer_online'),
+      onPeerOnlineForAutoUpdate: deviceId => { if (this.activePeerPool?.isInfoRefreshed(deviceId) === true) this.zh.autoUpdater?.scheduleEvaluate('peer_online') },
       onMetricsUpdated: (deviceId, metrics) => reportDeviceMetricsToFlowEngine(this.services.botManager, deviceId, metrics),
       meshOptions: cfg.meshOptions,
       getSelfSummary: () => this.buildLocalSummary(),
