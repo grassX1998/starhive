@@ -38,7 +38,12 @@ import {
   type CodexTokenUsageParsed,
 } from './codex/helpers.js'
 import { CodexCatalogManager, CodexInteractionStore } from './codex/interactions.js'
-import { handleCodexNotification, type CodexNotificationHost } from './codex/notifications.js'
+import {
+  failRunningCodexTools,
+  handleCodexNotification,
+  type CodexActiveToolRecord,
+  type CodexNotificationHost,
+} from './codex/notifications.js'
 import { buildUserInput } from './codex/protocol.js'
 import {
   dispatchCodexImmediateSend,
@@ -105,6 +110,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.request('thread/read', { threadId: childThreadId, includeTurns }, 10_000),
   )
   private readonly itemStartedAt = new Map<string, number>()
+  private readonly activeTools = new Map<string, CodexActiveToolRecord>()
   private readonly toolOutputCursors = new Map<string, number>()
   private readonly pendingQueue = new AdapterPendingQueue({
     engineLabel: 'codex',
@@ -211,6 +217,7 @@ class CodexEngineAdapter implements EngineAdapter {
     this.titles.reset()
     this.childHistoryReader.clear()
     this.itemStartedAt.clear()
+    this.activeTools.clear()
     this.toolOutputCursors.clear()
     this.secretValues = collectSecretValues(
       options.runtime.env,
@@ -347,34 +354,20 @@ class CodexEngineAdapter implements EngineAdapter {
     }
   }
 
-  async fork(req: {
-    nativeSession: string
-    codex?: { turnId: string }
-  }): Promise<{ resumeId: string }> {
+  async fork(req: { nativeSession: string; codex?: { turnId: string } }): Promise<{ resumeId: string }> {
     return forkCodexThread(this.sessionHost, req)
   }
 
-  async childHistory(req: {
-    childRef: string
-    cursor?: string
-  }): Promise<ChatChildHistoryResponse> {
+  async childHistory(req: { childRef: string; cursor?: string }): Promise<ChatChildHistoryResponse> {
     if (this.closed || this.exitEmitted) throw new Error('codex adapter is closed')
     return this.childHistoryReader.read(req)
   }
 
-  async setModel(req: SetModelRequest): Promise<void> {
-    return updateCodexModel(this.sessionHost, req)
-  }
+  async setModel(req: SetModelRequest): Promise<void> { return updateCodexModel(this.sessionHost, req) }
 
-  async queueEdit(req: QueueEditRequest): Promise<void> {
-    return editCodexQueue(this.sessionHost, req)
-  }
+  async queueEdit(req: QueueEditRequest): Promise<void> { return editCodexQueue(this.sessionHost, req) }
 
-  async mcp(req: {
-    op: 'status' | 'toggle' | 'reconnect'
-    name?: string
-    enabled?: boolean
-  }): Promise<ChatCatalogMcp[]> {
+  async mcp(req: { op: 'status' | 'toggle' | 'reconnect'; name?: string; enabled?: boolean }): Promise<ChatCatalogMcp[]> {
     if (this.closed) throw new Error('codex adapter is closed')
     return this.catalogManager.mcp(req)
   }
@@ -515,6 +508,11 @@ class CodexEngineAdapter implements EngineAdapter {
     this.rpc.detach()
     this.rpc.rejectAll(new Error('codex engine exited'))
     this.interactions.clear()
+    failRunningCodexTools(
+      this.activeTools,
+      this.closing ? '对话已关闭，任务未完成' : '引擎已退出，任务未完成',
+      event => this.pushEvent(event),
+    )
     this.subagents.failRunningCards(this.closing ? '对话已关闭，子代理未完成' : '引擎已退出，子代理未完成')
     this.subagents.reset()
     this.interruptingForSend = false
@@ -545,6 +543,7 @@ class CodexEngineAdapter implements EngineAdapter {
       titles: this.titles,
       pendingQueue: this.pendingQueue,
       itemStartedAt: this.itemStartedAt,
+      activeTools: this.activeTools,
       toolOutputCursors: this.toolOutputCursors,
       finishedTurnIds: this.finishedTurnIds,
       getThreadId: () => this.threadId,

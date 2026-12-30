@@ -430,71 +430,13 @@ export async function buildAgyPromptBlocks(payload: SendPayload): Promise<unknow
   return prompt
 }
 
-const AGY_BG_OUTPUT_RE =
-  /running in the background|running as a background task|command is still running|backgrounded|已转入后台运行/i
-const AGY_BG_TASK_ID_RE = /(?:TaskId|task_id|taskId)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{2,128})/i
-
-/** 提取 agy 后台原语（run_command / run_workflow / schedule）返回的后台 TaskId。 */
-export function extractAgyBgTaskId(rawOutput: unknown, output: string | undefined): string | undefined {
-  if (isRecord(rawOutput)) {
-    const direct =
-      stringField(rawOutput.taskId) ??
-      stringField(rawOutput.task_id) ??
-      stringField(rawOutput.TaskId) ??
-      stringField(rawOutput.id)
-    if (direct !== undefined && /^[A-Za-z0-9_.:-]{2,128}$/.test(direct)) return direct
-  }
-  if (output !== undefined && output.length > 0) {
-    const match = AGY_BG_TASK_ID_RE.exec(output)
-    if (match?.[1] !== undefined) return match[1]
-  }
-  return undefined
-}
-
-/**
- * 判定 ACP `completed` 工具调用是否为仍在后台持续运行的 agy 异步原语：
- * - `schedule`：定时器/Cron 启动即返回；
- * - `swarm`（`action: 'add'`）：派发后台协作 worker 即返回；
- * - `run_workflow`：未设/0 `WaitMsBeforeAsync` 或输出显式标明转入后台；
- * - `run_command`：`IsDaemon`/`run_in_background`/`background` 或超 `WaitMsBeforeAsync` 转后台（无 exit_code 且含后台标记/taskId）。
- */
-export function isAgyAsyncBgLaunch(
-  state: ToolState,
-  rawOutput: unknown,
-  output: string | undefined,
-): boolean {
-  const lower = state.name.toLowerCase()
-  const input = state.rawInput
-  const rec = isRecord(rawOutput) ? rawOutput : undefined
-  const hasExitCode = rec !== undefined && typeof rec.exit_code === 'number'
-  const rawBgFlag =
-    rec !== undefined &&
-    (rec.background === true ||
-      rec.is_background === true ||
-      rec.running === true ||
-      rec.status === 'running')
-  const hasBgOutput = output !== undefined && AGY_BG_OUTPUT_RE.test(output)
-  const bgTaskId = extractAgyBgTaskId(rawOutput, output)
-
-  if (lower === 'schedule') return true
-  if (lower === 'swarm') {
-    const action = (stringField(input.action) ?? '').toLowerCase()
-    return action === 'add'
-  }
-  if (lower === 'run_workflow') {
-    if (rawBgFlag || hasBgOutput || bgTaskId !== undefined) return true
-    const waitMs =
-      typeof input.WaitMsBeforeAsync === 'number' && Number.isFinite(input.WaitMsBeforeAsync)
-        ? input.WaitMsBeforeAsync
-        : 0
-    return waitMs <= 0
-  }
-  if (lower === 'run_command' || state.kind === 'execute') {
-    if (input.IsDaemon === true || input.run_in_background === true || input.background === true) {
-      return !hasExitCode
-    }
-    if (hasExitCode) return false
-    return rawBgFlag || hasBgOutput || bgTaskId !== undefined
-  }
-  return false
-}
+export {
+  classifyAgyBgTask,
+  extractAgyBgTaskId,
+  hasAgyOneshotTimerFiredInTranscript,
+  hasExplicitAgyTerminalEvidence,
+  isAgyAsyncBgLaunch,
+  isAgyPotentialCrossTurnBgTool,
+  parseActiveBgTaskList,
+  type AgyBgTaskCategory,
+} from './bgTaskHelpers.js'
