@@ -28,7 +28,6 @@ import {
   type CompactLiveBoardSnapshot,
 } from './stateDelta.js'
 import {
-  EVENT_TURN_RULES_PROMPT,
   buildLayer0SystemPrefix,
   type HostAgentBotContext,
 } from './stateProjection.js'
@@ -309,12 +308,15 @@ export async function executeHostTurn(
       ? buildReplyInjectionPrefix({ readTranscriptEntryBySeq: seq => deps.store.readTranscriptEntryBySeq(hostId, seq), memoryStore: deps.memoryStore, replyTo, board })
       : ''
     const hasLoadedMedia = loadedAtt.images.length > 0 || loadedAtt.documents.length > 0 || loadedAtt.contextNotes.length > 0
+    const trimmedPayload = payloadText.trim()
+    const needsCompactEventTag =
+      origin === 'event' && !trimmedPayload.startsWith('【后台聚合事件通知】')
     const effectivePayload = [
-      origin === 'event' ? EVENT_TURN_RULES_PROMPT : '',
+      needsCompactEventTag ? '【后台事件轮次】' : '',
       replyInjection,
-      resumeFrom !== undefined ? buildRecoveryTailPayload(payloadText.trim(), resumeFrom) : payloadText.trim(),
+      resumeFrom !== undefined ? buildRecoveryTailPayload(trimmedPayload, resumeFrom) : trimmedPayload,
       ...loadedAtt.contextNotes,
-      payloadText.trim().length === 0 && hasLoadedMedia ? '（请结合附带附件分析并答复）' : '',
+      trimmedPayload.length === 0 && hasLoadedMedia ? '（请结合附带附件分析并答复）' : '',
     ].filter(Boolean).join('\n\n')
     const composed = composeImmutableTurnPayload({ effectivePayload, snapshot: compactSnapshot, ...(prevSnapshot !== undefined ? { prevSnapshot } : {}) })
     const wireEpoch = resolveNextWireEpoch(rawWireTurns, composed.isBaseline)

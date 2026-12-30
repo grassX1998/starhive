@@ -17,6 +17,9 @@ import {
   renderCompactLiveBoardDelta,
 } from './stateDelta.js'
 import { buildLayer0SystemPrefix } from './stateProjection.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
+import type { HostToolsBackend } from './tools.js'
+import { executeHostTurn } from './turnRunner.js'
 import type { LlmMessage, LlmStreamRequest, LlmStreamResponse } from './types.js'
 import { ensureAlternatingMessagesImmutable } from './wireJournal.js'
 
@@ -371,6 +374,168 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
       expect(req8.messages[0]?.role).toBe('user')
       if (req8.messages[0]?.role === 'user') {
         expect(req8.messages[0].content).toContain('【状态基线】')
+      }
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('keeps Layer 0 byte-identical across 5 consecutive event turns mixed with user turns without duplicating rules into wireJournal', async () => {
+    const brokerRoot = makeTempDir('starhive-event-wire-slim-')
+    const capturedReqs: Array<{ systemPrefix: string; messages: LlmMessage[] }> = []
+    let turnEndCount = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot,
+      getChat: () => null,
+      listManagedProjects: () => ['/repo/alpha'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        if (body.event.type === 'turn_end') turnEndCount += 1
+        return true
+      },
+      eventCoalesceWindowMs: 10,
+      idleCompression: { enabled: false },
+      turnRetry: { retryDelaysMs: [] },
+      logger: silentLogger,
+      streamImpl: async (_route, req: LlmStreamRequest): Promise<LlmStreamResponse> => {
+        capturedReqs.push({
+          systemPrefix: req.systemPrefix,
+          messages: structuredClone(req.messages),
+        })
+        return {
+          text: `收到第 ${capturedReqs.length} 轮`,
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 300, outputTokens: 20, cacheReadTokens: 250 },
+        }
+      },
+    })
+
+    const waitForTurnEnds = async (target: number) => {
+      const deadline = Date.now() + 5_000
+      while (turnEndCount < target) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${target} turn_end events (got ${turnEndCount})`)
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+    }
+
+    try {
+      // 1 轮普通 user 对话
+      const userTurn = await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '先同步一下上下文')
+      expect(userTurn.ok).toBe(true)
+      expect(capturedReqs).toHaveLength(1)
+
+      // 连续 5 轮生产路径 event Turn（经 managerHelpers 自带【后台聚合事件通知】包头）
+      for (let i = 1; i <= 5; i += 1) {
+        const expectedEnds = turnEndCount + 1
+        manager.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: 'task.ci_failed',
+          projectPath: '/repo/alpha',
+          summary: `第 ${i} 轮 CI 巡检通知`,
+          dedupeKey: `ci-event-${i}`,
+          at: `2026-12-30T10:0${i}:00.000Z`,
+        })
+        await waitForTurnEnds(expectedEnds)
+      }
+
+      // 再穿插 1 轮 user 对话，验证 user/event 间 Layer 0 100% 共享
+      const tailUserTurn = await manager.sendUserMessageAndWait(DEVICE_HOST_SCOPE, '确认上述 5 条事件已收悉')
+      expect(tailUserTurn.ok).toBe(true)
+      expect(capturedReqs).toHaveLength(7)
+
+      const basePrefix = capturedReqs[0]!.systemPrefix
+      expect(basePrefix).toContain('8. 事件轮次（【后台聚合事件通知】/【后台事件轮次】）')
+      expect(basePrefix).not.toContain('event Turn 专属归档与 L0 自主约束随事件轮次注入')
+      for (const req of capturedReqs) {
+        expect(req.systemPrefix).toBe(basePrefix)
+        for (const msg of req.messages) {
+          if (msg.role === 'user') {
+            expect(msg.content).not.toContain('【事件轮次专属约束')
+            expect(msg.content).not.toContain('【后台事件轮次】')
+          }
+        }
+      }
+
+      // 校验 wireJournal 中 5 条事件轮次均无重复规则长文，也未向已有包头追加【后台事件轮次】
+      const wireTurns = manager.store.readWireJournal(DEVICE_HOST_ID)
+      expect(wireTurns).toHaveLength(7)
+      const eventWireTexts = wireTurns.slice(1, 6).map(w => {
+        const first = w.messages[0]
+        return first?.role === 'user' ? first.content : ''
+      })
+      for (const text of eventWireTexts) {
+        expect(text).toContain('【后台聚合事件通知】')
+        expect(text).not.toContain('【后台事件轮次】')
+        expect(text).not.toContain('【事件轮次专属约束')
+      }
+
+      // 直接调用 executeHostTurn({ origin: 'event' }) 且无【后台聚合事件通知】包头时，仅补充 8 字轻标记
+      const directCaptured: Array<{ systemPrefix: string; messages: LlmMessage[] }> = []
+      const noopAsync = async () => ({ ok: true })
+      const stubBackend = {
+        getStateBoard: async () => makeBoard(),
+        listManagedProjects: () => ['/repo/alpha'],
+        listCrons: () => ({ jobs: [], recentRuns: [] }),
+        compressHistory: () => ({ spans: 0 }),
+      } as unknown as HostToolsBackend
+      const meta = manager.store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-30T10:10:00.000Z')
+      const entry = manager.store.appendTranscriptEntry(meta, {
+        at: '2026-12-30T10:10:00.000Z',
+        kind: 'system_event',
+        source: 'direct.event',
+        summary: '直接注入的轻量事件正文',
+      })
+      const directRes = await executeHostTurn(
+        {
+          store: manager.store,
+          memoryStore: manager.memoryStore,
+          confirmations: manager.confirmations,
+          taskBridge: manager.getTaskBridge(),
+          buildStateBoard: async () => makeBoard(),
+          listManagedProjects: () => ['/repo/alpha'],
+          now: () => new Date('2026-12-30T10:10:00.000Z'),
+          isStopped: () => false,
+          ensureMeta: () => meta,
+          resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+          listCrons: () => [],
+          buildToolsBackend: () => stubBackend,
+          buildSummary: async () => ({ ...(await noopAsync()) }) as never,
+          emit: () => {},
+          setTurnState: () => {},
+          getTurnState: () => 'running',
+          registerAbort: () => {},
+          clearAbort: () => {},
+          streamImpl: async (_route, req) => {
+            directCaptured.push({
+              systemPrefix: req.systemPrefix,
+              messages: structuredClone(req.messages),
+            })
+            return {
+              text: '已处理直接事件',
+              toolCalls: [],
+              stopReason: 'end_turn',
+              usage: { inputTokens: 120, outputTokens: 10 },
+            }
+          },
+        },
+        {
+          hostId: DEVICE_HOST_ID,
+          scope: DEVICE_HOST_SCOPE,
+          origin: 'event',
+          payloadText: '直接注入的轻量事件正文',
+          currentSeq: entry.seq,
+        },
+      )
+      expect(directRes).toEqual({ ok: true, text: '已处理直接事件' })
+      expect(directCaptured).toHaveLength(1)
+      const directLast = directCaptured[0]!.messages.at(-1)
+      expect(directLast?.role).toBe('user')
+      if (directLast?.role === 'user') {
+        expect(directLast.content).toContain('【后台事件轮次】\n\n直接注入的轻量事件正文')
+        expect(directLast.content).not.toContain('【事件轮次专属约束')
       }
     } finally {
       manager.stop()
