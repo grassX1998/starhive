@@ -678,6 +678,40 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     expect(await readFile(join(targetWt, 'file-as-dir'), 'utf8')).toBe('blocker\n')
   })
 
+  it('copyWorktreeIncludes skips macOS TCC and sensitive roots when root is home, without blocking explicit subrepos', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-wt-inc-tcc-'))
+    dirs.push(base)
+    const fakeHome = join(base, 'home')
+    const targetWt1 = join(base, 'wt-home')
+    const explicitRepo = join(fakeHome, 'Documents', 'my-repo')
+    const targetWt2 = join(base, 'wt-repo')
+    await Promise.all([
+      mkdir(join(fakeHome, 'Library', 'Mail'), { recursive: true }),
+      mkdir(join(fakeHome, '.local', 'share', 'starhive-broker2', 'state'), { recursive: true }),
+      mkdir(join(explicitRepo, 'src', 'Library'), { recursive: true }),
+      mkdir(targetWt1, { recursive: true }),
+      mkdir(targetWt2, { recursive: true }),
+    ])
+    await writeFile(join(fakeHome, '.worktreeinclude'), '*.env\n', 'utf8')
+    await writeFile(join(fakeHome, 'Library', 'Mail', 'secret.env'), 'TCC=1\n', 'utf8')
+    await writeFile(join(fakeHome, '.local', 'share', 'starhive-broker2', 'state', 's.env'), 'STATE=1\n', 'utf8')
+    await writeFile(join(fakeHome, 'app.env'), 'APP=1\n', 'utf8')
+
+    const copiedHome = await copyWorktreeIncludes(fakeHome, targetWt1, [], undefined, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(copiedHome).toEqual(['app.env'])
+
+    await writeFile(join(explicitRepo, '.worktreeinclude'), 'src/Library/*.env\n', 'utf8')
+    await writeFile(join(explicitRepo, 'src', 'Library', 'ok.env'), 'OK=1\n', 'utf8')
+    const copiedRepo = await copyWorktreeIncludes(explicitRepo, targetWt2, [], undefined, {
+      homeDir: fakeHome,
+      platform: 'darwin',
+    })
+    expect(copiedRepo).toEqual(['src/Library/ok.env'])
+  })
+
   it('worktreeCreate does not copy .worktreeinclude files through symlinked directories committed on the base branch', async () => {
     const base = await mkdtemp(join(tmpdir(), 'starhive-wt-create-dest-symlink-'))
     dirs.push(base)

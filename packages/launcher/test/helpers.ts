@@ -58,6 +58,8 @@ export interface EventRecord {
 /** Build when lib is missing or older than the sources (root `vitest run`). */
 export function ensureBuild(): void {
   const sources = [
+    path.join(PACKAGE_ROOT, 'src', 'cli.ts'),
+    path.join(PACKAGE_ROOT, 'src', 'exitWatch.ts'),
     path.join(PACKAGE_ROOT, 'src', 'launcher.ts'),
     path.join(PACKAGE_ROOT, 'src', 'txn.ts'),
   ]
@@ -411,6 +413,7 @@ export interface LauncherHandle {
 export interface LauncherOverrides {
   confirmMs?: number
   termGraceMs?: number
+  exitGraceMs?: number
   backoffMs?: number
   backoffMaxMs?: number
   hookTimeoutMs?: number
@@ -429,6 +432,7 @@ export function startLauncher(root: string, overrides: LauncherOverrides = {}): 
     String(overrides.confirmMs ?? 300),
     '--term-grace-ms',
     String(overrides.termGraceMs ?? 1_000),
+    ...(overrides.exitGraceMs !== undefined ? ['--exit-grace-ms', String(overrides.exitGraceMs)] : []),
     '--backoff-ms',
     String(overrides.backoffMs ?? 50),
     '--backoff-max-ms',

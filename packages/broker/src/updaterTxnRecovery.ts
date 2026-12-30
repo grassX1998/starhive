@@ -1,7 +1,7 @@
 import { unlinkSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 
-import { getCurrentRef, readTxn, sameRelease, txnPath } from '@starhive/launcher/txn'
+import { getCurrentRef, notifyExiting, readTxn, sameRelease, txnPath } from '@starhive/launcher/txn'
 
 import type { Logger } from './log.js'
 import { redactProxyPassword, redactSecretText, stripAuthHeaders } from './releases/httpClient.js'
@@ -219,4 +219,54 @@ export function redactDirectDownloadError(
       k => redactProxyPassword(process.env[k]),
     ),
   ])
+}
+
+/** 退出前清理阶段（cleanupDownloads / beforeExit）的默认硬超时上限（3 秒）。 */
+export const DEFAULT_EXIT_CLEANUP_TIMEOUT_MS = 3_000
+
+/**
+ * 经 launcher IPC 发送 `{ type: 'exiting', gen, code, txnId? }`，
+ * 让常驻 launcher 立即 arm 退出超时强杀看门狗；未托管或 IPC 断开时静默返回 false。
+ */
+export function notifyLauncherExiting(
+  code: number,
+  txnId?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const gen = parseCurrentLaunchGen(env)
+  if (gen === undefined) return false
+  return notifyExiting(gen, code, txnId)
+}
+
+/**
+ * 为退出前清理钩子（如 `cleanupDownloads` / `beforeExit`）提供有界超时与 warn 告警，
+ * 防止句柄/磁盘挂起阻塞 `exit(75)` 或 `exit(1)`；未超时返回 true，超时返回 false。
+ */
+export async function runBoundedCleanup(
+  label: string,
+  fn: () => Promise<void>,
+  timeoutMs: number,
+  logger: Logger,
+): Promise<boolean> {
+  let timedOut = false
+  let timer: NodeJS.Timeout | undefined
+  const work = Promise.resolve()
+    .then(fn)
+    .catch(error => {
+      logger.warn(`${label} failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  const timeout = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      timedOut = true
+      logger.warn(`${label} timed out after ${timeoutMs}ms; continuing exit`)
+      resolve()
+    }, Math.max(0, timeoutMs))
+    timer.unref?.()
+  })
+  try {
+    await Promise.race([work, timeout])
+    return !timedOut
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }

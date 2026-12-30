@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { link, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import {
@@ -633,6 +633,9 @@ export async function removeChatFiles(root: string, chatId: string): Promise<voi
       await rm(paths.blobsDir, { recursive: true, force: true })
       await rm(paths.planDir, { recursive: true, force: true })
     }
-    if (dirExists) await withMetaPathLock(paths.metaPath, removeFiles)
+    if (dirExists) {
+      await withMetaPathLock(paths.metaPath, removeFiles)
+      await rmdir(paths.dir).catch(() => undefined)
+    }
   })
 }

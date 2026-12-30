@@ -157,7 +157,11 @@ export async function handleTaskPromoteWorkspaceOp(
       if (vcsKind !== 'non-git') {
         throw new ChatOpError('BAD_REQUEST', 'Git 仓库请晋升为隔离 Worktree，而非副本隔离模式')
       }
-      const eligibility = await evaluateCopyEligibility(projectPath)
+      const eligibility = await evaluateCopyEligibility(projectPath, {
+        root: ctx.root,
+        ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+        ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+      })
       if (!eligibility.eligible) {
         throw new ChatOpError('BAD_REQUEST', eligibility.reason ?? '当前目录不满足副本隔离条件')
       }
@@ -362,7 +366,10 @@ export async function handleTaskPromoteWorkspaceOp(
         })
         upgradedInplaceLease = true
         if (vcsKind === 'non-git') {
-          await captureNonGitBaseline(ctx.root, input.chatId, projectPath)
+          await captureNonGitBaseline(ctx.root, input.chatId, projectPath, {
+            ...(ctx.home !== undefined ? { homeDir: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+          })
           capturedInplaceBaseline = true
         }
         nextCwd = projectPath

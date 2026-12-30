@@ -87,7 +87,11 @@ export function createTaskWorkspaceOpHandlers(
         ? ctx.isProjectScmBound(projectPath).catch(() => false)
         : Promise.resolve(false),
       exists && gitInspect.vcsKind === 'non-git'
-        ? evaluateCopyEligibility(projectPath).catch(() => ({
+        ? evaluateCopyEligibility(projectPath, {
+            root,
+            ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+            ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+          }).catch(() => ({
             eligible: false,
             reason: '无法评估目录体积',
             fileCount: 0,
