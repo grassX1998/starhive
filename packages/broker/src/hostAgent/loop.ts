@@ -32,7 +32,10 @@ import {
 } from './loopGuards.js'
 import { executeToolBatch } from './loopToolExec.js'
 import {
+  createClientRequestId,
+  isMissingToolsError,
   logSuspiciousZeroToolColdCacheTurn,
+  responseMetaToDiagnosticFields,
   streamWithToolContractGuard,
 } from './toolContractGuard.js'
 import type {
@@ -269,9 +272,13 @@ export async function runHostAgentLoop(
     steps += 1
     let stepText = ''
     let stepReasoning = ''
+    let forceFreshNext = false
+    let omitToolCacheNext = false
+    let stepRetryAttempt = 0
     const callOnce = async (): Promise<LlmStreamResponse> => {
       stepText = ''
       stepReasoning = ''
+      const clientRequestId = createClientRequestId()
       return await streamWithToolContractGuard({
         route: options.route,
         callStream,
@@ -281,12 +288,16 @@ export async function runHostAgentLoop(
         checkDegradation,
         sentToolNames: toolSchemaNames,
         hadPriorWarmCache,
+        ...(stepRetryAttempt > 0 ? { retryAttempt: stepRetryAttempt } : {}),
         ...(options.logger !== undefined ? { logger: options.logger } : {}),
         request: {
           systemPrefix: options.systemPrefix,
           messages: workingMessages,
           tools: stepTools,
           origin: options.origin,
+          clientRequestId,
+          ...(forceFreshNext ? { forceFreshConnection: true } : {}),
+          ...(omitToolCacheNext ? { omitToolCacheControl: true } : {}),
           ...(options.logger !== undefined ? { logger: options.logger } : {}),
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
           ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -311,6 +322,11 @@ export async function runHostAgentLoop(
               signal: retrySignal,
               onRetry: info => {
                 retriesUsed += 1
+                stepRetryAttempt = retriesUsed
+                if (isMissingToolsError(info.error)) {
+                  forceFreshNext = true
+                  if (retriesUsed >= retryDelays.length) omitToolCacheNext = true
+                }
                 const discardChars = stepText.length
                 stepText = ''
                 stepReasoning = ''
@@ -398,6 +414,7 @@ export async function runHostAgentLoop(
       cacheReadTokens: response.usage.cacheReadTokens ?? 0,
       inputTokens: response.usage.inputTokens,
       ...(hadPriorWarmCache ? { hadPriorWarmCache: true } : {}),
+      ...responseMetaToDiagnosticFields(response.responseMeta),
       stopReason: response.stopReason,
       step: steps,
     })

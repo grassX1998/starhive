@@ -14,6 +14,11 @@ import {
 import { connectViaProxy, isSocks5ProxyUrl } from '../shared/httpProxy.js'
 import { resolveProviderProxyTarget } from '../shared/providerProxy.js'
 import { extractUrlSecrets, redactUrlCredentials } from '../shared/redact.js'
+import {
+  buildToolContractProbe,
+  evaluateToolContractProbeResponse,
+  isToolContractProbeProtocol,
+} from './toolContractProbe.js'
 
 const ERROR_MAX_CHARS = 4000
 const MAX_MODEL_TEST_BODY_BYTES = 64 * 1024
@@ -420,17 +425,20 @@ export interface RunModelTestInput {
   secrets: ReadonlyMap<string, string>
   providerId?: string
   protocol?: ModelProtocol
+  /** 为 true 时在 anthropic-messages / openai-chat 连通测试通过后追加 1-Tool 确定性工具契约探针。 */
+  probeToolContract?: boolean
   env?: Readonly<Record<string, string | undefined>>
   now: () => number
   timeoutMs: number
   fetchImpl?: typeof fetch
 }
 
-/** 向目标模型服务发起分协议 1-token ping 探测（遵循 Provider 代理策略），验证配置、网络与密钥可用性。 */
+/** 向目标模型服务发起分协议 1-token ping 探测（遵循 Provider 代理策略），可选附带 1-Tool 确定性契约探针。 */
 export async function runModelConnectivityTest(
   input: RunModelTestInput,
 ): Promise<AgentConfigModelTestResponse> {
-  const { config, secrets, providerId, protocol, env, now, timeoutMs, fetchImpl } = input
+  const { config, secrets, providerId, protocol, probeToolContract, env, now, timeoutMs, fetchImpl } =
+    input
   if (config === null) {
     return { ok: false, kind: 'internal', message: '未配置模型服务' }
   }
@@ -506,20 +514,62 @@ export async function runModelConnectivityTest(
         message: sanitizeAndRedact(proxyResolution.error, proxySecrets),
       }
     }
+    const sendProbe = (target: {
+      url: string
+      headers: Record<string, string>
+      body: string
+    }): Promise<{ status: number; body: string }> =>
+      fetchImpl !== undefined
+        ? postWithFetch(fetchImpl, target.url, target.headers, target.body, timeoutMs)
+        : postJson(
+            target.url,
+            target.headers,
+            target.body,
+            timeoutMs,
+            proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl,
+          )
     const started = now()
     try {
-      const response =
-        fetchImpl !== undefined
-          ? await postWithFetch(fetchImpl, probe.url, probe.headers, probe.body, timeoutMs)
-          : await postJson(
-              probe.url,
-              probe.headers,
-              probe.body,
-              timeoutMs,
-              proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl,
-            )
+      const response = await sendProbe(probe)
       const latencyMs = Math.max(0, now() - started)
       if (response.status >= 200 && response.status < 300) {
+        if (probeToolContract === true && isToolContractProbeProtocol(item.protocol)) {
+          const toolProbe = buildToolContractProbe(item.protocol, probe.url, item.model, key)
+          const probeStarted = now()
+          const probeResp = await sendProbe(toolProbe)
+          const probeLatencyMs = Math.max(0, now() - probeStarted)
+          const toolContract = evaluateToolContractProbeResponse({
+            protocol: item.protocol,
+            status: probeResp.status,
+            body: probeResp.body,
+            latencyMs: probeLatencyMs,
+            sanitizeAndRedact: raw => sanitizeAndRedact(raw, proxySecrets),
+          })
+          const totalCheckLatency = latencyMs + probeLatencyMs
+          if (!toolContract.ok) {
+            return {
+              protocol: item.protocol,
+              model: item.model,
+              ok: false,
+              status: toolContract.status ?? response.status,
+              latencyMs: totalCheckLatency,
+              kind:
+                toolContract.status !== undefined && (toolContract.status < 200 || toolContract.status >= 300)
+                  ? classifyHttpStatus(toolContract.status)
+                  : 'engine',
+              message: toolContract.message ?? '工具契约探针失败',
+              toolContract,
+            }
+          }
+          return {
+            protocol: item.protocol,
+            model: item.model,
+            ok: true,
+            status: response.status,
+            latencyMs: totalCheckLatency,
+            toolContract,
+          }
+        }
         return {
           protocol: item.protocol,
           model: item.model,

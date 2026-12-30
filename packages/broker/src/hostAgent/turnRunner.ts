@@ -21,35 +21,18 @@ import { runHostAgentLoop } from './loop.js'
 import { resolveHostAgentMaxSteps, resolveTurnFallbackText } from './loopGuards.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
-import {
-  composeImmutableTurnPayload,
-  extractCompactLiveBoardSnapshot,
-  extractStaticTopologyFromBoard,
-  type CompactLiveBoardSnapshot,
-} from './stateDelta.js'
-import {
-  buildLayer0SystemPrefix,
-  type HostAgentBotContext,
-} from './stateProjection.js'
+import { composeImmutableTurnPayload, extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, type CompactLiveBoardSnapshot } from './stateDelta.js'
+import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import {
-  computeContiguousCompressedEndSeq,
-  resolveAdaptiveSoftBudgetTokens,
-} from './storeHelpers.js'
+import { computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { resolveErrorWireFallback } from './toolContractGuard.js'
+import { formatHostTurnErrorWithRouteHealth, getDefaultToolContractHealthTracker, recordHostTurnRetryHealth, type ToolContractRouteHealthTracker } from './toolContractHealth.js'
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse, WireAttachmentRef } from './types.js'
-import {
-  buildReplyInjectionPrefix,
-  closeWireTurnMessages,
-  materializeWireTurns,
-  resolveLatestBaselineSnapshot,
-  resolveNextWireEpoch,
-  toStoredWireMessages,
-} from './wireJournal.js'
+import { buildReplyInjectionPrefix, closeWireTurnMessages, materializeWireTurns, resolveLatestBaselineSnapshot, resolveNextWireEpoch, toStoredWireMessages } from './wireJournal.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -110,6 +93,7 @@ export interface ExecuteHostTurnDeps {
   /** 彻底失败时持久化失败轮次（供手动重试按原 origin/载荷重放）；任一轮正常结束时清除。 */
   recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
   clearFailedTurn?: (hostId: string) => void
+  toolContractHealth?: ToolContractRouteHealthTracker
   logger?: Logger
 }
 
@@ -172,6 +156,7 @@ export async function executeHostTurn(
     return { ok: false, text: routeRes.reason }
   }
 
+  const routeHealth = deps.toolContractHealth ?? getDefaultToolContractHealthTracker()
   const startedAt = resumeFrom?.startedAt ?? deps.now().toISOString()
   const resumeAttempt = resumeFrom?.resumeAttempt ?? 0
   const priorSteps = resumeFrom?.stepsCompleted ?? 0
@@ -399,7 +384,8 @@ export async function executeHostTurn(
         isRetryable: isRetryableHostTurnError,
         cancelSignal: retryCancel.signal,
         ...(deps.retrySleep !== undefined ? { sleep: deps.retrySleep } : {}),
-        onRetry: info =>
+        onRetry: info => {
+          recordHostTurnRetryHealth({ tracker: routeHealth, route: routeRes.route, nowMs: deps.now().getTime(), error: info.error, attempt: info.attempt, maxRetries: info.maxRetries, ...(deps.logger !== undefined ? { logger: deps.logger } : {}) })
           deps.emit(hostId, scope, {
             type: 'turn_retrying',
             attempt: info.attempt,
@@ -407,7 +393,8 @@ export async function executeHostTurn(
             delayMs: Math.round(info.delayMs),
             message: errorMessageOf(info.error).slice(0, 4000),
             discardChars: info.discardChars,
-          }),
+          })
+        },
       },
       hooks: {
         onTextDelta: delta => deps.emit(hostId, scope, { type: 'text_delta', delta }),
@@ -497,6 +484,7 @@ export async function executeHostTurn(
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
+    if (!aborted) routeHealth.recordHealthy(routeRes.route, deps.now().getTime(), { hadToolCalls: loopRes.toolCalls.length > 0 })
 
     // 更新待确认 Task 状态机（绑定 reportSeq / 推进 replied -> resolved）并立即刷新状态板，避免被长会话压缩阻塞
     if (!aborted) {
@@ -570,7 +558,10 @@ export async function executeHostTurn(
       const staleBoard = await fetchBoard().catch(() => latestBoardSnapshot)
       if (staleBoard !== undefined) return await finishStaleEventTurn(staleBoard, true)
     }
-    const message = error instanceof Error ? error.message : String(error)
+    const message = formatHostTurnErrorWithRouteHealth({
+      tracker: routeHealth, route: routeRes.route, nowMs: deps.now().getTime(), error,
+      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+    })
     const nowIso = deps.now().toISOString()
     // 若失败前已成功执行过工具调用，先落盘部分 assistant 记录以免已执行操作（如 create_task）在界面与后续上下文中隐身。
     if (latestToolCalls.length > 0) {

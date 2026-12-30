@@ -1,5 +1,12 @@
+import { randomBytes } from 'node:crypto'
+
 import type { Logger } from '../log.js'
-import type { HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type {
+  HostTurnOrigin,
+  LlmResponseMeta,
+  LlmStreamRequest,
+  LlmStreamResponse,
+} from './types.js'
 
 /** Priority 0 协议原生带外哨兵：环境未暴露任何控制面工具时由模型首行输出。 */
 export const MISSING_TOOLS_SENTINEL = '[STARHIVE_NO_TOOLS]'
@@ -15,12 +22,14 @@ export interface HostLlmErrorOptions {
   status?: number
   retryable?: boolean
   code?: string
+  diagnostic?: ToolContractDiagnostic
 }
 
 export class HostLlmError extends Error {
   readonly status?: number
   readonly retryable?: boolean
   readonly code?: string
+  readonly diagnostic?: ToolContractDiagnostic
 
   constructor(message: string, statusOrOptions?: number | HostLlmErrorOptions) {
     super(message)
@@ -31,7 +40,31 @@ export class HostLlmError extends Error {
       if (statusOrOptions.status !== undefined) this.status = statusOrOptions.status
       if (statusOrOptions.retryable !== undefined) this.retryable = statusOrOptions.retryable
       if (statusOrOptions.code !== undefined) this.code = statusOrOptions.code
+      if (statusOrOptions.diagnostic !== undefined) this.diagnostic = statusOrOptions.diagnostic
     }
+  }
+}
+
+export function createClientRequestId(): string {
+  return `sh_${randomBytes(6).toString('hex')}`
+}
+
+export function isMissingToolsError(error: unknown): error is HostLlmError {
+  return error instanceof HostLlmError && error.code === 'upstream_missing_tools'
+}
+
+export function responseMetaToDiagnosticFields(
+  meta: LlmResponseMeta | undefined,
+): Pick<
+  ToolContractDiagnostic,
+  'clientRequestId' | 'responseModel' | 'responseId' | 'diagnosticHeaders'
+> {
+  if (meta === undefined) return {}
+  return {
+    ...(meta.clientRequestId !== undefined ? { clientRequestId: meta.clientRequestId } : {}),
+    ...(meta.responseModel !== undefined ? { responseModel: meta.responseModel } : {}),
+    ...(meta.responseId !== undefined ? { responseId: meta.responseId } : {}),
+    ...(meta.diagnosticHeaders !== undefined ? { diagnosticHeaders: meta.diagnosticHeaders } : {}),
   }
 }
 
@@ -49,6 +82,12 @@ export interface ToolContractDiagnostic {
   hadPriorWarmCache?: boolean
   reason?: string
   matchedPattern?: string
+  clientRequestId?: string
+  responseModel?: string
+  responseId?: string
+  diagnosticHeaders?: Readonly<Record<string, string>>
+  retryAttempt?: number
+  omittedToolCacheControl?: boolean
 }
 
 /** 序列化结构化工具契约诊断信息，便于在 broker 日志中精准检索与聚合。 */
@@ -68,6 +107,14 @@ export function formatToolContractDiagnostic(diag: ToolContractDiagnostic): stri
   if (diag.hadPriorWarmCache !== undefined) payload.hadPriorWarmCache = diag.hadPriorWarmCache
   if (diag.reason !== undefined) payload.reason = diag.reason
   if (diag.matchedPattern !== undefined) payload.matchedPattern = diag.matchedPattern
+  if (diag.clientRequestId !== undefined) payload.clientRequestId = diag.clientRequestId
+  if (diag.responseModel !== undefined) payload.responseModel = diag.responseModel
+  if (diag.responseId !== undefined) payload.responseId = diag.responseId
+  if (diag.diagnosticHeaders !== undefined) payload.diagnosticHeaders = diag.diagnosticHeaders
+  if (diag.retryAttempt !== undefined) payload.retryAttempt = diag.retryAttempt
+  if (diag.omittedToolCacheControl !== undefined) {
+    payload.omittedToolCacheControl = diag.omittedToolCacheControl
+  }
   return `hostAgent tool-contract diagnostic ${JSON.stringify(payload)}`
 }
 
@@ -86,15 +133,16 @@ export function reportMissingControlToolsAndThrow(
   diag: Omit<ToolContractDiagnostic, 'returnedToolCallsCount' | 'reason' | 'matchedPattern'>,
   pattern: string,
 ): never {
-  logToolContractAnomaly(logger, {
+  const fullDiag: ToolContractDiagnostic = {
     ...diag,
     returnedToolCallsCount: 0,
     reason: 'upstream_missing_tools',
     matchedPattern: pattern,
-  })
+  }
+  logToolContractAnomaly(logger, fullDiag)
   throw new HostLlmError(
     `上游网关疑似静默丢弃控制面工具声明（upstream_missing_tools，pattern=${pattern}，provider=${diag.providerId}，model=${diag.model}）`,
-    { retryable: true, code: 'upstream_missing_tools' },
+    { retryable: true, code: 'upstream_missing_tools', diagnostic: fullDiag },
   )
 }
 
@@ -511,9 +559,14 @@ export async function streamWithToolContractGuard<
   checkDegradation: boolean
   sentToolNames: readonly string[]
   hadPriorWarmCache: boolean
+  retryAttempt?: number
   onTextDelta?: (delta: string) => void
   logger?: Logger
 }): Promise<LlmStreamResponse> {
+  let latestMeta: LlmResponseMeta | undefined =
+    options.request.clientRequestId !== undefined
+      ? { clientRequestId: options.request.clientRequestId }
+      : undefined
   const baseDiag = {
     providerId: options.route.providerId,
     model: options.route.model,
@@ -521,6 +574,10 @@ export async function streamWithToolContractGuard<
     origin: options.origin,
     sentToolsCount: options.request.tools.length,
     ...(options.hadPriorWarmCache ? { hadPriorWarmCache: true } : {}),
+    ...(options.retryAttempt !== undefined && options.retryAttempt > 0
+      ? { retryAttempt: options.retryAttempt }
+      : {}),
+    ...(options.request.omitToolCacheControl === true ? { omittedToolCacheControl: true } : {}),
     step: options.step,
   }
   const streamGuard = createMissingToolsStreamGuard({
@@ -533,13 +590,22 @@ export async function streamWithToolContractGuard<
     res = await options.callStream(options.route, {
       ...options.request,
       signal: streamGuard.signal,
+      onResponseMeta: meta => {
+        latestMeta = { ...latestMeta, ...meta }
+        options.request.onResponseMeta?.(latestMeta)
+      },
       onTextDelta: streamGuard.handleTextDelta,
     })
   } catch (err) {
     if (streamGuard.isSentinelAborted() && !options.parentSignal.aborted) {
       reportMissingControlToolsAndThrow(
         options.logger,
-        { ...baseDiag, cacheReadTokens: 0, stopReason: 'unknown' },
+        {
+          ...baseDiag,
+          ...responseMetaToDiagnosticFields(latestMeta),
+          cacheReadTokens: 0,
+          stopReason: 'unknown',
+        },
         'sentinel_first_line',
       )
     }
@@ -547,8 +613,11 @@ export async function streamWithToolContractGuard<
   } finally {
     streamGuard.dispose()
   }
+  const mergedMeta =
+    res.responseMeta !== undefined ? { ...latestMeta, ...res.responseMeta } : latestMeta
   const stepDiag = {
     ...baseDiag,
+    ...responseMetaToDiagnosticFields(mergedMeta),
     cacheReadTokens: res.usage.cacheReadTokens ?? 0,
     inputTokens: res.usage.inputTokens,
     stopReason: res.stopReason,
