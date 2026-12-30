@@ -32,10 +32,8 @@ import {
 } from './loopGuards.js'
 import { executeToolBatch } from './loopToolExec.js'
 import {
-  detectMissingControlToolsDegradation,
-  HostLlmError,
-  logSuspiciousZeroToolEventTurn,
-  logToolContractAnomaly,
+  logSuspiciousZeroToolColdCacheTurn,
+  streamWithToolContractGuard,
 } from './toolContractGuard.js'
 import type {
   HostAgentLoopHooks,
@@ -252,6 +250,7 @@ export async function runHostAgentLoop(
 
   const toolSchemaNames = toolSchemas.map(t => t.name)
   const loopGuard = new HostLoopGuard(options.origin)
+  let hadPriorWarmCache = false
   let lastStepHadTools = false
   let lastStopReason: LlmStreamResponse['stopReason'] = 'unknown'
   let breakReason: LoopBreakReason | undefined
@@ -273,55 +272,34 @@ export async function runHostAgentLoop(
     const callOnce = async (): Promise<LlmStreamResponse> => {
       stepText = ''
       stepReasoning = ''
-      const res = await callStream(options.route, {
-        systemPrefix: options.systemPrefix,
-        messages: workingMessages,
-        tools: stepTools,
-        signal: options.signal,
+      return await streamWithToolContractGuard({
+        route: options.route,
+        callStream,
+        parentSignal: options.signal,
         origin: options.origin,
+        step: steps,
+        checkDegradation,
+        sentToolNames: toolSchemaNames,
+        hadPriorWarmCache,
         ...(options.logger !== undefined ? { logger: options.logger } : {}),
-        ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        request: {
+          systemPrefix: options.systemPrefix,
+          messages: workingMessages,
+          tools: stepTools,
+          origin: options.origin,
+          ...(options.logger !== undefined ? { logger: options.logger } : {}),
+          ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          onReasoningDelta: delta => {
+            stepReasoning += delta
+            options.hooks?.onReasoningDelta?.(delta)
+          },
+        },
         onTextDelta: delta => {
           stepText += delta
           options.hooks?.onTextDelta?.(delta)
         },
-        onReasoningDelta: delta => {
-          stepReasoning += delta
-          options.hooks?.onReasoningDelta?.(delta)
-        },
       })
-      if (checkDegradation) {
-        const degradation = detectMissingControlToolsDegradation({
-          sentToolsCount: stepTools.length,
-          step: steps,
-          returnedToolCallsCount: res.toolCalls.length,
-          text: res.text,
-          ...(res.reasoning !== undefined ? { reasoning: res.reasoning } : {}),
-          origin: options.origin,
-          sentToolNames: toolSchemaNames,
-        })
-        if (degradation !== null) {
-          logToolContractAnomaly(options.logger, {
-            providerId: options.route.providerId,
-            model: options.route.model,
-            protocol: options.route.protocol,
-            origin: options.origin,
-            sentToolsCount: stepTools.length,
-            returnedToolCallsCount: res.toolCalls.length,
-            cacheReadTokens: res.usage.cacheReadTokens ?? 0,
-            stopReason: res.stopReason,
-            step: steps,
-            reason: 'upstream_missing_tools',
-            matchedPattern: degradation.pattern,
-          })
-          throw new HostLlmError(
-            `上游网关疑似静默丢弃控制面工具声明（upstream_missing_tools，pattern=${degradation.pattern}，provider=${options.route.providerId}，model=${options.route.model}）`,
-            { retryable: true, code: 'upstream_missing_tools' },
-          )
-        }
-      }
-      return res
     }
     try {
       const response =
@@ -359,6 +337,7 @@ export async function runHostAgentLoop(
 
   const recordStepOutput = (response: LlmStreamResponse, stepReasoning: string): void => {
     accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
+    if ((response.usage.cacheReadTokens ?? 0) > 0) hadPriorWarmCache = true
     lastStopReason = response.stopReason
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
@@ -409,7 +388,7 @@ export async function runHostAgentLoop(
     const { response, stepReasoning } = invoked
 
     recordStepOutput(response, stepReasoning)
-    logSuspiciousZeroToolEventTurn(options.logger, {
+    logSuspiciousZeroToolColdCacheTurn(options.logger, {
       providerId: options.route.providerId,
       model: options.route.model,
       protocol: options.route.protocol,
@@ -417,6 +396,8 @@ export async function runHostAgentLoop(
       sentToolsCount: toolSchemas.length,
       returnedToolCallsCount: response.toolCalls.length,
       cacheReadTokens: response.usage.cacheReadTokens ?? 0,
+      inputTokens: response.usage.inputTokens,
+      ...(hadPriorWarmCache ? { hadPriorWarmCache: true } : {}),
       stopReason: response.stopReason,
       step: steps,
     })

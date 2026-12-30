@@ -40,14 +40,24 @@ export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './ev
 export { HostLlmError, streamHostLlm } from './llmClient.js'
 export type { HostLlmErrorOptions, HostLlmFetch } from './llmClient.js'
 export {
+  MISSING_TOOLS_SENTINEL,
+  SENTINEL_PREFIX_BUFFER_MAX_CHARS,
+  classifySentinelStreamPrefix,
+  createMissingToolsStreamGuard,
   detectMissingControlToolsDegradation,
   formatToolContractDiagnostic,
-  logSuspiciousZeroToolEventTurn,
+  logSuspiciousZeroToolColdCacheTurn,
   logToolContractAnomaly,
+  matchesMissingToolsSentinel,
+  reportMissingControlToolsAndThrow,
+  resolveErrorWireFallback,
+  streamWithToolContractGuard,
 } from './toolContractGuard.js'
 export type {
   MissingToolsDegradationInput,
   MissingToolsDegradationMatch,
+  MissingToolsStreamGuard,
+  SentinelStreamPrefixState,
   ToolContractDiagnostic,
 } from './toolContractGuard.js'
 export { runHostAgentLoop } from './loop.js'
