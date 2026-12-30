@@ -930,6 +930,7 @@ describe('TaskTriggerEngine', () => {
     const store = makeStore()
     const engine = new TaskTriggerEngine({
       store,
+      now: () => new Date('2026-12-30T00:00:00.000Z'),
       getTaskDetail: async () => ({}),
       executeDirectAction: async () => ({ summary: 'ok' }),
       publishWakeEvent: () => undefined,
