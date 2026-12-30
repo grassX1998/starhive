@@ -86,7 +86,7 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   apply(body: AgentConfigApplyBody): Promise<AgentConfigAppliedBody>
   scan(): Promise<ImportScan>
   scanBlobGet(body: AgentConfigScanBlobGetBody): Promise<BlobChunk>
-  modelTest(providerId?: string, protocol?: ModelProtocol): Promise<AgentConfigModelTestResponse>
+  modelTest(providerId?: string, protocol?: ModelProtocol, probeToolContract?: boolean): Promise<AgentConfigModelTestResponse>
   currentRev(): number | null
   currentConfig(): EffectiveAgentConfig | null
   configDirFor(rev: number, engine: EngineName): string
@@ -589,7 +589,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  async function modelTest(providerId?: string, protocol?: ModelProtocol): Promise<AgentConfigModelTestResponse> {
+  async function modelTest(providerId?: string, protocol?: ModelProtocol, probeToolContract?: boolean): Promise<AgentConfigModelTestResponse> {
     await load()
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     return runModelConnectivityTest({
@@ -598,6 +598,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       env: { ...shellProxy, ...process.env },
       ...(providerId !== undefined ? { providerId } : {}),
       ...(protocol !== undefined ? { protocol } : {}),
+      ...(probeToolContract !== undefined ? { probeToolContract } : {}),
       now,
       timeoutMs: modelTestTimeoutMs,
       ...(options.modelTestFetch !== undefined ? { fetchImpl: options.modelTestFetch } : {}),

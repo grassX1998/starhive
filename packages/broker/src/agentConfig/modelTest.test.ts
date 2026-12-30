@@ -214,4 +214,154 @@ describe('runModelConnectivityTest', () => {
     expect(envLeakRes.message).not.toContain('EnvSecret999')
     expect(envLeakRes.message).not.toContain('proxyUser')
   })
+
+  it('probeToolContract=true 覆盖 anthropic-messages 与 openai-chat：强制 1-Tool 探针成功与静默退化纯文本判定', async () => {
+    const capturedProbes: Array<{ url: string; body: Record<string, unknown> }> = []
+    let mode: 'healthy' | 'degraded' = 'healthy'
+
+    const baseUrl = await startServer(({ url, body }) => {
+      const parsed = JSON.parse(body) as Record<string, unknown>
+      if (parsed.tools !== undefined) {
+        capturedProbes.push({ url, body: parsed })
+        if (url === '/v1/messages') {
+          return mode === 'healthy'
+            ? {
+                status: 200,
+                body: JSON.stringify({
+                  id: 'msg_probe',
+                  model: 'claude-3-7-sonnet',
+                  stop_reason: 'tool_use',
+                  content: [{ type: 'tool_use', id: 'tu_1', name: 'ping_tool_contract', input: {} }],
+                }),
+              }
+            : {
+                status: 200,
+                body: JSON.stringify({
+                  id: 'msg_degraded',
+                  model: 'claude-fallback-text',
+                  stop_reason: 'end_turn',
+                  content: [{ type: 'text', text: 'I cannot call tools.' }],
+                }),
+              }
+        }
+        return mode === 'healthy'
+          ? {
+              status: 200,
+              body: JSON.stringify({
+                id: 'chatcmpl_probe',
+                model: 'gpt-4o-mini',
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    message: {
+                      role: 'assistant',
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: 'call_1',
+                          type: 'function',
+                          function: { name: 'ping_tool_contract', arguments: '{}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+            }
+          : {
+              status: 200,
+              body: JSON.stringify({
+                id: 'chatcmpl_degraded',
+                model: 'gpt-text-only',
+                choices: [
+                  {
+                    finish_reason: 'stop',
+                    message: { role: 'assistant', content: 'pong' },
+                  },
+                ],
+              }),
+            }
+      }
+      return { status: 200, body: '{"id":"ping_ok"}' }
+    })
+
+    const cfg = makeEffectiveConfig(baseUrl, {
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl,
+          keySecret: { secretId: 'magpie-key' },
+          protocols: ['anthropic-messages', 'openai-chat'],
+        },
+      ],
+    })
+
+    // 1. 双协议 1-Tool 探针均正常返回 tool_use / tool_calls
+    const healthyRes = await runModelConnectivityTest({
+      config: cfg,
+      secrets: new Map([['magpie-key', 'SECRET-TOKEN']]),
+      probeToolContract: true,
+      now: () => Date.now(),
+      timeoutMs: 5000,
+    })
+    expect(healthyRes.ok).toBe(true)
+    expect(healthyRes.checks).toHaveLength(2)
+    expect(healthyRes.checks?.find(c => c.protocol === 'anthropic-messages')?.toolContract).toMatchObject({
+      ok: true,
+      status: 200,
+      responseModel: 'claude-3-7-sonnet',
+    })
+    expect(healthyRes.checks?.find(c => c.protocol === 'openai-chat')?.toolContract).toMatchObject({
+      ok: true,
+      status: 200,
+      responseModel: 'gpt-4o-mini',
+    })
+
+    // 校验强制 1-Tool 声明与 tool_choice
+    const antProbe = capturedProbes.find(p => p.url === '/v1/messages')?.body
+    expect(antProbe?.tool_choice).toEqual({ type: 'tool', name: 'ping_tool_contract' })
+    expect(antProbe?.tools).toEqual([
+      expect.objectContaining({
+        name: 'ping_tool_contract',
+        input_schema: { type: 'object', properties: {} },
+      }),
+    ])
+    const oaiProbe = capturedProbes.find(p => p.url === '/v1/chat/completions')?.body
+    expect(oaiProbe?.tool_choice).toEqual({
+      type: 'function',
+      function: { name: 'ping_tool_contract' },
+    })
+    expect(oaiProbe?.tools).toEqual([
+      expect.objectContaining({
+        type: 'function',
+        function: expect.objectContaining({
+          name: 'ping_tool_contract',
+          parameters: { type: 'object', properties: {} },
+        }),
+      }),
+    ])
+
+    // 2. 上游网关静默丢弃 tools 退化为纯文本 end_turn / stop 时准确判败
+    mode = 'degraded'
+    const degradedRes = await runModelConnectivityTest({
+      config: cfg,
+      secrets: new Map([['magpie-key', 'SECRET-TOKEN']]),
+      probeToolContract: true,
+      now: () => Date.now(),
+      timeoutMs: 5000,
+    })
+    expect(degradedRes.ok).toBe(false)
+    expect(degradedRes.kind).toBe('engine')
+    const antFail = degradedRes.checks?.find(c => c.protocol === 'anthropic-messages')
+    expect(antFail?.ok).toBe(false)
+    expect(antFail?.toolContract?.ok).toBe(false)
+    expect(antFail?.toolContract?.responseModel).toBe('claude-fallback-text')
+    expect(antFail?.message).toContain('stop_reason=end_turn')
+    const oaiFail = degradedRes.checks?.find(c => c.protocol === 'openai-chat')
+    expect(oaiFail?.ok).toBe(false)
+    expect(oaiFail?.toolContract?.ok).toBe(false)
+    expect(oaiFail?.toolContract?.responseModel).toBe('gpt-text-only')
+    expect(oaiFail?.message).toContain('finish_reason=stop')
+  })
 })

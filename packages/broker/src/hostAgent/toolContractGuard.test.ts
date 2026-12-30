@@ -20,6 +20,7 @@ import {
   detectMissingControlToolsDegradation,
   resolveErrorWireFallback,
 } from './toolContractGuard.js'
+import { ToolContractRouteHealthTracker } from './toolContractHealth.js'
 import { isRetryableHostTurnError } from './turnRetry.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -494,9 +495,19 @@ describe('Priority 0 流式快断、step>=2 重试与全 origin 冷缓存诊断'
     },
   )
 
-  it('streamHostLlm 在 HTTP 异常路径输出结构化工具契约诊断日志', async () => {
+  it('streamHostLlm 在 HTTP 异常路径输出结构化工具契约诊断日志（含 clientRequestId 与脱敏白名单响应头）', async () => {
     const { logger, warns } = createSpyLogger()
-    const fakeFetch = vi.fn(async () => new Response('bad gateway', { status: 502 }))
+    const fakeFetch = vi.fn(
+      async () =>
+        new Response('bad gateway', {
+          status: 502,
+          headers: {
+            'x-request-id': 'gw-err-502',
+            'x-gateway-node': 'edge-3',
+            authorization: 'Bearer never-log',
+          },
+        }),
+    )
 
     await expect(
       streamHostLlm(
@@ -506,21 +517,156 @@ describe('Priority 0 流式快断、step>=2 重试与全 origin 冷缓存诊断'
           messages: [{ role: 'user', content: 'hi' }],
           tools: [{ name: 'list_tasks', description: 'list', inputSchema: { type: 'object' } }],
           origin: 'event',
+          clientRequestId: 'sh_err_req_1',
           logger,
         },
         fakeFetch as unknown as typeof fetch,
       ),
     ).rejects.toThrow('HTTP 502')
 
-    expect(
-      warns.some(
-        msg =>
-          msg.includes('"reason":"llm_stream_error"') &&
-          msg.includes('"providerId":"magpie"') &&
-          msg.includes('"protocol":"anthropic-messages"') &&
-          msg.includes('"sentToolsCount":1'),
-      ),
-    ).toBe(true)
+    const errLog = warns.find(msg => msg.includes('"reason":"llm_stream_error"'))
+    expect(errLog).toBeDefined()
+    expect(errLog).toContain('"providerId":"magpie"')
+    expect(errLog).toContain('"protocol":"anthropic-messages"')
+    expect(errLog).toContain('"sentToolsCount":1')
+    expect(errLog).toContain('"clientRequestId":"sh_err_req_1"')
+    expect(errLog).toContain('"x-request-id":"gw-err-502"')
+    expect(errLog).toContain('"x-gateway-node":"edge-3"')
+    expect(errLog).not.toContain('never-log')
+  })
+
+  it('upstream_missing_tools 触发重试时强制破 Keep-Alive 新连接、轮换 clientRequestId，末次重试启用 omitToolCacheControl 逃生', async () => {
+    const { logger, warns } = createSpyLogger()
+    const seenRequests: Array<{
+      clientRequestId?: string
+      forceFreshConnection?: boolean
+      omitToolCacheControl?: boolean
+    }> = []
+    const tools: HostToolDefinition[] = [
+      {
+        name: 'list_tasks',
+        description: 'list tasks',
+        inputSchema: { type: 'object' },
+        allowInEventTurn: true,
+        resultKind: 'snapshot',
+        execute: async () => ({ text: '[]' }),
+      },
+    ]
+
+    const result = await runHostAgentLoop({
+      hostId: DEVICE_HOST_ID,
+      scope: SCOPE,
+      origin: 'user',
+      route: ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '查看所有任务' }],
+      tools,
+      signal: new AbortController().signal,
+      logger,
+      streamImpl: async (_route, req) => {
+        const attemptIdx = seenRequests.length
+        seenRequests.push({
+          ...(req.clientRequestId !== undefined ? { clientRequestId: req.clientRequestId } : {}),
+          ...(req.forceFreshConnection !== undefined
+            ? { forceFreshConnection: req.forceFreshConnection }
+            : {}),
+          ...(req.omitToolCacheControl !== undefined
+            ? { omitToolCacheControl: req.omitToolCacheControl }
+            : {}),
+        })
+        if (attemptIdx < 2) {
+          req.onResponseMeta?.({
+            responseModel: `upstream-bad-ch-${attemptIdx}`,
+            responseId: `resp_bad_${attemptIdx}`,
+            diagnosticHeaders: { 'x-request-id': `gw_bad_${attemptIdx}` },
+          })
+          req.onTextDelta?.(`${MISSING_TOOLS_SENTINEL}\nno tools`)
+          if (req.signal?.aborted) {
+            const abortErr = new Error('aborted by sentinel')
+            abortErr.name = 'AbortError'
+            throw abortErr
+          }
+        }
+        if (attemptIdx === 2) {
+          return {
+            text: '',
+            toolCalls: [{ callId: 'c1', name: 'list_tasks', input: {}, rawInputJson: '{}' }],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 200, outputTokens: 12, cacheReadTokens: 0 },
+            responseMeta: { responseModel: 'upstream-good-ch', responseId: 'resp_good_2' },
+          }
+        }
+        return {
+          text: '已查到任务列表为空。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 260, outputTokens: 15, cacheReadTokens: 200 },
+        }
+      },
+      retry: {
+        delaysMs: [5, 10],
+        isRetryable: isRetryableHostTurnError,
+        sleep: instantSleep,
+      },
+    })
+
+    expect(result.text).toBe('已查到任务列表为空。')
+    // 尝试 0（原始）-> 重试 1（forceFreshConnection）-> 末次重试 2（forceFreshConnection + omitToolCacheControl）-> step 2 总结
+    expect(seenRequests.length).toBeGreaterThanOrEqual(3)
+    expect(seenRequests[0]?.clientRequestId).toMatch(/^sh_[0-9a-f]{12}$/)
+    expect(seenRequests[0]?.forceFreshConnection).toBeUndefined()
+    expect(seenRequests[0]?.omitToolCacheControl).toBeUndefined()
+
+    expect(seenRequests[1]?.clientRequestId).toMatch(/^sh_[0-9a-f]{12}$/)
+    expect(seenRequests[1]?.clientRequestId).not.toBe(seenRequests[0]?.clientRequestId)
+    expect(seenRequests[1]?.forceFreshConnection).toBe(true)
+    expect(seenRequests[1]?.omitToolCacheControl).toBeUndefined()
+
+    expect(seenRequests[2]?.clientRequestId).toMatch(/^sh_[0-9a-f]{12}$/)
+    expect(seenRequests[2]?.clientRequestId).not.toBe(seenRequests[1]?.clientRequestId)
+    expect(seenRequests[2]?.forceFreshConnection).toBe(true)
+    expect(seenRequests[2]?.omitToolCacheControl).toBe(true)
+
+    // 确认流式快断同样贯通了 responseModel / responseId / diagnosticHeaders / retryAttempt
+    const firstDiag = warns.find(m => m.includes('"responseModel":"upstream-bad-ch-0"'))
+    const secondDiag = warns.find(m => m.includes('"responseModel":"upstream-bad-ch-1"'))
+    expect(firstDiag).toContain('"responseId":"resp_bad_0"')
+    expect(firstDiag).toContain('"x-request-id":"gw_bad_0"')
+    expect(secondDiag).toContain('"retryAttempt":1')
+  })
+
+  it('ToolContractRouteHealthTracker 按 (providerId, model) 维护滑动窗口并在带工具响应恢复时清零退化态', () => {
+    const tracker = new ToolContractRouteHealthTracker({ windowMs: 10_000 })
+    const routeA = { providerId: 'magpie', model: 'group/main' }
+    const routeB = { providerId: 'magpie', model: 'group/fast' }
+
+    const s1 = tracker.recordDegraded(routeA, 1_000, {
+      responseModel: 'claude-relay-a',
+      diagnosticHeaders: { 'x-request-id': 'gw-req-1' },
+    })
+    expect(s1).toMatchObject({
+      degraded: true,
+      missingToolsCount: 1,
+      consecutiveDegradedCount: 1,
+      lastResponseModel: 'claude-relay-a',
+      lastRequestId: 'gw-req-1',
+    })
+    expect(tracker.getSnapshot(routeB, 1_000).degraded).toBe(false)
+
+    const s2 = tracker.recordDegraded(routeA, 5_000, { responseId: 'msg_2' })
+    expect(s2.missingToolsCount).toBe(2)
+    expect(s2.consecutiveDegradedCount).toBe(2)
+    expect(s2.lastRequestId).toBe('msg_2')
+
+    // 滑动窗口过期裁剪：t=12_000 时 t=1_000 过期，仅保留 t=5_000
+    expect(tracker.getSnapshot(routeA, 12_000).missingToolsCount).toBe(1)
+
+    // 恢复正常带工具响应后自动清零退化态
+    const recovered = tracker.recordHealthy(routeA, 13_000, { hadToolCalls: true })
+    expect(recovered.degraded).toBe(false)
+    expect(recovered.missingToolsCount).toBe(0)
+    expect(recovered.consecutiveDegradedCount).toBe(0)
+    expect(recovered.lastHealthyAt).toBeDefined()
   })
 })
 
@@ -545,6 +691,11 @@ describe('HostAgentManager 重试耗尽落盘与 wireJournal 防污染', () => {
         toolCalls: [],
         stopReason: 'end_turn',
         usage: { inputTokens: 100, outputTokens: 30, cacheReadTokens: 0 },
+        responseMeta: {
+          responseModel: 'relay-broken-model',
+          responseId: `resp_broken_${calls}`,
+          diagnosticHeaders: { 'x-request-id': `gw_broken_${calls}` },
+        },
       }
     }
 
@@ -587,6 +738,12 @@ describe('HostAgentManager 重试耗尽落盘与 wireJournal 防污染', () => {
     expect(lastEntry?.kind).toBe('error')
     if (lastEntry?.kind === 'error') {
       expect(lastEntry.message).toContain('upstream_missing_tools')
+      expect(lastEntry.message).toContain('providerId=magpie')
+      expect(lastEntry.message).toContain('model=group/bot-agent')
+      expect(lastEntry.message).toContain('responseModel=relay-broken-model')
+      expect(lastEntry.message).toContain('requestId=gw_broken_3')
+      expect(lastEntry.message).toContain('recentDegradedCount=3')
+      expect(lastEntry.message).toContain('并非 Starhive 本地未挂载控制面工具')
     }
 
     const hostDir = join(dir, 'state', 'host-agents', hostDirNameForId(DEVICE_HOST_ID))

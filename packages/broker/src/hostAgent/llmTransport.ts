@@ -13,17 +13,76 @@ import type { StreamAbortGuard } from './sseStream.js'
 import type { LlmStreamRequest } from './types.js'
 
 const MAX_ERROR_BODY_BYTES = 64 * 1024
+const MAX_DIAGNOSTIC_HEADER_VALUE_CHARS = 128
+
+const DIAGNOSTIC_HEADER_EXACT = new Set([
+  'x-request-id',
+  'request-id',
+  'anthropic-request-id',
+  'cf-ray',
+  'via',
+])
+
+const DIAGNOSTIC_HEADER_PREFIXES: readonly string[] = [
+  'x-upstream-',
+  'x-provider-',
+  'x-channel-',
+  'x-gateway-',
+]
+
+/** 纵深防御：即使命中白名单前缀，只要头名包含敏感词片段也一律剔除。 */
+const SENSITIVE_HEADER_NAME_PATTERN =
+  /(?:auth|api[-_]?key|secret|token|cookie|credential|password|passwd|session)/i
 
 export interface HostLlmHttpResponse {
   ok: boolean
   status: number
   body: ReadableStream<Uint8Array> | null
+  diagnosticHeaders?: Readonly<Record<string, string>>
   text: () => Promise<string>
   dispose: () => void
 }
 
 export function redactHostLlmMessage(message: string, secrets: readonly string[]): string {
   return redactUrlCredentials(redact(sanitizeMessage(message), secrets))
+}
+
+function isAllowedDiagnosticHeader(name: string): boolean {
+  if (SENSITIVE_HEADER_NAME_PATTERN.test(name)) return false
+  if (DIAGNOSTIC_HEADER_EXACT.has(name)) return true
+  return DIAGNOSTIC_HEADER_PREFIXES.some(prefix => name.startsWith(prefix))
+}
+
+function sanitizeDiagnosticHeaderValue(raw: string, secrets: readonly string[]): string | undefined {
+  const cleaned = redactHostLlmMessage(raw, secrets)
+  if (cleaned.length === 0) return undefined
+  return cleaned.length > MAX_DIAGNOSTIC_HEADER_VALUE_CHARS
+    ? cleaned.slice(0, MAX_DIAGNOSTIC_HEADER_VALUE_CHARS)
+    : cleaned
+}
+
+/** 仅按严格白名单提取并脱敏非敏感上游诊断响应头，单值截断 <= 128 字符。 */
+export function extractDiagnosticHeaders(
+  rawHeaders: Headers | IncomingMessage['headers'] | undefined,
+  secrets: readonly string[],
+): Readonly<Record<string, string>> | undefined {
+  if (rawHeaders === undefined) return undefined
+  const out: Record<string, string> = {}
+  const recordEntry = (rawKey: string, rawVal: string | string[] | undefined): void => {
+    const key = rawKey.trim().toLowerCase()
+    if (!isAllowedDiagnosticHeader(key)) return
+    const joined = Array.isArray(rawVal) ? rawVal.join(', ') : (rawVal ?? '')
+    const safe = sanitizeDiagnosticHeaderValue(joined, secrets)
+    if (safe !== undefined) out[key] = safe
+  }
+  if (typeof (rawHeaders as Headers).forEach === 'function') {
+    ;(rawHeaders as Headers).forEach((value, key) => recordEntry(key, value))
+  } else {
+    for (const [key, value] of Object.entries(rawHeaders as IncomingMessage['headers'])) {
+      recordEntry(key, value)
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export async function openHostLlmStreamResponse(
@@ -34,21 +93,31 @@ export async function openHostLlmStreamResponse(
   fetchImpl: typeof fetch | undefined,
   guard: StreamAbortGuard,
   timeoutMs: number,
+  secrets: readonly string[] = [],
 ): Promise<HostLlmHttpResponse> {
+  const clientRequestId = req.clientRequestId?.trim()
+  const requestHeaders: Record<string, string> = {
+    ...headers,
+    ...(clientRequestId !== undefined && clientRequestId.length > 0
+      ? { 'x-client-request-id': clientRequestId }
+      : {}),
+  }
   if (fetchImpl !== undefined) {
     const res = await guard.race(
       fetchImpl(route.endpointUrl, {
         method: 'POST',
-        headers,
+        headers: requestHeaders,
         body,
         redirect: 'error',
         signal: guard.signal,
       }),
     )
+    const diagnosticHeaders = extractDiagnosticHeaders(res.headers, secrets)
     return {
       ok: res.ok,
       status: res.status,
       body: res.body,
+      ...(diagnosticHeaders !== undefined ? { diagnosticHeaders } : {}),
       text: () => res.text(),
       dispose: () => undefined,
     }
@@ -56,10 +125,12 @@ export async function openHostLlmStreamResponse(
   return guard.race(
     postHostLlmStream({
       route,
-      headers,
+      headers: requestHeaders,
       body,
       signal: guard.signal,
       timeoutMs,
+      secrets,
+      ...(req.forceFreshConnection === true ? { forceFreshConnection: true } : {}),
       ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
     }),
   )
@@ -105,9 +176,11 @@ function wrapIncomingResponse(
   res: IncomingMessage,
   signal: AbortSignal,
   cleanupSockets: () => void,
+  secrets: readonly string[],
 ): HostLlmHttpResponse {
   const status = res.statusCode ?? 0
   const ok = status >= 200 && status < 300
+  const diagnosticHeaders = extractDiagnosticHeaders(res.headers, secrets)
   let disposed = false
   const onAbort = (): void => {
     dispose()
@@ -130,6 +203,7 @@ function wrapIncomingResponse(
       ok: false,
       status,
       body: null,
+      ...(diagnosticHeaders !== undefined ? { diagnosticHeaders } : {}),
       text: async () => {
         try {
           return await readLimitedResponseText(res, MAX_ERROR_BODY_BYTES)
@@ -146,6 +220,7 @@ function wrapIncomingResponse(
     ok: true,
     status,
     body: webBody,
+    ...(diagnosticHeaders !== undefined ? { diagnosticHeaders } : {}),
     text: async () => '',
     dispose,
   }
@@ -178,9 +253,11 @@ async function postHostLlmStream(input: {
   body: string
   signal: AbortSignal
   timeoutMs: number
+  secrets: readonly string[]
+  forceFreshConnection?: boolean
   proxyEnv?: Readonly<Record<string, string | undefined>>
 }): Promise<HostLlmHttpResponse> {
-  const { route, headers, body, signal, timeoutMs, proxyEnv } = input
+  const { route, headers, body, signal, timeoutMs, secrets, forceFreshConnection, proxyEnv } = input
   if (signal.aborted) {
     throw new Error('request aborted')
   }
@@ -199,6 +276,11 @@ async function postHostLlmStream(input: {
 
   const proxyUrl = proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl
   const contentLength = Buffer.byteLength(body)
+  const wireHeaders: Record<string, string | number> = {
+    ...headers,
+    'content-length': contentLength,
+    ...(forceFreshConnection === true ? { connection: 'close' } : {}),
+  }
 
   let rawSocket: Duplex | null = null
   let tlsSocket: TLSSocket | null = null
@@ -258,7 +340,7 @@ async function postHostLlmStream(input: {
         return
       }
       settled = true
-      resolvePromise(wrapIncomingResponse(res, signal, cleanupSockets))
+      resolvePromise(wrapIncomingResponse(res, signal, cleanupSockets, secrets))
     }
 
     if (rawSocket !== null) {
@@ -269,7 +351,7 @@ async function postHostLlmStream(input: {
           port: targetPort,
           path: `${parsed.pathname}${parsed.search}`,
           method: 'POST',
-          headers: { ...headers, Host: parsed.host, 'content-length': contentLength },
+          headers: { ...wireHeaders, Host: parsed.host },
           createConnection: () => (tlsSocket ?? rawSocket) as never,
         },
         onResponse,
@@ -286,10 +368,10 @@ async function postHostLlmStream(input: {
           port: proxyPort,
           path: route.endpointUrl,
           method: 'POST',
+          ...(forceFreshConnection === true ? { agent: false } : {}),
           headers: {
-            ...headers,
+            ...wireHeaders,
             Host: parsed.host,
-            'content-length': contentLength,
             ...(proxyAuth !== undefined ? { 'Proxy-Authorization': proxyAuth } : {}),
           },
         },
@@ -301,7 +383,8 @@ async function postHostLlmStream(input: {
         parsed,
         {
           method: 'POST',
-          headers: { ...headers, 'content-length': contentLength },
+          ...(forceFreshConnection === true ? { agent: false } : {}),
+          headers: wireHeaders,
         },
         onResponse,
       )

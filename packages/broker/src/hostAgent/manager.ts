@@ -39,6 +39,7 @@ import { matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge } from './toolsBotUi.js'; import { createHostIdeasBridge } from './toolsIdeas.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
+import { ToolContractRouteHealthTracker } from './toolContractHealth.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggerCopyApplied, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'; import { isActiveTriggerStatus, triggerInvolvesChatId } from './triggerStore.js'
@@ -100,7 +101,7 @@ export class HostAgentManager {
   private readonly turnLocks = new KeyedLock()
   private readonly turnStates = new Map<string, HostAgentTurnState>()
   private readonly activeAborts = new Map<string, AbortController>(); private readonly decisionGuard = new InFlightDecisionEventGuard()
-  private readonly retryCancels = new HostTurnRetryCancels()
+  private readonly retryCancels = new HostTurnRetryCancels(); private readonly toolContractHealth = new ToolContractRouteHealthTracker()
   private readonly failedTurns: FailedHostTurnStore
   private readonly pendingSeqs = new HostPendingSeqs()
   private readonly eventAutonomyBudget: EventAutonomyBudgetTracker
@@ -576,7 +577,7 @@ export class HostAgentManager {
             clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
             recordFailedTurn: (id, record) => this.failedTurns.write(id, record),
             clearFailedTurn: id => this.failedTurns.clear(id),
-            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid), logger: this.logger,
+            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid), toolContractHealth: this.toolContractHealth, logger: this.logger,
           },
           {
             hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, payloadText, currentSeq: input.currentSeq,

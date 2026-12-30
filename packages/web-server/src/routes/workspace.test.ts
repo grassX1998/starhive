@@ -166,7 +166,14 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       ok: true,
       latencyMs: 85,
       checks: [
-        { protocol: 'anthropic-messages', model: 'group/main', ok: true, status: 200, latencyMs: 70 },
+        {
+          protocol: 'anthropic-messages',
+          model: 'group/main',
+          ok: true,
+          status: 200,
+          latencyMs: 70,
+          toolContract: { ok: true, status: 200, latencyMs: 35, responseModel: 'claude-3-7-sonnet' },
+        },
         { protocol: 'openai-responses', model: 'codex/gpt-6.2-sol', ok: true, status: 200, latencyMs: 85 },
       ],
     }))
@@ -230,16 +237,28 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
         'content-type': 'application/json',
         'x-starhive-features': 'agentConfig.v6',
       },
-      body: JSON.stringify({ deviceId: 'dev-mac', providerId: 'magpie', protocol: 'openai-responses' }),
+      body: JSON.stringify({
+        deviceId: 'dev-mac',
+        providerId: 'magpie',
+        protocol: 'openai-responses',
+        probeToolContract: true,
+      }),
     })
     expect(res.status).toBe(200)
-    const payload = (await res.json()) as { ok: boolean; checks?: unknown[] }
+    const payload = (await res.json()) as {
+      ok: boolean
+      checks?: Array<{ protocol: string; toolContract?: { ok: boolean; responseModel?: string } }>
+    }
     expect(payload.ok).toBe(true)
     expect(payload.checks).toHaveLength(2)
+    expect(payload.checks?.[0]?.toolContract).toMatchObject({
+      ok: true,
+      responseModel: 'claude-3-7-sonnet',
+    })
     expect(requestMock).toHaveBeenCalledWith(
       'dev-mac',
       'agentConfig.modelTest',
-      { providerId: 'magpie', protocol: 'openai-responses' },
+      { providerId: 'magpie', protocol: 'openai-responses', probeToolContract: true },
       30_000,
     )
   })
