@@ -7,7 +7,6 @@ import {
   decodeTerminalFrame,
   encodeTerminalFrame,
   formatFeatureHeader,
-  isBrokerFeature,
   parseBrokerFrame,
   parseBrokerResponse,
   parseFeatureHeader,
@@ -34,15 +33,24 @@ import {
   pendingKey,
   rawToBuffer,
   serializeBoundedRequestFrame,
-  type PendingRequest,
   type WsHeartbeatHandle,
 } from '../shared/wsFrame.js'
 import { REVOKE_PROOF_HEADER } from '../workspace/tls.js'
 import {
+  DEFAULT_PEER_INFO_RETRY_DELAYS_MS,
+  applyRefreshedPeerInfo,
+  clearLinkInfoRefreshTimer,
+  createInitialPeerLink,
   createPeerHttpsAgent,
   defaultResolveEndpoint,
   fetchPeerInfo,
+  isLinkInfoRefreshed,
+  mergeDirectoryIntoLink,
+  rejectPendingPeerRequests,
+  schedulePeerInfoRetry,
   summaryFromEntry,
+  teardownPeerLink,
+  type PeerLink,
 } from './peerPoolTransport.js'
 import { PeerPoolEventHub, type PeerPoolEventListener } from './peerPoolEvents.js'
 
@@ -93,27 +101,9 @@ export interface MtlsPeerPoolOptions {
   stableConnectionMs?: number
   /** Peer WebSocket ping/pong 探活间隔（毫秒），默认 25_000；<=0 禁用。 */
   pingIntervalMs?: number
+  /** `/peer/info` 刷新失败时的受限退避重试间隔序列（毫秒），默认 `[2000, 5000, 15000]`。 */
+  peerInfoRetryDelaysMs?: readonly number[]
   logger?: Logger
-}
-
-interface PeerLink {
-  deviceId: string
-  host: string
-  port: number
-  ws: WebSocket | null
-  connected: boolean
-  openedAtMs: number
-  gen: number
-  features: Set<BrokerFeature>
-  caps: Set<DeviceCap>
-  summary: DeviceSummary
-  pending: Map<string, PendingRequest>
-  reqSeq: number
-  reconnectTimer: NodeJS.Timeout | null
-  reconnectDelay: number
-  stopHeartbeat: (() => void) | null
-  closing: boolean
-  verifyingRevokeProof: boolean
 }
 
 /**
@@ -134,6 +124,7 @@ export class MtlsPeerPool {
   private readonly reconnectMaxMs: number
   private readonly stableConnectionMs: number
   private readonly pingIntervalMs: number
+  private readonly peerInfoRetryDelaysMs: readonly number[]
   private readonly logger: Logger
   private readonly links = new Map<string, PeerLink>()
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
@@ -156,6 +147,7 @@ export class MtlsPeerPool {
     this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000
     this.stableConnectionMs = options.stableConnectionMs ?? 5_000
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PEER_PING_INTERVAL_MS
+    this.peerInfoRetryDelaysMs = options.peerInfoRetryDelaysMs ?? DEFAULT_PEER_INFO_RETRY_DELAYS_MS
     this.logger = options.logger ?? silentLogger
   }
   addEventListener(listener: PeerPoolEventListener): () => void { return this.eventHub.add(listener) }
@@ -185,8 +177,8 @@ export class MtlsPeerPool {
       nextIds.add(entry.deviceId)
       this.directoryEntries.set(entry.deviceId, entry)
       const existing = this.links.get(entry.deviceId)
-      if (existing !== undefined && existing.summary.hostname !== entry.hostname) {
-        existing.summary = { ...existing.summary, hostname: entry.hostname }
+      if (existing !== undefined) {
+        mergeDirectoryIntoLink(existing, entry)
       }
       if (this.active) this.ensureLink(entry)
     }
@@ -218,8 +210,30 @@ export class MtlsPeerPool {
     return link.connected
   }
 
-  isOnline(deviceId: string): boolean {
-    return this.links.get(deviceId)?.connected === true
+  isOnline(deviceId: string): boolean { return this.links.get(deviceId)?.connected === true }
+
+  /** 判断指定远端节点当前活跃连接是否已完成 `/peer/info` 实时版本刷新。 */
+  isInfoRefreshed(deviceId: string): boolean { return isLinkInfoRefreshed(this.links.get(deviceId)) }
+
+  /** 仅返回当前连接已完成 `/peer/info` 实时刷新的在线远端节点摘要（阻断陈旧 NS4 版本误入自动更新评估）。 */
+  listRefreshedOnlineSummaries(): DeviceSummary[] {
+    const result: DeviceSummary[] = []
+    for (const link of this.links.values()) {
+      if (!isLinkInfoRefreshed(link) || this.isRevoked(link.deviceId)) continue
+      result.push({ ...link.summary, status: 'online', linkMode: 'direct' })
+    }
+    return result
+  }
+
+  /** 手动触发指定已建连远端节点的 `/peer/info` 刷新。 */
+  triggerRefreshPeerInfo(deviceId: string): void {
+    if (this.closed) return
+    const link = this.links.get(deviceId)
+    if (link === undefined || !link.connected || link.closing) return
+    const tls = this.getTls()
+    if (tls === null) return
+    clearLinkInfoRefreshTimer(link)
+    void this.refreshPeerInfo(link, tls, link.gen, 0)
   }
 
   hasCap(deviceId: string, cap: DeviceCap): boolean {
@@ -383,25 +397,7 @@ export class MtlsPeerPool {
       this.teardownLink(existing)
       this.links.delete(entry.deviceId)
     }
-    const link: PeerLink = {
-      deviceId: entry.deviceId,
-      host: endpoint.host,
-      port: endpoint.port,
-      ws: null,
-      connected: false,
-      openedAtMs: 0,
-      gen: 0,
-      features: new Set(entry.features.filter(isBrokerFeature)),
-      caps: new Set(entry.caps),
-      summary: summaryFromEntry(entry, false),
-      pending: new Map(),
-      reqSeq: 0,
-      reconnectTimer: null,
-      reconnectDelay: this.reconnectMinMs,
-      stopHeartbeat: null,
-      closing: false,
-      verifyingRevokeProof: false,
-    }
+    const link = createInitialPeerLink(entry, endpoint, this.reconnectMinMs)
     this.links.set(entry.deviceId, link)
     this.connectLink(link)
   }
@@ -447,6 +443,7 @@ export class MtlsPeerPool {
         this.logger.warn(`terminating unresponsive peer link ${link.deviceId}`)
       })
       link.stopHeartbeat = heartbeat.stop
+      clearLinkInfoRefreshTimer(link)
       link.connected = true
       link.openedAtMs = Date.now()
       const expectedGen = ++this.genSeq
@@ -456,7 +453,7 @@ export class MtlsPeerPool {
       this.callbacks.onPeerConnected?.(link.deviceId)
       this.eventHub.emit('onDeviceChanged', link.summary)
       this.eventHub.emit('onPeerConnected', link.deviceId)
-      void this.refreshPeerInfo(link, tls, expectedGen)
+      void this.refreshPeerInfo(link, tls, expectedGen, 0)
     })
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
@@ -509,14 +506,12 @@ export class MtlsPeerPool {
       if (link.ws !== ws) return
       link.stopHeartbeat = null
       link.ws = null
+      clearLinkInfoRefreshTimer(link)
       const wasConnected = link.connected
       const oldGen = link.gen
       link.connected = false
-      for (const pending of link.pending.values()) {
-        clearTimeout(pending.timer)
-        pending.reject(new BrokerRequestError('BROKER_DISCONNECTED', `peer ${link.deviceId} disconnected`))
-      }
-      link.pending.clear()
+      link.infoRefreshedGen = 0
+      rejectPendingPeerRequests(link, `peer ${link.deviceId} disconnected`)
       if (wasConnected) {
         const livedMs = link.openedAtMs > 0 ? Date.now() - link.openedAtMs : 0
         if (livedMs >= this.stableConnectionMs) {
@@ -552,24 +547,36 @@ export class MtlsPeerPool {
     })
   }
 
-  private async refreshPeerInfo(link: PeerLink, tls: DeviceTlsMaterial, expectedGen: number = link.gen): Promise<void> {
+  private async refreshPeerInfo(
+    link: PeerLink,
+    tls: DeviceTlsMaterial,
+    expectedGen: number = link.gen,
+    attempt = 0,
+  ): Promise<void> {
+    if (this.closed || !link.connected || link.closing || link.gen !== expectedGen) return
     const agent = createPeerHttpsAgent(link.deviceId, tls, this.verifyServerCert)
     try {
       const info = await fetchPeerInfo(link.host, link.port, agent)
-      if (this.closed || !link.connected || link.closing || link.gen !== expectedGen || info.device === undefined) return
-      link.caps = new Set(info.device.caps ?? [])
-      const dirHostname = this.directoryEntries.get(link.deviceId)?.hostname
-      link.summary = {
-        ...info.device,
-        ...(dirHostname !== undefined ? { hostname: dirHostname } : {}),
-        status: 'online',
-        linkMode: 'direct',
-      }
+      if (this.closed || !link.connected || link.closing || link.gen !== expectedGen) return
+      if (info.device === undefined) throw new Error('missing device payload in /peer/info')
+      applyRefreshedPeerInfo({
+        link, device: info.device, expectedGen,
+        dirEntry: this.directoryEntries.get(link.deviceId),
+        logThrottler: this.logThrottler, logger: this.logger,
+      })
       this.callbacks.onDeviceChanged(link.summary)
       this.callbacks.onPeerInfoRefreshed?.(link.summary)
       this.eventHub.emit('onDeviceChanged', link.summary)
     } catch (error) {
-      this.logger.debug(`peer /peer/info refresh failed for ${link.deviceId}: ${String(error)}`)
+      if (this.closed || !link.connected || link.closing || link.gen !== expectedGen) return
+      schedulePeerInfoRetry({
+        link, expectedGen, attempt, error, retryDelaysMs: this.peerInfoRetryDelaysMs,
+        logThrottler: this.logThrottler, logger: this.logger,
+        onRetry: nextAttempt => {
+          if (this.closed || !link.connected || link.closing || link.gen !== expectedGen) return
+          void this.refreshPeerInfo(link, this.getTls() ?? tls, expectedGen, nextAttempt)
+        },
+      })
     } finally {
       agent.destroy()
     }
@@ -627,20 +634,5 @@ export class MtlsPeerPool {
     }
   }
 
-  private teardownLink(link: PeerLink): void {
-    link.closing = true
-    link.stopHeartbeat?.()
-    link.stopHeartbeat = null
-    if (link.reconnectTimer !== null) { clearTimeout(link.reconnectTimer); link.reconnectTimer = null }
-    for (const pending of link.pending.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool closing'))
-    }
-    link.pending.clear()
-    if (link.ws !== null) {
-      try { link.ws.close(1000, 'peer_pool_close'); link.ws.terminate() } catch { /* ignore */ }
-      link.ws = null
-    }
-    link.connected = false
-  }
+  private teardownLink(link: PeerLink): void { teardownPeerLink(link) }
 }

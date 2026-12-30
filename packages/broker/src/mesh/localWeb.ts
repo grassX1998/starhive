@@ -299,8 +299,9 @@ export class LocalWebService implements WebConfigController {
   createAutoUpdateTransport(): PeerAutoUpdateTransport {
     return {
       listRemoteOnlineSummaries: () =>
-        this.router
-          .listSummaries()
+        this.pool
+          .listRefreshedOnlineSummaries()
+          .map(s => this.router.enrichSummary(s))
           .filter(s => s.deviceId !== this.options.selfDeviceId && s.status === 'online'),
       dispatchDirectUpdate: (deviceId, body) =>
         this.router.request(deviceId, 'broker.directUpdate', body),

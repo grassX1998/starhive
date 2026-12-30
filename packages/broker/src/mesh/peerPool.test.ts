@@ -1776,4 +1776,247 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     const close1002Warns = poolWarns.filter(m => m.includes('closed abnormally (code=1002'))
     expect(close1002Warns).toHaveLength(1)
   })
+
+  it('gates listRefreshedOnlineSummaries per connection gen, syncs directory version only while unrefreshed, and warns on mismatch or regression', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-gate-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('gate-self')
+    const peerAId = generateDeviceIdentity('gate-peer-a')
+    const peerBId = generateDeviceIdentity('gate-peer-b')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerATls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer-a'), identity: peerAId, persistKey: false })
+    const peerBTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer-b'), identity: peerBId, persistKey: false })
+
+    let releasePeerBInfo: (() => void) | null = null
+    const peerBGate = new Promise<void>(resolve => { releasePeerBInfo = resolve })
+    let peerBLiveVersion = '0.198.5'
+
+    const startMockPeer = async (
+      peerIdentity: { deviceId: string },
+      tls: { keyPem: string; certPem: string },
+      getVersion: () => Promise<string>,
+    ): Promise<number> => {
+      const server = createHttpsServer(
+        { key: tls.keyPem, cert: tls.certPem, requestCert: true, rejectUnauthorized: false },
+        async (req, res) => {
+          if (req.url === '/peer/info') {
+            const version = await getVersion()
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              device: {
+                deviceId: peerIdentity.deviceId,
+                hostname: peerIdentity.deviceId,
+                os: 'linux',
+                arch: 'x64',
+                version,
+                status: 'online',
+                lastSeenAt: new Date().toISOString(),
+                caps: ['fs'],
+              },
+            }))
+            return
+          }
+          res.writeHead(404).end()
+        },
+      )
+      const wss = new WebSocketServer({ server, path: '/ws/peer' })
+      cleanups.push(async () => {
+        for (const c of wss.clients) c.terminate()
+        wss.close()
+        await new Promise<void>(resolve => server.close(() => resolve()))
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+      return (server.address() as { port: number }).port
+    }
+
+    const portA = await startMockPeer(peerAId, peerATls, async () => '0.198.5')
+    const portB = await startMockPeer(peerBId, peerBTls, async () => {
+      await peerBGate
+      return peerBLiveVersion
+    })
+
+    const warns: string[] = []
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: entry => ({ host: '127.0.0.1', port: entry.peerPort }),
+      logger: { debug: () => undefined, info: () => undefined, warn: msg => warns.push(msg), error: () => undefined },
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    const makeDoc = (verA: string, verB: string): PeerDirectoryDocument => ({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        { deviceId: peerAId.deviceId, hostname: 'peer-a', os: 'linux', arch: 'x64', version: verA, peerPort: portA, webEnabled: false, features: ['mesh.v1'], caps: ['fs'], lastSeenAt: null },
+        { deviceId: peerBId.deviceId, hostname: 'peer-b', os: 'linux', arch: 'x64', version: verB, peerPort: portB, webEnabled: false, features: ['mesh.v1'], caps: ['fs'], lastSeenAt: null },
+      ],
+    })
+
+    pool.setActive(true)
+    pool.syncDirectory(makeDoc('0.198.5', '0.166.1'))
+    expect(await pool.ensureConnected(peerAId.deviceId, 3_000)).toBe(true)
+    expect(await pool.ensureConnected(peerBId.deviceId, 3_000)).toBe(true)
+
+    // Peer A 刷新完成、Peer B 仍挂起 /peer/info：listRefreshedOnlineSummaries 必须仅含 Peer A
+    await vi.waitFor(() => expect(pool.isInfoRefreshed(peerAId.deviceId)).toBe(true), { timeout: 2_000 })
+    expect(pool.isInfoRefreshed(peerBId.deviceId)).toBe(false)
+    expect(pool.listRefreshedOnlineSummaries().map(s => s.deviceId)).toEqual([peerAId.deviceId])
+
+    // 未刷新完成的 Peer B 可安全同步目录新版本；已刷新的 Peer A 不被陈旧目录版本覆写
+    pool.syncDirectory(makeDoc('0.166.1', '0.198.0'))
+    expect(pool.getSummary(peerBId.deviceId)?.version).toBe('0.198.0')
+    expect(pool.getSummary(peerAId.deviceId)?.version).toBe('0.198.5')
+
+    // 放行 Peer B /peer/info（实时 0.198.5 vs NS4 0.198.0）：纳入已刷新列表并输出版本偏差告警
+    releasePeerBInfo!()
+    await vi.waitFor(() => expect(pool.isInfoRefreshed(peerBId.deviceId)).toBe(true), { timeout: 2_000 })
+    expect(pool.listRefreshedOnlineSummaries().map(s => s.deviceId).sort()).toEqual(
+      [peerAId.deviceId, peerBId.deviceId].sort(),
+    )
+    expect(warns.some(m => m.includes('differs from NS4 directory version') && m.includes('0.198.5') && m.includes('0.198.0'))).toBe(true)
+
+    // triggerRefreshPeerInfo 拉到意外回退版本（0.198.5 -> 0.197.0）输出回退告警
+    peerBLiveVersion = '0.197.0'
+    pool.triggerRefreshPeerInfo(peerBId.deviceId)
+    await vi.waitFor(() => expect(pool.getSummary(peerBId.deviceId)?.version).toBe('0.197.0'), { timeout: 2_000 })
+    expect(warns.some(m => m.includes('regressed (0.198.5 -> 0.197.0)'))).toBe(true)
+  })
+
+  it('retries failed /peer/info with bounded backoff (max 3 retries) and stops after exhaustion or success', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peerpool-retry-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('retry-self')
+    const okPeerId = generateDeviceIdentity('retry-ok')
+    const failPeerId = generateDeviceIdentity('retry-fail')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const okTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'ok'), identity: okPeerId, persistKey: false })
+    const failTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'fail'), identity: failPeerId, persistKey: false })
+
+    let okAttempts = 0
+    let failAttempts = 0
+    const startServer = async (
+      tls: { keyPem: string; certPem: string },
+      handler: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void,
+    ): Promise<number> => {
+      const server = createHttpsServer(
+        { key: tls.keyPem, cert: tls.certPem, requestCert: true, rejectUnauthorized: false },
+        handler,
+      )
+      const wss = new WebSocketServer({ server, path: '/ws/peer' })
+      cleanups.push(async () => {
+        for (const c of wss.clients) c.terminate()
+        wss.close()
+        await new Promise<void>(resolve => server.close(() => resolve()))
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+      return (server.address() as { port: number }).port
+    }
+
+    const okPort = await startServer(okTls, (req, res) => {
+      if (req.url === '/peer/info') {
+        okAttempts += 1
+        if (okAttempts < 3) {
+          res.writeHead(503).end('busy')
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          device: {
+            deviceId: okPeerId.deviceId,
+            hostname: 'retry-ok',
+            os: 'linux',
+            arch: 'x64',
+            version: '0.198.5',
+            status: 'online',
+            lastSeenAt: new Date().toISOString(),
+            caps: ['fs'],
+          },
+        }))
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    const failPort = await startServer(failTls, (req, res) => {
+      if (req.url === '/peer/info') {
+        failAttempts += 1
+        res.writeHead(500).end('boom')
+        return
+      }
+      res.writeHead(404).end()
+    })
+
+    const warns: string[] = []
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: entry => ({ host: '127.0.0.1', port: entry.peerPort }),
+      peerInfoRetryDelaysMs: [15, 30, 45],
+      logger: { debug: () => undefined, info: () => undefined, warn: msg => warns.push(msg), error: () => undefined },
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        { deviceId: okPeerId.deviceId, hostname: 'retry-ok', os: 'linux', arch: 'x64', version: '0.166.1', peerPort: okPort, webEnabled: false, features: ['mesh.v1'], caps: [], lastSeenAt: null },
+        { deviceId: failPeerId.deviceId, hostname: 'retry-fail', os: 'linux', arch: 'x64', version: '0.166.1', peerPort: failPort, webEnabled: false, features: ['mesh.v1'], caps: [], lastSeenAt: null },
+      ],
+    })
+
+    await vi.waitFor(() => expect(pool.isInfoRefreshed(okPeerId.deviceId)).toBe(true), { timeout: 2_000 })
+    expect(okAttempts).toBe(3)
+    expect(pool.getSummary(okPeerId.deviceId)?.version).toBe('0.198.5')
+
+    // 持续失败节点：初始 1 次 + 最多 3 次退避重试 = 共 4 次后停止并输出 retries exhausted 告警
+    await vi.waitFor(() => expect(failAttempts).toBe(4), { timeout: 2_000 })
+    await new Promise(r => setTimeout(r, 120))
+    expect(failAttempts).toBe(4)
+    expect(pool.isInfoRefreshed(failPeerId.deviceId)).toBe(false)
+    expect(pool.listRefreshedOnlineSummaries().map(s => s.deviceId)).toEqual([okPeerId.deviceId])
+    expect(warns.some(m => m.includes(failPeerId.deviceId) && m.includes('retries exhausted'))).toBe(true)
+  })
 })
