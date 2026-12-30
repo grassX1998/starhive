@@ -169,6 +169,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         method,
         controller,
         uiHub,
+        workspaceInfo,
         assertCanWrite: label => assertCanWrite(principal, workspaceInfo, label),
       })
       if (handled) return true
