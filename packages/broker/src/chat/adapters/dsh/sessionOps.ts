@@ -26,7 +26,7 @@ import {
   type ToolState,
 } from '../shared/acp/acpProtocol.js'
 import { classifyAdapterError } from '../shared/errors.js'
-import { isRecord, nonNegativeInt, positiveInt, truncate } from '../shared/parse.js'
+import { isRecord, nonNegativeInt, positiveInt, stringField, truncate } from '../shared/parse.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import {
   TRANSIENT_TURN_RETRY_DELAYS_MS,
@@ -364,6 +364,54 @@ function handleDshToolUpdate(host: DshSessionHost, update: Record<string, unknow
   }
 }
 
+const DSH_EXPLICIT_BG_TOOL_NAMES = new Set([
+  'schedule',
+  'monitor',
+  'croncreate',
+  'run_workflow',
+])
+
+function isDshExplicitBgTool(state: ToolState): boolean {
+  const lower = state.name.toLowerCase()
+  if (DSH_EXPLICIT_BG_TOOL_NAMES.has(lower)) return true
+  if (lower === 'swarm') {
+    const action = (stringField(state.rawInput.action) ?? '').toLowerCase()
+    return action === '' || action === 'add'
+  }
+  return (
+    state.rawInput.IsDaemon === true ||
+    state.rawInput.run_in_background === true ||
+    state.rawInput.background === true
+  )
+}
+
+/** Turn 结束时收口 dsh 中未收到终态回执的残留普通工具，严格保护显式后台原语。 */
+export function reconcileRunningDshToolsOnTurnFinished(
+  host: DshSessionHost,
+  turnState: 'completed' | 'interrupted' | 'failed',
+): void {
+  const status = turnState === 'interrupted' ? 'cancelled' : 'failed'
+  const now = Date.now()
+  for (const [id, state] of [...host.tools.entries()]) {
+    if (isDshExplicitBgTool(state)) continue
+    host.tools.delete(id)
+    if (state.reported !== 'running') continue
+    state.reported = status
+    const presentation = toolPresentation(state, undefined, undefined)
+    host.emitEvent({
+      type: 'tool_call',
+      id: truncate(id, 128),
+      name: truncate(state.name, 128),
+      summary: host.redact(truncate(presentation.summary, 200)),
+      status,
+      output: '本轮已结束，未收到工具完成回执',
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: host.redactDetail(presentation.detail) } : {}),
+      durationMs: Math.max(0, now - state.startedAt),
+    })
+  }
+}
+
 export function failRunningDshTools(host: DshSessionHost): void {
   for (const [id, state] of host.tools) {
     if (state.reported !== 'running') continue
@@ -469,6 +517,7 @@ export function finishDshTurn(
     state = 'failed'
   }
 
+  reconcileRunningDshToolsOnTurnFinished(host, state)
   host.emitEvent({
     type: 'turn_finished',
     turnId: turn.turnId,

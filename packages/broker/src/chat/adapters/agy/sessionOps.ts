@@ -490,6 +490,12 @@ export function finishAgyTurn(
   })
   for (const event of outcome.events) host.emitEvent(event)
   const state = outcome.state
+  host.tools.reconcileOnTurnFinished(state, {
+    sessionId: host.getSessionId(),
+    redact: value => host.redact(value),
+    redactDetail: detail => host.redactDetail(detail),
+    emit: event => host.emitEvent(event),
+  })
   host.emitEvent({ type: 'turn_finished', turnId: turn.turnId, state, ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}) })
 
   if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {

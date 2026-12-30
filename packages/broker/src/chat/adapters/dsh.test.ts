@@ -1032,6 +1032,60 @@ rl.on('line', line => {
     expect(emitted.some(e => e.type === 'tool_call' && e.id === 't-linger' && e.status === 'failed')).toBe(true)
   })
 
+  it('finishDshTurn 收口丢终态包的普通工具，同时保护显式后台原语不被误杀（T7）', () => {
+    const tools = new Map<string, import('./agy/helpers.js').ToolState>()
+    const emitted: AdapterEvent[] = []
+    let activeTurn: import('./dsh/helpers.js').DshActiveTurn | null = {
+      turnId: 'turn-1',
+      text: 'done',
+      promptBlocks: [],
+      hasToolActivity: true,
+      promptGen: 1,
+      autoRetryCount: 0,
+    }
+    const host = {
+      tools,
+      interactions: { registerQuestion: () => undefined, cancelPermissions: () => undefined },
+      pendingQueue: { isEmpty: () => true },
+      titleGenerator: { handleSessionUpdate: () => false, scheduleFallbackIfNeeded: () => undefined },
+      modelState: { currentModel: undefined },
+      getSessionId: () => 'sess-turn-reconcile',
+      getFirstUserPrompt: () => 'hi',
+      getActiveTurn: () => activeTurn,
+      setActiveTurn: (t: typeof activeTurn) => { activeTurn = t },
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      isTainted: () => false,
+      getInterruptingForSend: () => false,
+      setInterruptingForSend: () => undefined,
+      flushReasoning: () => undefined,
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      redact: (t: string) => t,
+      redactDetail: (d: unknown) => d,
+    } as unknown as DshSessionHost
+
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-turn-reconcile',
+      update: { sessionUpdate: 'tool_call', toolCallId: 't-sync-lost', name: 'read_file', kind: 'read', status: 'in_progress' },
+    })
+    handleDshNotification(host, 'session/update', {
+      sessionId: 'sess-turn-reconcile',
+      update: { sessionUpdate: 'tool_call', toolCallId: 't-daemon-bg', name: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { IsDaemon: true } },
+    })
+
+    finishDshTurn(host, activeTurn!, 1, { stopReason: 'end_turn' }, undefined)
+
+    expect(tools.has('t-sync-lost')).toBe(false)
+    expect(tools.has('t-daemon-bg')).toBe(true)
+    expect(emitted).toContainEqual(expect.objectContaining({
+      type: 'tool_call',
+      id: 't-sync-lost',
+      status: 'failed',
+      output: '本轮已结束，未收到工具完成回执',
+    }))
+    expect(emitted.some(e => e.type === 'tool_call' && e.id === 't-daemon-bg' && e.status !== 'running')).toBe(false)
+  })
+
   it('buildDshPromptBlocks：图片仅走 ACP base64 不重复拼进正文，通用附件注入文本不转 base64', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-attach-'))
     temps.push(dir)

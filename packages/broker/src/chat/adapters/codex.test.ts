@@ -10,6 +10,7 @@ import { findLingeringPidsUnderDir } from '../../test-helpers.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from '../contracts.js'
 import { createCodexAdapter } from './codex.js'
 import { CodexInteractionStore } from './codex/interactions.js'
+import { handleCodexNotification, type CodexActiveToolRecord, type CodexNotificationHost } from './codex/notifications.js'
 import { buildUserInput } from './codex/protocol.js'
 import { editCodexQueue, type CodexSessionOpsHost } from './codex/sessionOps.js'
 import { CodexSubagentUsageTracker } from './codex/subagents.js'
@@ -1737,5 +1738,85 @@ describe('codex 引擎适配器', () => {
           '- data.csv | text/csv | 4 KiB | /home/u/.cache/starhive/chat-attachments/s1/data.csv',
       },
     ])
+  })
+
+  it('handleCodexTurnCompleted 收口丢了 item/completed 的主线程普通工具，不触碰子代理卡片（T7）', () => {
+    const emitted: AdapterEvent[] = []
+    const activeTools = new Map<string, CodexActiveToolRecord>()
+    let activeTurnId: string | undefined = 'turn-codex-1'
+    const host = {
+      subagents: {
+        trackCollabItem: () => undefined,
+        trackSubagentActivity: () => undefined,
+        trackRunningCollabCard: (ev: AdapterEvent) => ev,
+        hasKnownChildren: () => false,
+        reconcileAll: () => undefined,
+      },
+      interactions: { onServerRequestResolved: () => undefined },
+      titles: { handleNotification: () => false, scheduleFallbackIfNeeded: () => undefined },
+      pendingQueue: { isEmpty: () => true },
+      itemStartedAt: new Map<string, number>(),
+      activeTools,
+      toolOutputCursors: new Map<string, number>(),
+      finishedTurnIds: new Set<string>(),
+      getThreadId: () => 'thr-main',
+      getModel: () => 'gpt-5',
+      getFirstUserPrompt: () => 'hi',
+      getActiveTurnId: () => activeTurnId,
+      setActiveTurnId: (id: string | undefined) => { activeTurnId = id },
+      isClosed: () => false,
+      isExitEmitted: () => false,
+      getInterruptingForSend: () => false,
+      setInterruptingForSend: () => undefined,
+      getAutoDrainPaused: () => false,
+      setAutoDrainPaused: () => undefined,
+      getFinalAssistantText: () => 'ok',
+      setFinalAssistantText: () => undefined,
+      getDeltaText: () => '',
+      appendDeltaText: () => undefined,
+      resetDeltaText: () => undefined,
+      getLastError: () => undefined,
+      setLastError: () => undefined,
+      getCommittedTotalUsage: () => null,
+      setCommittedTotalUsage: () => undefined,
+      getPendingTurnUsage: () => null,
+      setPendingTurnUsage: () => undefined,
+      resetTurnCompaction: () => undefined,
+      markTurnStarted: () => undefined,
+      pushReasoningDelta: () => undefined,
+      flushReasoning: () => undefined,
+      emitCompactionStarted: () => undefined,
+      emitCompactionCompleted: () => undefined,
+      drainNextQueued: async () => undefined,
+      emitEvent: (ev: AdapterEvent) => emitted.push(ev),
+      redact: (t: string) => t,
+    } as unknown as CodexNotificationHost
+
+    handleCodexNotification(host, 'item/started', {
+      threadId: 'thr-main',
+      turnId: 'turn-codex-1',
+      item: { id: 'cmd_lost', type: 'commandExecution', command: 'echo hi', status: 'inProgress' },
+    })
+    handleCodexNotification(host, 'item/started', {
+      threadId: 'thr-main',
+      turnId: 'turn-codex-1',
+      item: { id: 'collab_1', type: 'collabAgentToolCall', tool: 'spawnAgent', status: 'inProgress' },
+    })
+    expect(activeTools.has('cmd_lost')).toBe(true)
+    expect(activeTools.has('collab_1')).toBe(false)
+
+    handleCodexNotification(host, 'turn/completed', {
+      threadId: 'thr-main',
+      turn: { id: 'turn-codex-1', status: 'completed' },
+    })
+
+    expect(activeTools.size).toBe(0)
+    expect(emitted).toContainEqual(expect.objectContaining({
+      type: 'tool_call',
+      id: 'cmd_lost',
+      status: 'failed',
+      output: '本轮已结束，未收到工具完成回执',
+    }))
+    expect(emitted.some(e => e.type === 'tool_call' && e.id === 'collab_1' && e.status === 'failed')).toBe(false)
   })
 })

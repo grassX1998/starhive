@@ -828,4 +828,91 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     const diffRes = await bridge.getTaskDiff({ chatId: 't-copy-clean', scope: DEVICE_HOST_SCOPE })
     expect(diffRes.mode).toBe('copy')
   })
+
+  it('T9：35 次 schedule 正常结束后准时自动归档；合法后台任务滞后归零后 onChatEvent 自动补挂定时器并安全归档', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+
+    // (a) 35 次 schedule 全部正常 succeeded 后进入 idle，宽限期满准时归档
+    const scheduleEvents: Array<Parameters<typeof appendChatEvents>[2][number]> = []
+    let seq = 4
+    for (let i = 1; i <= 35; i += 1) {
+      scheduleEvents.push(
+        { seq: seq++, event: { type: 'tool_call', id: `sch-${i}`, name: 'schedule', kind: 'schedule', status: 'running', summary: '定时任务 60s' } },
+        { seq: seq++, event: { type: 'tool_call', id: `sch-${i}`, name: 'schedule', kind: 'schedule', status: 'succeeded', summary: '定时任务 60s' } },
+      )
+    }
+    await seedIdleTask(root, 't-35-schedules', projectPath, { taskIntent: 'ops', recyclePolicy: 'on_idle_grace' }, scheduleEvents)
+
+    // (b) 携带仍在运行的合法后台任务进入 idle：先被 actively_running 保护，待后台任务发出终态 tool_call 归零后自动补挂定时器并归档
+    await seedIdleTask(
+      root,
+      't-bg-then-done',
+      projectPath,
+      { taskIntent: 'ops', recyclePolicy: 'on_idle_grace' },
+      [
+        {
+          seq: 4,
+          event: {
+            type: 'tool_call',
+            id: 'bg-dev',
+            name: 'run_command',
+            kind: 'shell',
+            status: 'running',
+            summary: '运行命令 pnpm dev',
+            input: JSON.stringify({ CommandLine: 'pnpm dev', IsDaemon: true }),
+          },
+        },
+      ],
+    )
+
+    const archived: string[] = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archived.push(String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
+    } as unknown as ChatManager
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      cronAutoRecycleGraceMs: 45,
+      streamImpl: vi.fn(),
+    })
+
+    try {
+      manager.onChatEvent({ chatId: 't-35-schedules', seq: seq - 1, event: { type: 'turn_state', state: 'idle' } })
+      manager.onChatEvent({ chatId: 't-bg-then-done', seq: 4, event: { type: 'turn_state', state: 'idle' } })
+
+      // (a) 准时归档；(b) 宽限期满后仍受 runningBgTasks 保护不提前回收
+      await waitFor(() => archived.includes('t-35-schedules'))
+      await new Promise(resolve => setTimeout(resolve, 90))
+      expect(archived).toEqual(['t-35-schedules'])
+
+      // (b) 合法后台任务结束并落盘终态 tool_call，随后经 onChatEvent 通知回收器重调度
+      const settledEv = {
+        type: 'tool_call' as const,
+        id: 'bg-dev',
+        name: 'run_command',
+        kind: 'shell',
+        status: 'succeeded' as const,
+        summary: '运行命令 pnpm dev',
+      }
+      await appendChatEvents(root, 't-bg-then-done', [{ seq: 5, event: settledEv }])
+      manager.onChatEvent({ chatId: 't-bg-then-done', seq: 5, event: settledEv })
+
+      await waitFor(() => archived.includes('t-bg-then-done'))
+      expect(archived).toEqual(['t-35-schedules', 't-bg-then-done'])
+    } finally {
+      manager.stop()
+    }
+  })
 })
