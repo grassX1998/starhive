@@ -49,7 +49,12 @@ export interface HostQueueOrchestratorDeps {
   /** 排空期间禁止自动启动下一条排队消息（留待停机落盘并在重启后自动恢复）。 */
   isDraining?: () => boolean
   /** 排空期间收到新消息（且无在途轮次）时直接登记为重启后自动续跑的待执行轮次。 */
-  deferPendingTurn?: (scope: HostAgentScope, text: string, seq: number) => void
+  deferPendingTurn?: (
+    scope: HostAgentScope,
+    text: string,
+    seq: number,
+    attachments?: readonly ChatAttachment[],
+  ) => void
   /** 队列持久化 / 自动出队失败时的日志回调。 */
   logWarning?: (message: string) => void
 }
@@ -281,7 +286,7 @@ export class HostAgentQueueOrchestrator {
     if (rt.inflight === 0) {
       if (draining) {
         const seq = this.deps.appendUserEntry(rt.scope, input.text, input.attachments, input.replyTo)
-        this.deps.deferPendingTurn?.(rt.scope, input.text, seq)
+        this.deps.deferPendingTurn?.(rt.scope, input.text, seq, input.attachments)
         this.rememberAccepted(rt, clientMessageId, 'queued', seq)
         return { hostId, clientMessageId, outcome: 'queued', acceptedSeq: seq }
       }

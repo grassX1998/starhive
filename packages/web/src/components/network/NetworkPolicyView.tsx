@@ -8,11 +8,17 @@ import type {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
-import type { ApiClient } from '../../api/client'
+import { isApiError, type ApiClient } from '../../api/client'
 import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { DeviceExposuresPane } from './DeviceExposuresPane'
+import { DriftBanner } from './DriftBanner'
+import {
+  evaluateDraftDriftCoverage,
+  importUnmanagedAclsIntoDraft,
+  type DriftImportSummary,
+} from './driftImport'
 import {
   summarizeDraftChanges,
   type NetworkSection,
@@ -60,8 +66,11 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
   const [validating, setValidating] = useState(false)
   const [validation, setValidation] = useState<TailnetPolicyValidateResponse | null>(null)
   const [publishError, setPublishError] = useState<string | null>(null)
+  const [publishConflict, setPublishConflict] = useState(false)
+  const [refreshingConflict, setRefreshingConflict] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [rollingBack, setRollingBack] = useState(false)
+  const [importSummary, setImportSummary] = useState<DriftImportSummary | null>(null)
 
   const loadState = useCallback(async () => {
     setLoading(true)
@@ -70,6 +79,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
       const next = await props.api.getTailnetPolicy()
       setState(next)
       setDraft(next.model)
+      setImportSummary(null)
       setSelectedNodeId(prev => {
         if (props.initialDeviceId !== undefined) {
           const matched = next.nodes.find(n => n.deviceId === props.initialDeviceId)
@@ -103,6 +113,11 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     return summarizeDraftChanges(state.model, draft, state.nodes)
   }, [state, draft])
 
+  const driftCoverage = useMemo(
+    () => evaluateDraftDriftCoverage(state, draft),
+    [state, draft],
+  )
+
   const dirty = changes.length > 0
   const readOnly =
     !props.canWrite ||
@@ -129,6 +144,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
     setValidating(true)
     setValidation(null)
     setPublishError(null)
+    setPublishConflict(false)
     void props.api
       .validateTailnetPolicy(draft)
       .then(res => setValidation(res))
@@ -136,24 +152,72 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
       .finally(() => setValidating(false))
   }
 
+  const handleImportUnmanaged = (): void => {
+    if (draft === null || state === null) return
+    const result = importUnmanagedAclsIntoDraft(draft, state)
+    setDraft(result.nextModel)
+    setImportSummary(result.summary)
+    const { structuredCount, fallbackCount, skippedDuplicates } = result.summary
+    if (structuredCount === 0 && fallbackCount === 0 && skippedDuplicates > 0) {
+      props.onToast('现网规则已存在于当前草稿中，无需重复导入')
+      return
+    }
+    props.onToast(
+      `已导入现网规则：结构化 ${structuredCount} 条${
+        fallbackCount > 0 ? `，原样保留至高级附加 ${fallbackCount} 条` : ''
+      }`,
+    )
+  }
+
+  const handleRefreshAfterConflict = (): void => {
+    if (draft === null) return
+    setRefreshingConflict(true)
+    setPublishError(null)
+    setPublishConflict(false)
+    setValidating(true)
+    void props.api
+      .getTailnetPolicy()
+      .then(async latest => {
+        setState(latest)
+        const nextValidation = await props.api.validateTailnetPolicy(draft)
+        setValidation(nextValidation)
+        props.onToast('已刷新现网状态并保留当前草稿，请重新核对 Diff 后发布')
+      })
+      .catch((error: unknown) => setPublishError(humanError(error)))
+      .finally(() => {
+        setValidating(false)
+        setRefreshingConflict(false)
+      })
+  }
+
   const handleConfirmPublish = (message: string, forceOverrideDrift: boolean): void => {
     if (draft === null || state === null) return
     setPublishing(true)
     setPublishError(null)
+    setPublishConflict(false)
     void props.api
       .publishTailnetPolicy({
         model: draft,
         message,
         expectedRevision: state.revision,
+        ...(state.livePolicySha256 !== undefined
+          ? { expectedLivePolicySha256: state.livePolicySha256 }
+          : {}),
         ...(forceOverrideDrift ? { forceOverrideDrift: true } : {}),
       })
       .then(res => {
         setState(res.state)
         setDraft(res.state.model)
+        setImportSummary(null)
         setPublishOpen(false)
         props.onToast(`网络策略 v${res.revision} 已通过预检并生效`)
       })
-      .catch((error: unknown) => setPublishError(humanError(error)))
+      .catch((error: unknown) => {
+        setPublishError(humanError(error))
+        if (isApiError(error) && (error.status === 409 || error.code === 'CONFLICT')) {
+          setPublishConflict(true)
+        }
+      })
       .finally(() => setPublishing(false))
   }
 
@@ -170,6 +234,7 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
       .then(res => {
         setState(res.state)
         setDraft(res.state.model)
+        setImportSummary(null)
         props.onToast(`已回滚至 v${targetRevision}（生成新版本 v${res.revision}）`)
       })
       .catch((error: unknown) => props.onToast(humanError(error)))
@@ -179,12 +244,37 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
   const handleDiscardDraft = (): void => {
     if (state === null) return
     setDraft(state.model)
+    setImportSummary(null)
     props.onToast('已放弃未发布的草稿变更')
   }
 
   const modeBadge = (): ReactNode => {
     if (state === null) return <span className="npv-badge">加载中…</span>
     if (state.driftDetected) {
+      if (driftCoverage.driftKind === 'unmanaged_live_policy') {
+        if (driftCoverage.losslessReady) {
+          return (
+            <span className="npv-badge ok">
+              <span className="bdot" />
+              可无损纳管 v1
+            </span>
+          )
+        }
+        return (
+          <span className="npv-badge warn">
+            <span className="bdot" />
+            待首次纳管
+          </span>
+        )
+      }
+      if (driftCoverage.driftKind === 'unparseable_live_policy') {
+        return (
+          <span className="npv-badge err">
+            <span className="bdot" />
+            现网策略无法解析
+          </span>
+        )
+      }
       return (
         <span className="npv-badge err">
           <span className="bdot" />
@@ -310,20 +400,16 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
       ) : null}
 
       {state !== null && state.driftDetected ? (
-        <div className="npv-banner err" role="alert">
-          <Icon name="warn" />
-          <div>
-            <b>检测到外部策略漂移</b>：Headscale 线上策略与 Starhive 上次发布版本 (v{state.revision}
-            ) 不一致。请前往「编译预览」审阅差异，或在发布弹窗中确认覆盖。
-          </div>
-          <span className="spacer" />
-          <button type="button" className="btn sm" onClick={() => setSection('preview')}>
-            查看实际策略
-          </button>
-          <button type="button" className="btn pri sm" onClick={openPublishModal}>
-            审阅并覆盖发布
-          </button>
-        </div>
+        <DriftBanner
+          state={state}
+          coverage={driftCoverage}
+          readOnly={readOnly}
+          importSummary={importSummary}
+          onViewLivePolicy={() => setSection('preview')}
+          onImportUnmanaged={handleImportUnmanaged}
+          onOpenPublish={openPublishModal}
+          onDismissImportSummary={() => setImportSummary(null)}
+        />
       ) : null}
 
       {loading && state === null ? (
@@ -517,7 +603,12 @@ export function NetworkPolicyView(props: NetworkPolicyViewProps): ReactNode {
           validating={validating}
           publishing={publishing}
           driftDetected={state?.driftDetected === true}
+          driftKind={driftCoverage.driftKind}
+          losslessReady={driftCoverage.losslessReady}
+          conflictError={publishConflict}
+          refreshingConflict={refreshingConflict}
           error={publishError}
+          onRefreshConflict={handleRefreshAfterConflict}
           onClose={() => setPublishOpen(false)}
           onConfirm={handleConfirmPublish}
         />

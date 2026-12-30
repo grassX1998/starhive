@@ -8,10 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { safeBotDirName } from '../bot/uiWorkspace.js'
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { appendChatEvent } from '../chat/storage/event-log.js'
 import { LocalProjectsStore } from '../mesh/localProjects.js'
 import { shouldSuppressEventByAttentionGate } from './attentionGate.js'
 import { botUiWorkspacePathFor, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
+import { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent } from './eventBus.js'
+import { SharedStateBoardCache } from './stateBoardCache.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { evaluateEventArchiveNonWorktreeGate } from './taskBridgeHelpers.js'
 
@@ -262,5 +265,104 @@ describe('Bot UI task visibility, strict 2A isolation & control plane auth', () 
     expect((await evaluateEventArchiveNonWorktreeGate(root, metaA, false)).allowed).toBe(true)
     expect((await evaluateEventArchiveNonWorktreeGate(root, metaA, true)).allowed).toBe(false)
     expect((await evaluateEventArchiveNonWorktreeGate(root, { ...metaA, recyclePolicy: 'manual' }, false)).allowed).toBe(false)
+  })
+
+  it('prevents includeAllBots on Bot bridge from polluting Bot confirmations or shared all:device cache', async () => {
+    const root = makeTempRoot()
+    const managedProj = join(root, 'projects', 'app')
+    mkdirSync(managedProj, { recursive: true })
+    const botA = 'bot:scn_alpha'
+    const botB = 'bot:scn_beta'
+
+    // 写入一条归属 Bot B、带阻塞审批的任务
+    const taskB: ChatMeta = {
+      chatId: 'task-b-blocked',
+      kind: 'task',
+      engine: 'codex',
+      mode: 'default',
+      cwd: managedProj,
+      projectPath: managedProj,
+      title: 'Bot B Blocked Task',
+      taskIntent: 'execute',
+      orchestrator: {
+        hostId: 'device:self',
+        deviceId: 'dev-self',
+        botId: botB,
+        botName: botB,
+        boundAt: '2026-12-29T01:00:00.000Z',
+      },
+      createdAt: '2026-12-29T01:00:00.000Z',
+      updatedAt: '2026-12-29T01:05:00.000Z',
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }
+    await writeChatMeta(root, taskB)
+    await appendChatEvent(root, taskB.chatId, 1, {
+      type: 'question_req',
+      requestId: 'abcd1234-1',
+      ownerRef: 'main',
+      questions: [
+        {
+          key: 'mode',
+          question: 'Need answer for Bot B?',
+          multiSelect: false,
+          allowOther: true,
+          required: true,
+          options: [{ label: '是', value: 'yes' }],
+        },
+      ],
+    })
+
+    const sharedBoardCache = new SharedStateBoardCache()
+    const confStoreA = new TaskConfirmationStore(root, join(root, 'conf-bot-a'))
+    const confStoreDevice = new TaskConfirmationStore(root, join(root, 'conf-device'))
+    const fakeChat = { isHostAlive: () => true } as unknown as ChatManager
+
+    const bridgeA = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [managedProj],
+      countEnabledCrons: () => 0,
+      confirmations: confStoreA,
+      sharedBoardCache,
+      readArchiveDigests: () => [{
+        at: new Date().toISOString(),
+        kind: 'task',
+        refId: 'archived-a',
+        line: 'Bot A Archived',
+        projectPath: managedProj,
+        autoArchived: true,
+      }],
+      botOwnership: {
+        selfDeviceId: 'dev-self',
+        botId: botA,
+        botName: botA,
+        botKind: 'scenario',
+      },
+    })
+
+    const deviceBridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [managedProj],
+      countEnabledCrons: () => 0,
+      confirmations: confStoreDevice,
+      sharedBoardCache,
+    })
+
+    // 1. Bot A 调用 includeAllBots=true：能看到阻塞决策，但绝不写入 Bot A 的 confirmations 文件，也不把 Bot A 私有归档塞进共享缓存
+    const botAllBoard = await bridgeA.buildStateBoard(DEVICE_SCOPE, undefined, { includeAllBots: true })
+    expect(botAllBoard.activeTasks.map(t => t.chatId)).toEqual(['task-b-blocked'])
+    expect(botAllBoard.pendingDecisions.map(d => d.chatId)).toEqual(['task-b-blocked'])
+    expect(botAllBoard.pendingTaskConfirmations).toEqual([])
+    expect(botAllBoard.recentAutoArchived).toBeUndefined()
+    expect(confStoreA.list({ includeResolved: true })).toEqual([])
+    expect(confStoreA.getByChatId('task-b-blocked')).toBeNull()
+
+    // 2. 设备级无 botOwnership 的 bridge（供 hostAgent.remote.board 使用）命中独立缓存桶 all:device，可正常返回设备级确认项
+    const deviceAllBoard = await deviceBridge.buildStateBoard(DEVICE_SCOPE, undefined, { includeAllBots: true })
+    expect(deviceAllBoard.pendingTaskConfirmations?.map(c => c.taskRef.chatId)).toEqual(['task-b-blocked'])
   })
 })

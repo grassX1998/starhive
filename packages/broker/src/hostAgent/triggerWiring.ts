@@ -1,12 +1,15 @@
 import { join } from 'node:path'
 
 import type {
+  BrokerEvtBody,
   TaskRemoteStatus,
   TaskTriggerAction,
   TaskTriggerEvent,
   TaskTriggerRecord,
 } from '@starhive/protocol'
 
+import { loadChatState, readChatMeta } from '../chat/log.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { SubtaskTriggerBackend } from '../chat/subtaskTriggers.js'
 import type { Logger } from '../log.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -106,6 +109,40 @@ export function notifyTriggersFromControlEvent(
     .catch(() => undefined)
 }
 
+/**
+ * 将本地 `chat.event` 映射为设备级 `TaskTriggerEvent`（统一执行有效空闲门控与 interrupted 纠偏）：
+ * - `error` / `turn_state(interrupted)` -> `'error'`（不再将中断误判为 `'completed'`）；
+ * - `question_req` / `approval_req` -> `'decision_needed'`；
+ * - `turn_state(idle)` / 终态 `tool_call` -> 仅当主 Turn 为 `idle` 且无活跃后台任务/待决策时发 `'completed'`。
+ */
+export async function resolveLocalTriggerEventFromChatEvent(input: {
+  brokerRoot: string
+  body: BrokerEvtBody<'chat.event'>
+  isHostAlive?: (chatId: string) => boolean
+}): Promise<TaskTriggerEvent | null> {
+  const ev = input.body.event
+  if (ev.type === 'error' || (ev.type === 'turn_state' && ev.state === 'interrupted')) return 'error'
+  if (ev.type === 'question_req' || ev.type === 'approval_req') return 'decision_needed'
+  const isIdle = ev.type === 'turn_state' && ev.state === 'idle'
+  const isTerminalTool =
+    ev.type === 'tool_call' &&
+    (ev.status === 'succeeded' || ev.status === 'failed' || ev.status === 'cancelled')
+  if (!isIdle && !isTerminalTool) return null
+  const meta = await readChatMeta(input.brokerRoot, input.body.chatId).catch(() => null)
+  if (meta === null) return isIdle ? 'completed' : null
+  const loaded = await loadChatState(input.brokerRoot, meta).catch(() => null)
+  if (loaded === null) return isIdle ? 'completed' : null
+  const state = loaded.state
+  if (state.turnState !== 'idle') return null
+  if (state.questions.size > 0 || state.pending.size > 0) return null
+  const hostAlive = input.isHostAlive?.(input.body.chatId) ?? true
+  if (hostAlive && meta.closedAt === undefined) {
+    const bg = countRunningTasks(state.runningTools, state.turnState)
+    if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return null
+  }
+  return 'completed'
+}
+
 export function notifyTriggersFromRemoteStatus(
   engine: TaskTriggerEngine,
   chatId: string,
@@ -198,7 +235,7 @@ async function executePromoteTaskAction(
     detail = await backend.getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`目标任务 ${chatId} 不存在或无法读取，取消自动晋升：${msg}`)
+    throw new Error(`目标任务 ${chatId} 不存在或无法读取，取消自动晋升：${msg}`, { cause: err })
   }
   if (detail.archived === true || detail.closedAt !== undefined) {
     throw new Error(`目标任务 ${chatId} 已归档或已关闭，无法自动晋升`)
@@ -218,6 +255,7 @@ async function executePromoteTaskAction(
         scope: DEVICE_HOST_SCOPE,
         text: message,
         delivery: 'queue',
+        ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
         origin: 'user',
       })
     }
@@ -248,6 +286,7 @@ async function executePromoteTaskAction(
       ...(action.branch !== undefined ? { branch: action.branch } : {}),
       fetchRemote: effectiveFetchRemote,
       ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
+      ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
       ...(action.carryUncommitted !== undefined ? { carryUncommitted: action.carryUncommitted } : {}),
       ...(handoffNotes !== undefined ? { handoffNotes } : {}),
       ...(message !== undefined ? { message } : {}),
@@ -323,7 +362,17 @@ export async function executeDirectTriggerAction(
   action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
   renderedText: string,
   meta?: TaskTriggerDirectActionMeta,
+  onWakeMission?: (missionChatId: string, stageId: string, reason?: string) => Promise<void>,
 ): Promise<TaskTriggerDirectActionResult> {
+  if (action.kind === 'wake_mission') {
+    if (onWakeMission !== undefined) {
+      await onWakeMission(action.missionChatId, action.stageId, action.reason)
+    }
+    return {
+      affectedChatId: action.missionChatId,
+      summary: `已 0-Token 唤醒 Mission ${action.missionChatId} 阶段 ${action.stageId}`,
+    }
+  }
   if (action.kind === 'promote_task') {
     return executePromoteTaskAction(backend, action, meta)
   }
@@ -354,10 +403,32 @@ export async function executeDirectTriggerAction(
       ...(action.engine !== undefined ? { engine: action.engine } : {}),
       ...(action.model !== undefined ? { model: action.model } : {}),
       ...(action.workspaceMode !== undefined ? { workspaceMode: action.workspaceMode } : {}),
+      ...(action.taskIntent !== undefined ? { taskIntent: action.taskIntent } : {}),
+      ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
+      ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
+      ...(action.recyclePolicy !== undefined ? { recyclePolicy: action.recyclePolicy } : {}),
+      ...(meta !== undefined ? { idempotencyKey: `trigger:${meta.triggerId}` } : {}),
     })
+    if (action.ideaId !== undefined) {
+      const link = {
+        chatId: created.chatId,
+        ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
+      }
+      await (
+        backend.ideas?.markPromoted(action.ideaId, link) ??
+        backend.markIdeaPromoted?.(action.ideaId, link)
+      )?.catch(() => undefined)
+    }
+    const branchTag = created.branch ? `（分支 ${created.branch}）` : ''
+    const summary = `已自动创建下游任务 ${created.chatId}（${action.title}）${branchTag}`
     return {
       affectedChatId: created.chatId,
-      summary: `已自动创建下游任务 ${created.chatId}（${action.title}）`,
+      summary,
+      notifyBot: {
+        summary: `上游条件已满足，${summary}`,
+        instruction: `上游条件已满足，${summary}并已开工。请用 1~2 句简洁告知用户当前进展，仅告知无需请求二次确认。`,
+        severity: 'low',
+      },
     }
   }
   if (action.kind === 'stop_task') {
@@ -464,7 +535,9 @@ export function createTriggerEngineForManager(input: {
     projectPath?: string
     title?: string
   }) => void
+  onRemoteTargetReleased?: (target: { deviceId: string; chatId: string }) => void
   publishWakeControlEvent: (event: HostControlEvent) => void
+  onWakeMission?: (missionChatId: string, stageId: string, reason?: string) => Promise<void>
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   now: () => Date
   logger: Logger
@@ -479,10 +552,13 @@ export function createTriggerEngineForManager(input: {
     getTaskDetail: (chatId, deviceId) =>
       input.getBackend().getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
     executeDirectAction: (action, renderedText, meta) =>
-      executeDirectTriggerAction(input.getBackend(), action, renderedText, meta),
+      executeDirectTriggerAction(input.getBackend(), action, renderedText, meta, input.onWakeMission),
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
     ...(input.onRemoteTargetReferenced !== undefined
       ? { onRemoteTargetReferenced: input.onRemoteTargetReferenced }
+      : {}),
+    ...(input.onRemoteTargetReleased !== undefined
+      ? { onRemoteTargetReleased: input.onRemoteTargetReleased }
       : {}),
     ...(input.onChanged !== undefined ? { onChanged: input.onChanged } : {}),
     publishWakeEvent: wake => {

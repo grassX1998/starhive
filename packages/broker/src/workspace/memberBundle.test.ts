@@ -1,9 +1,10 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { parseCliArgs } from '../cli/args.js'
 import {
   applyMemberBundle,
   exportMemberBundleFromRoot,
@@ -33,7 +34,7 @@ describe('workspace memberBundle export & apply', () => {
       brokerRoot: rootDir,
       deviceId: 'dev-peer-1',
       label: 'peer-1',
-      role: 'trusted',
+      role: 'member',
       outPath,
     })
     expect(exported.workspaceId).toBe(root.workspaceId)
@@ -72,7 +73,7 @@ describe('workspace memberBundle export & apply', () => {
       brokerRoot: rootDir,
       deviceId: 'dev-replica',
       label: 'replica',
-      role: 'trusted',
+      role: 'member',
       outPath: replicaBundle,
     })
     const workerBundle1 = join(rootDir, 'worker-1.json')
@@ -80,7 +81,7 @@ describe('workspace memberBundle export & apply', () => {
       brokerRoot: rootDir,
       deviceId: 'dev-worker',
       label: 'worker',
-      role: 'untrusted',
+      role: 'member',
       outPath: workerBundle1,
     })
     await applyMemberBundle({ brokerRoot: replicaDir, bundlePath: replicaBundle })
@@ -95,7 +96,7 @@ describe('workspace memberBundle export & apply', () => {
         brokerRoot: rootDir,
         deviceId: 'dev-worker',
         label: 'worker',
-        role: 'untrusted',
+        role: 'member',
         outPath: workerBundle2,
       }),
     ).rejects.toThrow(/already exists/i)
@@ -104,7 +105,7 @@ describe('workspace memberBundle export & apply', () => {
       brokerRoot: rootDir,
       deviceId: 'dev-worker',
       label: 'worker',
-      role: 'untrusted',
+      role: 'member',
       outPath: workerBundle2,
       force: true,
     })
@@ -165,5 +166,45 @@ describe('workspace memberBundle export & apply', () => {
         dryRun: true,
       }),
     ).rejects.toThrow(/revoked/i)
+  })
+
+  it('rejects legacy trusted/untrusted roles in CLI export-member args and applyMemberBundle', async () => {
+    expect(
+      parseCliArgs(['workspace', 'export-member', 'dev-1', '--out', 'bundle.json', '--role', 'member'])
+        .workspaceRole,
+    ).toBe('member')
+    expect(() =>
+      parseCliArgs(['workspace', 'export-member', 'dev-1', '--out', 'bundle.json', '--role', 'trusted']),
+    ).toThrow(/--role must be member/)
+    expect(() =>
+      parseCliArgs(['workspace', 'export-member', 'dev-1', '--out', 'bundle.json', '--role', 'untrusted']),
+    ).toThrow(/--role must be member/)
+
+    const rootDir = mkdtempSync(join(tmpdir(), 'starhive-mb-legacy-root-'))
+    const targetDir = mkdtempSync(join(tmpdir(), 'starhive-mb-legacy-target-'))
+    temps.push(rootDir, targetDir)
+
+    WorkspaceRuntime.initRoot({
+      root: rootDir,
+      label: 'root-node',
+      webPassphrase: 'dev-password',
+    })
+    const bundlePath = join(rootDir, 'member.json')
+    await exportMemberBundleFromRoot({
+      brokerRoot: rootDir,
+      deviceId: 'dev-legacy-role',
+      label: 'legacy-role',
+      outPath: bundlePath,
+    })
+
+    for (const legacyRole of ['trusted', 'untrusted'] as const) {
+      const parsed = JSON.parse(readFileSync(bundlePath, 'utf8')) as Record<string, unknown>
+      parsed.role = legacyRole
+      const legacyPath = join(rootDir, `legacy-${legacyRole}.json`)
+      writeFileSync(legacyPath, JSON.stringify(parsed), 'utf8')
+      await expect(
+        applyMemberBundle({ brokerRoot: targetDir, bundlePath: legacyPath }),
+      ).rejects.toThrow(/invalid workspace member bundle/i)
+    }
   })
 })

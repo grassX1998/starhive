@@ -21,7 +21,6 @@ const DEVICE = {
   home: '/home/alpha',
   caps: ['fs', 'git', 'chat'],
   engines: {
-    claude: { status: 'ready', activeVersion: '1.0.0' },
     codex: { status: 'ready', activeVersion: '1.0.0' },
     opencode: { status: 'ready', activeVersion: '1.0.0' },
     agy: { status: 'ready', activeVersion: '1.0.0' },
@@ -41,8 +40,8 @@ const PROJECT = {
 }
 
 const SESSION = {
-  name: 'claude-pw01-abcdef',
-  kind: 'claude',
+  name: 'codex-pw01-abcdef',
+  kind: 'codex',
   cwd: '/home/alpha/projects/starhive',
   createdAt: ISO_NOW,
   pid: 1234,

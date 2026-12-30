@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 
 import {
-  STARHIVE_BOT_ID, hasChatLazyV1, hasEnginesV2, hasScmV1, hasSubtasksV1, hasTasksV1,
+  hasChatLazyV1, hasEnginesV2, hasScmV1, hasSubtasksV1, hasTasksV1,
   isEnginePlatform, normalizePlatform,
   type BrokerEvtBody, type BrokerEvtOp, type BrokerFeature, type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
 } from '@starhive/protocol'
@@ -34,6 +34,7 @@ import {
   createMeshClusterTransport,
   type MeshSubtaskPeerPool,
 } from '../mesh/subtaskTransport.js'
+import { AutoUpdateGuardStore } from '../releases/autoUpdateState.js'
 import { createCodeReviewService, type CodeReviewService } from '../scm/codeReview.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
 import { createAutopilotClientMessageId, createDeliveryAutopilot, isChatDiskStateIdle, type DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
@@ -162,6 +163,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           ...(options.commands !== undefined ? { commands: options.commands } : {}),
           managedBinDir: join(root, 'engines', 'bin'),
+          resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
         })
       : createTmuxManager({
           socket: options.tmuxSocket,
@@ -172,7 +174,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             const rev = agentConfigRef.currentRev()
             const cfg = agentConfigRef.currentConfig()
             if (rev === null || rev <= 0 || cfg === null) return null
-            if (cfg.systemEngines?.agy?.enabled === false) return null
+            if (!cfg.engines.agy.enabled) return null
             return agentConfigRef.configDirFor(rev, 'agy')
           },
           resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
@@ -238,20 +240,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     root === null
       ? null
       : createUpdater({
-          root,
-          gatewayUrl,
-          credentials,
-          ...(platform !== undefined ? { platform } : {}),
-          ...(ca !== null ? { ca } : {}),
-          ...(params.getDirectReleaseToken !== undefined
-            ? { getDirectReleaseToken: params.getDirectReleaseToken }
-            : {}),
-          ...(params.getDirectReleaseApiBaseUrl !== undefined
-            ? { getDirectReleaseApiBaseUrl: params.getDirectReleaseApiBaseUrl }
-            : {}),
-          ...(params.getDirectReleaseFallbackProxyUrls !== undefined
-            ? { getDirectReleaseFallbackProxyUrls: params.getDirectReleaseFallbackProxyUrls }
-            : {}),
+          root, gatewayUrl, credentials, currentVersion: version, switchGuard: new AutoUpdateGuardStore({ root }),
+          ...(platform !== undefined ? { platform } : {}), ...(ca !== null ? { ca } : {}),
+          ...(params.getDirectReleaseToken !== undefined ? { getDirectReleaseToken: params.getDirectReleaseToken } : {}),
+          ...(params.getDirectReleaseApiBaseUrl !== undefined ? { getDirectReleaseApiBaseUrl: params.getDirectReleaseApiBaseUrl } : {}),
+          ...(params.getDirectReleaseFallbackProxyUrls !== undefined ? { getDirectReleaseFallbackProxyUrls: params.getDirectReleaseFallbackProxyUrls } : {}),
           send: {
             progress: body => {
               params.sendEvent('update.progress', body)
@@ -534,7 +527,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               const peerSent = params.onFanoutTaskSetupProgress?.(body) ?? false
               return hubSent || peerSent
             },
-            onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); params.onChatsChanged?.() },
+            onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); botManagerRef?.notifyBoardMutated(); params.onChatsChanged?.() },
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
           lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
@@ -557,13 +550,13 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           worktreesDir: join(root, 'worktrees'),
           resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge, sudoBridge: sudo?.sudoBridge ?? null, readProjectMemoryIndex: projectPath => deviceRuntimeRef?.memoryStore.readIndex({ kind: 'project', projectPath }) }),
           onChatInterrupt: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId, '用户中断对话，自动取消自唤醒'); return deliveryAutopilot?.onUserInterrupt(chatId) },
-          onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
+          onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId); missionRunnerRef?.onUserChatSend(chatId) },
           onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
           onChatArchived: chatId => { void botManagerRef?.onTaskArchived(chatId).catch(() => undefined); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
           onTaskRecyclePolicyChanged: (chatId, policy) => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) },
           onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           onTaskCopyApplied: chatId => { void botManagerRef?.onTaskCopyApplied(chatId).catch(() => undefined); void missionRunnerRef?.onTaskCopyApplied(chatId).catch(() => undefined) },
-          onTaskStalled: notice => { void botManagerRef?.onTaskStalled(notice).catch(() => undefined) },
+          onTaskStalled: notice => { void botManagerRef?.onTaskStalled(notice).catch(() => undefined); void missionRunnerRef?.onTaskStalled(notice).catch(() => undefined) },
           getTaskAutoRecycleAt: chatId => botManagerRef?.getTaskAutoRecycleAt(chatId),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
@@ -628,12 +621,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     onWakeControlEvent: ev => {
-      if (botManagerRef === null) return
-      try {
-        botManagerRef.getOrCreateRuntime(STARHIVE_BOT_ID).publishControlEvent(ev)
-      } catch {
-        // 非 Root 节点未宿主 bot:starhive 时静默忽略
-      }
+      void botManagerRef?.routeControlEvent(ev).catch(() => undefined)
     },
     logger,
   })
@@ -643,6 +631,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const onPlanRecyclePolicyChanged = (chatId: string, policy: import('@starhive/protocol').TaskRecyclePolicy): void => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) }
   const missionCommon = { brokerRoot: root ?? '', selfDeviceId: credentials.deviceId, ...(params.hostname !== undefined ? { hostname: params.hostname } : {}), getChat: () => chatRef, getGit: () => git, getDeviceRuntime: () => deviceRuntimeRef, getBotManager: () => botManagerRef, getTaskMonitor: () => taskMonitorRef, ...(scmRef !== null ? { getProjectTaskDefaults: (projectPath: string) => scmRef!.getProjectTaskDefaults(projectPath) } : {}), listManagedProjects: () => params.localProjects?.list().map(p => p.path) ?? [], onPlanRecyclePolicyChanged, logger }
   const missionRunner = root !== null ? createBrokerMissionRunner(missionCommon) : null; missionRunnerRef = missionRunner
+  if (deviceRuntime !== null && missionRunner !== null) deviceRuntime.setMissionWakeupHandler(async (id, sid, reason) => { await missionRunner.handleMissionWakeup(id, sid, reason) })
   const missionService = root !== null && missionRunner !== null ? createBrokerMissionService({ ...missionCommon, runner: missionRunner }) : null; missionServiceRef = missionService
   return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, deviceRuntime, botManager, missionRunner, missionService, sudo }
 }

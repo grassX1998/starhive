@@ -36,10 +36,10 @@ describe('hostAgent.queue.v1 protocol', () => {
     ).toBe(true)
   })
 
-  it('registers hostAgent.queueEdit symmetrically and classifies queue requests', () => {
-    expect(brokerOps['hostAgent.queueEdit'].direction).toBe('gateway->broker')
-    expect(uiOps['hostAgent.queueEdit'].direction).toBe('browser->gateway')
-    expect(isHostAgentV1OnlyOp('hostAgent.queueEdit')).toBe(true)
+  it('classifies queue requests and keeps retired hostAgent.queueEdit out of top-level ops', () => {
+    expect('hostAgent.queueEdit' in brokerOps).toBe(false)
+    expect('hostAgent.queueEdit' in uiOps).toBe(false)
+    expect(isHostAgentV1OnlyOp('hostAgent.memory.inspect')).toBe(true)
 
     expect(isHostAgentQueueV1Request('hostAgent.queueEdit', {})).toBe(true)
     expect(isHostAgentQueueV1Request('hostAgent.send', { text: 'x', delivery: 'steer' })).toBe(true)
@@ -77,7 +77,7 @@ describe('hostAgent.queue.v1 protocol', () => {
     ).toBe(true)
   })
 
-  it('parses queueEdit frames on both hops', () => {
+  it('rejects retired top-level queueEdit frames while keeping hostAgentQueueEditBodySchema valid', () => {
     const brokerFrame = parseBrokerFrame(
       JSON.stringify({
         t: 'req',
@@ -86,7 +86,7 @@ describe('hostAgent.queue.v1 protocol', () => {
         body: { scope: { kind: 'device' }, clientMessageId: 'cm-1', version: 0, op: 'cancel' },
       }),
     )
-    expect(brokerFrame.ok).toBe(true)
+    expect(brokerFrame.ok).toBe(false)
     const uiFrame = parseUiFrame(
       JSON.stringify({
         t: 'req',
@@ -102,7 +102,7 @@ describe('hostAgent.queue.v1 protocol', () => {
         },
       }),
     )
-    expect(uiFrame.ok).toBe(true)
+    expect(uiFrame.ok).toBe(false)
     expect(
       hostAgentQueueEditBodySchema.safeParse({
         scope: { kind: 'device' },

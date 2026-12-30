@@ -1,11 +1,26 @@
 import {
   MAX_CHAT_TEXT_CHARS,
+  type ChatStreamEvent,
   type ChatToolDetail,
 } from '@starhive/protocol'
 
 import type { AdapterEvent } from '../../contracts.js'
-import { truncate } from '../shared/parse.js'
-import type { AgySubagentDescriptor, AgyTranscriptTail } from './subagentDisk.js'
+import { isRecord, stringField, truncate } from '../shared/parse.js'
+
+export interface AgySubagentDescriptor {
+  conversationId: string
+  typeName?: string
+  role?: string
+  state?: string
+  spawnStepIndex?: number
+  mtimeMs: number
+}
+
+export interface AgyTranscriptTail {
+  fileSize: number
+  lastLineRaw: string
+  last: Record<string, unknown>
+}
 
 const AGY_CHILD_TOOL_PREFIX_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i
@@ -42,11 +57,15 @@ export interface AgySubagentRecord {
   startedAt: number
   lastActivatedAt: number
   lastProgressAt: number
-  status: 'running' | 'succeeded' | 'failed'
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled'
   completedAtFileSize?: number
   completedAtLineRaw?: string
   lastTranscriptMtimeMs?: number
   lastTranscriptSize?: number
+  stepCount?: number
+  stepScanOffset?: number
+  stepScanMtimeMs?: number
+  stepScanSize?: number
 }
 
 export interface AgySubagentEmitCallbacks {
@@ -137,6 +156,20 @@ export function buildSubagentToolCallEvent(
     extra.output !== undefined && extra.output.trim().length > 0
       ? cb.redact(truncate(extra.output.trim(), SUBAGENT_OUTPUT_LIMIT))
       : undefined
+  const baseDetail: ChatToolDetail | undefined =
+    record.detail !== undefined
+      ? record.stepCount !== undefined && record.stepCount > 0 && 'description' in record.detail
+        ? { ...record.detail, stepCount: record.stepCount }
+        : record.detail
+      : record.stepCount !== undefined && record.stepCount > 0
+        ? {
+            description: record.role.slice(0, MAX_CHAT_TEXT_CHARS),
+            ...(record.typeName !== undefined && record.typeName.length <= 128
+              ? { subagentType: record.typeName }
+              : {}),
+            stepCount: record.stepCount,
+          }
+        : undefined
   return {
     type: 'tool_call',
     id: record.toolId,
@@ -147,7 +180,108 @@ export function buildSubagentToolCallEvent(
     ...(trimmedOutput !== undefined ? { output: trimmedOutput } : {}),
     kind: 'task',
     ...(record.childRef !== undefined ? { childRef: record.childRef } : {}),
-    ...(record.detail !== undefined ? { detail: cb.redactDetail(record.detail) } : {}),
+    ...(baseDetail !== undefined ? { detail: cb.redactDetail(baseDetail) } : {}),
     ...(extra.durationMs !== undefined ? { durationMs: extra.durationMs } : {}),
   }
+}
+
+export function countToolCallsInLine(trimmed: string): number {
+  if (trimmed.length === 0) return 0
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (!isRecord(parsed)) return 0
+    if (typeof parsed.type !== 'string' || parsed.type.toUpperCase() !== 'PLANNER_RESPONSE') return 0
+    return Array.isArray(parsed.tool_calls) ? parsed.tool_calls.length : 0
+  } catch {
+    return -1
+  }
+}
+
+export function extractSubagentMetaFromToolEvent(
+  event: Extract<ChatStreamEvent, { type: 'tool_call' }>,
+): { role?: string; typeName?: string } {
+  let role: string | undefined
+  let typeName: string | undefined
+  if (event.detail !== undefined && 'description' in event.detail) {
+    if (typeof event.detail.description === 'string' && event.detail.description.trim().length > 0) {
+      role = event.detail.description.trim()
+    }
+    if (typeof event.detail.subagentType === 'string' && event.detail.subagentType.trim().length > 0) {
+      typeName = event.detail.subagentType.trim()
+    }
+  }
+  if ((role === undefined || typeName === undefined) && event.input !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(event.input)
+      if (isRecord(parsed)) {
+        role ??= stringField(parsed.Role) ?? stringField(parsed.role) ?? stringField(parsed.description)
+        typeName ??=
+          stringField(parsed.TypeName) ??
+          stringField(parsed.typeName) ??
+          stringField(parsed.type_name) ??
+          stringField(parsed.subagent_type)
+      }
+    } catch {
+      // 忽略非 JSON 入参
+    }
+  }
+  if (role === undefined && event.summary.startsWith('委派子任务 ')) {
+    const stripped = event.summary.slice('委派子任务 '.length).trim()
+    if (stripped.length > 0) role = stripped
+  }
+  return {
+    ...(role !== undefined ? { role } : {}),
+    ...(typeName !== undefined ? { typeName } : {}),
+  }
+}
+
+export function estimateToolEventTimes(
+  entries: readonly { event: ChatStreamEvent }[],
+  explicit?: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const result = new Map<string, number>()
+  let lastMsgMs: number | undefined
+  for (const entry of entries) {
+    if (entry.event.type === 'message') {
+      const ms = Date.parse(entry.event.message.at)
+      if (Number.isFinite(ms)) lastMsgMs = ms
+    } else if (entry.event.type === 'tool_call' && !result.has(entry.event.id)) {
+      const provided = explicit?.get(entry.event.id)
+      if (provided !== undefined) result.set(entry.event.id, provided)
+      else if (lastMsgMs !== undefined) result.set(entry.event.id, lastMsgMs)
+    }
+  }
+  let nextMsgMs: number | undefined
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const ev = entries[i]!.event
+    if (ev.type === 'message') {
+      const ms = Date.parse(ev.message.at)
+      if (Number.isFinite(ms)) nextMsgMs = ms
+    } else if (ev.type === 'tool_call' && !result.has(ev.id) && nextMsgMs !== undefined) {
+      result.set(ev.id, nextMsgMs)
+    }
+  }
+  return result
+}
+
+export function pickDescriptorForEvent(
+  candidates: readonly AgySubagentDescriptor[],
+  approxTimeMs: number | undefined,
+): AgySubagentDescriptor | undefined {
+  if (candidates.length === 0) return undefined
+  if (candidates.length === 1 || approxTimeMs === undefined) return candidates[0]
+  const mtimes = candidates.map(item => item.mtimeMs)
+  const spread = Math.max(...mtimes) - Math.min(...mtimes)
+  if (spread < 1_000) return candidates[0]
+  let best = candidates[0]!
+  let bestDelta = Math.abs(best.mtimeMs - approxTimeMs)
+  for (let i = 1; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!
+    const delta = Math.abs(candidate.mtimeMs - approxTimeMs)
+    if (delta < bestDelta) {
+      best = candidate
+      bestDelta = delta
+    }
+  }
+  return best
 }

@@ -34,9 +34,11 @@ function messageStatusLabel(status: ChatToolItem['status'], durationMs?: number)
   const base =
     status === 'failed'
       ? SEND_MESSAGE_UI.statusFailed
-      : status === 'succeeded'
-        ? SEND_MESSAGE_UI.statusSent
-        : SEND_MESSAGE_UI.statusSending
+      : status === 'cancelled'
+        ? SEND_MESSAGE_UI.statusCancelled
+        : status === 'succeeded'
+          ? SEND_MESSAGE_UI.statusSent
+          : SEND_MESSAGE_UI.statusSending
   if (durationMs === undefined) return base
   return `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
 }

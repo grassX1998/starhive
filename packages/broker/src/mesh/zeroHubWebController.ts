@@ -1,4 +1,4 @@
-import type { PairingEndpoint, UpdateRecord } from '@starhive/protocol'
+import { compareSemverStrict, type PairingEndpoint, type PairingTailnetBootstrap, type UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -12,14 +12,40 @@ import type { EngineRegistryService } from '../engines/registry.js'
 import type { Logger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { UPDATE_GUARD_REASON_PREFIXES } from '../updaterGuard.js'
+import {
+  applyDevicePushEndpointDelete,
+  applyDevicePushEndpointUpdate,
+} from '../workspace/devicePushEndpoint.js'
 import { encodePairingToken } from '../workspace/pairing.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { createZeroHubAgentOps } from './zeroHubAgentOps.js'
 
 export interface PairingAdvertiseInfo {
   endpoints: PairingEndpoint[]
+  lanEndpoints?: PairingEndpoint[]
   serverPin: string
   webServerPin?: string
+}
+
+const TAILNET_PREAUTH_RPC_TIMEOUT_MS = 5_000
+const MAX_CLIENT_PREAUTH_TTL_MS = 15 * 60_000
+
+/** 查找集群中具备 `tailnet-admin` 能力的在线节点（优先本机 0 跳，其次任一在线 mTLS Peer）。 */
+function findTailnetAdminPeer(router: PeerRouter): string | undefined {
+  if (router.selfDeviceId !== undefined && router.hasCap(router.selfDeviceId, 'tailnet-admin')) {
+    return router.selfDeviceId
+  }
+  for (const summary of router.listSummaries()) {
+    if (
+      summary.status === 'online' &&
+      (router.hasCap(summary.deviceId, 'tailnet-admin') ||
+        summary.caps?.includes('tailnet-admin') === true)
+    ) {
+      return summary.deviceId
+    }
+  }
+  return undefined
 }
 
 export interface ZeroHubEngineRuntime {
@@ -152,24 +178,82 @@ export function createZeroHubWebController(
       }
     },
 
-    createWorkspaceInvite(ttlMs) {
+    async createWorkspaceInvite(ttlMs) {
       const issued = workspace.issueInviteCode(ttlMs)
-      const adv = params.getPairingAdvertiseInfo?.()
-      if (adv === undefined || adv.endpoints.length === 0) return issued
-      const pairingToken = encodePairingToken({
-        v: 1,
-        workspaceId: issued.workspaceId,
-        endpoints: adv.endpoints,
-        serverPin: adv.serverPin,
-        ...(adv.webServerPin !== undefined ? { webServerPin: adv.webServerPin } : {}),
-        inviteCode: issued.inviteCode,
-        expiresAt: issued.expiresAt,
-      })
-      return {
-        ...issued,
-        pairingToken,
-        serverPin: adv.serverPin,
-        endpoints: adv.endpoints,
+      try {
+        const adv = params.getPairingAdvertiseInfo?.()
+        const lanEndpoints = adv?.lanEndpoints ?? []
+        if (adv === undefined || (adv.endpoints.length === 0 && lanEndpoints.length === 0)) {
+          return issued
+        }
+
+        let tn: PairingTailnetBootstrap | undefined
+        let tailnetBootstrapWarning: string | undefined
+        const providerId = findTailnetAdminPeer(router)
+        if (providerId !== undefined) {
+          try {
+            const reqBody =
+              ttlMs !== undefined ? { ttlMs: Math.min(ttlMs, MAX_CLIENT_PREAUTH_TTL_MS) } : {}
+            const issuedTn = await router.request(
+              providerId,
+              'tailnet.issueClientPreAuthKey',
+              reqBody,
+              TAILNET_PREAUTH_RPC_TIMEOUT_MS,
+            )
+            tn = {
+              h: issuedTn.controlHost,
+              ip: issuedTn.controlIp,
+              p: issuedTn.controlPort,
+              pin: issuedTn.controlPin,
+              ca: issuedTn.caSha256,
+              k: issuedTn.preAuthKey,
+            }
+          } catch (error) {
+            // 无 Tailnet 控制面或签发失败时安全降级，保留局域网/现有配对能力不阻断，且绝不记录敏感凭证。
+            const errMsg = error instanceof Error ? error.message : String(error)
+            params.logger?.warn(
+              `tailnet.issueClientPreAuthKey via ${providerId} failed, degrading to pair-v2 without tn: ${errMsg}`,
+            )
+            const lower = errMsg.toLowerCase()
+            tailnetBootstrapWarning =
+              lower.includes('tag:starhive-client') ||
+              lower.includes('tagowners') ||
+              lower.includes('invalid tag') ||
+              lower.includes('acl')
+                ? 'Tailnet 引导凭证未签发（当前配对码仅支持局域网）：服务端 ACL 缺少 tag:starhive-client 声明，请检查 Tailnet 策略基线'
+                : 'Tailnet 引导凭证未签发（当前配对码仅支持局域网）：控制面签发失败，请检查 Headscale 连接与 ACL 基线配置'
+          }
+        }
+
+        const includeWebPin =
+          adv.webServerPin !== undefined && adv.webServerPin !== adv.serverPin
+        const pairingToken = encodePairingToken({
+          v: 2,
+          workspaceId: issued.workspaceId,
+          endpoints: adv.endpoints,
+          ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
+          serverPin: adv.serverPin,
+          ...(includeWebPin ? { webServerPin: adv.webServerPin } : {}),
+          inviteCode: issued.inviteCode,
+          expiresAt: issued.expiresAt,
+          ...(tn !== undefined ? { tn } : {}),
+        })
+        return {
+          ...issued,
+          pairingToken,
+          serverPin: adv.serverPin,
+          endpoints: adv.endpoints,
+          ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
+          ...(tailnetBootstrapWarning !== undefined ? { tailnetBootstrapWarning } : {}),
+        }
+      } catch (error) {
+        // 配对地址探测或配对令牌编码异常时安全降级为纯文本邀请码，避免整条邀请码签发返回 500，且绝不记录敏感凭证。
+        params.logger?.warn(
+          `failed to build workspace pairing token, degrading to plain invite code: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        )
+        return issued
       }
     },
 
@@ -224,6 +308,18 @@ export function createZeroHubWebController(
       }
     },
 
+    async setDevicePushToken(deviceId, body) {
+      const { endpoint, delta } = applyDevicePushEndpointUpdate(workspace.store, deviceId, body)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      return { ok: true, kind: endpoint.kind, updatedAt: endpoint.updatedAt }
+    },
+
+    async deleteDevicePushToken(deviceId) {
+      const { delta } = applyDevicePushEndpointDelete(workspace.store, deviceId)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      return { ok: true }
+    },
+
     getDeviceEngines: deviceId => orchestrator.getDeviceEngines(deviceId),
     updateDeviceEnginePolicy: (deviceId, policy) => orchestrator.setDevicePolicy(deviceId, policy),
     ensureDeviceEngine: (deviceId, engine) => orchestrator.ensure(deviceId, engine),
@@ -276,7 +372,7 @@ export function createZeroHubWebController(
           },
           setAutoUpdate: (target, enabled) => directReleases.setAutoUpdate(target, enabled),
           listUpdates: query => directReleases.listUpdates(query),
-          createDirectUpdate: async (target, version): Promise<{ update: UpdateRecord }> => {
+          createDirectUpdate: async (target, version, options): Promise<{ update: UpdateRecord }> => {
             if (!workspace.isTrusted) {
               throw new BrokerRequestError(
                 'UNAUTHORIZED',
@@ -307,10 +403,33 @@ export function createZeroHubWebController(
                 `未找到适用于 ${summary.os}/${summary.arch} 的版本 ${version} 签名制品，请先点击「检查更新」`,
               )
             }
+            const allowDowngrade = options?.allowDowngrade === true
+            const cmp = compareSemverStrict(resolved.version, summary.version)
+            if (cmp === 0) {
+              throw new BrokerRequestError(
+                'CONFLICT',
+                `${UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION}: 设备 ${summary.hostname} 当前已运行目标版本 ${resolved.version}`,
+              )
+            }
+            if (cmp === null) {
+              throw new BrokerRequestError(
+                'BAD_REQUEST',
+                `${UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED}: 无法按 SemVer 2.0.0 校验版本变更 ${summary.version} -> ${resolved.version}`,
+              )
+            }
+            if (cmp < 0 && !allowDowngrade) {
+              throw new BrokerRequestError(
+                'BAD_REQUEST',
+                `${UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED}: 默认拒绝将设备 ${summary.hostname} 从 ${summary.version} 降级至 ${resolved.version}（如需回滚请显式传 allowDowngrade: true）`,
+              )
+            }
             for (const expired of directReleases.reapStaleUpdates()) {
               uiHub.updateStatus(expired)
             }
-            directReleases.clearSkippedVersion(target, resolved.version)
+            directReleases.clearSkippedVersion(target, allowDowngrade ? undefined : resolved.version)
+            if (target === workspace.deviceId || target === router.selfDeviceId) {
+              directReleases.resetSwitchCircuit()
+            }
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,
@@ -321,6 +440,7 @@ export function createZeroHubWebController(
               await router.request(target, 'broker.directUpdate', {
                 updateId: record.updateId,
                 ...resolved,
+                ...(allowDowngrade ? { allowDowngrade: true } : {}),
               })
             } catch (error) {
               const failed = directReleases.updateRecordStatus(
@@ -341,6 +461,7 @@ export function createZeroHubWebController(
     getBot: botId => botRegistry.getBot(botId),
     upsertBot: input => botRegistry.upsertBot(input),
     archiveBot: botId => botRegistry.archiveBot(botId),
+    setBotDefaultEngine: (botId, defaultEngine) => botRegistry.setDefaultEngine(botId, defaultEngine),
     issueOnboardingSshCredential: input => onboarding.credentialStore.issue(input),
     probeOnboardingNode: target => onboarding.probeRemoteNode(target),
     onboardRemoteNode: req => onboarding.onboardRemoteNode(req),
@@ -376,6 +497,8 @@ export function createDelegatingZeroHubWebController(
     rejectWorkspaceJoin: (requestId, reason) => requireCtrl().rejectWorkspaceJoin(requestId, reason),
     revokeWorkspaceMember: (deviceId, reason) => requireCtrl().revokeWorkspaceMember(deviceId, reason),
     renameDevice: (deviceId, name) => requireMethod('renameDevice')(deviceId, name),
+    setDevicePushToken: (deviceId, body) => requireMethod('setDevicePushToken')(deviceId, body),
+    deleteDevicePushToken: deviceId => requireMethod('deleteDevicePushToken')(deviceId),
     getAgentConfig: () => requireMethod('getAgentConfig')(),
     putAgentConfig: body => requireMethod('putAgentConfig')(body),
     putAgentConfigSecret: (secretId, value) => requireMethod('putAgentConfigSecret')(secretId, value),
@@ -397,6 +520,8 @@ export function createDelegatingZeroHubWebController(
     getBot: botId => requireMethod('getBot')(botId),
     upsertBot: input => requireMethod('upsertBot')(input),
     archiveBot: botId => requireMethod('archiveBot')(botId),
+    setBotDefaultEngine: (botId, defaultEngine) =>
+      requireMethod('setBotDefaultEngine')(botId, defaultEngine),
     issueOnboardingSshCredential: input => requireMethod('issueOnboardingSshCredential')(input),
     probeOnboardingNode: target => requireMethod('probeOnboardingNode')(target),
     onboardRemoteNode: req => requireMethod('onboardRemoteNode')(req),

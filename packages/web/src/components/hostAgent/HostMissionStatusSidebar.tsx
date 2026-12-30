@@ -3,12 +3,15 @@ import type {
   MissionGetResponse,
   MissionPhase,
   MissionProgress,
+  MissionStageWorkspaceTarget,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { basename } from '../../copy'
 import { missionPhaseLabel } from '../chat/MissionBoard'
-import { collectMissionDeliverySummary } from '../chat/missionBoardHelpers'
+import {
+  collectMissionDeliverySummary,
+  formatStageWorkspaceLocation,
+} from '../chat/missionBoardHelpers'
 import previewStyles from './HostTaskPreview.module.css'
 import styles from './HostWorkspace.module.css'
 
@@ -16,6 +19,7 @@ export interface MissionStageTarget {
   chatId: string
   projectPath: string
   deviceId?: string
+  workspaceTarget?: MissionStageWorkspaceTarget
 }
 
 export interface HostMissionStatusSidebarProps {
@@ -173,7 +177,9 @@ export function HostMissionStatusSidebar({
           </div>
           <div className="ai-kv">
             <span>项目</span>
-            <b title={task.projectPath}>{basename(task.projectPath)}</b>
+            <b title={formatStageWorkspaceLocation({ projectPath: task.projectPath })}>
+              {formatStageWorkspaceLocation({ projectPath: task.projectPath })}
+            </b>
           </div>
           {ledger !== undefined ? (
             <>

@@ -25,6 +25,7 @@ import { normalizePlatform } from '@starhive/protocol'
 import { packTarGz, sha256Hex, signManifest } from '@starhive/release'
 
 import type { FakeArtifact } from './fake-gateway.js'
+import { findLingeringPidsUnderDir, isPidUnderDirLinux } from './test-helpers.js'
 
 export const BROKER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const REPO_ROOT = path.resolve(BROKER_ROOT, '..', '..')
@@ -36,6 +37,18 @@ const WEB_SERVER_LIB = path.join(REPO_ROOT, 'packages', 'web-server', 'lib', 'in
 const TXN_LIB = path.join(REPO_ROOT, 'packages', 'launcher', 'lib', 'txn.mjs')
 
 let ensured = false
+const activeRoots = new Set<string>()
+let exitCleanupRegistered = false
+
+function registerActiveRoot(root: string): void {
+  activeRoots.add(path.resolve(root))
+  if (exitCleanupRegistered) return
+  exitCleanupRegistered = true
+  process.once('exit', () => {
+    for (const tracked of activeRoots) killLingering(tracked)
+    activeRoots.clear()
+  })
+}
 
 function newestSourceMtime(dir: string): number {
   let newest = 0
@@ -87,6 +100,7 @@ export interface RootHandle {
 /** 建隔离 root：releases/ 与 state/ 预先创建，tmux socket 全局唯一。 */
 export function makeRoot(prefix = 'starhive-broker-update-'): RootHandle {
   const root = mkdtempSync(path.join(tmpdir(), prefix))
+  registerActiveRoot(root)
   mkdirSync(path.join(root, 'releases'), { recursive: true })
   mkdirSync(stateDir(root), { recursive: true })
   const tmuxSocket = `sh2upd-${process.pid}-${Math.random().toString(16).slice(2, 10)}`
@@ -237,6 +251,7 @@ export interface LauncherOptions {
 }
 
 export function startLauncher(root: string, options: LauncherOptions = {}): LauncherHandle {
+  registerActiveRoot(root)
   const proc = spawn(
     process.execPath,
     [
@@ -270,24 +285,29 @@ export function startLauncher(root: string, options: LauncherOptions = {}): Laun
     stderr: () => stderr,
     async stop() {
       if (proc.exitCode === null && proc.signalCode === null) {
-        proc.kill('SIGTERM')
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(() => {
-            proc.kill('SIGKILL')
-            resolve()
-          }, 2_000)
-          proc.once('exit', () => {
-            clearTimeout(timer)
-            resolve()
-          })
+        const exitPromise = new Promise<void>(resolve => {
+          proc.once('exit', () => resolve())
         })
+        proc.kill('SIGTERM')
+        const exitedGracefully = await Promise.race([
+          exitPromise.then(() => true),
+          new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2_000)),
+        ])
+        if (!exitedGracefully && proc.exitCode === null && proc.signalCode === null) {
+          proc.kill('SIGKILL')
+          await Promise.race([
+            exitPromise,
+            new Promise<void>(resolve => setTimeout(resolve, 2_000)),
+          ])
+        }
       }
-      killLingering(root)
+      await cleanupRootProcesses(root)
     },
   }
 }
 
 function isAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return true
@@ -296,38 +316,75 @@ function isAlive(pid: number): boolean {
   }
 }
 
-/** 清理 launcher SIGKILL 后遗留的 broker 子进程（只杀本 root 下的 main.mjs）。 */
-export function killLingering(root: string): void {
-  const pids = new Set<number>()
+function signalPidOrGroup(pid: number, signal: NodeJS.Signals): void {
+  if (pid <= 0 || pid === process.pid) return
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal)
+    } catch {
+      // 非进程组长或已退出时回退单进程信号
+    }
+  }
+  try {
+    process.kill(pid, signal)
+  } catch {
+    // gone
+  }
+}
+
+/** 查找归属于当前测试 root 的全部存活子进程（合并 PID 文件与 Linux /proc 扫描）。 */
+export function findLingeringRootPids(root: string): number[] {
+  const tracked = new Set<number>()
   try {
     const parsed = JSON.parse(
       readFileSync(path.join(stateDir(root), 'launcher-child.json'), 'utf8'),
     ) as { pid?: unknown }
-    if (typeof parsed.pid === 'number') pids.add(parsed.pid)
+    if (typeof parsed.pid === 'number') tracked.add(parsed.pid)
   } catch {
     // no pid file
   }
-  for (const pid of pids) {
-    if (pid <= 0 || !isAlive(pid)) continue
-    try {
-      const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-      const parts = cmdline.split('\0').filter(part => part !== '')
-      const ours = parts.some(
-        part => part.endsWith('main.mjs') && path.resolve(part).startsWith(`${path.resolve(root)}${path.sep}`),
-      )
-      if (!ours) continue
-    } catch {
-      continue
+  const result = new Set<number>()
+  for (const pid of tracked) {
+    if (pid <= 0 || pid === process.pid || !isAlive(pid)) continue
+    if (process.platform === 'linux' && !isPidUnderDirLinux(pid, root)) continue
+    result.add(pid)
+  }
+  for (const pid of findLingeringPidsUnderDir(root)) result.add(pid)
+  return [...result].sort((a, b) => a - b)
+}
+
+/** 清理 launcher 退出后遗留的 broker/后代进程（SIGTERM → SIGKILL 并等待退出后再删 PID 文件）。 */
+export async function cleanupRootProcesses(
+  root: string,
+  options: { graceMs?: number; killWaitMs?: number } = {},
+): Promise<void> {
+  const graceMs = options.graceMs ?? 200
+  const killWaitMs = options.killWaitMs ?? 2_000
+  const initial = findLingeringRootPids(root)
+  if (initial.length > 0) {
+    for (const pid of initial) signalPidOrGroup(pid, 'SIGTERM')
+    const graceDeadline = Date.now() + graceMs
+    while (Date.now() < graceDeadline && findLingeringRootPids(root).length > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
     }
-    try {
-      process.kill(-pid, 'SIGKILL')
-    } catch {
-      try {
-        process.kill(pid, 'SIGKILL')
-      } catch {
-        // gone
-      }
+    const killDeadline = Date.now() + killWaitMs
+    while (true) {
+      const remaining = findLingeringRootPids(root)
+      if (remaining.length === 0) break
+      for (const pid of remaining) signalPidOrGroup(pid, 'SIGKILL')
+      if (Date.now() >= killDeadline) break
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
     }
   }
   rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
+  if (findLingeringRootPids(root).length === 0) activeRoots.delete(path.resolve(root))
+}
+
+/** 同步兜底：清理归属于本 root 的残留进程。 */
+export function killLingering(root: string): void {
+  for (const pid of findLingeringRootPids(root)) {
+    signalPidOrGroup(pid, 'SIGKILL')
+  }
+  rmSync(path.join(stateDir(root), 'launcher-child.json'), { force: true })
+  if (findLingeringRootPids(root).length === 0) activeRoots.delete(path.resolve(root))
 }

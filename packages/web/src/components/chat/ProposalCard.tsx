@@ -1,5 +1,5 @@
 import type { ChatCatalogFeature, ChatStreamEvent } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
@@ -39,6 +39,17 @@ export function ProposalCard(props: ProposalCardProps): ReactNode {
   const [loadError, setLoadError] = useState(false)
   const [why, setWhy] = useState('')
   const [edited, setEdited] = useState('')
+  const loadControllerRef = useRef<AbortController | null>(null)
+  const patchRef = proposal?.patchRef
+  const loadBlob = props.loadBlob
+
+  useEffect(() => {
+    return () => {
+      loadControllerRef.current?.abort()
+      loadControllerRef.current = null
+    }
+  }, [patchRef, loadBlob])
+
   if (proposal === undefined) return null
 
   const lines = parseUnifiedDiff(fullPatch ?? proposal.preview)
@@ -50,16 +61,23 @@ export function ProposalCard(props: ProposalCardProps): ReactNode {
   const name = proposal.path.split('/').pop() ?? proposal.path
 
   const loadFull = (): void => {
-    if (props.loadBlob === undefined || proposal.patchRef === undefined) return
+    if (loadBlob === undefined || patchRef === undefined) return
+    loadControllerRef.current?.abort()
+    const controller = new AbortController()
+    loadControllerRef.current = controller
     setLoading(true)
     setLoadError(false)
-    void props.loadBlob(proposal.patchRef, () => undefined, new AbortController().signal).then(
+    void loadBlob(patchRef, () => undefined, controller.signal).then(
       text => {
+        if (controller.signal.aborted) return
+        loadControllerRef.current = null
         setFullPatch(text)
         setExpanded(true)
         setLoading(false)
       },
       () => {
+        if (controller.signal.aborted) return
+        loadControllerRef.current = null
         setLoadError(true)
         setLoading(false)
       },

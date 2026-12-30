@@ -1,13 +1,13 @@
 import {
   hasBotV1,
   hasEnginesV2,
+  hasGenericAttachment,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
   hasTasksV2,
   isChatV3OnlyOp,
   isScmV1OnlyOp,
-  isSystemEngine,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
@@ -17,6 +17,7 @@ import {
   type BrokerResBody,
   type ChatAttachment,
   type DeviceSummary,
+  type EngineName,
   type HostAgentSummary,
   type ProtocolError,
   type ResumeResponse,
@@ -41,6 +42,7 @@ export interface UiDispatchContext {
   listUpdates: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   logger: WebLogger
   terminals: UiTerminalManager
   subscriptions: UiSubscriptionManager
@@ -59,6 +61,11 @@ function assertUiWriteAllowed(conn: UiConnection, op: string): void {
   if (isReadOnlyUiConnection(conn)) {
     throw protocolError('UNAUTHORIZED', `当前节点不是活跃入域成员，无权执行 ${op}`)
   }
+}
+
+/** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，向已协商 `bot.v1` 的连接补推权威 Bot 列表。 */
+export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], conn: UiConnection): boolean {
+  return (op === 'devices.subscribe' || op === 'resume') && hasBotV1(conn.features)
 }
 
 export async function dispatchUiRequest(
@@ -123,7 +130,9 @@ export async function dispatchUiRequest(
         chatId: string
         fromSeq: number
       }
-      if (!conn.features.has('chat.v2')) return {}
+      if (!conn.features.has('chat.v2')) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2 for chat.subscribe')
+      }
       const subscribed = await ctx.subscriptions.subscribeChat(
         conn,
         body.deviceId,
@@ -145,6 +154,18 @@ export async function dispatchUiRequest(
       }
       const { botId, action, payload } = frame.body
       const bot = ctx.resolveBot?.(botId)
+      if (action === 'unsubscribe') {
+        if (
+          bot === undefined ||
+          bot.archived === true ||
+          !ctx.router.isOnline(bot.hostDeviceId) ||
+          !ctx.router.hasFeature(bot.hostDeviceId, 'bot.v1')
+        ) {
+          ctx.subscriptions.releaseBotLocal(conn, botId)
+          return {}
+        }
+        return ctx.subscriptions.unsubscribeBot(conn, bot.hostDeviceId, botId, payload)
+      }
       if (bot === undefined || bot.archived === true) {
         throw protocolError('NOT_FOUND', `未找到活跃 Bot "${botId}"`)
       }
@@ -154,6 +175,9 @@ export async function dispatchUiRequest(
       }
       if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
         throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
+      }
+      if (action === 'subscribe') {
+        return ctx.subscriptions.subscribeBot(conn, hostDeviceId, botId, payload)
       }
       return ctx.router.request(hostDeviceId, 'bot.rpc', {
         botId,
@@ -192,6 +216,17 @@ export async function dispatchUiRequest(
         }),
       )
       return { summaries, offlineBotIds }
+    }
+    case 'bot.setDefaultEngine': {
+      assertUiWriteAllowed(conn, frame.op)
+      if (!hasBotV1(conn.features)) {
+        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.setDefaultEngine')
+      }
+      if (ctx.setBotDefaultEngine === undefined) {
+        throw protocolError('UNSUPPORTED_BY_DEVICE', 'bot.setDefaultEngine is unavailable on this node')
+      }
+      const bot = await ctx.setBotDefaultEngine(frame.body.botId, frame.body.defaultEngine)
+      return { bot }
     }
     default: {
       return handleForwardedOp(ctx, conn, frame)
@@ -379,15 +414,9 @@ function assertForwardedOpFeatures(
       )
     }
   }
-  if (op.startsWith('hostAgent.') && !op.startsWith('hostAgent.memory.')) {
-    throw protocolError(
-      'PROTOCOL_UNSUPPORTED',
-      `${op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
-    )
-  }
   if (
     (op === 'chat.create' || op === 'task.create') &&
-    isSystemEngine((body as { engine?: string }).engine ?? '')
+    (body as { engine?: string }).engine === 'agy'
   ) {
     if (!hasEnginesV2(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
@@ -426,6 +455,33 @@ function assertForwardedOpFeatures(
       `device ${deviceId} does not support image attachments (broker too old)`,
     )
   }
+  if (
+    op === 'chat.send' &&
+    (hasGenericAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
+      hasGenericAttachment(
+        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
+      )) &&
+    ctx.router.isOnline(deviceId) &&
+    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support file attachments (broker too old)`,
+    )
+  }
+  if (
+    op === 'task.create' &&
+    hasGenericAttachment(
+      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
+    ) &&
+    ctx.router.isOnline(deviceId) &&
+    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+  ) {
+    throw protocolError(
+      'UNSUPPORTED_BY_DEVICE',
+      `device ${deviceId} does not support file attachments (broker too old)`,
+    )
+  }
 }
 
 async function handleForwardedOp(
@@ -434,6 +490,12 @@ async function handleForwardedOp(
   frame: UiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
   assertUiWriteAllowed(conn, frame.op)
+  if (frame.op.startsWith('hostAgent.') && !frame.op.startsWith('hostAgent.memory.')) {
+    throw protocolError(
+      'PROTOCOL_UNSUPPORTED',
+      `${frame.op} 已随单机 Host Agent 退场，请改用 bot.rpc 访问 bot:starhive 或 Scenario Bot`,
+    )
+  }
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }

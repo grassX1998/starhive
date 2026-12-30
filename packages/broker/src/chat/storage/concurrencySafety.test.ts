@@ -40,7 +40,7 @@ const CHAT_ID = 'feed01234567'
 function makeMeta(overrides: Partial<ChatMeta> = {}): ChatMeta {
   return {
     chatId: CHAT_ID,
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/tmp',
     mode: 'bypassPermissions',
     createdAt: '2026-12-09T00:00:00.000Z',

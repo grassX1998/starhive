@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import {
   filePathSchema,
-  isAbsolutePath,
   nonEmptyStringSchema,
   opaqueIdSchema,
   sha256HexSchema,
@@ -9,7 +8,14 @@ import {
   timestampSchema,
 } from '../common.js'
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
-import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
+import { chatAttachmentSchema } from './attachments.js'
+import {
+  ENGINE_NAMES,
+  engineNameSchema,
+  retiredEngineNameSchema,
+  type EngineName,
+  type RetiredEngineName,
+} from '../engines.js'
 import { flowStagingDraftSchema } from '../flow.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
@@ -22,6 +28,7 @@ import {
   taskRecyclePolicySchema,
 } from '../taskWorkspacePrimitives.js'
 
+export * from './attachments.js'
 export * from './state.js'
 
 /**
@@ -53,36 +60,20 @@ export type ChatEngine = EngineName
  * 每个引擎原生支持的权限模式。协议只提供取值与默认值，界面文案在 web 的 copy.ts。
  *
  * host 映射（W3 实现参考）：
- * - claude：SDK `permissionMode` 同名；审批经 `canUseTool`。
- *   默认 `bypassPermissions` 时 SDK 需同时传 `allowDangerouslySkipPermissions: true`。
  * - codex：即 Codex 自带三个预设：
  *   `read-only` = approvalPolicy `on-request` + sandbox `read-only`
  *   `auto` = `on-request` + `workspace-write`
  *   `full-access` = `never` + `danger-full-access`
  *   approvalsReviewer 固定 `user`。
- * - opencode：OpenCode 原生 primary agent。
- * - agy：ACP `session/set_mode` 原生同名（A6）；`auto` 需要 OS 终端沙箱，不公布。
- *   `bypassPermissions` 是适配层模式：引擎无原生对应，不发 `session/set_mode`，
- *   由适配器对 `session/request_permission` 直接回 allow（等价 CLI
- *   `--dangerously-skip-permissions` 的"自动批准全部工具权限请求"）。
  * - dsh：`@deepseek-ai/dsh-acp` 未实现 `session/set_mode`，仅支持 `default`（逐项弹窗确认）
  *   与 `bypassPermissions`（适配层自动放行 `session/request_permission`，默认），不发模式 RPC。
  *
- * 默认值由用户 11-21 指定：Claude `bypassPermissions`、Codex `full-access`、OpenCode `build`；
- * agy `bypassPermissions` 由用户 11-22 指定。
+ * 默认值：Codex `full-access`、agy `bypassPermissions`、dsh `bypassPermissions`。
  */
 export const CHAT_ENGINE_MODES = {
-  claude: {
-    modes: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
-    default: 'bypassPermissions',
-  },
   codex: {
     modes: ['read-only', 'auto', 'full-access'],
     default: 'full-access',
-  },
-  opencode: {
-    modes: ['orchestrator', 'build', 'plan'],
-    default: 'build',
   },
   agy: {
     modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
@@ -157,7 +148,7 @@ export const chatTurnReasonSchema = z.enum(CHAT_TURN_REASONS)
 
 export type ChatTurnReason = z.infer<typeof chatTurnReasonSchema>
 
-export const CHAT_TOOL_STATUSES = ['started', 'running', 'succeeded', 'failed'] as const
+export const CHAT_TOOL_STATUSES = ['started', 'running', 'succeeded', 'failed', 'cancelled'] as const
 
 export const chatToolStatusSchema = z.enum(CHAT_TOOL_STATUSES)
 
@@ -222,77 +213,9 @@ export const chatApprovalChoicesSchema = z
   .max(CHAT_APPROVAL_DECISIONS.length)
   .refine(choices => new Set(choices).size === choices.length, 'choices must not repeat')
 
-/**
- * 附件类型。`image` 需双方协商 `chat.images.v1`：未协商的对端只认识 file/selection，
- * 发送端须用 downgradeChatEventImages 降级后再发。
- */
-export const CHAT_ATTACHMENT_KINDS = ['file', 'selection', 'image'] as const
-
-export const chatAttachmentKindSchema = z.enum(CHAT_ATTACHMENT_KINDS)
-
-/** 图片附件允许的 MIME（四个引擎的公共子集）。 */
-export const CHAT_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
-
-export const chatImageMimeTypeSchema = z.enum(CHAT_IMAGE_MIME_TYPES)
-
-export type ChatImageMimeType = z.infer<typeof chatImageMimeTypeSchema>
-
 export const CHAT_MESSAGE_ROLES = ['user', 'assistant'] as const
 
 export const chatMessageRoleSchema = z.enum(CHAT_MESSAGE_ROLES)
-
-/**
- * 随消息附带的上下文引用（文件、代码选区或图片）。
- *
- * 图片不内联：Web 先经 fs.write* 把字节上传到设备，再以 `{kind:'image', path, mimeType}`
- * 引用，避免 base64 撑爆 1 MiB 帧、jsonl 日志与快照。path 为设备上的绝对路径或 `~/` 开头。
- */
-export const chatAttachmentSchema = z
-  .object({
-    kind: chatAttachmentKindSchema,
-    path: filePathSchema,
-    startLine: z.number().int().positive().optional(),
-    endLine: z.number().int().positive().optional(),
-    /** 选区或文件内容摘要；完整内容由 agent-host 按 path 自行读取。 */
-    text: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
-    /** 仅 image：图片 MIME。 */
-    mimeType: chatImageMimeTypeSchema.optional(),
-  })
-  .strict()
-  .superRefine((attachment, ctx) => {
-    if (attachment.kind === 'image') {
-      if (attachment.mimeType === undefined) {
-        ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'image attachment requires mimeType' })
-      }
-      if (
-        !isAbsolutePath(attachment.path) &&
-        !attachment.path.startsWith('~/') &&
-        !attachment.path.startsWith('~\\')
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['path'],
-          message: 'image path must be absolute or start with ~/',
-        })
-      }
-      if (
-        attachment.startLine !== undefined ||
-        attachment.endLine !== undefined ||
-        attachment.text !== undefined
-      ) {
-        ctx.addIssue({ code: 'custom', message: 'image attachment must not carry lines or text' })
-      }
-    } else if (attachment.mimeType !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['mimeType'], message: 'mimeType is only allowed on image attachments' })
-    }
-  })
-
-export type ChatAttachment = z.infer<typeof chatAttachmentSchema>
-
-/** 是否含图片附件。 */
-export function hasImageAttachment(attachments: readonly ChatAttachment[] | undefined): boolean {
-  return attachments?.some(attachment => attachment.kind === 'image') ?? false
-}
 
 /**
  * chat.v3 内容 blob 引用（V3）。blobId 只能通过本对话的 blobs/index.jsonl 解析；
@@ -354,6 +277,8 @@ export const chatToolTaskDetailSchema = z
   .object({
     description: z.string().min(1).max(MAX_CHAT_TEXT_CHARS),
     subagentType: nonEmptyStringSchema.max(128).optional(),
+    /** 子代理累计执行的工具调用总数（来自子会话 transcript 的权威计数）。 */
+    stepCount: z.number().int().nonnegative().optional(),
   })
   .strict()
 
@@ -529,6 +454,8 @@ const chatSummaryObjectSchema = z
   .object({
     chatId: chatIdSchema,
     engine: chatEngineSchema,
+    /** 3 天滚动升级窗口：历史已下线引擎（opencode / omo）标记，前端据此以只读态展示并禁用输入。 */
+    retiredEngine: retiredEngineNameSchema.optional(),
     cwd: filePathSchema,
     mode: chatModeSchema,
     title: z.string().max(200).optional(),

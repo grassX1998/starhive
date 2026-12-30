@@ -22,6 +22,7 @@ import {
   chatApproveBodySchema,
   chatCatalogMcpSchema,
   chatSendBodySchema,
+  validateChatSendBody,
 } from './rpcCore.js'
 
 // ---------------------------------------------------------------------------
@@ -34,7 +35,7 @@ export const chatSendDeliverySchema = z.enum(CHAT_SEND_DELIVERIES)
 
 export type ChatSendDelivery = z.infer<typeof chatSendDeliverySchema>
 
-/** v3 提及：Claude 以 `@path[#Lx-y]` 文本发出；OpenCode 走原生 file part。 */
+/** v3 提及：文本引擎以 `@path[#Lx-y]` 发出；OpenCode 走原生 file part。 */
 export const chatMentionSchema = z
   .object({
     path: filePathSchema,
@@ -53,6 +54,7 @@ export const chatSendV3PromptInputSchema = z
     mentions: z.array(chatMentionSchema).max(64).optional(),
   })
   .strict()
+  .superRefine(validateChatSendBody)
 
 export const chatSendV3CommandInputSchema = z
   .object({

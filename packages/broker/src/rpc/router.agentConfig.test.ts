@@ -15,27 +15,8 @@ function makeFullConfig(): AgentConfig {
   return {
     rev: 2,
     updatedAt: '2026-06-01T00:00:00.000Z',
-    model: {
-      name: 'Primary',
-      baseUrl: 'https://api.example.com',
-      keySecret: { secretId: 'k1' },
-      defaultModels: { claude: 'claude-4' },
-      models: {
-        claude: [
-          {
-            id: 'claude-4',
-            pricing: { inputPer1M: 3, outputPer1M: 15 },
-            protocols: ['anthropic-messages'],
-          },
-        ],
-      },
-    },
     instructions: {
       text: 'global',
-      byEngine: {
-        claude: { append: 'c' },
-        agy: { append: 'a' },
-      },
     },
     skills: [
       {
@@ -45,37 +26,36 @@ function makeFullConfig(): AgentConfig {
         body: 'body',
         files: [],
         engines: {
-          claude: { enabled: true },
           codex: { enabled: true },
-          opencode: { enabled: true },
           agy: { enabled: true },
         },
         source: { sourceId: 'repo1', relDir: 'skills/s1' },
       },
     ],
     mcp: [],
-    agents: [],
     engines: {
-      claude: { enabled: true },
-      codex: { enabled: true },
-      opencode: { enabled: true },
-      agy: { enabled: true },
+      agy: { enabled: true, authMode: 'subscription' },
+      codex: { enabled: true, authMode: 'provider', providerId: 'p1' },
+      dsh: { enabled: true, authMode: 'provider', providerId: 'p1', defaultModel: 'claude-4' },
     },
     deviceOverrides: {},
-    systemEngines: { agy: { enabled: true } },
     providers: [
       {
         id: 'p1',
         name: 'Primary',
         baseUrl: 'https://api.example.com',
         keySecret: { secretId: 'k1' },
+        protocols: ['anthropic-messages'],
+        models: [
+          {
+            id: 'claude-4',
+            pricing: { inputPer1M: 3, outputPer1M: 15 },
+          },
+        ],
         proxyMode: 'proxy',
         proxyUrl: 'http://127.0.0.1:7890',
       },
     ],
-    engineAuth: { claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
-    opencode: { permissionMode: 'auto' },
-    builtinSkills: { 'starhive-plan': { enabled: false } },
     hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
   }
 }

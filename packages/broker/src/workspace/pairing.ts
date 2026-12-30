@@ -1,10 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual, X509Certificate } from 'node:crypto'
 
 import {
+  normalizeWorkspaceRole,
   workspacePairStatusResponseSchema,
   workspacePairSubmitRequestSchema,
   workspacePairSubmitResponseSchema,
-  workspacePairingTokenPayloadSchema,
+  workspacePairingTokenV2PayloadSchema,
+  type PairingEndpoint,
   type WorkspacePairStatusResponse,
   type WorkspacePairSubmitRequest,
   type WorkspacePairSubmitResponse,
@@ -14,7 +16,8 @@ import {
 import { sha256Hex } from './canonical.js'
 import type { WorkspaceRuntime } from './runtime.js'
 
-export const PAIRING_TOKEN_PREFIX = 'starhive-pair-v1:'
+export const PAIRING_TOKEN_V2_PREFIX = 'starhive-pair-v2:'
+export const PAIRING_TOKEN_PREFIX = PAIRING_TOKEN_V2_PREFIX
 const MAX_PAIR_POLL_SESSIONS = 64
 const PAIR_RATE_WINDOW_MS = 60_000
 const MAX_SUBMIT_REQS_PER_IP = 10
@@ -53,20 +56,26 @@ export function computeCertSpkiPin(certPemOrDer: string | Buffer): string {
   return `sha256//${createHash('sha256').update(spki).digest('base64')}`
 }
 
-/** 编码一体化配对邀请令牌（`starhive-pair-v1:<base64url>`）。 */
+/** 编码一体化配对邀请令牌（输出 `starhive-pair-v2:`）。 */
 export function encodePairingToken(payload: WorkspacePairingTokenPayload): string {
-  const validated = workspacePairingTokenPayloadSchema.parse(payload)
+  // 压缩二维码体积：当 webServerPin 与 serverPin 一致时省略 webServerPin（客户端默认回退 serverPin）。
+  const compact =
+    payload.webServerPin !== undefined && payload.webServerPin === payload.serverPin
+      ? { ...payload, webServerPin: undefined }
+      : payload
+  if (compact.webServerPin === undefined) delete compact.webServerPin
+  const validated = workspacePairingTokenV2PayloadSchema.parse(compact)
   const encoded = Buffer.from(JSON.stringify(validated), 'utf8').toString('base64url')
-  return `${PAIRING_TOKEN_PREFIX}${encoded}`
+  return `${PAIRING_TOKEN_V2_PREFIX}${encoded}`
 }
 
-/** 解码并严格校验一体化配对邀请令牌。 */
+/** 解码并严格校验一体化配对邀请令牌（仅支持 `starhive-pair-v2:`）。 */
 export function decodePairingToken(raw: string): WorkspacePairingTokenPayload {
   const trimmed = raw.trim()
-  if (!trimmed.startsWith(PAIRING_TOKEN_PREFIX)) {
+  if (!trimmed.startsWith(PAIRING_TOKEN_V2_PREFIX)) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token prefix')
   }
-  const encoded = trimmed.slice(PAIRING_TOKEN_PREFIX.length)
+  const encoded = trimmed.slice(PAIRING_TOKEN_V2_PREFIX.length)
   if (encoded.length === 0 || encoded.length > 4096) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token length')
   }
@@ -76,11 +85,29 @@ export function decodePairingToken(raw: string): WorkspacePairingTokenPayload {
   } catch {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'malformed pairing token payload')
   }
-  const result = workspacePairingTokenPayloadSchema.safeParse(parsedJson)
+  const result = workspacePairingTokenV2PayloadSchema.safeParse(parsedJson)
   if (!result.success) {
     throw new PairingHttpError(400, 'BAD_REQUEST', 'invalid pairing token schema')
   }
   return result.data
+}
+
+/** 提取配对载荷中的全部候选端点（优先 LAN 直连，再去重合并 Tailnet 端点）。 */
+export function collectPairingEndpoints(token: WorkspacePairingTokenPayload): PairingEndpoint[] {
+  const out: PairingEndpoint[] = []
+  const seen = new Set<string>()
+  const push = (ep: PairingEndpoint): void => {
+    const key = `${ep.host}:${ep.port}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push(ep)
+    }
+  }
+  if (token.lanEndpoints !== undefined) {
+    for (const ep of token.lanEndpoints) push(ep)
+  }
+  for (const ep of token.endpoints) push(ep)
+  return out
 }
 
 function sha256Digest(value: string): Buffer {
@@ -280,9 +307,7 @@ export class PairSessionRegistry {
       member !== undefined &&
       !input.workspace.isRevoked(entry.deviceId) &&
       member.data.signPubKey === entry.signPubKey &&
-      (member.data.role === 'member' ||
-        member.data.role === 'trusted' ||
-        member.data.role === 'untrusted')
+      normalizeWorkspaceRole(member.data.role) === 'member'
     ) {
       this.pollSessions.delete(input.requestId)
       const trustKeys = (await input.readTrustKeys().catch(() => [])).filter(k => k.trim() !== '')

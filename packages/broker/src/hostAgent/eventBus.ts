@@ -69,6 +69,8 @@ export interface HostControlEvent {
   autoHandledByDeliveryOrCi?: boolean
   /** 标记该 task.pr_merged 事件已由 0-Token 规则自动安全归档回收，唤醒 Bot 仅用于汇报结果。 */
   autoArchived?: boolean
+  /** 仅投递给 0-Token Trigger 引擎，严禁进入 EventBus 唤醒 LLM（如 watched 远端任务或无主手动任务）。 */
+  triggerOnly?: boolean
   at: string
 }
 

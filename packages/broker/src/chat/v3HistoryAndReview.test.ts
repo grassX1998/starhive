@@ -1,5 +1,3 @@
-import { stat } from 'node:fs/promises'
-
 import { describe, expect, it } from 'vitest'
 
 import type {
@@ -8,8 +6,6 @@ import type {
   ChatCatalogMcp,
   ChatForkResponse,
   ChatMessage,
-  ChatRevertState,
-  ChatRewindFilesResponse,
   ChatStreamEvent,
   ChatSummary,
 } from '@starhive/protocol'
@@ -17,12 +13,9 @@ import type {
 import { waitFor } from '../test-helpers.js'
 import type { AgentRuntimeProvider } from './contracts.js'
 import {
-  opencodeFamilyDir,
-  putChatBlob,
   readChatAnchors,
   readChatLog,
   readChatMeta,
-  removeChatFiles,
   writeChatMeta,
 } from './log.js'
 import type { ChatManager } from './manager.js'
@@ -78,317 +71,6 @@ async function finishStubTurn(
 }
 
 // ---------------------------------------------------------------------------
-// V2 / V9 / V10：锚点、fork、rewindFiles 与 OpenCode 家族存储
-// ---------------------------------------------------------------------------
-
-describe('chat.v3 第三批：锚点、fork、rewindFiles 与家族存储', () => {
-  it('Claude 首条用户消息无 prevUuid 不给 fork；第二条给 fork/rewindFiles/forkAndRewind；压缩后旧代际锚点失效', async () => {
-    const root = await newRoot()
-    const frames: Frame[] = []
-    const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
-    await manager.start()
-    const chatId = await createChat(manager, root, 'claude')
-
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'u1',
-      input: { kind: 'prompt', text: 'first prompt' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, 0)
-
-    const beforeSecond = frames.length
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'u2',
-      input: { kind: 'prompt', text: 'second prompt' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, beforeSecond)
-
-    const userMessages = frames
-      .filter(
-        frame =>
-          frame.chatId === chatId &&
-          frame.event.type === 'message' &&
-          frame.event.message.role === 'user',
-      )
-      .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)
-    expect(userMessages).toHaveLength(2)
-    expect(userMessages[0]?.actions).toEqual(['rewindFiles'])
-    expect(userMessages[1]?.actions).toEqual(['fork', 'rewindFiles', 'forkAndRewind'])
-
-    // 首条消息无 prevUuid，执行 chat.fork 被拒绝。
-    await expect(
-      manager.dispatch('chat.fork', {
-        chatId,
-        opId: 'op-fork-first',
-        messageId: userMessages[0]!.id!,
-        clientProto: 3,
-      }),
-    ).rejects.toThrow(/首条消息/)
-
-    // 手动压缩后 generation 递增，旧代际锚点不再允许破坏性操作。
-    await manager.dispatch('chat.compact', { chatId, clientProto: 3 })
-    await waitFor(
-      () =>
-        frames.find(
-          frame =>
-            frame.chatId === chatId &&
-            frame.event.type === 'compaction' &&
-            frame.event.phase === 'completed',
-        ),
-      5_000,
-      'compaction completed',
-    )
-
-    await expect(
-      manager.dispatch('chat.fork', {
-        chatId,
-        opId: 'op-fork-stale',
-        messageId: userMessages[1]!.id!,
-        clientProto: 3,
-      }),
-    ).rejects.toThrow(/锚点/)
-  })
-
-  it('chat.fork 支持 opId 幂等、files:true 回退文件、blob 硬链接继承（父对话删除后子对话仍可读）', async () => {
-    const root = await newRoot()
-    const frames: Frame[] = []
-    const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
-    await manager.start()
-    const chatId = await createChat(manager, root, 'claude')
-
-    const parentBlob = await putChatBlob(
-      root,
-      chatId,
-      Buffer.from('shared-blob-payload', 'utf8'),
-      'text/plain; charset=utf-8',
-    )
-
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'u1',
-      input: { kind: 'prompt', text: 'turn one' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, 0)
-
-    const beforeSecond = frames.length
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'u2',
-      input: { kind: 'prompt', text: 'turn two' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, beforeSecond)
-
-    const secondMsg = frames
-      .filter(
-        frame =>
-          frame.chatId === chatId &&
-          frame.event.type === 'message' &&
-          frame.event.message.role === 'user',
-      )
-      .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)[1]!
-
-    const forkRes = (await manager.dispatch('chat.fork', {
-      chatId,
-      opId: 'fork-op-1',
-      messageId: secondMsg.id!,
-      files: true,
-      clientProto: 3,
-    })) as ChatForkResponse
-    expect(forkRes.child?.chatId).toBeDefined()
-    expect(forkRes.files?.status).toBe('ok')
-    expect(forkRes.restoredInput).toBe('turn two')
-
-    // 同一 opId 重试返回同一子 chat，不会多建。
-    const retryRes = (await manager.dispatch('chat.fork', {
-      chatId,
-      opId: 'fork-op-1',
-      messageId: secondMsg.id!,
-      files: true,
-      clientProto: 3,
-    })) as ChatForkResponse
-    expect(retryRes.child?.chatId).toBe(forkRes.child?.chatId)
-
-    const childChatId = forkRes.child!.chatId
-    // 父对话先删，子对话继承的 blob 仍可独立读取。
-    await manager.dispatch('chat.close', { chatId, clientProto: 3 })
-    await removeChatFiles(root, chatId)
-
-    const blobChunk = (await manager.dispatch('chat.blobGet', {
-      chatId: childChatId,
-      blobId: parentBlob.blobId,
-      offset: 0,
-      length: 1024,
-      clientProto: 3,
-    })) as ChatBlobGetResponse
-    expect(Buffer.from(blobChunk.data, 'base64').toString('utf8')).toBe('shared-blob-payload')
-
-    // chat.rewindFiles 单独调用 + opId 幂等。
-    const childAnchors = await readChatAnchors(root, childChatId)
-    const firstChildMsgId = [...childAnchors.anchors.keys()][0]!
-    const rewindRes = (await manager.dispatch('chat.rewindFiles', {
-      chatId: childChatId,
-      opId: 'rewind-1',
-      messageId: firstChildMsgId,
-      clientProto: 3,
-    })) as ChatRewindFilesResponse
-    expect(rewindRes.status).toBe('ok')
-    expect(rewindRes.filesChanged).toEqual(['stub-output.txt'])
-  })
-
-  it('OpenCode 家族存储：父对话先删时保留 <familyRoot>/opencode/，最后一个子成员删除后才清理', async () => {
-    const root = await newRoot()
-    const frames: Frame[] = []
-    const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
-    await manager.start()
-    const parentId = await createChat(manager, root, 'opencode')
-
-    const familyDir = opencodeFamilyDir(root, parentId)
-    expect((await stat(familyDir)).isDirectory()).toBe(true)
-
-    await manager.dispatch('chat.send', {
-      chatId: parentId,
-      clientMessageId: 'oc-u1',
-      input: { kind: 'prompt', text: 'opencode turn 1' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, parentId, 0)
-
-    const firstUser = frames
-      .filter(
-        frame =>
-          frame.chatId === parentId &&
-          frame.event.type === 'message' &&
-          frame.event.message.role === 'user',
-      )
-      .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)[0]!
-    expect(firstUser.actions).toEqual(['fork', 'revert'])
-
-    const forkRes = (await manager.dispatch('chat.fork', {
-      chatId: parentId,
-      opId: 'oc-fork-1',
-      messageId: firstUser.id!,
-      clientProto: 3,
-    })) as ChatForkResponse
-    const childId = forkRes.child!.chatId
-    const childMeta = await readChatMeta(root, childId)
-    expect(childMeta?.familyRoot).toBe(parentId)
-
-    // 先关闭并删除父对话：子对话仍属于该家族，因此 familyDir 必须保留。
-    await manager.dispatch('chat.close', { chatId: parentId, clientProto: 3 })
-    await removeChatFiles(root, parentId)
-    expect((await stat(familyDir)).isDirectory()).toBe(true)
-
-    // 再删除最后一个成员（子对话）：此时 familyDir 才被清理。
-    await manager.dispatch('chat.close', { chatId: childId, clientProto: 3 })
-    await removeChatFiles(root, childId)
-    await expect(stat(familyDir)).rejects.toThrow()
-  })
-})
-
-// ---------------------------------------------------------------------------
-// V1 / V9 / V12：OpenCode revert 与 REVERT_STAGED 前置条件
-// ---------------------------------------------------------------------------
-
-describe('chat.v3 第三批：暂存回退与 REVERT_STAGED', () => {
-  it('revert stage 递增 version；暂存期间缺 revertVersion 发送报 REVERT_STAGED；带匹配版本发送定稿回退', async () => {
-    const root = await newRoot()
-    const frames: Frame[] = []
-    const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
-    await manager.start()
-    const chatId = await createChat(manager, root, 'opencode')
-
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'oc-1',
-      input: { kind: 'prompt', text: 'hello opencode' },
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, 0)
-
-    const userMsg = frames
-      .filter(
-        frame =>
-          frame.chatId === chatId &&
-          frame.event.type === 'message' &&
-          frame.event.message.role === 'user',
-      )
-      .map(frame => (frame.event as Extract<ChatStreamEvent, { type: 'message' }>).message)[0]!
-
-    const staged = (await manager.dispatch('chat.revert', {
-      chatId,
-      opId: 'rev-stage-1',
-      op: 'stage',
-      messageId: userMsg.id!,
-      clientProto: 3,
-    })) as ChatRevertState
-    expect(staged.staged).toBe(true)
-    expect(staged.version).toBe(1)
-
-    // v2 或不带匹配 revertVersion 的 v3 发送均以 REVERT_STAGED 拒绝。
-    await expect(
-      manager.dispatch('chat.send', {
-        chatId,
-        text: 'v2 send during revert',
-        clientProto: 2,
-      }),
-    ).rejects.toMatchObject({ code: 'REVERT_STAGED' })
-
-    await expect(
-      manager.dispatch('chat.send', {
-        chatId,
-        clientMessageId: 'oc-bad',
-        input: { kind: 'prompt', text: 'missing version' },
-        clientProto: 3,
-      }),
-    ).rejects.toMatchObject({ code: 'REVERT_STAGED' })
-
-    // clear 取消暂存后可重新 stage（version 递增为 2）。
-    const cleared = (await manager.dispatch('chat.revert', {
-      chatId,
-      opId: 'rev-clear-1',
-      op: 'clear',
-      version: 1,
-      clientProto: 3,
-    })) as ChatRevertState
-    expect(cleared.staged).toBe(false)
-
-    const restaged = (await manager.dispatch('chat.revert', {
-      chatId,
-      opId: 'rev-stage-2',
-      op: 'stage',
-      messageId: userMsg.id!,
-      clientProto: 3,
-    })) as ChatRevertState
-    expect(restaged.staged).toBe(true)
-    expect(restaged.version).toBe(2)
-
-    // 携带 revertVersion: 2 的发送成功并自动清除暂存态、递增 generation。
-    const beforeSend = frames.length
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'oc-commit-send',
-      input: { kind: 'prompt', text: 'commit via send' },
-      revertVersion: 2,
-      clientProto: 3,
-    })
-    await finishStubTurn(manager, frames, chatId, beforeSend)
-
-    const revertEvents = frames
-      .filter(frame => frame.chatId === chatId && frame.event.type === 'revert_state')
-      .map(frame => frame.event as Extract<ChatStreamEvent, { type: 'revert_state' }>)
-    expect(revertEvents[revertEvents.length - 1]?.staged).toBe(false)
-
-    const anchors = await readChatAnchors(root, chatId)
-    expect(anchors.generation).toBeGreaterThanOrEqual(1)
-  })
-})
-
-// ---------------------------------------------------------------------------
 // V4 / V12：计划审阅卡（approval_req{kind:'plan'}）与原子 nextMode
 // ---------------------------------------------------------------------------
 
@@ -398,7 +80,7 @@ describe('chat.v3 第三批：计划审阅卡', () => {
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
     await manager.start()
-    const chatId = await createChat(manager, root, 'claude')
+    const chatId = await createChat(manager, root, 'dsh')
 
     await manager.dispatch('chat.send', {
       chatId,
@@ -427,12 +109,12 @@ describe('chat.v3 第三批：计划审阅卡', () => {
         chatId,
         requestId: planReq.requestId,
         decision: 'once',
-        nextMode: 'bypassPermissions',
+        nextMode: 'full-access',
         clientProto: 3,
       }),
     ).rejects.toThrow(/不支持切换到模式/)
 
-    // 编辑计划后批准并切换到 acceptEdits。
+    // 编辑计划后批准并切换到 default。
     await manager.dispatch('chat.approve', {
       chatId,
       requestId: planReq.requestId,
@@ -441,7 +123,7 @@ describe('chat.v3 第三批：计划审阅卡', () => {
         proposalId: planReq.requestId,
         text: '# 修改后的计划\n\n1. 先跑测试\n',
       },
-      nextMode: 'acceptEdits',
+      nextMode: 'default',
       clientProto: 3,
     })
 
@@ -467,8 +149,8 @@ describe('chat.v3 第三批：计划审阅卡', () => {
       5_000,
       'mode_changed after plan approval',
     )
-    expect(modeChanged.mode).toBe('acceptEdits')
-    expect((await readChatMeta(root, chatId))?.mode).toBe('acceptEdits')
+    expect(modeChanged.mode).toBe('default')
+    expect((await readChatMeta(root, chatId))?.mode).toBe('default')
   })
 })
 
@@ -477,44 +159,12 @@ describe('chat.v3 第三批：计划审阅卡', () => {
 // ---------------------------------------------------------------------------
 
 describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出、Diff 与子会话历史', () => {
-  it('OpenCode 队列支持 replace；chat.rename、chat.archive（须先关闭）与 includeArchived 列表过滤', async () => {
+  it('chat.rename、chat.archive（须先关闭）与 includeArchived 列表过滤', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
     await manager.start()
-    const chatId = await createChat(manager, root, 'opencode')
-
-    await manager.dispatch('chat.send', {
-      chatId,
-      clientMessageId: 'q-rep-1',
-      input: { kind: 'prompt', text: 'original queued' },
-      delivery: 'queue',
-      clientProto: 3,
-    })
-    await waitFor(
-      () => frames.find(frame => frame.chatId === chatId && frame.event.type === 'queue'),
-      5_000,
-      'initial queue',
-    )
-
-    await manager.dispatch('chat.queueEdit', {
-      chatId,
-      clientMessageId: 'q-rep-1',
-      version: 1,
-      op: 'replace',
-      text: 'replaced queued text',
-      clientProto: 3,
-    })
-    const replaced = await waitFor(
-      () =>
-        frames
-          .filter(frame => frame.chatId === chatId && frame.event.type === 'queue')
-          .map(frame => frame.event as Extract<ChatStreamEvent, { type: 'queue' }>)
-          .find(event => event.items[0]?.preview === 'replaced queued text'),
-      5_000,
-      'replaced queue item',
-    )
-    expect(replaced.items[0]?.version).toBe(2)
+    const chatId = await createChat(manager, root, 'codex')
 
     // 重命名
     await manager.dispatch('chat.rename', {
@@ -573,7 +223,7 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
       frames,
     )
     await manager.start()
-    const chatId = await createChat(manager, root, 'claude')
+    const chatId = await createChat(manager, root, 'dsh')
 
     await manager.dispatch('chat.send', {
       chatId,
@@ -646,7 +296,7 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
       t: 'hello',
       hostProto: 1,
       chatId: CHAT_ID,
-      engine: 'claude',
+      engine: 'dsh',
       lastSeq: 0,
       caps: ['catalog', 'blob', 'v3events', 'interactions2'],
     })
@@ -681,7 +331,7 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
     const manager = makeManager(root, launcher, frames, provider)
     await manager.start()
 
-    const chatId = await createChat(manager, root, 'opencode')
+    const chatId = await createChat(manager, root, 'codex')
     // 启动竞态期间（isPendingInitialSync = true）不应写入任何 auth 错误事件。
     await new Promise(resolve => setTimeout(resolve, 60))
     const logBeforeSync = await readChatLog(root, chatId)
@@ -707,13 +357,13 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
     ).toBe(true)
   })
 
-  it('OpenCode host 重启恢复时 engine_session 先于 adapter_catalog 到达不会重复落盘用户消息', async () => {
+  it('host 重启恢复时 engine_session 先于 adapter_catalog 到达不会重复落盘用户消息', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const launcher = new RealLauncher(createStubAdapter)
     const manager = makeManager(root, launcher, frames)
     await manager.start()
-    const chatId = await createChat(manager, root, 'opencode')
+    const chatId = await createChat(manager, root, 'codex')
 
     await manager.dispatch('chat.send', {
       chatId,
@@ -762,7 +412,7 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
       },
     })
     await manager.start()
-    const chatId = await createChat(manager, root, 'opencode')
+    const chatId = await createChat(manager, root, 'codex')
     await manager.dispatch('chat.catalog', { chatId, clientProto: 3 })
 
     // 预热 listSummaryCache，此时标题为空
@@ -774,16 +424,19 @@ describe('chat.v3 第三批：队列替换、重命名、归档、MCP、导出�
 
     // 模拟轮次空闲后 OpenCode 异步推送 session.renamed -> adapter title
     adapters[0]!.emit({ type: 'title', title: '修复 OpenCode 标题同步' })
-    await waitFor(
-      () => (chatsChangedCount > changedBefore ? true : undefined),
+    const afterTitle = await waitFor(
+      async () => {
+        if (chatsChangedCount <= changedBefore) return undefined
+        const listed = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
+          chats: ChatSummary[]
+        }
+        const title = listed.chats.find(item => item.chatId === chatId)?.title
+        return title === '修复 OpenCode 标题同步' ? title : undefined
+      },
       5_000,
       'onChatsChanged after title',
     )
-
-    const after = (await manager.dispatch('chat.list', { clientProto: 3 })) as {
-      chats: ChatSummary[]
-    }
-    expect(after.chats.find(item => item.chatId === chatId)?.title).toBe('修复 OpenCode 标题同步')
+    expect(afterTitle).toBe('修复 OpenCode 标题同步')
 
     // 已有标题时后续引擎 title 事件不覆盖
     adapters[0]!.emit({ type: 'title', title: '不应覆盖的新标题' })

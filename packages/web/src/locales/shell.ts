@@ -140,7 +140,7 @@ export const CHAT_COLUMN_UI = {
   notInstalled: '前往「Agent 配置 › 引擎与版本」安装',
   emptyTitle: '和 AI 一起处理这个项目',
   emptyHint: (path: string): string => `对话在 ${path} 中进行`,
-  unavailableBody: '暂时可以在底部终端里运行 Claude、Codex 或 OpenCode，文件和编辑照常可用。',
+  unavailableBody: '暂时可以在底部终端里运行 Antigravity 或 Codex，文件和编辑照常可用。',
   agentRunning: '对话进行中',
   pendingApproval: '有对话等待你的确认',
 } as const

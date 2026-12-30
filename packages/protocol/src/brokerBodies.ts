@@ -42,6 +42,13 @@ export const heartbeatBodySchema = z
   })
   .strict()
 
+/** Zero-Hub Peer 周期性推送的实时资源指标事件体。 */
+export const metricsUpdateBodySchema = z
+  .object({
+    metrics: metricsSchema,
+  })
+  .strict()
+
 export const helloBodySchema = z
   .object({
     protocol: z.number().int().positive(),
@@ -232,6 +239,7 @@ export const brokerUpdateBodySchema = z
   .object({
     updateId: nonEmptyStringSchema,
     version: nonEmptyStringSchema,
+    allowDowngrade: z.boolean().optional(),
   })
   .strict()
 

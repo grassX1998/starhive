@@ -1,6 +1,5 @@
 import type { z } from 'zod'
 
-import { ackBodySchema } from '../../brokerBodies.js'
 import {
   hostAgentMemoryClearScopeBodySchema,
   hostAgentMemoryClearScopeResponseSchema,
@@ -16,35 +15,7 @@ import {
   type HostAgentMemoryReadTopicResponse,
 } from '../../memory.js'
 import {
-  hostAgentAbortBodySchema,
-  hostAgentRetryBodySchema,
-  hostAgentRetryResponseSchema,
-  hostAgentCompressBodySchema,
-  hostAgentCompressResponseSchema,
-  hostAgentClearBodySchema,
-  hostAgentClearResponseSchema,
-  hostAgentConfigureBodySchema,
-  hostAgentConfigureResponseSchema,
-  hostAgentConfirmationDismissBodySchema,
-  hostAgentConfirmationDismissResponseSchema,
-  hostAgentCronDeleteBodySchema,
-  hostAgentCronListBodySchema,
-  hostAgentCronListResponseSchema,
-  hostAgentCronRunNowBodySchema,
-  hostAgentCronRunNowResponseSchema,
-  hostAgentCronToggleBodySchema,
-  hostAgentCronToggleResponseSchema,
-  hostAgentCronUpsertBodySchema,
-  hostAgentCronUpsertResponseSchema,
   hostAgentEventBodySchema,
-  hostAgentGetBodySchema,
-  hostAgentGetResponseSchema,
-  hostAgentHistoryBodySchema,
-  hostAgentHistoryResponseSchema,
-  hostAgentListBodySchema,
-  hostAgentListResponseSchema,
-  hostAgentQueueEditBodySchema,
-  hostAgentQueueEditResponseSchema,
   hostAgentRemoteBoardBodySchema,
   hostAgentRemoteBoardResponseSchema,
   hostAgentRemoteDeviceTaskCreateBodySchema,
@@ -75,28 +46,7 @@ import {
   hostAgentRemoteTaskRollbackResponseSchema,
   hostAgentRemoteTaskSendBodySchema,
   hostAgentRemoteTaskStopBodySchema,
-  hostAgentSendBodySchema,
-  hostAgentSendResponseSchema,
-  hostAgentSubscribeBodySchema,
-  hostAgentSubscribeResponseSchema,
-  hostAgentTriggersCancelBodySchema,
-  hostAgentTriggersCancelResponseSchema,
-  hostAgentTriggersListBodySchema,
-  hostAgentTriggersListResponseSchema,
-  hostAgentUnsubscribeBodySchema,
-  type HostAgentCompressResponse,
-  type HostAgentClearResponse,
-  type HostAgentConfigureResponse,
-  type HostAgentConfirmationDismissResponse,
-  type HostAgentCronListResponse,
-  type HostAgentCronRunNowResponse,
-  type HostAgentCronToggleResponse,
-  type HostAgentCronUpsertResponse,
   type HostAgentEventBody,
-  type HostAgentGetResponse,
-  type HostAgentHistoryResponse,
-  type HostAgentListResponse,
-  type HostAgentQueueEditResponse,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteProjectRegisterResponse,
   type HostAgentRemoteTaskApplyCopyResponse,
@@ -110,14 +60,7 @@ import {
   type HostAgentRemoteTaskReopenResponse,
   type HostAgentRemoteTaskResumeDeliveryResponse,
   type HostAgentRemoteTaskRollbackResponse,
-  type HostAgentRetryResponse,
-  type HostAgentSendResponse,
-  type HostAgentSubscribeResponse,
-  type HostAgentTriggersCancelResponse,
-  type HostAgentTriggersListResponse,
 } from '../../hostAgent.js'
-
-type AckBody = z.infer<typeof ackBodySchema>
 
 type ReqDef<Req, Res> = {
   readonly kind: 'req'
@@ -133,61 +76,6 @@ type EvtDef<Body> = {
 }
 
 export interface BrokerHostAgentOps {
-  readonly 'hostAgent.list': ReqDef<z.infer<typeof hostAgentListBodySchema>, HostAgentListResponse>
-  readonly 'hostAgent.get': ReqDef<z.infer<typeof hostAgentGetBodySchema>, HostAgentGetResponse>
-  readonly 'hostAgent.configure': ReqDef<
-    z.infer<typeof hostAgentConfigureBodySchema>,
-    HostAgentConfigureResponse
-  >
-  readonly 'hostAgent.subscribe': ReqDef<
-    z.infer<typeof hostAgentSubscribeBodySchema>,
-    HostAgentSubscribeResponse
-  >
-  readonly 'hostAgent.unsubscribe': ReqDef<z.infer<typeof hostAgentUnsubscribeBodySchema>, AckBody>
-  readonly 'hostAgent.history': ReqDef<
-    z.infer<typeof hostAgentHistoryBodySchema>,
-    HostAgentHistoryResponse
-  >
-  readonly 'hostAgent.send': ReqDef<z.infer<typeof hostAgentSendBodySchema>, HostAgentSendResponse>
-  readonly 'hostAgent.abort': ReqDef<z.infer<typeof hostAgentAbortBodySchema>, AckBody>
-  readonly 'hostAgent.retry': ReqDef<z.infer<typeof hostAgentRetryBodySchema>, HostAgentRetryResponse>
-  readonly 'hostAgent.compress': ReqDef<
-    z.infer<typeof hostAgentCompressBodySchema>,
-    HostAgentCompressResponse
-  >
-  readonly 'hostAgent.clear': ReqDef<
-    z.infer<typeof hostAgentClearBodySchema>,
-    HostAgentClearResponse
-  >
-  readonly 'hostAgent.confirmations.dismiss': ReqDef<
-    z.infer<typeof hostAgentConfirmationDismissBodySchema>,
-    HostAgentConfirmationDismissResponse
-  >
-  readonly 'hostAgent.cron.list': ReqDef<
-    z.infer<typeof hostAgentCronListBodySchema>,
-    HostAgentCronListResponse
-  >
-  readonly 'hostAgent.cron.upsert': ReqDef<
-    z.infer<typeof hostAgentCronUpsertBodySchema>,
-    HostAgentCronUpsertResponse
-  >
-  readonly 'hostAgent.cron.toggle': ReqDef<
-    z.infer<typeof hostAgentCronToggleBodySchema>,
-    HostAgentCronToggleResponse
-  >
-  readonly 'hostAgent.cron.delete': ReqDef<z.infer<typeof hostAgentCronDeleteBodySchema>, AckBody>
-  readonly 'hostAgent.cron.runNow': ReqDef<
-    z.infer<typeof hostAgentCronRunNowBodySchema>,
-    HostAgentCronRunNowResponse
-  >
-  readonly 'hostAgent.triggers.list': ReqDef<
-    z.infer<typeof hostAgentTriggersListBodySchema>,
-    HostAgentTriggersListResponse
-  >
-  readonly 'hostAgent.triggers.cancel': ReqDef<
-    z.infer<typeof hostAgentTriggersCancelBodySchema>,
-    HostAgentTriggersCancelResponse
-  >
   readonly 'hostAgent.memory.inspect': ReqDef<
     z.infer<typeof hostAgentMemoryInspectBodySchema>,
     HostAgentMemoryInspectResponse
@@ -203,10 +91,6 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.memory.clearScope': ReqDef<
     z.infer<typeof hostAgentMemoryClearScopeBodySchema>,
     HostAgentMemoryClearScopeResponse
-  >
-  readonly 'hostAgent.queueEdit': ReqDef<
-    z.infer<typeof hostAgentQueueEditBodySchema>,
-    HostAgentQueueEditResponse
   >
   readonly 'hostAgent.remote.board': ReqDef<
     z.infer<typeof hostAgentRemoteBoardBodySchema>,
@@ -279,122 +163,8 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.event': EvtDef<HostAgentEventBody>
 }
 
-/** broker Host Agent、提案闭环与原生 Cron op 定义（hostAgent.v1）。 */
+/** broker 分层记忆运维与跨机远端编排 op 定义（单机控制面已统一迁至 `bot.rpc`）。 */
 export const brokerHostAgentOps: BrokerHostAgentOps = {
-  'hostAgent.list': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentListBodySchema,
-    response: hostAgentListResponseSchema,
-  },
-  'hostAgent.get': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentGetBodySchema,
-    response: hostAgentGetResponseSchema,
-  },
-  'hostAgent.configure': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentConfigureBodySchema,
-    response: hostAgentConfigureResponseSchema,
-  },
-  'hostAgent.subscribe': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentSubscribeBodySchema,
-    response: hostAgentSubscribeResponseSchema,
-  },
-  'hostAgent.unsubscribe': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentUnsubscribeBodySchema,
-    response: ackBodySchema,
-  },
-  'hostAgent.history': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentHistoryBodySchema,
-    response: hostAgentHistoryResponseSchema,
-  },
-  'hostAgent.send': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentSendBodySchema,
-    response: hostAgentSendResponseSchema,
-  },
-  'hostAgent.abort': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentAbortBodySchema,
-    response: ackBodySchema,
-  },
-  'hostAgent.retry': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentRetryBodySchema,
-    response: hostAgentRetryResponseSchema,
-  },
-  'hostAgent.compress': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCompressBodySchema,
-    response: hostAgentCompressResponseSchema,
-  },
-  'hostAgent.clear': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentClearBodySchema,
-    response: hostAgentClearResponseSchema,
-  },
-  'hostAgent.confirmations.dismiss': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentConfirmationDismissBodySchema,
-    response: hostAgentConfirmationDismissResponseSchema,
-  },
-  'hostAgent.cron.list': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCronListBodySchema,
-    response: hostAgentCronListResponseSchema,
-  },
-  'hostAgent.cron.upsert': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCronUpsertBodySchema,
-    response: hostAgentCronUpsertResponseSchema,
-  },
-  'hostAgent.cron.toggle': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCronToggleBodySchema,
-    response: hostAgentCronToggleResponseSchema,
-  },
-  'hostAgent.cron.delete': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCronDeleteBodySchema,
-    response: ackBodySchema,
-  },
-  'hostAgent.cron.runNow': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentCronRunNowBodySchema,
-    response: hostAgentCronRunNowResponseSchema,
-  },
-  'hostAgent.triggers.list': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentTriggersListBodySchema,
-    response: hostAgentTriggersListResponseSchema,
-  },
-  'hostAgent.triggers.cancel': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentTriggersCancelBodySchema,
-    response: hostAgentTriggersCancelResponseSchema,
-  },
   'hostAgent.memory.inspect': {
     kind: 'req',
     direction: 'gateway->broker',
@@ -418,12 +188,6 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentMemoryClearScopeBodySchema,
     response: hostAgentMemoryClearScopeResponseSchema,
-  },
-  'hostAgent.queueEdit': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentQueueEditBodySchema,
-    response: hostAgentQueueEditResponseSchema,
   },
   'hostAgent.remote.board': {
     kind: 'req',

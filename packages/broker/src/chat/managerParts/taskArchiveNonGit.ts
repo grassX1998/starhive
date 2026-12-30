@@ -21,6 +21,7 @@ import {
 } from '../storage/nonGitSnapshot.js'
 import { releaseInplaceLease } from '../storage/workspaceLease.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaskArchiveNonGitInput {
@@ -216,6 +217,14 @@ export async function archiveNonWorktreeTask(
             }
           }
         }
+        await cleanupWorktreeOrphans({
+          worktreePath: normCopyPath,
+          logger,
+        }).catch(err => {
+          logger.warn(
+            `copy workspace orphan cleanup failed for ${normCopyPath}: ${(err as Error).message}`,
+          )
+        })
         const worktreesDir = ctx.worktreesDir ?? join(root, 'worktrees')
         copyRemoved = await removeCopyWorkspace(root, latest.chatId, worktreesDir, normCopyPath)
       }

@@ -169,7 +169,7 @@ describe('Stall UI 可视化与快捷解卡', () => {
       {
         chatId: 'remote-stalled-1',
         title: '远端 WSL 编译卡死任务',
-        engine: 'claude',
+        engine: 'agy',
         projectPath: '/home/dev/app',
         turnState: 'running',
         stallLevel: 'critical',

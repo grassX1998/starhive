@@ -12,7 +12,6 @@ import {
   defaultChatModeFor,
   isChatModeFor,
   isSubagentToolCall,
-  isSystemEngine,
   type ChatArchiveReason,
   type ChatBlobGetResponse,
   type ChatCatalogResponse,
@@ -25,6 +24,7 @@ import {
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
 import { enrichAgySubagentEvents } from '../adapters/agy/subagentDisk.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { ChatOpError } from '../errors.js'
 import {
   HISTORY_PAGE_DEFAULT_BYTES,
@@ -32,7 +32,6 @@ import {
   appendChatEvents,
   compactLoggedEventsForLazy,
   ensureChatDir,
-  ensureOpencodeFamilyDir,
   listChatMetas,
   loadChatState,
   patchChatMeta,
@@ -102,7 +101,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!(CHAT_ENGINES as readonly string[]).includes(engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.create engine')
     }
-    if (isSystemEngine(engine) && !systemEnginesAllowed()) {
+    if (engine === 'agy' && !systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${engine} 需要协商 engines.v2`)
     }
     const cwdRaw = typeof body.cwd === 'string' ? body.cwd : ''
@@ -127,10 +126,8 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       hostInstances: [],
       pendingNativeConfirms: [],
       ...(body.cronScout === true ? { cronScout: true } : {}),
-      ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
-    if (engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
     await writeChatMeta(root, meta)
     await ctx.ensureHost(chatId)
     notifyChatsChanged()
@@ -145,7 +142,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const entries: ChatSummary[] = []
     const hideSystemEngines = !systemEnginesAllowed()
     for (const meta of metas) {
-      if (hideSystemEngines && isSystemEngine(meta.engine)) continue
+      if (hideSystemEngines && meta.engine === 'agy') continue
       if (meta.archived === true) {
         if (!includeArchived) continue
       } else if (!includeClosed && meta.closedAt !== undefined) {
@@ -165,7 +162,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         )
         const fallbackTitle = deriveFallbackTitle(state.messages)
         const activeStages = (missionLedger?.stages ?? []).filter(
-          s => s.status === 'running' || s.status === 'pr_open',
+          s =>
+            (s.status === 'running' || s.status === 'pr_open') &&
+            !(s.kind === 'time_gate' && !s.chatId),
         ).length
         const missionProgress =
           missionLedger !== null ? buildMissionProgress(missionLedger, activeStages) : undefined
@@ -362,7 +361,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const parsed = chatHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
-    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
+    if (meta.engine === 'agy' && !systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
     }
     const page = await readChatLogPage(root, meta.chatId, {
@@ -414,7 +413,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.subscribe body')
     }
     const meta = await ctx.requireMeta(body.chatId)
-    if (isSystemEngine(meta.engine) && !systemEnginesAllowed()) {
+    if (meta.engine === 'agy' && !systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
     }
     const fromSeq = typeof body.fromSeq === 'number' && body.fromSeq >= 0 ? body.fromSeq : 0
@@ -553,6 +552,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       }
     })
     listSummaryCache.delete(chatId)
+    void cleanupScopeAttachments(chatId, {
+      ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+      logger,
+    }).catch(error => {
+      logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
+    })
     ctx.onChatClosed?.(chatId)
     notifyChatsChanged()
   }

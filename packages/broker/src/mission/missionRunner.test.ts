@@ -17,6 +17,8 @@ import {
   type CreateMissionStageTaskInput,
   type MissionRunnerNotification,
 } from './index.js'
+import { decideStageAfterReconcile, extractReconcileSignal } from './reconcile.js'
+import { buildVerifyStagePrompt } from './verifyStageBuilder.js'
 
 const tempDirs: string[] = []
 
@@ -325,6 +327,42 @@ describe('MissionRunner deterministic DAG engine', () => {
     const cancelled = await runnerWithStop.cancelMission(missionId, '需求变更')
     expect(cancelled.phase).toBe('cancelled')
     expect(stopTask).toHaveBeenCalledWith('guard-t-2', undefined)
+  })
+
+  it('skipStage stops active running task to release lock and advances ready downstream stage', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-skip-stops-active'
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '跳过运行中阶段必须停任务释锁',
+        stages: [
+          { id: 's1', title: '阶段1', prompt: 'p1', projectPath: '/repo/a' },
+          { id: 's2', title: '阶段2', prompt: 'p2', projectPath: '/repo/a', dependsOn: ['s1'] },
+        ],
+        nowIso: '2026-12-14T10:00:00.000Z',
+      }),
+    )
+
+    let seq = 0
+    const stopTask = vi.fn(async () => undefined)
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => ({ chatId: `skip-t-${++seq}` }),
+      getTaskDetail: async () => null,
+      stopTask,
+    })
+
+    await runner.startMission(missionId)
+    expect(runner.isStageTask('skip-t-1')).toBe(true)
+
+    const afterSkip = await runner.skipStage(missionId, 's1', '释放卡死任务')
+    expect(stopTask).toHaveBeenCalledWith('skip-t-1', undefined)
+    expect(runner.isStageTask('skip-t-1')).toBe(false)
+    expect(afterSkip.stages?.find(s => s.id === 's1')?.status).toBe('skipped')
+    expect(afterSkip.stages?.find(s => s.id === 's2')?.status).toBe('running')
+    expect(afterSkip.stages?.find(s => s.id === 's2')?.chatId).toBe('skip-t-2')
   })
 
   it('recovers unfinished missions across broker restarts and reconciles offline pr_merged', async () => {
@@ -704,7 +742,7 @@ describe('MissionRunner deterministic DAG engine', () => {
         await ensureChatDir(root, chatId)
         await writeChatMeta(root, {
           chatId,
-          engine: 'claude',
+          engine: 'agy',
           mode: 'bypassPermissions',
           kind: 'task',
           cwd: '/repo/starhive',
@@ -794,5 +832,238 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(doneLedger?.finalSummary?.summary).toContain('验收 L3 PASS')
     expect(doneLedger?.finalSummary?.deliverables.some(d => d.includes('PR #410'))).toBe(true)
     expect(scheduledRecycles).toContain('vtask-3')
+  })
+
+  it('handles interrupted turn_state Fail-Closed in reconcile, releases INPLACE_LOCKED waiters, pauses mission, and surfaces stage_stalled without killing task', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-interrupted-1'
+    const nowIso = '2026-12-27T08:00:00.000Z'
+
+    // 1. reconcile.ts: isTaskActive only recognizes running; interrupted fails closed (never passes verify via draftText)
+    const verifyStage = {
+      id: '__verify__',
+      kind: 'verify' as const,
+      title: '自动验收',
+      prompt: 'verify',
+      projectPath: '/repo/demo',
+      dependsOn: [],
+      advanceOn: 'completed' as const,
+      status: 'running' as const,
+      chatId: 'task-verify-1',
+      failureCount: 0,
+      updatedAt: nowIso,
+    }
+    const interruptedDetail = {
+      chatId: 'task-verify-1',
+      turnState: 'interrupted',
+      lastAssistantText: '```starhive-verify-verdict\n{"verdict":"pass","tier":"L3","summary":"draft only","checks":[{"name":"e2e","status":"pass","evidence":"ok"}],"findings":[]}\n```',
+    }
+    expect(extractReconcileSignal(verifyStage, interruptedDetail)).toEqual({
+      chatId: 'task-verify-1',
+      event: 'error',
+      reason: '阶段子任务已中断（interrupted），未正常完成',
+      terminal: true,
+    })
+    const decidedNoRetry = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: interruptedDetail,
+      retryFailed: false,
+      nowIso,
+    })
+    expect(decidedNoRetry.stage.status).toBe('failed')
+    expect(decidedNoRetry.blockingPauseReason).toContain('interrupted')
+    const decidedRetry = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: interruptedDetail,
+      retryFailed: true,
+      nowIso,
+    })
+    expect(decidedRetry.stage.status).toBe('pending')
+    expect(decidedRetry.stage.chatId).toBeUndefined()
+
+    // 2. MissionRunner: onTaskStalled emits stage_stalled without killing/failing stage; onChatEvent(interrupted) pauses mission and releases INPLACE_LOCKED waiter
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证 interrupted 与 stall 旁路告警',
+        maxStageFailures: 3,
+        stages: [
+          { id: 's1', title: '阶段一', prompt: 'p1', projectPath: '/repo/demo', advanceOn: 'completed' },
+          { id: 's2', title: '阶段二', prompt: 'p2', projectPath: '/repo/demo', advanceOn: 'completed' },
+        ],
+        nowIso,
+      }),
+    )
+    const notifications: MissionRunnerNotification[] = []
+    const stopTask = vi.fn(async () => undefined)
+    let createCalls = 0
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        createCalls += 1
+        if (input.stageId === 's2' && createCalls === 2) {
+          throw new Error('INPLACE_LOCKED:holder-chat-9:占用任务')
+        }
+        return { chatId: `task-${input.stageId}-${createCalls}` }
+      },
+      getTaskDetail: async chatId => ({ chatId, turnState: 'running' }),
+      stopTask,
+      notifyMissionEvent: ev => notifications.push(ev),
+      now: () => new Date('2026-12-27T08:05:00.000Z'),
+    })
+
+    await runner.startMission(missionId)
+    // s1 running (task-s1-1), s2 waiting on INPLACE_LOCKED holder-chat-9
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('running')
+    expect(ledger?.stages?.[1]?.waitingHolderChatId).toBe('holder-chat-9')
+
+    // onTaskStalled surfaces stage_stalled without killing or failing s1
+    await runner.onTaskStalled({
+      chatId: 'task-s1-1',
+      turnId: 't1',
+      title: '阶段一',
+      engine: 'agy',
+      projectPath: '/repo/demo',
+      runningSince: '2026-12-27T07:30:00.000Z',
+      lastActivityAt: '2026-12-27T07:43:00.000Z',
+      stalledSince: '2026-12-27T08:03:00.000Z',
+      silentMs: 20 * 60_000,
+      activeToolSummary: 'run_command: npx playwright --version',
+    })
+    expect(stopTask).not.toHaveBeenCalled()
+    expect(notifications.some(n => n.kind === 'stage_stalled' && n.stageId === 's1' && n.summary.includes('npx playwright --version'))).toBe(true)
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('running')
+
+    // holder-chat-9 emits turn_state: interrupted -> releases INPLACE_LOCKED waiter and dispatches s2
+    await runner.onChatEvent({ chatId: 'holder-chat-9', seq: 5, event: { type: 'turn_state', state: 'interrupted', reason: 'host_restart' } })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[1]?.status).toBe('running')
+    expect(ledger?.stages?.[1]?.chatId).toBe('task-s2-3')
+
+    // task-s1-1 emits turn_state: interrupted -> immediately marks s1 failed & pauses mission despite maxStageFailures=3
+    await runner.onChatEvent({ chatId: 'task-s1-1', seq: 9, event: { type: 'turn_state', state: 'interrupted', reason: 'host_restart' } })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('paused')
+    expect(ledger?.stages?.[0]?.status).toBe('failed')
+    expect(ledger?.stages?.[0]?.errorReason).toContain('host_restart')
+    expect(notifications.some(n => n.kind === 'mission_paused' && n.stageId === 's1')).toBe(true)
+  })
+
+  it('有效空闲门控：后台任务活跃期间 idle 不提前终结或释放锁，tool_call 终态归零后自动推进，且恢复对账透传 RTM 门禁', async () => {
+    const root = makeTempRoot()
+    const missionId = 'miss-effective-idle'
+    const nowIso = '2026-12-28T10:00:00.000Z'
+    const acList = [
+      { id: 'AC-1', summary: '必达验收项', ownerStageId: 's1', verifyKind: 'unit' as const, mandatory: true },
+    ]
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验证有效空闲门控与恢复对账 RTM',
+        acceptanceCriteria: acList,
+        stages: [
+          { id: 's1', title: '阶段一', prompt: 'p1', projectPath: '/repo/demo', advanceOn: 'completed' },
+          { id: 's2', title: '阶段二', prompt: 'p2', projectPath: '/repo/demo', advanceOn: 'completed' },
+        ],
+        nowIso,
+      }),
+    )
+
+    let s1Bg = 1
+    let holderBg = 1
+    let createCalls = 0
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        createCalls += 1
+        if (input.stageId === 's2' && createCalls === 2) {
+          throw new Error('INPLACE_LOCKED:holder-bg:后台占用任务')
+        }
+        return { chatId: `task-${input.stageId}-${createCalls}` }
+      },
+      getTaskDetail: async chatId => {
+        if (chatId === 'holder-bg') return { chatId, turnState: 'idle', runningBgTasks: holderBg }
+        return { chatId, turnState: 'idle', runningSubagents: s1Bg, lastAssistantText: 'done' }
+      },
+      now: () => new Date(nowIso),
+    })
+
+    await runner.startMission(missionId)
+    // 1) holder-bg 发 idle 但仍有后台任务 -> 不释放 INPLACE_LOCKED；tool_call 终态归零后才释放并派发 s2
+    await runner.onChatEvent({ chatId: 'holder-bg', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+    let ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[1]?.waitingHolderChatId).toBe('holder-bg')
+    holderBg = 0
+    await runner.onChatEvent({
+      chatId: 'holder-bg',
+      seq: 2,
+      event: { type: 'tool_call', id: 'bg-1', name: 'run_command', status: 'succeeded', summary: '后台命令完成' },
+    })
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[1]?.status).toBe('running')
+
+    // 2) task-s1-1 发 idle 但仍有 runningSubagents=1 -> 入口直接拦截不派发 onTaskSignal(completed)；tool_call 终态归零后自动补发 completed
+    const signalSpy = vi.spyOn(runner, 'onTaskSignal')
+    await runner.onChatEvent({ chatId: 'task-s1-1', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+    expect(signalSpy).not.toHaveBeenCalled()
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('running')
+    s1Bg = 0
+    await runner.onChatEvent({
+      chatId: 'task-s1-1',
+      seq: 4,
+      event: { type: 'tool_call', id: 'sub-1', name: 'invoke_subagent', status: 'succeeded', summary: '子代理完成' },
+    })
+    expect(signalSpy).toHaveBeenCalledWith({ chatId: 'task-s1-1', event: 'completed' })
+    signalSpy.mockRestore()
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.stages?.[0]?.status).toBe('completed')
+
+    // 3) 恢复对账：有后台任务时不误判 completed；verify 对账透传 acceptanceCriteria 严格执行 RTM Fail-Closed
+    const verifyStage = {
+      id: '__verify__',
+      kind: 'verify' as const,
+      title: '终态验收',
+      prompt: 'verify',
+      projectPath: '/repo/demo',
+      dependsOn: ['s1'],
+      advanceOn: 'completed' as const,
+      status: 'running' as const,
+      chatId: 'task-v-1',
+      failureCount: 0,
+      updatedAt: nowIso,
+    }
+    expect(extractReconcileSignal(verifyStage, { chatId: 'task-v-1', turnState: 'idle', runningSubagents: 1 })).toBeNull()
+    const stillActive = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: { chatId: 'task-v-1', turnState: 'idle', runningSubagents: 1 },
+      retryFailed: false,
+      acceptanceCriteria: acList,
+      nowIso,
+    })
+    expect(stillActive.stage.status).toBe('running')
+
+    const missingRtmVerdict = decideStageAfterReconcile({
+      stage: verifyStage,
+      detail: {
+        chatId: 'task-v-1',
+        turnState: 'idle',
+        lastAssistantText: '```starhive-verify-verdict\n{"verdict":"pass","tier":"L2","summary":"ok","checks":[{"name":"test","status":"pass","evidence":"ok"}],"findings":[]}\n```',
+      },
+      retryFailed: false,
+      acceptanceCriteria: acList,
+      nowIso,
+    })
+    expect(missingRtmVerdict.stage.status).toBe('failed')
+    expect(missingRtmVerdict.blockingPauseReason).toContain('criteriaResults')
+
+    // 4) verifyStageBuilder 提示词包含同步执行与末尾紧凑 JSON 护栏
+    const prompt = buildVerifyStagePrompt({ ledger: ledger!, stage: verifyStage })
+    expect(prompt).toContain('同步执行全部验收命令')
+    expect(prompt).toContain('紧凑 JSON')
   })
 })

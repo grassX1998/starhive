@@ -7,6 +7,7 @@ import {
   type DeviceCap,
   type DeviceSummary,
   type DeviceTools,
+  type Metrics,
   type NodeWebConfig,
   type TailnetInfo,
   type WebBindMode,
@@ -57,7 +58,7 @@ export async function collectBrokerHelloBody(
           })
   } catch (error) {
     opts.logger.warn(`tool detection failed: ${(error as Error).message}`)
-    tools = { codex: false, claude: false, opencode: false, agy: false }
+    tools = { codex: false, agy: false }
   }
 
   let tailnet: TailnetInfo | null
@@ -124,6 +125,7 @@ export function buildBrokerRequestedFeatures(flags: {
       'chat.lazy.v1',
       'chat.childEvents.v1',
       'chat.images.v1',
+      'chat.attachments.v1',
       'tasks.v1',
       'tasks.v2',
       'subtasks.v1',
@@ -137,7 +139,7 @@ export function buildBrokerRequestedFeatures(flags: {
   }
   if (flags.hasScm) features.push('scm.v1')
   if (flags.hasUsage) features.push('usage.v1')
-  if (flags.hasRoot) features.push('mesh.v1')
+  if (flags.hasRoot) features.push('mesh.v1', 'telemetry.pull.v1')
   if (flags.hasChat && flags.hasRoot) features.push('hostAgent.remote.v1')
   if (flags.hasWorkspace) features.push('workspace.v1')
   return features
@@ -154,6 +156,7 @@ export function buildBrokerLocalSummary(input: {
   hasTailnetPolicy: boolean
   tailnet: TailnetInfo | null
   engines: EngineManager | null
+  metrics?: Metrics
   peerPort: number
   web?: NodeWebConfig
 }): DeviceSummary {
@@ -169,7 +172,8 @@ export function buildBrokerLocalSummary(input: {
     version: input.version,
     protocol: PROTOCOL_VERSION,
     status: 'online',
-    lastSeenAt: new Date().toISOString(),
+    lastSeenAt: input.metrics?.sampledAt ?? new Date().toISOString(),
+    ...(input.metrics !== undefined ? { metrics: input.metrics } : {}),
     home: input.home,
     caps,
     ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),

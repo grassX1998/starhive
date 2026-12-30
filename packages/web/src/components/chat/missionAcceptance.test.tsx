@@ -60,7 +60,7 @@ function makeStage(
 function makeCompletedMissionChat(chatId: string, title: string, updatedAt = NOW): ChatSummary {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     kind: 'task',
     taskKind: 'orchestrator',
     title,
@@ -88,7 +88,7 @@ describe('Mission acceptance UI & direct safe archive flow', () => {
   it('pins completed Mission at top of finished bucket with pending-acceptance badge and quick recycle action', () => {
     const mergedTask: ChatSummary = {
       chatId: 't-merged',
-      engine: 'claude',
+      engine: 'agy',
       kind: 'task',
       title: '已合并普通任务',
       cwd: PROJECT_PATH,

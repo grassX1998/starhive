@@ -1,7 +1,8 @@
 import {
+  DEFAULT_ENGINE,
   isHiddenSystemWorkspacePath,
   type BotDefinition, type ChatEngine, type ChatSummary,
-  type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
+  type DeviceSummary, type EngineName, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
@@ -10,11 +11,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
+import { useVisibilityRefresh } from '../../hooks/useVisibilityRefresh'
 import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { botDraftKey } from '../../state/persistence'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import type { PendingBotForward } from '../chat/BotForwardContext'
 import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
+import { formatHostCompressToast } from '../hostAgent/hostAgentQuickSend'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
@@ -122,12 +125,20 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   useEffect(() => {
     if (connection === null || !ready) return
-    return connection.subscribe(ev => {
+    let flowReloadTimer: ReturnType<typeof setTimeout> | null = null
+    const scheduleReloadFlows = (): void => {
+      if (flowReloadTimer !== null) clearTimeout(flowReloadTimer)
+      flowReloadTimer = setTimeout(() => { flowReloadTimer = null; void reloadFlows() }, 250)
+    }
+    const unsub = connection.subscribe(ev => {
+      if (ev.type === 'state' && ev.state === 'open') { void reloadFlows(); return }
       if (ev.type === 'bot-event' && ev.botId === bot.id && ev.event.type === 'flows_changed') {
         setFlows(ev.event.flows)
+        scheduleReloadFlows()
       }
     })
-  }, [bot.id, connection, ready])
+    return () => { if (flowReloadTimer !== null) clearTimeout(flowReloadTimer); unsub() }
+  }, [bot.id, connection, ready, reloadFlows])
 
   const adaptedConn = useMemo(
     () => createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId),
@@ -139,8 +150,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     connection: adaptedConn,
     deviceId: bot.hostDeviceId,
     scope: BOT_DEVICE_SCOPE,
+    botId: bot.id,
     onToast,
   })
+  useVisibilityRefresh(ready, () => { void reloadFlows(); void session.reloadAll() })
 
   const subtasks = useMemo(
     () => filterBotDispatchedSubtasks(session.board, bot, props.allBots),
@@ -187,9 +200,23 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         return
       }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
-      if (key !== undefined && props.onOpenProjectChat !== undefined) props.onOpenProjectChat(key, chatId, fromBot)
-      else if (resolvedPath !== '' && props.onOpenProject !== undefined) props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
-      else onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
+      const liveChat = props.chatsByDevice?.[resolvedDeviceId]?.find(c => c.chatId === chatId)
+      const isMission =
+        digest?.taskKind === 'orchestrator' ||
+        digest?.missionProgress !== undefined ||
+        liveChat?.taskKind === 'orchestrator' ||
+        liveChat?.missionProgress !== undefined
+      if (key !== undefined && props.onOpenProjectChat !== undefined) {
+        props.onOpenProjectChat(key, chatId, fromBot)
+      } else if (isMission) {
+        handleInspectTask(chatId, resolvedPath || undefined, resolvedDeviceId)
+      } else if (resolvedPath !== '' && props.onOpenProject !== undefined) {
+        props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
+      } else if (resolvedDeviceId !== bot.hostDeviceId) {
+        handleInspectTask(chatId, resolvedPath || undefined, resolvedDeviceId)
+      } else {
+        onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
+      }
     },
     [bot.hostDeviceId, bot.id, bot.name, findProjectKey, handleInspectTask, onToast, props, session.board?.activeTasks, subtasks.tasks],
   )
@@ -321,29 +348,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.setSummary(prev =>
           prev !== null ? { ...prev, compression: res.compression } : prev,
         )
+        onToast(formatHostCompressToast(res))
       }
-    }, '上下文压缩已完成')
-  }, [adaptedConn, bot.hostDeviceId, ready, session])
-
-  const runCronAction = useCallback(
-    (fn: () => Promise<void>, toast?: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return Promise.resolve(false)
-      return session.runAction(async () => { await fn(); await session.reloadAll({ fetchMeta: true }) }, toast)
-    },
-    [adaptedConn, ready, session],
-  )
-  const handleUpsertCron = useCallback(
-    (job: CronJobUpsertInput) => runCronAction(() => adaptedConn!.hostAgent.upsertCron(bot.hostDeviceId, job).then(() => {}), '已保存定时流程'),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
-  const handleToggleCron = useCallback(
-    (jobId: string, enabled: boolean) => runCronAction(() => adaptedConn!.hostAgent.toggleCron(bot.hostDeviceId, jobId, enabled).then(() => {})),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
-  const handleDeleteCron = useCallback(
-    (jobId: string) => runCronAction(() => adaptedConn!.hostAgent.deleteCron(bot.hostDeviceId, jobId).then(() => {}), '已删除定时流程'),
-    [adaptedConn, bot.hostDeviceId, runCronAction],
-  )
+    })
+  }, [adaptedConn, bot.hostDeviceId, onToast, ready, session])
 
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
   const handleReopenArchivedTask = useCallback(
@@ -370,24 +378,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [bot.hostDeviceId, connection, onToast, ready, reopeningArchivedChatId, session],
   )
 
-  const handleRunCronNow = useCallback(
-    async (jobId: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return false
-      return session.runAction(async () => {
-        const res = await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
-        await session.reloadAll({ fetchMeta: true })
-        onToast(
-          res.run.status === 'running'
-            ? '已在后台启动定时任务，完成后将自动汇报'
-            : res.run.status === 'skipped'
-              ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
-              : `定时任务执行完成：${res.run.status}`,
-        )
-      })
-    },
-    [adaptedConn, bot.hostDeviceId, onToast, ready, session],
-  )
-
   const runFlowAction = useCallback(
     (fn: () => Promise<unknown>, toast?: string): Promise<boolean> =>
       connection === null || !ready
@@ -397,7 +387,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   )
   const handleUpsertFlow = useCallback(
     (flow: ScenarioFlowUpsertInput) =>
-      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存 Scenario Flow') : Promise.resolve(false),
+      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存自动化规则') : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
   const handleToggleFlow = useCallback(
@@ -405,32 +395,27 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       connection?.bot?.toggleFlow ? runFlowAction(() => connection.bot.toggleFlow(bot.id, flowId, enabled)) : Promise.resolve(false),
     [bot.id, connection, runFlowAction],
   )
-  const handleDeleteFlow = useCallback(
-    (flowId: string) =>
-      connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除 Scenario Flow') : Promise.resolve(false),
-    [bot.id, connection, runFlowAction],
-  )
-  const handleRunFlowNow = useCallback(
-    (flowId: string): Promise<boolean> => {
-      if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
-      return session.runAction(async () => {
-        const res = await connection.bot!.runFlowNow(bot.id, flowId)
-        await reloadFlows()
-        onToast(
-          res.accepted === false || res.run.status === 'skipped'
-            ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
-            : '已在后台启动 Flow，完成后将自动汇报',
-        )
-      })
-    },
-    [bot.id, connection, onToast, ready, reloadFlows, session],
-  )
+  const handleDeleteFlow = useCallback((flowId: string) => (connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除自动化规则') : Promise.resolve(false)), [bot.id, connection, runFlowAction])
+  const handleRunFlowNow = useCallback((flowId: string): Promise<boolean> => {
+    if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
+    return session.runAction(async () => {
+      const res = await connection.bot!.runFlowNow(bot.id, flowId)
+      await reloadFlows()
+      onToast(res.accepted === false || res.run.status === 'skipped' ? (res.run.preflightReason ?? '自动化规则正在运行中，已跳过本次触发') : '已在后台启动自动化规则，完成后将自动汇报')
+    })
+  }, [bot.id, connection, onToast, ready, reloadFlows, session])
 
-  const handleOnboardingDismissChange = useCallback((next: boolean) => {
-    writeOnboardingDismissed(next); setOnboardingDismissed(next)
-  }, [])
-
+  const handleOnboardingDismissChange = useCallback((next: boolean) => { writeOnboardingDismissed(next); setOnboardingDismissed(next) }, [])
+  const handleSelectDefaultEngine = useCallback(async (nextEngine: EngineName | null): Promise<void> => {
+    if (connection === null) { onToast('当前未连接到节点，无法更新默认引擎'); return }
+    try {
+      await connection.bot.setDefaultEngine(bot.id, nextEngine)
+      onToast(nextEngine === null ? `已恢复跟随全局默认引擎 (${DEFAULT_ENGINE})` : `已将默认执行引擎切换为 ${nextEngine}`)
+    } catch (err) { onToast(err instanceof Error ? err.message : '更新默认引擎失败') }
+  }, [bot.id, connection, onToast])
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
+  const chatVisible = (!narrow && !chatCollapsed) || (narrow && mobilePane === 'chat')
+  const decisionDeckVisible = chatVisible && !hostOffline && !session.unsupported && (session.board?.pendingDecisions.length ?? subtasks.decisions.length) > 0
 
   return (
     <PreviewOverlayScopeProvider container={previewOverlayHost}>
@@ -497,6 +482,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
               }
               showCronMenu
+              flowsCount={flows.length}
+              enabledFlowsCount={flows.filter(f => f.enabled).length}
+              defaultEnginePicker={{ botId: bot.id, ...(bot.defaultEngine !== undefined ? { defaultEngine: bot.defaultEngine } : {}), hostDeviceId: bot.hostDeviceId, devices, canWrite: props.canWrite, disabled: connection === null || !connectionOpen, onSelectEngine: handleSelectDefaultEngine }}
               onOpenGovernance={() => {
                 setActiveDisplayTab('overview')
                 if (narrow) setMobilePane('panel')
@@ -532,14 +520,13 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onRequestNewPage={handleRequestNewPage}
               onRequestMemoryInspect={handleRequestMemoryInspect}
               subtasks={subtasks}
+              deemphasizeAlerts={decisionDeckVisible}
               {...(session.board?.recentAutoArchived !== undefined
                 ? { recentAutoArchived: session.board.recentAutoArchived }
                 : {})}
               {...(session.summary?.compression !== undefined
                 ? { compression: session.summary.compression }
                 : {})}
-              crons={session.crons}
-              recentRuns={session.recentRuns}
               triggers={session.triggers}
               triggerRecentRuns={session.triggerRecentRuns}
               triggerTaskMeta={session.triggerTaskMeta}
@@ -584,10 +571,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 onDismissChange: handleOnboardingDismissChange,
               }}
               canWrite={props.canWrite}
-              onUpsertCron={handleUpsertCron}
-              onToggleCron={handleToggleCron}
-              onDeleteCron={handleDeleteCron}
-              onRunCronNow={handleRunCronNow}
               onUpsertFlow={handleUpsertFlow}
               onToggleFlow={handleToggleFlow}
               onDeleteFlow={handleDeleteFlow}

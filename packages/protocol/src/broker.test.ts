@@ -34,32 +34,29 @@ const session = {
 }
 
 const engines = {
-  claude: { status: 'ready', activeVersion: '2.1.330' },
   codex: { status: 'missing' },
-  opencode: { status: 'installing', targetVersion: '2.2.1', progress: 0.5 },
-}
-
-const engineUse = {
-  claude: { enabled: true },
-  codex: { enabled: true },
-  opencode: { enabled: true },
 }
 
 const effectiveConfig = {
   rev: 3,
   updatedAt: createdAt,
   deviceId: 'dev-1',
-  model: {
-    name: 'magpie',
-    baseUrl: 'http://192.0.2.23:3425',
-    keySecret: { secretId: 'magpie-key' },
-    defaultModels: { claude: 'main' },
+  engines: {
+    agy: { enabled: true, authMode: 'subscription' as const },
+    codex: { enabled: true, authMode: 'provider' as const, providerId: 'magpie', defaultModel: 'main' },
+    dsh: { enabled: true, authMode: 'provider' as const, providerId: 'magpie' },
   },
+  providers: [
+    {
+      id: 'magpie',
+      name: 'magpie',
+      baseUrl: 'http://192.0.2.23:3425',
+      keySecret: { secretId: 'magpie-key' },
+    },
+  ],
   instructions: { text: '全局指令' },
-  engines: engineUse,
   skills: [],
   mcp: [],
-  agents: [],
 }
 
 const importScan = {
@@ -190,7 +187,7 @@ const brokerReqCases: ReqCase[] = [
     op: 'engines.updateSystem',
     body: { engine: 'agy' },
     response: {},
-    invalid: { engine: 'unknown-engine' },
+    invalid: { engine: '../invalid' },
   },
   {
     op: 'agentConfig.scan',
@@ -269,7 +266,7 @@ const brokerEvtCases: EvtCase[] = [
     op: 'engines.status',
     body: { engines },
     invalid: {
-      engines: { claude: { status: 'ready' } },
+      engines: { codex: { status: 'bad' } },
     },
   },
   {

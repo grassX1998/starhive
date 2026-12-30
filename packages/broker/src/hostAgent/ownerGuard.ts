@@ -1,4 +1,4 @@
-import type { TaskOrchestratorRef } from '@starhive/protocol'
+import { STARHIVE_BOT_ID, type TaskOrchestratorRef } from '@starhive/protocol'
 
 import type { ChatMeta } from '../chat/log.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -51,6 +51,15 @@ export class HostOwnerGuard {
   ): { suppress: boolean; failoverTakeover: boolean } {
     if (orchestrator === undefined || orchestrator.deviceId === this.deps.selfDeviceId) {
       return { suppress: false, failoverTakeover: false }
+    }
+    const ownerBotId = orchestrator.botId?.trim()
+    if (
+      ownerBotId !== undefined &&
+      ownerBotId.length > 0 &&
+      ownerBotId !== STARHIVE_BOT_ID &&
+      !ownerBotId.startsWith('bot:host:')
+    ) {
+      return { suppress: true, failoverTakeover: false }
     }
     const ownerId = orchestrator.deviceId
     if (this.deps.isPeerRevoked?.(ownerId) === true) {

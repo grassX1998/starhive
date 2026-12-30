@@ -31,7 +31,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
     await ensureChatDir(root, parentChatId)
     await writeChatMeta(root, {
       chatId: parentChatId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       kind: 'task',
@@ -146,7 +146,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
       linkId: 'sub_same_key',
       idempotencyKey: 'shared-idem-key-1',
       projectPath: join(tmpBase, 'repo-target'),
-      engine: 'claude',
+      engine: 'agy',
       title: 'Subtask A',
       goal: 'Goal A',
       prompt: 'Do A',
@@ -172,7 +172,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
     await ensureChatDir(root, childId)
     await writeChatMeta(root, {
       chatId: childId,
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       kind: 'task',
@@ -255,7 +255,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
 
     const meta: ChatMeta = {
       chatId: 'chatbusy0001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: tmpBase,
       mode: 'default',
       createdAt: '2026-11-25T00:00:00.000Z',
@@ -282,7 +282,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
     const prepareUserAnchor = vi.fn(() => ({ nativeSession: 'sess-1' }))
     let shouldThrowBusy = false
     const adapter = {
-      engine: 'claude',
+      engine: 'agy',
       prepareUserAnchor,
       send: vi.fn(async () => {
         if (shouldThrowBusy) throw new Error('Engine is busy: turn already running')

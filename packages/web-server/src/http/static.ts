@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 
@@ -119,9 +119,18 @@ async function statIfFile(filePath: string): Promise<Stats | undefined> {
   }
 }
 
-async function readIfExists(path: string): Promise<Buffer | undefined> {
+async function readIfExistsInside(realWebDir: string, path: string): Promise<Buffer | undefined> {
+  let realPath: string
   try {
-    return await readFile(path)
+    realPath = await realpath(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return undefined
+    throw error
+  }
+  if (!isInside(realWebDir, realPath)) return undefined
+  try {
+    return await readFile(realPath)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return undefined
@@ -187,19 +196,20 @@ export async function serveStaticAsset(
     throw new WebHttpError(400, 'BAD_REQUEST', 'invalid path')
   }
 
+  const resolvedWebDir = resolve(webDir)
   const relative = decoded.replace(/^\/+/, '')
   const requested =
     relative === '' || relative.endsWith('/') ? join(relative, 'index.html') : relative
-  const target = resolve(webDir, requested)
-  if (!isInside(webDir, target)) {
+  const target = resolve(resolvedWebDir, requested)
+  if (!isInside(resolvedWebDir, target)) {
     throw new WebHttpError(400, 'BAD_REQUEST', 'path traversal is not allowed')
   }
 
   let resolvedPath = target
   let info = await statIfFile(resolvedPath)
   if (info === undefined && extname(decoded) === '' && !decoded.endsWith('/')) {
-    const fallback = resolve(webDir, 'index.html')
-    if (isInside(webDir, fallback)) {
+    const fallback = resolve(resolvedWebDir, 'index.html')
+    if (isInside(resolvedWebDir, fallback)) {
       const fallbackInfo = await statIfFile(fallback)
       if (fallbackInfo !== undefined) {
         resolvedPath = fallback
@@ -222,23 +232,41 @@ export async function serveStaticAsset(
     return
   }
 
+  let realWebDir: string
+  let realTarget: string
+  try {
+    ;[realWebDir, realTarget] = await Promise.all([
+      realpath(resolvedWebDir),
+      realpath(resolvedPath),
+    ])
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new WebHttpError(404, 'NOT_FOUND', `asset not found: /${relative}`)
+    }
+    throw error
+  }
+  if (!isInside(realWebDir, realTarget)) {
+    throw new WebHttpError(400, 'BAD_REQUEST', 'path traversal is not allowed')
+  }
+
   const ext = extname(resolvedPath).toLowerCase()
   const isImmutableAsset = decoded.startsWith('/assets/') && resolvedPath === target
   const cacheControl = isImmutableAsset ? 'public, max-age=31536000, immutable' : 'no-cache'
   let rawBuffer: Buffer | undefined
   let etag: string
   if (isImmutableAsset) {
-    const cacheKey = immutableEtagKey(resolvedPath, info)
+    const cacheKey = immutableEtagKey(realTarget, info)
     const cached = getCachedImmutableEtag(cacheKey)
     if (cached !== undefined) {
       etag = cached
     } else {
-      rawBuffer = await readFile(resolvedPath)
+      rawBuffer = await readFile(realTarget)
       etag = hashEtag(rawBuffer)
       putCachedImmutableEtag(cacheKey, etag)
     }
   } else {
-    rawBuffer = await readFile(resolvedPath)
+    rawBuffer = await readFile(realTarget)
     etag = hashEtag(rawBuffer)
   }
 
@@ -260,18 +288,18 @@ export async function serveStaticAsset(
 
   if (encoding !== null) {
     const sidecarPath = `${resolvedPath}.${encoding === 'br' ? 'br' : 'gz'}`
-    const sidecar = await readIfExists(sidecarPath)
+    const sidecar = await readIfExistsInside(realWebDir, sidecarPath)
     if (sidecar !== undefined && sidecar.byteLength > 0 && sidecar.byteLength < info.size) {
       payload = sidecar
       appliedEncoding = encoding
     } else {
-      const cacheKey = `${resolvedPath}:${encoding}`
+      const cacheKey = `${realTarget}:${encoding}`
       const cached = getCachedCompressed(cacheKey, etag)
       if (cached !== undefined) {
         payload = cached
         appliedEncoding = encoding
       } else {
-        const raw = rawBuffer ?? (await readFile(resolvedPath))
+        const raw = rawBuffer ?? (await readFile(realTarget))
         const compressed = await compressBuffer(raw, encoding)
         if (compressed.byteLength < raw.byteLength) {
           putCachedCompressed(cacheKey, etag, encoding, compressed)
@@ -283,7 +311,7 @@ export async function serveStaticAsset(
       }
     }
   } else {
-    payload = rawBuffer ?? (await readFile(resolvedPath))
+    payload = rawBuffer ?? (await readFile(realTarget))
   }
 
   res.statusCode = 200

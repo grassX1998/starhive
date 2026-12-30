@@ -10,8 +10,10 @@ export type PlanMissionFace = 'plan' | 'mission'
 export interface ResolvedPlanMissionPair {
   paired: boolean
   planChat?: ChatSummary
+  planDeviceId?: string
   missionChat?: ChatSummary
   missionChatId?: string
+  missionDeviceId?: string
   isMissionArchived: boolean
 }
 
@@ -20,12 +22,16 @@ function collectAllChats(
   knownChats?: readonly ChatSummary[],
   allProjectChats?: Record<string, ChatSummary[]>,
   allDeviceChats?: Record<string, ChatSummary[]>,
-): ChatSummary[] {
+): { pool: ChatSummary[]; deviceIdByChatId: Map<string, string> } {
   const byId = new Map<string, ChatSummary>()
-  const add = (list: readonly ChatSummary[] | undefined): void => {
+  const deviceIdByChatId = new Map<string, string>()
+  const add = (list: readonly ChatSummary[] | undefined, devId?: string): void => {
     if (list === undefined) return
     for (const c of list) {
       if (!byId.has(c.chatId)) byId.set(c.chatId, c)
+      if (devId !== undefined && !deviceIdByChatId.has(c.chatId)) {
+        deviceIdByChatId.set(c.chatId, devId)
+      }
     }
   }
   add(chats)
@@ -34,9 +40,9 @@ function collectAllChats(
     for (const list of Object.values(allProjectChats)) add(list)
   }
   if (allDeviceChats !== undefined) {
-    for (const list of Object.values(allDeviceChats)) add(list)
+    for (const [devId, list] of Object.entries(allDeviceChats)) add(list, devId)
   }
-  return [...byId.values()]
+  return { pool: [...byId.values()], deviceIdByChatId }
 }
 
 /**
@@ -52,12 +58,14 @@ export function resolvePlanMissionPair(params: {
   loaded: boolean
 }): ResolvedPlanMissionPair {
   const { active, chats, knownChats, allProjectChats, allDeviceChats, activeChatIds, loaded } = params
-  const pool = collectAllChats(chats, knownChats, allProjectChats, allDeviceChats)
+  const { pool, deviceIdByChatId } = collectAllChats(chats, knownChats, allProjectChats, allDeviceChats)
 
   // Case 1: 当前选中 Plan Task，持有 managedMissionId
   if (active.managedMissionId !== undefined) {
     const missionId = active.managedMissionId
     const foundMission = pool.find(c => c.chatId === missionId)
+    const planDeviceId = deviceIdByChatId.get(active.chatId)
+    const missionDeviceId = deviceIdByChatId.get(missionId)
     const isArchived =
       foundMission?.archived === true ||
       (foundMission === undefined && loaded && !activeChatIds.has(missionId))
@@ -65,16 +73,20 @@ export function resolvePlanMissionPair(params: {
       return {
         paired: false,
         planChat: active,
+        ...(planDeviceId !== undefined ? { planDeviceId } : {}),
         ...(foundMission !== undefined ? { missionChat: foundMission } : {}),
         missionChatId: missionId,
+        ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
         isMissionArchived: true,
       }
     }
     return {
       paired: true,
       planChat: active,
+      ...(planDeviceId !== undefined ? { planDeviceId } : {}),
       ...(foundMission !== undefined ? { missionChat: foundMission } : {}),
       missionChatId: missionId,
+      ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
       isMissionArchived: false,
     }
   }
@@ -86,11 +98,15 @@ export function resolvePlanMissionPair(params: {
       c => c.archived !== true && c.managedMissionId === active.chatId,
     )
     if (ownerPlan !== undefined) {
+      const planDeviceId = deviceIdByChatId.get(ownerPlan.chatId)
+      const missionDeviceId = deviceIdByChatId.get(active.chatId)
       return {
         paired: true,
         planChat: ownerPlan,
+        ...(planDeviceId !== undefined ? { planDeviceId } : {}),
         missionChat: active,
         missionChatId: active.chatId,
+        ...(missionDeviceId !== undefined ? { missionDeviceId } : {}),
         isMissionArchived: false,
       }
     }
@@ -105,6 +121,7 @@ export interface DualFaceComputed {
   effectivePlanChat: ChatSummary
   effectiveMissionChat: ChatSummary
   effectiveMissionChatId: string
+  effectiveMissionDeviceId?: string
   renderMissionFace: boolean
   missionPhase?: MissionPhase
   doneStages: number
@@ -152,6 +169,7 @@ export function computeDualFaceState(params: {
     effectivePlanChat,
     effectiveMissionChat,
     effectiveMissionChatId,
+    ...(pair.missionDeviceId !== undefined ? { effectiveMissionDeviceId: pair.missionDeviceId } : {}),
     renderMissionFace,
     ...(missionPhase !== undefined ? { missionPhase } : {}),
     doneStages,

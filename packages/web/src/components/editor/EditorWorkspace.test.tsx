@@ -402,7 +402,7 @@ describe('EditorWorkspace 编辑闭环', () => {
           deviceId: 'd-1',
           chatId: 'chat-1',
           title: '排查网关',
-          engine: 'opencode',
+          engine: 'codex',
           mode: 'Orchestrator',
           turnState: 'idle',
           pendingApprovals: [],

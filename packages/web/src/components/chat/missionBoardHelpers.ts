@@ -1,10 +1,15 @@
 import {
+  isBotUiWorkspacePath,
+  isHiddenDeviceWorkspacePath,
   isMissionStageSatisfied,
   type ChatSummary,
+  type MissionAcceptanceCriterion,
   type MissionPhase,
   type MissionProgress,
   type MissionStage,
   type MissionStageStatus,
+  type MissionStageWorkspaceTarget,
+  type MissionTimeGate,
   type MissionVerificationPolicy,
   type MissionVerifyTier,
 } from '@starhive/protocol'
@@ -23,17 +28,83 @@ export interface ExtractedStageObjective {
   source: 'description' | 'prompt_extracted'
 }
 
+const WEEKDAY_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const
+
+/** 将 ISO 时间戳格式化为紧凑可读时间（MM-DD HH:mm）。 */
+export function formatShortTimeLabel(iso?: string): string | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return null
+  const d = new Date(ms)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+/** 格式化 `time_gate` 规则摘要（notBefore / allowedWindow / timezone / daysOfWeek）。 */
+export function formatTimeGateRuleSummary(timeGate?: MissionTimeGate): string {
+  if (timeGate === undefined) return '时间门禁'
+  const parts: string[] = []
+  if (timeGate.notBefore !== undefined) {
+    parts.push(`不早于 ${formatShortTimeLabel(timeGate.notBefore) ?? timeGate.notBefore}`)
+  }
+  if (timeGate.allowedWindow !== undefined) {
+    const win = timeGate.allowedWindow
+    const hh = (h: number) => `${String(h).padStart(2, '0')}:00`
+    const tz = win.timezone ?? 'UTC'
+    const days =
+      win.daysOfWeek !== undefined && win.daysOfWeek.length > 0
+        ? `（${win.daysOfWeek.map(d => WEEKDAY_LABELS[d] ?? String(d)).join('、')}）`
+        : ''
+    parts.push(`窗口 ${hh(win.startHour)}–${hh(win.endHour)} ${tz}${days}`)
+  }
+  return parts.join(' · ') || '时间门禁'
+}
+
+/** 格式化 `time_gate` 节点的紧凑等待时间提示。 */
+export function formatTimeGateWaitHint(
+  stage: Pick<MissionStage, 'kind' | 'status' | 'timeGate' | 'waitingUntil'>,
+): string | null {
+  if (stage.kind !== 'time_gate') return null
+  if (stage.status === 'completed') return '已放行'
+  if (stage.status === 'skipped') return '已跳过'
+  const untilLabel = formatShortTimeLabel(stage.waitingUntil)
+  if (untilLabel !== null) return `等待至 ${untilLabel}`
+  if (stage.timeGate !== undefined) return formatTimeGateRuleSummary(stage.timeGate)
+  return '等待到点'
+}
+
+/** 格式化 `INPLACE_LOCKED` 退避阶段的紧凑等待提示。 */
+export function formatInplaceBackoffHint(
+  stage: Pick<MissionStage, 'status' | 'waitingHolderChatId' | 'waitingUntil'>,
+): string | null {
+  if (stage.status !== 'pending' || !stage.waitingHolderChatId) return null
+  const retryLabel = formatShortTimeLabel(stage.waitingUntil)
+  return retryLabel !== null
+    ? `等待写锁释放（持锁 ${stage.waitingHolderChatId}），兜底重试 ${retryLabel}`
+    : `等待写锁释放（持锁 ${stage.waitingHolderChatId}）`
+}
+
 /**
  * 提取阶段节点的简明任务目标：
  * - 优先使用 `stage.description`；
  * - 否则从 `stage.prompt` 智能清洗常见模板前缀与代码块，提取核心目标句。
  */
 export function extractStageObjective(
-  stage: Pick<MissionStage, 'title' | 'description' | 'prompt'>,
+  stage: Pick<MissionStage, 'title' | 'description' | 'prompt' | 'kind' | 'timeGate'>,
 ): ExtractedStageObjective {
   const desc = stage.description?.trim()
   if (desc !== undefined && desc.length > 0) {
     return { text: desc, source: 'description' }
+  }
+  if (stage.kind === 'time_gate') {
+    const reason = stage.timeGate?.reason?.trim()
+    return {
+      text: reason && reason.length > 0 ? reason : formatTimeGateRuleSummary(stage.timeGate),
+      source: 'prompt_extracted',
+    }
   }
   let raw = (stage.prompt ?? '').replace(/\r\n/g, '\n').trim()
   raw = raw.replace(/```[\s\S]*?```/g, ' ').replace(/^#+\s*/gm, '')
@@ -177,7 +248,10 @@ export function formatMissionBadge(progress: MissionProgress): {
   if (progress.phase === 'paused' || (progress.pausedStages ?? 0) > 0) {
     return { label: ratio ? `Mission 暂停 ${ratio}` : 'Mission 暂停', tone: 'warn' }
   }
-  if (progress.phase === 'running' || progress.phase === 'waiting_trigger') {
+  if (progress.phase === 'waiting_trigger') {
+    return { label: ratio ? `等待触发 ${ratio}` : '等待触发', tone: 'run' }
+  }
+  if (progress.phase === 'running') {
     return { label: ratio ? `Mission ${ratio}` : 'Mission 执行中', tone: 'run' }
   }
   return { label: ratio ? `Mission ${ratio}` : 'Mission', tone: 'neutral' }
@@ -338,8 +412,8 @@ export function measureVerticalDagEdges(
 export function collectActiveChatIds(
   activeChats: readonly ChatSummary[],
   knownChats?: readonly ChatSummary[],
-  allProjectChats?: Record<string, ChatSummary[]>,
-  allDeviceChats?: Record<string, ChatSummary[]>,
+  allProjectChats?: Readonly<Record<string, readonly ChatSummary[]>>,
+  allDeviceChats?: Readonly<Record<string, readonly ChatSummary[]>>,
 ): Set<string> {
   const ids = new Set<string>()
   for (const c of activeChats) ids.add(c.chatId)
@@ -406,18 +480,27 @@ export function collectMissionDeliverySummary(
   return { prs, mergedCount, skippedCount, completedCount }
 }
 
+export interface MissionVerifyRtmSummary {
+  total: number
+  met: number
+  unmet: number
+  waived: number
+}
+
 export interface MissionVerifyBannerSummary {
   status: 'verified_pass' | 'skipped' | 'standard'
   tier?: MissionVerifyTier
   summary?: string
   p2Count: number
   skipReason?: string
+  rtm?: MissionVerifyRtmSummary
 }
 
 /** 汇总 Mission 终态验收结论（用于 MissionCompletionBanner 区分验收通过/豁免验收/人工待验收）。 */
 export function collectMissionVerifySummary(
   stages: readonly MissionStage[],
   verificationPolicy?: MissionVerificationPolicy,
+  acceptanceCriteria?: readonly MissionAcceptanceCriterion[],
 ): MissionVerifyBannerSummary {
   if (verificationPolicy?.mode === 'skip') {
     return {
@@ -434,12 +517,129 @@ export function collectMissionVerifySummary(
   const vr = verifyStage?.artifacts?.verifyResult
   if (vr !== undefined && vr.verdict === 'pass') {
     const p2Count = vr.findings.filter(f => f.severity === 'P2').length
+    const criteriaResults = vr.criteriaResults ?? []
+    const total = Math.max(acceptanceCriteria?.length ?? 0, criteriaResults.length)
+    let rtm: MissionVerifyRtmSummary | undefined
+    if (total > 0) {
+      let met = 0
+      let unmet = 0
+      let waived = 0
+      for (const r of criteriaResults) {
+        if (r.status === 'met') met += 1
+        else if (r.status === 'unmet') unmet += 1
+        else if (r.status === 'waived') waived += 1
+      }
+      rtm = { total, met, unmet, waived }
+    }
     return {
       status: 'verified_pass',
       tier: vr.tier,
       summary: vr.summary,
       p2Count,
+      ...(rtm !== undefined ? { rtm } : {}),
     }
   }
   return { status: 'standard', p2Count: 0 }
+}
+
+export type StageWorkspaceBadgeTone = 'project' | 'deviceWs' | 'botUi'
+
+export interface StageWorkspaceBadge {
+  label: string
+  tone: StageWorkspaceBadgeTone
+  title: string
+}
+
+function projectDisplayName(projectPath: string): string {
+  const normalized = projectPath.replace(/[\\/]+$/, '')
+  const idx = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'))
+  const base = idx >= 0 ? normalized.slice(idx + 1) : normalized
+  return base || '业务项目'
+}
+
+/** 归一化解析阶段的工作区目标（优先显式字段，兼容历史账本路径识别）。 */
+export function resolveStageWorkspaceTarget(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): MissionStageWorkspaceTarget {
+  if (stage.workspaceTarget !== undefined) return stage.workspaceTarget
+  if (isBotUiWorkspacePath(stage.projectPath)) return 'bot_ui'
+  if (isHiddenDeviceWorkspacePath(stage.projectPath)) return 'device_workspace'
+  return 'project'
+}
+
+/** 判断当前 Mission 是否涉及多工作区类型或多业务项目。 */
+export function isCrossWorkspaceMission(
+  stages: readonly Pick<MissionStage, 'workspaceTarget' | 'projectPath' | 'kind'>[],
+): boolean {
+  const projectPaths = new Set<string>()
+  for (const stage of stages) {
+    if (stage.kind === 'time_gate') continue
+    const target = resolveStageWorkspaceTarget(stage)
+    if (target !== 'project') return true
+    const normalized = stage.projectPath.replace(/[\\/]+$/, '')
+    if (normalized) projectPaths.add(normalized)
+  }
+  return projectPaths.size > 1
+}
+
+/**
+ * 返回阶段节点与抽屉的工作区徽标：
+ * - `bot_ui` -> 「Bot UI」
+ * - `device_workspace` -> 「设备工作区」
+ * - `project` -> 仅跨工作区/多项目 Mission 展示紧凑项目名，单项目保持极简。
+ */
+export function getStageWorkspaceTargetBadge(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+  isCrossWorkspace: boolean,
+): StageWorkspaceBadge | null {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') {
+    return { label: 'Bot UI', tone: 'botUi', title: 'Bot UI 工作区（归属 Bot 私有目录）' }
+  }
+  if (target === 'device_workspace') {
+    return { label: '设备工作区', tone: 'deviceWs', title: '设备工作区（托管内部目录）' }
+  }
+  if (!isCrossWorkspace) return null
+  const name = projectDisplayName(stage.projectPath)
+  return { label: name, tone: 'project', title: `业务项目：${name}` }
+}
+
+/**
+ * 安全脱敏的工作区位置展示文案：
+ * 严禁在前端裸露 `<brokerRoot>/state/...` 或 `<brokerRoot>/bot-workspaces/...` 物理路径。
+ */
+export function formatStageWorkspaceLocation(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') return 'Bot UI 工作区（归属 Bot 私有目录）'
+  if (target === 'device_workspace') return '设备工作区（托管内部目录）'
+  if (isBotUiWorkspacePath(stage.projectPath)) return 'Bot UI 工作区（归属 Bot 私有目录）'
+  if (isHiddenDeviceWorkspacePath(stage.projectPath)) return '设备工作区（托管内部目录）'
+  return projectDisplayName(stage.projectPath)
+}
+
+/** 格式化阶段执行模式与推进策略（如 `inplace · completed`）。 */
+export function formatStageExecutionMode(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath' | 'workspaceMode' | 'advanceOn' | 'kind'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  const mode =
+    stage.workspaceMode ??
+    (stage.kind === 'verify'
+      ? 'readonly'
+      : target === 'device_workspace' || target === 'bot_ui'
+        ? 'inplace'
+        : 'worktree')
+  return `${mode} · ${stage.advanceOn}`
+}
+
+/** 详情抽屉底部下钻按钮的语义文案。 */
+export function getStageOpenTaskLabel(
+  stage: Pick<MissionStage, 'workspaceTarget' | 'projectPath'>,
+): string {
+  const target = resolveStageWorkspaceTarget(stage)
+  if (target === 'bot_ui') return '打开 Bot UI 会话'
+  if (target === 'device_workspace') return '打开设备任务会话'
+  return '打开子任务会话'
 }

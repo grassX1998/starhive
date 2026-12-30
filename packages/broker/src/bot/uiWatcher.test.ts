@@ -48,7 +48,7 @@ describe('BotUiWatcher', () => {
 
     // 初始无改动：0 推送
     const emptyRes = await watcher.reconcileBotWorkspace(botId)
-    expect(emptyRes).toEqual({ pagesBroadcast: false, dataBroadcast: false })
+    expect(emptyRes).toEqual({ pagesBroadcast: false, dataBroadcast: false, uiValid: true })
     expect(events).toHaveLength(0)
 
     // 写入页面与数据（带真实 Git 提交）
@@ -63,7 +63,7 @@ describe('BotUiWatcher', () => {
     await workspace.writeDataFile(botId, 'pnl.json', JSON.stringify({ pnl: 42 }))
 
     const res1 = await watcher.reconcileBotWorkspace(botId)
-    expect(res1).toEqual({ pagesBroadcast: true, dataBroadcast: true })
+    expect(res1).toEqual({ pagesBroadcast: true, dataBroadcast: true, uiValid: true })
 
     const pageEv = events.find(e => e.event.type === 'ui_pages_changed')
     const dataEv = events.find(e => e.event.type === 'ui_data_changed')
@@ -82,7 +82,7 @@ describe('BotUiWatcher', () => {
     // 再次对账无改动：0 重复推送
     const countBefore = events.length
     const res2 = await watcher.reconcileBotWorkspace(botId)
-    expect(res2).toEqual({ pagesBroadcast: false, dataBroadcast: false })
+    expect(res2).toEqual({ pagesBroadcast: false, dataBroadcast: false, uiValid: true })
     expect(events.length).toBe(countBefore)
   })
 
@@ -96,7 +96,8 @@ describe('BotUiWatcher', () => {
     writeFileSync(join(wsDir, 'data', 'broken.json'), '{ nope', 'utf8')
 
     const bad1 = await watcher.reconcileBotWorkspace(botId)
-    expect(bad1).toEqual({ pagesBroadcast: false, dataBroadcast: false })
+    expect(bad1).toMatchObject({ pagesBroadcast: false, dataBroadcast: false, uiValid: false })
+    expect(bad1.uiInvalidReason).toContain('JSON')
     expect(events).toHaveLength(0)
 
     // pages.json 合法但入口文件缺失：仍拦截
@@ -106,7 +107,8 @@ describe('BotUiWatcher', () => {
       'utf8',
     )
     const bad2 = await watcher.reconcileBotWorkspace(botId)
-    expect(bad2).toEqual({ pagesBroadcast: false, dataBroadcast: false })
+    expect(bad2).toMatchObject({ pagesBroadcast: false, dataBroadcast: false, uiValid: false })
+    expect(bad2.uiInvalidReason).toContain('缺少入口文件')
     expect(events).toHaveLength(0)
 
     // 补齐入口文件并修复 data/broken.json：恢复正常推送
@@ -115,7 +117,7 @@ describe('BotUiWatcher', () => {
     writeFileSync(join(wsDir, 'data', 'broken.json'), '{"ok":true}', 'utf8')
 
     const fixed = await watcher.reconcileBotWorkspace(botId)
-    expect(fixed).toEqual({ pagesBroadcast: true, dataBroadcast: true })
+    expect(fixed).toEqual({ pagesBroadcast: true, dataBroadcast: true, uiValid: true })
     expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(true)
     expect(events.some(e => e.event.type === 'ui_data_changed')).toBe(true)
   })
@@ -140,7 +142,7 @@ describe('BotUiWatcher', () => {
     })
 
     const res = await watcher.reconcileBotWorkspace(botId, 'ui')
-    expect(res).toEqual({ pagesBroadcast: true, dataBroadcast: false })
+    expect(res).toEqual({ pagesBroadcast: true, dataBroadcast: false, uiValid: true })
     expect(events.some(e => e.event.type === 'ui_pages_changed')).toBe(true)
     await expect(workspace.readPageBundle(botId, 'dsh-web')).rejects.toThrow(/受控反代嵌入页/)
   })

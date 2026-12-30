@@ -38,7 +38,7 @@ async function writeTaskMeta(
   await writeChatMeta(root, {
     chatId,
     kind: 'task',
-    engine: 'claude',
+    engine: 'agy',
     mode: 'default',
     cwd: projectPath,
     projectPath,

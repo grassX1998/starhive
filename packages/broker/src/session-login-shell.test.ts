@@ -85,16 +85,59 @@ async function setup(commands: TmuxCommands = { codex: 'fakecodex' }): Promise<C
   return { home, manager }
 }
 
-afterEach(async () => {
-  for (const child of children.splice(0)) {
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function signalDetachedGroup(pid: number, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32') {
     try {
-      child.kill('SIGTERM')
+      process.kill(-pid, signal)
     } catch {
-      // 进程可能已随 kill-server 退出。
+      // 进程组已退出时回退单进程信号
     }
   }
+  try {
+    process.kill(pid, signal)
+  } catch {
+    // already gone
+  }
+}
+
+async function stopDetachedChild(child: ChildProcess): Promise<void> {
+  const pid = child.pid
+  if (typeof pid !== 'number' || pid <= 0) return
+  if (child.exitCode === null && child.signalCode === null && isPidAlive(pid)) {
+    signalDetachedGroup(pid, 'SIGTERM')
+    const graceDeadline = Date.now() + 500
+    while (Date.now() < graceDeadline && isPidAlive(pid)) {
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
+    }
+  }
+  if (isPidAlive(pid)) {
+    signalDetachedGroup(pid, 'SIGKILL')
+    const killDeadline = Date.now() + 1_500
+    while (Date.now() < killDeadline && isPidAlive(pid)) {
+      await new Promise<void>(resolve => setTimeout(resolve, 20))
+    }
+  }
+}
+
+afterEach(async () => {
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
+  const lingeringPids: number[] = []
+  for (const child of children.splice(0)) {
+    await stopDetachedChild(child)
+    if (typeof child.pid === 'number' && isPidAlive(child.pid)) lingeringPids.push(child.pid)
+  }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
+  expect(lingeringPids).toEqual([])
 })
 
 describe('会话经用户登录 shell 启动', () => {

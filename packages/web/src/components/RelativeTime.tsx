@@ -1,26 +1,51 @@
 import { useSyncExternalStore, type ReactNode } from 'react'
 
 import { formatMessageRelativeTime, relativeTime } from '../copy'
+import { isPageHidden, subscribePageVisibility } from '../lib/pageLifecycle'
 
 const TICK_INTERVAL_MS = 30_000
 const listeners = new Set<() => void>()
 let currentTick = Date.now()
 let tickerId: ReturnType<typeof setInterval> | null = null
+let unsubVisibility: (() => void) | null = null
+
+function notifyAll(): void {
+  currentTick = Date.now()
+  for (const cb of listeners) cb()
+}
+
+function startTicker(): void {
+  if (tickerId !== null || isPageHidden() || listeners.size === 0) return
+  tickerId = setInterval(notifyAll, TICK_INTERVAL_MS)
+}
+
+function stopTicker(): void {
+  if (tickerId !== null) {
+    clearInterval(tickerId)
+    tickerId = null
+  }
+}
 
 function subscribeRelativeClock(listener: () => void): () => void {
   listeners.add(listener)
-  if (tickerId === null) {
+  if (unsubVisibility === null) {
     currentTick = Date.now()
-    tickerId = setInterval(() => {
-      currentTick = Date.now()
-      for (const cb of listeners) cb()
-    }, TICK_INTERVAL_MS)
+    unsubVisibility = subscribePageVisibility(hidden => {
+      if (hidden) {
+        stopTicker()
+      } else {
+        notifyAll()
+        startTicker()
+      }
+    })
   }
+  startTicker()
   return () => {
     listeners.delete(listener)
-    if (listeners.size === 0 && tickerId !== null) {
-      clearInterval(tickerId)
-      tickerId = null
+    if (listeners.size === 0) {
+      stopTicker()
+      unsubVisibility?.()
+      unsubVisibility = null
     }
   }
 }

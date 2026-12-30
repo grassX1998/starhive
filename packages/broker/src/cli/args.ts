@@ -56,7 +56,7 @@ export interface CliCommand {
   workspacePassphrase?: string
   workspaceTargetDeviceId?: string
   workspaceBundleFile?: string
-  workspaceRole?: 'member' | 'trusted' | 'untrusted'
+  workspaceRole?: 'member'
   workspaceForce?: boolean
   workspaceEnableWeb?: boolean
   /** 从 stdin 读取 join token（优先于 --token，避免出现在进程参数里）。 */
@@ -184,7 +184,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     | undefined
   let workspaceTargetDeviceId: string | undefined
   let workspaceBundleFile: string | undefined
-  let workspaceRole: 'member' | 'trusted' | 'untrusted' | undefined
+  let workspaceRole: 'member' | undefined
 
   if (name === 'trust') {
     if (positionals[1] !== 'add') throw new Error('usage: trust add <pubkey.pem> [--root <dir>]')
@@ -253,12 +253,12 @@ export function parseCliArgs(argv: string[]): CliCommand {
         workspaceBundleFile === undefined
       ) {
         throw new Error(
-          'usage: workspace export-member <deviceId> --out <bundle.json> [--role trusted|untrusted] [--label <name>] [--force] [--root <dir>]',
+          'usage: workspace export-member <deviceId> --out <bundle.json> [--role member] [--label <name>] [--force] [--root <dir>]',
         )
       }
       const roleRaw = values.get('role')
-      if (roleRaw !== undefined && roleRaw !== 'member' && roleRaw !== 'trusted' && roleRaw !== 'untrusted') {
-        throw new Error('--role must be member (legacy trusted/untrusted also accepted)')
+      if (roleRaw !== undefined && roleRaw !== 'member') {
+        throw new Error('--role must be member')
       }
       workspaceRole = 'member'
       if (positionals.length > 3) throw new Error(`unexpected argument: ${positionals[3] ?? ''}`)

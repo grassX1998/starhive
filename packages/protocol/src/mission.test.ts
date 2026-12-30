@@ -12,10 +12,13 @@ import {
   MAX_ACTIVE_MISSIONS_PER_PLAN,
   missionControlBodySchema,
   missionCreateBodySchema,
+  missionCreateResponseSchema,
   missionGetBodySchema,
   missionLedgerSchema,
   missionListBodySchema,
   missionUpdateStagesBodySchema,
+  parseBrokerResponse,
+  parseUiResponse,
   taskCreateBodySchema,
   taskMergeGateBlockSchema,
   taskOrchestratorRefSchema,
@@ -62,7 +65,7 @@ describe('mission & orchestrator protocol contracts', () => {
     const createBody = taskCreateBodySchema.parse({
       opId: 'op-orch-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       taskKind: 'orchestrator',
       workspaceMode: 'none',
       title: '全仓发版编排',
@@ -77,7 +80,7 @@ describe('mission & orchestrator protocol contracts', () => {
     const legacyCreate = taskCreateBodySchema.parse({
       opId: 'op-exec-1',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
     })
     expect(legacyCreate.taskKind).toBeUndefined()
 
@@ -292,7 +295,7 @@ describe('mission & orchestrator protocol contracts', () => {
 
     const summary = chatSummarySchema.parse({
       chatId: 'plan00000001',
-      engine: 'claude',
+      engine: 'agy',
       cwd: '/repo/starhive',
       mode: 'bypassPermissions',
       turnState: 'idle',
@@ -324,5 +327,122 @@ describe('mission & orchestrator protocol contracts', () => {
     expect(missionUpdateStagesBodySchema.safeParse({ chatId: 'mission00001', stages: [] }).success).toBe(
       false,
     )
+  })
+
+  it('preserves optional warnings on mission.create response through schema and channel round-trip', () => {
+    const baseResponse = {
+      chatId: 'mission00001',
+      ledger: {
+        schemaVersion: 1,
+        goal: '多阶段验收',
+        phase: 'planning',
+        milestones: [],
+        budget: {},
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'planning',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+      },
+      warnings: ['阶段 s2 与 s3 并行修改同一项目，请留意冲突风险'],
+    }
+
+    const parsed = missionCreateResponseSchema.parse(baseResponse)
+    expect(parsed.warnings).toEqual(baseResponse.warnings)
+
+    const wireFrame = JSON.stringify({
+      t: 'res',
+      id: 'req-mission-1',
+      ok: true,
+      body: baseResponse,
+    })
+    const brokerRes = parseBrokerResponse('mission.create', wireFrame)
+    expect(brokerRes.ok && brokerRes.frame.ok ? brokerRes.frame.body.warnings : undefined).toEqual(
+      baseResponse.warnings,
+    )
+    const uiRes = parseUiResponse('mission.create', wireFrame)
+    expect(uiRes.ok && uiRes.frame.ok ? uiRes.frame.body.warnings : undefined).toEqual(
+      baseResponse.warnings,
+    )
+
+    const { warnings: _omitted, ...withoutWarnings } = baseResponse
+    expect(missionCreateResponseSchema.parse(withoutWarnings).warnings).toBeUndefined()
+  })
+
+  it('enforces DAG static guardrails for concurrent same-project inplace stages and multi-stage parallel roots (AC-5)', () => {
+    // 1. 同项目无先后依赖的并发 inplace 写阶段硬拦截
+    const concurrentInplace = validateMissionStagesDag([
+      { id: 's1', dependsOn: [], projectPath: '/repo/app', workspaceMode: 'inplace' },
+      { id: 's2', dependsOn: [], projectPath: '/repo/app/', workspaceMode: 'inplace', allowParallelRoot: true },
+    ])
+    expect(concurrentInplace.ok).toBe(false)
+    if (!concurrentInplace.ok) {
+      expect(concurrentInplace.error).toContain('s1')
+      expect(concurrentInplace.error).toContain('s2')
+      expect(concurrentInplace.error).toContain('/repo/app')
+    }
+
+    // 2. 存在直接或传递依赖的同项目 inplace 写阶段放行；不同项目或 verify/time_gate 阶段放行
+    expect(
+      validateMissionStagesDag([
+        { id: 's1', dependsOn: [], projectPath: '/repo/app', workspaceMode: 'inplace' },
+        { id: 'gate', kind: 'time_gate', dependsOn: ['s1'], projectPath: '/repo/app' },
+        { id: 's2', dependsOn: ['gate'], projectPath: '/repo/app', workspaceMode: 'inplace' },
+      ]),
+    ).toEqual({ ok: true })
+    expect(
+      validateMissionStagesDag([
+        { id: 's1', dependsOn: [], projectPath: '/repo/a', workspaceMode: 'inplace' },
+        { id: 's2', dependsOn: [], projectPath: '/repo/b', workspaceMode: 'inplace', allowParallelRoot: true },
+      ]),
+    ).toEqual({ ok: true })
+
+    // 3. 多阶段非首根阶段未声明 allowParallelRoot：含 autoMerge=true（阶段级或 Mission 级）或 inplace 硬拦截
+    const autoMergeStageRoot = validateMissionStagesDag([
+      { id: 's1', dependsOn: [], projectPath: '/repo/app' },
+      { id: 's2', dependsOn: [], projectPath: '/repo/app', deliveryOverride: { autoMerge: true } },
+    ])
+    expect(autoMergeStageRoot.ok).toBe(false)
+    if (!autoMergeStageRoot.ok) expect(autoMergeStageRoot.error).toContain('autoMerge=true')
+
+    const autoMergeMissionRoot = validateMissionStagesDag(
+      [
+        { id: 's1', dependsOn: [], projectPath: '/repo/app' },
+        { id: 's2', dependsOn: [], projectPath: '/repo/app' },
+      ],
+      { missionDeliveryOverride: { autoMerge: true } },
+    )
+    expect(autoMergeMissionRoot.ok).toBe(false)
+    if (!autoMergeMissionRoot.ok) expect(autoMergeMissionRoot.error).toContain('allowParallelRoot')
+
+    const inplaceRoot = validateMissionStagesDag([
+      { id: 's1', dependsOn: [], projectPath: '/repo/a' },
+      { id: 's2', dependsOn: [], projectPath: '/repo/b', workspaceMode: 'inplace' },
+    ])
+    expect(inplaceRoot.ok).toBe(false)
+
+    // 4. 显式声明 allowParallelRoot: true 放行且无告警；普通非首根返回明确静态风险告警 warnings
+    expect(
+      validateMissionStagesDag(
+        [
+          { id: 's1', dependsOn: [], projectPath: '/repo/app' },
+          { id: 's2', dependsOn: [], projectPath: '/repo/app', allowParallelRoot: true },
+        ],
+        { missionDeliveryOverride: { autoMerge: true } },
+      ),
+    ).toEqual({ ok: true })
+
+    const warned = validateMissionStagesDag([
+      { id: 's1', dependsOn: [], projectPath: '/repo/app' },
+      { id: 's2', dependsOn: [], projectPath: '/repo/app' },
+    ])
+    expect(warned.ok).toBe(true)
+    if (warned.ok) {
+      expect(warned.warnings).toHaveLength(1)
+      expect(warned.warnings?.[0]).toContain('s2')
+    }
   })
 })

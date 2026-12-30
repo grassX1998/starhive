@@ -1,30 +1,33 @@
 import type {
   ChatApprovalDecision,
   DeviceSummary,
-  EngineName,
   HostAgentDelivery,
   HostAgentModelSelection,
   HostAgentReplyContext,
   HostAgentScope,
+  HostAgentSendOutcome,
   HostAgentUsage,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { useHostAgentChatController } from '../../chatCore'
-import type { UiConnection } from '../../conn/UiConnection'
+import { getAdaptedBotId, useHostAgentChatController } from '../../chatCore'
+import type { BotAdaptedConnection } from '../bot/botConnectionAdapter'
 import { CHAT_UI } from '../../copy'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
-import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
+import { downloadRemoteAttachment, useChatAttachments } from '../chat/chatAttachments'
+import { loadChatImagePreview } from '../chat/chatImages'
+import type { FileAttachmentCardTarget } from '../chat/FileAttachmentCard'
 import { UnifiedChatSurface } from '../chatSurface'
 import { ClearContextConfirmModal, isClearCommand } from './ClearContextConfirmModal'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
-import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
+import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
+import { buildQuickQueueSendOptions, continueQueueKey, formatHostCompressToast, useQueuedConfirmations } from './hostAgentQuickSend'
 import { continuePromptForStopKind } from './HostAgentStopBanner'
 import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './hostDeviceTypes'
@@ -41,7 +44,7 @@ export interface HostAgentViewProps {
   device: DeviceSummary | undefined
   scope: HostAgentScope
   title: string
-  connection: UiConnection | null
+  connection: BotAdaptedConnection | null
   connectionOpen: boolean
   /** 当外层工作区持有共享 session 时传入，避免重复订阅。 */
   session?: HostAgentSessionState
@@ -60,15 +63,10 @@ export interface HostAgentViewProps {
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
-  showCronMenu?: boolean
-  onOpenGovernance?: (target: 'crons') => void
-  deviceOps?: HostDeviceOperations
+  showCronMenu?: boolean; defaultEnginePicker?: BotDefaultEnginePickerProps
+  flowsCount?: number; enabledFlowsCount?: number
+  onOpenGovernance?: (target: 'crons') => void; deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
-}
-
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`
-  return String(tokens)
 }
 
 function sanitizeImageBucket(raw: string): string {
@@ -84,15 +82,16 @@ function sanitizeImageBucket(raw: string): string {
  * - 待拍板决策与待审提案统一由 `DecisionDeck` 承载，与 Host Agent 运行态完全解耦。
  */
 export function HostAgentView(props: HostAgentViewProps): ReactNode {
-  const viewKey = scopeKeyOf(props.deviceId, props.scope)
+  const resolvedBotId = getAdaptedBotId(props.connection)
+  const viewKey = scopeKeyOf(props.deviceId, props.scope, resolvedBotId)
   const draftKey = props.draftKeyOverride ?? `host:${viewKey}`
 
   const [draftText, setDraftText] = useState(() => readChatDraft(draftKey))
   const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
   const [deckCollapsed, setDeckCollapsed] = useState(false)
-  const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [compacting, setCompacting] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -109,7 +108,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const state = props.session ?? internalSession
 
   const imageBucket = sanitizeImageBucket(state.summary?.hostId ?? viewKey)
-  const images = useChatImages({
+  const images = useChatAttachments({
     connection: props.connection,
     deviceId: props.deviceId,
     chatId: imageBucket,
@@ -129,16 +128,14 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   const reply = useHostAgentReply({
-    viewKey,
-    listRef: scroll.listRef,
-    composerRef,
+    viewKey, entries: state.entries, listRef: scroll.listRef, composerRef,
     loadHistoryAround: state.loadHistoryAround,
     ...(props.externalReply !== undefined ? { externalReply: props.externalReply } : {}),
     ...(props.externalJumpSeq !== undefined ? { externalJumpSeq: props.externalJumpSeq } : {}),
   })
 
   useEffect(() => {
-    setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); setClearConfirmOpen(false); images.clear()
+    setMenuOpen(false); setDeckCollapsed(false); setClearConfirmOpen(false); images.clear()
   }, [viewKey])
 
   useEffect(() => {
@@ -182,10 +179,17 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     },
     [props.connection, props.deviceId],
   )
+  const handleDownloadAttachment = useCallback(
+    (target: FileAttachmentCardTarget): Promise<void> =>
+      downloadRemoteAttachment(props.connection, props.deviceId, target, props.onToast),
+    [props.connection, props.deviceId, props.onToast],
+  )
 
   const conn = props.connection
   const draftKeyRef = useRef(draftKey); draftKeyRef.current = draftKey
   const isRunning = ready && state.summary?.turnState === 'running'
+  const canQuickQueueSend = ready && (!isRunning || state.queueSupported)
+  const queuedConfirmations = useQueuedConfirmations(state.queue, viewKey, isRunning)
   const actionDisabled = !ready || state.loading || state.busyAction || state.unsupported
   const decisionDisabled = !ready || state.unsupported
   const pendingDecisions = useMemo(() => {
@@ -219,7 +223,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       },
     }
   }, [state.board, state.triggers, state.triggerRecentRuns, state.triggerTaskMeta, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
-  const enabledCronsCount = state.crons.filter(item => item.enabled).length
+  const enabledCronsCount = props.enabledFlowsCount ?? 0
+  const cronsCount = props.flowsCount ?? 0
 
   const lastUsage = useMemo<HostAgentUsage | undefined>(() => {
     for (let i = state.entries.length - 1; i >= 0; i -= 1) {
@@ -300,53 +305,45 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     replyContext?: HostAgentReplyContext | null,
     delivery?: HostAgentDelivery,
     clientMessageId?: string,
+    onOutcome?: (outcome: HostAgentSendOutcome | undefined) => void,
   ): Promise<boolean> => {
     if (!conn || !ready || (text.length === 0 && attachments.length === 0)) return false
     scroll.pinToBottom()
-    const originDraftKey = draftKey
+    const originDraftKey = draftKey; const originScopeKey = state.scopeKey; const originConn = conn; const originBotId = resolvedBotId
     const ok = await state.runAction(async isStillCurrent => {
       const att = attachments.length > 0 ? attachments : undefined
       const rep = replyContext ?? undefined
-      const opts =
-        delivery !== undefined
-          ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) }
-          : undefined
-      const res =
-        opts !== undefined
-          ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts)
-          : rep !== undefined
-            ? await conn.hostAgent.send(props.deviceId, props.scope, text, att, rep)
-            : att !== undefined
-              ? await conn.hostAgent.send(props.deviceId, props.scope, text, att)
-              : await conn.hostAgent.send(props.deviceId, props.scope, text)
-      if (!isStillCurrent() || delivery === undefined) return
-      if (res.outcome === 'queued') {
-        props.onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
-      } else if (res.outcome === 'steered') {
-        props.onToast(CHAT_UI.sendSteerQueued)
-      }
+      const opts = delivery !== undefined ? { delivery, ...(clientMessageId !== undefined ? { clientMessageId } : {}) } : undefined
+      const res = opts !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att, rep, opts) : rep !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att, rep) : att !== undefined ? await originConn.hostAgent.send(props.deviceId, props.scope, text, att) : await originConn.hostAgent.send(props.deviceId, props.scope, text)
+      state.recordSendReceipt({ connection: originConn, scopeKey: originScopeKey, ...(originBotId !== undefined ? { resolvedBotId: originBotId } : {}), text, ...(att !== undefined ? { attachments: att } : {}), ...(rep !== undefined ? { replyTo: rep } : {}), ...(delivery !== undefined ? { delivery } : {}), ...(clientMessageId !== undefined ? { clientMessageId } : {}), res })
+      if (!isStillCurrent()) return
+      onOutcome?.(res.outcome)
+      if (delivery === undefined) return
+      if (res.outcome === 'queued') props.onToast(delivery === 'steer' ? '后台事件处理中，已转为排队' : CHAT_UI.sendQueued)
+      else if (res.outcome === 'steered') props.onToast(CHAT_UI.sendSteerQueued)
     })
     if (ok && clearInput && draftKeyRef.current === originDraftKey) {
-      // 请求返回前用户可能已输入新内容：仅当仍在原视图且草稿仍是本次发送的文本时才清空。
       setDraftText(current => (current.trim() === text ? '' : current))
-      images.clear()
-      reply.clearReply()
+      images.clear(); reply.clearReply()
     }
     return ok
   }
 
-  const handleSend = (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> => {
-    if (images.uploading) return Promise.resolve(false)
-    return sendPayload(draftText.trim(), images.attachments, true, reply.replyTo, delivery, clientMessageId)
+  const sendQuickPayload = (text: string, attachments: typeof images.attachments, replyContext?: HostAgentReplyContext | null, queueKey?: string): Promise<boolean> => {
+    const opts = buildQuickQueueSendOptions(state.queueSupported)
+    return sendPayload(text, attachments, false, replyContext, opts?.delivery, opts?.clientMessageId, outcome => {
+      if (outcome === 'queued' && opts !== undefined && queueKey !== undefined) queuedConfirmations.markQueued(queueKey, opts.clientMessageId)
+    })
   }
 
+  const handleSend = (delivery?: HostAgentDelivery, clientMessageId?: string): Promise<boolean> =>
+    images.uploading ? Promise.resolve(false) : sendPayload(draftText.trim(), images.attachments, true, reply.replyTo, delivery, clientMessageId)
+
   const handleQuickPrompt = (prompt: string): void => {
-    if (actionDisabled || isRunning) {
-      setDraftText(prompt)
-      window.setTimeout(() => composerRef.current?.focus(), 10)
-      return
+    if (!canQuickQueueSend || state.loading || state.unsupported) {
+      setDraftText(prompt); window.setTimeout(() => composerRef.current?.focus(), 10); return
     }
-    void sendPayload(prompt, [], false)
+    void sendQuickPayload(prompt, [])
   }
 
   const handlePrefillReply = (prompt: string, replyTo: HostAgentReplyContext): void => {
@@ -354,7 +351,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }
   const confirmationActions = {
     items: pendingConfirmations,
-    onSend: (prompt: string, replyTo: HostAgentReplyContext) => sendPayload(prompt, [], false, replyTo),
+    queuedIds: queuedConfirmations.queuedIds,
+    onSend: (prompt: string, replyTo: HostAgentReplyContext) => sendQuickPayload(prompt, [], replyTo, replyTo.confirmationId),
     onPrefill: handlePrefillReply,
   }
 
@@ -367,11 +365,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   }
 
   const handleCompress = (): void => {
-    if (!conn) return
+    if (!conn || compacting) return
+    setCompacting(true)
     void state.runAction(async isStillCurrent => {
       const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-      if (isStillCurrent()) { state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev)); props.onToast(`已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`) }
-    })
+      if (isStillCurrent()) { state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev)); props.onToast(formatHostCompressToast(res)) }
+    }).finally(() => setCompacting(false))
   }
   const hasContextToClear = state.entries.length > 0 || isRunning || state.queue.length > 0 || state.streamingText.length > 0
   const handleRequestClear = (): void => {
@@ -428,11 +427,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onToggleMenu={() => setMenuOpen(open => !open)}
           onCloseMenu={() => setMenuOpen(false)}
           menuRef={menuRef}
-          {...(props.showCronMenu === true ? {
-            enabledCronsCount, cronsCount: state.crons.length,
-            onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
+          {...(props.showCronMenu === true && props.onOpenGovernance !== undefined ? {
+            enabledCronsCount, cronsCount,
+            onOpenCrons: () => props.onOpenGovernance?.('crons'),
           } : {})}
           clusterDevices={state.board?.clusterDevices ?? []}
+          {...(props.defaultEnginePicker !== undefined ? { defaultEnginePicker: props.defaultEnginePicker } : {})}
         />
       }
       banners={
@@ -473,8 +473,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               hasMore={state.hasMore}
               loadingOlder={state.loadingOlder}
               entries={state.entries}
-              isRunning={isRunning}
-              ready={ready}
+              isRunning={isRunning} ready={ready} queueSupported={state.queueSupported} queuedIds={queuedConfirmations.queuedIds}
               streamingText={state.streamingText}
               streamingReasoning={state.streamingReasoning}
               retryStatus={state.retryStatus}
@@ -488,19 +487,13 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               }}
               retryingFailedTurn={state.retryingFailedTurn}
               retryFailedTurnError={state.retryFailedTurnError}
-              {...(lastUserMessage !== undefined && !isRunning && ready
-                ? {
-                    onRetryLast: () =>
-                      void sendPayload(
-                        lastUserMessage.text,
-                        lastUserMessage.attachments ?? [],
-                        false,
-                      ),
-                  }
+              {...(lastUserMessage !== undefined && canQuickQueueSend
+                ? { onRetryLast: () => void sendQuickPayload(lastUserMessage.text, lastUserMessage.attachments ?? []) }
                 : {})}
               onDismissError={state.clearError}
               {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
               onOpenFile={(path, line) => preview.openFile(path, line)}
+              onDownloadAttachment={handleDownloadAttachment}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.connection !== null
                 ? {
@@ -518,11 +511,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
               {...(state.board !== null ? { activeTasks: state.board.activeTasks } : {})}
               triggerContext={triggerContext}
+              sessionKey={viewKey} restoreAnchorSeq={scroll.restoreAnchorSeq}
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
               confirmationActions={confirmationActions}
-              {...(!isRunning && ready ? { onContinueTurn: stopKind => void sendPayload(continuePromptForStopKind(stopKind), [], false) } : {})}
+              {...(canQuickQueueSend ? { onContinueTurn: (stopKind, entrySeq) => void sendQuickPayload(continuePromptForStopKind(stopKind), [], undefined, entrySeq !== undefined ? continueQueueKey(entrySeq) : undefined) } : {})}
             />
           </div>
 
@@ -598,6 +592,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onQueueEdit={state.queueEdit}
           onAbort={() => void state.abortTurn()}
           onSelectModel={handleSelectModel}
+          compacting={compacting}
           onCompress={handleCompress}
           clearing={state.clearing}
           onClear={handleRequestClear}
@@ -605,21 +600,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       }
       overlays={
         <>
-          {extrasModal !== null ? (
-            <HostAgentExtrasModal
-              kind={extrasModal}
-              title={props.title}
-              scope={props.scope}
-              disabled={actionDisabled}
-              jobs={state.crons}
-              recentRuns={state.recentRuns}
-              onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
-              onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
-              onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
-              onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`定时任务执行完成：${r.run.status}`) })}
-              onClose={() => setExtrasModal(null)}
-            />
-          ) : null}
           {preview.active !== undefined ? (
             <HostAgentFilePreviewModal
               connection={conn}

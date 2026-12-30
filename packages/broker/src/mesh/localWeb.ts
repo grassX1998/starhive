@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   DEFAULT_WEB_PORT,
   type DeviceSummary,
+  type Metrics,
   type NodeWebConfig,
   type PeerDirectoryDocument,
   type PeerDirectoryEntry,
@@ -17,7 +18,9 @@ import {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
+import { FcmWakeupSender, isHighPriorityBotEventForWakeup } from '../push/fcmWakeupSender.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { listActiveDevicePushEndpoints } from '../workspace/devicePushEndpoint.js'
 import type {
   BrokerDirectReleaseService,
   PeerAutoUpdateTransport,
@@ -27,6 +30,8 @@ import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from 
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { computeCertSpkiPin } from '../workspace/pairing.js'
 import {
+  buildPairingEndpoints,
+  collectLanIpv4Hosts,
   isAddrInUseError,
   loadStoredNodeConfig,
   loadTrustedWebTlsFromDisk,
@@ -59,8 +64,11 @@ export interface LocalWebServiceOptions {
   directReleases?: BrokerDirectReleaseService | null
   /** 远端设备上线或刷新版本后回调（用于触发自动更新重新评估）。 */
   onPeerOnlineForAutoUpdate?: (deviceId: string) => void
+  /** 收到本机或远端节点有效指标更新时回调（驱动 ScenarioFlowEngine 阈值评估）。 */
+  onMetricsUpdated?: (deviceId: string, metrics: Metrics) => void
   getSelfSummary: () => DeviceSummary
   getTailnetIp?: () => string | undefined
+  getLanIps?: () => readonly string[]
   getPeerPort?: () => number
   resolvePeerEndpoint?: (entry: PeerDirectoryEntry) => { host: string; port: number } | null
   initialConfig?: Partial<NodeWebConfig>
@@ -83,6 +91,7 @@ export class LocalWebService implements WebConfigController {
   private readonly pool: MtlsPeerPool
   private readonly router: MeshPeerRouter
   private readonly uiHub: MeshUiHub
+  private readonly fcmWakeupSender: FcmWakeupSender | null = null
   private readonly engineRuntime: ZeroHubEngineRuntime | null = null
   private readonly unsubscribeReleaseSync: (() => void) | null = null
   private config: NodeWebConfig
@@ -93,6 +102,7 @@ export class LocalWebService implements WebConfigController {
   private boundPort = 0
   private boundHosts: string[] = []
   private activePeerPort = 0
+  private activePeerBoundHosts: string[] | undefined = undefined
   private closing = false
 
   constructor(options: LocalWebServiceOptions) {
@@ -142,6 +152,7 @@ export class LocalWebService implements WebConfigController {
           )
           for (const rec of settled) uiHubRef?.updateStatus(rec)
         }
+        if (summary.status === 'online' && summary.metrics !== undefined) options.onMetricsUpdated?.(summary.deviceId, summary.metrics)
         uiHubRef?.deviceStatus(routerRef?.enrichSummary(summary) ?? summary)
       },
       onPeerInfoRefreshed: (summary: DeviceSummary) => {
@@ -172,7 +183,10 @@ export class LocalWebService implements WebConfigController {
         uiHubRef?.taskSetupProgress(deviceId, body),
       onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
         uiHubRef?.taskRemoteStatus(deviceId, body),
-      onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => uiHubRef?.botEvent(deviceId, body),
+      onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => {
+        uiHubRef?.botEvent(deviceId, body)
+        if (isHighPriorityBotEventForWakeup(body.event)) void this.fcmWakeupSender?.notifyHighPriorityAttention()
+      },
       onEnginesStatus: (deviceId: string, body: { engines: Parameters<MeshUiHub['enginesStatus']>[1] }) =>
         uiHubRef?.enginesStatus(deviceId, body.engines),
       onProjectsChanged: (
@@ -245,11 +259,16 @@ export class LocalWebService implements WebConfigController {
 
     const botReg = wsRuntime !== null ? new WorkspaceBotRegistryService(wsRuntime) : null
     if (wsRuntime !== null && botReg !== null) {
-      wsRuntime.addListeners({ onStateChanged: () => { uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }) }) } })
+      wsRuntime.addListeners({
+        onStateChanged: delta => {
+          uiHubRef?.botsChanged({ bots: botReg.listBots({ includeArchived: false }) })
+          if ((delta.ns3?.requests?.length ?? 0) > 0) void this.fcmWakeupSender?.notifyHighPriorityAttention()
+        },
+      })
     }
     this.uiHub = new MeshUiHub({
       router: this.router,
-      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeArchived: false }) } : {}),
+      ...(botReg !== null ? { resolveBot: id => botReg.getBot(id), listBots: () => botReg.listBots({ includeArchived: false }), setBotDefaultEngine: (botId, engine) => botReg.setDefaultEngine(botId, engine) } : {}),
       listUpdates: ids => {
         const list = options.directReleases?.listUpdates() ?? []
         return ids === undefined ? list : list.filter(u => ids.includes(u.updateId))
@@ -258,6 +277,11 @@ export class LocalWebService implements WebConfigController {
     })
     uiHubRef = this.uiHub
     if (wsRuntime !== null) {
+      this.fcmWakeupSender = new FcmWakeupSender({
+        root: options.root, workspaceId: wsRuntime.workspaceId, logger: this.logger,
+        listEndpoints: () => listActiveDevicePushEndpoints(wsRuntime.store),
+        isDeviceActiveOnUi: deviceId => this.uiHub.hasActiveDeviceConnection(deviceId),
+      })
       this.engineRuntime = createZeroHubEngineRuntime({
         workspace: wsRuntime, router: this.router, agentConfig: options.workspaceAgentConfig ?? null,
         directReleases: options.directReleases ?? null, uiHub: this.uiHub,
@@ -275,8 +299,9 @@ export class LocalWebService implements WebConfigController {
   createAutoUpdateTransport(): PeerAutoUpdateTransport {
     return {
       listRemoteOnlineSummaries: () =>
-        this.router
-          .listSummaries()
+        this.pool
+          .listRefreshedOnlineSummaries()
+          .map(s => this.router.enrichSummary(s))
           .filter(s => s.deviceId !== this.options.selfDeviceId && s.status === 'online'),
       dispatchDirectUpdate: (deviceId, body) =>
         this.router.request(deviceId, 'broker.directUpdate', body),
@@ -284,47 +309,25 @@ export class LocalWebService implements WebConfigController {
     }
   }
 
-  get peerPool(): MtlsPeerPool {
-    return this.pool
-  }
-
-  get peerRouter(): MeshPeerRouter {
-    return this.router
-  }
-
-  get activePort(): number {
-    return this.boundPort
-  }
-
-  get isRunning(): boolean {
-    return this.server !== null
-  }
+  get peerPool(): MtlsPeerPool { return this.pool }
+  get peerRouter(): MeshPeerRouter { return this.router }
+  get activePort(): number { return this.boundPort }
+  get isRunning(): boolean { return this.server !== null }
 
   getConfig(): { config: NodeWebConfig; urls: string[] } {
     const effectivePort =
       this.ephemeralFallback && this.boundPort > 0
         ? this.boundPort
-        : this.config.port > 0
-          ? this.config.port
-          : this.boundPort > 0
-            ? this.boundPort
-            : DEFAULT_WEB_PORT
-    return {
-      config: { ...this.config, port: effectivePort },
-      urls: this.currentUrls(),
-    }
+        : this.config.port > 0 ? this.config.port : this.boundPort > 0 ? this.boundPort : DEFAULT_WEB_PORT
+    return { config: { ...this.config, port: effectivePort }, urls: this.currentUrls() }
   }
 
   onDirectoryUpdated(doc: PeerDirectoryDocument): void {
     this.pool.syncDirectory(doc)
-    for (const summary of this.router.listSummaries()) {
-      this.uiHub.deviceStatus(summary)
-    }
+    for (const summary of this.router.listSummaries()) this.uiHub.deviceStatus(summary)
   }
 
-  reloadTls(material: DeviceTlsMaterial): void {
-    this.server?.reloadTls(material)
-  }
+  reloadTls(material: DeviceTlsMaterial): void { this.server?.reloadTls(material) }
 
   /** Tailnet 网卡晚就绪或 IP 变更时，仅在 `bind === 'tailnet'` 且非临时回环兜底态下动态补绑并更新 `boundHosts`。 */
   syncTailnetIp(tailnetIp?: string): Promise<void> {
@@ -341,17 +344,14 @@ export class LocalWebService implements WebConfigController {
     })
   }
 
-  setPeerPort(port: number): void {
+  setPeerPort(port: number, boundHosts?: readonly string[]): void {
     if (Number.isInteger(port) && port > 0) this.activePeerPort = port
+    if (boundHosts !== undefined) this.activePeerBoundHosts = [...boundHosts]
   }
 
-  notifyLocalChatsChanged(): void {
-    this.uiHub.chatsChanged(this.options.selfDeviceId)
-  }
-
-  notifyAgentConfigChanged(rev: number): void {
-    this.uiHub.agentConfigChanged(rev)
-  }
+  notifyLocalChatsChanged(): void { this.uiHub.chatsChanged(this.options.selfDeviceId) }
+  notifySelfSummaryChanged(): void { this.uiHub.deviceStatus(this.router.enrichSummary(this.options.getSelfSummary())) }
+  notifyAgentConfigChanged(rev: number): void { this.uiHub.agentConfigChanged(rev) }
 
   private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.opChain.then(fn, fn)
@@ -512,18 +512,19 @@ export class LocalWebService implements WebConfigController {
     const peerPort =
       this.activePeerPort > 0 ? this.activePeerPort : (this.options.getPeerPort?.() ?? 8445)
     if (peerPort <= 0) return undefined
-    const hosts: string[] = []
-    const tip = this.options.getTailnetIp?.()
-    if (tip !== undefined && tip !== '' && tip !== '127.0.0.1') hosts.push(tip)
-    if (!hosts.includes('127.0.0.1')) hosts.push('127.0.0.1')
     const webPort = this.boundPort > 0 ? this.boundPort : undefined
+    const { endpoints, lanEndpoints } = buildPairingEndpoints({
+      ...(this.options.getTailnetIp?.() !== undefined ? { tailnetIp: this.options.getTailnetIp() } : {}),
+      lanIps: this.options.getLanIps !== undefined ? this.options.getLanIps() : collectLanIpv4Hosts(),
+      peerPort,
+      ...(webPort !== undefined ? { webPort } : {}),
+      boundHosts: this.boundHosts,
+      ...(this.activePeerBoundHosts !== undefined ? { peerBoundHosts: this.activePeerBoundHosts } : {}),
+    })
     const webMat = this.resolveWebTls()
     return {
-      endpoints: hosts.map(host => ({
-        host,
-        port: peerPort,
-        ...(webPort !== undefined && this.boundHosts.includes(host) ? { webPort } : {}),
-      })),
+      endpoints,
+      ...(lanEndpoints.length > 0 ? { lanEndpoints } : {}),
       serverPin: computeCertSpkiPin(peerTls.certPem),
       ...(webMat !== null ? { webServerPin: computeCertSpkiPin(webMat.certPem) } : {}),
     }

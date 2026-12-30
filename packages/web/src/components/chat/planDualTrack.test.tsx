@@ -29,7 +29,7 @@ function makePlanChat(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
     chatId: 'plan00000001',
     title: '架构方案设计',
-    engine: 'claude',
+    engine: 'agy',
     cwd: '/repo/starhive',
     mode: 'default',
     kind: 'task',
@@ -177,6 +177,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(promoteTaskWorkspace).toHaveBeenCalledWith('dev-1', {
         chatId: 'plan00000001',
         targetMode: 'worktree',
+        humanConfirmed: true,
         baseRef: 'release/v2',
         branch: 'feat/custom-plan',
         fetchRemote: false,
@@ -193,6 +194,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
         chatId: 'plan00000001',
         taskIntent: 'execute',
+        humanConfirmed: true,
         allowInplaceExecute: true,
       }),
     )
@@ -247,6 +249,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(promoteTaskWorkspace).toHaveBeenCalledWith('dev-1', {
         chatId: 'expl00000001',
         targetMode: 'worktree',
+        humanConfirmed: true,
         fetchRemote: true,
       }),
     )
@@ -449,7 +452,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       chatId: 'miss00000001',
       title: '4 阶段落地 Mission',
       projectPath: '/repo/starhive',
-      engine: 'claude',
+      engine: 'agy',
       turnState: 'idle',
       taskKind: 'orchestrator',
       updatedAt: NOW,
@@ -497,7 +500,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     render(
       <MessageList
         items={items}
-        engine="claude"
+        engine="agy"
         onOpenDiff={vi.fn()}
       />,
     )
@@ -828,5 +831,39 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     )
 
     expect(screen.queryByTestId('task-inplace-branch-warn')).toBeNull()
+  })
+
+  it('resolves cross-device missionDeviceId and planDeviceId when Plan and Mission live on different devices', () => {
+    const planChat = makePlanChat({ chatId: 'plan-local', managedMissionId: 'miss-remote' })
+    const missionChat: ChatSummary = {
+      ...makePlanChat({ chatId: 'miss-remote', title: '远端 Mission' }),
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 3,
+      },
+    }
+    const computed = computeDualFaceState({
+      active: planChat,
+      chats: [planChat],
+      allDeviceChats: {
+        'dev-local': [planChat],
+        'dev-remote': [missionChat],
+      },
+      activeChatIds: new Set(['plan-local', 'miss-remote']),
+      loaded: true,
+      dualFace: 'mission',
+      liveMissionData: null,
+    })
+    expect(computed.pair.paired).toBe(true)
+    expect(computed.pair.planDeviceId).toBe('dev-local')
+    expect(computed.pair.missionDeviceId).toBe('dev-remote')
+    expect(computed.effectiveMissionDeviceId).toBe('dev-remote')
+    expect(computed.renderMissionFace).toBe(true)
   })
 })

@@ -4,7 +4,6 @@ import { botIdSchema, type BotNotifySeverity } from './bot.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
-  parseLegacySourceTrust,
   sourceTrustSchema,
   timestampSchema,
 } from './common.js'
@@ -152,8 +151,6 @@ export type FlowTrigger = z.infer<typeof flowTriggerSchema>
 export const flowPreflightTargetSchema = z.union([
   z.literal('all_devices'),
   z.literal('any_device'),
-  z.literal('all_scoped_devices').transform(() => 'all_devices' as const),
-  z.literal('any_scoped_device').transform(() => 'any_device' as const),
   z.object({ deviceId: nonEmptyStringSchema.max(128) }).strict(),
 ])
 export type FlowPreflightTarget = z.infer<typeof flowPreflightTargetSchema>
@@ -245,8 +242,6 @@ export type FlowApprovalPolicy = z.infer<typeof flowApprovalPolicySchema>
 export const flowTargetSelectorSchema = z.union([
   z.literal('all_devices'),
   z.literal('any_device'),
-  z.literal('all_scoped_devices').transform(() => 'all_devices' as const),
-  z.literal('any_scoped_device').transform(() => 'any_device' as const),
   z
     .object({
       deviceId: nonEmptyStringSchema.max(128),
@@ -449,7 +444,7 @@ export const FLOW_ATTENTION_OUTCOMES = [
 ] as const
 export type FlowAttentionOutcome = (typeof FLOW_ATTENTION_OUTCOMES)[number]
 
-const scenarioFlowRunRecordObjectSchema = z
+export const scenarioFlowRunRecordSchema = z
   .object({
     runId: nonEmptyStringSchema.max(64),
     flowId: nonEmptyStringSchema.max(64),
@@ -475,16 +470,6 @@ const scenarioFlowRunRecordObjectSchema = z
     error: z.string().max(2000).optional(),
   })
   .strict()
-
-export const scenarioFlowRunRecordSchema = z.preprocess(raw => {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
-  const record = raw as Record<string, unknown>
-  if (!('trustTier' in record)) return raw
-  const { trustTier, ...rest } = record
-  if (rest['sourceTrust'] !== undefined) return rest
-  const migrated = parseLegacySourceTrust(trustTier)
-  return migrated !== undefined ? { ...rest, sourceTrust: migrated } : raw
-}, scenarioFlowRunRecordObjectSchema)
 export type ScenarioFlowRunRecord = z.infer<typeof scenarioFlowRunRecordSchema>
 export type UnifiedFlowRunRecord = ScenarioFlowRunRecord
 

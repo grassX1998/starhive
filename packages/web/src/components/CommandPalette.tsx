@@ -284,7 +284,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
           group: '场景助手',
           icon: 'agent',
           title: bot.avatar ? `${bot.avatar} ${bot.name}` : bot.name,
-          meta: `${bot.kind === 'starhive' ? '全局总控' : 'Scenario Bot'} · ${hostLabel}${offline ? '（离线）' : ''}`,
+          meta: `${bot.kind === 'starhive' ? '全局总控' : '场景助手'} · ${hostLabel}${offline ? '（离线）' : ''}`,
           run: () => props.onOpenBot?.(bot.id),
         })
       }

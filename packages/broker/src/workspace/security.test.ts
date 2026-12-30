@@ -16,7 +16,7 @@ import { WorkspaceBlobStore } from './blobStore.js'
 import { sha256Hex } from './canonical.js'
 import { generateDeviceIdentity, signCanonical } from './crypto.js'
 import { WorkspaceStore } from './store.js'
-import { verifyNs1StateIntegrity } from './storeVerify.js'
+import { verifyMemberRecord, verifyNs1StateIntegrity, verifyRevokeRecord } from './storeVerify.js'
 import { WorkspaceSyncEngine } from './syncEngine.js'
 import { ensureWorkspaceSelfSignedTls } from './tls.js'
 
@@ -38,7 +38,7 @@ function setupCluster() {
     deviceId: trustedId.deviceId,
     signPubKey: trustedId.sign.pubKey,
     boxPubKey: trustedId.box.pubKey,
-    role: 'trusted',
+    role: 'member',
     label: 'Trusted-1',
   })
   const untrustedId = generateDeviceIdentity('dev-untrusted')
@@ -46,7 +46,7 @@ function setupCluster() {
     deviceId: untrustedId.deviceId,
     signPubKey: untrustedId.sign.pubKey,
     boxPubKey: untrustedId.box.pubKey,
-    role: 'untrusted',
+    role: 'member',
     label: 'Worker-1',
   })
   const trustedStore = new WorkspaceStore({
@@ -158,12 +158,12 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     expect(res.rejectedReasons).toContain(`ns1.revoke:${futureTrustedId.deviceId}:invalid_sig`)
     expect(rootStore.isRevoked(futureTrustedId.deviceId)).toBe(false)
 
-    // 2. Root legitimately approves futureTrustedId as trusted -> NS1 integrity passes on reload
+    // 2. Root legitimately approves futureTrustedId as member -> NS1 integrity passes on reload
     const { delta: approveDelta } = rootStore.approveDevice({
       deviceId: futureTrustedId.deviceId,
       signPubKey: futureTrustedId.sign.pubKey,
       boxPubKey: futureTrustedId.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'Trusted-2',
     })
     trustedStore.mergeDelta(approveDelta)
@@ -223,7 +223,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       deviceId: victimWorker.deviceId,
       signPubKey: victimWorker.sign.pubKey,
       boxPubKey: victimWorker.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Victim',
     })
     const snapBeforeRevoke = rootStore.getSnapshot()
@@ -258,7 +258,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       deviceId: trusted2.deviceId,
       signPubKey: trusted2.sign.pubKey,
       boxPubKey: trusted2.box.pubKey,
-      role: 'trusted',
+      role: 'member',
       label: 'T2',
     })
     rootStore.revokeDevice({ deviceId: trusted2.deviceId, reason: 'bump epoch' })
@@ -349,13 +349,13 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const { rootStore, trustedStore, untrustedId, trustedId } = setupCluster()
     const rotatedWorkerId = generateDeviceIdentity(untrustedId.deviceId)
 
-    // Non-root Trusted cannot rotate an existing member's pubkey or downgrade a trusted member
+    // Non-root Trusted cannot rotate an existing member's pubkey or re-approve another member
     expect(() =>
       trustedStore.approveDevice({
         deviceId: rotatedWorkerId.deviceId,
         signPubKey: rotatedWorkerId.sign.pubKey,
         boxPubKey: rotatedWorkerId.box.pubKey,
-        role: 'untrusted',
+        role: 'member',
         label: 'Rotated Worker',
       }),
     ).toThrow(/WorkspaceRootKey/)
@@ -364,17 +364,17 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
         deviceId: trustedId.deviceId,
         signPubKey: trustedId.sign.pubKey,
         boxPubKey: trustedId.box.pubKey,
-        role: 'untrusted',
+        role: 'member',
         label: 'Downgraded Trusted',
       }),
     ).toThrow(/WorkspaceRootKey/)
 
-    // Root rotating an existing untrusted member's pubkey signs with WorkspaceRootKey -> replica accepts
+    // Root rotating an existing member's pubkey signs with WorkspaceRootKey -> replica accepts
     const { delta: rotateDelta } = rootStore.approveDevice({
       deviceId: rotatedWorkerId.deviceId,
       signPubKey: rotatedWorkerId.sign.pubKey,
       boxPubKey: rotatedWorkerId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Rotated Worker',
     })
     const mergedRotate = trustedStore.mergeDelta(rotateDelta)
@@ -384,12 +384,12 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       rotatedWorkerId.sign.pubKey,
     )
 
-    // Root downgrading a trusted member to untrusted also signs with WorkspaceRootKey -> replica accepts
+    // Root re-signing a member also signs with WorkspaceRootKey -> replica accepts
     const { delta: downgradeDelta } = rootStore.approveDevice({
       deviceId: trustedId.deviceId,
       signPubKey: trustedId.sign.pubKey,
       boxPubKey: trustedId.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Downgraded Trusted',
     })
     const mergedDowngrade = trustedStore.mergeDelta(downgradeDelta)
@@ -421,9 +421,9 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const trusted2Id = generateDeviceIdentity('dev-trusted-2')
     const untrustedId = generateDeviceIdentity('dev-untrusted')
     for (const [id, role, label] of [
-      [trusted1Id, 'trusted', 'Trusted-1'],
-      [trusted2Id, 'trusted', 'Trusted-2'],
-      [untrustedId, 'untrusted', 'Worker-1'],
+      [trusted1Id, 'member', 'Trusted-1'],
+      [trusted2Id, 'member', 'Trusted-2'],
+      [untrustedId, 'member', 'Worker-1'],
     ] as const) {
       rootStore.approveDevice({
         deviceId: id.deviceId,
@@ -562,5 +562,87 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const mergeRes = new WorkspaceStore({ identity: rootId, snapshot: snap }).mergeDelta(delta)
     expect(mergeRes.rejectedReasons).toEqual([])
     expect(mergeRes.hasChanges).toBe(true)
+  })
+
+  it('rejects historical delegated non-Root signing for member approval or revoke across all roles', () => {
+    const rootId = generateDeviceIdentity('dev-root-strict')
+    const { store: rootStore, rootKey } = WorkspaceStore.initRoot({
+      identity: rootId,
+      label: 'Root',
+      webPassphrase: 'root-passphrase-1234',
+    })
+    const delegatedId = generateDeviceIdentity('dev-delegated')
+    const legacyUntrustedId = generateDeviceIdentity('dev-legacy-worker')
+    const injectedId = generateDeviceIdentity('dev-injected')
+    rootStore.approveDevice({
+      deviceId: delegatedId.deviceId,
+      signPubKey: delegatedId.sign.pubKey,
+      boxPubKey: delegatedId.box.pubKey,
+      role: 'member',
+      label: 'Delegated',
+    })
+
+    // 注入 Root 签发的历史 delegation 证书与存储角色为 untrusted 的历史成员记录
+    const snap = rootStore.getSnapshot()
+    const baseTs = 1_750_000_000_000
+    const delData = {
+      workspaceId: rootStore.workspaceId, deviceId: delegatedId.deviceId,
+      signPubKey: delegatedId.sign.pubKey, certEpoch: 1, issuedAt: new Date(baseTs).toISOString(),
+      hlc: { pt: baseTs, lc: 1, nodeId: rootId.deviceId },
+    }
+    snap.ns1.delegations[delegatedId.deviceId] = {
+      data: delData, signerDeviceId: rootId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.delegation, delData, rootKey.privKey),
+    }
+    const workerData: SignedMemberRecord['data'] = {
+      workspaceId: rootStore.workspaceId, deviceId: legacyUntrustedId.deviceId,
+      signPubKey: legacyUntrustedId.sign.pubKey, boxPubKey: legacyUntrustedId.box.pubKey,
+      role: 'untrusted', label: 'Legacy-Worker', approvedAt: new Date(baseTs).toISOString(),
+      approvedBy: rootId.deviceId, hlc: { pt: baseTs, lc: 2, nodeId: rootId.deviceId },
+    }
+    snap.ns1.members[legacyUntrustedId.deviceId] = {
+      data: workerData, signerDeviceId: rootId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.member, workerData, rootKey.privKey),
+    }
+    const store = new WorkspaceStore({ identity: rootId, snapshot: snap, rootPrivKey: rootKey.privKey })
+
+    // 1. 持有历史 delegation 的非 Root 节点签发任意角色（含 untrusted）新成员均须被拒绝
+    for (const role of ['untrusted', 'member', 'trusted', 'root'] as const) {
+      const data: SignedMemberRecord['data'] = {
+        workspaceId: store.workspaceId, deviceId: injectedId.deviceId,
+        signPubKey: injectedId.sign.pubKey, boxPubKey: injectedId.box.pubKey,
+        role, label: `Injected-${role}`, approvedAt: new Date(baseTs + 1000).toISOString(),
+        approvedBy: delegatedId.deviceId, hlc: { pt: baseTs + 1000, lc: 1, nodeId: delegatedId.deviceId },
+      }
+      const forged: SignedMemberRecord = {
+        data, signerDeviceId: delegatedId.deviceId,
+        signature: signCanonical(WORKSPACE_DOMAIN_SEP.member, data, delegatedId.sign.privKey),
+      }
+      expect(verifyMemberRecord(snap.ns1, forged)).toBe(false)
+      const res = store.mergeDelta({ ns1: { members: [forged] } })
+      expect(res.hasChanges).toBe(false)
+      expect(res.rejectedReasons).toContain(`ns1.member:${injectedId.deviceId}:invalid_sig`)
+    }
+    expect(store.getRole(injectedId.deviceId)).toBe('unknown')
+
+    // 2. 持有历史 delegation 的非 Root 节点吊销存储角色为 untrusted 的成员须被拒绝；Root 签名可通过
+    const revData: SignedRevokeRecord['data'] = {
+      workspaceId: store.workspaceId, deviceId: legacyUntrustedId.deviceId,
+      revokedAt: new Date(baseTs + 2000).toISOString(), revokedBy: delegatedId.deviceId,
+      reason: 'delegated_revoke_attempt', hlc: { pt: baseTs + 2000, lc: 1, nodeId: delegatedId.deviceId },
+    }
+    const forgedRev: SignedRevokeRecord = {
+      data: revData, signerDeviceId: delegatedId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.revoke, revData, delegatedId.sign.privKey),
+    }
+    expect(verifyRevokeRecord(snap.ns1, forgedRev)).toBe(false)
+    const revRes = store.mergeDelta({ ns1: { revoked: [forgedRev] } })
+    expect(revRes.hasChanges).toBe(false)
+    expect(revRes.rejectedReasons).toContain(`ns1.revoke:${legacyUntrustedId.deviceId}:invalid_sig`)
+    expect(store.isRevoked(legacyUntrustedId.deviceId)).toBe(false)
+    expect(verifyRevokeRecord(snap.ns1, {
+      data: revData, signerDeviceId: rootId.deviceId,
+      signature: signCanonical(WORKSPACE_DOMAIN_SEP.revoke, revData, rootKey.privKey),
+    })).toBe(true)
   })
 })

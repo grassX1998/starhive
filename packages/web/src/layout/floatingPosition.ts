@@ -27,6 +27,8 @@ export interface FloatingPositionResult {
   left: number
   top: number
   placement: FloatingPlacement
+  /** 按选定方向可用空间计算的菜单最大高度（px），防止选项过多溢出视口。 */
+  maxHeight: number
 }
 
 function normalizeAnchor(anchor: FloatingAnchor): FloatingRectAnchor {
@@ -69,16 +71,22 @@ export function computeFloatingPosition(
     resolvedVertical = 'bottom'
   }
 
+  const viewportAvailHeight = Math.max(120, viewport.height - margin * 2)
+  const dirSpace = resolvedVertical === 'bottom' ? spaceBelow : spaceAbove
+  const maxHeight = Math.round(Math.min(viewportAvailHeight, Math.max(120, dirSpace)))
+  const effectiveHeight = Math.min(menuSize.height, maxHeight)
+
   const rawTop =
-    resolvedVertical === 'bottom' ? rect.bottom + gap : rect.top - gap - menuSize.height
+    resolvedVertical === 'bottom' ? rect.bottom + gap : rect.top - gap - effectiveHeight
   const rawLeft = horizontal === 'end' ? rect.right - menuSize.width : rect.left
 
   const maxLeft = Math.max(margin, viewport.width - margin - menuSize.width)
-  const maxTop = Math.max(margin, viewport.height - margin - menuSize.height)
+  const maxTop = Math.max(margin, viewport.height - margin - effectiveHeight)
 
   return {
     left: Math.round(Math.max(margin, Math.min(rawLeft, maxLeft))),
     top: Math.round(Math.max(margin, Math.min(rawTop, maxTop))),
     placement: `${resolvedVertical}-${horizontal}`,
+    maxHeight,
   }
 }

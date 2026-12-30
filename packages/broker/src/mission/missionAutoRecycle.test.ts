@@ -18,6 +18,7 @@ import {
   MissionAutoRecycler,
   isAutoRecyclableMissionLedger,
 } from './missionAutoRecycle.js'
+import { evaluateMissionAutoRecycleEligibility } from './ownerPlanBinding.js'
 import { createBrokerMissionRunner } from './wireBroker.js'
 
 const createdRoots: string[] = []
@@ -31,7 +32,7 @@ async function makeRoot(): Promise<string> {
 function makeMissionMeta(chatId: string, projectPath: string, overrides?: Partial<ChatMeta>): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'bypassPermissions',
     kind: 'task',
     taskKind: 'orchestrator',
@@ -51,7 +52,7 @@ function makeMissionMeta(chatId: string, projectPath: string, overrides?: Partia
 function makeChildMeta(chatId: string, projectPath: string, overrides?: Partial<ChatMeta>): ChatMeta {
   return {
     chatId,
-    engine: 'claude',
+    engine: 'agy',
     mode: 'bypassPermissions',
     kind: 'task',
     title: `Child ${chatId}`,
@@ -77,9 +78,12 @@ function makeLedger(
   stages: Array<{
     id: string
     status: 'merged' | 'skipped' | 'completed' | 'running'
+    kind?: 'execute' | 'verify'
+    advanceOn?: 'pr_merged' | 'completed'
     chatId?: string
     prNumber?: number
     prUrl?: string
+    verifyVerdict?: 'pass' | 'fail'
   }>,
   updatedAt = '2026-12-14T12:00:00.000Z',
   extra?: Partial<MissionLedger>,
@@ -95,14 +99,26 @@ function makeLedger(
       prompt: `execute ${s.id}`,
       projectPath: '/repo/demo',
       dependsOn: [],
+      ...(s.kind !== undefined ? { kind: s.kind } : {}),
       status: s.status,
-      advanceOn: 'pr_merged',
+      advanceOn: s.advanceOn ?? (s.kind === 'verify' ? 'completed' : 'pr_merged'),
       ...(s.chatId !== undefined ? { chatId: s.chatId } : {}),
-      ...(s.prNumber !== undefined || s.prUrl !== undefined
+      ...(s.prNumber !== undefined || s.prUrl !== undefined || s.verifyVerdict !== undefined
         ? {
             artifacts: {
               ...(s.prNumber !== undefined ? { prNumber: s.prNumber } : {}),
               ...(s.prUrl !== undefined ? { prUrl: s.prUrl } : {}),
+              ...(s.verifyVerdict !== undefined
+                ? {
+                    verifyResult: {
+                      verdict: s.verifyVerdict,
+                      tier: 'L2' as const,
+                      summary: s.verifyVerdict === 'pass' ? '全部验证通过' : '发现阻塞缺陷',
+                      checks: [],
+                      findings: [],
+                    },
+                  }
+                : {}),
             },
           }
         : {}),
@@ -689,6 +705,374 @@ describe('MissionAutoRecycler & event archive gate', () => {
     const outcome = await recycler.tryRecycle(missionId)
     expect(outcome).toEqual({ archived: false, reason: 'verification_skipped' })
     expect(archiveMissionTask).not.toHaveBeenCalled()
+    recycler.stop()
+  })
+
+  it.each<
+    [
+      string,
+      MissionLedger,
+      { eligible: boolean; reason?: string },
+    ]
+  >([
+    [
+      'skipped implementation stage + __verify__ PASS -> eligible (96hb0q55cw7r)',
+      makeLedger('completed', [
+        { id: 's1', status: 'merged', prNumber: 701 },
+        { id: 's2', status: 'skipped' },
+        { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'pass' },
+      ]),
+      { eligible: true },
+    ],
+    [
+      'rerun_verify skipped verify-fix-* + __verify__ PASS -> eligible',
+      makeLedger('completed', [
+        { id: 's1', status: 'merged' },
+        { id: 'verify-fix-1', status: 'skipped' },
+        { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'pass' },
+      ]),
+      { eligible: true },
+    ],
+    [
+      'verificationPolicy.mode === skip -> blocked',
+      makeLedger('completed', [{ id: 's1', status: 'merged' }], undefined, {
+        verificationPolicy: { mode: 'skip', skipReason: '手动跳过' },
+      }),
+      { eligible: false, reason: 'verification_skipped' },
+    ],
+    [
+      '__verify__ stage skipped -> blocked',
+      makeLedger('completed', [
+        { id: 's1', status: 'merged' },
+        { id: '__verify__', kind: 'verify', status: 'skipped' },
+      ]),
+      { eligible: false, reason: 'verify_stage_skipped' },
+    ],
+    [
+      '__verify__ verdict fail -> blocked',
+      makeLedger('completed', [
+        { id: 's1', status: 'merged' },
+        { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'fail' },
+      ]),
+      { eligible: false, reason: 'verify_not_passed' },
+    ],
+    [
+      'all implementation stages skipped even with verify PASS -> blocked',
+      makeLedger('completed', [
+        { id: 's1', status: 'skipped' },
+        { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'pass' },
+      ]),
+      { eligible: false, reason: 'all_stages_skipped' },
+    ],
+    [
+      'skipped implementation stage without verify stage -> blocked',
+      makeLedger('completed', [
+        { id: 's1', status: 'merged' },
+        { id: 's2', status: 'skipped' },
+      ]),
+      { eligible: false, reason: 'has_skipped_stage' },
+    ],
+  ])('evaluateMissionAutoRecycleEligibility matrix: %s', (_label, ledger, expected) => {
+    expect(evaluateMissionAutoRecycleEligibility(ledger)).toEqual(expected)
+    expect(isAutoRecyclableMissionLedger(ledger)).toBe(expected.eligible)
+  })
+
+  it('cascades archive to ownerPlanChatId on manual archive_task(mission) even without workspace.readonly, but skips abandoned', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = '2026-12-15T10:00:00.000Z'
+
+    // 1. Bot 抢先非强制归档 Mission（复现 1aje8uyndeco / ow7beang7l49，plan 缺少 workspace.readonly）
+    const m1 = 'missionman01'
+    const p1 = 'planorphan01'
+    const l1 = makeLedger(
+      'completed',
+      [
+        { id: 's1', status: 'merged', prNumber: 801 },
+        { id: '__verify__', kind: 'verify', status: 'completed', verifyVerdict: 'pass' },
+      ],
+      nowIso,
+      { ownerPlanChatId: p1 },
+    )
+    await seedChatMeta(root, makeMissionMeta(m1, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, m1, l1)
+    await seedChatMeta(
+      root,
+      makeChildMeta(p1, proj, {
+        title: '规划卡无 readonly',
+        taskIntent: 'plan',
+        recyclePolicy: 'manual',
+        managedMissionId: m1,
+        workspace: { mode: 'inplace', vcsKind: 'git-remote', rootPath: proj },
+      }),
+    )
+
+    // 2. 用户 force=true 废弃归档 Mission（archiveReason='abandoned'）：不联动归档 Plan 卡
+    const m2 = 'missionabn01'
+    const p2 = 'planabn00001'
+    const l2 = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso, { ownerPlanChatId: p2 })
+    await seedChatMeta(root, makeMissionMeta(m2, proj, { updatedAt: nowIso, archived: true, archiveReason: 'abandoned' }))
+    await writeMissionLedger(root, m2, l2)
+    await seedChatMeta(root, makeChildMeta(p2, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: m2 }))
+
+    const archived: string[] = []
+    const onCascade = vi.fn()
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async chatId => {
+          archived.push(chatId)
+          return { ok: true, projectPath: proj }
+        },
+        onOwnerPlanCascadeArchived: onCascade,
+        reconcileIntervalMs: 0,
+        now: () => new Date(nowIso),
+      },
+      60_000,
+    )
+
+    recycler.onMissionUpdated(m1, l1)
+    expect(recycler.hasPending(m1)).toBe(true)
+    await writeChatMeta(root, makeMissionMeta(m1, proj, { updatedAt: nowIso, archived: true, archiveReason: 'completed' }))
+    await recycler.onTaskArchived(m1)
+    expect(recycler.hasPending(m1)).toBe(false)
+    expect(archived).toEqual([p1])
+    expect(onCascade).toHaveBeenCalledWith(expect.objectContaining({ missionChatId: m1, planChatId: p1 }))
+
+    await recycler.onTaskArchived(m2)
+    expect(archived).toEqual([p1])
+    recycler.stop()
+  })
+
+  it('cooperatively archives terminal verify child and self-heals stale backlog & orphan ownerPlan via reconcileOnce without waking host', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const staleCompletedAt = '2026-12-15T05:00:00.000Z'
+    const nowIso = '2026-12-15T10:00:00.000Z' // 5 hours later (> 30m notify window)
+
+    // Pass 1：存量滞留 Mission（含 skipped 阶段 + __verify__ PASS + 终态未归档 __verify__ 子任务 + ownerPlan）
+    const mStale = 'missionstl01'
+    const vChild = 'stagever0001'
+    const pStale = 'planstale001'
+    await seedChatMeta(root, makeMissionMeta(mStale, proj, { updatedAt: staleCompletedAt }))
+    await writeMissionLedger(
+      root,
+      mStale,
+      makeLedger(
+        'completed',
+        [
+          { id: 's1', status: 'merged', prNumber: 901 },
+          { id: 's2', status: 'skipped' },
+          { id: '__verify__', kind: 'verify', status: 'completed', chatId: vChild, verifyVerdict: 'pass' },
+        ],
+        staleCompletedAt,
+        { ownerPlanChatId: pStale, finalSummary: { outcome: 'partial', deliverables: [], completedAt: staleCompletedAt, summary: 'done' } },
+      ),
+    )
+    await seedChatMeta(
+      root,
+      makeChildMeta(vChild, proj, {
+        archived: false,
+        recyclePolicy: 'on_stage_done',
+        orchestrator: { deviceId: 'local', hostId: 'local', parentTaskId: mStale, boundAt: staleCompletedAt },
+      }),
+    )
+    await seedChatMeta(root, makeChildMeta(pStale, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: mStale }))
+
+    // Pass 2：已归档 Mission 的存量孤儿 ownerPlanChatId
+    const mArchived = 'missionarc01'
+    const pOrphan = 'planorph0002'
+    await seedChatMeta(root, makeMissionMeta(mArchived, proj, { updatedAt: staleCompletedAt, archived: true, archiveReason: 'completed' }))
+    await writeMissionLedger(root, mArchived, makeLedger('completed', [{ id: 's1', status: 'merged' }], staleCompletedAt, { ownerPlanChatId: pOrphan }))
+    await seedChatMeta(root, makeChildMeta(pOrphan, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: mArchived }))
+
+    const archived: string[] = []
+    const onAutoArchived = vi.fn()
+    const onCascade = vi.fn()
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async chatId => {
+          archived.push(chatId)
+          return { ok: true, projectPath: proj }
+        },
+        onAutoArchived,
+        onOwnerPlanCascadeArchived: onCascade,
+        reconcileIntervalMs: 0,
+        now: () => new Date(nowIso),
+      },
+      60_000,
+    )
+
+    const result = await recycler.reconcileOnce()
+    expect(result).toEqual({ scheduled: 0, recycledMissions: 1, cascadedOwnerPlans: 2 })
+    expect(archived).toEqual([vChild, mStale, pStale, pOrphan])
+    expect(onAutoArchived).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: mStale, ownerPlanChatId: pStale, ownerPlanArchived: true, shouldNotifyHost: false }),
+    )
+    expect(onCascade).toHaveBeenCalledWith(expect.objectContaining({ missionChatId: mArchived, planChatId: pOrphan }))
+    recycler.stop()
+  })
+
+  it('guards ownerPlanChatId with persisted post-completion user messages while ignoring internal system notices', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const completedAt = '2026-12-15T10:00:00.000Z'
+    const afterAt = '2026-12-15T10:00:30.000Z'
+    const nowIso = '2026-12-15T10:05:00.000Z'
+
+    // 1. 结案后有真实用户消息 -> 重启后新实例 reconcileOnce 依然保留 ownerPlanChatId
+    const mUser = 'missionmsg01'
+    const pUser = 'planusermsg1'
+    await seedChatMeta(root, makeMissionMeta(mUser, proj, { updatedAt: completedAt, archived: true }))
+    await writeMissionLedger(root, mUser, makeLedger('completed', [{ id: 's1', status: 'merged' }], completedAt, { ownerPlanChatId: pUser }))
+    await seedChatMeta(root, makeChildMeta(pUser, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: mUser }))
+    await appendChatEvents(root, pUser, [
+      { seq: 1, event: { type: 'message', message: { id: 'u-after', role: 'user', text: '我还要顺便改个字段', at: afterAt } } },
+    ])
+
+    // 2. 结案后仅有内部系统消息（mission-notice- / [Starhive Mission）-> 不阻塞自动归档，也不触发 onChatEvent userRetained
+    const mSys = 'missionsys01'
+    const pSys = 'plansysmsg01'
+    const lSys = makeLedger('completed', [{ id: 's1', status: 'merged' }], completedAt, { ownerPlanChatId: pSys })
+    await seedChatMeta(root, makeMissionMeta(mSys, proj, { updatedAt: completedAt }))
+    await writeMissionLedger(root, mSys, lSys)
+    await seedChatMeta(root, makeChildMeta(pSys, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: mSys }))
+    await appendChatEvents(root, pSys, [
+      {
+        seq: 1,
+        event: {
+          type: 'message',
+          message: {
+            id: 'sys-1',
+            clientMessageId: 'mission-notice-abc',
+            role: 'user',
+            text: '[Starhive Mission 监护通知] 系统注入',
+            at: afterAt,
+          },
+        },
+      },
+    ])
+
+    const archived: string[] = []
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async chatId => {
+          archived.push(chatId)
+          return { ok: true, projectPath: proj }
+        },
+        reconcileIntervalMs: 0,
+        now: () => new Date(nowIso),
+      },
+      60_000,
+    )
+
+    recycler.onMissionUpdated(mSys, lSys)
+    recycler.onChatEvent({
+      chatId: pSys,
+      seq: 2,
+      event: {
+        type: 'message',
+        message: { id: 'sys-2', role: 'user', text: '[Starhive 任务意图热切换：explore → plan]', at: afterAt },
+      },
+    })
+    expect(recycler.hasPending(mSys)).toBe(true)
+    recycler.cancel(mSys)
+
+    const res = await recycler.reconcileOnce()
+    expect(res).toEqual({ scheduled: 0, recycledMissions: 1, cascadedOwnerPlans: 1 })
+    expect(archived).toEqual([mSys, pSys])
+    recycler.stop()
+  })
+
+  it('Plan A: emits single post-archive report event with no-archive_task hint, and fires fallback notify on grace interruption or block', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = new Date().toISOString()
+
+    // 1. 正常收口后通过 wireBroker 推送唯一 1 次带 autoArchived=true 与无需调 archive_task 的汇报事件
+    const mOk = 'missionplna1'
+    const pOk = 'planplna0001'
+    await seedChatMeta(root, makeMissionMeta(mOk, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, mOk, makeLedger('completed', [{ id: 's1', status: 'merged', prNumber: 950 }], nowIso, { ownerPlanChatId: pOk }))
+    await seedChatMeta(root, makeChildMeta(pOk, proj, { taskIntent: 'plan', recyclePolicy: 'manual', managedMissionId: mOk }))
+
+    const archivedIds: string[] = []
+    const controlEvents: Array<{ source: string; summary: string; autoArchived?: boolean; chatId?: string }> = []
+    const fakeHost = {
+      recordAutoArchivedTask: vi.fn(async () => undefined),
+      publishControlEvent: vi.fn((ev: { source: string; summary: string; autoArchived?: boolean; chatId?: string }) => {
+        controlEvents.push(ev)
+      }),
+      getTaskBridge: () => null,
+      triggers: undefined,
+    }
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archivedIds.push(String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
+      invalidateChatSummary: vi.fn(),
+    }
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getHostAgent: () => fakeHost as never,
+      getBotManager: () => null,
+      autoRecycleGraceMs: 15,
+      logger: silentLogger,
+    })
+    try {
+      await runner.start()
+      await waitUntil(() => controlEvents.length >= 1)
+      expect(archivedIds).toEqual([mOk, pOk])
+      expect(controlEvents).toHaveLength(1)
+      expect(controlEvents[0]).toMatchObject({
+        source: 'trigger.fired',
+        chatId: mOk,
+        autoArchived: true,
+      })
+      expect(controlEvents[0]!.summary).toContain('无需再次调用 archive_task')
+    } finally {
+      runner.stop()
+    }
+
+    // 2. 宽限期插话 & 归档阻断触发 onAutoRecycleFallbackNotify 回落补发，绝不漏报
+    const mInterrupt = 'missionfb001'
+    const mBlocked = 'missionfb002'
+    const lInt = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso)
+    const lBlk = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso)
+    await seedChatMeta(root, makeMissionMeta(mInterrupt, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, mInterrupt, lInt)
+    await seedChatMeta(root, makeMissionMeta(mBlocked, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, mBlocked, lBlk)
+
+    const fallbacks: Array<{ missionChatId: string; reason: string }> = []
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async () => ({ ok: false, reason: 'dirty_worktree' }),
+        onAutoRecycleFallbackNotify: info => {
+          fallbacks.push({ missionChatId: info.missionChatId, reason: info.reason })
+        },
+        reconcileIntervalMs: 0,
+        now: () => new Date(nowIso),
+      },
+      60_000,
+    )
+    recycler.onMissionUpdated(mInterrupt, lInt)
+    expect(recycler.onUserMessage(mInterrupt)).toBe(true)
+    await waitUntil(() => fallbacks.some(f => f.missionChatId === mInterrupt))
+    expect(fallbacks.find(f => f.missionChatId === mInterrupt)?.reason).toContain('宽限期内收到用户新消息')
+
+    const blkRes = await recycler.tryRecycle(mBlocked)
+    expect(blkRes).toEqual({ archived: false, reason: 'dirty_worktree' })
+    expect(fallbacks.find(f => f.missionChatId === mBlocked)?.reason).toBe('dirty_worktree')
     recycler.stop()
   })
 })

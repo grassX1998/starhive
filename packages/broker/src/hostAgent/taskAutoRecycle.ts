@@ -38,9 +38,6 @@ export const DEFAULT_STAGE_DONE_GRACE_MS = 60 * 1000
 /** Node.js `setTimeout` 最大安全延迟（32-bit signed int 上限，约 24.85 天），超限会溢出为 1ms。 */
 export const MAX_SAFE_TIMEOUT_MS = 2_147_483_647
 
-/** 向后兼容别名：默认 Cron 巡检任务静置宽限期。 */
-export const DEFAULT_CRON_RECYCLE_GRACE_MS = DEFAULT_IDLE_GRACE_MS
-
 /** 操作/只读类任务因安全边界熔断滞留提醒阈值：24 小时。 */
 export const TASK_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
 
@@ -154,6 +151,7 @@ export function matchesAutoRecycleOwner(
   meta: ChatMeta,
   filter: BotTaskOwnershipFilter | undefined,
 ): boolean {
+  if (meta.parentTask !== undefined) return false
   if (filter === undefined) return true
   // 委托任务仅由执行方负责自动回收，委托方不重复回收
   if (isDelegatedTaskForBot(meta.orchestrator, filter.botId)) return false
@@ -169,7 +167,7 @@ export async function findHostedBotIdsWithPendingRecycles(
   if (hostedBotIds.size === 0) return result
   const metas = await listChatMetas(brokerRoot).catch(() => [])
   for (const meta of metas) {
-    if (meta.archived === true || meta.closedAt !== undefined) continue
+    if (meta.archived === true || meta.closedAt !== undefined || meta.parentTask !== undefined) continue
     if (resolveTaskAutoRecyclePolicy(meta) === null) continue
     const botId = meta.orchestrator?.botId?.trim()
     if (botId !== undefined && hostedBotIds.has(botId)) {
@@ -204,14 +202,10 @@ export type TaskRecycleSkipReason =
   | 'has_pr_or_delivery'
   | 'archive_blocked'
 
-export type CronRecycleSkipReason = TaskRecycleSkipReason
-
 export interface TaskRecycleOutcome {
   archived: boolean
   reason?: TaskRecycleSkipReason | string
 }
-
-export type CronRecycleOutcome = TaskRecycleOutcome
 
 export interface TaskAutoRecycleOptions {
   idleGraceMs?: number
@@ -247,8 +241,6 @@ export interface TaskAutoRecycleDeps {
   logger: Logger
 }
 
-export type CronAutoRecycleDeps = TaskAutoRecycleDeps
-
 function inspectLatestTurnHealth(loaded: {
   state: ReconstructedChat
   log: { events: readonly LoggedChatEvent[] }
@@ -257,39 +249,22 @@ function inspectLatestTurnHealth(loaded: {
   let lastUserEventIdx = -1
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]?.event
-    if (ev?.type === 'message' && ev.message.role === 'user') {
-      lastUserEventIdx = i
-      break
-    }
+    if (ev?.type === 'message' && ev.message.role === 'user') { lastUserEventIdx = i; break }
   }
   const latestTurnEvents = lastUserEventIdx >= 0 ? events.slice(lastUserEventIdx + 1) : events
-  if (latestTurnEvents.some(entry => entry.event.type === 'error')) {
-    return { ok: false, reason: 'latest_turn_error' }
-  }
-  if (
-    latestTurnEvents.some(
-      entry => entry.event.type === 'turn_state' && entry.event.state === 'interrupted',
-    )
-  ) {
+  if (latestTurnEvents.some(entry => entry.event.type === 'error')) return { ok: false, reason: 'latest_turn_error' }
+  if (latestTurnEvents.some(entry => entry.event.type === 'turn_state' && entry.event.state === 'interrupted')) {
     return { ok: false, reason: 'interrupted' }
   }
 
   const messages = loaded.state.messages
   let lastUserMsgIdx = -1
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.role === 'user') {
-      lastUserMsgIdx = i
-      break
-    }
+    if (messages[i]?.role === 'user') { lastUserMsgIdx = i; break }
   }
   const latestTurnMessages = lastUserMsgIdx >= 0 ? messages.slice(lastUserMsgIdx + 1) : messages
-  const hasValidAssistantReply = latestTurnMessages.some(
-    m => m.role === 'assistant' && m.text.trim().length > 0,
-  )
-  if (!hasValidAssistantReply) {
-    return { ok: false, reason: 'no_assistant_reply' }
-  }
-  return { ok: true }
+  const hasValidAssistantReply = latestTurnMessages.some(m => m.role === 'assistant' && m.text.trim().length > 0)
+  return hasValidAssistantReply ? { ok: true } : { ok: false, reason: 'no_assistant_reply' }
 }
 
 function describeAutoArchivedTask(
@@ -345,6 +320,7 @@ export class TaskAutoRecycler {
   private readonly blockedReasons = new Map<string, string>()
   private readonly generations = new Map<string, number>()
   private readonly inFlight = new Set<string>()
+  private readonly pendingToolRecheck = new Set<string>()
 
   constructor(
     private readonly deps: TaskAutoRecycleDeps,
@@ -386,6 +362,7 @@ export class TaskAutoRecycler {
     }
     this.scheduledAt.clear()
     this.blockedReasons.clear()
+    this.pendingToolRecheck.clear()
   }
 
   /** 显式为指定任务挂起自动回收定时器（供 Mission 无 PR 阶段落盘或外部策略变更后触发）。 */
@@ -417,6 +394,18 @@ export class TaskAutoRecycler {
     if (ev.type === 'turn_state' && ev.state === 'idle') {
       const gen = this.bumpGeneration(body.chatId)
       void this.scheduleIfEligible(body.chatId, gen).catch(() => undefined)
+      return
+    }
+    if (
+      ev.type === 'tool_call' &&
+      (ev.status === 'succeeded' || ev.status === 'failed' || ev.status === 'cancelled') &&
+      !this.timers.has(body.chatId)
+    ) {
+      if (this.inFlight.has(body.chatId)) {
+        this.pendingToolRecheck.add(body.chatId)
+        return
+      }
+      void this.maybeScheduleAfterToolSettled(body.chatId).catch(() => undefined)
     }
   }
 
@@ -507,59 +496,48 @@ export class TaskAutoRecycler {
     this.deps.onScheduleChanged?.(chatId)
   }
 
+  private async maybeScheduleAfterToolSettled(chatId: string): Promise<void> {
+    if (this.deps.isStopped() || this.deps.isDraining() || this.timers.has(chatId) || this.inFlight.has(chatId)) return
+    const startGen = this.generations.get(chatId) ?? 0
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return
+    if (resolveTaskAutoRecyclePolicy(meta) === null) return
+    if (this.deps.isOwnedTask !== undefined && !this.deps.isOwnedTask(meta)) return
+    if (!this.deps.isManagedProject(taskProjectOf(meta))) return
+    const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
+    if (loaded === null || loaded.state.turnState !== 'idle') return
+    const bg = countRunningTasks(loaded.state.runningTools, loaded.state.turnState)
+    if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return
+    if ((this.generations.get(chatId) ?? 0) !== startGen || this.timers.has(chatId) || this.inFlight.has(chatId)) return
+    const gen = this.bumpGeneration(chatId)
+    await this.scheduleIfEligible(chatId, gen)
+  }
+
   /** 执行全套保护边界复核并走非强制安全归档门禁（严禁 force=true）。 */
   async tryRecycle(chatId: string): Promise<TaskRecycleOutcome> {
-    if (this.deps.isStopped() || this.deps.isDraining()) {
-      return { archived: false, reason: 'stopped_or_draining' }
-    }
-    if (this.inFlight.has(chatId)) {
-      return { archived: false, reason: 'in_flight' }
-    }
+    if (this.deps.isStopped() || this.deps.isDraining()) return { archived: false, reason: 'stopped_or_draining' }
+    if (this.inFlight.has(chatId)) return { archived: false, reason: 'in_flight' }
     this.inFlight.add(chatId)
     try {
       const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-      if (meta === null || meta.archived === true || meta.closedAt !== undefined) {
-        return { archived: false, reason: 'not_eligible' }
-      }
-      if (meta.recyclePolicy === 'manual') {
-        return { archived: false, reason: 'manual_policy' }
-      }
+      if (meta === null || meta.archived === true || meta.closedAt !== undefined) return { archived: false, reason: 'not_eligible' }
+      if (meta.recyclePolicy === 'manual') return { archived: false, reason: 'manual_policy' }
       const policy = resolveTaskAutoRecyclePolicy(meta)
-      if (policy === null) {
-        return { archived: false, reason: 'not_eligible' }
-      }
-      if (this.deps.isOwnedTask !== undefined && !this.deps.isOwnedTask(meta)) {
-        return { archived: false, reason: 'out_of_scope' }
-      }
+      if (policy === null) return { archived: false, reason: 'not_eligible' }
+      if (this.deps.isOwnedTask !== undefined && !this.deps.isOwnedTask(meta)) return { archived: false, reason: 'out_of_scope' }
       const proj = taskProjectOf(meta)
-      if (!this.deps.isManagedProject(proj)) {
-        return { archived: false, reason: 'out_of_scope' }
-      }
-      if (await this.deps.isTaskActivelyRunning(chatId)) {
-        return { archived: false, reason: 'actively_running' }
-      }
+      if (!this.deps.isManagedProject(proj)) return { archived: false, reason: 'out_of_scope' }
+      if (await this.deps.isTaskActivelyRunning(chatId)) return { archived: false, reason: 'actively_running' }
 
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
-      if (loaded === null) {
-        return { archived: false, reason: 'not_idle' }
-      }
-      if (loaded.state.turnState === 'interrupted') {
-        return { archived: false, reason: 'interrupted' }
-      }
-      if (loaded.state.turnState !== 'idle') {
-        return { archived: false, reason: 'not_idle' }
-      }
+      if (loaded === null) return { archived: false, reason: 'not_idle' }
+      if (loaded.state.turnState === 'interrupted') return { archived: false, reason: 'interrupted' }
+      if (loaded.state.turnState !== 'idle') return { archived: false, reason: 'not_idle' }
       const bg = countRunningTasks(loaded.state.runningTools, loaded.state.turnState)
-      if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) {
-        return { archived: false, reason: 'actively_running' }
-      }
-      if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0) {
-        return { archived: false, reason: 'pending_decision' }
-      }
+      if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return { archived: false, reason: 'actively_running' }
+      if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0) return { archived: false, reason: 'pending_decision' }
       const health = inspectLatestTurnHealth(loaded)
-      if (!health.ok) {
-        return { archived: false, reason: health.reason }
-      }
+      if (!health.ok) return { archived: false, reason: health.reason }
 
       const confirmation = this.deps.confirmations.getByChatId(chatId)
       if (confirmation !== null && confirmation.state !== 'resolved') return { archived: false, reason: 'awaiting_confirmation' }
@@ -627,6 +605,9 @@ export class TaskAutoRecycler {
       this.deps.onAutoArchived?.(chatId); return { archived: true }
     } finally {
       this.inFlight.delete(chatId)
+      if (this.pendingToolRecheck.delete(chatId) && !this.timers.has(chatId)) {
+        void this.maybeScheduleAfterToolSettled(chatId).catch(() => undefined)
+      }
     }
   }
 

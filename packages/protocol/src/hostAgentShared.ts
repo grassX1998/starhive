@@ -1,7 +1,9 @@
 import { z } from 'zod'
 
 import {
+  metricsSchema,
   nonEmptyStringSchema,
+  tailnetInfoSchema,
   timestampSchema,
 } from './common.js'
 import { engineNameSchema } from './engines.js'
@@ -57,6 +59,8 @@ export const hostAgentDeviceOverviewSchema = z
     os: z.string().max(64).optional(),
     arch: z.string().max(64).optional(),
     engines: z.array(engineNameSchema).max(16).optional(),
+    tailnet: tailnetInfoSchema.optional(),
+    metrics: metricsSchema.optional(),
     supportsRemoteHost: z.boolean(),
     canDispatch: z.boolean(),
     managedProjectsCount: z.number().int().nonnegative(),

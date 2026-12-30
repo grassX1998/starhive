@@ -5,6 +5,7 @@ import {
   type AuthPrincipal,
   type BotDefinition,
   type DeviceCap,
+  type EngineName,
   type ProtocolError,
   type UpdateRecord,
 } from '@starhive/protocol'
@@ -15,13 +16,17 @@ export const WS_OPEN = 1
 export const MAX_CHANNEL_ID = 0xffffffff
 export const MAX_CHANNEL_SCAN = 100_000
 
+export type UiConnectionMode = 'fg' | 'bg'
+
 export interface MeshUiHubOptions {
   router: PeerRouter
   listUpdates?: (ids?: readonly string[]) => UpdateRecord[]
   resolveBot?: (botId: string) => BotDefinition | undefined
   listBots?: () => BotDefinition[]
+  setBotDefaultEngine?: (botId: string, defaultEngine: EngineName | null) => Promise<BotDefinition>
   maxBufferedBytes?: () => number
   pingIntervalMs?: number
+  backgroundPingIntervalMs?: number
   onActivityChange?: (activeClients: number) => void
   logger: WebLogger
 }
@@ -33,18 +38,20 @@ export interface WatchedFile {
 }
 
 export interface UiConnectionAuthContext {
-  principal: AuthPrincipal
+  principal?: AuthPrincipal
   sessionKey?: string
   resolvePrincipal?: () => AuthPrincipal | undefined
   verifyAuth?: () => boolean
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
   requireWorkspaceWrite?: boolean
+  mode?: UiConnectionMode
 }
 
 export interface UiConnection {
   ws: WebSocket
   closed: boolean
   alive: boolean
+  mode?: UiConnectionMode
   subscribedAll: boolean
   features: ReadonlySet<string>
   devices: Set<string>
@@ -52,6 +59,7 @@ export interface UiConnection {
   watches: Map<string, WatchedFile>
   chats: Set<string>
   chatSubscriptionIds: Map<string, Set<string>>
+  bots: Set<string>
   truncatedExecs: Set<string>
   principal?: AuthPrincipal
   sessionKey?: string

@@ -32,6 +32,7 @@ function makeConn(): UiConnection {
     watches: new Map(),
     chats: new Set(),
     chatSubscriptionIds: new Map(),
+    bots: new Set(),
     hostAgents: new Set(),
     closed: false,
   } as unknown as UiConnection
@@ -43,7 +44,7 @@ describe('Web-Server UI 断线在途 RPC 补偿清理（Batch 5 P1-27）', () =>
     const chatDeferred = createDeferred<{
       subscriptionId: string
       replayTo: number
-      summary: { chatId: string; engine: 'claude'; cwd: string; turnState: 'idle'; updatedAt: string }
+      summary: { chatId: string; engine: 'agy'; cwd: string; turnState: 'idle'; updatedAt: string }
     }>()
     const requests: Array<{ deviceId: string; op: string; body: unknown }> = []
 
@@ -78,7 +79,7 @@ describe('Web-Server UI 断线在途 RPC 补偿清理（Batch 5 P1-27）', () =>
       replayTo: 5,
       summary: {
         chatId: 'chat-1',
-        engine: 'claude',
+        engine: 'agy',
         cwd: '/repo',
         turnState: 'idle',
         updatedAt: new Date().toISOString(),

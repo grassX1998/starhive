@@ -1,16 +1,15 @@
 import {
+  engineLockEntrySchema,
   hasBotV1,
-  hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
-  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
   isChatV3OnlyOp,
-  isHostAgentQueueV1Request,
+  isEngineName,
   isHostAgentRemoteOp,
-  isSystemEngine,
+  isRetiredEngine,
   isTasksV1DiffBaseBody,
   protocolError,
   type BrokerEvtBody,
@@ -19,6 +18,8 @@ import {
   type BrokerRequestFrame,
   type BrokerResBody,
   type ChatListResponse,
+  type EngineLockEntry,
+  type EngineName,
   type ErrorCode,
   type ProtocolError,
 } from '@starhive/protocol'
@@ -42,7 +43,7 @@ import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
-import type { Updater } from '../updater.js'
+import { UpdateGuardError, UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 
 export { BrokerRequestError }
 
@@ -98,6 +99,23 @@ async function assertCwdAllowed(ctx: BrokerDispatchContext, rawCwd: string): Pro
   return resolved
 }
 
+function assertSupportedEngine(
+  ctx: BrokerDispatchContext,
+  op: 'engines.ensure' | 'engines.updateSystem' | 'engines.loginStart',
+  engine: string,
+): EngineName {
+  if (isEngineName(engine)) return engine
+  const peerId = ctx.peer?.deviceId ?? 'local'
+  const kind = isRetiredEngine(engine) ? 'retired' : 'unknown'
+  ctx.logger.warn(
+    `peer ${peerId} requested ${op} for ${kind} engine '${engine}'; replying UNSUPPORTED_BY_DEVICE without closing ws`,
+  )
+  throw new BrokerRequestError(
+    'UNSUPPORTED_BY_DEVICE',
+    `engine '${engine}' is ${kind === 'retired' ? 'retired and no longer supported' : 'not supported'} on this device`,
+  )
+}
+
 /**
  * Broker 入站 RPC 统一分发器：按能力域路由 40+ 个 gateway→broker 请求并强制执行特性门控。
  */
@@ -138,10 +156,11 @@ export async function dispatchBrokerRequest(
       if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
         throw new BrokerRequestError('BAD_REQUEST', '不能在内部对话会话上执行该操作')
       }
+      const resolvedCwd = await assertCwdAllowed(ctx, frame.body.cwd)
       return {
         session: await ctx.tmux.create({
           ...frame.body,
-          cwd: ctx.resolveCwd(frame.body.cwd),
+          cwd: resolvedCwd,
         }),
       }
     }
@@ -175,7 +194,23 @@ export async function dispatchBrokerRequest(
       if (ctx.updater === null) {
         throw new BrokerRequestError('INTERNAL', 'broker.update requires a root directory (updates are not configured)')
       }
-      ctx.updater.start(frame.body)
+      try {
+        ctx.updater.start(frame.body)
+      } catch (error) {
+        if (error instanceof UpdateGuardError) {
+          ctx.logger?.warn(
+            `rejected broker.update from ${ctx.peer?.deviceId ?? 'gateway'} to ${frame.body.version}: [${error.code}] ${error.message}`,
+          )
+          throw new BrokerRequestError(error.code, error.message)
+        }
+        if (error instanceof UpdateInProgressError) {
+          throw new BrokerRequestError('CONFLICT', error.message)
+        }
+        if (error instanceof UpdateInvalidError) {
+          throw new BrokerRequestError('BAD_REQUEST', error.message)
+        }
+        throw error
+      }
       return {}
     }
     case 'hello':
@@ -392,15 +427,29 @@ export async function dispatchBrokerRequest(
       return requireCodeReviewService(ctx.codeReview, frame.op).getReviews(frame.body.chatId)
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      const engine = assertSupportedEngine(ctx, 'engines.ensure', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
-      await ctx.requireEngines().ensure(frame.body.engine, frame.body.version, frame.body.lockEntry)
+      let lockEntry: EngineLockEntry | undefined
+      if (frame.body.lockEntry !== undefined) {
+        const parsed = engineLockEntrySchema.safeParse(frame.body.lockEntry)
+        if (!parsed.success) {
+          const issue = parsed.error.issues[0]
+          throw new BrokerRequestError(
+            'BAD_REQUEST',
+            `invalid engines.ensure lockEntry: ${issue?.message ?? parsed.error.message}`,
+          )
+        }
+        lockEntry = parsed.data
+      }
+      await ctx.requireEngines().ensure(engine, frame.body.version, lockEntry)
       return {}
     }
     case 'engines.updateSystem': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      const engine = assertSupportedEngine(ctx, 'engines.updateSystem', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.systemEngines === null) {
@@ -409,7 +458,7 @@ export async function dispatchBrokerRequest(
           'system engine management is not enabled on this broker',
         )
       }
-      await ctx.systemEngines.update(frame.body.engine)
+      await ctx.systemEngines.update(engine)
       return {}
     }
     case 'engines.probeAuth': {
@@ -421,7 +470,8 @@ export async function dispatchBrokerRequest(
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
-      if (isSystemEngine(frame.body.engine)) {
+      const engine = assertSupportedEngine(ctx, 'engines.loginStart', frame.body.engine)
+      if (engine === 'agy') {
         ctx.requireFeature('engines.v2')
       }
       if (ctx.engineLogin === null || ctx.engineLogin === undefined) {
@@ -430,7 +480,7 @@ export async function dispatchBrokerRequest(
           'engine web login is not enabled on this broker',
         )
       }
-      const session = await ctx.engineLogin.start(frame.body.engine, frame.body.method)
+      const session = await ctx.engineLogin.start(engine, frame.body.method)
       return { session }
     }
     case 'engines.loginPoll': {
@@ -505,7 +555,7 @@ export async function dispatchBrokerRequest(
     }
     case 'agentConfig.modelTest': {
       ctx.requireFeature('agentConfig.v1')
-      return ctx.requireAgentConfig().modelTest(frame.body.providerId, frame.body.protocol)
+      return ctx.requireAgentConfig().modelTest(frame.body.providerId, frame.body.protocol, frame.body.probeToolContract)
     }
     default:
       // chat.* 只在协商 chat.v2 后生效；旧 gateway 不会转发这些 op。
@@ -523,6 +573,9 @@ export async function dispatchBrokerRequest(
             `${frame.op} requires chat.v3 negotiation`,
           )
         }
+        if (frame.op === 'chat.create' && typeof frame.body.cwd === 'string' && frame.body.cwd.length > 0) {
+          await assertCwdAllowed(ctx, frame.body.cwd)
+        }
         const result = await ctx.chat.dispatch(frame.op, frame.body)
         if (frame.op === 'chat.list') {
           const list = result as ChatListResponse
@@ -534,6 +587,13 @@ export async function dispatchBrokerRequest(
       if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
         if (!ctx.chatCapable || ctx.chat === null) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires chat service`)
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
+        if (
+          (frame.op === 'task.create' || frame.op === 'project.inspect' || frame.op === 'project.gitInit') &&
+          typeof frame.body.projectPath === 'string' &&
+          frame.body.projectPath.length > 0
+        ) {
+          await assertCwdAllowed(ctx, frame.body.projectPath)
+        }
         return ctx.chat.dispatch(frame.op, frame.body)
       }
       if (frame.op === 'mission.create' || frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control' || frame.op === 'mission.updateStages') {
@@ -566,8 +626,6 @@ export async function dispatchBrokerRequest(
       if (frame.op.startsWith('hostAgent.')) {
         if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)
-        if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
-        if (frame.op === 'hostAgent.retry' && !hasHostAgentRetryV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.retry.v1 negotiation`)
         const res = isHostAgentRemoteOp(frame.op)
           ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, { ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}), negotiated: ctx.negotiated })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)

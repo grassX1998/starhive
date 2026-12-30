@@ -13,6 +13,8 @@ import {
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
+  CHAT_ATTACHMENT_DIR,
   FS_CHUNK_BYTES,
   FS_ENTRY_TYPES,
   MAX_EDITABLE_FILE_BYTES,
@@ -36,7 +38,9 @@ import { expandHome } from './shared/paths.js'
 import {
   assertPathAllowed as assertSensitivePathAllowed,
   defaultSensitiveRoots,
+  isInsideSensitiveRoot,
   resolveReadOnlyPlanAllowedRoots,
+  resolveWithNearestExistingRealpath,
 } from './shared/sensitivePaths.js'
 
 export { FsError }
@@ -171,9 +175,30 @@ export function createFsManager(options: FsManagerOptions): FsManager {
     })
   }
 
+  const attachmentUploadRoots = [
+    resolve(home, CHAT_ATTACHMENT_DIR),
+    resolve(home, BOT_IDEA_IMAGE_DIR),
+  ]
+
+  async function assertAttachmentUploadPath(target: string): Promise<void> {
+    const lexical = resolve(target)
+    const canonical = await resolveWithNearestExistingRealpath(lexical)
+    for (const allowedRoot of attachmentUploadRoots) {
+      const allowedCanonical = await resolveWithNearestExistingRealpath(allowedRoot)
+      if (
+        isInsideSensitiveRoot(allowedRoot, lexical) &&
+        isInsideSensitiveRoot(allowedCanonical, canonical)
+      ) {
+        return
+      }
+    }
+    throw new FsError('UNAUTHORIZED', '附件上传仅允许写入受控附件缓存目录')
+  }
+
   const uploadCtrl = createFsUploadController({
     resolvePath,
     assertPathAllowed: target => assertPathAllowed(target),
+    assertAttachmentUploadPath,
     uploadTtlMs,
     maxUploads,
     logger,

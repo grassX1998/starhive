@@ -265,7 +265,7 @@ export function redactToolDetail(
   return next as ChatToolDetail
 }
 
-/** 统一脱敏适配器发出的工具调用、工具输出流与错误事件，防止工具输出/入参泄漏密钥与代理凭据。 */
+/** 统一脱敏适配器发出的文本、思考、补丁、交互、待办、工具调用/输出与错误事件，防止泄漏密钥与代理凭据。 */
 export function redactAdapterEvent(
   event: AdapterEvent,
   redact: (text: string) => string,
@@ -287,6 +287,63 @@ export function redactAdapterEvent(
   }
   if (event.type === 'error' || event.type === 'notice') {
     return { ...event, message: redact(event.message) }
+  }
+  if (
+    event.type === 'text_delta' ||
+    event.type === 'assistant_message' ||
+    event.type === 'reasoning_delta'
+  ) {
+    return { ...event, text: redact(event.text) }
+  }
+  if (event.type === 'file_diff') {
+    return event.patch !== undefined ? { ...event, patch: redact(event.patch) } : event
+  }
+  if (event.type === 'approval') {
+    return {
+      ...event,
+      summary: redact(event.summary),
+      ...(event.target !== undefined ? { target: redact(event.target) } : {}),
+      ...(event.command !== undefined ? { command: redact(event.command) } : {}),
+      ...(event.proposal !== undefined
+        ? {
+            proposal: {
+              ...event.proposal,
+              ...(event.proposal.patch !== undefined ? { patch: redact(event.proposal.patch) } : {}),
+              ...(event.proposal.preview !== undefined
+                ? { preview: redact(event.proposal.preview) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(event.plan !== undefined
+        ? { plan: { ...event.plan, text: redact(event.plan.text) } }
+        : {}),
+    }
+  }
+  if (event.type === 'question') {
+    return {
+      ...event,
+      questions: event.questions.map(q => ({
+        ...q,
+        ...(q.header !== undefined ? { header: redact(q.header) } : {}),
+        question: redact(q.question),
+        options: q.options.map(opt => ({
+          ...opt,
+          value: redact(opt.value),
+          label: redact(opt.label),
+          ...(opt.description !== undefined ? { description: redact(opt.description) } : {}),
+        })),
+      })),
+    }
+  }
+  if (event.type === 'todo') {
+    return {
+      ...event,
+      items: event.items.map(item => ({ ...item, text: redact(item.text) })),
+    }
+  }
+  if (event.type === 'title') {
+    return { ...event, title: redact(event.title) }
   }
   return event
 }

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  missionAcceptanceCriterionSchema,
   missionBudgetInputSchema,
   missionStageInputSchema,
   missionVerificationPolicySchema,
   taskDeliveryOverrideSchema,
   type ChatWorkspacePromotionRequestEvent,
+  type MissionAcceptanceCriterion,
   type MissionBudgetInput,
   type MissionStageInput,
   type MissionVerificationPolicy,
@@ -39,6 +41,27 @@ function asOptionalString(value: unknown): string | undefined {
 
 function asOptionalNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseOptionalAcceptanceCriteria(
+  raw: unknown,
+): MissionAcceptanceCriterion[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) {
+    throw new ChatOpError('BAD_REQUEST', 'acceptanceCriteria 必须为数组')
+  }
+  const criteria: MissionAcceptanceCriterion[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const parsed = missionAcceptanceCriterionSchema.safeParse(raw[i])
+    if (!parsed.success) {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        `acceptanceCriteria[${i}] 参数不合法：${parsed.error.message}`,
+      )
+    }
+    criteria.push(parsed.data)
+  }
+  return criteria
 }
 
 /**
@@ -102,8 +125,10 @@ export async function handleProposeMission(
   }
 
   const title = asOptionalString(args.title)
-  const projectPath = asOptionalString(args.projectPath) ?? parentMeta.projectPath
+  const hasProjectStage = stages.some(s => (s.workspaceTarget ?? 'project') === 'project')
+  const projectPath = asOptionalString(args.projectPath) ?? (hasProjectStage ? parentMeta.projectPath : undefined)
   const maxStageFailures = asOptionalNumber(args.maxStageFailures)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
 
   assertPlanMissionBudgetGuard({
     stages,
@@ -126,6 +151,7 @@ export async function handleProposeMission(
     humanConfirmed: authorizedByUserToken,
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(verificationPolicy !== undefined ? { verificationPolicy } : {}),
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
@@ -147,6 +173,9 @@ export async function handleProposeMission(
     progress: created.progress,
     autoStarted,
     pendingUserApproval: !autoStarted,
+    ...(created.warnings !== undefined && created.warnings.length > 0
+      ? { warnings: created.warnings }
+      : {}),
     message: autoStarted
       ? '已消费用户授权令牌，Mission 已创建并自动启动（phase=running）。'
       : 'Mission 草案已创建（phase=planning），尚未启动任何阶段。请等待用户在界面审阅并批准启动。',
@@ -207,10 +236,12 @@ export async function handleUpdateMissionStages(
     stages.push(parsed.data)
   }
   const reason = asOptionalString(args.reason)
+  const acceptanceCriteria = parseOptionalAcceptanceCriteria(args.acceptanceCriteria)
   const res = await missionService.updateMissionStages({
     chatId: missionChatId,
     stages,
     expectedOwnerPlanChatId: parentChatId,
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
     ...(reason !== undefined ? { reason } : {}),
   })
   return {
@@ -228,11 +259,17 @@ export async function handleUpdateMissionStages(
   }
 }
 
-const PLAN_ALLOWED_CONTROL_ACTIONS = new Set(['pause', 'resume', 'skip_stage', 'escalate'])
+const PLAN_ALLOWED_CONTROL_ACTIONS = new Set([
+  'pause',
+  'resume',
+  'skip_stage',
+  'rerun_verify',
+  'escalate',
+])
 
 /**
  * Owner Plan Task 受控 Mission 控制能力：
- * - 允许：`pause`（安全止损）、`resume`（仅限 paused 态续跑，严禁绕过 planning 审批）、`skip_stage`（仅限 paused 态跳过未完成阶段）、`escalate`（显式向 HostAgent / 用户上报需人工决策摘要）；
+ * - 允许：`pause`（安全止损）、`resume`（仅限 paused 态续跑，严禁绕过 planning 审批）、`skip_stage`（仅限 paused 态跳过未完成阶段）、`rerun_verify`（非 planning/终态原子跳过未完成 verify-fix-* 并重跑验收）、`escalate`（显式向 HostAgent / 用户上报需人工决策摘要）；
  * - 严禁：`start`（必须经用户审批或 HostAgent 发起）、`cancel`（总控权限保留在用户/HostAgent，Plan Task 须通过 `escalate` 建议取消）。
  */
 export async function handleControlManagedMission(
@@ -259,7 +296,7 @@ export async function handleControlManagedMission(
   if (!PLAN_ALLOWED_CONTROL_ACTIONS.has(action)) {
     throw new ChatOpError(
       'BAD_REQUEST',
-      `不支持的受控 action：${action}（可选 pause | resume | skip_stage | escalate）`,
+      `不支持的受控 action：${action}（可选 pause | resume | skip_stage | rerun_verify | escalate）`,
     )
   }
 
@@ -310,6 +347,30 @@ export async function handleControlManagedMission(
       reason: reason ?? 'Owner Plan Task 主动暂停 Mission',
     })
     return { ok: true, action: 'pause', missionChatId, phase: res.ledger.phase, progress: res.progress }
+  }
+
+  if (action === 'rerun_verify') {
+    if (mission.ledger.phase === 'planning') {
+      throw new ChatOpError('CONFLICT', 'Mission 尚处于 planning 草案态，禁止执行 rerun_verify')
+    }
+    if (mission.ledger.phase === 'completed' || mission.ledger.phase === 'cancelled') {
+      throw new ChatOpError(
+        'CONFLICT',
+        `Mission 已处于终态 (${mission.ledger.phase})，无法执行 rerun_verify`,
+      )
+    }
+    const res = await missionService.controlMission({
+      chatId: missionChatId,
+      action: 'rerun_verify',
+      ...(reason !== undefined ? { reason } : {}),
+    })
+    return {
+      ok: true,
+      action: 'rerun_verify',
+      missionChatId,
+      phase: res.ledger.phase,
+      progress: res.progress,
+    }
   }
 
   if (mission.ledger.phase !== 'paused') {

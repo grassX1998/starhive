@@ -635,4 +635,199 @@ describe('web-server reverse proxy & SSRF hardening', () => {
     expect(ws401).toContain('HTTP/1.1 401 Unauthorized')
     expect(ws401).toContain('X-Starhive-Proxy-Upstream: 1')
   })
+
+  it('handles 401 refresh window errors, client abort, upstream RST, and old stream destruction without unhandled errors', async () => {
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error): void => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+    closers.push(async () => {
+      process.off('uncaughtException', onUncaught)
+    })
+
+    const setupScenario = async () => {
+      let firstUpstreamRes: http.ServerResponse | undefined
+      let firstUpstreamClosed = false
+      let resolveFirstClosed!: () => void
+      const firstClosedPromise = new Promise<void>(r => {
+        resolveFirstClosed = r
+      })
+      let resolveRefreshStarted!: () => void
+      const refreshStartedPromise = new Promise<void>(r => {
+        resolveRefreshStarted = r
+      })
+      let resolveRefresh!: (cookie: string | undefined) => void
+      let rejectRefresh!: (err: Error) => void
+      const refreshPromise = new Promise<string | undefined>((resolve, reject) => {
+        resolveRefresh = resolve
+        rejectRefresh = reject
+      })
+      let proxyFinished = false
+      let resolveProxyFinished!: () => void
+      const proxyFinishedPromise = new Promise<void>(r => {
+        resolveProxyFinished = r
+      })
+
+      const upstreamSrv = http.createServer((req, res) => {
+        if (String(req.headers.cookie ?? '').includes('dsh-auth-retry=tok-fresh')) {
+          res.writeHead(200, { 'content-type': 'text/plain' })
+          res.end('refreshed-ok')
+          return
+        }
+        firstUpstreamRes = res
+        res.on('close', () => {
+          firstUpstreamClosed = true
+          resolveFirstClosed()
+        })
+        // 发送 401 响应头并保持 body 未结束，以便在刷新窗口内验证 abort / RST / destroy 行为
+        res.writeHead(401, { 'content-type': 'text/plain' })
+        res.flushHeaders()
+      })
+      await new Promise<void>(r => upstreamSrv.listen(0, '127.0.0.1', r))
+      const upPort = (upstreamSrv.address() as AddressInfo).port
+      closers.push(async () => {
+        upstreamSrv.closeAllConnections()
+        await new Promise<void>(r => upstreamSrv.close(() => r()))
+      })
+
+      const target: ResolvedProxyTarget = {
+        config: { id: 'dsh-retry', label: 'Retry', kind: 'dsh', targetUrl: `http://127.0.0.1:${upPort}`, healthPath: '/' },
+        upstream: new URL(`http://127.0.0.1:${upPort}`),
+        mountPath: '/proxy/dsh-retry/',
+      }
+
+      const fakeAuthCache = {
+        invalidate: vi.fn(),
+        getCookie: vi.fn(async (_t: ResolvedProxyTarget, opts?: { forceRefresh?: boolean }) => {
+          if (opts?.forceRefresh) {
+            resolveRefreshStarted()
+            return refreshPromise
+          }
+          return 'dsh-auth-retry=tok-stale'
+        }),
+      } as unknown as ProxyAuthCache
+
+      const proxySrv = http.createServer((req, res) => {
+        const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+        void proxyHttpRequest(req, res, target, u.pathname, u.search, false, silentLogger, fakeAuthCache).finally(() => {
+          proxyFinished = true
+          resolveProxyFinished()
+        })
+      })
+      await new Promise<void>(r => proxySrv.listen(0, '127.0.0.1', r))
+      const proxyPort = (proxySrv.address() as AddressInfo).port
+      closers.push(async () => {
+        proxySrv.closeAllConnections()
+        await new Promise<void>(r => proxySrv.close(() => r()))
+      })
+
+      return {
+        proxyPort,
+        getFirstUpstreamRes: () => firstUpstreamRes,
+        isFirstClosed: () => firstUpstreamClosed,
+        isProxyFinished: () => proxyFinished,
+        firstClosedPromise,
+        refreshStartedPromise,
+        proxyFinishedPromise,
+        resolveRefresh: (v: string | undefined) => resolveRefresh(v),
+        rejectRefresh: (e: Error) => rejectRefresh(e),
+      }
+    }
+
+    // 1. 401 刷新挂起期间客户端主动 abort：无未捕获错误且旧上游流立即销毁
+    {
+      const s = await setupScenario()
+      const clientReq = http.request({ hostname: '127.0.0.1', port: s.proxyPort, path: '/data', method: 'GET' })
+      clientReq.on('error', () => {})
+      clientReq.end()
+
+      await s.refreshStartedPromise
+      clientReq.destroy()
+
+      await Promise.all([s.firstClosedPromise, s.proxyFinishedPromise])
+      expect(s.isFirstClosed()).toBe(true)
+      expect(s.isProxyFinished()).toBe(true)
+
+      s.resolveRefresh('dsh-auth-retry=tok-fresh')
+      await new Promise(r => setTimeout(r, 30))
+      expect(uncaught).toEqual([])
+    }
+
+    // 2. 401 刷新挂起期间上游强制 RST 后刷新成功：无未捕获错误且重试返回 200
+    {
+      const s = await setupScenario()
+      const resPromise = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request({ hostname: '127.0.0.1', port: s.proxyPort, path: '/data', method: 'GET' }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+      await s.refreshStartedPromise
+      s.getFirstUpstreamRes()?.socket?.destroy()
+      await s.firstClosedPromise
+      await new Promise(r => setTimeout(r, 20))
+      s.resolveRefresh('dsh-auth-retry=tok-fresh')
+
+      const result = await resPromise
+      await s.proxyFinishedPromise
+      expect(result).toEqual({ status: 200, body: 'refreshed-ok' })
+      expect(uncaught).toEqual([])
+    }
+
+    // 3. 401 刷新挂起期间上游强制 RST 后刷新失败（回退透传损坏流）：无未捕获错误且干净终止不挂死
+    for (const mode of ['undefined', 'reject'] as const) {
+      const s = await setupScenario()
+      const clientDone = new Promise<string>(resolve => {
+        const req = http.request({ hostname: '127.0.0.1', port: s.proxyPort, path: '/data', method: 'GET' }, res => {
+          res.on('end', () => resolve('ended'))
+          res.on('close', () => resolve('closed'))
+          res.resume()
+        })
+        req.on('error', () => resolve('error'))
+        req.end()
+      })
+
+      await s.refreshStartedPromise
+      s.getFirstUpstreamRes()?.socket?.destroy()
+      await s.firstClosedPromise
+      await new Promise(r => setTimeout(r, 20))
+      if (mode === 'undefined') {
+        s.resolveRefresh(undefined)
+      } else {
+        s.rejectRefresh(new Error('auth refresh failed'))
+      }
+
+      const [clientOutcome] = await Promise.all([clientDone, s.proxyFinishedPromise])
+      expect(['error', 'closed']).toContain(clientOutcome)
+      expect(s.isProxyFinished()).toBe(true)
+      expect(uncaught).toEqual([])
+    }
+
+    // 4. 401 刷新成功重发请求时旧 401 流立即 destroy 释放，不依赖旧流自行结束
+    {
+      const s = await setupScenario()
+      const resPromise = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request({ hostname: '127.0.0.1', port: s.proxyPort, path: '/data', method: 'GET' }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+      await s.refreshStartedPromise
+      s.resolveRefresh('dsh-auth-retry=tok-fresh')
+
+      const [result] = await Promise.all([resPromise, s.firstClosedPromise, s.proxyFinishedPromise])
+      expect(result).toEqual({ status: 200, body: 'refreshed-ok' })
+      expect(s.isFirstClosed()).toBe(true)
+      expect(uncaught).toEqual([])
+    }
+  })
 })

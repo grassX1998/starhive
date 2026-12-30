@@ -18,6 +18,7 @@ import {
 } from '@starhive/protocol'
 
 import { normalizeLocalProjectPath, type LocalProjectsStore } from '../mesh/localProjects.js'
+import { createDirectoryScanFilter, type DirectoryScanFilter } from '../shared/dirScanFilter.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
   assertPathAllowed,
@@ -71,6 +72,7 @@ export interface BotUiProjectDataServiceDeps {
   selfDeviceId: string
   localProjects: LocalProjectsStore | null
   homeDir?: string
+  platform?: NodeJS.Platform
   deniedRoots?: readonly string[]
   rateLimitPerMin?: number
   now?: () => number
@@ -86,19 +88,32 @@ export interface BotUiProjectDataServiceDeps {
  * 6. 单 Bot 滑动窗口限流 60 req/min。
  */
 export class BotUiProjectDataService {
+  private readonly homeDir: string
+  private readonly platform: NodeJS.Platform
   private readonly deniedRoots: string[]
   private readonly rateLimitPerMin: number
   private readonly now: () => number
   private readonly rateBuckets = new Map<string, number[]>()
 
   constructor(private readonly deps: BotUiProjectDataServiceDeps) {
-    const home = deps.homeDir ?? homedir()
-    this.deniedRoots = defaultSensitiveRoots(home, [
+    this.homeDir = deps.homeDir ?? homedir()
+    this.platform = deps.platform ?? process.platform
+    this.deniedRoots = defaultSensitiveRoots(this.homeDir, [
       join(deps.brokerRoot, 'state'),
       ...(deps.deniedRoots ?? []),
     ])
     this.rateLimitPerMin = deps.rateLimitPerMin ?? BOT_UI_PROJECT_DATA_RATE_LIMIT_PER_MIN
     this.now = deps.now ?? (() => Date.now())
+  }
+
+  private createScanFilter(projectRoot: string): DirectoryScanFilter {
+    return createDirectoryScanFilter({
+      scanRoot: projectRoot,
+      homeDir: this.homeDir,
+      platform: this.platform,
+      deniedRoots: this.deniedRoots,
+      protectedOnly: true,
+    })
   }
 
   private consumeRateLimit(botId: string): void {
@@ -168,6 +183,10 @@ export class BotUiProjectDataService {
     if (!isInsideSensitiveRoot(rootCanonical, targetCanonical)) {
       throw new BrokerRequestError('UNAUTHORIZED', '检测到符号链接逃逸出项目根目录，已拒绝访问')
     }
+    const scanFilter = this.createScanFilter(projectRoot)
+    if (scanFilter.isProtectedPath(lexical) || scanFilter.isProtectedPath(targetCanonical)) {
+      throw new BrokerRequestError('UNAUTHORIZED', '禁止访问受保护的系统目录')
+    }
     await assertPathAllowed(lexical, this.deniedRoots, {
       createError: msg => new BrokerRequestError('UNAUTHORIZED', msg),
     })
@@ -201,6 +220,7 @@ export class BotUiProjectDataService {
     const rawEntries = await readdir(dirPath, { withFileTypes: true })
     rawEntries.sort((a, b) => a.name.localeCompare(b.name))
     const rootCanonical = await resolveWithNearestExistingRealpath(projectRoot)
+    const scanFilter = this.createScanFilter(projectRoot)
 
     const entries: BotUiProjectFileEntry[] = []
     let truncated = false
@@ -210,7 +230,9 @@ export class BotUiProjectDataService {
       if (isSecretProjectRelativePath(childRel)) continue
 
       const childAbs = join(dirPath, dirent.name)
+      if (scanFilter.isProtectedPath(childAbs)) continue
       const childCanonical = await resolveWithNearestExistingRealpath(childAbs)
+      if (scanFilter.isProtectedPath(childCanonical)) continue
       if (!isInsideSensitiveRoot(rootCanonical, childCanonical)) continue
       const childCanonicalRel = relative(rootCanonical, childCanonical).replaceAll('\\', '/')
       if (isSecretProjectRelativePath(childCanonicalRel)) continue

@@ -291,14 +291,149 @@ export async function releasePlanTaskMissionLock(options: {
   return false
 }
 
-/** 判定 Mission 账本是否已全量完结（`completed` 且全部阶段为 `merged`/`completed`，不含 `skipped`）。 */
-export function isFullyCompletedMissionLedger(
-  ledger: { phase?: string; stages?: ReadonlyArray<{ status?: string }> } | null,
-): boolean {
-  if (ledger === null || ledger.phase !== 'completed') return false
+export type MissionAutoRecycleEligibilityReason =
+  | 'not_eligible'
+  | 'verification_skipped'
+  | 'not_all_merged'
+  | 'verify_stage_skipped'
+  | 'verify_not_passed'
+  | 'all_stages_skipped'
+  | 'has_skipped_stage'
+
+export interface MissionAutoRecycleEligibility {
+  eligible: boolean
+  reason?: MissionAutoRecycleEligibilityReason
+}
+
+/**
+ * 0-Token Mission 自动安全回收资格唯一真相源：
+ * 1. `phase === 'completed'` 且至少有 1 个阶段；
+ * 2. 禁止绕过验收（`verificationPolicy?.mode !== 'skip'`）；
+ * 3. 全部阶段均处于 `merged`/`completed`/`skipped`；
+ * 4. 存在 `kind === 'verify'` 阶段时，验收阶段不可跳过且必须 `completed` + `verdict === 'pass'`；
+ * 5. 若存在非 verify 实施阶段，至少有 1 个 `merged`/`completed`（禁止全员 `skipped` 空壳）；
+ * 6. 若包含任意 `skipped` 阶段，必须存在终态 `verify` 阶段（已由第 4 条保证全部 PASS）兜底。
+ */
+export function evaluateMissionAutoRecycleEligibility(
+  ledger: {
+    phase?: string
+    verificationPolicy?: { mode?: string }
+    stages?: ReadonlyArray<{
+      kind?: string
+      status?: string
+      artifacts?: { verifyResult?: { verdict?: string } }
+    }>
+  } | null,
+): MissionAutoRecycleEligibility {
+  if (ledger === null || ledger.phase !== 'completed') {
+    return { eligible: false, reason: 'not_eligible' }
+  }
+  if (ledger.verificationPolicy?.mode === 'skip') {
+    return { eligible: false, reason: 'verification_skipped' }
+  }
   const stages = ledger.stages
-  if (stages === undefined || stages.length === 0) return false
-  return stages.every(stage => stage.status === 'merged' || stage.status === 'completed')
+  if (stages === undefined || stages.length === 0) {
+    return { eligible: false, reason: 'not_eligible' }
+  }
+  if (
+    !stages.every(
+      stage => stage.status === 'merged' || stage.status === 'completed' || stage.status === 'skipped',
+    )
+  ) {
+    return { eligible: false, reason: 'not_all_merged' }
+  }
+  const verifyStages = stages.filter(stage => stage.kind === 'verify')
+  if (verifyStages.some(stage => stage.status === 'skipped')) {
+    return { eligible: false, reason: 'verify_stage_skipped' }
+  }
+  if (
+    verifyStages.some(
+      stage => stage.status !== 'completed' || stage.artifacts?.verifyResult?.verdict !== 'pass',
+    )
+  ) {
+    return { eligible: false, reason: 'verify_not_passed' }
+  }
+  const executeStages = stages.filter(stage => stage.kind !== 'verify')
+  if (
+    executeStages.length > 0 &&
+    !executeStages.some(stage => stage.status === 'merged' || stage.status === 'completed')
+  ) {
+    return { eligible: false, reason: 'all_stages_skipped' }
+  }
+  if (stages.some(stage => stage.status === 'skipped') && verifyStages.length === 0) {
+    return { eligible: false, reason: 'has_skipped_stage' }
+  }
+  return { eligible: true }
+}
+
+/** 判定 Mission 账本是否满足全量完结与 0-Token 自动安全回收资格（委托单一真相源）。 */
+export function isFullyCompletedMissionLedger(
+  ledger: Parameters<typeof evaluateMissionAutoRecycleEligibility>[0],
+): boolean {
+  return evaluateMissionAutoRecycleEligibility(ledger).eligible
+}
+
+const INTERNAL_SYSTEM_CLIENT_MSG_PREFIXES = [
+  'mission-notice-',
+  'autopilot-',
+  'trigger-',
+  'intent-',
+  'mission-msg-',
+] as const
+
+const INTERNAL_SYSTEM_TEXT_PREFIXES = [
+  '[Starhive Mission',
+  '[Starhive 任务意图热切换',
+] as const
+
+/** 判断一条 `role === 'user'` 的消息是否属于内部系统注入通知（非真实用户发言）。 */
+export function isInternalSystemUserMessage(message: {
+  text?: string
+  clientMessageId?: string
+}): boolean {
+  const cid = message.clientMessageId?.trim() ?? ''
+  if (cid.length > 0 && INTERNAL_SYSTEM_CLIENT_MSG_PREFIXES.some(prefix => cid.startsWith(prefix))) {
+    return true
+  }
+  const text = message.text?.trimStart() ?? ''
+  return INTERNAL_SYSTEM_TEXT_PREFIXES.some(prefix => text.startsWith(prefix))
+}
+
+/** 检查消息列表中是否存在晚于 `afterMs` 的真实用户消息（自动过滤内部系统注入消息）。 */
+export function hasRealUserMessageAfter(
+  messages: ReadonlyArray<{
+    role?: string
+    text?: string
+    at?: string
+    clientMessageId?: string
+  }>,
+  afterMs: number,
+): boolean {
+  if (!Number.isFinite(afterMs)) return false
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]
+    if (msg === undefined || msg.role !== 'user') continue
+    if (isInternalSystemUserMessage(msg)) continue
+    const msgMs = typeof msg.at === 'string' ? Date.parse(msg.at) : Number.NaN
+    if (Number.isFinite(msgMs) && msgMs > afterMs) return true
+  }
+  return false
+}
+
+/** 持久化检查指定对话磁盘状态中是否存在晚于 `afterIso` 的真实用户消息。 */
+export async function hasChatRealUserMessageAfter(
+  brokerRoot: string,
+  chatId: string,
+  afterIso: string | undefined,
+): Promise<boolean> {
+  if (afterIso === undefined) return false
+  const afterMs = Date.parse(afterIso)
+  if (!Number.isFinite(afterMs)) return false
+  const meta = await readChatMeta(brokerRoot, chatId).catch(() => null)
+  if (meta === null) return false
+  const loaded = await loadChatState(brokerRoot, meta).catch(() => null)
+  if (loaded === null) return false
+  return hasRealUserMessageAfter(loaded.state.messages, afterMs)
 }
 
 async function hasUnappliedCopyWorkspaceChanges(brokerRoot: string, meta: ChatMeta): Promise<boolean> {
@@ -312,9 +447,9 @@ async function hasUnappliedCopyWorkspaceChanges(brokerRoot: string, meta: ChatMe
 }
 
 /**
- * 门禁辅助：判定非 Worktree 任务是否为「已绑定全量完结 Mission 的监护 Plan Task」，
+ * 门禁辅助：判定非 Worktree 任务是否为「已绑定合格完结 Mission 的监护 Plan Task」，
  * 供 `evaluateEventArchiveNonWorktreeGate` 放行 0-Token 联动归档（绕过 `manual` 锁与交互型 `plan` 拦截）。
- * 纯交互未孵化 Mission、或孵化 Mission 被取消/含 `skipped`/未全量完结的 Plan Task 一律返回 `false`。
+ * 纯交互未孵化 Mission、或孵化 Mission 被取消/未通过自动回收资格判定的 Plan Task 一律返回 `false`。
  */
 export async function isCompletedMissionOwnerPlan(
   brokerRoot: string,
@@ -327,8 +462,7 @@ export async function isCompletedMissionOwnerPlan(
   if (missionId === undefined || missionId.length === 0) return false
   const ledger = await readMissionLedger(brokerRoot, missionId).catch(() => null)
   if (ledger === null || ledger.ownerPlanChatId !== meta.chatId) return false
-  if (ledger.verificationPolicy?.mode === 'skip') return false
-  if (!isFullyCompletedMissionLedger(ledger)) return false
+  if (!evaluateMissionAutoRecycleEligibility(ledger).eligible) return false
   if (await hasUnappliedCopyWorkspaceChanges(brokerRoot, meta)) return false
   return true
 }
@@ -342,6 +476,7 @@ export type OwnerPlanAutoArchiveSkipReason =
   | 'has_active_subtasks'
   | 'has_active_triggers'
   | 'unapplied_copy_changes'
+  | 'user_activity_after_completion'
 
 export interface OwnerPlanAutoArchiveEligibility {
   eligible: boolean
@@ -350,16 +485,17 @@ export interface OwnerPlanAutoArchiveEligibility {
 }
 
 /**
- * 全量完结 Mission 自动归档后，复核其绑定监护 Plan Task 的联动安全归档资格与全部守卫：
+ * 合格完结 Mission 归档后，复核其绑定监护 Plan Task 的联动安全归档资格与全部守卫：
  * - 仍绑定当前 `missionChatId`（`managedMissionId === missionChatId`）；
  * - 非运行中、处于 `idle`、无运行中子 agent/后台任务、无未决提问/审批（`questions`/`pending` 为空）；
- * - 无未归档独立 `subtasks`、无活跃 `TaskTrigger`、且无未回写 copy 改动；
- * - 显式绕过 `recyclePolicy === 'manual'` 锁与 `planFiles` 拦截（其方案已通过 Mission 100% 合并落地）。
+ * - 无结案后真实用户消息（持久化防重启误归档）、无未归档独立 `subtasks`、无活跃 `TaskTrigger`、且无未回写 copy 改动；
+ * - 显式绕过 `recyclePolicy === 'manual'` 锁与 `planFiles` 拦截（其方案已通过 Mission 落地并过门禁）。
  */
 export async function evaluateOwnerPlanAutoArchiveEligibility(input: {
   brokerRoot: string
   planChatId: string
   missionChatId: string
+  missionCompletedAt?: string
   isTaskActivelyRunning?: (chatId: string) => Promise<boolean>
   hasActiveTriggers?: (chatId: string) => boolean | Promise<boolean>
   allMetas?: readonly ChatMeta[]
@@ -391,6 +527,12 @@ export async function evaluateOwnerPlanAutoArchiveEligibility(input: {
   }
   if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0) {
     return { eligible: false, reason: 'pending_decision' }
+  }
+  if (input.missionCompletedAt !== undefined) {
+    const completedAtMs = Date.parse(input.missionCompletedAt)
+    if (hasRealUserMessageAfter(loaded.state.messages, completedAtMs)) {
+      return { eligible: false, reason: 'user_activity_after_completion' }
+    }
   }
   if (meta.subtasks?.some(edge => edge.snapshot?.archived !== true) === true) {
     return { eligible: false, reason: 'has_active_subtasks' }
