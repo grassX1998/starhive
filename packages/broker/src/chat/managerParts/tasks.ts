@@ -436,8 +436,9 @@ export function createTaskOpHandlers(
               : deriveDefaultRecyclePolicy(effectiveIntent)),
         }
         await ensureChatDir(root, chatId)
-        if (resolvedMode === 'inplace' && !effectiveReadonly) {
-          await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
+        if (resolvedMode === 'inplace' && !effectiveReadonly && vcsKind === 'non-git') {
+          const scanOpts = { ...(ctx.home !== undefined ? { homeDir: ctx.home } : {}), ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}) }
+          await captureNonGitBaseline(root, chatId, projectPath, scanOpts).catch(err => {
             logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)
           })
         } else if (resolvedMode === 'copy' && copyManifestToSave !== null) {

@@ -10,6 +10,12 @@ import {
   type TaskRollbackResponse,
 } from '@starhive/protocol'
 
+import {
+  NON_GIT_IGNORED_DIRS,
+  createDirectoryScanFilter,
+  isHomeOrFilesystemRoot,
+  type DirectoryScanOptions,
+} from '../../shared/dirScanFilter.js'
 import { chatStateDir } from '../socket-path.js'
 import {
   ARCHIVED_BACKUP_TTL_MS,
@@ -42,10 +48,7 @@ export function canSkipHashByMtime(cur: { size: number; mtimeMs: number }, base:
   return base.mtimeMs !== undefined && Number.isFinite(baselineTimeMs) && cur.size === base.size && cur.mtimeMs === base.mtimeMs && base.mtimeMs <= baselineTimeMs - RACY_MTIME_WINDOW_MS
 }
 
-export const NON_GIT_IGNORED_DIRS = new Set([
-  '.git', '.svn', '.hg', 'node_modules', '.venv', 'venv', '__pycache__',
-  '.next', '.nuxt', 'dist', 'build', 'target', '.cache', '.turbo', '.parcel-cache',
-])
+export { NON_GIT_IGNORED_DIRS }
 
 export interface DirManifestEntry {
   size: number
@@ -126,26 +129,13 @@ function globPatternToRegex(pattern: string): RegExp {
     const ch = pattern[i]!
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        if (pattern[i + 2] === '/') {
-          out += '(?:.*/)?'
-          i += 2
-        } else {
-          out += '.*'
-          i += 1
-        }
-      } else {
-        out += '[^/]*'
-      }
-    } else if (ch === '?') {
-      out += '[^/]'
-    } else if ('\\^$.|+()[]{}'.includes(ch)) {
-      out += `\\${ch}`
-    } else {
-      out += ch
-    }
+        if (pattern[i + 2] === '/') { out += '(?:.*/)?'; i += 2 } else { out += '.*'; i += 1 }
+      } else { out += '[^/]*' }
+    } else if (ch === '?') { out += '[^/]' }
+    else if ('\\^$.|+()[]{}'.includes(ch)) { out += `\\${ch}` }
+    else { out += ch }
   }
-  out += '$'
-  return new RegExp(out)
+  return new RegExp(`${out}$`)
 }
 
 function parseStarhiveIgnore(raw: string): IgnoreRule[] {
@@ -154,15 +144,9 @@ function parseStarhiveIgnore(raw: string): IgnoreRule[] {
     const trimmed = rawLine.trim()
     if (trimmed.length === 0 || trimmed.startsWith('#')) continue
     const dirOnly = trimmed.endsWith('/')
-    const withoutTrail = dirOnly ? trimmed.replace(/\/+$/, '') : trimmed
-    const normalized = withoutTrail.replace(/^\/+/, '')
+    const normalized = (dirOnly ? trimmed.replace(/\/+$/, '') : trimmed).replace(/^\/+/, '')
     if (normalized.length === 0) continue
-    const matchPath = normalized.includes('/')
-    rules.push({
-      regex: globPatternToRegex(normalized),
-      dirOnly,
-      matchPath,
-    })
+    rules.push({ regex: globPatternToRegex(normalized), dirOnly, matchPath: normalized.includes('/') })
   }
   return rules
 }
@@ -197,19 +181,24 @@ export interface ScannedDirEntry {
   mtimeMs: number
 }
 
-/** 扫描目录（跳过软链、常见巨型忽略目录与 `.starhiveignore` 规则），超过 maxFiles 返回 truncated=true。 */
+/** 扫描目录（跳过软链、受保护/忽略目录与 `.starhiveignore` 规则）；主目录/系统根默认浅层保护。 */
 export async function scanNonGitDirectory(
   rootDir: string,
   maxFiles: number = MANIFEST_MAX_FILES,
+  options: DirectoryScanOptions = {},
 ): Promise<{ entries: ScannedDirEntry[]; truncated: boolean }> {
   const resolvedRoot = resolve(rootDir)
   const ignoreRules = await loadStarhiveIgnoreRules(resolvedRoot)
+  const isHomeOrRoot = isHomeOrFilesystemRoot(resolvedRoot, options)
+  const maxDepth = options.maxDepth ?? (isHomeOrRoot ? 1 : Infinity)
+  const skipHidden = options.skipHidden ?? (options.maxDepth === undefined && isHomeOrRoot)
+  const dirFilter = createDirectoryScanFilter({ ...options, scanRoot: resolvedRoot })
   const entries: ScannedDirEntry[] = []
   let truncated = false
-  const stack: string[] = [resolvedRoot]
+  const stack: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }]
 
   while (stack.length > 0) {
-    const dir = stack.pop()!
+    const { dir, depth } = stack.pop()!
     let items
     try {
       items = await readdir(dir, { withFileTypes: true })
@@ -219,14 +208,15 @@ export async function scanNonGitDirectory(
     items.sort((a, b) => a.name.localeCompare(b.name))
     for (const item of items) {
       if (item.isSymbolicLink()) continue
+      if (skipHidden && item.name.startsWith('.')) continue
       const abs = join(dir, item.name)
       const relPath = toPosixRel(resolvedRoot, abs)
       if (item.isDirectory()) {
-        if (NON_GIT_IGNORED_DIRS.has(item.name)) continue
+        if (depth + 1 >= maxDepth || dirFilter.shouldSkipDir(abs, item.name)) continue
         if (ignoreRules.length > 0 && matchesIgnoreRules(ignoreRules, relPath, item.name, true)) {
           continue
         }
-        stack.push(abs)
+        stack.push({ dir: abs, depth: depth + 1 })
       } else if (item.isFile()) {
         if (ignoreRules.length > 0 && matchesIgnoreRules(ignoreRules, relPath, item.name, false)) {
           continue
@@ -238,12 +228,7 @@ export async function scanNonGitDirectory(
         try {
           const st = await lstat(abs)
           if (st.isSymbolicLink() || !st.isFile()) continue
-          entries.push({
-            relPath,
-            absPath: abs,
-            size: st.size,
-            mtimeMs: Math.trunc(st.mtimeMs),
-          })
+          entries.push({ relPath, absPath: abs, size: st.size, mtimeMs: Math.trunc(st.mtimeMs) })
         } catch {
           // ignore transient unreadable file
         }
@@ -254,8 +239,11 @@ export async function scanNonGitDirectory(
 }
 
 /** 计算非 Git 目录的确定性文件指纹（供 Phase 2 Cron 变更门禁使用）。 */
-export async function computeDirFingerprint(projectPath: string): Promise<string | null> {
-  const { entries } = await scanNonGitDirectory(projectPath, MANIFEST_MAX_FILES)
+export async function computeDirFingerprint(
+  projectPath: string,
+  options: DirectoryScanOptions = {},
+): Promise<string | null> {
+  const { entries } = await scanNonGitDirectory(projectPath, MANIFEST_MAX_FILES, options)
   const hash = createHash('sha256')
   for (const e of entries) {
     hash.update(`${e.relPath}\0${e.size}\0${e.mtimeMs}\n`)
@@ -271,42 +259,50 @@ export async function captureNonGitBaseline(
   root: string,
   chatId: string,
   projectPath: string,
+  options: DirectoryScanOptions = {},
 ): Promise<DirManifestFile> {
   const resolvedProject = resolve(projectPath)
-  const { entries, truncated } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
   const files: Record<string, DirManifestEntry> = {}
   let backupBytes = 0
   let backupLimitExceeded = false
-  const writtenShas = new Set<string>()
+  let skipped = isHomeOrFilesystemRoot(resolvedProject, options)
 
-  if (!truncated) {
-    await mkdir(backupsDir(root, chatId), { recursive: true })
-    // 优先为较小的文本/代码文件保留备份预算
-    const sortedForBackup = [...entries].sort((a, b) => a.size - b.size)
-    for (const item of sortedForBackup) {
-      const entry: DirManifestEntry = { size: item.size, mtimeMs: item.mtimeMs }
-      try {
-        const hash = await sha256File(item.absPath)
-        entry.sha256 = hash
-        if (item.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
-          const buf = await readFile(item.absPath)
-          if (!looksBinary(buf)) {
-            if (writtenShas.has(hash)) {
-              entry.backedUp = true
-            } else if (backupBytes + buf.length <= BACKUP_MAX_TOTAL_BYTES) {
-              await writeFile(backupBlobPath(root, chatId, hash), buf)
-              writtenShas.add(hash)
-              backupBytes += buf.length
-              entry.backedUp = true
-            } else {
-              backupLimitExceeded = true
+  if (!skipped) {
+    const scanOpts: DirectoryScanOptions = {
+      ...options,
+      deniedRoots: [resolve(root, 'state'), ...(options.deniedRoots ?? [])],
+    }
+    const { entries, truncated } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES, scanOpts)
+    skipped = truncated
+    const writtenShas = new Set<string>()
+    if (!truncated) {
+      await mkdir(backupsDir(root, chatId), { recursive: true })
+      const sortedForBackup = [...entries].sort((a, b) => a.size - b.size)
+      for (const item of sortedForBackup) {
+        const entry: DirManifestEntry = { size: item.size, mtimeMs: item.mtimeMs }
+        try {
+          const hash = await sha256File(item.absPath)
+          entry.sha256 = hash
+          if (item.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
+            const buf = await readFile(item.absPath)
+            if (!looksBinary(buf)) {
+              if (writtenShas.has(hash)) {
+                entry.backedUp = true
+              } else if (backupBytes + buf.length <= BACKUP_MAX_TOTAL_BYTES) {
+                await writeFile(backupBlobPath(root, chatId, hash), buf)
+                writtenShas.add(hash)
+                backupBytes += buf.length
+                entry.backedUp = true
+              } else {
+                backupLimitExceeded = true
+              }
             }
           }
+        } catch {
+          // ignore unreadable file
         }
-      } catch {
-        // ignore unreadable file
+        files[item.relPath] = entry
       }
-      files[item.relPath] = entry
     }
   }
 
@@ -314,7 +310,7 @@ export async function captureNonGitBaseline(
     version: 1,
     projectPath: resolvedProject,
     capturedAt: new Date().toISOString(),
-    skipped: truncated,
+    skipped,
     backupBytes,
     backupLimitExceeded,
     files,
@@ -429,7 +425,9 @@ export async function computeInplaceNonGitDiff(
   let scanTruncated = false
   if (manifest !== null && !manifest.skipped) {
     const resolvedProject = resolve(projectPath)
-    const scanned = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
+    const scanned = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES, {
+      deniedRoots: [resolve(root, 'state')],
+    })
     scanTruncated = scanned.truncated
     const currentMap = new Map(scanned.entries.map(e => [e.relPath, e]))
     const baselineTimeMs = Date.parse(manifest.capturedAt)
@@ -449,14 +447,7 @@ export async function computeInplaceNonGitDiff(
           }
         }
         seenPaths.add(relPath)
-        files.push({
-          path: relPath,
-          status: 'added',
-          added,
-          removed: 0,
-          hasBackup: true,
-          source: 'manifest',
-        })
+        files.push({ path: relPath, status: 'added', added, removed: 0, hasBackup: true, source: 'manifest' })
         if (patch.length > 0) patches.push(patch)
         totalAdded += added
         continue
@@ -487,14 +478,7 @@ export async function computeInplaceNonGitDiff(
         }
       }
       seenPaths.add(relPath)
-      files.push({
-        path: relPath,
-        status: 'modified',
-        added,
-        removed,
-        hasBackup,
-        source: 'manifest',
-      })
+      files.push({ path: relPath, status: 'modified', added, removed, hasBackup, source: 'manifest' })
       if (patch.length > 0) patches.push(patch)
       totalAdded += added
       totalRemoved += removed
@@ -516,14 +500,7 @@ export async function computeInplaceNonGitDiff(
           }
         }
         seenPaths.add(relPath)
-        files.push({
-          path: relPath,
-          status: 'deleted',
-          added: 0,
-          removed,
-          hasBackup,
-          source: 'manifest',
-        })
+        files.push({ path: relPath, status: 'deleted', added: 0, removed, hasBackup, source: 'manifest' })
         if (patch.length > 0) patches.push(patch)
         totalRemoved += removed
       }

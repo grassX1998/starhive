@@ -25,7 +25,7 @@ import {
 import { createChatHostPool } from './managerParts/hostPool.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
-import { pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
+import { pruneEmptyChatDirs, pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
 import { buildChatActivitySnapshot, createStallWatchdog } from './managerParts/stallWatchdog.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
@@ -300,6 +300,13 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
     void pruneExpiredArchivedBackups(root, nowMs).catch(error => {
       logger.warn(`expired archived backups prune failed: ${(error as Error).message}`)
+    })
+    void pruneEmptyChatDirs(root, {
+      nowMs,
+      isActiveChat: chatId =>
+        runtimes.has(chatId) || knownTurnStates.get(chatId) === 'running',
+    }).catch(error => {
+      logger.warn(`empty chat dirs prune failed: ${(error as Error).message}`)
     })
   }
 

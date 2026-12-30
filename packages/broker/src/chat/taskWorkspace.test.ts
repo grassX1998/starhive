@@ -1558,4 +1558,35 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
     }
   })
+
+  it('skips non-git baseline capture for git inplace writable tasks on create and reopen', async () => {
+    const base = await makeDir('sh-git-inplace-no-manifest-')
+    const repo = await makeDir('sh-git-inplace-repo-')
+    const wtDir = join(base, 'worktrees')
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'app.txt'), 'hello\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+
+    const h = createHarness(base, wtDir)
+    try {
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-git-inplace-no-manifest',
+        projectPath: repo,
+        engine: 'agy',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(created.workspace?.mode).toBe('inplace')
+      expect(created.workspace?.vcsKind).toBe('git-local')
+      const manifestFile = join(base, 'state', 'chats', created.chatId, 'manifest.json')
+      await expect(lstat(manifestFile)).rejects.toMatchObject({ code: 'ENOENT' })
+
+      await h.chat.dispatch('task.archive', { chatId: created.chatId, force: true, clientProto: 3 })
+      await h.chat.dispatch('task.reopen', { chatId: created.chatId, clientProto: 3 })
+      await expect(lstat(manifestFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
