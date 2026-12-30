@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { addTrustKey } from './trust.js'
 import { createUpdater, UpdateInProgressError } from './updater.js'
+import { DEFAULT_EXIT_CLEANUP_TIMEOUT_MS, notifyLauncherExiting, runBoundedCleanup } from './updaterTxnRecovery.js'
 
 const dirs: string[] = []
 
@@ -546,5 +547,163 @@ describe('updater watchdog abort & switching window guard', () => {
     expect(exitCodes).toEqual([75])
     expect(failedEvents).toEqual([])
     expect(updater.isUpdating()).toBe(false)
+  })
+})
+
+describe('updater exit notification & bounded cleanup', () => {
+  function stubProcessIpc(): { sent: unknown[]; restore: () => void } {
+    const origSend = process.send
+    const origConnected = Object.getOwnPropertyDescriptor(process, 'connected')
+    const origGen = process.env.STARHIVE_LAUNCH_GEN
+    const sent: unknown[] = []
+    Object.defineProperty(process, 'connected', { value: true, configurable: true })
+    process.send = ((msg: unknown) => {
+      sent.push(msg)
+      return true
+    }) as typeof process.send
+    process.env.STARHIVE_LAUNCH_GEN = '11'
+    return {
+      sent,
+      restore: () => {
+        if (origSend === undefined) Reflect.deleteProperty(process, 'send')
+        else process.send = origSend
+        if (origConnected !== undefined) Object.defineProperty(process, 'connected', origConnected)
+        else Reflect.deleteProperty(process, 'connected')
+        if (origGen === undefined) delete process.env.STARHIVE_LAUNCH_GEN
+        else process.env.STARHIVE_LAUNCH_GEN = origGen
+      },
+    }
+  }
+
+  it('sends notifyExiting(gen, 75, updateId) after switchCurrent and bounds hung beforeExit to 3s with warn log', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-exit-notify-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const ipc = stubProcessIpc()
+
+    const warns: string[] = []
+    const logger = { debug: () => undefined, info: () => undefined, warn: (m: string) => warns.push(m), error: () => undefined }
+    const exitCodes: number[] = []
+    let beforeExitEnteredResolve!: () => void
+    const beforeExitEntered = new Promise<void>(resolve => { beforeExitEnteredResolve = resolve })
+    let exitedResolve!: () => void
+    const exitedDone = new Promise<void>(resolve => { exitedResolve = resolve })
+
+    try {
+      const updater = createUpdater({
+        root,
+        gatewayUrl: '',
+        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+        platform: fixture.platform,
+        timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 10 },
+        logger,
+        send: { progress: () => undefined, failed: () => undefined },
+        exec: { activeCount: () => 0, killAll: () => undefined },
+        terminal: { closeAll: () => undefined },
+        beforeExit: () => new Promise<void>(() => { beforeExitEnteredResolve() }),
+        fetchImpl: async url => {
+          const u = String(url)
+          if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+          if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+          return new Response(fixture.tgzBytes)
+        },
+        exit: code => {
+          exitCodes.push(code)
+          exitedResolve()
+        },
+      })
+
+      updater.startDirect({
+        updateId: 'upd-notify-75',
+        version: '2.0.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.manifest.json',
+        sigUrl: 'https://example.invalid/a.manifest.sig',
+      })
+
+      await vi.waitFor(() => {
+        expect(ipc.sent).toEqual([{ type: 'exiting', gen: 11, code: 75, txnId: 'upd-notify-75' }])
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      await beforeExitEntered
+      // 3s 超时前尚未调用 exit(75)
+      await vi.advanceTimersByTimeAsync(DEFAULT_EXIT_CLEANUP_TIMEOUT_MS - 100)
+      expect(exitCodes).toEqual([])
+      // 达到 3s 超时后脱出并打 warn 日志
+      await vi.advanceTimersByTimeAsync(100)
+      await exitedDone
+
+      expect(exitCodes).toEqual([75])
+      expect(warns.some(w => w.includes('beforeExit') && w.includes('3000ms'))).toBe(true)
+    } finally {
+      ipc.restore()
+    }
+  })
+
+  it('sends notifyExiting(gen, 1, updateId) when failing after irreversible hostAgent drain', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-exit-notify-1-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+    const ipc = stubProcessIpc()
+    let exitedResolve!: () => void
+    const exitedDone = new Promise<void>(resolve => { exitedResolve = resolve })
+    const exitCodes: number[] = []
+
+    try {
+      const updater = createUpdater({
+        root,
+        gatewayUrl: '',
+        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+        platform: fixture.platform,
+        timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 5 },
+        send: { progress: () => undefined, failed: () => undefined },
+        exec: { activeCount: () => 0, killAll: () => undefined },
+        hostAgent: { activeCount: () => 0, drainAndFreeze: async () => undefined },
+        terminal: { closeAll: () => { throw new Error('boom after drain') } },
+        fetchImpl: async url => {
+          const u = String(url)
+          if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+          if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+          return new Response(fixture.tgzBytes)
+        },
+        exit: code => {
+          exitCodes.push(code)
+          exitedResolve()
+        },
+      })
+
+      updater.startDirect({
+        updateId: 'upd-notify-1',
+        version: '2.0.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.manifest.json',
+        sigUrl: 'https://example.invalid/a.manifest.sig',
+      })
+
+      await exitedDone
+      expect(exitCodes).toEqual([1])
+      expect(ipc.sent).toEqual([{ type: 'exiting', gen: 11, code: 1, txnId: 'upd-notify-1' }])
+    } finally {
+      ipc.restore()
+    }
+  })
+
+  it('runBoundedCleanup logs warn and resolves on 3s hang (cleanupDownloads) and notifyLauncherExiting skips without gen', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const warns: string[] = []
+    const logger = { debug: () => undefined, info: () => undefined, warn: (m: string) => warns.push(m), error: () => undefined }
+
+    const pending = runBoundedCleanup(
+      'cleanupDownloads(upd-hang)',
+      () => new Promise<void>(() => undefined),
+      DEFAULT_EXIT_CLEANUP_TIMEOUT_MS,
+      logger,
+    )
+    await vi.advanceTimersByTimeAsync(DEFAULT_EXIT_CLEANUP_TIMEOUT_MS)
+    expect(await pending).toBe(false)
+    expect(warns.some(w => w.includes('cleanupDownloads(upd-hang)') && w.includes('3000ms'))).toBe(true)
+
+    expect(notifyLauncherExiting(75, 'upd-no-gen', {})).toBe(false)
   })
 })

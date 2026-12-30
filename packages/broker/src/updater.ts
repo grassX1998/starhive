@@ -34,14 +34,10 @@ import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import {
-  DEFAULT_STALE_PREPARED_TXN_MS,
-  downloadDirectWithFetchImpl,
-  downloadGatewayWithFetchImpl,
-  parseCurrentLaunchGen,
-  raceWithAbort,
-  reclaimStalePreparedTxn,
-  redactDirectDownloadError,
-  sleepWithSignal,
+  DEFAULT_EXIT_CLEANUP_TIMEOUT_MS, DEFAULT_STALE_PREPARED_TXN_MS,
+  downloadDirectWithFetchImpl, downloadGatewayWithFetchImpl, notifyLauncherExiting,
+  parseCurrentLaunchGen, raceWithAbort, reclaimStalePreparedTxn,
+  redactDirectDownloadError, runBoundedCleanup, sleepWithSignal,
 } from './updaterTxnRecovery.js'
 import { brokerArtifactUrls } from './url.js'
 
@@ -235,11 +231,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }
 
   async function cleanupDownloads(state: UpdateState): Promise<void> {
-    try {
-      await rm(downloadsDir(state.updateId), { recursive: true, force: true })
-    } catch (error) {
-      logger.warn(`failed to clean downloads for ${state.updateId}: ${describeError(error)}`)
-    }
+    await runBoundedCleanup(
+      `cleanupDownloads(${state.updateId})`,
+      () => rm(downloadsDir(state.updateId), { recursive: true, force: true }),
+      DEFAULT_EXIT_CLEANUP_TIMEOUT_MS,
+      logger,
+    )
   }
 
   /** 失败回退：事务停在 prepared 且 current 未切向目标时删除事务文件，避免误报成功或回滚。 */
@@ -261,10 +258,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
 
   async function runBeforeExit(): Promise<void> {
     if (options.beforeExit === undefined) return
-    await Promise.race([
-      options.beforeExit().catch(error => { logger.warn(`beforeExit cleanup failed: ${describeError(error)}`) }),
-      sleep(3_000),
-    ])
+    await runBoundedCleanup('beforeExit', options.beforeExit, DEFAULT_EXIT_CLEANUP_TIMEOUT_MS, logger)
   }
 
   async function fail(state: UpdateState, phase: UpdatePhase, detail: string): Promise<void> {
@@ -280,6 +274,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       logger.warn(`failed to send update.failed: ${describeError(error)}`)
     }
     if (state.hostAgentDrained) {
+      notifyLauncherExiting(1, state.updateId)
       await sleep(timeouts.flushMs)
       await runBeforeExit()
       logger.warn(`update ${state.updateId} failed after irreversible hostAgent drain; exiting 1 for launcher restart`)
@@ -585,6 +580,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
         root: options.root, from: state.from, to: state.to, txnId: state.updateId,
         meta: { updateId: state.updateId, version: state.version },
       })
+      notifyLauncherExiting(75, state.updateId)
       progress(state, 'switching')
       await sleep(timeouts.flushMs)
       await cleanupDownloads(state)
