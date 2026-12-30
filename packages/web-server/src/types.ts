@@ -247,7 +247,11 @@ export interface ZeroHubWebController {
   syncGitHubReleases?(req?: GitHubSyncRequest): Promise<GitHubSyncResponse>
   setAutoUpdate?(target: string, enabled: boolean): Promise<AutoUpdatePolicyState>
   listUpdates?(query?: { target?: string; status?: string; limit?: number }): UpdateRecord[]
-  createDirectUpdate?(target: string, version: string): Promise<{ update: UpdateRecord }>
+  createDirectUpdate?(
+    target: string,
+    version: string,
+    options?: { allowDowngrade?: boolean },
+  ): Promise<{ update: UpdateRecord }>
 
   listBots?(): BotListResponse
   getBot?(botId: string): BotDefinition | undefined

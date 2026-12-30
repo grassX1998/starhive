@@ -455,7 +455,11 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       if (method === 'POST' && controller.createDirectUpdate !== undefined) {
         assertCanWrite(principal, workspaceInfo, '触发设备热更新')
         const body = parsePayload(createUpdateRequestSchema, await readJsonBody(req))
-        const result = await controller.createDirectUpdate(body.target, body.version)
+        const result = await controller.createDirectUpdate(
+          body.target,
+          body.version,
+          ...(body.allowDowngrade !== undefined ? [{ allowDowngrade: body.allowDowngrade }] : []),
+        )
         sendJson(req, res, 200, updateResponseSchema.parse(result))
         return true
       }

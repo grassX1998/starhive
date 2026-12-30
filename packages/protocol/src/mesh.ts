@@ -417,6 +417,8 @@ export const brokerDirectUpdateBodySchema = z
     manifestUrl: httpUrlSchema,
     sigUrl: httpUrlSchema,
     proxyUrl: proxyUrlSchema.optional(),
+    allowDowngrade: z.boolean().optional(),
+    expectedFromVersion: nonEmptyStringSchema.optional(),
   })
   .strict()
 

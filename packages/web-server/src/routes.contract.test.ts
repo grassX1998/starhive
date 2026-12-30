@@ -115,6 +115,7 @@ describe('web-server REST 路由契约测试', () => {
   let baseUrl: string
   let device: DeviceSummary
   let routerRequestSpy: ReturnType<typeof vi.fn>
+  let createDirectUpdateSpy: ReturnType<typeof vi.fn>
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'starhive-routes-contract-'))
@@ -424,17 +425,16 @@ describe('web-server REST 路由契约测试', () => {
       }),
       setAutoUpdate: async () => ({ gateway: false, devices: {} }),
       listUpdates: () => [],
-      createDirectUpdate: async (target, version) => ({
+      createDirectUpdate: (createDirectUpdateSpy = vi.fn(async (target: string, version: string) => ({
         update: {
           updateId: 'upd-1',
           target,
           from: '0.35.0',
           to: version,
-          status: 'pending',
+          status: 'pending' as const,
           createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
         },
-      }),
+      }))),
     }
 
     const uiHub = new MeshUiHub({
@@ -582,5 +582,19 @@ describe('web-server REST 路由契约测试', () => {
     const autoRun = await reqJson('POST', '/api/agent-config/engines/auto-update/run', {})
     expect(autoRun.status).toBe(200)
     expect(Array.isArray(autoRun.json.items)).toBe(true)
+
+    // 13. POST /api/updates 透传可选 allowDowngrade（常规升级不传，显式回滚透传）
+    createDirectUpdateSpy.mockClear()
+    const updNormal = await reqJson('POST', '/api/updates', { target: 'dev-1', version: '0.36.0' })
+    expect(updNormal.status).toBe(200)
+    expect(createDirectUpdateSpy).toHaveBeenLastCalledWith('dev-1', '0.36.0')
+
+    const updRollback = await reqJson('POST', '/api/updates', {
+      target: 'dev-1',
+      version: '0.34.0',
+      allowDowngrade: true,
+    })
+    expect(updRollback.status).toBe(200)
+    expect(createDirectUpdateSpy).toHaveBeenLastCalledWith('dev-1', '0.34.0', { allowDowngrade: true })
   })
 })

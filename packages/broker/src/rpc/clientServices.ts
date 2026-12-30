@@ -34,6 +34,7 @@ import {
   createMeshClusterTransport,
   type MeshSubtaskPeerPool,
 } from '../mesh/subtaskTransport.js'
+import { AutoUpdateGuardStore } from '../releases/autoUpdateState.js'
 import { createCodeReviewService, type CodeReviewService } from '../scm/codeReview.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
 import { createAutopilotClientMessageId, createDeliveryAutopilot, isChatDiskStateIdle, type DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
@@ -239,20 +240,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     root === null
       ? null
       : createUpdater({
-          root,
-          gatewayUrl,
-          credentials,
-          ...(platform !== undefined ? { platform } : {}),
-          ...(ca !== null ? { ca } : {}),
-          ...(params.getDirectReleaseToken !== undefined
-            ? { getDirectReleaseToken: params.getDirectReleaseToken }
-            : {}),
-          ...(params.getDirectReleaseApiBaseUrl !== undefined
-            ? { getDirectReleaseApiBaseUrl: params.getDirectReleaseApiBaseUrl }
-            : {}),
-          ...(params.getDirectReleaseFallbackProxyUrls !== undefined
-            ? { getDirectReleaseFallbackProxyUrls: params.getDirectReleaseFallbackProxyUrls }
-            : {}),
+          root, gatewayUrl, credentials, currentVersion: version, switchGuard: new AutoUpdateGuardStore({ root }),
+          ...(platform !== undefined ? { platform } : {}), ...(ca !== null ? { ca } : {}),
+          ...(params.getDirectReleaseToken !== undefined ? { getDirectReleaseToken: params.getDirectReleaseToken } : {}),
+          ...(params.getDirectReleaseApiBaseUrl !== undefined ? { getDirectReleaseApiBaseUrl: params.getDirectReleaseApiBaseUrl } : {}),
+          ...(params.getDirectReleaseFallbackProxyUrls !== undefined ? { getDirectReleaseFallbackProxyUrls: params.getDirectReleaseFallbackProxyUrls } : {}),
           send: {
             progress: body => {
               params.sendEvent('update.progress', body)

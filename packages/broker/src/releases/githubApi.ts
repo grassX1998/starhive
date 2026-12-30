@@ -5,6 +5,7 @@ import {
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_RELEASE_REPO,
   DEFAULT_RELEASE_POLL_INTERVAL_MS,
+  isStrictlyNewerSemver,
   normalizePlatform,
   type ArtifactKind,
   type BrokerDirectUpdateBody,
@@ -115,21 +116,8 @@ export function loadCachedReleasesFile(cachePath: string): CachedReleasesFile {
   }
 }
 
-function parseSemverCore(ver: string): [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(ver.trim())
-  if (m === null) return null
-  return [Number(m[1]), Number(m[2]), Number(m[3])]
-}
-
 export function isNewerVersion(candidate: string, current: string): boolean {
-  if (candidate === current) return false
-  const a = parseSemverCore(candidate)
-  const b = parseSemverCore(current)
-  if (a === null || b === null) return candidate > current
-  for (let i = 0; i < 3; i += 1) {
-    if (a[i]! !== b[i]!) return a[i]! > b[i]!
-  }
-  return false
+  return isStrictlyNewerSemver(candidate, current)
 }
 
 export function parseReleaseAssets(rawAssets: unknown): CachedAssetTriplet[] {

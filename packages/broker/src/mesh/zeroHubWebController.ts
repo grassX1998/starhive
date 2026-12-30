@@ -1,4 +1,4 @@
-import type { PairingEndpoint, PairingTailnetBootstrap, UpdateRecord } from '@starhive/protocol'
+import { compareSemverStrict, type PairingEndpoint, type PairingTailnetBootstrap, type UpdateRecord } from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -12,6 +12,7 @@ import type { EngineRegistryService } from '../engines/registry.js'
 import type { Logger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { UPDATE_GUARD_REASON_PREFIXES } from '../updaterGuard.js'
 import {
   applyDevicePushEndpointDelete,
   applyDevicePushEndpointUpdate,
@@ -371,7 +372,7 @@ export function createZeroHubWebController(
           },
           setAutoUpdate: (target, enabled) => directReleases.setAutoUpdate(target, enabled),
           listUpdates: query => directReleases.listUpdates(query),
-          createDirectUpdate: async (target, version): Promise<{ update: UpdateRecord }> => {
+          createDirectUpdate: async (target, version, options): Promise<{ update: UpdateRecord }> => {
             if (!workspace.isTrusted) {
               throw new BrokerRequestError(
                 'UNAUTHORIZED',
@@ -402,10 +403,33 @@ export function createZeroHubWebController(
                 `未找到适用于 ${summary.os}/${summary.arch} 的版本 ${version} 签名制品，请先点击「检查更新」`,
               )
             }
+            const allowDowngrade = options?.allowDowngrade === true
+            const cmp = compareSemverStrict(resolved.version, summary.version)
+            if (cmp === 0) {
+              throw new BrokerRequestError(
+                'CONFLICT',
+                `${UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION}: 设备 ${summary.hostname} 当前已运行目标版本 ${resolved.version}`,
+              )
+            }
+            if (cmp === null) {
+              throw new BrokerRequestError(
+                'BAD_REQUEST',
+                `${UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED}: 无法按 SemVer 2.0.0 校验版本变更 ${summary.version} -> ${resolved.version}`,
+              )
+            }
+            if (cmp < 0 && !allowDowngrade) {
+              throw new BrokerRequestError(
+                'BAD_REQUEST',
+                `${UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED}: 默认拒绝将设备 ${summary.hostname} 从 ${summary.version} 降级至 ${resolved.version}（如需回滚请显式传 allowDowngrade: true）`,
+              )
+            }
             for (const expired of directReleases.reapStaleUpdates()) {
               uiHub.updateStatus(expired)
             }
-            directReleases.clearSkippedVersion(target, resolved.version)
+            directReleases.clearSkippedVersion(target, allowDowngrade ? undefined : resolved.version)
+            if (target === workspace.deviceId || target === router.selfDeviceId) {
+              directReleases.resetSwitchCircuit()
+            }
             const record = directReleases.recordUpdate({
               target,
               from: summary.version,
@@ -416,6 +440,7 @@ export function createZeroHubWebController(
               await router.request(target, 'broker.directUpdate', {
                 updateId: record.updateId,
                 ...resolved,
+                ...(allowDowngrade ? { allowDowngrade: true } : {}),
               })
             } catch (error) {
               const failed = directReleases.updateRecordStatus(
