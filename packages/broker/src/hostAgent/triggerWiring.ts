@@ -235,7 +235,7 @@ async function executePromoteTaskAction(
     detail = await backend.getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`目标任务 ${chatId} 不存在或无法读取，取消自动晋升：${msg}`)
+    throw new Error(`目标任务 ${chatId} 不存在或无法读取，取消自动晋升：${msg}`, { cause: err })
   }
   if (detail.archived === true || detail.closedAt !== undefined) {
     throw new Error(`目标任务 ${chatId} 已归档或已关闭，无法自动晋升`)
@@ -407,6 +407,7 @@ export async function executeDirectTriggerAction(
       ...(action.notifyOn !== undefined ? { notifyOn: action.notifyOn } : {}),
       ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
       ...(action.recyclePolicy !== undefined ? { recyclePolicy: action.recyclePolicy } : {}),
+      ...(meta !== undefined ? { idempotencyKey: `trigger:${meta.triggerId}` } : {}),
     })
     if (action.ideaId !== undefined) {
       const link = {

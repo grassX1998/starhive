@@ -17,6 +17,7 @@ import {
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import {
@@ -94,7 +95,7 @@ export class HostRemoteCluster {
   ): Promise<HostRemotePeerPool> {
     const pool = this.deps.getPeerPool()
     if (pool === null) {
-      throw new Error(`跨设备连接池未就绪，无法访问目标设备 ${deviceId}`)
+      throw new BrokerRequestError('BROKER_DISCONNECTED', `跨设备连接池未就绪，无法访问目标设备 ${deviceId}`)
     }
     const summary = pool.getSummary(deviceId)
     if (summary === undefined) {
@@ -104,7 +105,7 @@ export class HostRemoteCluster {
       pool.isOnline(deviceId) ||
       (options.connectIfOffline !== false && (await pool.ensureConnected(deviceId, CONNECT_TIMEOUT_MS)))
     if (!connected) {
-      throw new Error(`目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
+      throw new BrokerRequestError('BROKER_DISCONNECTED', `目标设备 "${summary.hostname}" (${deviceId}) 当前离线或不可达`)
     }
     if (options.requireRemoteHost && !pool.hasFeature(deviceId, 'hostAgent.remote.v1')) {
       throw new Error(

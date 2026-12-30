@@ -80,6 +80,7 @@ export interface TaskTriggerEngineDeps {
   tickIntervalMs?: number
   reconcileIntervalMs?: number
   maxFiresPerMinute?: number
+  transientRetryDelaysSec?: readonly number[]
   logger?: Logger
 }
 
