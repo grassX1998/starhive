@@ -123,6 +123,13 @@ export type LlmMessage =
       cacheBreakpoint?: boolean
     }
 
+export interface LlmResponseMeta {
+  responseModel?: string
+  responseId?: string
+  clientRequestId?: string
+  diagnosticHeaders?: Readonly<Record<string, string>>
+}
+
 export interface LlmStreamRequest {
   systemPrefix: string
   messages: LlmMessage[]
@@ -133,9 +140,16 @@ export interface LlmStreamRequest {
   timeoutMs?: number
   /** 可选代理环境变量覆盖（缺省使用 process.env，供 LaunchDaemon/systemd 注入 shell 代理）。 */
   proxyEnv?: Readonly<Record<string, string | undefined>>
+  /** 为 true 时打破 Keep-Alive 连接复用（直连/HTTP代理设 agent:false + connection:close），用于逃离异常上游通道。 */
+  forceFreshConnection?: boolean
+  /** 本次尝试的唯一短请求 ID，通过 x-client-request-id 请求头透传，便于与上游网关日志关联。 */
+  clientRequestId?: string
+  /** 为 true 时省略 Anthropic tool-level cache_control（仅末次 upstream_missing_tools 重试兼容逃生启用）。 */
+  omitToolCacheControl?: boolean
   /** 可选调用来源与日志器，用于异常路径输出结构化工具契约诊断日志。 */
   origin?: HostTurnOrigin
   logger?: Logger
+  onResponseMeta?: (meta: LlmResponseMeta) => void
   onTextDelta?: (delta: string) => void
   onReasoningDelta?: (delta: string) => void
 }
@@ -146,6 +160,7 @@ export interface LlmStreamResponse {
   toolCalls: LlmToolCall[]
   stopReason: 'end_turn' | 'tool_use' | 'max_tokens' | 'unknown'
   usage: HostAgentUsage
+  responseMeta?: LlmResponseMeta
 }
 
 export interface HostToolExecutionContext {

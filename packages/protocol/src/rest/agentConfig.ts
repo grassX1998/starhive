@@ -143,12 +143,13 @@ export type AgentConfigSkillFileUploadResponse = z.infer<
   typeof agentConfigSkillFileUploadResponseSchema
 >
 
-/** POST /api/agent-config/model-test：省略 deviceId 时由当前节点发起，否则由该设备发起；可指定 providerId 与 protocol。 */
+/** POST /api/agent-config/model-test：省略 deviceId 时由当前节点发起，否则由该设备发起；可指定 providerId、protocol 与 probeToolContract。 */
 export const agentConfigModelTestRequestSchema = z
   .object({
     deviceId: nonEmptyStringSchema.optional(),
     providerId: nonEmptyStringSchema.max(64).optional(),
     protocol: modelProtocolSchema.optional(),
+    probeToolContract: z.boolean().optional(),
   })
   .strict()
 

@@ -216,13 +216,27 @@ export const agentConfigScanBlobGetResponseSchema = chunkedDataResponseSchema
 // broker op：modelTest / scan / apply / applied
 // ---------------------------------------------------------------------------
 
-/** broker op body：由 broker 使用当前配置的模型服务（或指定 providerId / protocol）做连通测试。 */
+/** broker op body：由 broker 使用当前配置的模型服务（或指定 providerId / protocol）做连通测试，可选附带 1-Tool 契约探针。 */
 export const agentConfigModelTestBodySchema = z
   .object({
     providerId: nonEmptyStringSchema.max(64).optional(),
     protocol: modelProtocolSchema.optional(),
+    probeToolContract: z.boolean().optional(),
   })
   .strict()
+
+/** 1-Tool 确定性工具契约探测结果（验证上游网关是否真实回传强制指定的工具调用）。 */
+export const agentConfigModelTestToolContractSchema = z.object({
+  ok: z.boolean(),
+  status: z.number().int().nonnegative().optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  responseModel: nonEmptyStringSchema.max(200).optional(),
+  message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+})
+
+export type AgentConfigModelTestToolContract = z.infer<
+  typeof agentConfigModelTestToolContractSchema
+>
 
 /** 单协议连通测试明细（区分 Anthropic Messages / OpenAI Responses / OpenAI Chat）。 */
 export const agentConfigModelTestCheckSchema = z.object({
@@ -233,6 +247,7 @@ export const agentConfigModelTestCheckSchema = z.object({
   latencyMs: z.number().int().nonnegative().optional(),
   kind: chatErrorKindSchema.optional(),
   message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+  toolContract: agentConfigModelTestToolContractSchema.optional(),
 })
 
 export type AgentConfigModelTestCheck = z.infer<typeof agentConfigModelTestCheckSchema>

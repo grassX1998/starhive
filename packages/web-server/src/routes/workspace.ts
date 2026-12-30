@@ -322,6 +322,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         ...(body.protocol !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v6')
           ? { protocol: body.protocol }
           : {}),
+        ...(body.probeToolContract === true && router.hasFeature(targetDeviceId, 'agentConfig.v6')
+          ? { probeToolContract: true }
+          : {}),
       }
       const rawResult = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
       const parsedResult = agentConfigModelTestResponseSchema.parse(rawResult)
