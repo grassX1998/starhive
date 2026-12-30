@@ -38,6 +38,7 @@ import {
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
+import { resolveErrorWireFallback } from './toolContractGuard.js'
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse, WireAttachmentRef } from './types.js'
@@ -602,12 +603,7 @@ export async function executeHostTurn(
       message: message.slice(0, 4000),
       ...(sideEffects ? { sideEffects: true } : {}),
     })
-    persistWire(
-      errEntry.seq,
-      nowIso,
-      [],
-      latestPartialText.trim().length > 0 ? latestPartialText.trim() : '（本轮执行异常中断）',
-    )
+    persistWire(errEntry.seq, nowIso, [], resolveErrorWireFallback(error, latestPartialText))
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.setTurnState(hostId, 'error')
     deps.recordFailedTurn?.(hostId, {
