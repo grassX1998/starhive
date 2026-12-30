@@ -172,6 +172,44 @@ async function readWorktreeIncludeFile(root: string): Promise<string[]> {
 }
 
 /**
+ * 沿目标目录的相对父路径逐级校验并创建真实子目录。
+ * 任一路径段为符号链接（外部/内部/悬空）或非目录，或最终真实路径越出 targetReal 时返回 null。
+ */
+async function ensureSafeDestDir(
+  targetReal: string,
+  dirSegments: readonly string[],
+): Promise<string | null> {
+  let current = targetReal
+  for (const seg of dirSegments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') return null
+    current = join(current, seg)
+    try {
+      const st = await lstat(current)
+      if (st.isSymbolicLink() || !st.isDirectory()) return null
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null
+      try {
+        await mkdir(current)
+      } catch (mkdirError) {
+        if ((mkdirError as NodeJS.ErrnoException).code !== 'EEXIST') return null
+        try {
+          const st = await lstat(current)
+          if (st.isSymbolicLink() || !st.isDirectory()) return null
+        } catch {
+          return null
+        }
+      }
+    }
+  }
+  try {
+    const realDestDir = await realpath(current)
+    return isPathWithin(realDestDir, targetReal) ? realDestDir : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 复制主项目下的 `.worktreeinclude` 及显式 `copyPatterns` 匹配文件到新 worktree。
  * 严格拒绝符号链接、路径穿越和目标已存在文件，防止逃逸与覆盖。
  */
@@ -194,7 +232,7 @@ export async function copyWorktreeIncludes(
   }
   if (matchers.length === 0) return []
 
-  const rootReal = await realpath(root)
+  const [rootReal, targetReal] = await Promise.all([realpath(root), realpath(targetPath)])
   const copied: string[] = []
 
   const walk = async (dirRel: string): Promise<void> => {
@@ -240,13 +278,26 @@ export async function copyWorktreeIncludes(
       }
       if (!isPathWithin(realSrc, rootReal) || realSrc === rootReal) continue
 
-      const dest = join(targetPath, rel)
-      const destExists = await lstat(dest)
-        .then(() => true)
-        .catch(() => false)
-      if (destExists) continue
+      const segments = rel.split('/')
+      const fileName = segments.at(-1) ?? ''
+      if (fileName.length === 0 || fileName === '.' || fileName === '..') continue
 
-      await mkdir(dirname(dest), { recursive: true })
+      const safeDestDir = await ensureSafeDestDir(targetReal, segments.slice(0, -1))
+      if (safeDestDir === null) continue
+
+      const dest = join(safeDestDir, fileName)
+      if (!isStrictPathWithin(dest, targetReal)) continue
+
+      let destMissing = false
+      try {
+        await lstat(dest)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          destMissing = true
+        }
+      }
+      if (!destMissing) continue
+
       try {
         await copyFile(abs, dest, constants.COPYFILE_EXCL)
         copied.push(rel)
