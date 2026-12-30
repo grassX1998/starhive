@@ -83,7 +83,7 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
   - \`node ~/.local/share/starhive-broker2/current/main.mjs web {enable [--bind loopback|tailnet] [--port 8443] | disable | status | open}\`
 - **托管项目注册**：Bot 控制面 \`register_project(projectPath, name?, initGit?, deviceId?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
 - **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`；Broker 就绪 60s 后（及每 24h）自动清理 \`releases/\` 旧版，默认保留最新 5 版（\`STARHIVE_RELEASES_KEEP\` 覆盖，\`0\` 禁用）并保护 \`current\`/运行进程/回滚指针。
-- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
+- **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`（其中 \`ssh-credential\`/\`probe\`/\`deploy\` 与带 \`sshTarget\` 的 \`discover\` 仅限 Root 会话）；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
 - **跨节点遥测汇聚（\`telemetry.pullClusters\`）**：活跃节点按 \`BotDefinition.telemetrySubscriptions\`（\`platform_engine\`/\`infra_ops\`/\`project_domain\`）增量拉取遥测聚类（单包 ≤ 8KB）并路由至归属 Bot 宿主；标记为 \`sourceTrust: 'untrusted'\` 的观测强制围栏隔离并仅入聚合观测（\`bot.rpc\` \`telemetry.{list,promoteToPlan,dismiss}\`），人工确认后再升级 Plan Task 或全网静默忽略。
 
 ## 3. 服务托管与安全红线
