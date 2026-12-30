@@ -140,13 +140,18 @@ export async function handleTaskSetIntentOp(
       ...(meta.workspace.sharedInplace === true ? { allowShared: true } : {}),
     })
     upgradedInplaceLease = true
-    const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
-    if (existingManifest === null) {
-      await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
-        ctx.logger.warn(
-          `failed to capture non-git baseline on task.setIntent for ${input.chatId}: ${(err as Error).message}`,
-        )
-      })
+    if (meta.workspace?.vcsKind === 'non-git') {
+      const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
+      if (existingManifest === null) {
+        await captureNonGitBaseline(ctx.root, input.chatId, projectPath, {
+          ...(ctx.home !== undefined ? { homeDir: ctx.home } : {}),
+          ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+        }).catch(err => {
+          ctx.logger.warn(
+            `failed to capture non-git baseline on task.setIntent for ${input.chatId}: ${(err as Error).message}`,
+          )
+        })
+      }
     }
   } else if (
     nextIntent === 'explore' &&

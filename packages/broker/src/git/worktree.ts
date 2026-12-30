@@ -2,6 +2,8 @@ import { constants } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+import { createDirectoryScanFilter } from '../shared/dirScanFilter.js'
+
 const MAX_COPY_FILES = 500
 const MAX_COPY_FILE_BYTES = 16 * 1024 * 1024
 
@@ -209,15 +211,22 @@ async function ensureSafeDestDir(
   }
 }
 
+export interface CopyWorktreeIncludesOptions {
+  homeDir?: string
+  platform?: NodeJS.Platform
+  deniedRoots?: readonly string[]
+}
+
 /**
  * 复制主项目下的 `.worktreeinclude` 及显式 `copyPatterns` 匹配文件到新 worktree。
- * 严格拒绝符号链接、路径穿越和目标已存在文件，防止逃逸与覆盖。
+ * 严格拒绝符号链接、路径穿越、macOS TCC / 敏感根目录和目标已存在文件，防止逃逸与覆盖。
  */
 export async function copyWorktreeIncludes(
   root: string,
   targetPath: string,
   extraPatterns: readonly string[],
   signal?: AbortSignal,
+  options?: CopyWorktreeIncludesOptions,
 ): Promise<string[]> {
   const filePatterns = await readWorktreeIncludeFile(root)
   const rawPatterns = [...filePatterns, ...extraPatterns]
@@ -232,6 +241,13 @@ export async function copyWorktreeIncludes(
   }
   if (matchers.length === 0) return []
 
+  const dirFilter = createDirectoryScanFilter({
+    scanRoot: root,
+    ...(options?.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(options?.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options?.deniedRoots !== undefined ? { deniedRoots: options.deniedRoots } : {}),
+    protectedOnly: true,
+  })
   const [rootReal, targetReal] = await Promise.all([realpath(root), realpath(targetPath)])
   const copied: string[] = []
 
@@ -254,6 +270,7 @@ export async function copyWorktreeIncludes(
       const abs = join(root, rel)
       const relCheck = relative(root, abs)
       if (relCheck.startsWith(`..${sep}`) || relCheck === '..' || isAbsolute(relCheck)) continue
+      if (dirFilter.isProtectedPath(abs)) continue
 
       let info
       try {

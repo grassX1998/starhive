@@ -208,7 +208,7 @@ export async function handleTaskReopenOp(
       throw new ChatOpError('INTERNAL', `恢复任务元数据失败：${(error as Error).message}`)
     }
 
-    if (needsInplaceLease && !isReadonly) {
+    if (needsInplaceLease && !isReadonly && latest.workspace?.vcsKind === 'non-git') {
       const snapLoc = await resolveNonGitSnapshotPaths(ctx.root, input.chatId, ctx.now().getTime())
       let hasActiveSnapshot = snapLoc !== null && !snapLoc.fromArchivedBackup
       if (snapLoc?.fromArchivedBackup === true) {
@@ -224,7 +224,10 @@ export async function handleTaskReopenOp(
         })
       }
       if (!hasActiveSnapshot) {
-        await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
+        await captureNonGitBaseline(ctx.root, input.chatId, projectPath, {
+          ...(ctx.home !== undefined ? { homeDir: ctx.home } : {}),
+          ...(ctx.deniedRoots !== undefined ? { deniedRoots: ctx.deniedRoots } : {}),
+        }).catch(err => {
           ctx.logger.warn(
             `failed to recapture non-git baseline on task.reopen for ${input.chatId}: ${(err as Error).message}`,
           )
