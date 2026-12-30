@@ -606,11 +606,14 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
     if (shuttingDown) return
     shuttingDown = true
     logger.info(`received ${signal}, shutting down`)
-    try {
-      await broker.stop()
-    } catch (error) {
-      logger.warn(`shutdown error: ${(error as Error).message}`)
-    }
+    const hardTimer = setTimeout(() => {
+      logger.warn(`graceful shutdown on ${signal} timed out after 12000ms; forcing exit 1`)
+      process.exit(1)
+    }, 12_000)
+    hardTimer.unref?.()
+    try { await broker.stop() }
+    catch (error) { logger.warn(`shutdown error: ${(error as Error).message}`) }
+    finally { clearTimeout(hardTimer) }
     process.exit(0)
   }
   process.on('SIGTERM', () => void shutdown('SIGTERM'))
