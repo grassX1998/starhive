@@ -412,8 +412,8 @@ export function measureVerticalDagEdges(
 export function collectActiveChatIds(
   activeChats: readonly ChatSummary[],
   knownChats?: readonly ChatSummary[],
-  allProjectChats?: Record<string, ChatSummary[]>,
-  allDeviceChats?: Record<string, ChatSummary[]>,
+  allProjectChats?: Readonly<Record<string, readonly ChatSummary[]>>,
+  allDeviceChats?: Readonly<Record<string, readonly ChatSummary[]>>,
 ): Set<string> {
   const ids = new Set<string>()
   for (const c of activeChats) ids.add(c.chatId)

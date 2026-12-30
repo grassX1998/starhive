@@ -59,10 +59,14 @@ export function buildBoundMissionChat(
   fallbackProgress?: MissionProgress,
 ): ChatSummary {
   const progress = boundMission.missionProgress ?? fallbackProgress
+  const { managedMissionId: _ignoredManagedMissionId, ...basePlan } = planChat
+  const resolvedProjectPath = boundMission.projectPath || planChat.projectPath || planChat.cwd
   return {
-    ...planChat,
+    ...basePlan,
     chatId: boundMission.chatId,
     title: boundMission.title,
+    cwd: resolvedProjectPath,
+    projectPath: resolvedProjectPath,
     taskKind: 'orchestrator',
     ...(progress !== undefined ? { missionProgress: progress } : {}),
   }

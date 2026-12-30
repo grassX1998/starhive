@@ -292,6 +292,7 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
             ? { batchArchiveProgress: props.batchArchiveProgress }
             : {})}
           onOpenChat={props.onOpenChat}
+          onOpenMission={props.onOpenChat}
           onOpenStageTask={props.onOpenTask}
           {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
           {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}

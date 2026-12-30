@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ChatOpError } from '../errors.js'
 import {
   ensureChatDir,
   patchMissionLedger,
@@ -12,6 +13,7 @@ import {
   writeChatMeta,
   type ChatMeta,
 } from '../log.js'
+import { createChatOpDispatcher } from './ops.js'
 import { buildSummaryFromCached } from './replay.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
@@ -238,5 +240,33 @@ describe('orchestrator task creation, mission ledger, and archive gates', () => 
       true,
     )
     expect(summary.orchestrator).toEqual(meta.orchestrator)
+  })
+
+  it('rejects chat.send on orchestrator Mission chat with CONFLICT without starting external host', async () => {
+    const tmpBase = await mkdtemp(join(tmpdir(), 'starhive-orch-send-'))
+    dirs.push(tmpBase)
+    const root = join(tmpBase, 'broker')
+    await mkdir(root, { recursive: true })
+
+    const { ctx, ensureHost } = createStubCtx(root, ['orch00000009'])
+    const dispatcher = createChatOpDispatcher(ctx)
+    await dispatcher.dispatch('task.create', {
+      opId: 'op-orch-send-1',
+      projectPath: '/repo/starhive',
+      engine: 'agy',
+      taskKind: 'orchestrator',
+      title: '禁止直发指令的 Mission',
+    })
+
+    await expect(
+      dispatcher.dispatch('chat.send', {
+        chatId: 'orch00000009',
+        text: 'hello',
+      }),
+    ).rejects.toMatchObject({
+      name: 'ChatOpError',
+      code: 'CONFLICT',
+    } satisfies Partial<ChatOpError>)
+    expect(ensureHost).not.toHaveBeenCalled()
   })
 })

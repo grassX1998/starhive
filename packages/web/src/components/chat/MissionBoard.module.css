@@ -1561,6 +1561,27 @@
   }
 
   @media (max-width: 720px) {
+    .header {
+      padding: 10px 12px;
+    }
+
+    .dagViewport {
+      padding: 14px 12px 24px;
+    }
+
+    .btn {
+      min-height: 32px;
+    }
+
+    .drawer {
+      padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px));
+    }
+
+    .drawerClose {
+      width: 36px;
+      height: 36px;
+    }
+
     .dagRowParallel {
       grid-template-columns: 1fr;
       max-width: 390px;

@@ -191,6 +191,12 @@ export function createChatOpDispatcher(
   async function handleSend(body: unknown): Promise<Record<string, never>> {
     if (isRecord(body) && typeof body.chatId === 'string') {
       const meta = await ctx.requireMeta(body.chatId).catch(() => null)
+      if (meta?.taskKind === 'orchestrator') {
+        throw new ChatOpError(
+          'CONFLICT',
+          'Mission 编排会话不支持直接发送对话指令，请在推进图控制或来源 Plan / 阶段子任务中操作',
+        )
+      }
       if (
         meta?.kind === 'task' &&
         meta.workspace?.mode === 'inplace' &&
