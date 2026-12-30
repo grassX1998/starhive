@@ -248,7 +248,10 @@ export function formatMissionBadge(progress: MissionProgress): {
   if (progress.phase === 'paused' || (progress.pausedStages ?? 0) > 0) {
     return { label: ratio ? `Mission 暂停 ${ratio}` : 'Mission 暂停', tone: 'warn' }
   }
-  if (progress.phase === 'running' || progress.phase === 'waiting_trigger') {
+  if (progress.phase === 'waiting_trigger') {
+    return { label: ratio ? `等待触发 ${ratio}` : '等待触发', tone: 'run' }
+  }
+  if (progress.phase === 'running') {
     return { label: ratio ? `Mission ${ratio}` : 'Mission 执行中', tone: 'run' }
   }
   return { label: ratio ? `Mission ${ratio}` : 'Mission', tone: 'neutral' }

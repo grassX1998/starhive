@@ -319,4 +319,98 @@ describe('bot domain schemas', () => {
     const opsSlice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_ops', botKind: 'scenario' })
     expect(opsSlice.tasks.map(t => t.chatId)).toEqual(['t-delegated-1'])
   })
+
+  it('merges bound Plan↔Mission pairs into 1 top-level active/running task in summarizeBotBoardCounts', () => {
+    const orch = { deviceId: 'd1', hostId: 'bot:scn_trade', botId: 'bot:scn_trade', boundAt: '2026-12-30T08:00:00.000Z' }
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-30T09:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [
+        {
+          chatId: 'plan-1',
+          title: '9 阶段联合编排方案',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskIntent: 'plan',
+          managedMissionId: 'mission-1',
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'mission-1',
+          title: '9 阶段联合编排 Mission',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          ownerPlanChatId: 'plan-1',
+          missionProgress: {
+            phase: 'running',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 1,
+            autoAdvanceEnabled: true,
+            doneStages: 3,
+            totalStages: 9,
+            runningStages: 1,
+          },
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'stage-4',
+          title: '阶段 4',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'running',
+          orchestrator: { ...orch, parentTaskId: 'mission-1', milestoneId: 'stage4' },
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'plan-2',
+          title: '6 阶段盘后修复方案',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskIntent: 'plan',
+          managedMissionId: 'mission-2',
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+        {
+          chatId: 'mission-2',
+          title: '6 阶段盘后修复 Mission',
+          engine: 'agy',
+          projectPath: '/srv/glu',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          ownerPlanChatId: 'plan-2',
+          missionProgress: {
+            phase: 'waiting_trigger',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 0,
+            waitingReason: '等待 15:30 盘后时间门禁',
+            autoAdvanceEnabled: true,
+            doneStages: 0,
+            totalStages: 6,
+            runningStages: 1,
+          },
+          orchestrator: orch,
+          updatedAt: '2026-12-30T09:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      enabledCronsCount: 0,
+    }
+    const slice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_trade', botKind: 'scenario' })
+    expect(summarizeBotBoardCounts(slice)).toEqual({
+      activeTasksCount: 2,
+      runningTasksCount: 2,
+      pendingDecisionsCount: 0,
+      unconfirmedTasksCount: 0,
+    })
+  })
 })

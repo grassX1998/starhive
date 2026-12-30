@@ -7,6 +7,7 @@ import {
   type HostAgentReplyContext,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
+  type MissionGetResponse,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -20,6 +21,7 @@ import { decisionKeyOf } from './DecisionDeck'
 import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
+import { formatMissionStagesToggleLabel, hasMissionStagesExpandable } from './missionInlineStages'
 import { HostTaskFilterBar } from './HostTaskFilterBar'
 import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
@@ -65,6 +67,8 @@ export interface HostControlPanelProps {
   highlightedChatIds?: ReadonlySet<string>
   /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，降噪为中性态。 */
   deemphasizeAlerts?: boolean
+  loadMission?: (missionChatId: string, targetDeviceId?: string) => Promise<MissionGetResponse>
+  initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
 }
 
 function callTaskTarget(fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined, t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>): void {
@@ -333,7 +337,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     ? decisionKeyByChat.get(missionRollup.blockedChild.chatId)
                     : undefined)
                 const missionChildren = missionRollup?.children ?? []
-                const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
+                const hasStageToggle = hasMissionStagesExpandable(task.missionProgress, missionChildren.length)
+                const missionExpanded = hasStageToggle && expandedMissions[task.chatId] === true
+                const missionTargetId = boundMission?.chatId ?? task.chatId
+                const missionDeviceId = boundMission?.deviceId ?? task.deviceId
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
                 const isBotUiTask = isBotUiWorkspacePath(task.projectPath)
                 const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
@@ -469,6 +476,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       <div className={styles.blockedBox}>{task.blockedSummary}</div>
                     ) : conf !== undefined && conf.state === 'pending' ? (
                       <div className={styles.blockedBox}>{conf.summary}</div>
+                    ) : task.missionProgress?.waitingReason ? (
+                      <div className={styles.waitingBox} data-testid={`host-control-waiting-reason-${task.chatId}`}>
+                        ⏳ {task.missionProgress.waitingReason}
+                      </div>
                     ) : null}
 
                     {(() => {
@@ -480,47 +491,33 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       }
 
                       const actions: TaskAction[] = []
-                      if (decKey !== undefined) {
-                        actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
-                      }
-                      if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
-                      }
-                      if (canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
-                      }
+                      if (decKey !== undefined) actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
+                      if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
+                      if (canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
                       actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
-                      if (boundMission !== undefined) {
-                        actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
-                      }
-                      if (!canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
-                      }
-                      if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
-                      }
-                      if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) {
-                        actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })
-                      }
+                      if (boundMission !== undefined) actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                      if (!canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
+                      if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
+                      if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })
 
                       const primary = actions[0]!
                       const secondary = actions.slice(1)
                       const isMenuOpen = openMenu?.chatId === task.chatId
                       return (
                         <div className={styles.rowActs} data-testid={`host-control-task-acts-${task.chatId}`}>
-                          {missionChildren.length > 0 ? (
+                          {hasStageToggle ? (
                             <button
                               type="button"
                               className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
                               aria-expanded={missionExpanded}
                               data-testid={`host-mission-toggle-${task.chatId}`}
-                              title={missionExpanded ? '收起阶段子任务' : '展开阶段子任务'}
+                              title={missionExpanded ? '收起阶段进度' : '展开全部阶段'}
                               onClick={event => {
                                 event.stopPropagation()
                                 setExpandedMissions(prev => ({ ...prev, [task.chatId]: !missionExpanded }))
                               }}
                             >
-                              {missionExpanded ? '▾' : '▸'} {missionChildren.length} 阶段
+                              {formatMissionStagesToggleLabel(missionExpanded, task.missionProgress, missionChildren.length)}
                             </button>
                           ) : null}
                           <button
@@ -599,6 +596,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     {missionExpanded ? (
                       <HostMissionChildrenList
                         missionChatId={task.chatId}
+                        missionTargetChatId={missionTargetId}
                         childrenTasks={missionChildren}
                         activeCanvasId={props.activeCanvasId}
                         confirmationByChat={confirmationByChat}
@@ -606,6 +604,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         onPreviewTask={props.onPreviewTask}
                         onFocusDecision={props.onFocusDecision}
                         onEnterTask={props.onEnterTask}
+                        {...(missionDeviceId !== undefined ? { missionDeviceId } : {})}
+                        {...(task.missionProgress !== undefined ? { missionProgress: task.missionProgress } : {})}
+                        {...(props.loadMission !== undefined ? { loadMission: props.loadMission } : {})}
+                        {...(props.initialMissionDataByChatId?.[missionTargetId] !== undefined
+                          ? { initialMissionData: props.initialMissionDataByChatId[missionTargetId]! }
+                          : {})}
                       />
                     ) : null}
                   </div>

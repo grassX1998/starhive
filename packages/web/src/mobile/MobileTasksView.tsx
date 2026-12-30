@@ -11,13 +11,18 @@ import type {
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { classifyApprovalRisk, RISK_LABEL } from '../components/chat/approvalRisk'
+import { formatMissionBadge } from '../components/chat/missionBoardHelpers'
 import {
   formatStallBadgeLabel,
   formatStallTooltip,
   isStallWarning,
 } from '../components/chat/stallFormat'
 import type { BatchArchiveProgress } from '../components/hostAgent/batchArchiveMerged'
-import type { HostTaskPrimaryStatus } from '../components/hostAgent/taskDigestStatus'
+import {
+  formatMissionStagesToggleLabel,
+  hasMissionStagesExpandable,
+} from '../components/hostAgent/missionInlineStages'
+import { isMissionDigest } from '../components/hostAgent/taskDigestStatus'
 import {
   formatChatApprovalSummary,
   type InboxChatApprovalPreview,
@@ -25,6 +30,13 @@ import {
 import type { UiConnection } from '../conn/UiConnection'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
+import {
+  buildBoundMissionChat,
+  collectMobileMissionTimelineEntries,
+  MobileMissionCardStages,
+  mobileTaskDotTone,
+  mobileTaskPrimaryPillTone,
+} from './MobileMissionCardStages'
 import { MobileMissionTimeline, type MobileMissionEntry } from './MobileMissionTimeline'
 import { MobileNewChatSheet } from './MobileNewChatSheet'
 import { buildMobileChatReplyContext } from './mobileShellHelpers'
@@ -38,39 +50,6 @@ import type { MobileArchiveTarget } from './useMobileBotTaskActions'
 
 function chatDisplayTitle(chat: ChatSummary): string {
   return chat.title?.trim() || `${chat.engine} 对话`
-}
-
-function isMissionSummary(chat: ChatSummary): boolean {
-  return chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
-}
-
-function statusDotTone(entry: MobileTaskEntry): 'ok' | 'warn' | 'off' {
-  if (
-    entry.status === 'blocked' ||
-    entry.status === 'unconfirmed' ||
-    entry.runningStalled ||
-    entry.prClosedUnmerged ||
-    entry.recycleStalled ||
-    entry.prCiFailed
-  ) {
-    return 'warn'
-  }
-  if (
-    entry.status === 'running' ||
-    entry.status === 'subrunning' ||
-    entry.status === 'auto_merging'
-  ) {
-    return 'ok'
-  }
-  return 'off'
-}
-
-function primaryPillTone(status: HostTaskPrimaryStatus, awaitingReview: boolean): string {
-  if (status === 'blocked' || status === 'unconfirmed') return 'warn'
-  if (status === 'running' || status === 'subrunning' || status === 'auto_merging') return 'run'
-  if (status === 'merged') return 'ok'
-  if (awaitingReview) return 'review'
-  return 'neutral'
 }
 
 export interface MobileTasksViewProps {
@@ -138,12 +117,12 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
     [filter, props.boardSubtasks, props.chatsByDevice, props.devices],
   )
 
+  const embedded = props.embedded === true
+  const noScrollWrapper = props.noScrollWrapper === true
+
   const missions = useMemo<MobileMissionEntry[]>(
-    () =>
-      partition.allItems
-        .filter(e => isMissionSummary(e.chat))
-        .map(e => ({ device: e.device, chat: e.chat })),
-    [partition.allItems],
+    () => (embedded ? [] : collectMobileMissionTimelineEntries(partition.allItems, props.devices)),
+    [embedded, partition.allItems, props.devices],
   )
 
   const stalledCount = useMemo(
@@ -163,13 +142,20 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
     }
   }
 
-  const embedded = props.embedded === true
-  const noScrollWrapper = props.noScrollWrapper === true
   const canCreate = canWrite && props.onCreateChat !== undefined
   const showBulkArchive =
     canWrite &&
     props.onArchiveMergedTasks !== undefined &&
     (partition.counts.merged > 0 || props.batchArchiveProgress != null)
+
+  const handleOpenStageTask = (stageChatId: string, projectPath?: string, targetDevId?: string): void => {
+    if (props.onOpenStageTask !== undefined) {
+      props.onOpenStageTask(stageChatId, projectPath, targetDevId)
+      return
+    }
+    const hit = partition.allItems.find(e => e.chat.chatId === stageChatId)
+    if (hit !== undefined) props.onOpenChat(hit.device.deviceId, hit.chat)
+  }
 
   const renderTaskCard = (entry: MobileTaskEntry): ReactNode => {
     const { device, chat, digest } = entry
@@ -195,7 +181,13 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
     const archiveTargetId = entry.boundMission?.chatId ?? chat.chatId
     const archivingThis = props.archivingChatId === archiveTargetId
     const missionChildren = entry.missionChildren
-    const missionExpanded = missionChildren.length > 0 && expandedMissions[chat.chatId] === true
+    const missionTargetChatId =
+      entry.boundMission?.chatId ?? (isMissionDigest(digest) ? chat.chatId : undefined)
+    const missionTargetDeviceId = entry.boundMission?.deviceId ?? device.deviceId
+    const hasStageToggle = hasMissionStagesExpandable(digest.missionProgress, missionChildren.length)
+    const missionExpanded = hasStageToggle && expandedMissions[chat.chatId] === true
+    const missionBadge =
+      digest.missionProgress !== undefined ? formatMissionBadge(digest.missionProgress) : null
     const cardUrgent =
       urgent ||
       entry.status === 'blocked' ||
@@ -238,7 +230,7 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
           }}
         >
           <div className="m-card-row">
-            <StatusDot tone={statusDotTone(entry)} />
+            <StatusDot tone={mobileTaskDotTone(entry)} />
             <span className="m-card-title">{chatDisplayTitle(chat)}</span>
             {highRiskApproval ? (
               <span className="m-badge" data-testid={`mobile-task-high-risk-${chat.chatId}`}>
@@ -259,7 +251,7 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
               </span>
             ) : (
               <span
-                className={`m-task-pill ${primaryPillTone(entry.status, entry.awaitingReview)}`}
+                className={`m-task-pill ${mobileTaskPrimaryPillTone(entry.status, entry.awaitingReview)}`}
                 data-testid={`mobile-task-primary-badge-${chat.chatId}`}
               >
                 {entry.primaryLabel}
@@ -276,6 +268,22 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
             <span>{chat.cwd.split(/[\\/]/).filter(Boolean).pop() || chat.cwd}</span>
             <span>·</span>
             <span>{chat.engine}</span>
+            {entry.boundMission !== undefined ? (
+              <span
+                className="m-task-pill neutral"
+                data-testid={`mobile-task-composite-badge-${chat.chatId}`}
+              >
+                方案+监护
+              </span>
+            ) : null}
+            {missionBadge !== null ? (
+              <span
+                className={`m-task-pill ${missionBadge.tone}`}
+                data-testid={`mobile-task-mission-badge-${chat.chatId}`}
+              >
+                {missionBadge.label}
+              </span>
+            ) : null}
             {digest.prNumber !== undefined ? (
               <>
                 <span>·</span>
@@ -327,15 +335,23 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
             <div className="small muted" style={{ marginTop: 4 }}>
               {entry.confirmation.summary}
             </div>
+          ) : digest.missionProgress?.waitingReason ? (
+            <div
+              className="small muted"
+              style={{ marginTop: 4 }}
+              data-testid={`mobile-task-waiting-reason-${chat.chatId}`}
+            >
+              ⏳ {digest.missionProgress.waitingReason}
+            </div>
           ) : null}
 
-          {canInlineApprove || canCardArchive || missionChildren.length > 0 ? (
+          {canInlineApprove || canCardArchive || hasStageToggle ? (
             <div
               className="m-inline-actions"
               onClick={e => e.stopPropagation()}
               onKeyDown={e => e.stopPropagation()}
             >
-              {missionChildren.length > 0 ? (
+              {hasStageToggle ? (
                 <Button
                   size="sm"
                   aria-expanded={missionExpanded}
@@ -344,7 +360,11 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                     setExpandedMissions(prev => ({ ...prev, [chat.chatId]: !missionExpanded }))
                   }
                 >
-                  {missionExpanded ? '▾' : '▸'} {missionChildren.length} 阶段
+                  {formatMissionStagesToggleLabel(
+                    missionExpanded,
+                    digest.missionProgress,
+                    missionChildren.length,
+                  )}
                 </Button>
               ) : null}
               {canInlineApprove ? (
@@ -417,39 +437,45 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
         </LongPressSurface>
 
         {missionExpanded ? (
-          <div
-            className="m-task-children"
-            data-testid={`mobile-task-mission-children-${chat.chatId}`}
-          >
-            {missionChildren.map(child => {
-              const handleLongPressChild = quoteEntry(child)
-              return (
-                <LongPressSurface
-                  as="button"
-                  key={`${child.device.deviceId}:${child.chat.chatId}`}
-                  type="button"
-                  className="m-task-child-row"
-                  dataTestId={`mobile-task-child-${child.chat.chatId}`}
-                  {...(handleLongPressChild !== undefined
-                    ? { onLongPress: handleLongPressChild }
-                    : {})}
-                  onClick={() => props.onOpenChat(child.device.deviceId, child.chat)}
-                >
-                  <StatusDot tone={statusDotTone(child)} />
-                  <span className="m-task-child-title">{chatDisplayTitle(child.chat)}</span>
-                  <span
-                    className={`m-task-pill ${primaryPillTone(child.status, child.awaitingReview)}`}
-                  >
-                    {child.primaryLabel}
-                  </span>
-                </LongPressSurface>
-              )
-            })}
-          </div>
+          <MobileMissionCardStages
+            cardChatId={chat.chatId}
+            missionChatId={missionTargetChatId}
+            missionDeviceId={missionTargetDeviceId}
+            {...(digest.missionProgress !== undefined ? { missionProgress: digest.missionProgress } : {})}
+            missionChildren={missionChildren}
+            {...(props.connection !== undefined ? { connection: props.connection } : {})}
+            {...(props.connectionOpen !== undefined ? { connectionOpen: props.connectionOpen } : {})}
+            {...(missionTargetChatId !== undefined && props.initialMissionDataByChatId?.[missionTargetChatId] !== undefined
+              ? { initialMissionData: props.initialMissionDataByChatId[missionTargetChatId]! }
+              : {})}
+            {...(entry.boundMission !== undefined ? { boundMission: entry.boundMission } : {})}
+            onOpenChat={props.onOpenChat}
+            onOpenStageTask={handleOpenStageTask}
+            {...(entry.boundMission !== undefined
+              ? {
+                  onOpenMissionBoard: () => {
+                    const bm = entry.boundMission!
+                    if (props.onOpenStageTask !== undefined) {
+                      props.onOpenStageTask(bm.chatId, bm.projectPath, bm.deviceId ?? device.deviceId)
+                    } else {
+                      props.onOpenChat(bm.deviceId ?? device.deviceId, buildBoundMissionChat(chat, bm, digest.missionProgress))
+                    }
+                  },
+                }
+              : {})}
+            onQuoteEntry={quoteEntry}
+          />
         ) : null}
       </div>
     )
   }
+
+  const filterOptions: ReadonlyArray<{ id: MobileTaskFilter; label: string; badge?: number }> = [
+    { id: 'all', label: `全部 (${partition.counts.all})` },
+    { id: 'attention', label: `待处理 (${partition.counts.attention})`, ...(partition.counts.attention > 0 ? { badge: partition.counts.attention } : {}) },
+    { id: 'running', label: `运行中 (${partition.counts.running})` },
+    { id: 'completed', label: `已完成未归档 (${partition.counts.completed})` },
+  ]
 
   const taskBody = (
     <>
@@ -459,21 +485,10 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
           connection={props.connection ?? null}
           connectionOpen={props.connectionOpen === true}
           now={props.now}
-          {...(props.initialMissionDataByChatId !== undefined
-            ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-            : {})}
+          {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
           onOpenMissionChat={props.onOpenChat}
           {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
-          onOpenStageTask={(chatId, projectPath, deviceId) => {
-            if (props.onOpenStageTask !== undefined) {
-              props.onOpenStageTask(chatId, projectPath, deviceId)
-              return
-            }
-            const hit = partition.allItems.find(e => e.chat.chatId === chatId)
-            if (hit !== undefined) {
-              props.onOpenChat(hit.device.deviceId, hit.chat)
-            }
-          }}
+          onOpenStageTask={handleOpenStageTask}
         />
       ) : null}
 
@@ -484,41 +499,18 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
           aria-label="任务状态筛选"
           style={embedded ? { flex: 1, minWidth: 0, paddingBottom: 0 } : undefined}
         >
-          <button
-            type="button"
-            className={`m-chip${filter === 'all' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-all"
-            onClick={() => setFilter('all')}
-          >
-            全部 ({partition.counts.all})
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'attention' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-attention"
-            onClick={() => setFilter('attention')}
-          >
-            待处理 ({partition.counts.attention})
-            {partition.counts.attention > 0 ? (
-              <span className="m-badge">{partition.counts.attention}</span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'running' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-running"
-            onClick={() => setFilter('running')}
-          >
-            运行中 ({partition.counts.running})
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'completed' ? ' active' : ''}`}
-            data-testid="mobile-tasks-filter-completed"
-            onClick={() => setFilter('completed')}
-          >
-            已完成未归档 ({partition.counts.completed})
-          </button>
+          {filterOptions.map(opt => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`m-chip${filter === opt.id ? ' active' : ''}`}
+              data-testid={`mobile-tasks-filter-${opt.id}`}
+              onClick={() => setFilter(opt.id)}
+            >
+              {opt.label}
+              {opt.badge !== undefined ? <span className="m-badge">{opt.badge}</span> : null}
+            </button>
+          ))}
         </div>
         {embedded && canCreate ? (
           <Button

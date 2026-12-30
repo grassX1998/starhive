@@ -2323,6 +2323,79 @@ html[data-scheme='dark'] .m-composer-body {
   white-space: nowrap;
 }
 
+.m-task-stages-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+}
+
+.m-task-stage-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.m-task-stage-row.readonly {
+  cursor: default;
+  opacity: 0.88;
+}
+
+.m-task-stage-row.urgent {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.m-task-stage-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.m-task-stage-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--sub, rgba(148, 163, 184, 0.16));
+  color: var(--muted, #94a3b8);
+}
+
+.m-task-stage-idx.ok {
+  background: rgba(34, 197, 94, 0.18);
+  color: var(--ok, #22c55e);
+}
+
+.m-task-stage-idx.run {
+  background: rgba(59, 130, 246, 0.18);
+  color: var(--accent, #3b82f6);
+}
+
+.m-task-stage-idx.warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--warn, #f59e0b);
+}
+
+.m-task-stage-idx.err {
+  background: rgba(239, 68, 68, 0.18);
+  color: var(--err, #ef4444);
+}
+
+.m-task-stage-hint {
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+  padding-left: 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .m-card-archived {
   opacity: 0.88;
   border-style: dashed;

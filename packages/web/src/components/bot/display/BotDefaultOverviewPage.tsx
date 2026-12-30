@@ -7,6 +7,7 @@ import type {
   HostAgentCompressionStats,
   HostAgentReplyContext,
   HostAgentTaskDigest,
+  MissionGetResponse,
   Project,
   ScenarioFlow,
   ScenarioFlowRunRecord,
@@ -106,6 +107,7 @@ export interface BotDefaultOverviewPageProps {
   ideasState?: UseBotIdeasResult
   ideaImageBridge?: IdeaImageBridge
   telemetryState?: UseBotTelemetryResult
+  loadMission?: (missionChatId: string, targetDeviceId?: string) => Promise<MissionGetResponse>
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -445,6 +447,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
             {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
             {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
+            {...(props.loadMission !== undefined ? { loadMission: props.loadMission } : {})}
           />
         </div>
 

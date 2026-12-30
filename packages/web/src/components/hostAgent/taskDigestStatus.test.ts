@@ -2,6 +2,10 @@ import type { HostAgentTaskConfirmation, HostAgentTaskDigest } from '@starhive/p
 import { describe, expect, it } from 'vitest'
 
 import {
+  formatMissionStagesToggleLabel,
+  hasMissionStagesExpandable,
+} from './missionInlineStages'
+import {
   compareTaskUrgency,
   countHostTasks,
   groupMissionTasks,
@@ -581,5 +585,41 @@ describe('taskDigestStatus', () => {
     expect(workspaceModeBadgeLabel('inplace')).toBe('主目录')
     expect(workspaceModeBadgeLabel('worktree')).toBe('Worktree')
     expect(workspaceModeBadgeLabel(undefined)).toBeNull()
+  })
+
+  it('waiting_trigger 语义徽标返回「等待触发」且保留在 running 分区，阶段折叠按钮文案使用真实阶段数', () => {
+    const waitingTask = makeTask({
+      chatId: 't-waiting-gate',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        waitingReason: '等待 15:30 盘后时间门禁',
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 6,
+        runningStages: 1,
+      },
+    })
+    const status = taskPrimaryStatus(waitingTask, false)
+    expect(status).toBe('running')
+    expect(primaryBadgeLabel(waitingTask, status)).toBe('等待触发')
+    expect(partitionHostTasks([waitingTask], () => false).map(g => g.key)).toEqual(['running'])
+
+    expect(hasMissionStagesExpandable(waitingTask.missionProgress, 0)).toBe(true)
+    expect(formatMissionStagesToggleLabel(false, waitingTask.missionProgress, 0)).toBe('▸ 阶段 0/6')
+    expect(formatMissionStagesToggleLabel(true, waitingTask.missionProgress, 0)).toBe('▾ 阶段 0/6')
+    expect(
+      formatMissionStagesToggleLabel(
+        false,
+        { ...waitingTask.missionProgress!, phase: 'running', doneStages: 3, totalStages: 9 },
+        1,
+      ),
+    ).toBe('▸ 阶段 3/9')
+    expect(formatMissionStagesToggleLabel(false, undefined, 2)).toBe('▸ 2 活跃子任务')
+    expect(hasMissionStagesExpandable(undefined, 0)).toBe(false)
   })
 })

@@ -162,7 +162,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         )
         const fallbackTitle = deriveFallbackTitle(state.messages)
         const activeStages = (missionLedger?.stages ?? []).filter(
-          s => s.status === 'running' || s.status === 'pr_open',
+          s =>
+            (s.status === 'running' || s.status === 'pr_open') &&
+            !(s.kind === 'time_gate' && !s.chatId),
         ).length
         const missionProgress =
           missionLedger !== null ? buildMissionProgress(missionLedger, activeStages) : undefined
