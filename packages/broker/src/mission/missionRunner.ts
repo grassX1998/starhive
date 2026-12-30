@@ -24,10 +24,7 @@ import { planRerunVerify, planVerifyAutoFix } from './verifyAutoFix.js'
 import { prepareStageDispatchInput } from './verifyStageBuilder.js'
 import { resolveVerifyStageCompletion } from './verifyVerdict.js'
 
-interface StageBinding {
-  missionChatId: string
-  stageId: string
-}
+interface StageBinding { missionChatId: string; stageId: string }
 
 /**
  * Broker 确定性 0-Token 多阶段 MissionRunner：
@@ -115,6 +112,7 @@ export class MissionRunner {
   }
 
   isStageTask(chatId: string): boolean { return this.taskToStage.has(chatId) }
+  onUserChatSend(chatId: string): void { if (!this.stopped) this.deps.autoRecycler?.onUserMessage?.(chatId) }
   async onTaskSignal(signal: MissionTaskSignal): Promise<boolean> {
     if (this.stopped) return false
     const binding = this.taskToStage.get(signal.chatId)

@@ -80,7 +80,7 @@ function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
   const label = `Mission「${info.title}」(${info.chatId})`
   return {
     digestLine: `全阶段完成，自动安全归档${label}${prSummary}${verifySuffix}${planSuffix}`,
-    eventSummary: `${label} 全部阶段已完成${prSummary}${verifySuffix}，宽限期满已由 0-Token 规则自动安全归档${planSuffix}`,
+    eventSummary: `${label} 全部阶段已完成${prSummary}${verifySuffix}，已由 0-Token 规则自动安全归档${planSuffix}（无需再次调用 archive_task）`,
   }
 }
 
@@ -146,6 +146,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       brokerRoot: input.brokerRoot,
       archiveMissionTask: archiveTaskViaBroker,
       archiveOwnerPlanTask: archiveTaskViaBroker,
+      archiveStageChildTask: archiveTaskViaBroker,
       isTaskActivelyRunning: async chatId => {
         const bridge = resolveTaskBridge()
         if (bridge !== null) return bridge.isTaskActivelyRunning(chatId)
@@ -153,14 +154,9 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       },
       hasActiveTriggers: chatId => {
         const triggers = resolveTriggers()
-        if (
-          triggers?.store
-            .listAll()
-            .some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, chatId)) === true
-        ) {
-          return true
-        }
-        return false
+        return triggers?.store
+          .listAll()
+          .some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, chatId)) === true
       },
       onAutoArchived: async info => {
         const chat = input.getChat()
@@ -188,10 +184,61 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
                 `mission auto-recycle recordAutoArchivedTask failed for ${info.chatId}: ${err instanceof Error ? err.message : String(err)}`,
               )
             })
+          if (info.shouldNotifyHost !== false) {
+            host.publishControlEvent({
+              scope: DEVICE_HOST_SCOPE,
+              source: 'trigger.fired',
+              summary: eventSummary,
+              dedupeKey: `mission:${info.chatId}:auto_archived:${info.at}`,
+              chatId: info.chatId,
+              taskTitle: info.title,
+              autoArchived: true,
+              at: info.at,
+            })
+          }
+        } else {
+          input.getBotManager()?.notifyBoardMutated?.(info.chatId)
         }
         input.logger.info(
           `mission auto-recycled (${info.chatId}, stages=${info.stageCount}, ownerPlanArchived=${String(info.ownerPlanArchived ?? false)}): ${info.title}`,
         )
+      },
+      onOwnerPlanCascadeArchived: async info => {
+        input.getChat()?.invalidateChatSummary?.(info.planChatId)
+        const host = resolveOwnerHost(info.ownerBotId)
+        if (host !== null) {
+          const planLabel = `监护方案「${info.planTitle ?? info.planChatId}」(${info.planChatId})`
+          const line = `Mission「${info.missionTitle}」(${info.missionChatId}) 已归档，自动联动安全归档${planLabel}`
+          await host
+            .recordAutoArchivedTask({
+              chatId: info.planChatId,
+              taskTitle: info.planTitle ?? info.planChatId,
+              projectPath: info.projectPath,
+              at: info.at,
+              digestLine: line,
+              eventSummary: line,
+              alsoResolveChatIds: [info.missionChatId],
+            })
+            .catch(err => {
+              input.logger.warn(
+                `mission ownerPlan cascade recordAutoArchivedTask failed for ${info.planChatId}: ${err instanceof Error ? err.message : String(err)}`,
+              )
+            })
+        } else {
+          input.getBotManager()?.notifyBoardMutated?.(info.planChatId)
+        }
+      },
+      onAutoRecycleFallbackNotify: info => {
+        const baseSummary =
+          info.ledger.finalSummary?.summary ?? `Mission「${info.ledger.goal.slice(0, 80)}」已完成`
+        resolveOwnerHost(info.ledger.ownerBotId)?.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: 'trigger.fired',
+          summary: `${baseSummary}（未自动归档：${info.reason}，请人工复核后再决定是否归档）`,
+          dedupeKey: `mission:${info.missionChatId}:recycle_fallback:${info.at}`,
+          chatId: info.missionChatId,
+          at: info.at,
+        })
       },
       logger: input.logger,
     },
