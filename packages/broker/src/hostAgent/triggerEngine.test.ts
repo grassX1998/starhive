@@ -927,10 +927,11 @@ describe('TaskTriggerEngine', () => {
   })
 
   it('upsert_task_trigger 的 inputSchema 通过严格白名单校验器（对所有 properties 对象强制 additionalProperties: false）', async () => {
+    const fixedNowMs = Date.parse('2026-12-30T00:00:00.000Z')
     const store = makeStore()
     const engine = new TaskTriggerEngine({
       store,
-      now: () => new Date('2026-12-30T00:00:00.000Z'),
+      now: () => new Date(fixedNowMs),
       getTaskDetail: async () => ({}),
       executeDirectAction: async () => ({ summary: 'ok' }),
       publishWakeEvent: () => undefined,
@@ -1033,7 +1034,7 @@ describe('TaskTriggerEngine', () => {
       },
       {
         name: '绝对时间重启任务',
-        when: { kind: 'timer', at: '2026-12-30T12:00:00.000Z', delayMinutes: 5 },
+        when: { kind: 'timer', at: new Date(fixedNowMs + 12 * 3_600_000).toISOString(), delayMinutes: 5 },
         then: { kind: 'restart_task', target: { chatId: 't-3' }, prompt: '重试构建', delivery: 'queue', includeSourceContext: true },
       },
       {
