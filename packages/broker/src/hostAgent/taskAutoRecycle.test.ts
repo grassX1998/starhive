@@ -641,13 +641,28 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     expect(prompt).toContain('awaiting_confirmation(review_result)')
   })
 
-  it.each([
-    ['bound to all-merged completed mission (bypasses manual) -> allowed', 'completed' as const, ['merged', 'completed'] as const, true],
-    ['bound to completed mission with skipped stage -> blocked', 'completed' as const, ['merged', 'skipped'] as const, false],
-    ['bound to cancelled mission -> blocked', 'cancelled' as const, ['merged'] as const, false],
-    ['bound to running mission -> blocked', 'running' as const, ['running'] as const, false],
-    ['unbound interactive plan task -> blocked', null, [] as const, false],
-  ])('evaluates non-worktree event archive gate for Mission owner Plan Task (%s)', async (_label, phase, statuses, expected) => {
+  it.each<
+    [
+      string,
+      'completed' | 'cancelled' | 'running' | null,
+      Array<{
+        status: 'merged' | 'completed' | 'skipped' | 'running'
+        kind?: 'verify'
+        verdict?: 'pass' | 'fail'
+      }>,
+      { skipVerifyPolicy?: boolean },
+      boolean,
+    ]
+  >([
+    ['bound to all-merged completed mission (bypasses manual) -> allowed', 'completed', [{ status: 'merged' }, { status: 'completed' }], {}, true],
+    ['bound to completed mission with skipped stage + verify PASS -> allowed', 'completed', [{ status: 'merged' }, { status: 'skipped' }, { status: 'completed', kind: 'verify', verdict: 'pass' }], {}, true],
+    ['bound to completed mission with skipped stage without verify -> blocked', 'completed', [{ status: 'merged' }, { status: 'skipped' }], {}, false],
+    ['bound to completed mission with skipped verify stage -> blocked', 'completed', [{ status: 'merged' }, { status: 'skipped', kind: 'verify' }], {}, false],
+    ['bound to completed mission with verificationPolicy=skip -> blocked', 'completed', [{ status: 'merged' }], { skipVerifyPolicy: true }, false],
+    ['bound to cancelled mission -> blocked', 'cancelled', [{ status: 'merged' }], {}, false],
+    ['bound to running mission -> blocked', 'running', [{ status: 'running' }], {}, false],
+    ['unbound interactive plan task -> blocked', null, [], {}, false],
+  ])('evaluates non-worktree event archive gate for Mission owner Plan Task (%s)', async (_label, phase, stageDefs, opts, expected) => {
     const root = makeRoot()
     const proj = '/repo/app'
     const planChatId = 't-plan-gate'
@@ -659,19 +674,36 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
         goal: '测试门禁',
         phase,
         ownerPlanChatId: planChatId,
+        ...(opts.skipVerifyPolicy === true
+          ? { verificationPolicy: { mode: 'skip' as const, skipReason: '跳过验收' } }
+          : {}),
         milestones: [],
-        stages: statuses.map((status, idx) => ({
-          id: `s${idx + 1}`,
+        stages: stageDefs.map((def, idx) => ({
+          id: def.kind === 'verify' ? '__verify__' : `s${idx + 1}`,
           title: `Stage ${idx + 1}`,
           prompt: 'run',
           projectPath: proj,
           dependsOn: [],
-          status,
-          advanceOn: 'pr_merged',
+          ...(def.kind !== undefined ? { kind: def.kind } : {}),
+          status: def.status,
+          advanceOn: def.kind === 'verify' ? 'completed' : 'pr_merged',
+          ...(def.verdict !== undefined
+            ? {
+                artifacts: {
+                  verifyResult: {
+                    verdict: def.verdict,
+                    tier: 'L2' as const,
+                    summary: def.verdict === 'pass' ? '验收通过' : '验收失败',
+                    checks: [],
+                    findings: [],
+                  },
+                },
+              }
+            : {}),
           failureCount: 0,
           updatedAt: '2026-12-16T00:00:00.000Z',
         })),
-        budget: { maxAutoTurns: 4, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: statuses.length, autoAdvanceEnabled: true },
+        budget: { maxAutoTurns: 4, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: stageDefs.length, autoAdvanceEnabled: true },
         updatedAt: '2026-12-16T00:00:00.000Z',
       })
     }

@@ -128,8 +128,10 @@ export async function handleTaskSetIntentOp(
     }
   }
 
-  // 非 Git 只读 inplace 任务热切为 execute：先原子升级独占写锁，再补采非 Git 基线快照
+  // 非 Git 只读 inplace 任务热切为 execute：先原子升级独占写锁，再补采非 Git 基线快照；
+  // 切入 explore / plan 且当前为可写 inplace 时，主动降级独占写锁为只读租约。
   const projectPath = meta.projectPath ?? meta.cwd
+  const isReadonlyIntent = nextIntent === 'explore' || nextIntent === 'plan'
   let upgradedInplaceLease = false
   if (
     nextIntent === 'execute' &&
@@ -154,21 +156,21 @@ export async function handleTaskSetIntentOp(
       }
     }
   } else if (
-    nextIntent === 'explore' &&
+    isReadonlyIntent &&
     currentWorkspaceMode === 'inplace' &&
     meta.workspace?.readonly !== true
   ) {
     await downgradeInplaceLeaseToReadonly(ctx.root, projectPath, input.chatId).catch(err => {
       ctx.logger.warn(
-        `failed to downgrade inplace lease on task.setIntent('explore') for ${input.chatId}: ${(err as Error).message}`,
+        `failed to downgrade inplace lease on task.setIntent('${nextIntent}') for ${input.chatId}: ${(err as Error).message}`,
       )
     })
   }
 
-  // 同步更新 meta.taskIntent 与 workspace.readonly（explore 自动只读，切出 explore 自动解除只读）
+  // 同步更新 meta.taskIntent 与 workspace.readonly（explore / plan 及污点任务保持只读，仅切至 execute / ops 且非污点解除只读）
   const nextWorkspace =
     meta.workspace !== undefined
-      ? nextIntent === 'explore'
+      ? isReadonlyIntent || isTaintedTaskSource(meta)
         ? { ...meta.workspace, readonly: true }
         : (() => {
             const { readonly: _removed, ...rest } = meta.workspace

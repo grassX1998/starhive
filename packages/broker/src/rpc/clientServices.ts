@@ -550,7 +550,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           worktreesDir: join(root, 'worktrees'),
           resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge, sudoBridge: sudo?.sudoBridge ?? null, readProjectMemoryIndex: projectPath => deviceRuntimeRef?.memoryStore.readIndex({ kind: 'project', projectPath }) }),
           onChatInterrupt: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId, '用户中断对话，自动取消自唤醒'); return deliveryAutopilot?.onUserInterrupt(chatId) },
-          onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
+          onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId); missionRunnerRef?.onUserChatSend(chatId) },
           onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
           onChatArchived: chatId => { void botManagerRef?.onTaskArchived(chatId).catch(() => undefined); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
           onTaskRecyclePolicyChanged: (chatId, policy) => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) },

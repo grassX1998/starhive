@@ -222,16 +222,17 @@ export interface MissionNotificationRouteResult {
   notifiedOwnerPlan: boolean
   notifiedHostAgent: boolean
   fallbackToHostAgent: boolean
+  deferredToAutoRecycle?: boolean
 }
 
 /**
  * 统一执行 Mission 事件定向唤醒与 HostAgent / Bot 去重路由：
  * - `stage_dispatched`：静默忽略；
- * - 存在 `ownerPlanChatId` 时：
- *   - `mission_paused`：优先定向唤醒 Owner Plan Task，HostAgent 侧去重静默；仅当 Plan Task 不可用/投递失败时兜底转交 HostAgent；
- *   - `mission_completed`：定向唤醒 Owner Plan Task 执行验收，同时向 HostAgent 发送终态摘要；
- *   - `mission_cancelled`：终态摘要仅通知 HostAgent；
- * - 无 `ownerPlanChatId` 时：保持原逻辑直接通知 HostAgent / Bot。
+ * - 满足 0-Token 自动安全回收资格的 `mission_completed`（方案 A）：T+0s 静默进入宽限期队列，
+ *   待宽限期满由 `MissionAutoRecycler` 完成终态子任务/主卡/`ownerPlanChatId` 原子收口后统一汇报唯一 1 次；
+ * - 不满足自动回收资格的 `mission_completed`（如跳过验收/无终态验收兜底的跳过）：立即定向唤醒 Owner Plan 与 HostAgent 人工复核；
+ * - `mission_paused` / `stage_stalled`：优先定向唤醒 Owner Plan Task，不可用时兜底转交 HostAgent；
+ * - `mission_cancelled`：终态摘要通知 HostAgent。
  */
 export async function routeMissionNotification(
   ev: MissionRunnerNotification,
@@ -241,10 +242,27 @@ export async function routeMissionNotification(
     return { notifiedOwnerPlan: false, notifiedHostAgent: false, fallbackToHostAgent: false }
   }
 
+  const autoRecyclableCompleted =
+    ev.kind === 'mission_completed' &&
+    ev.ledger !== undefined &&
+    isAutoRecyclableMissionLedger(ev.ledger)
+  if (autoRecyclableCompleted) {
+    return {
+      notifiedOwnerPlan: false,
+      notifiedHostAgent: false,
+      fallbackToHostAgent: false,
+      deferredToAutoRecycle: true,
+    }
+  }
+
   const dedupeKey = `mission:${ev.missionChatId}:${ev.kind}:${ev.stageId ?? 'all'}:${ev.at}`
   const targetChatId = ev.stageChatId ?? ev.missionChatId
+  const hostSummary =
+    ev.kind === 'mission_completed'
+      ? `${ev.summary}（含跳过/未启用自动归档，请人工复核后再决定是否归档）`
+      : ev.summary
 
-  const pushToHost = (summary = ev.summary): void => {
+  const pushToHost = (summary = hostSummary): void => {
     deps.deliverToHostAgent({
       ...(ev.ownerBotId !== undefined ? { ownerBotId: ev.ownerBotId } : {}),
       summary,
@@ -260,16 +278,10 @@ export async function routeMissionNotification(
     return { notifiedOwnerPlan: false, notifiedHostAgent: true, fallbackToHostAgent: false }
   }
 
-  // 全量完结且满足 0-Token 自动回收条件的 Mission（无 skipped 阶段）不再额外唤醒 Owner Plan Task 烧 Token；
-  // 含 skipped 阶段的 completed 或 mission_paused 仍定向唤醒 Owner Plan Task 介入或人工验收。
-  const autoRecyclableCompleted =
-    ev.kind === 'mission_completed' &&
-    ev.ledger !== undefined &&
-    isAutoRecyclableMissionLedger(ev.ledger)
   const shouldWakePlan =
     ev.kind === 'mission_paused' ||
     ev.kind === 'stage_stalled' ||
-    (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
+    ev.kind === 'mission_completed'
   let notifiedOwnerPlan = false
   if (shouldWakePlan) {
     const planMeta = await readChatMeta(deps.brokerRoot, ownerPlanChatId).catch(() => null)
@@ -288,7 +300,7 @@ export async function routeMissionNotification(
     }
   }
 
-  // HostAgent / Bot 侧去重策略：仅接收终态（completed / cancelled），或当 mission_paused 投递给 Plan Task 失败时兜底接收。
+  // HostAgent / Bot 侧去重策略：仅接收终态（不合格 completed / cancelled），或当 mission_paused/stage_stalled 投递给 Plan Task 失败时兜底接收。
   if (ev.kind === 'mission_completed' || ev.kind === 'mission_cancelled') {
     pushToHost()
     return { notifiedOwnerPlan, notifiedHostAgent: true, fallbackToHostAgent: false }
