@@ -277,6 +277,7 @@ export const createUpdateRequestSchema = z
   .object({
     target: nonEmptyStringSchema,
     version: nonEmptyStringSchema,
+    allowDowngrade: z.boolean().optional(),
   })
   .strict()
 

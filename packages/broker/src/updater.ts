@@ -29,21 +29,27 @@ import type { Credentials } from './enroll.js'
 import type { ExecManager } from './exec.js'
 import { downloadToFile } from './http.js'
 import { silentLogger, type Logger } from './log.js'
+import { AutoUpdateGuardStore } from './releases/autoUpdateState.js'
 import { fetchBrokerReleaseHttp } from './releases/httpClient.js'
 import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
 import {
-  DEFAULT_STALE_PREPARED_TXN_MS,
-  downloadDirectWithFetchImpl,
-  downloadGatewayWithFetchImpl,
-  parseCurrentLaunchGen,
-  raceWithAbort,
-  reclaimStalePreparedTxn,
-  redactDirectDownloadError,
-  sleepWithSignal,
+  evaluateIncomingUpdateGuard, resolveEffectiveCurrentVersion, verifyPreSwitchConsistency,
+  UPDATE_GUARD_REASON_PREFIXES, UpdateGuardError, UpdateInProgressError, UpdateInvalidError, UpdateStepError,
+  type UpdateGuardReason, type UpdaterSwitchGuard,
+} from './updaterGuard.js'
+import {
+  DEFAULT_STALE_PREPARED_TXN_MS, downloadDirectWithFetchImpl, downloadGatewayWithFetchImpl,
+  parseCurrentLaunchGen, raceWithAbort, reclaimStalePreparedTxn, redactDirectDownloadError, sleepWithSignal,
 } from './updaterTxnRecovery.js'
 import { brokerArtifactUrls } from './url.js'
+import { getBrokerVersion } from './version.js'
+
+export {
+  UPDATE_GUARD_REASON_PREFIXES, UpdateGuardError, UpdateInProgressError, UpdateInvalidError, UpdateStepError,
+  type UpdateGuardReason, type UpdaterSwitchGuard,
+}
 
 export interface UpdaterTimeouts {
   /** drain 阶段等待进行中 exec 的上限，默认 60s（architecture.md §3）。 */
@@ -52,12 +58,7 @@ export interface UpdaterTimeouts {
   downloadMs: number
   /** 单个制品下载响应流无数据流动时的空闲超时上限，默认 60s。 */
   downloadIdleMs: number
-  /** drain 轮询间隔。 */
-  pollMs: number
-  /** drain 超时后 killAll 再等待 exec 真正退出的上限。 */
-  killWaitMs: number
-  /** switch 后留一点时间让 update.progress{switching} 发出再 exit(75)。 */
-  flushMs: number
+  pollMs: number; killWaitMs: number; flushMs: number
   /** 单次更新总耗时看门狗上限（默认 downloadMs * 2 + drainMs + 60s），防状态机永久卡死。 */
   watchdogMs?: number
   /** 陈旧 prepared 事务自动回收阈值（默认 15 分钟）。 */
@@ -65,42 +66,7 @@ export interface UpdaterTimeouts {
 }
 
 export const DEFAULT_UPDATER_TIMEOUTS: UpdaterTimeouts = {
-  drainMs: 60_000,
-  downloadMs: 5 * 60_000,
-  downloadIdleMs: 60_000,
-  pollMs: 25,
-  killWaitMs: 5_000,
-  flushMs: 20,
-}
-
-/** 同一时刻只能有一个升级；不同 updateId 触发时由 client 映射成 CONFLICT。 */
-export class UpdateInProgressError extends Error {
-  readonly code = 'CONFLICT' as const
-
-  constructor(activeUpdateId: string) {
-    super(`another update is in progress: ${activeUpdateId}`)
-    this.name = 'UpdateInProgressError'
-  }
-}
-
-/** updateId/version 不合法，由 client 映射成 BAD_REQUEST。 */
-export class UpdateInvalidError extends Error {
-  readonly code = 'BAD_REQUEST' as const
-
-  constructor(message: string) {
-    super(message)
-    this.name = 'UpdateInvalidError'
-  }
-}
-
-export class UpdateStepError extends Error {
-  readonly phase: UpdatePhase
-
-  constructor(phase: UpdatePhase, message: string) {
-    super(message)
-    this.name = 'UpdateStepError'
-    this.phase = phase
-  }
+  drainMs: 60_000, downloadMs: 5 * 60_000, downloadIdleMs: 60_000, pollMs: 25, killWaitMs: 5_000, flushMs: 20,
 }
 
 export interface UpdaterSink {
@@ -138,6 +104,12 @@ export interface UpdaterOptions {
   now?: () => Date
   logger?: Logger
   fetchImpl?: typeof fetch
+  /** 可选：当前运行版本号（未传时优先读取合法 SemVer 符号链，兜底 getBrokerVersion()）。 */
+  currentVersion?: string | (() => string)
+  /** 可选：持久化热切冷却与滑动窗口熔断守卫（未传时默认绑定 `<root>/state/auto-update-state.json`）。 */
+  switchGuard?: UpdaterSwitchGuard | null
+  /** 可选：热切冷却期毫秒数（默认 60_000）。 */
+  switchCooldownMs?: number
   /** 可选：exit(75) 前释放 PeerServer / LocalWeb / ControlServer 监听端口（防 Windows 热切换 EADDRINUSE）。 */
   beforeExit?: () => Promise<void>
   exit?: (code: number) => void
@@ -146,6 +118,8 @@ export interface UpdaterOptions {
 export interface StartUpdateInput {
   updateId: string
   version: string
+  allowDowngrade?: boolean
+  expectedFromVersion?: string
 }
 
 export type StartUpdateResult = 'started' | 'duplicate'
@@ -164,8 +138,8 @@ export interface Updater {
 }
 
 interface UpdateState {
-  updateId: string; version: string; from: string; to: string; phase: UpdatePhase; finished: boolean; hostAgentDrained: boolean
-  direct?: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
+  updateId: string; version: string; from: string; fromVersion: string; to: string; phase: UpdatePhase; finished: boolean; hostAgentDrained: boolean
+  allowDowngrade?: boolean; direct?: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
 }
 
 /** 版本号进入目录名与 URL，只允许安全字符，杜绝 `..`/路径分隔符。 */
@@ -197,6 +171,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
   const logger = options.logger ?? silentLogger
   const timeouts: UpdaterTimeouts = { ...DEFAULT_UPDATER_TIMEOUTS, ...options.timeouts }
   const now = options.now ?? (() => new Date())
+  const switchGuard: UpdaterSwitchGuard | null =
+    options.switchGuard === undefined ? new AutoUpdateGuardStore({ root: options.root, now }) : options.switchGuard
   const stalePreparedTxnMs = timeouts.stalePreparedTxnMs ?? DEFAULT_STALE_PREPARED_TXN_MS
   const fetchImpl = options.fetchImpl
   const exit = options.exit ?? ((code: number) => process.exit(code))
@@ -579,8 +555,16 @@ export function createUpdater(options: UpdaterOptions): Updater {
       clearTimeout(watchdogTimer)
 
       state.phase = 'switching'
+      const liveFrom = getCurrentRef(options.root)
+      const liveVersion = resolveEffectiveCurrentVersion(options.currentVersion, liveFrom, getBrokerVersion)
+      verifyPreSwitchConsistency({
+        root: options.root, expectedFromRef: state.from, actualFromRef: liveFrom,
+        expectedFromVersion: state.fromVersion, actualCurrentVersion: liveVersion,
+        targetVersion: state.version, ...(state.allowDowngrade === true ? { allowDowngrade: true } : {}),
+      })
       // pty 发 term.closed{broker_updating}；tmux session 保留。
       options.terminal.closeAll('broker_updating', { notify: true })
+      switchGuard?.recordSwitch(state.fromVersion, state.version, now().getTime())
       switchCurrent({
         root: options.root, from: state.from, to: state.to, txnId: state.updateId,
         meta: { updateId: state.updateId, version: state.version },
@@ -622,9 +606,18 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
     const from = getCurrentRef(options.root)
     if (from === null) throw new UpdateInvalidError('cannot determine current release (no current symlink)')
+    const fromVersion = resolveEffectiveCurrentVersion(options.currentVersion, from, getBrokerVersion)
+    const allowDowngrade = input.allowDowngrade === true || direct?.allowDowngrade === true
+    const expectedFromVersion = direct?.expectedFromVersion ?? input.expectedFromVersion
+    evaluateIncomingUpdateGuard({
+      currentVersion: fromVersion, targetVersion: input.version, allowDowngrade, switchGuard, nowMs: now().getTime(),
+      ...(expectedFromVersion !== undefined ? { expectedFromVersion } : {}),
+      ...(options.switchCooldownMs !== undefined ? { cooldownMs: options.switchCooldownMs } : {}),
+    })
     const to = artifactRef(input.version)
     const state: UpdateState = {
-      updateId: input.updateId, version: input.version, from, to, phase: 'prepared', finished: false, hostAgentDrained: false,
+      updateId: input.updateId, version: input.version, from, fromVersion, to, phase: 'prepared', finished: false, hostAgentDrained: false,
+      ...(allowDowngrade ? { allowDowngrade: true } : {}),
       ...(direct !== undefined ? { direct } : {}),
       ...(directOpts?.deferIfHostBusy === true ? { deferIfHostBusy: true } : {}),
       ...(directOpts?.onDeferred !== undefined ? { onDeferred: directOpts.onDeferred } : {}),

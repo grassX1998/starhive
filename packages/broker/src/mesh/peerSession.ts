@@ -246,6 +246,7 @@ export class PeerSession {
         brokerRoot,
         selfDeviceId: this.runtime.deps.deviceId,
         homeDir: this.runtime.deps.home,
+        logger: this.runtime.deps.logger,
       })
     }
 

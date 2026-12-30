@@ -10,13 +10,14 @@ import {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import { issueDshBrowserCookie } from '../proxy/dshCookieIssuer.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { SudoService } from '../sudo/service.js'
 import { handleTelemetryPullClusters } from '../telemetry/pullServer.js'
-import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
+import { UpdateGuardError, UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerRequestError } from './router.js'
 
@@ -44,6 +45,7 @@ export interface MeshRpcContext {
   brokerRoot?: string | null
   selfDeviceId?: string
   homeDir?: string
+  logger?: Logger
 }
 
 const CORE_MESH_OPS = new Set<string>([
@@ -161,6 +163,12 @@ export async function dispatchMeshRequest(
       try {
         ctx.updater.startDirect(frame.body)
       } catch (error) {
+        if (error instanceof UpdateGuardError) {
+          ctx.logger?.warn(
+            `rejected broker.directUpdate from ${ctx.peerDeviceId ?? 'local'} to ${frame.body.version}: [${error.code}] ${error.message}`,
+          )
+          throw new BrokerRequestError(error.code, error.message)
+        }
         if (error instanceof UpdateInProgressError) {
           throw new BrokerRequestError('CONFLICT', error.message)
         }

@@ -9,7 +9,13 @@ import { generateSigningKey, packTarGz, sha256Hex, signManifest } from '@starhiv
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { addTrustKey } from './trust.js'
-import { createUpdater, UpdateInProgressError } from './updater.js'
+import { AutoUpdateGuardStore } from './releases/autoUpdateState.js'
+import {
+  createUpdater,
+  UPDATE_GUARD_REASON_PREFIXES,
+  UpdateGuardError,
+  UpdateInProgressError,
+} from './updater.js'
 
 const dirs: string[] = []
 
@@ -546,5 +552,246 @@ describe('updater watchdog abort & switching window guard', () => {
     expect(exitCodes).toEqual([75])
     expect(failedEvents).toEqual([])
     expect(updater.isUpdating()).toBe(false)
+  })
+})
+
+describe('updater monotonic semver guard, cooldown & persistent circuit breaker', () => {
+  it('rejects downgrade, same-version, expectedFromVersion mismatch and non-semver before prepareSwitch', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-guard-'))
+    dirs.push(root)
+    await mkdir(join(root, 'releases', '2.0.0'), { recursive: true })
+    await writeFile(join(root, 'releases', '2.0.0', 'main.mjs'), 'export {}\n')
+    setCurrentLink(root, 'releases/2.0.0')
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      currentVersion: '2.0.0',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      send: { progress: () => undefined, failed: () => undefined },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: () => new Promise<Response>(() => undefined),
+    })
+
+    // 1. 默认拒绝降级
+    expect(() =>
+      updater.startDirect({
+        updateId: 'upd-down',
+        version: '1.9.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.json',
+        sigUrl: 'https://example.invalid/a.sig',
+      }),
+    ).toThrow(UpdateGuardError)
+    try {
+      updater.start({ updateId: 'upd-down-2', version: '1.9.0' })
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('BAD_REQUEST')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED)
+    }
+
+    // 2. 同版本重复热切拒绝
+    try {
+      updater.start({ updateId: 'upd-same', version: '2.0.0' })
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('CONFLICT')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION)
+    }
+
+    // 3. expectedFromVersion 不一致拒绝
+    try {
+      updater.startDirect({
+        updateId: 'upd-mismatch',
+        version: '2.1.0',
+        expectedFromVersion: '1.9.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.json',
+        sigUrl: 'https://example.invalid/a.sig',
+      })
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('CONFLICT')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.VERSION_MISMATCH)
+    }
+
+    // 4. 非 SemVer 版本号 fail-closed 拒绝
+    try {
+      updater.start({ updateId: 'upd-non-semver', version: 'v3' })
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('BAD_REQUEST')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED)
+    }
+
+    // 以上均在 prepareSwitch 之前拦截，不得污染 update-txn.json
+    expect(readTxn(root)).toBeNull()
+
+    // 5. 显式 allowDowngrade: true 允许回滚
+    expect(
+      updater.startDirect({
+        updateId: 'upd-rollback-ok',
+        version: '1.9.0',
+        allowDowngrade: true,
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.json',
+        sigUrl: 'https://example.invalid/a.sig',
+      }),
+    ).toBe('started')
+  })
+
+  it('enforces 60s hot-switch cooldown and persistent 30m loop/rate circuit breaker across restarts, and checks pre-switch consistency', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-circuit-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+
+    let nowMs = Date.parse('2026-12-30T00:00:00.000Z')
+    const exited: number[] = []
+    let exitResolve!: () => void
+    const exitDone = new Promise<void>(resolve => { exitResolve = resolve })
+
+    const updater1 = createUpdater({
+      root,
+      gatewayUrl: '',
+      currentVersion: '1.0.0',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      now: () => new Date(nowMs),
+      timeouts: { flushMs: 1 },
+      send: { progress: () => undefined, failed: () => undefined },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+        return new Response(fixture.tgzBytes)
+      },
+      exit: code => {
+        exited.push(code)
+        exitResolve()
+      },
+    })
+
+    updater1.startDirect({
+      updateId: 'upd-switch-1',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+    await exitDone
+    expect(exited).toEqual([75])
+
+    // 模拟重启为 2.0.0 后：60s 冷却期内新实例拒绝再次热切
+    writeTxn(root, {
+      txnId: 'upd-switch-1',
+      from: 'releases/1.0.0',
+      to: 'releases/2.0.0',
+      phase: 'committed',
+      gen: 2,
+      startedAt: new Date(nowMs).toISOString(),
+    })
+    nowMs += 30_000
+    const updater2 = createUpdater({
+      root,
+      gatewayUrl: '',
+      currentVersion: '2.0.0',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      now: () => new Date(nowMs),
+      send: { progress: () => undefined, failed: () => undefined },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: () => new Promise<Response>(() => undefined),
+    })
+
+    try {
+      updater2.start({ updateId: 'upd-in-cooldown', version: '2.1.0' })
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('CONFLICT')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.COOLDOWN_ACTIVE)
+    }
+
+    // 模拟 30m 内触发版本回环（2.0.0 -> 1.0.0）后，熔断持久化生效
+    const store = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs) })
+    const rec = store.recordSwitch('2.0.0', '1.0.0', nowMs + 70_000)
+    expect(rec.circuitOpened).toBe(true)
+
+    nowMs += 140_000
+    try {
+      updater2.start({ updateId: 'upd-circuit-blocked', version: '2.1.0' })
+      expect.unreachable()
+    } catch (err) {
+      expect(err).toBeInstanceOf(UpdateGuardError)
+      expect((err as UpdateGuardError).code).toBe('CONFLICT')
+      expect((err as UpdateGuardError).reason).toBe(UPDATE_GUARD_REASON_PREFIXES.CIRCUIT_OPEN)
+    }
+
+    // 显式 allowDowngrade: true 可穿透并重置熔断
+    expect(updater2.start({ updateId: 'upd-manual-rollback', version: '1.5.0', allowDowngrade: true })).toBe('started')
+    expect(store.getCircuitOpenUntil()).toBeUndefined()
+  })
+
+  it('aborts with UPDATE_VERSION_MISMATCH before switchCurrent when current symlink drifts mid-update', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-updater-drift-'))
+    dirs.push(root)
+    const fixture = await createSignedReleaseFixture(root, '2.0.0')
+    await mkdir(join(root, 'releases', '1.5.0'), { recursive: true })
+    await writeFile(join(root, 'releases', '1.5.0', 'main.mjs'), 'export {}\n')
+
+    const failedEvents: Array<{ phase: string; detail?: string }> = []
+    let failedResolve!: () => void
+    const failedDone = new Promise<void>(resolve => { failedResolve = resolve })
+    const exits: number[] = []
+
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      currentVersion: '1.0.0',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform: fixture.platform,
+      send: {
+        progress: body => {
+          if (body.phase === 'draining') {
+            // 模拟切链前磁盘 current 符号链被外部修改发生漂移
+            setCurrentLink(root, 'releases/1.5.0')
+          }
+        },
+        failed: body => {
+          failedEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) })
+          failedResolve()
+        },
+      },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(fixture.manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(fixture.sig)
+        return new Response(fixture.tgzBytes)
+      },
+      exit: code => exits.push(code),
+    })
+
+    updater.startDirect({
+      updateId: 'upd-drift-1',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+    await failedDone
+    expect(failedEvents).toHaveLength(1)
+    expect(failedEvents[0]?.phase).toBe('switching')
+    expect(failedEvents[0]?.detail).toContain(UPDATE_GUARD_REASON_PREFIXES.VERSION_MISMATCH)
+    expect(exits).toEqual([])
   })
 })

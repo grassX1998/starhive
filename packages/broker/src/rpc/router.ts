@@ -43,7 +43,7 @@ import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
-import type { Updater } from '../updater.js'
+import { UpdateGuardError, UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 
 export { BrokerRequestError }
 
@@ -194,7 +194,23 @@ export async function dispatchBrokerRequest(
       if (ctx.updater === null) {
         throw new BrokerRequestError('INTERNAL', 'broker.update requires a root directory (updates are not configured)')
       }
-      ctx.updater.start(frame.body)
+      try {
+        ctx.updater.start(frame.body)
+      } catch (error) {
+        if (error instanceof UpdateGuardError) {
+          ctx.logger?.warn(
+            `rejected broker.update from ${ctx.peer?.deviceId ?? 'gateway'} to ${frame.body.version}: [${error.code}] ${error.message}`,
+          )
+          throw new BrokerRequestError(error.code, error.message)
+        }
+        if (error instanceof UpdateInProgressError) {
+          throw new BrokerRequestError('CONFLICT', error.message)
+        }
+        if (error instanceof UpdateInvalidError) {
+          throw new BrokerRequestError('BAD_REQUEST', error.message)
+        }
+        throw error
+      }
       return {}
     }
     case 'hello':

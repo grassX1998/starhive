@@ -11,17 +11,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BrokerClient } from '../client.js'
 import { silentLogger } from '../log.js'
+import { createZeroHubWebController } from '../mesh/zeroHubWebController.js'
 import { addTrustKey } from '../trust.js'
-import { createUpdater, UpdateInProgressError } from '../updater.js'
+import { createUpdater, UPDATE_GUARD_REASON_PREFIXES, UpdateInProgressError } from '../updater.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerAutoUpdateController, type PeerAutoUpdateTransport } from './autoUpdater.js'
 import {
   AutoUpdateGuardStore,
+  DEFAULT_SWITCH_COOLDOWN_MS,
+  MAX_SWITCHES_PER_WINDOW,
+  SWITCH_CIRCUIT_OPEN_MS,
   TRANSIENT_RETRY_BACKOFF_MS,
   TRANSIENT_RETRY_COOLDOWN_MS,
 } from './autoUpdateState.js'
 import { BrokerDirectReleaseService } from './directReleaseService.js'
+import { isNewerVersion } from './githubApi.js'
 import { DirectUpdateTracker, MAX_TRACKED_UPDATES } from './updateTracker.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -1593,5 +1598,369 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     expect(all).toHaveLength(MAX_TRACKED_UPDATES)
     expect(all.some(u => u.updateId === active.updateId)).toBe(true)
     expect(all.some(u => u.updateId === firstFailed.updateId)).toBe(false)
+  })
+})
+
+describe('PR1 monotonic guard, persistent cooldown/circuit, cache view protection & rolling compat', () => {
+  it('isNewerVersion delegates to strict SemVer 2.0.0 with prerelease support and fail-closed invalid handling', () => {
+    expect(isNewerVersion('1.0.0', '1.0.0-rc.1')).toBe(true)
+    expect(isNewerVersion('1.0.0-beta.11', '1.0.0-beta.2')).toBe(true)
+    expect(isNewerVersion('1.0.0-alpha', '1.0.0')).toBe(false)
+    expect(isNewerVersion('1.0.0+build.9', '1.0.0+build.1')).toBe(false)
+    expect(isNewerVersion('zzzz-invalid', '1.0.0')).toBe(false)
+    expect(isNewerVersion('v2', 'v1')).toBe(false)
+  })
+
+  it('persists 60s switch cooldown, 30m loop (A->B->A) and 5-switch circuit breaker across store instances', () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-switch-circuit-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    let nowMs = Date.parse('2026-12-30T01:00:00.000Z')
+
+    const s1 = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs) })
+    expect(s1.checkSwitchGuard('1.0.0', '1.1.0').allowed).toBe(true)
+    expect(s1.recordSwitch('1.0.0', '1.1.0').circuitOpened).toBe(false)
+
+    // 60s 内重启新实例仍受冷却拦截
+    nowMs += 30_000
+    const s2 = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs) })
+    expect(s2.checkSwitchGuard('1.1.0', '1.2.0')).toMatchObject({
+      allowed: false,
+      reason: 'UPDATE_COOLDOWN_ACTIVE',
+    })
+
+    // 超过 60s 后正常单调升级放行；尝试 A->B->A 回环立即触发 30m 熔断并持久化
+    nowMs += DEFAULT_SWITCH_COOLDOWN_MS
+    expect(s2.checkSwitchGuard('1.1.0', '1.2.0').allowed).toBe(true)
+    expect(s2.checkSwitchGuard('1.1.0', '1.0.0')).toMatchObject({
+      allowed: false,
+      reason: 'UPDATE_CIRCUIT_OPEN',
+    })
+
+    const s3 = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs + 1_000) })
+    expect(s3.checkSwitchGuard('1.1.0', '1.2.0')).toMatchObject({
+      allowed: false,
+      reason: 'UPDATE_CIRCUIT_OPEN',
+    })
+
+    // 显式重置后测试 30m 累计 5 次切换触发熔断
+    s3.resetSwitchCircuit()
+    expect(s3.getSwitchHistory()).toEqual([])
+    for (let i = 0; i < MAX_SWITCHES_PER_WINDOW; i += 1) {
+      nowMs += DEFAULT_SWITCH_COOLDOWN_MS + 1_000
+      const r = s3.recordSwitch(`1.${i}.0`, `1.${i + 1}.0`)
+      expect(r.circuitOpened).toBe(i === MAX_SWITCHES_PER_WINDOW - 1)
+    }
+    nowMs += DEFAULT_SWITCH_COOLDOWN_MS + 1_000
+    expect(s3.checkSwitchGuard('1.5.0', '1.6.0')).toMatchObject({
+      allowed: false,
+      reason: 'UPDATE_CIRCUIT_OPEN',
+    })
+
+    // 30m 熔断到期后自动恢复
+    nowMs += SWITCH_CIRCUIT_OPEN_MS + 1_000
+    expect(s3.checkSwitchGuard('1.5.0', '1.6.0').allowed).toBe(true)
+  })
+
+  it('breaks 15m fresh-cache delay when selfVersion exceeds cached max version and defers stale-cache peer dispatch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-stale-self-cache-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const nowMs = Date.parse('2026-12-30T02:00:00.000Z')
+
+    mkdirSync(join(root, 'state'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'github-releases.json'),
+      JSON.stringify({
+        etag: '"etag-old-145"',
+        lastSyncedAt: new Date(nowMs - 30_000).toISOString(),
+        releases: [
+          {
+            tagName: 'v0.145.0',
+            version: '0.145.0',
+            name: 'v0.145.0',
+            body: '',
+            htmlUrl: 'https://github.com/org/starhive/releases/tag/v0.145.0',
+            publishedAt: '2026-12-30T01:00:00Z',
+            prerelease: false,
+            assets: [
+              {
+                kind: 'broker',
+                platform: hostPlatform,
+                version: '0.145.0',
+                sizeBytes: 100,
+                tgzUrl: 'https://example.invalid/145.tgz',
+                tgzApiUrl: 'https://example.invalid/145.tgz',
+                manifestUrl: 'https://example.invalid/145.json',
+                manifestApiUrl: 'https://example.invalid/145.json',
+                sigUrl: 'https://example.invalid/145.sig',
+                sigApiUrl: 'https://example.invalid/145.sig',
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+    let syncHits = 0
+    const svc = new BrokerDirectReleaseService({
+      root,
+      initialDelayMs: 15,
+      selfVersion: '0.146.0',
+      now: () => new Date(nowMs),
+      fetchImpl: async () => {
+        syncHits += 1
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+      logger: silentLogger,
+    })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', pollIntervalMs: 900_000, enabled: true })
+    await svc.setAutoUpdate('dev-peer', true)
+
+    // 1. 缓存仅覆盖 0.145.0 而本机已 0.146.0：阻止将旧版 0.145.0 反推给远端 peer
+    const dispatched: Array<{ deviceId: string; body: Record<string, unknown> }> = []
+    const ctrl = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-self',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-self', version: '0.146.0' }),
+      directReleases: svc,
+      updater: null,
+      now: () => new Date(nowMs),
+      getPeerTransport: () => ({
+        listRemoteOnlineSummaries: () => [makeSummary({ deviceId: 'dev-peer', version: '0.144.0' })],
+        dispatchDirectUpdate: async (deviceId, body) => {
+          dispatched.push({ deviceId, body: body as Record<string, unknown> })
+        },
+        notifyUpdateStatus: () => {},
+      }),
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl.close())
+    await ctrl.evaluate('stale-cache-check')
+    expect(dispatched).toHaveLength(0)
+
+    // 2. 启动轮询时打破 15m 缓存新鲜度延迟，立即主动同步
+    svc.start()
+    await waitFor(() => syncHits >= 1, 2_000)
+    expect(syncHits).toBeGreaterThanOrEqual(1)
+  })
+
+  it('enforces 60s post-dispatch peer cooldown, handles guard rejections cleanly, and omits compat fields on regular dispatch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-post-cooldown-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    let nowMs = Date.parse('2026-12-30T03:00:00.000Z')
+
+    const svc = new BrokerDirectReleaseService({
+      root,
+      now: () => new Date(nowMs),
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify([
+            {
+              tag_name: 'v0.146.0',
+              name: 'v0.146.0',
+              body: '',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.146.0',
+              published_at: '2026-12-30T02:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-0.146.0-${hostPlatform}.tgz`,
+                  size: 100,
+                  browser_download_url: 'https://example.invalid/146.tgz',
+                },
+                {
+                  name: `starhive-broker-0.146.0-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  browser_download_url: 'https://example.invalid/146.json',
+                },
+                {
+                  name: `starhive-broker-0.146.0-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  browser_download_url: 'https://example.invalid/146.sig',
+                },
+              ],
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      logger: silentLogger,
+    })
+    cleanups.push(() => svc.stop())
+    await svc.sync()
+    await svc.setAutoUpdate('peer-ok', true)
+    await svc.setAutoUpdate('peer-guard', true)
+
+    const sentPayloads: Array<{ deviceId: string; body: Record<string, unknown> }> = []
+    const refreshedPeers: string[] = []
+    let guardErrorMsg = `${UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED}: already newer`
+
+    const ctrl = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-admin',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.146.0' }),
+      directReleases: svc,
+      updater: null,
+      now: () => new Date(nowMs),
+      postDispatchCooldownMs: 60_000,
+      conflictCooldownMs: 30_000,
+      staggerDelayMs: 0,
+      getPeerTransport: () => ({
+        listRemoteOnlineSummaries: () => [
+          makeSummary({ deviceId: 'peer-ok', version: '0.145.0' }),
+          makeSummary({ deviceId: 'peer-guard', version: '0.145.0' }),
+        ],
+        dispatchDirectUpdate: async (deviceId, body) => {
+          sentPayloads.push({ deviceId, body: body as Record<string, unknown> })
+          if (deviceId === 'peer-guard') {
+            const err = new Error(guardErrorMsg) as Error & { code: string }
+            err.code = 'BAD_REQUEST'
+            throw err
+          }
+        },
+        notifyUpdateStatus: () => {},
+        refreshPeerInfo: deviceId => {
+          refreshedPeers.push(deviceId)
+        },
+      }),
+      logger: silentLogger,
+    })
+    cleanups.push(() => ctrl.close())
+
+    await ctrl.evaluate('first')
+
+    // 常规自动更新绝不携带 allowDowngrade / expectedFromVersion（兼容旧版 .strict() 节点）
+    const okPayload = sentPayloads.find(p => p.deviceId === 'peer-ok')!
+    expect('allowDowngrade' in okPayload.body).toBe(false)
+    expect('expectedFromVersion' in okPayload.body).toBe(false)
+
+    // 远端返回守卫拒绝时静默丢弃、不写永久 skipped、触发 refreshPeerInfo 并进入冷却
+    expect(svc.listUpdates({ target: 'peer-guard' })).toHaveLength(0)
+    expect(svc.isVersionSkipped('peer-guard', '0.146.0')).toBe(false)
+    expect(refreshedPeers).toEqual(['peer-guard'])
+
+    // 即使 peer-ok 活跃记录被清空，60s 成功派发冷却内仍不再重复派发
+    const rec = svc.listUpdates({ target: 'peer-ok' })[0]!
+    svc.discardUpdate(rec.updateId)
+    nowMs += 20_000
+    await ctrl.evaluate('within-post-dispatch-cooldown')
+    expect(sentPayloads.filter(p => p.deviceId === 'peer-ok')).toHaveLength(1)
+
+    // 超过 60s 冷却后可再次派发
+    nowMs += 45_000
+    guardErrorMsg = `${UPDATE_GUARD_REASON_PREFIXES.CIRCUIT_OPEN}: circuit open`
+    await ctrl.evaluate('after-cooldown')
+    expect(sentPayloads.filter(p => p.deviceId === 'peer-ok')).toHaveLength(2)
+    expect(svc.isVersionSkipped('peer-guard', '0.146.0')).toBe(false)
+  })
+
+  it('zeroHubWebController.createDirectUpdate blocks downgrade/same-version by default and only forwards allowDowngrade:true when explicit', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-zh-ctrl-guard-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const { runtime: ws } = WorkspaceRuntime.initRoot({
+      root,
+      deviceId: 'dev-root',
+      label: 'root-node',
+      webPassphrase: 'test-passphrase-1234',
+    })
+    cleanups.push(() => ws.close())
+
+    const svc = new BrokerDirectReleaseService({
+      root,
+      workspace: ws,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify(
+            ['0.144.0', '0.145.0', '0.146.0'].map(ver => ({
+              tag_name: `v${ver}`,
+              name: `v${ver}`,
+              body: '',
+              html_url: `https://github.com/org/starhive/releases/tag/v${ver}`,
+              published_at: '2026-12-30T02:00:00Z',
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.tgz`,
+                  size: 100,
+                  browser_download_url: `https://example.invalid/${ver}.tgz`,
+                },
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.manifest.json`,
+                  size: 100,
+                  browser_download_url: `https://example.invalid/${ver}.json`,
+                },
+                {
+                  name: `starhive-broker-${ver}-${hostPlatform}.manifest.sig`,
+                  size: 100,
+                  browser_download_url: `https://example.invalid/${ver}.sig`,
+                },
+              ],
+            })),
+          ),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      logger: silentLogger,
+    })
+    cleanups.push(() => svc.stop())
+    await svc.sync()
+
+    const rpcPayloads: Array<Record<string, unknown>> = []
+    const routerStub = {
+      selfDeviceId: 'dev-root',
+      getSummary: (id: string) =>
+        id === 'dev-root' ? makeSummary({ deviceId: 'dev-root', version: '0.145.0' }) : undefined,
+      listSummaries: () => [makeSummary({ deviceId: 'dev-root', version: '0.145.0' })],
+      hasCap: () => false,
+      request: async (_id: string, _op: string, body: Record<string, unknown>) => {
+        rpcPayloads.push(body)
+        return {}
+      },
+    }
+    const ctrl = createZeroHubWebController({
+      workspace: ws,
+      agentConfig: null,
+      directReleases: svc,
+      router: routerStub as never,
+      uiHub: {
+        deviceStatus: () => {},
+        updateStatus: () => {},
+        agentConfigChanged: () => {},
+      } as never,
+      logger: silentLogger,
+    })
+
+    // 默认拒绝降级（0.145.0 -> 0.144.0）
+    await expect(ctrl.createDirectUpdate!('dev-root', '0.144.0')).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED),
+    })
+
+    // 默认拒绝同版本（0.145.0 -> 0.145.0）
+    await expect(ctrl.createDirectUpdate!('dev-root', '0.145.0')).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION),
+    })
+
+    // 常规手动升级不携带 allowDowngrade / expectedFromVersion
+    await ctrl.createDirectUpdate!('dev-root', '0.146.0')
+    expect('allowDowngrade' in rpcPayloads[0]!).toBe(false)
+    expect('expectedFromVersion' in rpcPayloads[0]!).toBe(false)
+
+    // 显式 allowDowngrade: true 放行回滚、重置跳过与熔断记录并透传 allowDowngrade: true
+    svc.markVersionSkipped('dev-root', '0.144.0', 'failed')
+    svc.recordSwitch('0.144.0', '0.145.0')
+    svc.recordSwitch('0.145.0', '0.144.0')
+    expect(svc.getCircuitOpenUntil()).toBeDefined()
+
+    await ctrl.createDirectUpdate!('dev-root', '0.144.0', { allowDowngrade: true })
+    expect(rpcPayloads[1]?.allowDowngrade).toBe(true)
+    expect('expectedFromVersion' in rpcPayloads[1]!).toBe(false)
+    expect(svc.getCircuitOpenUntil()).toBeUndefined()
+    expect(svc.isVersionSkipped('dev-root', '0.144.0')).toBe(false)
   })
 })

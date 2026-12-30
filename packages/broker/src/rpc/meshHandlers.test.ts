@@ -6,7 +6,12 @@ import {
 import { describe, expect, it, vi } from 'vitest'
 
 import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
-import { UpdateInProgressError, UpdateInvalidError } from '../updater.js'
+import {
+  UPDATE_GUARD_REASON_PREFIXES,
+  UpdateGuardError,
+  UpdateInProgressError,
+  UpdateInvalidError,
+} from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { dispatchMeshRequest, isMeshRpcOp, type MeshRpcContext } from './meshHandlers.js'
 import { dispatchBrokerRequest, type BrokerDispatchContext } from './router.js'
@@ -320,6 +325,31 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
       } as unknown as MeshRpcContext['updater'],
     })
     await expect(dispatchMeshRequest(updateFrame, ctxInvalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // broker.directUpdate 守卫错误码与告警日志映射
+    const guardCases = [
+      { code: 'BAD_REQUEST' as const, reason: UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.ALREADY_AT_VERSION },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.VERSION_MISMATCH },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.COOLDOWN_ACTIVE },
+      { code: 'CONFLICT' as const, reason: UPDATE_GUARD_REASON_PREFIXES.CIRCUIT_OPEN },
+    ]
+    for (const { code, reason } of guardCases) {
+      const warn = vi.fn()
+      const guardCtx = createMeshContext({
+        logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+        updater: {
+          startDirect: vi.fn(() => {
+            throw new UpdateGuardError(code, reason, 'guard blocked')
+          }),
+        } as unknown as MeshRpcContext['updater'],
+      })
+      await expect(dispatchMeshRequest(updateFrame, guardCtx)).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining(reason),
+      })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(reason))
+    }
   })
 
   it('fails closed on revoked remote op even when workspace runtime is absent', async () => {
@@ -369,5 +399,29 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     } else {
       expect(peerAuthzCall).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
     }
+  })
+
+  it('maps UpdateGuardError on router broker.update and logs warn', async () => {
+    const warn = vi.fn()
+    const routerCtx = {
+      peer: { deviceId: 'dev-root', role: 'root', isLocal: false },
+      logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+      updater: {
+        start: vi.fn(() => {
+          throw new UpdateGuardError('BAD_REQUEST', UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED, 'no downgrade')
+        }),
+      },
+    } as unknown as BrokerDispatchContext
+    const frame = {
+      t: 'req',
+      id: 'bu-guard',
+      op: 'broker.update',
+      body: { updateId: 'upd-down', version: '1.0.0' },
+    } as BrokerRequestFrame
+    await expect(dispatchBrokerRequest(frame, routerCtx)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED),
+    })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(UPDATE_GUARD_REASON_PREFIXES.DOWNGRADE_REJECTED))
   })
 })

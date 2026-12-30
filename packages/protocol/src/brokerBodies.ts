@@ -239,6 +239,7 @@ export const brokerUpdateBodySchema = z
   .object({
     updateId: nonEmptyStringSchema,
     version: nonEmptyStringSchema,
+    allowDowngrade: z.boolean().optional(),
   })
   .strict()
 
