@@ -395,13 +395,14 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 parentResolved.link.parent.chatId,
               )
           : undefined
-      const openChatById = (targetChatId: string, projectPathHint?: string): void => {
+      const openChatById = (targetChatId: string, projectPathHint?: string, targetDeviceId?: string): void => {
+        const effectiveDevId = targetDeviceId ?? props.deviceId
         const targetKey =
           projectPathHint !== undefined
-            ? keyForProject({ deviceId: props.deviceId, path: projectPathHint })
+            ? keyForProject({ deviceId: effectiveDevId, path: projectPathHint })
             : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
                 list.some(entry => entry.chatId === targetChatId),
-              )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+              )?.[0] ?? keyForProject({ deviceId: effectiveDevId, path: props.projectPath })
         if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, targetChatId)
         else props.onPatch({ activeChatId: targetChatId })
       }
@@ -416,6 +417,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         dualFace,
         liveMissionData,
       })
+      const missionDeviceId = df.effectiveMissionDeviceId ?? props.deviceId
+      const missionDeviceOnline =
+        missionDeviceId === props.deviceId
+          ? online
+          : props.allDevices?.find(d => d.deviceId === missionDeviceId)?.status === 'online'
       const showTaskContextBar =
         df.contextBarChat.kind === 'task' || (subtaskRollup !== undefined && subtaskRollup.total > 0)
       canOpenChanges = !df.renderMissionFace
@@ -492,11 +498,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           )}
           {df.renderMissionFace ? (
             <MissionBoard
-              key={`mission:${df.effectiveMissionChatId}`}
+              key={`mission:${missionDeviceId}:${df.effectiveMissionChatId}`}
               connection={props.connection}
               connectionOpen={props.connectionOpen}
-              deviceOnline={online}
-              deviceId={props.deviceId}
+              deviceOnline={missionDeviceOnline}
+              deviceId={missionDeviceId}
               chatId={df.effectiveMissionChatId}
               activeChatIds={activeMissionChatIds}
               onDataChange={setLiveMissionData}
@@ -507,17 +513,17 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 if (loaded && canCheckArchive && !activeMissionChatIds.has(target.chatId)) {
                   return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
                 }
-                const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
+                const targetKey = keyForProject({ deviceId: target.deviceId ?? missionDeviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
               }}
               onOpenOwnerPlan={target => {
                 if (df.pair.paired && df.pair.planChat?.chatId === target.chatId) setDualFace('plan')
-                else openChatById(target.chatId, target.projectPath)
+                else openChatById(target.chatId, target.projectPath, df.pair.planDeviceId)
               }}
               onMissionChanged={() => {
                 if (!managedByDeviceCache) void refreshList()
-                props.onChatListChanged?.(props.deviceId)
+                props.onChatListChanged?.(missionDeviceId)
               }}
               {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(df.effectiveMissionChat) } : {})}
               onNotice={props.onNotice}

@@ -8,6 +8,7 @@ import type { FileAttachmentCardTarget } from '../components/chat/FileAttachment
 import { catalogFeatureSet, resolveChatModes } from '../components/chat/chatViewHelpers'
 import { newClientMessageId } from '../components/chat/composerUtils'
 import type { PlanDecision } from '../components/chat/PlanCard'
+import { PlanMissionDualFaceBar } from '../components/chat/PlanMissionDualFaceBar'
 import { computeSilentMinutes, isStallBannerVisible } from '../components/chat/stallFormat'
 import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
@@ -29,6 +30,7 @@ import { MobileDiffSheet } from './MobileDiffSheet'
 import { MobileFilePreviewLayer, type MobileInlinePreviewDoc } from './MobileFilePreviewLayer'
 import { MobileInteractionDock } from './MobileInteractionDock'
 import { collectMobilePlanDocs, MobilePlanSheet } from './MobilePlanSheet'
+import { formatMobileChatSubtitle } from './mobileShellHelpers'
 
 export interface MobileChatPageProps {
   connection: UiConnection | null
@@ -37,6 +39,8 @@ export interface MobileChatPageProps {
   deviceHome?: string
   projectPath: string
   summary: ChatSummary
+  boundMission?: { deviceId: string; chat: ChatSummary } | null
+  onSwitchToMission?: (deviceId: string, chat: ChatSummary) => void
   connectionOpen: boolean
   deviceOnline: boolean
   onBack: () => void
@@ -445,8 +449,12 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   )
 
   const title = chatTitle(state) || props.summary.title?.trim() || `${props.summary.engine} 对话`
+  const subtitle = formatMobileChatSubtitle(props.deviceHostname, props.projectPath)
+  const canShowDiff =
+    props.summary.workspace?.mode !== 'none' && props.summary.workspace?.vcsKind !== 'non-git'
   const silentMins = computeSilentMinutes(stallSummary)
   const stallTool = stallSummary.activeToolSummary?.trim()
+  const boundMissionProgress = props.boundMission?.chat.missionProgress
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-chat-page">
@@ -454,7 +462,7 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         <button type="button" className="m-icon-btn" aria-label="返回" data-testid="mobile-chat-back-btn" onClick={props.onBack}>←</button>
         <div className="m-appbar-title">
           <strong>{title}</strong>
-          <small>{props.deviceHostname} · {props.projectPath.split(/[\\/]/).filter(Boolean).pop() ?? props.projectPath}</small>
+          <small>{subtitle}</small>
         </div>
         {hasPlanEntry ? (
           <button type="button" className="m-icon-btn m-appbar-plan-btn" data-testid="mobile-chat-plan-btn" onClick={() => setSheet('plan')}>
@@ -462,9 +470,26 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             {pendingPlan !== undefined ? <span className="m-appbar-badge-dot" aria-label="有待审阅计划" /> : planDocs.length > 0 ? <span className="m-badge subtle">{planDocs.length}</span> : null}
           </button>
         ) : null}
-        <button type="button" className="m-icon-btn" data-testid="mobile-chat-diff-btn" onClick={() => setSheet('diff')}>Diff</button>
+        {canShowDiff ? (
+          <button type="button" className="m-icon-btn" data-testid="mobile-chat-diff-btn" onClick={() => setSheet('diff')}>Diff</button>
+        ) : null}
         <button type="button" className="m-icon-btn" aria-label="更多操作" data-testid="mobile-chat-more-btn" onClick={() => setSheet('more')}>⋯</button>
       </header>
+
+      {props.boundMission != null && props.onSwitchToMission !== undefined ? (
+        <PlanMissionDualFaceBar
+          face="plan"
+          onChangeFace={face => {
+            if (face === 'mission' && props.boundMission != null) {
+              props.onSwitchToMission!(props.boundMission.deviceId, props.boundMission.chat)
+            }
+          }}
+          {...(boundMissionProgress?.phase !== undefined ? { missionPhase: boundMissionProgress.phase } : {})}
+          doneStages={boundMissionProgress?.doneStages ?? 0}
+          totalStages={boundMissionProgress?.totalStages ?? 0}
+          planAttention={(props.summary.pendingApprovals ?? 0) > 0}
+        />
+      ) : null}
 
       {stallVisible ? (
         <div className={`m-stall-banner${stallSummary.stallLevel === 'critical' ? ' critical' : ''}`} role="status" data-testid="mobile-chat-stall-banner">

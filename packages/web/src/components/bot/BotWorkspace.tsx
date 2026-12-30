@@ -200,9 +200,23 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         return
       }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
-      if (key !== undefined && props.onOpenProjectChat !== undefined) props.onOpenProjectChat(key, chatId, fromBot)
-      else if (resolvedPath !== '' && props.onOpenProject !== undefined) props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
-      else onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
+      const liveChat = props.chatsByDevice?.[resolvedDeviceId]?.find(c => c.chatId === chatId)
+      const isMission =
+        digest?.taskKind === 'orchestrator' ||
+        digest?.missionProgress !== undefined ||
+        liveChat?.taskKind === 'orchestrator' ||
+        liveChat?.missionProgress !== undefined
+      if (key !== undefined && props.onOpenProjectChat !== undefined) {
+        props.onOpenProjectChat(key, chatId, fromBot)
+      } else if (isMission) {
+        handleInspectTask(chatId, resolvedPath || undefined, resolvedDeviceId)
+      } else if (resolvedPath !== '' && props.onOpenProject !== undefined) {
+        props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
+      } else if (resolvedDeviceId !== bot.hostDeviceId) {
+        handleInspectTask(chatId, resolvedPath || undefined, resolvedDeviceId)
+      } else {
+        onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
+      }
     },
     [bot.hostDeviceId, bot.id, bot.name, findProjectKey, handleInspectTask, onToast, props, session.board?.activeTasks, subtasks.tasks],
   )

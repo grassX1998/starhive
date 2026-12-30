@@ -26,7 +26,7 @@ import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
 import { MobileBotRail } from './MobileBotRail'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
-import { MobileChatPage } from './MobileChatPage'
+import { MobileChatOrMissionRoute } from './MobileMissionPage'
 import { MobileNodesDrawer } from './MobileNodesDrawer'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
@@ -124,12 +124,10 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const currentRoute: MobileRoute | undefined = stack[stack.length - 1]
 
-  const pushRoute = useCallback((route: MobileRoute): void => {
-    setStack(prev => [...prev, route])
-  }, [])
-
-  const popRoute = useCallback((): void => {
-    setStack(prev => prev.slice(0, -1))
+  const pushRoute = useCallback((route: MobileRoute): void => setStack(prev => [...prev, route]), [])
+  const popRoute = useCallback((): void => setStack(prev => prev.slice(0, -1)), [])
+  const replaceChatRoute = useCallback((deviceId: string, chat: ChatSummary): void => {
+    setStack(prev => (prev.length > 0 ? [...prev.slice(0, -1), { kind: 'chat', deviceId, chat }] : [{ kind: 'chat', deviceId, chat }]))
   }, [])
 
   // Android 返回键统一消费栈（仅注册一次，通过 ref 读取最新状态防止流式刷新反复解绑）
@@ -243,17 +241,11 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   )
 
   const handleOpenSettings = useCallback((): void => {
-    setUrgentInboxOpen(false)
-    setNodesDrawerOpen(false)
-    pushRoute({ kind: 'settings' })
+    setUrgentInboxOpen(false); setNodesDrawerOpen(false); pushRoute({ kind: 'settings' })
   }, [pushRoute])
-
-  const handleOpenBot = useCallback(
-    (botId: string, prefillPrompt?: string): void => {
-      activateBot(botId, prefillPrompt !== undefined ? { prefillPrompt } : undefined)
-    },
-    [activateBot],
-  )
+  const handleOpenBot = useCallback((botId: string, prefillPrompt?: string): void => {
+    activateBot(botId, prefillPrompt !== undefined ? { prefillPrompt } : undefined)
+  }, [activateBot])
 
   const handleQuoteTaskToBot = useCallback(
     (chat: ChatSummary, device?: DeviceSummary, deviceId?: string): void => {
@@ -434,20 +426,21 @@ export function MobileShell(props: MobileShellProps): ReactNode {
               onLogout={props.onLogout}
             />
           ) : currentRoute?.kind === 'chat' ? (
-            <MobileChatPage
-              key={`chat:${currentRoute.deviceId}:${currentRoute.chat.chatId}`}
+            <MobileChatOrMissionRoute
               connection={props.connection}
-              deviceId={currentRoute.deviceId}
-              deviceHostname={devMap.get(currentRoute.deviceId)?.hostname ?? currentRoute.deviceId}
-              {...(devMap.get(currentRoute.deviceId)?.home !== undefined ? { deviceHome: devMap.get(currentRoute.deviceId)!.home } : {})}
-              projectPath={currentRoute.chat.cwd}
-              summary={currentRoute.chat}
               connectionOpen={props.connectionPhase === 'open'}
-              deviceOnline={devMap.get(currentRoute.deviceId)?.status === 'online'}
+              devices={props.devices}
+              chatsByDevice={props.chatsByDevice}
+              routeDeviceId={currentRoute.deviceId}
+              routeChat={currentRoute.chat}
+              {...(props.initialMissionDataByChatId !== undefined
+                ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+                : {})}
               onBack={popRoute}
-              onOpenTerminal={() => pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })}
-              onArchived={() => props.onRefreshChats(currentRoute.deviceId)}
-              onReopened={() => props.onRefreshChats(currentRoute.deviceId)}
+              onOpenTerminal={devId => pushRoute({ kind: 'terminal', deviceId: devId })}
+              onOpenTaskById={handleOpenTaskById}
+              onReplaceChatRoute={replaceChatRoute}
+              onRefreshChats={props.onRefreshChats}
               onToast={props.onToast}
             />
           ) : currentRoute?.kind === 'terminal' ? (

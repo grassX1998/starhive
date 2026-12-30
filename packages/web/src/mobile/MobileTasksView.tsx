@@ -74,6 +74,7 @@ export interface MobileTasksViewProps {
   archivingChatId?: string | null
   batchArchiveProgress?: BatchArchiveProgress | null
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
+  onOpenMission?: (deviceId: string, chat: ChatSummary) => void
   onOpenStageTask?: (chatId: string, projectPath?: string, deviceId?: string) => void
   onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
@@ -451,14 +452,22 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
             {...(entry.boundMission !== undefined ? { boundMission: entry.boundMission } : {})}
             onOpenChat={props.onOpenChat}
             onOpenStageTask={handleOpenStageTask}
-            {...(entry.boundMission !== undefined
+            {...(missionTargetChatId !== undefined
               ? {
                   onOpenMissionBoard: () => {
-                    const bm = entry.boundMission!
-                    if (props.onOpenStageTask !== undefined) {
-                      props.onOpenStageTask(bm.chatId, bm.projectPath, bm.deviceId ?? device.deviceId)
+                    if (entry.boundMission !== undefined) {
+                      const bm = entry.boundMission
+                      const bmDevId = bm.deviceId ?? device.deviceId
+                      if (props.onOpenMission !== undefined) {
+                        const liveMission = props.chatsByDevice[bmDevId]?.find(c => c.chatId === bm.chatId)
+                        props.onOpenMission(bmDevId, liveMission ?? buildBoundMissionChat(chat, bm, digest.missionProgress))
+                      } else if (props.onOpenStageTask !== undefined) {
+                        props.onOpenStageTask(bm.chatId, bm.projectPath, bmDevId)
+                      } else {
+                        props.onOpenChat(bmDevId, buildBoundMissionChat(chat, bm, digest.missionProgress))
+                      }
                     } else {
-                      props.onOpenChat(bm.deviceId ?? device.deviceId, buildBoundMissionChat(chat, bm, digest.missionProgress))
+                      (props.onOpenMission ?? props.onOpenChat)(device.deviceId, chat)
                     }
                   },
                 }

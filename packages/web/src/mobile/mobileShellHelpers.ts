@@ -1,6 +1,7 @@
 import {
   DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
+  isHiddenSystemWorkspacePath,
   isMissionProgressRunning,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
@@ -458,14 +459,33 @@ export function summarizeMobileBotTasks(
   return { total, activeCount: total, runningCount, pendingApprovalCount }
 }
 
+/** 格式化移动端详情页顶栏副标题，自动屏蔽内部状态目录（如 `<root>/state/chats/<chatId>`）防裸 ID 泄露。 */
+export function formatMobileChatSubtitle(deviceHostname: string, projectPath?: string): string {
+  const trimmed = projectPath?.trim()
+  if (
+    !trimmed ||
+    isHiddenSystemWorkspacePath(trimmed) ||
+    /(?:^|[\\/])state[\\/]chats(?:[\\/]|$)/.test(trimmed)
+  ) {
+    return deviceHostname
+  }
+  const base = trimmed.split(/[\\/]/).filter(Boolean).pop()
+  return base ? `${deviceHostname} · ${base}` : deviceHostname
+}
+
+export type MobileTaskRouteHint = Partial<
+  Pick<ChatSummary, 'title' | 'taskKind' | 'projectPath' | 'missionProgress' | 'managedMissionId' | 'workspace'>
+>
+
 export function resolveMobileTaskRoute(params: {
   chatsByDevice: Record<string, readonly ChatSummary[]>
   devices: readonly DeviceSummary[]
   chatId: string
   projectPath?: string
   deviceId?: string
+  hint?: MobileTaskRouteHint
 }): { deviceId: string; chat: ChatSummary } | null {
-  const { chatsByDevice, devices, chatId, projectPath, deviceId } = params
+  const { chatsByDevice, devices, chatId, projectPath, deviceId, hint } = params
   const entries = Object.entries(chatsByDevice)
   const hit =
     (deviceId !== undefined
@@ -473,24 +493,38 @@ export function resolveMobileTaskRoute(params: {
       : undefined) ?? entries.flatMap(([, list]) => list).find(c => c.chatId === chatId)
   if (hit !== undefined) {
     const ownerDev = entries.find(([, list]) => list.includes(hit))?.[0] ?? deviceId ?? ''
-    return { deviceId: ownerDev, chat: hit }
+    const merged: ChatSummary = {
+      ...hit,
+      ...(hit.taskKind === undefined && hint?.taskKind !== undefined ? { taskKind: hint.taskKind } : {}),
+      ...(hit.missionProgress === undefined && hint?.missionProgress !== undefined ? { missionProgress: hint.missionProgress } : {}),
+      ...(hit.projectPath === undefined && (hint?.projectPath ?? projectPath) !== undefined
+        ? { projectPath: hint?.projectPath ?? projectPath }
+        : {}),
+    }
+    return { deviceId: ownerDev, chat: merged }
   }
   const fallbackDeviceId = deviceId ?? devices[0]?.deviceId
   if (fallbackDeviceId === undefined) return null
   const home = devices.find(d => d.deviceId === fallbackDeviceId)?.home ?? '~'
   const nowIso = new Date().toISOString()
+  const resolvedProjectPath = hint?.projectPath ?? projectPath
   return {
     deviceId: fallbackDeviceId,
     chat: {
       chatId,
       engine: DEFAULT_ENGINE,
-      cwd: projectPath ?? home,
+      cwd: resolvedProjectPath ?? home,
+      ...(resolvedProjectPath !== undefined ? { projectPath: resolvedProjectPath } : {}),
       mode: 'default',
       kind: 'task',
+      ...(hint?.taskKind !== undefined ? { taskKind: hint.taskKind } : {}),
+      ...(hint?.missionProgress !== undefined ? { missionProgress: hint.missionProgress } : {}),
+      ...(hint?.managedMissionId !== undefined ? { managedMissionId: hint.managedMissionId } : {}),
+      ...(hint?.workspace !== undefined ? { workspace: hint.workspace } : {}),
       turnState: 'running',
       pendingApprovals: 0,
       lastSeq: 0,
-      title: '调研 Task',
+      title: hint?.title?.trim() || (hint?.taskKind === 'orchestrator' ? 'Mission 推进图' : '调研 Task'),
       createdAt: nowIso,
       updatedAt: nowIso,
     },

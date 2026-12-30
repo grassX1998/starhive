@@ -832,4 +832,38 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
 
     expect(screen.queryByTestId('task-inplace-branch-warn')).toBeNull()
   })
+
+  it('resolves cross-device missionDeviceId and planDeviceId when Plan and Mission live on different devices', () => {
+    const planChat = makePlanChat({ chatId: 'plan-local', managedMissionId: 'miss-remote' })
+    const missionChat: ChatSummary = {
+      ...makePlanChat({ chatId: 'miss-remote', title: '远端 Mission' }),
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 3,
+      },
+    }
+    const computed = computeDualFaceState({
+      active: planChat,
+      chats: [planChat],
+      allDeviceChats: {
+        'dev-local': [planChat],
+        'dev-remote': [missionChat],
+      },
+      activeChatIds: new Set(['plan-local', 'miss-remote']),
+      loaded: true,
+      dualFace: 'mission',
+      liveMissionData: null,
+    })
+    expect(computed.pair.paired).toBe(true)
+    expect(computed.pair.planDeviceId).toBe('dev-local')
+    expect(computed.pair.missionDeviceId).toBe('dev-remote')
+    expect(computed.effectiveMissionDeviceId).toBe('dev-remote')
+    expect(computed.renderMissionFace).toBe(true)
+  })
 })
