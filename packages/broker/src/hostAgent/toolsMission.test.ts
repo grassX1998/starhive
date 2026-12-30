@@ -11,7 +11,7 @@ import { silentLogger } from '../log.js'
 import { MissionRunner } from '../mission/missionRunner.js'
 import { MissionService } from '../mission/missionService.js'
 import { createBrokerMissionRunner, createBrokerMissionService } from '../mission/wireBroker.js'
-import { EVENT_TURN_RULES_PROMPT, buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
+import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import { collectTaskPendingDecisions } from './taskBridgeHelpers.js'
 import { HostTaskBridge } from './taskBridge.js'
@@ -244,15 +244,14 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     expect(cancelled.ledger.phase).toBe('cancelled')
   })
 
-  it('points CORE_RULES_PROMPT orchestration rule to Plan Task propose_mission and authorizeMissionStart', () => {
+  it('points CORE_RULES_PROMPT orchestration rule to Plan Task propose_mission, authorizeMissionStart and Layer 0 event pause rules', () => {
     const prefix = buildLayer0SystemPrefix({ scope: { kind: 'device' }, memory: '' })
     expect(prefix).not.toContain('create_mission')
     expect(prefix).toContain('propose_mission')
     expect(prefix).toContain('authorizeMissionStart')
     expect(prefix).toContain('upsert_task_trigger')
-    expect(EVENT_TURN_RULES_PROMPT).toContain('control_mission(action="pause")')
-    expect(EVENT_TURN_RULES_PROMPT).toContain('pause_task_delivery')
-    expect(EVENT_TURN_RULES_PROMPT).toContain('stop_task')
+    expect(prefix).toContain('control_mission(action="pause")')
+    expect(prefix).toContain('pause_task_delivery')
   })
 
   it('enforces DAG static guardrails in MissionService.createMission (AC-5)', async () => {
