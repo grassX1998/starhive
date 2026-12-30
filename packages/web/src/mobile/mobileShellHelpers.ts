@@ -1,6 +1,7 @@
 import {
   DEFAULT_ENGINE,
   STARHIVE_BOT_ID,
+  isMissionProgressRunning,
   isTaskOwnedByBot,
   listActiveScenarioBotIdsFromBots,
   type BotDefinition,
@@ -299,8 +300,21 @@ export function mergeBotBoardTasksIntoMobileChats(
     if (hit !== undefined) {
       const list = merged[hit.deviceId]!
       const existing = list[hit.index]!
+      let next: ChatSummary | null = null
       if (existing.orchestrator === undefined && digest.orchestrator !== undefined) {
-        list[hit.index] = { ...existing, orchestrator: digest.orchestrator }
+        next = { ...(next ?? existing), orchestrator: digest.orchestrator }
+      }
+      if (existing.managedMissionId === undefined && digest.managedMissionId !== undefined) {
+        next = { ...(next ?? existing), managedMissionId: digest.managedMissionId }
+      }
+      if (existing.taskKind === undefined && digest.taskKind !== undefined) {
+        next = { ...(next ?? existing), taskKind: digest.taskKind }
+      }
+      if (digest.missionProgress !== undefined) {
+        next = { ...(next ?? existing), missionProgress: digest.missionProgress }
+      }
+      if (next !== null) {
+        list[hit.index] = next
         changed = true
       }
       continue
@@ -312,6 +326,19 @@ export function mergeBotBoardTasksIntoMobileChats(
     existingByChatId.set(digest.chatId, { deviceId: targetDeviceId, index: list.length })
     list.push(buildFallbackChatSummaryFromBoardDigest(digest))
     changed = true
+  }
+
+  for (const digest of ownedTasks) {
+    const planId = digest.ownerPlanChatId
+    if (planId === undefined || planId === digest.chatId) continue
+    const planHit = existingByChatId.get(planId)
+    if (planHit === undefined) continue
+    const list = merged[planHit.deviceId]!
+    const planChat = list[planHit.index]!
+    if (planChat.managedMissionId === undefined) {
+      list[planHit.index] = { ...planChat, managedMissionId: digest.chatId }
+      changed = true
+    }
   }
 
   return changed ? merged : chatsByDevice
@@ -338,26 +365,97 @@ export function filterMobileChatsForBot(
   return filtered
 }
 
-/** 汇总移动端归属某 Bot 的任务统计（用于「任务」Tab 角标与 Bot 列表卡片联动）。 */
+/**
+ * 汇总移动端归属某 Bot 的顶层任务统计（用于顶栏、Bot 列表卡片与概览角标联动）：
+ * - 统一执行「合并 Plan↔Mission + 折叠归属活跃 Mission 的阶段子任务」；
+ * - `activeCount` 对齐合并后的顶层未归档活跃任务总数（与任务列表「全部 (N)」和桌面端「活跃任务（N）」一致）；
+ * - `runningCount` 纳入 `isMissionProgressRunning(missionProgress)` 与后台子任务运行态；
+ * - `pendingApprovalCount` 合并 Plan / Mission / 阶段子任务的待审批态。
+ */
 export function summarizeMobileBotTasks(
   chatsByDevice: Record<string, readonly ChatSummary[]>,
 ): MobileBotTaskStats {
-  let total = 0
-  let activeCount = 0
-  let runningCount = 0
-  let pendingApprovalCount = 0
+  const uniqueChats: ChatSummary[] = []
+  const seenChatIds = new Set<string>()
+  const missionById = new Map<string, ChatSummary>()
   for (const chats of Object.values(chatsByDevice)) {
     for (const chat of chats) {
-      if (chat.archived) continue
-      total += 1
-      const hasPending = (chat.pendingApprovals ?? 0) > 0
-      const isRunning = chat.turnState === 'running'
-      if (hasPending) pendingApprovalCount += 1
-      if (isRunning) runningCount += 1
-      if (hasPending || isRunning) activeCount += 1
+      if (chat.archived || seenChatIds.has(chat.chatId)) continue
+      seenChatIds.add(chat.chatId)
+      uniqueChats.push(chat)
+      if (chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined) {
+        missionById.set(chat.chatId, chat)
+      }
     }
   }
-  return { total, activeCount, runningCount, pendingApprovalCount }
+
+  const boundMissionByPlanId = new Map<string, ChatSummary>()
+  const mergedMissionIds = new Set<string>()
+  for (const chat of uniqueChats) {
+    if (chat.managedMissionId !== undefined && chat.managedMissionId !== chat.chatId) {
+      const m = missionById.get(chat.managedMissionId)
+      if (m !== undefined) {
+        boundMissionByPlanId.set(chat.chatId, m)
+        mergedMissionIds.add(m.chatId)
+      }
+    }
+  }
+
+  const childrenByMissionId = new Map<string, ChatSummary[]>()
+  const topLevelChats: ChatSummary[] = []
+  for (const chat of uniqueChats) {
+    if (mergedMissionIds.has(chat.chatId)) continue
+    const parentId = chat.orchestrator?.parentTaskId
+    if (parentId !== undefined && parentId !== chat.chatId && missionById.has(parentId)) {
+      const bucket = childrenByMissionId.get(parentId)
+      if (bucket !== undefined) bucket.push(chat)
+      else childrenByMissionId.set(parentId, [chat])
+    } else {
+      topLevelChats.push(chat)
+    }
+  }
+
+  let runningCount = 0
+  let pendingApprovalCount = 0
+  for (const chat of topLevelChats) {
+    const boundMission = boundMissionByPlanId.get(chat.chatId)
+    const effectiveMissionId = boundMission?.chatId ?? chat.chatId
+    const children = childrenByMissionId.get(effectiveMissionId) ?? []
+    const hasPending =
+      (chat.pendingApprovals ?? 0) > 0 ||
+      (boundMission !== undefined && (boundMission.pendingApprovals ?? 0) > 0) ||
+      children.some(c => (c.pendingApprovals ?? 0) > 0)
+    if (hasPending) pendingApprovalCount += 1
+
+    const missionProgress = boundMission?.missionProgress ?? chat.missionProgress
+    const isMission =
+      boundMission !== undefined ||
+      chat.taskKind === 'orchestrator' ||
+      chat.missionProgress !== undefined
+    const chatOwnRunning =
+      chat.turnState === 'running' ||
+      (chat.runningSubagents ?? 0) > 0 ||
+      (chat.runningBgTasks ?? 0) > 0
+    let isRunning = false
+    if (isMission) {
+      const pausedOrFailed =
+        missionProgress !== undefined &&
+        (missionProgress.phase === 'paused' ||
+          missionProgress.phase === 'waiting_decision' ||
+          (missionProgress.failedStages ?? 0) > 0)
+      if (!pausedOrFailed) {
+        isRunning =
+          isMissionProgressRunning(missionProgress) ||
+          (boundMission !== undefined && chatOwnRunning)
+      }
+    } else {
+      isRunning = chatOwnRunning
+    }
+    if (isRunning) runningCount += 1
+  }
+
+  const total = topLevelChats.length
+  return { total, activeCount: total, runningCount, pendingApprovalCount }
 }
 
 export function resolveMobileTaskRoute(params: {

@@ -137,6 +137,18 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     [bot.hostDeviceId, scopedProjects],
   )
 
+  const loadMission = useMemo(
+    () =>
+      props.connection !== undefined &&
+      props.connection !== null &&
+      props.connectionOpen !== false &&
+      typeof props.connection.scm?.missionGet === 'function'
+        ? (missionChatId: string, targetDeviceId?: string) =>
+            props.connection!.scm.missionGet(targetDeviceId ?? bot.hostDeviceId, missionChatId)
+        : undefined,
+    [bot.hostDeviceId, props.connection, props.connectionOpen],
+  )
+
   const unifiedFlows = useMemo<readonly ScenarioFlow[]>(
     () => props.flows ?? [],
     [props.flows],
@@ -330,6 +342,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             ideasState={ideasState}
             {...(ideaImageBridge !== undefined ? { ideaImageBridge } : {})}
             telemetryState={telemetryState}
+            {...(loadMission !== undefined ? { loadMission } : {})}
           />
         }
       />

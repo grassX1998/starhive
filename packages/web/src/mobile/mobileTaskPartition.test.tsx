@@ -7,6 +7,7 @@ import {
   type HostAgentAutoArchivedTask,
   type HostAgentStateBoard,
   type HostAgentTaskDigest,
+  type MissionGetResponse,
   type Project,
 } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -16,6 +17,7 @@ import type { UiConnection } from '../conn/UiConnection'
 import { MobileBotArchivedSection } from './MobileBotArchivedSection'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { MobileChatPage } from './MobileChatPage'
+import { summarizeMobileBotTasks } from './mobileShellHelpers'
 import { partitionMobileTasks } from './mobileTaskPartition'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -244,6 +246,213 @@ describe('MobileTasksView 分组、筛选、单卡归档与一键归档已合并
     fireEvent.click(screen.getByTestId('mobile-tasks-filter-attention'))
     expect(screen.getByTestId('mobile-task-card-t-att')).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-task-card-t-done')).toBeNull()
+  })
+
+  it('复合 Plan+Mission 卡片展示真实阶段进度(3/9、0/6)、waiting_trigger 与 waitingReason，按需展开全量阶段且概览不重复渲染顶部时间轴，顶栏与列表计数统一为 2', async () => {
+    const nowIso = '2026-12-30T07:00:00.000Z'
+    const orch = { deviceId: 'dev-1', hostId: 'bot:trade', botId: 'bot:trade', boundAt: nowIso }
+    const progress9 = {
+      phase: 'running' as const,
+      doneMilestones: 0,
+      totalMilestones: 0,
+      activeChildCount: 1,
+      autoAdvanceEnabled: true,
+      doneStages: 3,
+      totalStages: 9,
+      runningStages: 1,
+      currentStageIds: ['stage4'],
+    }
+    const progress6 = {
+      phase: 'waiting_trigger' as const,
+      doneMilestones: 0,
+      totalMilestones: 0,
+      activeChildCount: 0,
+      waitingReason: '等待 15:30 盘后时间门禁放行',
+      autoAdvanceEnabled: true,
+      doneStages: 0,
+      totalStages: 6,
+      runningStages: 1,
+      currentStageIds: ['gate_1530'],
+    }
+    const chats: ChatSummary[] = [
+      makeChat('plan-9', {
+        title: '[规划] 供给侧四项补强联合编排',
+        taskIntent: 'plan',
+        managedMissionId: 'mission-9',
+        orchestrator: orch,
+      }),
+      makeChat('mission-9', {
+        title: '9 阶段联合编排 Mission',
+        taskKind: 'orchestrator',
+        missionProgress: progress9,
+        orchestrator: orch,
+      }),
+      makeChat('child-stage4', {
+        title: '阶段 4：特征物化',
+        turnState: 'running',
+        orchestrator: { ...orch, parentTaskId: 'mission-9', milestoneId: 'stage4' },
+      }),
+      makeChat('plan-6', {
+        title: '[规划] 盘后分批修复方案',
+        taskIntent: 'plan',
+        managedMissionId: 'mission-6',
+        orchestrator: orch,
+      }),
+      makeChat('mission-6', {
+        title: '6 阶段盘后修复 Mission',
+        taskKind: 'orchestrator',
+        missionProgress: progress6,
+        orchestrator: orch,
+      }),
+    ]
+    const boardSubtasks: BotScopedSubtasks = {
+      tasks: [
+        makeDigest('plan-9', { title: '[规划] 供给侧四项补强联合编排', taskIntent: 'plan', managedMissionId: 'mission-9', orchestrator: orch }),
+        makeDigest('mission-9', { title: '9 阶段联合编排 Mission', taskKind: 'orchestrator', ownerPlanChatId: 'plan-9', missionProgress: progress9, orchestrator: orch }),
+        makeDigest('child-stage4', { title: '阶段 4：特征物化', turnState: 'running', orchestrator: { ...orch, parentTaskId: 'mission-9', milestoneId: 'stage4' } }),
+        makeDigest('plan-6', { title: '[规划] 盘后分批修复方案', taskIntent: 'plan', managedMissionId: 'mission-6', orchestrator: orch }),
+        makeDigest('mission-6', { title: '6 阶段盘后修复 Mission', taskKind: 'orchestrator', ownerPlanChatId: 'plan-6', missionProgress: progress6, orchestrator: orch }),
+      ],
+      decisions: [],
+      confirmations: [],
+    }
+
+    // 统一计数口径：合并后顶层活跃任务为 2，运行中为 2
+    expect(summarizeMobileBotTasks({ 'dev-1': chats })).toEqual({
+      total: 2,
+      activeCount: 2,
+      runningCount: 2,
+      pendingApprovalCount: 0,
+    })
+
+    const missionGet = vi.fn(async (_devId: string, missionChatId: string): Promise<MissionGetResponse> => {
+      if (missionChatId === 'mission-9') {
+        return {
+          chatId: 'mission-9',
+          title: '9 阶段联合编排 Mission',
+          projectPath: '/Users/dev/starhive',
+          ledger: {
+            schemaVersion: 1,
+            goal: '9 阶段联合编排',
+            phase: 'running',
+            milestones: [],
+            stages: Array.from({ length: 9 }, (_, i) => ({
+              id: `stage${i + 1}`,
+              title: i === 3 ? '阶段 4：特征物化' : `阶段 ${i + 1}`,
+              prompt: `执行阶段 ${i + 1}`,
+              projectPath: '/Users/dev/starhive',
+              dependsOn: i === 0 ? [] : [`stage${i}`],
+              status: i < 3 ? 'completed' : i === 3 ? 'running' : 'pending',
+              advanceOn: 'completed',
+              failureCount: 0,
+              ...(i < 3 ? { chatId: `arch-stage-${i + 1}` } : i === 3 ? { chatId: 'child-stage4' } : {}),
+              updatedAt: nowIso,
+            })),
+            budget: { maxAutoTurns: 10, autoTurnsUsed: 0, maxChildTasks: 12, childTasksCreated: 4, autoAdvanceEnabled: true },
+            updatedAt: nowIso,
+          },
+          progress: progress9,
+        }
+      }
+      return {
+        chatId: 'mission-6',
+        title: '6 阶段盘后修复 Mission',
+        projectPath: '/Users/dev/starhive',
+        ledger: {
+          schemaVersion: 1,
+          goal: '6 阶段盘后修复',
+          phase: 'waiting_trigger',
+          waitingReason: progress6.waitingReason,
+          milestones: [],
+          stages: [
+            {
+              id: 'gate_1530',
+              kind: 'time_gate',
+              title: '盘后 15:30 时间门禁',
+              prompt: '等待收盘',
+              projectPath: '/Users/dev/starhive',
+              dependsOn: [],
+              status: 'running',
+              advanceOn: 'completed',
+              timeGate: { notBefore: '2026-12-30T07:30:00.000Z', reason: '等待收盘后放行' },
+              waitingUntil: '2026-12-30T07:30:00.000Z',
+              failureCount: 0,
+              updatedAt: nowIso,
+            },
+            ...Array.from({ length: 5 }, (_, i) => ({
+              id: `fix_${i + 1}`,
+              title: `修复批次 ${i + 1}`,
+              prompt: `修复批次 ${i + 1}`,
+              projectPath: '/Users/dev/starhive',
+              dependsOn: [i === 0 ? 'gate_1530' : `fix_${i}`],
+              status: 'pending' as const,
+              advanceOn: 'completed' as const,
+              failureCount: 0,
+              updatedAt: nowIso,
+            })),
+          ],
+          budget: { maxAutoTurns: 10, autoTurnsUsed: 0, maxChildTasks: 12, childTasksCreated: 0, autoAdvanceEnabled: true },
+          updatedAt: nowIso,
+        },
+        progress: progress6,
+      }
+    })
+    const conn = { scm: { missionGet } } as unknown as UiConnection
+    const onOpenChat = vi.fn()
+    const onOpenStageTask = vi.fn()
+
+    render(
+      <MobileTasksView
+        embedded
+        noScrollWrapper
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': chats }}
+        boardSubtasks={boardSubtasks}
+        connection={conn}
+        connectionOpen
+        now={NOW}
+        onOpenChat={onOpenChat}
+        onOpenStageTask={onOpenStageTask}
+      />,
+    )
+
+    // 嵌入概览不再重复渲染顶部 MobileMissionTimeline
+    expect(screen.queryByTestId('mobile-mission-timeline')).toBeNull()
+    expect(screen.getByTestId('mobile-tasks-filter-all')).toHaveTextContent('全部 (2)')
+    expect(screen.getByTestId('mobile-tasks-filter-running')).toHaveTextContent('运行中 (2)')
+
+    // 卡片 1：9 阶段（已完成 3，运行第 4）
+    expect(screen.getByTestId('mobile-task-composite-badge-plan-9')).toHaveTextContent('方案+监护')
+    expect(screen.getByTestId('mobile-task-mission-badge-plan-9')).toHaveTextContent('Mission 3/9')
+    expect(screen.getByTestId('mobile-task-mission-children-toggle-plan-9')).toHaveTextContent('▸ 阶段 3/9')
+
+    // 卡片 2：6 阶段 time_gate（waiting_trigger + waitingReason + 阶段 0/6）
+    expect(screen.getByTestId('mobile-task-primary-badge-plan-6')).toHaveTextContent('等待触发')
+    expect(screen.getByTestId('mobile-task-mission-badge-plan-6')).toHaveTextContent('等待触发 0/6')
+    expect(screen.getByTestId('mobile-task-waiting-reason-plan-6')).toHaveTextContent('等待 15:30 盘后时间门禁放行')
+    expect(screen.getByTestId('mobile-task-mission-children-toggle-plan-6')).toHaveTextContent('▸ 阶段 0/6')
+
+    // 点击展开卡片 1：按需拉取并展示全部 9 个阶段
+    fireEvent.click(screen.getByTestId('mobile-task-mission-children-toggle-plan-9'))
+    await waitFor(() => {
+      expect(missionGet).toHaveBeenCalledWith('dev-1', 'mission-9')
+      expect(screen.getByTestId('mobile-task-stage-stage1')).toHaveTextContent('已完成')
+      expect(screen.getByTestId('mobile-task-stage-stage4')).toHaveTextContent('执行中')
+      expect(screen.getByTestId('mobile-task-stage-stage9')).toHaveTextContent('待派发')
+    })
+    fireEvent.click(screen.getByTestId('mobile-task-stage-stage4'))
+    expect(onOpenChat).toHaveBeenCalledWith('dev-1', expect.objectContaining({ chatId: 'child-stage4' }))
+    fireEvent.click(screen.getByTestId('mobile-task-open-mission-plan-9'))
+    expect(onOpenStageTask).toHaveBeenCalledWith('mission-9', '/Users/dev/starhive', 'dev-1')
+
+    // 点击展开卡片 2：按需拉取并展示全部 6 个阶段与 time_gate 提示
+    fireEvent.click(screen.getByTestId('mobile-task-mission-children-toggle-plan-6'))
+    await waitFor(() => {
+      expect(missionGet).toHaveBeenCalledWith('dev-1', 'mission-6')
+      expect(screen.getByTestId('mobile-task-stage-gate_1530')).toHaveTextContent('等待触发')
+      expect(screen.getByTestId('mobile-task-stage-fix_5')).toHaveTextContent('待派发')
+    })
   })
 })
 

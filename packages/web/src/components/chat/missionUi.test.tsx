@@ -10,6 +10,7 @@ import {
 } from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import { SidebarTaskQueue } from '../sidebar/SidebarTaskQueue'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
 import {
@@ -816,5 +817,178 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     } finally {
       rectSpy.mockRestore()
     }
+  })
+
+  it('formatMissionBadge 区分 waiting_trigger，桌面端 HostControlPanel 展示真实阶段数、waitingReason 并按需展开全量阶段', async () => {
+    expect(
+      formatMissionBadge({
+        phase: 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 6,
+        runningStages: 1,
+      }),
+    ).toEqual({ label: '等待触发 0/6', tone: 'run' })
+
+    const missionStages = [
+      makeStage('s1', '已完成阶段 1', [], { status: 'completed', chatId: 'arch-s1' }),
+      makeStage('s2', '执行中阶段 2', ['s1'], { status: 'running', chatId: 'child-s2' }),
+      makeStage('s3', '待派发阶段 3', ['s2'], { status: 'pending' }),
+    ]
+    const gateStages = [
+      makeStage('gate_1530', '等待 15:30 盘后门禁', [], {
+        kind: 'time_gate',
+        status: 'running',
+        waitingUntil: '2026-12-30T07:30:00.000Z',
+        timeGate: { notBefore: '2026-12-30T07:30:00.000Z', reason: '等待收盘后放行' },
+      }),
+      makeStage('fix_batch_1', '盘后修复批次 1', ['gate_1530'], { status: 'pending' }),
+    ]
+    const loadMission = vi.fn(async (missionChatId: string): Promise<MissionGetResponse> => ({
+      chatId: missionChatId,
+      title: missionChatId,
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: missionChatId,
+        phase: missionChatId === 'm-run' ? 'running' : 'waiting_trigger',
+        milestones: [],
+        stages: missionChatId === 'm-run' ? missionStages : gateStages,
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 1,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: missionChatId === 'm-run' ? 'running' : 'waiting_trigger',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: missionChatId === 'm-run' ? 1 : 0,
+        autoAdvanceEnabled: true,
+        doneStages: missionChatId === 'm-run' ? 1 : 0,
+        totalStages: missionChatId === 'm-run' ? 3 : 2,
+        runningStages: 1,
+      },
+    }))
+
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 'plan-run',
+            title: '联合编排方案',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskIntent: 'plan',
+            managedMissionId: 'm-run',
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'm-run',
+            title: '联合编排 Mission',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskKind: 'orchestrator',
+            ownerPlanChatId: 'plan-run',
+            missionProgress: {
+              phase: 'running',
+              doneMilestones: 0,
+              totalMilestones: 0,
+              activeChildCount: 1,
+              autoAdvanceEnabled: true,
+              doneStages: 1,
+              totalStages: 3,
+              runningStages: 1,
+            },
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'child-s2',
+            title: '执行中阶段 2',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'running',
+            orchestrator: {
+              deviceId: 'dev-1',
+              hostId: 'bot:trade',
+              parentTaskId: 'm-run',
+              milestoneId: 's2',
+              boundAt: NOW,
+            },
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'plan-gate',
+            title: '盘后修复方案',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskIntent: 'plan',
+            managedMissionId: 'm-gate',
+            updatedAt: NOW,
+          },
+          {
+            chatId: 'm-gate',
+            title: '盘后修复 Mission',
+            engine: 'agy',
+            projectPath: '/repo/starhive',
+            turnState: 'idle',
+            taskKind: 'orchestrator',
+            ownerPlanChatId: 'plan-gate',
+            missionProgress: {
+              phase: 'waiting_trigger',
+              doneMilestones: 0,
+              totalMilestones: 0,
+              activeChildCount: 0,
+              waitingReason: '等待 15:30 盘后时间门禁',
+              autoAdvanceEnabled: true,
+              doneStages: 0,
+              totalStages: 2,
+              runningStages: 1,
+            },
+            updatedAt: NOW,
+          },
+        ]}
+        decisions={[]}
+        activeCanvasId=""
+        disabled={false}
+        loadMission={loadMission}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('host-mission-toggle-plan-run')).toHaveTextContent('▸ 阶段 1/3')
+    expect(screen.getByTestId('host-mission-toggle-plan-gate')).toHaveTextContent('▸ 阶段 0/2')
+    expect(screen.getByTestId('host-control-task-primary-plan-gate')).toHaveTextContent('等待触发')
+    expect(screen.getByTestId('host-control-mission-badge-plan-gate')).toHaveTextContent('等待触发 0/2')
+    expect(screen.getByTestId('host-control-waiting-reason-plan-gate')).toHaveTextContent(
+      '等待 15:30 盘后时间门禁',
+    )
+
+    fireEvent.click(screen.getByTestId('host-mission-toggle-plan-run'))
+    await waitFor(() => {
+      expect(loadMission).toHaveBeenCalledWith('m-run', undefined)
+      expect(screen.getByTestId('host-mission-stage-s1')).toHaveTextContent('已完成')
+      expect(screen.getByTestId('host-mission-stage-s2')).toHaveTextContent('执行中阶段 2')
+      expect(screen.getByTestId('host-mission-stage-s3')).toHaveTextContent('待派发')
+    })
+
+    fireEvent.click(screen.getByTestId('host-mission-toggle-plan-gate'))
+    await waitFor(() => {
+      expect(loadMission).toHaveBeenCalledWith('m-gate', undefined)
+      expect(screen.getByTestId('host-mission-stage-gate_1530')).toHaveTextContent('等待触发')
+      expect(screen.getByTestId('host-mission-stage-fix_batch_1')).toHaveTextContent('待派发')
+    })
   })
 })

@@ -11,8 +11,15 @@ export function countActiveMissionStages(ledger: MissionLedger): number {
   return (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
 }
 
+/** 统计实际活跃的子任务数（排除无 chatId 的 0-Token `time_gate` 等待阶段）。 */
+export function countActiveMissionChildTasks(ledger: MissionLedger): number {
+  return (ledger.stages ?? []).filter(
+    s => (s.status === 'running' || s.status === 'pr_open') && !(s.kind === 'time_gate' && !s.chatId),
+  ).length
+}
+
 export function computeMissionProgress(ledger: MissionLedger): MissionProgress {
-  return buildMissionProgress(ledger, countActiveMissionStages(ledger))
+  return buildMissionProgress(ledger, countActiveMissionChildTasks(ledger))
 }
 
 export function mapMissionStage(

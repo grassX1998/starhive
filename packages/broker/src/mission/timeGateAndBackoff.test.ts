@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createInitialMissionLedger, readMissionLedger, writeMissionLedger } from '../chat/storage/missionStore.js'
 import { TaskTriggerEngine } from '../hostAgent/triggerEngine.js'
 import { TaskTriggerStore } from '../hostAgent/triggerStore.js'
+import { computeMissionProgress } from './ledgerTransitions.js'
 import { MissionRunner } from './missionRunner.js'
 import { computeInplaceBackoffMs, computeNextTimeGateDueAt } from './timeGate.js'
 import type { CreateMissionStageTaskInput } from './types.js'
@@ -185,6 +186,7 @@ describe('MissionRunner runtime E2E: time_gate & INPLACE_LOCKED auto-backoff', (
     const started = await runner1.startMission(missionId)
     expect(started.phase).toBe('waiting_trigger')
     expect(started.budget.childTasksCreated).toBe(0)
+    expect(computeMissionProgress(started).activeChildCount).toBe(0)
     expect(dispatched).toHaveLength(0)
     const gateStage = started.stages?.find(s => s.id === 'gate')
     expect(gateStage?.status).toBe('running')
@@ -217,6 +219,7 @@ describe('MissionRunner runtime E2E: time_gate & INPLACE_LOCKED auto-backoff', (
     expect(afterWake?.stages?.find(s => s.id === 'gate')?.status).toBe('completed')
     expect(afterWake?.stages?.find(s => s.id === 'gate')?.waitingUntil).toBeUndefined()
     expect(afterWake?.stages?.find(s => s.id === 'deploy')?.status).toBe('running')
+    expect(computeMissionProgress(afterWake!).activeChildCount).toBe(1)
     runner2.stop()
   })
 
