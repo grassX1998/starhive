@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -10,7 +10,7 @@ import { buildGitEnv, buildSafeGitArgs, GitError, SAFE_GIT_CONFIG_ARGS } from '.
 import { KeyedLock } from '../shared/keyedLock.js'
 import { createGitLocalOps } from './localOps.js'
 import { createGitManager } from './runner.js'
-import { isValidGitRefName, sanitizeWorktreeSlug } from './worktree.js'
+import { copyWorktreeIncludes, isValidGitRefName, sanitizeWorktreeSlug } from './worktree.js'
 import { createGitWorktreeOps } from './worktreeOps.js'
 
 const execFileAsync = promisify(execFile)
@@ -628,5 +628,89 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     // 清理测试 worktree
     await gitMgr.worktreeRemove({ root: repo, path: innerWt, force: true })
     await gitMgr.worktreeRemove({ root: repo, path: wt.path, force: true })
+  })
+
+  it('blocks destination directory symlinks, dangling links, and non-directory segments in copyWorktreeIncludes', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-wt-inc-dest-symlink-'))
+    dirs.push(base)
+    const mainRepo = join(base, 'main-repo')
+    const targetWt = join(base, 'target-wt')
+    const outsideDir = join(base, 'outside')
+    await Promise.all([
+      mkdir(mainRepo, { recursive: true }),
+      mkdir(targetWt, { recursive: true }),
+      mkdir(outsideDir, { recursive: true }),
+    ])
+
+    // 在目标 Worktree 预置多种危险/阻塞路径段：外部目录软链、深层外部软链、悬空目录软链、内部目录软链、同名常规文件、根级悬空文件软链
+    await symlink(outsideDir, join(targetWt, 'sub'))
+    await mkdir(join(targetWt, 'deep'), { recursive: true })
+    await symlink(outsideDir, join(targetWt, 'deep', 'link'))
+    await symlink(join(outsideDir, 'missing'), join(targetWt, 'dangling'))
+    await mkdir(join(targetWt, 'real-dir'), { recursive: true })
+    await symlink('./real-dir', join(targetWt, 'internal'))
+    await writeFile(join(targetWt, 'file-as-dir'), 'blocker\n', 'utf8')
+    await symlink(join(outsideDir, 'dangling.env'), join(targetWt, '.env.dangling'))
+
+    // 主仓库放置 .worktreeinclude 规则、对应源文件以及正常对照组
+    await writeFile(join(mainRepo, '.worktreeinclude'), '*.env\n.env.dangling\n', 'utf8')
+    const filesToCreate: Array<[string, string]> = [
+      ['sub/secret.env', 'SECRET=1\n'],
+      ['sub/nested/secret.env', 'SECRET=2\n'],
+      ['deep/link/secret.env', 'SECRET=3\n'],
+      ['dangling/secret.env', 'SECRET=4\n'],
+      ['internal/secret.env', 'SECRET=5\n'],
+      ['file-as-dir/secret.env', 'SECRET=6\n'],
+      ['.env.dangling', 'SECRET=7\n'],
+      ['safe/ok.env', 'OK=1\n'],
+    ]
+    for (const [rel, content] of filesToCreate) {
+      const full = join(mainRepo, rel)
+      await mkdir(join(full, '..'), { recursive: true })
+      await writeFile(full, content, 'utf8')
+    }
+
+    const copied = await copyWorktreeIncludes(mainRepo, targetWt, [])
+    expect(copied).toEqual(['safe/ok.env'])
+    expect(await readdir(outsideDir)).toEqual([])
+    expect(await readdir(join(targetWt, 'real-dir'))).toEqual([])
+    expect(await readFile(join(targetWt, 'safe/ok.env'), 'utf8')).toBe('OK=1\n')
+    expect(await readFile(join(targetWt, 'file-as-dir'), 'utf8')).toBe('blocker\n')
+  })
+
+  it('worktreeCreate does not copy .worktreeinclude files through symlinked directories committed on the base branch', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-wt-create-dest-symlink-'))
+    dirs.push(base)
+    const repo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    const outsideDir = join(base, 'outside')
+    await initRepo(repo, 'main')
+    await mkdir(outsideDir, { recursive: true })
+
+    // 在恶意基线分支提交指向外部目录的符号链接 config -> outsideDir
+    await git(repo, ['checkout', '-q', '-b', 'evil-base'])
+    await symlink(outsideDir, join(repo, 'config'))
+    await git(repo, ['add', 'config'])
+    await git(repo, ['commit', '-q', '-m', 'add symlinked config dir'])
+    await git(repo, ['checkout', '-q', 'main'])
+
+    // 主工作区存在匹配的未跟踪常规文件 config/secret.env 与正常文件 safe.env
+    await writeFile(join(repo, '.worktreeinclude'), 'config/*.env\nsafe.env\n', 'utf8')
+    await mkdir(join(repo, 'config'), { recursive: true })
+    await writeFile(join(repo, 'config', 'secret.env'), 'API_KEY=leaked\n', 'utf8')
+    await writeFile(join(repo, 'safe.env'), 'SAFE=1\n', 'utf8')
+
+    const gitMgr = createGitManager({ home: base, worktreesDir })
+    const wt = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'evil-base',
+      branch: 'task/from-evil-base',
+      fetchRemote: false,
+    })
+
+    expect(wt.copiedFiles).toEqual(['safe.env'])
+    expect(await readdir(outsideDir)).toEqual([])
+    await expect(lstat(join(outsideDir, 'secret.env'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(wt.path, 'safe.env'), 'utf8')).toBe('SAFE=1\n')
   })
 })
