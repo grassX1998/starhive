@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 
 import type {
   ChatApprovalDecision,
@@ -39,6 +40,7 @@ import {
   createDshModelState,
   isDshMode,
   normalizeDshMode,
+  prepareDshTaskPromptPatch,
   resolveDshSpawnSpec,
   stripSocksProxyEnv,
   terminateWindowsProcessTree,
@@ -104,6 +106,7 @@ class DshEngineAdapter implements EngineAdapter {
   private readonly titleGenerator: DshTitleGenerator
 
   private child: ChildProcessWithoutNullStreams | null = null
+  private tempPatchDir: string | null = null
   private cwd = ''
   private firstUserPrompt: string | undefined
   private useWindowsTreeKill = false
@@ -189,10 +192,16 @@ class DshEngineAdapter implements EngineAdapter {
     stripSocksProxyEnv(dshEnv)
     applyExtraPathDirs(dshEnv, options.runtime.extraPathDirs, this.platform)
 
-    const rawArgs = await buildDshArgs(options.runtime.configDir)
+    const taskPatch = await prepareDshTaskPromptPatch(options.runtime)
+    if (taskPatch !== undefined) this.tempPatchDir = taskPatch.tempDir
+    const rawArgs = await buildDshArgs(
+      options.runtime.configDir,
+      taskPatch !== undefined ? [taskPatch.patchPath] : [],
+    )
     if (this.closed || this.closing || options.signal.aborted) {
       this.abortCleanup?.()
       this.abortCleanup = null
+      await this.cleanupTempPatchDir()
       throw new Error('dsh adapter closed before spawn')
     }
 
@@ -336,8 +345,16 @@ class DshEngineAdapter implements EngineAdapter {
         }
       }
       this.emitExit(child?.exitCode ?? null)
+      await this.cleanupTempPatchDir()
     })()
     return this.closePromise
+  }
+
+  private async cleanupTempPatchDir(): Promise<void> {
+    const dir = this.tempPatchDir
+    if (dir === null) return
+    this.tempPatchDir = null
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   private cancelActiveTurn(): void {

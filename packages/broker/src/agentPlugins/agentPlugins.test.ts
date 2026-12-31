@@ -174,4 +174,36 @@ describe('broker agentPlugins', () => {
       ).not.toContain('starhive-task-delivery')
     }
   })
+
+  it.each([
+    { label: 'default/execute detached readonly worktree', intent: undefined },
+    { label: 'execute detached readonly worktree', intent: 'execute' },
+    { label: 'explore detached readonly worktree', intent: 'explore' },
+    { label: 'plan detached readonly worktree', intent: 'plan' },
+  ])(
+    'injects detached readonly guard without mislabeling as non-git for $label',
+    async ({ intent }) => {
+      const { composeAgyInstructions } = await import('../chat/adapters/agy/helpers.js')
+      const prompt = composeAgyInstructions(
+        undefined,
+        undefined,
+        {
+          STARHIVE_TASK_MODE: '1',
+          ...(intent !== undefined ? { STARHIVE_TASK_INTENT: intent } : {}),
+          STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+          STARHIVE_TASK_VCS: 'git-remote',
+          STARHIVE_TASK_DELIVERY_MODE: 'none',
+          STARHIVE_TASK_DETACHED_READONLY: '1',
+          STARHIVE_TASK_BASE_BRANCH: 'master',
+          STARHIVE_TASK_BASE_COMMIT: 'abcdef1234567890',
+        },
+        'SHOULD NOT APPEAR',
+      )
+      expect(prompt).toContain('只读快照工作区')
+      expect(prompt).toContain('master@abcdef12')
+      expect(prompt).toContain('请勿修改代码')
+      expect(prompt).not.toContain('非 Git 主目录 Task')
+      expect(prompt).not.toContain('SHOULD NOT APPEAR')
+    },
+  )
 })

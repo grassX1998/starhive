@@ -20,6 +20,7 @@ import {
   formatPrompt,
   readImageBlocks,
   resolveTaskDeliveryBrief,
+  resolveTaskDetachedReadonlyNote,
   resolveTaskInplaceBranchWarning,
   resolveTaskNonGitWorkspaceNote,
   resolveTaskProjectMemoryBrief,
@@ -285,6 +286,7 @@ export function composeAgyInstructions(
     const deliveryMode = taskEnv.STARHIVE_TASK_DELIVERY_MODE
     const branch = taskEnv.STARHIVE_TASK_BRANCH ?? ''
     const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
+    const detachedReadonlyNote = resolveTaskDetachedReadonlyNote(taskEnv)
     if (taskIntent === 'explore') {
       parts.push(
         `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR；如需单阶段落地修改，可调用 request_workspace_promotion 申请隔离工作区晋升）。`,
@@ -296,6 +298,10 @@ export function composeAgyInstructions(
     } else if (taskIntent === 'plan') {
       parts.push(
         `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR；方案定稿后单阶段可调用 request_workspace_promotion 申请隔离工作区晋升，多阶段可调用 propose_mission 提议 Mission 并使用 get_managed_mission / update_mission_stages / control_mission 持续监护）。`,
+      )
+    } else if (detachedReadonlyNote !== undefined) {
+      parts.push(
+        `当前为 Starhive 只读游离 Git Worktree 会话（STARHIVE_TASK_MODE=1，无 PR 或本地合并流程；切勿执行 git commit / git push 或创建 PR）。`,
       )
     } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
       const nonGitNote = resolveTaskNonGitWorkspaceNote(taskEnv)
@@ -319,13 +325,11 @@ export function composeAgyInstructions(
       const policyMode = taskEnv.STARHIVE_TASK_DELIVERY_POLICY_MODE
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       const policySummary =
-        taskIntent === 'plan'
-          ? '意图阶段：plan（方案设计阶段，交付策略暂挂为 manual，允许写计划文档、禁止直交 PR；等待热切为 execute 后再交付）'
-          : policyMode === 'autopilot'
-            ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
-            : policyMode === 'manual'
-              ? '交付策略：manual（仅汇报完成，不自动建 PR）'
-              : `收尾交付确认：${promptFlag}`
+        policyMode === 'autopilot'
+          ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
+          : policyMode === 'manual'
+            ? '交付策略：manual（仅汇报完成，不自动建 PR）'
+            : `收尾交付确认：${promptFlag}`
       parts.push(
         `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，${policySummary}）。`,
       )
@@ -335,6 +339,7 @@ export function composeAgyInstructions(
       })
       if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
+    if (detachedReadonlyNote !== undefined) parts.push(detachedReadonlyNote)
     const branchWarning = resolveTaskInplaceBranchWarning(taskEnv)
     if (branchWarning !== undefined) parts.push(branchWarning)
     const projectMemoryBrief = resolveTaskProjectMemoryBrief({

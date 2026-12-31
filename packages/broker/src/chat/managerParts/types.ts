@@ -13,6 +13,7 @@ import type {
   NodeDeliveryDefaults,
   ProjectDeliveryDefaults,
   SubtaskNodeOp,
+  TaskIntent,
   TaskOrchestratorRef,
   TaskRecyclePolicy,
   TaskRemoteStatus,
@@ -178,6 +179,8 @@ export interface ChatManagerOptions {
   onChatClosed?: (chatId: string) => void
   /** 对话/任务归档完成回调（用于驱动 archived 触发器与 MissionRunner）。 */
   onChatArchived?: (chatId: string) => void
+  /** 任务意图热切换或晋升完成回调（用于实时通知 starhive-tasks MCP 刷新可见工具集）。 */
+  onTaskIntentChanged?: (chatId: string, taskIntent: TaskIntent) => void
   /** 任务自动回收策略变更回调（用于实时取消或重新挂起 TaskAutoRecycler 定时器）。 */
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   /** 任务工作区晋升完成回调（用于注册 TaskMonitor 远端 PR/CI 监控）。 */
@@ -336,6 +339,7 @@ export interface ChatManagerOpsContext {
   onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
   onChatArchived?: (chatId: string) => void
+  onTaskIntentChanged?: (chatId: string, taskIntent: TaskIntent) => void
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   onTaskWorkspacePromoted?: (chatId: string) => void
   onTaskCopyApplied?: (chatId: string) => void

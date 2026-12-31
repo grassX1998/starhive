@@ -15,7 +15,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { countLines, estimateTokens, loadProtocolSystemSkills } from './lib/system-skills.mjs'
+import {
+  countLines,
+  estimateTokens,
+  loadBrokerPromptBudgets,
+  loadProtocolSystemSkills,
+} from './lib/system-skills.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -34,16 +39,22 @@ export const DEFAULT_SKILLS_BUDGET = Object.freeze({
   maxTaskBriefTokensPerPlugin: 400,
   maxAgentsMdTokens: 1200,
   maxAgentsMdLines: 60,
+  maxTaskMcpExecuteSchemaTokens: 1600,
+  maxTaskMcpPlanSchemaTokens: 3200,
+  maxCoreRulesPromptTokens: 1850,
 })
 
 /**
- * 评估 `systemSkills` 与核心提示词是否满足静态 Token/行数预算。
+ * 评估 `systemSkills`、核心提示词与 `starhive-tasks` MCP 工具 Schema 是否满足静态 Token/行数预算。
  * @param {readonly any[]} skills
  * @param {readonly any[]} plugins
  * @param {{
  *   budgets?: Partial<typeof DEFAULT_SKILLS_BUDGET>,
  *   allowedBriefSkillIds?: ReadonlySet<string>,
  *   agentsMdText?: string | null,
+ *   taskMcpExecuteTools?: readonly any[] | null,
+ *   taskMcpPlanTools?: readonly any[] | null,
+ *   coreRulesPrompt?: string | null,
  * }} [options]
  */
 export function evaluateSystemSkillsBudget(skills, plugins, options = {}) {
@@ -188,22 +199,82 @@ export function evaluateSystemSkillsBudget(skills, plugins, options = {}) {
     }
   }
 
+  let taskMcp = null
+  if (Array.isArray(options.taskMcpExecuteTools) || Array.isArray(options.taskMcpPlanTools)) {
+    const executeTokens = Array.isArray(options.taskMcpExecuteTools)
+      ? estimateTokens(JSON.stringify(options.taskMcpExecuteTools))
+      : null
+    const planTokens = Array.isArray(options.taskMcpPlanTools)
+      ? estimateTokens(JSON.stringify(options.taskMcpPlanTools))
+      : null
+    taskMcp = {
+      ...(executeTokens !== null
+        ? { executeCount: options.taskMcpExecuteTools.length, executeTokens }
+        : {}),
+      ...(planTokens !== null ? { planCount: options.taskMcpPlanTools.length, planTokens } : {}),
+    }
+    if (executeTokens !== null && executeTokens > budgets.maxTaskMcpExecuteSchemaTokens) {
+      violations.push({
+        skillId: 'mcp:starhive-tasks:execute',
+        metric: 'taskMcpExecuteSchemaTokens',
+        actual: executeTokens,
+        limit: budgets.maxTaskMcpExecuteSchemaTokens,
+        message: `[mcp:starhive-tasks:execute] 编码 Task MCP 工具 Schema 超预算：当前 ${executeTokens} tokens，上限 ${budgets.maxTaskMcpExecuteSchemaTokens} tokens`,
+      })
+    }
+    if (planTokens !== null && planTokens > budgets.maxTaskMcpPlanSchemaTokens) {
+      violations.push({
+        skillId: 'mcp:starhive-tasks:plan',
+        metric: 'taskMcpPlanSchemaTokens',
+        actual: planTokens,
+        limit: budgets.maxTaskMcpPlanSchemaTokens,
+        message: `[mcp:starhive-tasks:plan] Plan Task MCP 工具 Schema 超预算：当前 ${planTokens} tokens，上限 ${budgets.maxTaskMcpPlanSchemaTokens} tokens`,
+      })
+    }
+  }
+
+  let coreRulesPrompt = null
+  if (typeof options.coreRulesPrompt === 'string') {
+    const tokens = estimateTokens(options.coreRulesPrompt)
+    const lines = countLines(options.coreRulesPrompt)
+    coreRulesPrompt = { tokens, lines }
+    if (tokens > budgets.maxCoreRulesPromptTokens) {
+      violations.push({
+        skillId: 'hostAgent:CORE_RULES_PROMPT',
+        metric: 'coreRulesPromptTokens',
+        actual: tokens,
+        limit: budgets.maxCoreRulesPromptTokens,
+        message: `[hostAgent:CORE_RULES_PROMPT] 控制面核心准则超预算：当前 ${tokens} tokens，上限 ${budgets.maxCoreRulesPromptTokens} tokens`,
+      })
+    }
+  }
+
   return {
     ok: violations.length === 0,
     budgets,
     skills: skillMetrics,
     pluginTotals,
     agentsMd,
+    taskMcp,
+    coreRulesPrompt,
     violations,
   }
 }
 
 async function main() {
   const jsonOutput = process.argv.includes('--json')
-  const { SYSTEM_SKILLS, AGENT_PLUGINS } = await loadProtocolSystemSkills(REPO_ROOT)
+  const [{ SYSTEM_SKILLS, AGENT_PLUGINS }, brokerBudgets] = await Promise.all([
+    loadProtocolSystemSkills(REPO_ROOT),
+    loadBrokerPromptBudgets(REPO_ROOT),
+  ])
   const agentsMdPath = resolve(REPO_ROOT, 'AGENTS.md')
   const agentsMdText = existsSync(agentsMdPath) ? readFileSync(agentsMdPath, 'utf8') : null
-  const result = evaluateSystemSkillsBudget(SYSTEM_SKILLS, AGENT_PLUGINS, { agentsMdText })
+  const result = evaluateSystemSkillsBudget(SYSTEM_SKILLS, AGENT_PLUGINS, {
+    agentsMdText,
+    taskMcpExecuteTools: brokerBudgets.taskMcpExecuteTools,
+    taskMcpPlanTools: brokerBudgets.taskMcpPlanTools,
+    coreRulesPrompt: brokerBudgets.coreRulesPrompt,
+  })
 
   if (jsonOutput) {
     console.log(JSON.stringify(result, null, 2))
@@ -218,10 +289,16 @@ async function main() {
     const agentsSummary = result.agentsMd
       ? `, AGENTS.md=${result.agentsMd.tokens}/${result.budgets.maxAgentsMdTokens} tok`
       : ''
+    const mcpSummary = result.taskMcp
+      ? `, mcp(exec=${result.taskMcp.executeTokens}/${result.budgets.maxTaskMcpExecuteSchemaTokens}, plan=${result.taskMcp.planTokens}/${result.budgets.maxTaskMcpPlanSchemaTokens} tok)`
+      : ''
+    const coreRulesSummary = result.coreRulesPrompt
+      ? `, CORE_RULES=${result.coreRulesPrompt.tokens}/${result.budgets.maxCoreRulesPromptTokens} tok`
+      : ''
     console.log(
       `[check-skills-budget] ok (${result.skills.length} skills, max body=${maxBody}/${result.budgets.maxBodyTokens} tok, ` +
         `global brief=${maxGlobalBrief}/${result.budgets.maxGlobalBriefTokensPerPlugin} tok, ` +
-        `task brief=${maxTaskBrief}/${result.budgets.maxTaskBriefTokensPerPlugin} tok${agentsSummary})`,
+        `task brief=${maxTaskBrief}/${result.budgets.maxTaskBriefTokensPerPlugin} tok${agentsSummary}${mcpSummary}${coreRulesSummary})`,
     )
   } else {
     console.error(`[check-skills-budget] FAIL (${result.violations.length} violation(s)):`)

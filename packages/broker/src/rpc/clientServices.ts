@@ -560,6 +560,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
           onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
           onChatArchived: chatId => { void botManagerRef?.onTaskArchived(chatId).catch(() => undefined); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId, { deviceId: credentials.deviceId }) } catch { /* best-effort */ } }) },
+          onTaskIntentChanged: (chatId, taskIntent) => { subtaskIpcRef?.notifyTaskIntentChanged(chatId, taskIntent) },
           onTaskRecyclePolicyChanged: (chatId, policy) => { void botManagerRef?.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined) },
           onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           onTaskCopyApplied: chatId => { void botManagerRef?.onTaskCopyApplied(chatId).catch(() => undefined); void missionRunnerRef?.onTaskCopyApplied(chatId).catch(() => undefined) },

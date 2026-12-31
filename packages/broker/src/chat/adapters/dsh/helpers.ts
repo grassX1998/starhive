@@ -1,20 +1,24 @@
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { mkdtemp, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type {
-  ChatCatalogCommand,
-  ChatCatalogMcp,
-  ChatCatalogModel,
-  ChatMode,
-  ModelEntry,
+import {
+  yamlQuotedString,
+  type ChatCatalogCommand,
+  type ChatCatalogMcp,
+  type ChatCatalogModel,
+  type ChatMode,
+  type ModelEntry,
 } from '@starhive/protocol'
 
-import type { AdapterCatalog, EngineStartOptions, SendPayload } from '../../contracts.js'
+import type { AdapterCatalog, EngineRuntime, EngineStartOptions, SendPayload } from '../../contracts.js'
 import { isRecord } from '../shared/parse.js'
-import { formatPrompt, readImageBlocks } from '../shared/prompt.js'
+import { formatPrompt, readImageBlocks, resolveTaskAppendPrompt } from '../shared/prompt.js'
 
 export const DSH_PATCH_FILENAME = 'starhive.patch.yml'
+export const DSH_TASK_PROMPT_PATCH_FILENAME = 'starhive-task-prompt.patch.yml'
+export const DSH_DEFAULT_PERSONA_PREFIX = 'You are a coding agent powered by the {{model}} model.'
 export const DSH_MODEL_CONFIG_ID = 'model'
 
 export const DSH_CLIENT_INFO = { name: 'starhive', version: '0.1.0' } as const
@@ -147,17 +151,60 @@ export function terminateWindowsProcessTree(pid: number | undefined): Promise<vo
   })
 }
 
-/** 根据配置目录中是否存在 `starhive.patch.yml` 构造 `dsh` 启动参数。 */
-export async function buildDshArgs(configDir: string): Promise<string[]> {
+/** 规避 `@deepseek-ai/dsh-system-prompt` 对 `{{...}}` 严格变量插值的误解析。 */
+function escapeDshPromptInterpolation(text: string): string {
+  return text.replace(/\{\{/g, '{ {')
+}
+
+/** 构造注入 Task 运行时提示词守卫的 DSH `system-prompt` 叠加 patch YAML。 */
+export function renderDshTaskPromptPatchYaml(taskAppendPrompt: string): string {
+  const safeSuffix = escapeDshPromptInterpolation(taskAppendPrompt)
+  return [
+    '- id: system-prompt',
+    '  name: "@deepseek-ai/dsh-system-prompt"',
+    '  config:',
+    `    personaPrefix: ${yamlQuotedString(DSH_DEFAULT_PERSONA_PREFIX)}`,
+    `    personaSuffix: ${yamlQuotedString(safeSuffix)}`,
+    '',
+  ].join('\n')
+}
+
+/** 在 Task 会话中按需创建临时目录并写出含运行时守卫与交付/记忆提示的 DSH patch 文件。 */
+export async function prepareDshTaskPromptPatch(
+  runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief' | 'taskProjectMemoryIndex'>,
+  tempDir?: string,
+): Promise<{ tempDir: string; patchPath: string } | undefined> {
+  const taskAppendPrompt = resolveTaskAppendPrompt(runtime)
+  if (taskAppendPrompt === undefined) return undefined
+  const dir = tempDir ?? (await mkdtemp(join(tmpdir(), 'starhive-dsh-task-')))
+  const patchPath = join(dir, DSH_TASK_PROMPT_PATCH_FILENAME)
+  await writeFile(patchPath, renderDshTaskPromptPatchYaml(taskAppendPrompt), {
+    encoding: 'utf8',
+    mode: 0o600,
+  })
+  return { tempDir: dir, patchPath }
+}
+
+/** 根据配置目录中是否存在 `starhive.patch.yml` 及额外运行时 patch 构造 `dsh` 启动参数。 */
+export async function buildDshArgs(
+  configDir: string,
+  extraPatchPaths: readonly string[] = [],
+): Promise<string[]> {
   const args = ['--profile', 'acp']
-  if (configDir.length === 0) return args
-  const patchPath = join(configDir, DSH_PATCH_FILENAME)
-  const exists = await stat(patchPath).then(
-    info => info.isFile() && info.size > 0,
-    () => false,
-  )
-  if (exists) {
-    args.push('--patch', patchPath)
+  if (configDir.length > 0) {
+    const patchPath = join(configDir, DSH_PATCH_FILENAME)
+    const exists = await stat(patchPath).then(
+      info => info.isFile() && info.size > 0,
+      () => false,
+    )
+    if (exists) {
+      args.push('--patch', patchPath)
+    }
+  }
+  for (const extraPath of extraPatchPaths) {
+    if (extraPath.length > 0) {
+      args.push('--patch', extraPath)
+    }
   }
   return args
 }
@@ -380,9 +427,13 @@ export function formatDshSessionParams(
   resumeId?: string,
 ): Record<string, unknown> {
   const mcpServers = options.runtime.mcpServers ?? []
+  const taskAppendPrompt = resolveTaskAppendPrompt(options.runtime)
   return {
     ...(resumeId !== undefined ? { sessionId: resumeId } : {}),
     cwd: options.cwd,
     mcpServers,
+    ...(taskAppendPrompt !== undefined
+      ? { _meta: { systemPrompt: { append: taskAppendPrompt } } }
+      : {}),
   }
 }

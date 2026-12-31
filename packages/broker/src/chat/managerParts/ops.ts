@@ -606,9 +606,19 @@ export function createChatOpDispatcher(
     'task.cancelSetup': body => taskHandlers.handleTaskCancelSetup(body),
     'task.archive': body => taskHandlers.handleTaskArchive(body),
     'task.reopen': body => handleTaskReopenOp(ctx, body),
-    'task.setIntent': body => handleTaskSetIntentOp(ctx, body),
+    'task.setIntent': async body => {
+      const res = await handleTaskSetIntentOp(ctx, body)
+      if (res.previousIntent !== res.taskIntent) {
+        ctx.onTaskIntentChanged?.(res.chatId, res.taskIntent)
+      }
+      return res
+    },
     'task.setRecyclePolicy': body => handleTaskSetRecyclePolicyOp(ctx, body),
-    'task.promoteWorkspace': body => handleTaskPromoteWorkspaceOp(ctx, body),
+    'task.promoteWorkspace': async body => {
+      const res = await handleTaskPromoteWorkspaceOp(ctx, body)
+      ctx.onTaskIntentChanged?.(res.chatId, 'execute')
+      return res
+    },
     'task.executeStagingDrafts': body => handleTaskExecuteStagingDraftsOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
