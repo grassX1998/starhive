@@ -32,7 +32,7 @@ export interface ActiveSpanWindowDecision {
   archivedCount: number
 }
 
-/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 36k / 60k；未知窗口回退 36k / 60k）。 */
+/** 根据模型 contextWindow 动态计算控制面软/硬水位预算（封顶 48k / 80k；未知窗口回退 48k / 80k）。 */
 export function computeContextBudgets(contextWindow?: number): {
   softBudgetTokens: number
   hardBudgetTokens: number

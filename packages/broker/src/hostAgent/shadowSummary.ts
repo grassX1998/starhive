@@ -4,7 +4,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import { evaluateTtlAwareCompression, type TtlCompressionDecision } from './compressionPolicy.js'
 import type { HostLlmFetch } from './llmClient.js'
-import { sanitizeCompressionSummary, summarizeSpanWithLlm } from './spanSummarizer.js'
+import { summarizeSpanWithLlm } from './spanSummarizer.js'
 import {
   MAX_SHADOW_SUMMARY_ENTRIES,
   parseShadowSummaries,
