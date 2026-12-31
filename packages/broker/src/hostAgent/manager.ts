@@ -380,8 +380,9 @@ export class HostAgentManager {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
     this.assertManagedScope(scopeInput); this.ensureDeviceMeta()
     const failed = requireRetryableFailedTurn({ busy: this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.pendingSeqs.has(DEVICE_HOST_ID), failed: this.failedTurns.read(DEVICE_HOST_ID) })
+    const excludeFailedSeqs = failed.failedAttemptSeqs ?? [failed.errorSeq]
     this.pendingSeqs.add(DEVICE_HOST_ID, failed.triggerSeq)
-    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq, ...(failed.attachments && failed.attachments.length > 0 ? { attachments: failed.attachments } : {}) }).catch(error => { this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`) })
+    void this.runTurn({ origin: failed.origin, payloadText: failed.payloadText, currentSeq: failed.triggerSeq, excludeFailedSeqs, ...(failed.attachments && failed.attachments.length > 0 ? { attachments: failed.attachments } : {}) }).catch(error => { this.logger.warn(`hostAgent retry turn failed (${DEVICE_HOST_ID}): ${String(error)}`) })
     return { hostId: DEVICE_HOST_ID, retriedSeq: failed.triggerSeq }
   }
 
@@ -518,12 +519,12 @@ export class HostAgentManager {
     }
   }
 
-  private runTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
+  private runTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; excludeFailedSeqs?: readonly number[]; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     let selfRef: Promise<unknown> | null = null
     const p = this.executeRunTurn(input, () => { if (selfRef !== null) this.activeRunPromises.delete(selfRef) })
     selfRef = p; this.activeRunPromises.add(p); p.then(() => { this.activeRunPromises.delete(p) }, () => { this.activeRunPromises.delete(p) }); return p
   }
-  private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }, onSettled: () => void): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
+  private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; excludeFailedSeqs?: readonly number[]; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }, onSettled: () => void): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     const turnGen = this.abortGeneration
     let aborted = false
     let ok = false
@@ -581,6 +582,7 @@ export class HostAgentManager {
           },
           {
             hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, payloadText, currentSeq: input.currentSeq,
+            ...(input.excludeFailedSeqs && input.excludeFailedSeqs.length > 0 ? { excludeFailedSeqs: input.excludeFailedSeqs } : {}),
             ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
             ...(input.replyTo ? { replyTo: input.replyTo } : {}),
             ...(input.triggerEvents ? { triggerEvents: input.triggerEvents } : {}),

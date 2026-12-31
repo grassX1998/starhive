@@ -38,6 +38,7 @@ import {
   responseMetaToDiagnosticFields,
   streamWithToolContractGuard,
 } from './toolContractGuard.js'
+import { isTimeoutHostLlmError, MAX_HOST_TURN_TIMEOUT_RETRIES } from './turnRetry.js'
 import type {
   HostAgentLoopHooks,
   HostAgentLoopResult,
@@ -158,6 +159,7 @@ export async function runHostAgentLoop(
   let segmentReasoningStart = 0
   let segmentCallStart = 0
   let retriesUsed = 0
+  let timeoutRetriesUsed = 0
   let hasExecutedMutation = false
   let durationSoftReminded = false
   let tokenSoftReminded = false
@@ -318,11 +320,17 @@ export async function runHostAgentLoop(
           ? await callOnce()
           : await retryWithBackoff(callOnce, {
               delaysMs: retryDelays.slice(retriesUsed),
-              isRetryable: retry.isRetryable,
+              isRetryable: err =>
+                retry.isRetryable(err) &&
+                (!isTimeoutHostLlmError(err) || timeoutRetriesUsed < MAX_HOST_TURN_TIMEOUT_RETRIES),
               signal: retrySignal,
               onRetry: info => {
                 retriesUsed += 1
                 stepRetryAttempt = retriesUsed
+                if (isTimeoutHostLlmError(info.error)) {
+                  timeoutRetriesUsed += 1
+                  forceFreshNext = true
+                }
                 if (isMissingToolsError(info.error)) {
                   forceFreshNext = true
                   if (retriesUsed >= retryDelays.length) omitToolCacheNext = true

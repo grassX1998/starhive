@@ -259,7 +259,7 @@ async function postHostLlmStream(input: {
 }): Promise<HostLlmHttpResponse> {
   const { route, headers, body, signal, timeoutMs, secrets, forceFreshConnection, proxyEnv } = input
   if (signal.aborted) {
-    throw new Error('request aborted')
+    throw signal.reason instanceof Error ? signal.reason : new Error('request aborted')
   }
   const parsed = new URL(route.endpointUrl)
   const isHttps = parsed.protocol === 'https:'
@@ -294,7 +294,7 @@ async function postHostLlmStream(input: {
     rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectTimeoutMs)
     if (signal.aborted) {
       cleanupSockets()
-      throw new Error('request aborted')
+      throw signal.reason instanceof Error ? signal.reason : new Error('request aborted')
     }
     if (isHttps) {
       tlsSocket = tlsConnect({ socket: rawSocket, servername: parsed.hostname })
@@ -312,8 +312,10 @@ async function postHostLlmStream(input: {
       rejectPromise(error)
     }
     const onAbortBeforeResponse = (): void => {
-      const abortErr = new Error('request aborted')
-      abortErr.name = 'AbortError'
+      const abortErr =
+        signal.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error('request aborted'), { name: 'AbortError' })
       req?.destroy(abortErr)
       fail(abortErr)
     }

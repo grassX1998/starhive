@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import type { Logger } from '../log.js'
+import type { StreamAbortSource } from './sseStream.js'
 import type {
   HostTurnOrigin,
   LlmResponseMeta,
@@ -88,32 +89,24 @@ export interface ToolContractDiagnostic {
   diagnosticHeaders?: Readonly<Record<string, string>>
   retryAttempt?: number
   omittedToolCacheControl?: boolean
+  elapsedMs?: number
+  firstFrameMs?: number
+  lastFrameAgeMs?: number
+  receivedBytes?: number
+  receivedFrames?: number
+  textChars?: number
+  reasoningChars?: number
+  activeToolsCount?: number
+  guardTimedOut?: boolean
+  abortSource?: StreamAbortSource
+  errorMessage?: string
 }
 
 /** 序列化结构化工具契约诊断信息，便于在 broker 日志中精准检索与聚合。 */
 export function formatToolContractDiagnostic(diag: ToolContractDiagnostic): string {
-  const payload: Record<string, unknown> = {
-    providerId: diag.providerId,
-    model: diag.model,
-    protocol: diag.protocol,
-    origin: diag.origin,
-    sentToolsCount: diag.sentToolsCount,
-    returnedToolCallsCount: diag.returnedToolCallsCount,
-    cacheReadTokens: diag.cacheReadTokens,
-    stopReason: diag.stopReason,
-  }
-  if (diag.step !== undefined) payload.step = diag.step
-  if (diag.inputTokens !== undefined) payload.inputTokens = diag.inputTokens
-  if (diag.hadPriorWarmCache !== undefined) payload.hadPriorWarmCache = diag.hadPriorWarmCache
-  if (diag.reason !== undefined) payload.reason = diag.reason
-  if (diag.matchedPattern !== undefined) payload.matchedPattern = diag.matchedPattern
-  if (diag.clientRequestId !== undefined) payload.clientRequestId = diag.clientRequestId
-  if (diag.responseModel !== undefined) payload.responseModel = diag.responseModel
-  if (diag.responseId !== undefined) payload.responseId = diag.responseId
-  if (diag.diagnosticHeaders !== undefined) payload.diagnosticHeaders = diag.diagnosticHeaders
-  if (diag.retryAttempt !== undefined) payload.retryAttempt = diag.retryAttempt
-  if (diag.omittedToolCacheControl !== undefined) {
-    payload.omittedToolCacheControl = diag.omittedToolCacheControl
+  const payload: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(diag)) {
+    if (value !== undefined) payload[key] = value
   }
   return `hostAgent tool-contract diagnostic ${JSON.stringify(payload)}`
 }

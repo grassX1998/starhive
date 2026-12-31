@@ -9,9 +9,15 @@ import {
   resolveHostLlmSecrets,
 } from './llmTransport.js'
 import {
+  DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
   createStreamAbortGuard,
+  isStreamTimeoutError,
   iterateSseLines,
+  type IterateSseLinesHooks,
   type StreamAbortGuard,
+  type StreamAbortSource,
 } from './sseStream.js'
 import {
   HostLlmError,
@@ -26,11 +32,47 @@ import type {
   LlmToolCall,
 } from './types.js'
 
-const DEFAULT_TIMEOUT_MS = 120_000
+/** 单次流式调用已持续超过此阈值仍超时（如长思考后中途静默）时不再自动重试，避免白耗多轮时间。 */
+export const LONG_TIMEOUT_NO_RETRY_MS = 180_000
 
-export { HostLlmError, type HostLlmErrorOptions }
+export {
+  DEFAULT_FIRST_BYTE_TIMEOUT_MS,
+  DEFAULT_IDLE_TIMEOUT_MS,
+  DEFAULT_TOTAL_TIMEOUT_MS,
+  HostLlmError,
+  type HostLlmErrorOptions,
+}
 
 export type HostLlmFetch = typeof fetch
+
+interface StreamTelemetry {
+  startedAtMs: number
+  firstFrameMs?: number
+  lastFrameAtMs?: number
+  lastChunkAtMs?: number
+  receivedBytes: number
+  receivedFrames: number
+  textChars: number
+  reasoningChars: number
+  activeToolsCount: number
+}
+
+function createTelemetryHooks(telemetry: StreamTelemetry): IterateSseLinesHooks {
+  return {
+    onChunkBytes: byteLength => {
+      telemetry.receivedBytes += byteLength
+      telemetry.lastChunkAtMs = Date.now()
+    },
+    onFrame: () => {
+      const now = Date.now()
+      telemetry.receivedFrames += 1
+      if (telemetry.firstFrameMs === undefined) {
+        telemetry.firstFrameMs = Math.max(0, now - telemetry.startedAtMs)
+      }
+      telemetry.lastFrameAtMs = now
+    },
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -61,7 +103,10 @@ function parseToolInputJson(raw: string, toolName: string): Record<string, unkno
   if (trimmed.length === 0) return {}
   let parsed: unknown
   try { parsed = JSON.parse(trimmed) } catch {
-    throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`)
+    throw new HostLlmError(`LLM 流提前中断或参数损坏：工具 "${toolName}" 的参数不是合法 JSON`, {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
   if (!isPlainObject(parsed)) throw new HostLlmError(`LLM 工具调用参数非法：工具 "${toolName}" 的参数必须为 JSON 对象`)
   return parsed
@@ -85,9 +130,10 @@ async function streamAnthropic(
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
-  timeoutMs: number,
+  connectTimeoutMs: number,
   secrets: readonly string[],
   metaSink: LlmResponseMeta,
+  telemetry: StreamTelemetry,
 ): Promise<LlmStreamResponse> {
   const payload = buildAnthropicPayload(route, req)
 
@@ -102,7 +148,7 @@ async function streamAnthropic(
     req,
     fetchImpl,
     guard,
-    timeoutMs,
+    connectTimeoutMs,
     secrets,
   )
   if (response.diagnosticHeaders !== undefined) {
@@ -146,7 +192,7 @@ async function streamAnthropic(
     })
   }
 
-  for await (const frame of iterateSseLines(response.body, guard)) {
+  for await (const frame of iterateSseLines(response.body, guard, createTelemetryHooks(telemetry))) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -188,8 +234,10 @@ async function streamAnthropic(
             ? JSON.stringify(block.input)
             : ''
         activeTools.set(index, { callId, name, initialJson, deltaJson: '' })
+        telemetry.activeToolsCount = activeTools.size
       } else if (block?.type === 'text' && typeof block.text === 'string' && block.text.length > 0) {
         text += block.text
+        telemetry.textChars = text.length
         req.onTextDelta?.(block.text)
       } else if (
         block?.type === 'thinking' &&
@@ -197,6 +245,7 @@ async function streamAnthropic(
         block.thinking.length > 0
       ) {
         reasoning += block.thinking
+        telemetry.reasoningChars = reasoning.length
         req.onReasoningDelta?.(block.thinking)
       }
     } else if (eventType === 'content_block_delta') {
@@ -204,9 +253,11 @@ async function streamAnthropic(
       const delta = isPlainObject(parsed.delta) ? parsed.delta : undefined
       if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
         text += delta.text
+        telemetry.textChars = text.length
         req.onTextDelta?.(delta.text)
       } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
         reasoning += delta.thinking
+        telemetry.reasoningChars = reasoning.length
         req.onReasoningDelta?.(delta.thinking)
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const current = activeTools.get(index)
@@ -219,6 +270,7 @@ async function streamAnthropic(
       const tool = activeTools.get(index)
       if (tool !== undefined) {
         activeTools.delete(index)
+        telemetry.activeToolsCount = activeTools.size
         finalizeTool(tool)
       }
     } else if (eventType === 'message_delta') {
@@ -250,11 +302,20 @@ async function streamAnthropic(
     }
   }
 
+  if (guard.signal.aborted) {
+    throw guard.abortReason()
+  }
   if (activeTools.size > 0) {
-    throw new HostLlmError('LLM 流提前中断：存在未闭合的工具调用块')
+    throw new HostLlmError('LLM 流提前中断：存在未闭合的工具调用块', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
   if (!sawTerminal) {
-    throw new HostLlmError('LLM 流提前中断：未收到 Anthropic 终结信号（message_stop/stop_reason）')
+    throw new HostLlmError('LLM 流提前中断：未收到 Anthropic 终结信号（message_stop/stop_reason）', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
@@ -278,9 +339,10 @@ async function streamOpenAiChat(
   req: LlmStreamRequest,
   fetchImpl: HostLlmFetch | undefined,
   guard: StreamAbortGuard,
-  timeoutMs: number,
+  connectTimeoutMs: number,
   secrets: readonly string[],
   metaSink: LlmResponseMeta,
+  telemetry: StreamTelemetry,
 ): Promise<LlmStreamResponse> {
   const payload = buildOpenAiPayload(route, req)
 
@@ -294,7 +356,7 @@ async function streamOpenAiChat(
     req,
     fetchImpl,
     guard,
-    timeoutMs,
+    connectTimeoutMs,
     secrets,
   )
   if (response.diagnosticHeaders !== undefined) {
@@ -318,7 +380,7 @@ async function streamOpenAiChat(
   const usage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const toolAcc = new Map<number, { callId: string; name: string; rawJson: string }>()
 
-  for await (const frame of iterateSseLines(response.body, guard)) {
+  for await (const frame of iterateSseLines(response.body, guard, createTelemetryHooks(telemetry))) {
     if (frame.data === '[DONE]') {
       sawTerminal = true
       break
@@ -384,10 +446,12 @@ async function streamOpenAiChat(
           : ''
     if (reasoningChunk.length > 0) {
       reasoning += reasoningChunk
+      telemetry.reasoningChars = reasoning.length
       req.onReasoningDelta?.(reasoningChunk)
     }
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
       text += delta.content
+      telemetry.textChars = text.length
       req.onTextDelta?.(delta.content)
     }
     const deltaCalls = Array.isArray(delta?.tool_calls) ? delta.tool_calls : undefined
@@ -407,12 +471,19 @@ async function streamOpenAiChat(
         if (typeof fn?.name === 'string') current.name += fn.name
         if (typeof fn?.arguments === 'string') current.rawJson += fn.arguments
         toolAcc.set(index, current)
+        telemetry.activeToolsCount = toolAcc.size
       }
     }
   }
 
+  if (guard.signal.aborted) {
+    throw guard.abortReason()
+  }
   if (!sawTerminal) {
-    throw new HostLlmError('LLM 流提前中断：未收到 OpenAI 终结信号（finish_reason/[DONE]）')
+    throw new HostLlmError('LLM 流提前中断：未收到 OpenAI 终结信号（finish_reason/[DONE]）', {
+      code: 'upstream_eof',
+      retryable: true,
+    })
   }
 
   const finishedTools: LlmToolCall[] = [...toolAcc.entries()]
@@ -420,7 +491,10 @@ async function streamOpenAiChat(
     .map(([index, item]) => {
       const name = nonEmptyTrimmed(item.name)
       if (name === null) {
-        throw new HostLlmError('LLM 流提前中断：工具调用缺少工具名称')
+        throw new HostLlmError('LLM 流提前中断：工具调用缺少工具名称', {
+          code: 'upstream_eof',
+          retryable: true,
+        })
       }
       const rawInputJson = item.rawJson.trim().length > 0 ? item.rawJson : '{}'
       return {
@@ -430,6 +504,7 @@ async function streamOpenAiChat(
         rawInputJson,
       }
     })
+  telemetry.activeToolsCount = 0
   if (stopReason === 'unknown') {
     stopReason = finishedTools.length > 0 ? 'tool_use' : 'end_turn'
   }
@@ -457,20 +532,51 @@ export async function streamHostLlm(
   req: LlmStreamRequest,
   fetchImpl?: HostLlmFetch,
 ): Promise<LlmStreamResponse> {
-  const timeoutMs = req.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const guard = createStreamAbortGuard(req.signal, timeoutMs)
+  const guard = createStreamAbortGuard(req.signal, {
+    ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    ...(req.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: req.firstByteTimeoutMs } : {}),
+    ...(req.idleTimeoutMs !== undefined ? { idleTimeoutMs: req.idleTimeoutMs } : {}),
+    ...(req.totalTimeoutMs !== undefined ? { totalTimeoutMs: req.totalTimeoutMs } : {}),
+  })
+  const connectTimeoutMs = Math.min(guard.timeouts.firstByteTimeoutMs, guard.timeouts.totalTimeoutMs)
   const secrets = resolveHostLlmSecrets(route, req.proxyEnv)
   const trimmedReqId = req.clientRequestId?.trim()
   const metaSink: LlmResponseMeta =
     trimmedReqId !== undefined && trimmedReqId.length > 0 ? { clientRequestId: trimmedReqId } : {}
   if (metaSink.clientRequestId !== undefined) req.onResponseMeta?.({ ...metaSink })
+  const telemetry: StreamTelemetry = {
+    startedAtMs: Date.now(),
+    receivedBytes: 0,
+    receivedFrames: 0,
+    textChars: 0,
+    reasoningChars: 0,
+    activeToolsCount: 0,
+  }
 
   try {
     assertHttpEndpointUrl(route.endpointUrl)
     if (route.protocol === 'anthropic-messages') {
-      return await streamAnthropic(route, req, fetchImpl, guard, timeoutMs, secrets, metaSink)
+      return await streamAnthropic(
+        route,
+        req,
+        fetchImpl,
+        guard,
+        connectTimeoutMs,
+        secrets,
+        metaSink,
+        telemetry,
+      )
     }
-    return await streamOpenAiChat(route, req, fetchImpl, guard, timeoutMs, secrets, metaSink)
+    return await streamOpenAiChat(
+      route,
+      req,
+      fetchImpl,
+      guard,
+      connectTimeoutMs,
+      secrets,
+      metaSink,
+      telemetry,
+    )
   } catch (error) {
     const safeMsg = redactHostLlmMessage(describeErrorWithCause(error), secrets)
     if (req.signal?.aborted) {
@@ -478,6 +584,21 @@ export async function streamHostLlm(
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    const nowMs = Date.now()
+    const elapsedMs = Math.max(0, nowMs - telemetry.startedAtMs)
+    const lastActivityAtMs = telemetry.lastFrameAtMs ?? telemetry.lastChunkAtMs
+    const lastFrameAgeMs =
+      lastActivityAtMs !== undefined ? Math.max(0, nowMs - lastActivityAtMs) : undefined
+    const timeoutKind =
+      guard.getTimeoutKind() ?? (isStreamTimeoutError(error) ? error.timeoutKind : undefined)
+    const abortSource: StreamAbortSource =
+      timeoutKind !== undefined
+        ? timeoutKind
+        : guard.getAbortSource() === 'user_abort'
+          ? 'user_abort'
+          : error instanceof HostLlmError && error.code === 'upstream_eof'
+            ? 'upstream_eof'
+            : 'transport_error'
     logToolContractAnomaly(req.logger, {
       providerId: route.providerId,
       model: route.model,
@@ -490,8 +611,30 @@ export async function streamHostLlm(
       reason: 'llm_stream_error',
       ...responseMetaToDiagnosticFields(metaSink),
       ...(req.omitToolCacheControl === true ? { omittedToolCacheControl: true } : {}),
+      elapsedMs,
+      ...(telemetry.firstFrameMs !== undefined ? { firstFrameMs: telemetry.firstFrameMs } : {}),
+      ...(lastFrameAgeMs !== undefined ? { lastFrameAgeMs } : {}),
+      receivedBytes: telemetry.receivedBytes,
+      receivedFrames: telemetry.receivedFrames,
+      textChars: telemetry.textChars,
+      reasoningChars: telemetry.reasoningChars,
+      activeToolsCount: telemetry.activeToolsCount,
+      guardTimedOut: guard.isTimedOut(),
+      abortSource,
+      errorMessage: safeMsg.slice(0, 500),
     })
     if (error instanceof HostLlmError) throw error
+    if (timeoutKind !== undefined) {
+      const isLongTimeout = elapsedMs >= LONG_TIMEOUT_NO_RETRY_MS
+      const retryable = timeoutKind !== 'total_timeout' && !isLongTimeout
+      const finalMsg =
+        timeoutKind === 'total_timeout'
+          ? `${safeMsg}（单步推理耗时过长，已停止自动重试；建议精简任务范围或切换模型）`
+          : !retryable
+            ? `${safeMsg}（本步已耗时 ${Math.max(1, Math.round(elapsedMs / 1000))}s，已停止自动重试）`
+            : safeMsg
+      throw new HostLlmError(finalMsg, { code: timeoutKind, retryable })
+    }
     throw new HostLlmError(safeMsg)
   } finally {
     guard.dispose()
