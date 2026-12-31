@@ -3,13 +3,12 @@ import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { BrokerFeature } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { enrollDevice } from '../../enroll.js'
-import { FakeGateway } from '../../fake-gateway.js'
-import { createBroker, type Broker } from '../../index.js'
 import { silentLogger } from '../../log.js'
-import { disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../../test-helpers.js'
+import { createZeroHubTestNode, type ZeroHubTestNode } from '../../test/zeroHubTestHarness.js'
+import { waitFor } from '../../test-helpers.js'
 import { startAgentHost, type AgentHostHandle } from '../agent-host.js'
 import { planRecoveryExpirations } from '../approvals.js'
 import { AsyncQueue } from '../async-queue.js'
@@ -54,7 +53,7 @@ const runtimeProvider: AgentRuntimeProvider = {
   },
 }
 
-const FEATURES = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1', 'engines.v2']
+const FEATURES: BrokerFeature[] = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1', 'engines.v2']
 
 class CustomLauncher implements AgentHostLauncher {
   readonly hosts = new Map<string, AgentHostHandle>()
@@ -86,49 +85,29 @@ class CustomLauncher implements AgentHostLauncher {
   }
 }
 
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
+const nodes: ZeroHubTestNode[] = []
 const dirs: string[] = []
-const sockets: string[] = []
 const launchers: CustomLauncher[] = []
 
 async function setupWithFactory(adapterFactory: () => EngineAdapter) {
-  const gateway = new FakeGateway({ features: FEATURES })
-  gateways.push(gateway)
-  const url = await gateway.start()
-  const root = await mkdtemp(join(tmpdir(), 'starhive-host-recovery-'))
-  const home = await mkdtemp(join(tmpdir(), 'starhive-host-home-'))
-  dirs.push(root, home)
-  const tmuxSocket = uniqueTmuxSocket('sh2rec')
-  sockets.push(tmuxSocket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
   const launcher = new CustomLauncher(adapterFactory)
   launchers.push(launcher)
-  const broker = createBroker({
-    root,
-    home,
-    tmuxSocket,
-    logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, opencode: false }),
-    tailnetDetector: async () => null,
+  const node = await createZeroHubTestNode({
+    prefix: 'starhive-host-recovery-',
     chatSupported: true,
     chat: { runtimeProvider, launcher },
-    timeouts: { reconnectMinMs: 60, reconnectMaxMs: 500, requestTimeoutMs: 10_000 },
+    negotiated: FEATURES,
+    timeouts: { requestTimeoutMs: 10_000 },
   })
-  brokers.push(broker)
-  await broker.start()
-  const connection = await gateway.waitForConnection(0, 5_000)
-  await connection.waitForHello(5_000)
-  return { root, home, connection }
+  nodes.push(node)
+  return { root: node.root, home: node.home, connection: node.peer }
 }
 
 afterEach(async () => {
   for (const launcher of launchers.splice(0)) {
     for (const chatId of [...launcher.hosts.keys()]) await launcher.stop(chatId)
   }
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
-  for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
+  for (const node of nodes.splice(0)) await node.dispose()
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }

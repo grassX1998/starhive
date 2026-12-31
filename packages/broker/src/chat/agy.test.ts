@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import type { BrokerFeature } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { AgentRuntimeProvider } from './contracts.js'
@@ -15,12 +16,20 @@ import {
   writeChatMeta,
   type ChatMeta,
 } from './log.js'
+import { createChatManager, type ChatManager } from './manager.js'
 import { createStubAdapter } from './stub-adapter.js'
-import { enrollDevice } from '../enroll.js'
-import { FakeGateway, type FakeConnection } from '../fake-gateway.js'
-import { createBroker, type Broker } from '../index.js'
+import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
+import { DeviceRuntime } from '../mesh/peerSession.js'
+import { DEFAULT_TIMEOUTS } from '../rpc/clientTypes.js'
+import {
+  createZeroHubPeerClient,
+  createZeroHubTestNode,
+  type ZeroHubPeerClient,
+  type ZeroHubTestNode,
+} from '../test/zeroHubTestHarness.js'
 import { disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../test-helpers.js'
+import { createTmuxManager } from '../tmux.js'
 
 /**
  * agy 系统引擎地基（A4）：
@@ -71,11 +80,11 @@ const runtimeProvider: AgentRuntimeProvider = {
   },
 }
 
-const V1 = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1']
-const V2 = [...V1, 'engines.v2']
+const V1: BrokerFeature[] = ['chat.v2', 'chat.v3', 'agentConfig.v1', 'engines.v1']
+const V2: BrokerFeature[] = [...V1, 'engines.v2']
 
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
+const nodes: ZeroHubTestNode[] = []
+const managers: ChatManager[] = []
 const dirs: string[] = []
 const sockets: string[] = []
 const launchers: FakeAgentHostLauncher[] = []
@@ -86,33 +95,18 @@ async function newDir(prefix: string): Promise<string> {
   return dir
 }
 
-async function setup(features: string[]) {
-  const gateway = new FakeGateway({ features })
-  gateways.push(gateway)
-  const url = await gateway.start()
-  const root = await newDir('starhive-agy-root-')
-  const home = await newDir('starhive-agy-home-')
-  const tmuxSocket = uniqueTmuxSocket('sh2agy')
-  sockets.push(tmuxSocket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
+async function setup(features: BrokerFeature[]) {
   const launcher = new FakeAgentHostLauncher()
   launchers.push(launcher)
-  const broker = createBroker({
-    root,
-    home,
-    tmuxSocket,
-    logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, opencode: false }),
-    tailnetDetector: async () => null,
+  const node = await createZeroHubTestNode({
+    prefix: 'starhive-agy-',
     chatSupported: true,
     chat: { runtimeProvider, launcher },
-    timeouts: { reconnectMinMs: 60, reconnectMaxMs: 500, requestTimeoutMs: 10_000 },
+    negotiated: features,
+    timeouts: { requestTimeoutMs: 10_000 },
   })
-  brokers.push(broker)
-  await broker.start()
-  const connection = await gateway.waitForConnection(0, 5_000)
-  await connection.waitForHello(5_000)
-  return { gateway, root, home, connection }
+  nodes.push(node)
+  return { node, root: node.root, home: node.home, connection: node.peer }
 }
 
 async function rawMeta(root: string, chatId: string): Promise<Record<string, unknown>> {
@@ -130,8 +124,8 @@ afterEach(async () => {
   for (const launcher of launchers.splice(0)) {
     for (const chatId of [...launcher.hosts.keys()]) await launcher.stop(chatId)
   }
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
+  for (const manager of managers.splice(0)) await manager.stop().catch(() => undefined)
+  for (const node of nodes.splice(0)) await node.dispose()
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -259,14 +253,58 @@ describe('agy 对话 meta 全链路不含 engine', () => {
   })
 })
 
-describe('gateway 未协商 engines.v2', () => {
-  async function listIds(connection: FakeConnection): Promise<string[]> {
+describe('未协商 engines.v2 的 PeerSession 门控', () => {
+  async function listIds(connection: ZeroHubPeerClient): Promise<string[]> {
     const list = (await connection.request('chat.list', {})) as { chats: { chatId: string }[] }
     return list.chats.map(chat => chat.chatId)
   }
 
   it('过滤 chat.list，拒绝 agy 的 chat.subscribe 与 chat.create', async () => {
-    const { gateway, home, connection } = await setup(V2)
+    const root = await newDir('starhive-agy-v1-root-')
+    const home = await newDir('starhive-agy-v1-home-')
+    const tmuxSocket = uniqueTmuxSocket('sh2agyv1')
+    sockets.push(tmuxSocket)
+    const launcher = new FakeAgentHostLauncher()
+    launchers.push(launcher)
+    const tmux = createTmuxManager({ socket: tmuxSocket, logger: silentLogger })
+    const git = createGitManager({ env: process.env, home, logger: silentLogger })
+    let runtimeRef: DeviceRuntime | null = null
+    const chat = createChatManager({
+      root,
+      home,
+      runtimeProvider,
+      launcher,
+      git,
+      tmux,
+      sink: { sendEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false },
+      systemEnginesAllowed: () => runtimeRef?.hasAnyEnginesV2() ?? false,
+      logger: silentLogger,
+    })
+    managers.push(chat)
+    const runtime = new DeviceRuntime({
+      deviceId: 'dev-agy-gate',
+      home,
+      brokerRoot: root,
+      toolsEnv: process.env,
+      timeouts: DEFAULT_TIMEOUTS,
+      logger: silentLogger,
+      chatSupported: true,
+      tmux,
+      git,
+      chat,
+      scm: null,
+      taskMonitor: null,
+      engines: null,
+      systemEngines: null,
+      agentConfig: null,
+      updater: null,
+      projects: null,
+      localUsage: null,
+    })
+    runtimeRef = runtime
+    await chat.start()
+
+    const connection = createZeroHubPeerClient(runtime, { negotiated: V2 })
     const { chatId: agyChat } = (await connection.request('chat.create', {
       engine: 'agy',
       cwd: home,
@@ -277,12 +315,9 @@ describe('gateway 未协商 engines.v2', () => {
     })) as { chatId: string }
     expect(await listIds(connection)).toEqual(expect.arrayContaining([agyChat, codexChat]))
 
-    // gateway 回滚到不支持 engines.v2 的版本：重连后重新协商。
-    gateway.features = [...V1]
-    connection.terminate()
-    const second = await gateway.waitForConnection(1, 5_000)
-    const hello = await second.waitForHello(5_000)
-    expect(hello.engines).toBeDefined()
+    // 模拟回退到不支持 engines.v2 的对等会话：关闭旧 V2 会话后用 V1 重新建连。
+    await connection.close()
+    const second = createZeroHubPeerClient(runtime, { negotiated: V1 })
 
     expect(await listIds(second)).toEqual([codexChat])
     await expect(
@@ -302,6 +337,7 @@ describe('gateway 未协商 engines.v2', () => {
     await expect(
       second.request('chat.subscribe', { chatId: codexChat, fromSeq: 0 }),
     ).resolves.toMatchObject({ summary: { engine: 'codex' } })
+    await second.close()
   })
 })
 

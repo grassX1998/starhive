@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type {
+  BrokerFeature,
   ChatApprovalDecision,
   ChatEngine,
   ChatEvent,
@@ -17,10 +18,12 @@ import type { AdapterEvent, EngineAdapter, EngineStartOptions } from './contract
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { listChatMetas, readChatMeta } from './log.js'
 import { createStubAdapter } from './stub-adapter.js'
-import { enrollDevice } from '../enroll.js'
-import { FakeGateway, type FakeConnection } from '../fake-gateway.js'
-import { createBroker, type Broker } from '../index.js'
 import { silentLogger } from '../log.js'
+import {
+  createZeroHubTestNode,
+  type ZeroHubPeerClient,
+  type ZeroHubTestNode,
+} from '../test/zeroHubTestHarness.js'
 import { delay, disposeTmuxServer, uniqueTmuxSocket, waitFor } from '../test-helpers.js'
 
 interface ChatFrameBody {
@@ -78,16 +81,15 @@ const runtimeProvider: AgentRuntimeProvider = {
 }
 
 interface Context {
-  gateway: FakeGateway
   root: string
   home: string
   tmuxSocket: string
   launcher: FakeAgentHostLauncher
-  broker: Broker
+  node: ZeroHubTestNode
+  features: BrokerFeature[]
 }
 
-const brokers: Broker[] = []
-const gateways: FakeGateway[] = []
+const nodes: ZeroHubTestNode[] = []
 const roots: string[] = []
 const sockets: string[] = []
 const launchers: FakeAgentHostLauncher[] = []
@@ -98,22 +100,19 @@ async function newDir(prefix: string): Promise<string> {
   return dir
 }
 
-function brokerOptions(context: Omit<Context, 'broker'>) {
+function nodeOptions(context: Omit<Context, 'node'>) {
   return {
     root: context.root,
     home: context.home,
     tmuxSocket: context.tmuxSocket,
     logger: silentLogger,
-    toolsDetector: async () => ({ codex: false, opencode: false }),
-    tailnetDetector: async () => null,
     chatSupported: true,
     chat: {
       runtimeProvider,
       launcher: context.launcher,
     },
+    negotiated: context.features,
     timeouts: {
-      reconnectMinMs: 60,
-      reconnectMaxMs: 500,
       requestTimeoutMs: 10_000,
     },
   }
@@ -121,28 +120,22 @@ function brokerOptions(context: Omit<Context, 'broker'>) {
 
 async function setup(
   adapterFactory?: EngineAdapterFactory,
-  features: string[] = ['chat.v2', 'agentConfig.v1', 'engines.v1'],
+  features: BrokerFeature[] = ['chat.v2', 'agentConfig.v1', 'engines.v1'],
 ): Promise<Context> {
-  const gateway = new FakeGateway({ features })
-  gateways.push(gateway)
-  const url = await gateway.start()
-
   const root = await newDir('starhive-chat-root-')
   const home = await newDir('starhive-chat-home-')
   const tmuxSocket = uniqueTmuxSocket('sh2chat')
   sockets.push(tmuxSocket)
-  await enrollDevice({ gatewayUrl: url, token: gateway.token, root })
 
   const launcher = new FakeAgentHostLauncher(adapterFactory)
   launchers.push(launcher)
-  const context = { gateway, root, home, tmuxSocket, launcher }
-  const broker = createBroker(brokerOptions(context))
-  brokers.push(broker)
-  await broker.start()
-  return { ...context, broker }
+  const base = { root, home, tmuxSocket, launcher, features }
+  const node = await createZeroHubTestNode(nodeOptions(base))
+  nodes.push(node)
+  return { ...base, node }
 }
 
-function chatFrames(connection: FakeConnection, chatId?: string): ChatFrameBody[] {
+function chatFrames(connection: ZeroHubPeerClient, chatId?: string): ChatFrameBody[] {
   return connection.events
     .filter(frame => frame.op === 'chat.event')
     .map(frame => frame.body as ChatFrameBody)
@@ -150,7 +143,7 @@ function chatFrames(connection: FakeConnection, chatId?: string): ChatFrameBody[
 }
 
 function waitForChatEvent(
-  connection: FakeConnection,
+  connection: ZeroHubPeerClient,
   chatId: string,
   predicate: (body: ChatFrameBody) => boolean,
   timeoutMs = 10_000,
@@ -163,7 +156,7 @@ function waitForChatEvent(
 }
 
 function waitForIdle(
-  connection: FakeConnection,
+  connection: ZeroHubPeerClient,
   chatId: string,
   afterSeq = 0,
   timeoutMs = 10_000,
@@ -177,19 +170,17 @@ function waitForIdle(
   )
 }
 
-async function connect(context: Context, index = 0): Promise<FakeConnection> {
-  const connection = await context.gateway.waitForConnection(index, 5_000)
-  const hello = await connection.waitForHello(5_000)
-  expect(hello.caps).toEqual(expect.arrayContaining(['chat']))
-  return connection
+async function connect(context: Context): Promise<ZeroHubPeerClient> {
+  expect(context.node.client.buildLocalSummary().caps).toEqual(expect.arrayContaining(['chat']))
+  return context.node.peer
 }
 
-async function createChat(connection: FakeConnection, cwd: string): Promise<string> {
+async function createChat(connection: ZeroHubPeerClient, cwd: string): Promise<string> {
   const { chatId } = await connection.request('chat.create', { engine: 'dsh', cwd })
   return chatId
 }
 
-async function lastSeq(connection: FakeConnection, chatId: string): Promise<number> {
+async function lastSeq(connection: ZeroHubPeerClient, chatId: string): Promise<number> {
   const frames = chatFrames(connection, chatId)
   return frames.reduce((max, frame) => Math.max(max, frame.seq), 0)
 }
@@ -198,8 +189,7 @@ afterEach(async () => {
   for (const launcher of launchers.splice(0)) {
     for (const chatId of [...launcher.hosts.keys()]) launcher.kill(chatId)
   }
-  for (const broker of brokers.splice(0)) await broker.stop().catch(() => undefined)
-  for (const gateway of gateways.splice(0)) await gateway.stop().catch(() => undefined)
+  for (const node of nodes.splice(0)) await node.stop().catch(() => undefined)
   for (const socket of sockets.splice(0)) await disposeTmuxServer(socket)
   for (const dir of roots.splice(0)) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
@@ -512,12 +502,12 @@ describe('chat 全链路（stub 引擎）', () => {
     const approvalId = approval.event.requestId
     const beforeSeq = await lastSeq(connection, chatId)
 
-    await context.broker.stop()
-    const seconds = createBroker(brokerOptions(context))
-    brokers.push(seconds)
-    await seconds.start()
+    await context.node.stop()
+    const restarted = await createZeroHubTestNode(nodeOptions(context))
+    nodes.push(restarted)
+    context.node = restarted
 
-    const next = await connect(context, 1)
+    const next = await connect(context)
     const subscription = await next.request('chat.subscribe', {
       chatId,
       fromSeq: 0,
@@ -563,6 +553,7 @@ describe('chat 全链路（stub 引擎）', () => {
     const context = await setup()
     const connection = await connect(context)
     const chatId = await createChat(connection, context.home)
+    await connection.request('chat.subscribe', { chatId, fromSeq: 0 })
     await connection.request('chat.send', { chatId, text: 'first' })
     const approval = await waitForChatEvent(
       connection,
@@ -771,6 +762,7 @@ describe('chat.v3 事件透传', () => {
     ])
     const connection = await connect(context)
     const chatId = await createChat(connection, context.home)
+    await connection.request('chat.subscribe', { chatId, fromSeq: 0 })
     await connection.request('chat.send', { chatId, text: 'hi' })
     await waitForIdle(connection, chatId)
 
