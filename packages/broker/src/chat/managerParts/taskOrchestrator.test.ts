@@ -44,8 +44,6 @@ function createStubCtx(root: string, chatIds: string[]) {
       error: () => undefined,
     },
     now: () => new Date('2026-12-11T12:00:00.000Z'),
-    tasksAllowed: () => true,
-    systemEnginesAllowed: () => true,
     allocateChatId: async () => chatIds[idx++] ?? 'orch00000099',
     ensureHost,
     notifyChatsChanged,

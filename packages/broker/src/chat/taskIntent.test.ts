@@ -73,7 +73,6 @@ async function makeOpsCtx(opts: {
   const ctx = {
     root,
     now: () => new Date('2026-12-15T01:00:00.000Z'),
-    tasksAllowed: () => true,
     listSummaryCache,
     notifyChatsChanged,
     ensureHost,

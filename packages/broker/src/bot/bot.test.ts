@@ -263,14 +263,6 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         op: 'hostAgent.remote.board',
       }),
     ).toMatchObject({ allowed: false, reason: expect.stringContaining('宿主绑定') })
-
-    // D. flow.remoteCheck 未协商 bot.v1 时 router 层拒绝
-    await expect(
-      dispatchBrokerRequest(
-        makeFrame('flow.remoteCheck', { command: 'echo ok' }),
-        { negotiated: [] } as unknown as BrokerDispatchContext,
-      ),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
   })
 
   it('allows authorized Scenario Bot to create remote tasks with botId attribution and enriches inplace lock conflicts', async () => {

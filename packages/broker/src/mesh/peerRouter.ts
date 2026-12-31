@@ -2,7 +2,6 @@ import {
   BROKER_FEATURES,
   aggregateUsageReport,
   decodeTerminalFrame,
-  hasEnginesV2,
   isHiddenSystemWorkspacePath,
   parseUsageQueryParams,
   peerProjectsToProjects,
@@ -10,7 +9,6 @@ import {
   sinceMsForUsageRange,
   type BrokerEvtBody,
   type BrokerEvtOp,
-  type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerRequestFrame,
@@ -173,16 +171,6 @@ export class MeshPeerRouter implements PeerRouter {
     return this.pool.hasCap(deviceId, cap)
   }
 
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
-    if (deviceId === this.selfDeviceId) return this.localSession.hasFeature(feature)
-    return this.pool.hasFeature(deviceId, feature)
-  }
-
-  hasEnginesV2(deviceId: string): boolean {
-    if (deviceId === this.selfDeviceId) return hasEnginesV2(this.localSession.negotiated)
-    return this.pool.hasFeature(deviceId, 'engines.v1') && this.pool.hasFeature(deviceId, 'engines.v2')
-  }
-
   currentGen(deviceId: string): number | undefined {
     if (deviceId === this.selfDeviceId) return this.localGen
     return this.pool.currentGen(deviceId)
@@ -314,7 +302,7 @@ export class MeshPeerRouter implements PeerRouter {
     const remoteSummaries = this.pool.listSummaries()
     await Promise.all(
       remoteSummaries.map(async summary => {
-        if (summary.status === 'online' && this.pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+        if (summary.status === 'online') {
           try {
             const res = await this.pool.request(summary.deviceId, 'projects.list', {}, 3_000)
             const projects = peerProjectsToProjects(summary.deviceId, res.projects).filter(
@@ -411,7 +399,7 @@ export class MeshPeerRouter implements PeerRouter {
           for (const rec of localRecords) rows.push(toRow(this.selfDeviceId, rec))
           return
         }
-        if (summary.status !== 'online' || !this.pool.hasFeature(summary.deviceId, 'mesh.v1')) {
+        if (summary.status !== 'online') {
           return
         }
         try {

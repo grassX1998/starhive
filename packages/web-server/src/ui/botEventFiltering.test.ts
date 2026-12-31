@@ -89,8 +89,6 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     listSummaries: () => [],
     isOnline: () => true,
     hasCap: () => true,
-    hasFeature: () => true,
-    hasEnginesV2: () => true,
     currentGen: () => 1,
     request: vi.fn(async () => ({ ok: true })) as PeerRouter['request'],
     sendTerminalFrame: vi.fn(() => true),
@@ -127,11 +125,9 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
     const wsA = new FakeWebSocket()
     const wsB = new FakeWebSocket()
     const wsIdle = new FakeWebSocket()
-    const wsNoBotV1 = new FakeWebSocket()
     hub.attach(wsA as unknown as WebSocket, BOT_FEATURES)
     hub.attach(wsB as unknown as WebSocket, BOT_FEATURES)
     hub.attach(wsIdle as unknown as WebSocket, BOT_FEATURES)
-    hub.attach(wsNoBotV1 as unknown as WebSocket, ['chat.v2'])
 
     // wsA 订阅 bot:alpha，wsB 订阅 bot:beta，wsIdle 未订阅任何 Bot
     wsA.emit('message', JSON.stringify({ t: 'req', id: 'sub-a', op: 'bot.rpc', body: { botId: 'bot:alpha', action: 'subscribe' } }), false)
@@ -172,7 +168,6 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
       type: 'turn_end',
       replyPreview: { seq: 3, origin: 'user', text: '后台回复预览' },
     })
-    expect(botEventsOn(wsNoBotV1)).toEqual([])
 
     wsA.sent = []
     wsB.sent = []
@@ -366,7 +361,7 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
     offlineHub.close()
   })
 
-  it('Android 后台 mode=bg 携带完整 bot.v1 依赖链时正常放行 bot.listSummaries 与广播事件，缺链时拒绝', async () => {
+  it('Android 后台 mode=bg 正常放行 bot.listSummaries 与广播事件', async () => {
     const bots = [makeBot('bot:starhive')]
     const router = makeRouter({
       request: vi.fn(async (_deviceId: string, op: string) => {
@@ -383,28 +378,23 @@ describe('MeshUiHub / UiSubscriptionManager: bot.event 分级订阅过滤', () =
     })
 
     const wsValidBg = new FakeWebSocket()
-    const wsBrokenBg = new FakeWebSocket()
     hub.attach(
       wsValidBg as unknown as WebSocket,
       ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'],
       { mode: 'bg' },
     )
-    hub.attach(wsBrokenBg as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
 
     const req = JSON.stringify({ t: 'req', id: 'sum-1', op: 'bot.listSummaries', body: {} })
     wsValidBg.emit('message', req, false)
-    wsBrokenBg.emit('message', req, false)
     await flushAsync()
 
     expect(wsValidBg.sent.find(m => m.id === 'sum-1')?.ok).toBe(true)
-    expect(wsBrokenBg.sent.find(m => m.id === 'sum-1')?.ok).toBe(false)
 
     hub.botEvent('dev-1', {
       botId: 'bot:starhive',
       event: { type: 'turn_end', replyPreview: { seq: 5, origin: 'user', text: '后台直达回复' } },
     })
     expect(botEventsOn(wsValidBg)).toHaveLength(1)
-    expect(botEventsOn(wsBrokenBg)).toHaveLength(0)
     hub.close()
   })
 })

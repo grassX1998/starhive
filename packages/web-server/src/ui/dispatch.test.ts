@@ -71,8 +71,6 @@ function makeContext(overrides: {
     selfDeviceId: 'dev-1',
     isOnline: () => true,
     hasCap: () => true,
-    hasFeature: () => true,
-    hasEnginesV2: () => true,
     currentGen: () => 1,
     getSummary: () => device,
     listSummaries: () => [device],
@@ -193,13 +191,10 @@ describe('dispatchUiRequest type-narrowed routing', () => {
     expect(forwardOp).toHaveBeenCalledWith(conn, 'dev-1', 'git.status', { root: '/repo' })
   })
 
-  it('enforces image/generic attachment feature gates on narrowed chat.send v3 and task.create frames', async () => {
-    const ctx = makeContext({
-      router: {
-        hasFeature: (_id, feature) => feature !== 'chat.images.v1' && feature !== 'chat.attachments.v1',
-      },
-    })
-    const conn = makeConn(['chat.v2', 'chat.v3', 'tasks.v1'])
+  it('forwards image and generic file attachments on narrowed chat.send v3 and task.create frames without feature gates', async () => {
+    const forwardOp = vi.fn(async () => ({}))
+    const ctx = makeContext({ forwardOp })
+    const conn = makeConn([])
 
     const sendV3Image: UiRequestFrame<'chat.send'> = {
       t: 'req',
@@ -216,9 +211,7 @@ describe('dispatchUiRequest type-narrowed routing', () => {
         },
       },
     }
-    await expect(dispatchUiRequest(ctx, conn, sendV3Image)).rejects.toMatchObject({
-      code: 'UNSUPPORTED_BY_DEVICE',
-    })
+    await expect(dispatchUiRequest(ctx, conn, sendV3Image)).resolves.toEqual({})
 
     const taskFileAttachment: UiRequestFrame<'task.create'> = {
       t: 'req',
@@ -237,8 +230,7 @@ describe('dispatchUiRequest type-narrowed routing', () => {
         },
       },
     }
-    await expect(dispatchUiRequest(ctx, conn, taskFileAttachment)).rejects.toMatchObject({
-      code: 'UNSUPPORTED_BY_DEVICE',
-    })
+    await expect(dispatchUiRequest(ctx, conn, taskFileAttachment)).resolves.toEqual({})
+    expect(forwardOp).toHaveBeenCalledTimes(2)
   })
 })

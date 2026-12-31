@@ -253,13 +253,13 @@ describe('agy 对话 meta 全链路不含 engine', () => {
   })
 })
 
-describe('未协商 engines.v2 的 PeerSession 门控', () => {
+describe('agy 对话跨会话透传（无过期 engines.v2 门控）', () => {
   async function listIds(connection: ZeroHubPeerClient): Promise<string[]> {
     const list = (await connection.request('chat.list', {})) as { chats: { chatId: string }[] }
     return list.chats.map(chat => chat.chatId)
   }
 
-  it('过滤 chat.list，拒绝 agy 的 chat.subscribe 与 chat.create', async () => {
+  it('不因 PeerSession 协商特性集合不同而过滤或拦截 agy 对话', async () => {
     const root = await newDir('starhive-agy-v1-root-')
     const home = await newDir('starhive-agy-v1-home-')
     const tmuxSocket = uniqueTmuxSocket('sh2agyv1')
@@ -277,7 +277,6 @@ describe('未协商 engines.v2 的 PeerSession 门控', () => {
       git,
       tmux,
       sink: { sendEvent: body => runtimeRef?.fanoutChatEvent(body) ?? false },
-      systemEnginesAllowed: () => runtimeRef?.hasAnyEnginesV2() ?? false,
       logger: silentLogger,
     })
     managers.push(chat)
@@ -315,25 +314,13 @@ describe('未协商 engines.v2 的 PeerSession 门控', () => {
     })) as { chatId: string }
     expect(await listIds(connection)).toEqual(expect.arrayContaining([agyChat, codexChat]))
 
-    // 模拟回退到不支持 engines.v2 的对等会话：关闭旧 V2 会话后用 V1 重新建连。
     await connection.close()
     const second = createZeroHubPeerClient(runtime, { negotiated: V1 })
 
-    expect(await listIds(second)).toEqual([codexChat])
+    expect(await listIds(second)).toEqual(expect.arrayContaining([agyChat, codexChat]))
     await expect(
       second.request('chat.subscribe', { chatId: agyChat, fromSeq: 0, subscriptionId: 's-agy' }),
-    ).rejects.toThrow(/PROTOCOL_UNSUPPORTED/)
-    // 被拒的订阅不产生定向回放帧。
-    expect(
-      second.events.some(
-        frame =>
-          frame.op === 'chat.event' &&
-          (frame.body as { subscriptionId?: string }).subscriptionId === 's-agy',
-      ),
-    ).toBe(false)
-    await expect(
-      second.request('chat.create', { engine: 'agy', cwd: home }),
-    ).rejects.toThrow(/PROTOCOL_UNSUPPORTED/)
+    ).resolves.toMatchObject({ summary: { engine: 'agy' } })
     await expect(
       second.request('chat.subscribe', { chatId: codexChat, fromSeq: 0 }),
     ).resolves.toMatchObject({ summary: { engine: 'codex' } })

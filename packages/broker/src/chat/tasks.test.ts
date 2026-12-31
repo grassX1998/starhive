@@ -147,7 +147,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher,
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -279,7 +278,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -342,7 +340,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       tmux,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -434,7 +431,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         createdAdapters.push(adapter)
         return adapter
       }),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -481,7 +477,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         createdAdapters.push(adapter)
         return adapter
       }),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         onChatsChanged: () => {
@@ -557,7 +552,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       checkRemoteMerged: async meta => {
         if (meta.worktree !== undefined) checkedRemoteBranches.push(meta.worktree.branch)
         return null
@@ -631,7 +625,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new CapturingStubAdapter(engine)),
-      tasksAllowed: () => true,
       resolveTaskRuntimePatch: async meta => {
         if (meta.kind !== 'task' || meta.worktree === undefined) return null
         return {
@@ -707,7 +700,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -763,7 +755,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       archiveRemoteCheckTimeoutMs: 80,
       checkRemoteMerged: async () => {
         remoteChecks += 1
@@ -841,7 +832,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: body => {
           if (body.subscriptionId === 'sub-after-close') {
@@ -900,7 +890,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: { sendEvent: () => true },
       logger: silentLogger,
     })
@@ -957,7 +946,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -1045,7 +1033,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       git: gitMgr,
       runtimeProvider: runtimeProvider(),
       launcher,
-      tasksAllowed: () => true,
       sink: {
         sendEvent: () => true,
         sendTaskSetupProgress: body => {
@@ -1125,8 +1112,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
         now: () => new Date('2026-12-24T10:00:00.000Z'),
         notifyChatsChanged: vi.fn(),
         listSummaryCache: new Map(),
-        tasksAllowed: () => true,
-        systemEnginesAllowed: () => true,
         resolveChatCwd: async (p: string) => p,
         allocateChatId: async () => 'chat-timeout-1',
         ensureHost: async (chatId: string) => {
@@ -1220,8 +1205,6 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
       now: () => new Date('2026-12-29T01:00:00.000Z'),
       notifyChatsChanged: vi.fn(),
       listSummaryCache: new Map(),
-      tasksAllowed: () => true,
-      systemEnginesAllowed: () => true,
       resolveChatCwd: async (p: string) => p,
       allocateChatId: async () => 'chat-atomic-1',
       ensureHost: async (chatId: string) => {

@@ -7,8 +7,6 @@ import {
   agentConfigSchema,
   collectAllAgentConfigSecretRefs,
   collectSecretRefs,
-  hasAgentConfigV6,
-  hasAgentConfigV8,
   isSkillSubscribedOnDevice,
   isValidSkillEnvKey,
   mergeSkillEnv,
@@ -53,10 +51,6 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
   it('advertises agentConfig.v8 feature flag and enforces env key format & reserved blacklist', () => {
     expect(BROKER_FEATURES).toContain('agentConfig.v6')
     expect(BROKER_FEATURES).toContain('agentConfig.v8')
-    expect(hasAgentConfigV6(['agentConfig.v6'])).toBe(true)
-    expect(hasAgentConfigV6(['agentConfig.v5'])).toBe(false)
-    expect(hasAgentConfigV8(['agentConfig.v8'])).toBe(true)
-    expect(hasAgentConfigV8(['agentConfig.v6', 'agentConfig.v7'])).toBe(false)
 
     expect(isValidSkillEnvKey('MY_SERVICE_URL')).toBe(true)
     expect(isValidSkillEnvKey('_INTERNAL_FLAG_2')).toBe(true)

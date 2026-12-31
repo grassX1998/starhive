@@ -66,7 +66,6 @@ export class WorkspaceSyncEngine {
   private readonly pendingSnapshotReqPeers = new Map<string, number>()
   private readonly requestedBlobsByPeer = new Map<string, Set<string>>()
   private readonly stalePeers = new Set<string>()
-  private readonly legacyKeyIndexPeers = new Set<string>()
 
   constructor(options: SyncEngineOptions) {
     this.store = options.store
@@ -297,8 +296,7 @@ export class WorkspaceSyncEngine {
   ): Promise<void> {
     const index = this.store.getKeyIndex(namespace, buckets)
     const epochs = this.store.getKeyEpochs(namespace, buckets)
-    const includeEpochs =
-      !this.legacyKeyIndexPeers.has(fromPeerId) && Object.keys(epochs).length > 0
+    const includeEpochs = Object.keys(epochs).length > 0
     if (namespace === 'ns4') {
       const ns4Map = this.store.getSnapshot().ns4
       for (const key of Object.keys(index)) {
@@ -325,13 +323,6 @@ export class WorkspaceSyncEngine {
     buckets?: readonly Ns2BucketName[],
     remoteEpochs?: Record<string, number>,
   ): Promise<void> {
-    if (namespace === 'ns1' || namespace === 'ns2') {
-      if (remoteEpochs === undefined && Object.keys(remoteIndex).length > 0) {
-        this.legacyKeyIndexPeers.add(fromPeerId)
-      } else if (remoteEpochs !== undefined) {
-        this.legacyKeyIndexPeers.delete(fromPeerId)
-      }
-    }
     const localIndex = this.store.getKeyIndex(namespace, buckets)
     const localEpochs = this.store.getKeyEpochs(namespace, buckets)
     const needFromRemote: string[] = []

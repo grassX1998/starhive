@@ -93,8 +93,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     logger,
     now,
     launcher,
-    systemEnginesAllowed,
-    lazyEventsAllowed,
     notifyChatsChanged,
     runtimes,
     listSummaryCache,
@@ -105,9 +103,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const engine = body.engine as ChatEngine
     if (!(CHAT_ENGINES as readonly string[]).includes(engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.create engine')
-    }
-    if (engine === 'agy' && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${engine} 需要协商 engines.v2`)
     }
     const cwdRaw = typeof body.cwd === 'string' ? body.cwd : ''
     if (cwdRaw.length === 0) throw new ChatOpError('BAD_REQUEST', 'invalid chat.create cwd')
@@ -145,9 +140,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const cursor = isRecord(body) && typeof body.cursor === 'string' ? body.cursor : undefined
     const metas = await listChatMetas(root)
     const entries: ChatSummary[] = []
-    const hideSystemEngines = !systemEnginesAllowed()
     for (const meta of metas) {
-      if (hideSystemEngines && meta.engine === 'agy') continue
       if (meta.archived === true) {
         if (!includeArchived) continue
       } else if (!includeClosed && meta.closedAt !== undefined) {
@@ -373,15 +366,12 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     const parsed = chatHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
-    if (meta.engine === 'agy' && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
-    }
     const page = await readChatLogPage(root, meta.chatId, {
       beforeSeq: parsed.data.beforeSeq,
       minSeq: meta.baseSeq + 1,
       maxTurns: parsed.data.limitTurns ?? HISTORY_PAGE_DEFAULT_TURNS,
       maxBytes: HISTORY_PAGE_DEFAULT_BYTES,
-      lazyMode: lazyEventsAllowed(),
+      lazyMode: true,
     })
     const events: ChatHistoryResponse['events'] = [
       ...page.events,
@@ -425,9 +415,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.subscribe body')
     }
     const meta = await ctx.requireMeta(body.chatId)
-    if (meta.engine === 'agy' && !systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${meta.engine} 对话需要协商 engines.v2`)
-    }
     const fromSeq = typeof body.fromSeq === 'number' && body.fromSeq >= 0 ? body.fromSeq : 0
     const subscriptionId =
       typeof body.subscriptionId === 'string' && body.subscriptionId.length > 0
@@ -464,7 +451,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       )
     }
     const frames =
-      lazyEventsAllowed() && rawFrames.length > 0
+      rawFrames.length > 0
         ? await compactLoggedEventsForLazy(root, meta.chatId, rawFrames)
         : rawFrames
     scheduleReplay(

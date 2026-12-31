@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
   deriveWorkspaceCapabilities,
-  hasTasksV2,
   humanizeInplaceLockedError,
   isTasksV2OnlyOp,
   parseInplaceLockedError,
@@ -24,11 +23,8 @@ import {
 } from './index.js'
 
 describe('tasks.v2 protocol schemas & projections', () => {
-  it('registers tasks.v2 in BROKER_FEATURES and gates hasTasksV2 on tasks.v1 + chat.v3', () => {
+  it('registers tasks.v2 in BROKER_FEATURES and classifies tasks.v2 ops', () => {
     expect(BROKER_FEATURES).toContain('tasks.v2')
-    expect(hasTasksV2(['chat.v3', 'tasks.v1', 'tasks.v2'])).toBe(true)
-    expect(hasTasksV2(['tasks.v1', 'tasks.v2'])).toBe(false)
-    expect(hasTasksV2(['chat.v3', 'tasks.v2'])).toBe(false)
     expect(isTasksV2OnlyOp('project.inspect')).toBe(true)
     expect(isTasksV2OnlyOp('project.gitInit')).toBe(true)
     expect(isTasksV2OnlyOp('task.mergeLocal')).toBe(true)

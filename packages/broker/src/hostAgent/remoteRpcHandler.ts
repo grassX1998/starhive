@@ -1,5 +1,5 @@
 import {
-  areProjectPathsEqual, hasHostAgentRemoteV1, hostAgentConfirmationRecommendedActionSchema,
+  areProjectPathsEqual, hostAgentConfirmationRecommendedActionSchema,
   isBotUiWorkspacePath, NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES, TASK_CONFIRMATION_CATEGORIES,
   type EngineName, type HostAgentRemoteBoardResponse,
   type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
@@ -132,12 +132,6 @@ export class HostRemoteRpcHandler {
     body: Record<string, unknown>,
     caller?: HostAgentRpcCallerContext,
   ): Promise<unknown> {
-    if (caller?.negotiated !== undefined && !hasHostAgentRemoteV1(caller.negotiated)) {
-      throw new BrokerRequestError(
-        'UNSUPPORTED_BY_DEVICE',
-        `${op} requires hostAgent.remote.v1 negotiation`,
-      )
-    }
     const { peerDeviceId, peerRole } = assertPeerForOp(caller, op)
     const callerBotId =
       typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0

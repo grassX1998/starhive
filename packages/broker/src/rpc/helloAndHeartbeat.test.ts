@@ -1,7 +1,6 @@
 import {
   BROKER_FEATURES,
   HANDSHAKE_ONLY_FEATURES,
-  hasTelemetryPullV1,
   toAnnouncedFeatures,
 } from '@starhive/protocol'
 import { describe, expect, it, vi } from 'vitest'
@@ -44,7 +43,6 @@ describe('buildBrokerRequestedFeatures', () => {
     })
     expect(withoutRoot).not.toContain('mesh.v1')
     expect(withoutRoot).not.toContain('telemetry.pull.v1')
-    expect(hasTelemetryPullV1(withoutRoot)).toBe(false)
 
     const withRoot = buildBrokerRequestedFeatures({
       hasAgentConfig: false,
@@ -56,7 +54,6 @@ describe('buildBrokerRequestedFeatures', () => {
       hasWorkspace: false,
     })
     expect(withRoot).toEqual(['mesh.v1', 'telemetry.pull.v1'])
-    expect(hasTelemetryPullV1(withRoot)).toBe(true)
 
     const announced = toAnnouncedFeatures(withRoot)
     expect(announced).toContain('mesh.v1')

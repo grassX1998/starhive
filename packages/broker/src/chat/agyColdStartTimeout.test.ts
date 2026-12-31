@@ -261,7 +261,6 @@ describe('MeshPeerRouter long timeout policy & AGY cold-start resilience', () =>
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
     })
     managers.push(manager)
     const router = createLocalRouter(manager)
@@ -332,7 +331,6 @@ describe('MeshPeerRouter long timeout policy & AGY cold-start resilience', () =>
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
       hostOpTimeoutMs: 300,
     })
     managers.push(manager)

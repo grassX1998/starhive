@@ -111,9 +111,6 @@ export function createSubtaskOpHandlers(
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid subtask.create engine')
     }
-    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
-    }
     if (ctx.git === undefined && input.workspaceMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }

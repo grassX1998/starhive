@@ -62,9 +62,6 @@ export function createTaskOpHandlers(
   }
 
   async function handleTaskCreate(body: unknown): Promise<TaskCreateResponse> {
-    if (!ctx.tasksAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.create 需要协商 tasks.v1')
-    }
     const parsed = taskCreateBodySchema.safeParse(body)
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.create body')
@@ -72,9 +69,6 @@ export function createTaskOpHandlers(
     const input = parsed.data
     if (!(CHAT_ENGINES as readonly string[]).includes(input.engine)) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.create engine')
-    }
-    if (input.engine === 'agy' && !ctx.systemEnginesAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
     const gov = resolveTaskCreateGovernance(input)
     if ((gov.effectiveReadonly || gov.isTainted) && (input.setupCommand?.trim().length ?? 0) > 0) {
@@ -550,7 +544,6 @@ export function createTaskOpHandlers(
   }
 
   async function handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }> {
-    if (!ctx.tasksAllowed()) throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.cancelSetup 需要协商 tasks.v1')
     const parsed = taskCancelSetupBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid task.cancelSetup body')
     const entry = inFlightCreates.get(parsed.data.opId)
@@ -575,7 +568,6 @@ export function createTaskOpHandlers(
   }
 
   async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
-    if (!ctx.tasksAllowed()) throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
     const parsed = taskArchiveBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
     return archiveTask({

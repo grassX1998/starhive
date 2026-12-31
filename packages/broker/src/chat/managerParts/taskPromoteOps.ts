@@ -90,9 +90,6 @@ export async function handleTaskPromoteWorkspaceOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskPromoteWorkspaceResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.promoteWorkspace 需要协商 tasks.v1')
-  }
   const parsed = taskPromoteWorkspaceBodySchema.safeParse(body)
   if (!parsed.success) {
     throw new ChatOpError('BAD_REQUEST', 'invalid task.promoteWorkspace body')

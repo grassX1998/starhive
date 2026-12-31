@@ -156,7 +156,6 @@ async function makePromoteFixture(opts: {
     setupScriptTimeoutMs: 10_000,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     now: () => new Date('2026-12-15T02:00:00.000Z'),
-    tasksAllowed: () => true,
     git,
     launcher,
     listSummaryCache: new Map(),

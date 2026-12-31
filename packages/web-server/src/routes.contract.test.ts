@@ -205,8 +205,6 @@ describe('web-server REST 路由契约测试', () => {
       selfDeviceId: 'dev-1',
       isOnline: id => id === 'dev-1',
       hasCap: (id, cap) => id === 'dev-1' && (cap === 'tailnet-admin' || cap === 'fs' || cap === 'git'),
-      hasFeature: () => true,
-      hasEnginesV2: () => true,
       currentGen: () => 1,
       getSummary: id => (id === 'dev-1' ? device : undefined),
       listSummaries: () => [device],

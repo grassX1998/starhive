@@ -6,7 +6,6 @@ import {
   DEFAULT_WEB_PORT,
   buildBrokerHelloBody,
   certBootstrapRequestSchema,
-  hasMeshV1,
   nodeWebConfigSchema,
   peerDirectoryDocumentSchema,
   signedPeerDirectorySchema,
@@ -19,10 +18,8 @@ import {
 } from './index.js'
 
 describe('mesh.v1 protocol schemas', () => {
-  it('registers mesh.v1 in BROKER_FEATURES and gates hello mesh fields on negotiation', () => {
+  it('registers mesh.v1 in BROKER_FEATURES and passes through hello mesh fields', () => {
     expect(BROKER_FEATURES).toContain('mesh.v1')
-    expect(hasMeshV1(['mesh.v1'])).toBe(true)
-    expect(hasMeshV1(['chat.v3'])).toBe(false)
 
     const base = {
       protocol: 2,
@@ -36,11 +33,7 @@ describe('mesh.v1 protocol schemas', () => {
       webPort: DEFAULT_WEB_PORT,
     }
 
-    const legacyHello = buildBrokerHelloBody(['chat.v2'], base)
-    expect(legacyHello.peerPort).toBeUndefined()
-    expect(legacyHello.webEnabled).toBeUndefined()
-
-    const meshHello = buildBrokerHelloBody(['mesh.v1'], base)
+    const meshHello = buildBrokerHelloBody([], base)
     expect(meshHello.peerPort).toBe(8445)
     expect(meshHello.webEnabled).toBe(true)
     expect(meshHello.webBind).toBe('loopback')

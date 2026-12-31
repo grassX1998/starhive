@@ -4,7 +4,6 @@ import {
   ZERO_HLC,
   compareHlc,
   formatHlc,
-  hasWorkspaceV1,
   isZeroHlc,
   memberRecordRoleSchema,
   normalizeWorkspaceRole,
@@ -44,10 +43,7 @@ describe('workspace.v1 protocol primitives', () => {
     expect(ns2BucketOfKey('custom.flag')).toBe('other')
   })
 
-  it('hasWorkspaceV1 与同步消息 Schema 正常解析', () => {
-    expect(hasWorkspaceV1(['mesh.v1', 'workspace.v1'])).toBe(true)
-    expect(hasWorkspaceV1(['mesh.v1'])).toBe(false)
-
+  it('workspace 同步消息 Schema 正常解析', () => {
     const wsId = `ws_${'a'.repeat(26)}`
     const sha = '0'.repeat(64)
     const parsed = workspaceSyncMessageSchema.parse({

@@ -5,7 +5,6 @@ import {
   STARHIVE_CROSS_TASK_SKILL_ID,
   SYSTEM_SKILLS,
   chatSummarySchema,
-  hasSubtasksV1,
   isSubtaskSummary,
   isSubtasksV1OnlyOp,
   renderSystemSkillBrief,
@@ -54,10 +53,7 @@ function makeBaseTaskSummary(): ChatSummary {
 }
 
 describe('subtasks.v1 protocol', () => {
-  it('feature negotiation requires chat.v3 + tasks.v1 + subtasks.v1', () => {
-    expect(hasSubtasksV1(['subtasks.v1'])).toBe(false)
-    expect(hasSubtasksV1(['tasks.v1', 'subtasks.v1'])).toBe(false)
-    expect(hasSubtasksV1(['chat.v3', 'tasks.v1', 'subtasks.v1'])).toBe(true)
+  it('classifies subtasks.v1 ops', () => {
     expect(isSubtasksV1OnlyOp('subtask.create')).toBe(true)
     expect(isSubtasksV1OnlyOp('subtask.interrupt')).toBe(true)
     expect(isSubtasksV1OnlyOp('subtask.archive')).toBe(true)

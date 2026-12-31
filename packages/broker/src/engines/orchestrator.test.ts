@@ -42,21 +42,14 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
 function makeFakeRouter(
   devices: DeviceSummary[],
   opts?: {
-    features?: Record<string, Set<string>>
     requestImpl?: PeerRouter['request']
   },
 ): PeerRouter {
   const byId = new Map(devices.map(d => [d.deviceId, d]))
-  const hasFeat = (id: string, feat: string): boolean => {
-    const custom = opts?.features?.[id]
-    return custom !== undefined ? custom.has(feat) : true
-  }
   return {
     selfDeviceId: devices[0]?.deviceId ?? 'dev-self',
     isOnline: id => byId.get(id)?.status === 'online',
     hasCap: () => true,
-    hasFeature: (id, feat) => hasFeat(id, feat),
-    hasEnginesV2: id => hasFeat(id, 'engines.v1') && hasFeat(id, 'engines.v2'),
     currentGen: () => 1,
     getSummary: id => byId.get(id),
     listSummaries: () => [...byId.values()],

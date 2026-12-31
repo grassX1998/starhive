@@ -4,9 +4,6 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   MAX_WS_PAYLOAD_BYTES,
-  hasBotV1,
-  hasScmV1,
-  hasTasksV1,
   isUiOpFrom,
   parseUiFrame,
   protocolError,
@@ -258,28 +255,26 @@ export class MeshUiHub {
   chatsChanged(deviceId: string): void {
     this.clearChatsChangedTimer(deviceId)
     for (const conn of this.connections) {
-      if (!conn.features.has('chat.v2') || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'chats.changed', { deviceId })
     }
   }
 
   enginesStatus(deviceId: string, engines: EngineStatusMap): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('engines.v1') || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'engines.status', { deviceId, engines })
     }
   }
 
   agentConfigChanged(rev: number): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('agentConfig.v1')) continue
       this.sendEvent(conn, 'agentConfig.changed', { rev })
     }
   }
 
   agentConfigDeviceStatus(body: UiEvtBody<'agentConfig.deviceStatus'>): void {
     for (const conn of this.connections) {
-      if (!conn.features.has('agentConfig.v1')) continue
       this.sendEvent(conn, 'agentConfig.deviceStatus', body)
     }
   }
@@ -342,14 +337,14 @@ export class MeshUiHub {
 
   taskSetupProgress(deviceId: string, body: BrokerEvtBody<'task.setupProgress'>): void {
     for (const conn of this.connections) {
-      if (!hasTasksV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.setupProgress', { deviceId, ...body })
     }
   }
 
   taskRemoteStatus(deviceId: string, body: BrokerEvtBody<'task.remoteStatus'>): void {
     for (const conn of this.connections) {
-      if (!hasScmV1(conn.features) || !this.subscribes(conn, deviceId)) continue
+      if (!this.subscribes(conn, deviceId)) continue
       this.sendEvent(conn, 'task.remoteStatus', { deviceId, ...body })
     }
   }
@@ -360,7 +355,6 @@ export class MeshUiHub {
 
   botsChanged(body: UiEvtBody<'bots.changed'>): void {
     for (const conn of this.connections) {
-      if (!hasBotV1(conn.features)) continue
       this.sendEvent(conn, 'bots.changed', body)
     }
   }

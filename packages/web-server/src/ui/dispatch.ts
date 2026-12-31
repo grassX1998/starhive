@@ -1,16 +1,4 @@
 import {
-  hasBotV1,
-  hasEnginesV2,
-  hasGenericAttachment,
-  hasImageAttachment,
-  hasScmV1,
-  hasTasksV1,
-  hasTasksV2,
-  isChatV3OnlyOp,
-  isScmV1OnlyOp,
-  isTasksV1DiffBaseBody,
-  isTasksV1OnlyOp,
-  isTasksV2OnlyOp,
   protocolError,
   type BotDefinition,
   type BrokerReqOp,
@@ -79,9 +67,9 @@ type LocalHandledUiOp =
 
 type ForwardedUiRequestFrame = Exclude<UiRequestFrame, { op: LocalHandledUiOp }>
 
-/** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，向已协商 `bot.v1` 的连接补推权威 Bot 列表。 */
-export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], conn: UiConnection): boolean {
-  return (op === 'devices.subscribe' || op === 'resume') && hasBotV1(conn.features)
+/** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，补推权威 Bot 列表。 */
+export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], _conn?: UiConnection): boolean {
+  return op === 'devices.subscribe' || op === 'resume'
 }
 
 export async function dispatchUiRequest(
@@ -139,9 +127,6 @@ export async function dispatchUiRequest(
     }
     case 'chat.subscribe': {
       assertUiWriteAllowed(conn, frame.op)
-      if (!conn.features.has('chat.v2')) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2 for chat.subscribe')
-      }
       return ctx.subscriptions.subscribeChat(
         conn,
         frame.body.deviceId,
@@ -156,17 +141,13 @@ export async function dispatchUiRequest(
     }
     case 'bot.rpc': {
       assertUiWriteAllowed(conn, frame.op)
-      if (!hasBotV1(conn.features)) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.rpc')
-      }
       const { botId, action, payload } = frame.body
       const bot = ctx.resolveBot?.(botId)
       if (action === 'unsubscribe') {
         if (
           bot === undefined ||
           bot.archived === true ||
-          !ctx.router.isOnline(bot.hostDeviceId) ||
-          !ctx.router.hasFeature(bot.hostDeviceId, 'bot.v1')
+          !ctx.router.isOnline(bot.hostDeviceId)
         ) {
           ctx.subscriptions.releaseBotLocal(conn, botId)
           return {}
@@ -180,9 +161,6 @@ export async function dispatchUiRequest(
       if (!ctx.router.isOnline(hostDeviceId)) {
         throw protocolError('BROKER_DISCONNECTED', `Bot "${bot.name}" 的宿主设备 (${hostDeviceId}) 当前离线`)
       }
-      if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
-        throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
-      }
       if (action === 'subscribe') {
         return ctx.subscriptions.subscribeBot(conn, hostDeviceId, botId, payload)
       }
@@ -193,9 +171,6 @@ export async function dispatchUiRequest(
       })
     }
     case 'bot.listSummaries': {
-      if (!hasBotV1(conn.features)) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.listSummaries')
-      }
       const bots = (ctx.listBots?.() ?? []).filter(b => b.archived !== true)
       const byHost = new Map<string, BotDefinition[]>()
       for (const bot of bots) {
@@ -207,7 +182,7 @@ export async function dispatchUiRequest(
       const offlineBotIds: string[] = []
       await Promise.all(
         [...byHost.entries()].map(async ([hostId, hostBots]) => {
-          if (!ctx.router.isOnline(hostId) || !ctx.router.hasFeature(hostId, 'bot.v1')) {
+          if (!ctx.router.isOnline(hostId)) {
             for (const b of hostBots) offlineBotIds.push(b.id)
             return
           }
@@ -226,9 +201,6 @@ export async function dispatchUiRequest(
     }
     case 'bot.setDefaultEngine': {
       assertUiWriteAllowed(conn, frame.op)
-      if (!hasBotV1(conn.features)) {
-        throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate bot.v1 for bot.setDefaultEngine')
-      }
       if (ctx.setBotDefaultEngine === undefined) {
         throw protocolError('UNSUPPORTED_BY_DEVICE', 'bot.setDefaultEngine is unavailable on this node')
       }
@@ -289,14 +261,6 @@ async function handleResume(
         deviceId: chat.deviceId,
         chatId: chat.chatId,
         error: protocolError('UNAUTHORIZED', '当前节点不是活跃入域成员，无权执行 chat.subscribe'),
-      })
-      continue
-    }
-    if (!conn.features.has('chat.v2')) {
-      failedChats.push({
-        deviceId: chat.deviceId,
-        chatId: chat.chatId,
-        error: protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2'),
       })
       continue
     }
@@ -362,132 +326,6 @@ async function handleResume(
   return response
 }
 
-function assertForwardedOpFeatures(
-  ctx: UiDispatchContext,
-  conn: UiConnection,
-  frame: ForwardedUiRequestFrame,
-): void {
-  const { op } = frame
-  const { deviceId } = frame.body
-  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in frame.body)) {
-    if (!conn.features.has('chat.v3')) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'chat.v3')) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support chat.v3 (broker too old)`,
-      )
-    }
-  }
-  if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(frame.body))) {
-    if (!hasTasksV1(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v1 for ${op}`)
-    }
-    if (
-      ctx.router.isOnline(deviceId) &&
-      (!ctx.router.hasFeature(deviceId, 'tasks.v1') || !ctx.router.hasFeature(deviceId, 'chat.v3'))
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support tasks.v1 (broker too old)`,
-      )
-    }
-  }
-  if (isTasksV2OnlyOp(op)) {
-    if (!hasTasksV2(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v2 for ${op}`)
-    }
-    if (
-      ctx.router.isOnline(deviceId) &&
-      (!ctx.router.hasFeature(deviceId, 'tasks.v2') ||
-        !ctx.router.hasFeature(deviceId, 'tasks.v1') ||
-        !ctx.router.hasFeature(deviceId, 'chat.v3'))
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support tasks.v2 (broker too old)`,
-      )
-    }
-  }
-  if (isScmV1OnlyOp(op)) {
-    if (!hasScmV1(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate scm.v1 for ${op}`)
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasFeature(deviceId, 'scm.v1')) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support scm.v1 (broker too old)`,
-      )
-    }
-  }
-  if (
-    (frame.op === 'chat.create' || frame.op === 'task.create') &&
-    frame.body.engine === 'agy'
-  ) {
-    if (!hasEnginesV2(conn.features)) {
-      throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
-    }
-    if (ctx.router.isOnline(deviceId) && !ctx.router.hasEnginesV2(deviceId)) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support system engines (broker too old)`,
-      )
-    }
-  }
-  if (frame.op === 'chat.send') {
-    const attachments =
-      'input' in frame.body
-        ? 'attachments' in frame.body.input
-          ? frame.body.input.attachments
-          : undefined
-        : frame.body.attachments
-    if (
-      hasImageAttachment(attachments) &&
-      ctx.router.isOnline(deviceId) &&
-      !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support image attachments (broker too old)`,
-      )
-    }
-    if (
-      hasGenericAttachment(attachments) &&
-      ctx.router.isOnline(deviceId) &&
-      !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support file attachments (broker too old)`,
-      )
-    }
-  }
-  if (frame.op === 'task.create') {
-    const attachments = frame.body.initialInput?.attachments
-    if (
-      hasImageAttachment(attachments) &&
-      ctx.router.isOnline(deviceId) &&
-      !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support image attachments (broker too old)`,
-      )
-    }
-    if (
-      hasGenericAttachment(attachments) &&
-      ctx.router.isOnline(deviceId) &&
-      !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
-    ) {
-      throw protocolError(
-        'UNSUPPORTED_BY_DEVICE',
-        `device ${deviceId} does not support file attachments (broker too old)`,
-      )
-    }
-  }
-}
-
 async function handleForwardedOp(
   ctx: UiDispatchContext,
   conn: UiConnection,
@@ -504,7 +342,6 @@ async function handleForwardedOp(
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }
   const { deviceId, ...body } = frame.body
-  assertForwardedOpFeatures(ctx, conn, frame)
 
   const result = await ctx.forwardOp(conn, deviceId, frame.op, body)
   if (

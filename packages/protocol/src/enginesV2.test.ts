@@ -7,7 +7,6 @@ import {
   CHAT_ENGINE_MODES,
   engineCompat,
   ENGINE_COMPAT_REASONS,
-  hasEnginesV2,
   resolveAgentConfig,
   resolveAgyMcpServers,
   validateAgentConfig,
@@ -41,16 +40,10 @@ describe('引擎集合与模式（A1/A6）', () => {
       default: 'bypassPermissions',
     })
   })
-
-  it('engines.v2 只在同时协商 engines.v1 时生效', () => {
-    expect(hasEnginesV2(['engines.v1', 'engines.v2'])).toBe(true)
-    expect(hasEnginesV2(new Set(['engines.v2']))).toBe(false)
-    expect(hasEnginesV2(['engines.v1'])).toBe(false)
-  })
 })
 
-describe('broker 引擎特性协商', () => {
-  it('hello/heartbeat 协商 engines.v1 时直通最新引擎状态与 tools', () => {
+describe('broker 引擎状态透传', () => {
+  it('hello/heartbeat 直通最新引擎状态与 tools，不再做过期特性裁剪', () => {
     const data = {
       protocol: 2,
       version: '0.1.0-abc12345',
@@ -64,11 +57,10 @@ describe('broker 引擎特性协商', () => {
     expect(v2.engines?.agy).toEqual({ status: 'ready', activeVersion: '1.5.14' })
     expect(v2.tools?.agy).toBe(true)
 
-    expect(buildBrokerHelloBody(['engines.v2'], data).engines).toBeUndefined()
+    expect(buildBrokerHelloBody([], data).engines).toEqual(enginesWithAgy)
 
     expect(
-      buildBrokerHeartbeatBody(['engines.v1', 'engines.v2'], { metrics, engines: enginesWithAgy })
-        .engines?.agy,
+      buildBrokerHeartbeatBody([], { metrics, engines: enginesWithAgy }).engines?.agy,
     ).toBeDefined()
   })
 })

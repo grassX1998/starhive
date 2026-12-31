@@ -307,7 +307,6 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
       launcher,
       sink: { sendEvent: () => true },
       logger: silentLogger,
-      systemEnginesAllowed: () => true,
       hostOpTimeoutMs: 250,
     })
 

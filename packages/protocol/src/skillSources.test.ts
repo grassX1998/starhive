@@ -4,7 +4,6 @@ import {
   BROKER_FEATURES,
   agentConfigSchema,
   collectSkillSourceSecretRefs,
-  hasAgentConfigV5,
   mergeSkillRepoSyncResult,
   metaString,
   parseFrontmatter,
@@ -91,10 +90,8 @@ describe('frontmatter parser & yaml quoting', () => {
 })
 
 describe('agentConfig.v5 skill sources & merge logic', () => {
-  it('negotiates agentConfig.v5 and validates skillSources schema', () => {
+  it('registers agentConfig.v5 and validates skillSources schema', () => {
     expect(BROKER_FEATURES).toContain('agentConfig.v5')
-    expect(hasAgentConfigV5(['agentConfig.v5'])).toBe(true)
-    expect(hasAgentConfigV5(['agentConfig.v4'])).toBe(false)
 
     const cfg = baseConfig({
       skillSources: [

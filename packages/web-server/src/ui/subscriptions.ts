@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
 import {
-  hasBotV1,
-  hasEnginesV2,
   protocolError,
   type BrokerEvtBody,
   type BrokerResBody,
@@ -74,7 +72,7 @@ export class UiSubscriptionManager {
   botEvent(hostDeviceId: string, body: BrokerEvtBody<'bot.event'>): void {
     if (isBroadcastBotEvent(body.event)) {
       for (const conn of this.deps.connections) {
-        if (conn.closed || !hasBotV1(conn.features)) continue
+        if (conn.closed) continue
         this.deps.sendEvent(conn, 'bot.event', {
           botId: body.botId,
           hostDeviceId,
@@ -86,7 +84,7 @@ export class UiSubscriptionManager {
     const owners = this.botSubscriptions.get(body.botId)
     if (owners === undefined || owners.size === 0) return
     for (const conn of owners) {
-      if (conn.closed || !hasBotV1(conn.features)) continue
+      if (conn.closed) continue
       this.deps.sendEvent(conn, 'bot.event', {
         botId: body.botId,
         hostDeviceId,
@@ -201,7 +199,7 @@ export class UiSubscriptionManager {
     if (body.subscriptionId !== undefined) {
       const owner = this.subscriptionOwners.get(body.subscriptionId)
       if (owner === undefined || owner.closed) return
-      if (!owner.features.has('chat.v2') || !owner.chats.has(key)) return
+      if (!owner.chats.has(key)) return
       this.deps.sendEvent(owner, 'chat.event', {
         deviceId,
         chatId: body.chatId,
@@ -212,7 +210,6 @@ export class UiSubscriptionManager {
       return
     }
     for (const conn of this.deps.connections) {
-      if (!conn.features.has('chat.v2')) continue
       if (!conn.chats.has(key)) continue
       this.deps.sendEvent(conn, 'chat.event', {
         deviceId,
@@ -311,13 +308,6 @@ export class UiSubscriptionManager {
             })
         }
         throw protocolError('BROKER_DISCONNECTED', 'ui connection closed during chat.subscribe')
-      }
-      if (response.summary.engine === 'agy' && !hasEnginesV2(conn.features)) {
-        this.removeChatOwner(conn, key, true)
-        throw protocolError(
-          'PROTOCOL_UNSUPPORTED',
-          `UI did not negotiate engines.v2 (chat engine ${response.summary.engine})`,
-        )
       }
       if (response.subscriptionId !== subscriptionId) {
         this.unregisterSubscription(conn, key, subscriptionId)

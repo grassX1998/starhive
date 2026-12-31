@@ -135,8 +135,6 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
           return true
         },
       },
-      tasksAllowed: () => true,
-      systemEnginesAllowed: () => true,
       getProjectTaskDefaults: p => scmMgr.getProjectTaskDefaults(p),
       isProjectScmBound: p => scmMgr.isProjectScmBound(p),
       resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm: scmMgr, taskBridge: null }),

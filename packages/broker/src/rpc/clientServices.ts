@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 
 import {
-  hasChatLazyV1, hasEnginesV2, hasTasksV1,
   isEnginePlatform, normalizePlatform,
   type BrokerEvtBody, type BrokerFeature,
 } from '@starhive/protocol'
@@ -27,10 +26,7 @@ import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
 import { createTaskRuntimePatchResolver } from './taskRuntimePatch.js'
-import {
-  createMeshClusterTransport,
-  type MeshSubtaskPeerPool,
-} from '../mesh/subtaskTransport.js'
+import { createMeshClusterTransport } from '../mesh/subtaskTransport.js'
 import { AutoUpdateGuardStore } from '../releases/autoUpdateState.js'
 import { createCodeReviewService, type CodeReviewService } from '../scm/codeReview.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
@@ -84,7 +80,7 @@ export interface CreateBrokerServicesParams {
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => import('../agentConfig/workspaceSync.js').WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
-  getMeshPeerPool?: () => MeshSubtaskPeerPool | null
+  getMeshPeerPool?: () => import('../hostAgent/remoteClusterTypes.js').HostRemotePeerPool | null
   getWorkspace?: () => import('../workspace/runtime.js').WorkspaceRuntime | null
   hostAgentRemote?: HostRemoteBridgeOptions
   /** Zero-Hub：从本机 WorkspaceBlobStore 读取内容寻址 blob。 */
@@ -448,9 +444,6 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             sendTaskSetupProgress: body => params.onFanoutTaskSetupProgress?.(body) ?? false,
             onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); botManagerRef?.notifyBoardMutated(); params.onChatsChanged?.() },
           },
-          systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
-          lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
-          tasksAllowed: () => hasTasksV1(params.getNegotiated()),
           ...(taskMonitor !== null
             ? { checkRemoteMerged: meta => taskMonitor.checkRemoteMerged(meta) }
             : {}),

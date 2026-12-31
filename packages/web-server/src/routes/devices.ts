@@ -154,12 +154,6 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     if (method === 'POST') {
       assertCanWriteDevice(ctx, '创建终端会话')
       const body = parsePayload(createSessionRequestSchema, await readJsonBody(req))
-      if (
-        body.kind === 'agy' &&
-        !(router.hasFeature(deviceId, 'engines.v1') && router.hasFeature(deviceId, 'engines.v2'))
-      ) {
-        throw new WebHttpError(501, 'UNSUPPORTED_BY_DEVICE', 'device does not support agy terminal sessions')
-      }
       const created = await router.request(deviceId, 'session.create', body)
       sendJson(req, res, 200, createSessionResponseSchema.parse(created))
       return true

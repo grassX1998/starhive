@@ -1,5 +1,4 @@
 import type {
-  BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
   BrokerResBody,
@@ -18,7 +17,6 @@ export interface MeshSubtaskPeerPool {
   listSummaries(): DeviceSummary[]
   getSummary(deviceId: string): DeviceSummary | undefined
   isOnline(deviceId: string): boolean
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean
   ensureConnected(deviceId: string, timeoutMs?: number): Promise<boolean>
   request<T extends BrokerReqOp>(
     deviceId: string,
@@ -33,12 +31,6 @@ export interface MeshClusterTransportOptions {
   getSelfHostname: () => string
   listLocalProjects: () => PeerProjectItem[]
   getPeerPool: () => MeshSubtaskPeerPool | null
-  /** 过渡期兜底：对于未升级 mesh.v1 的旧节点或无 mesh 证书的开发环境，回落无状态中继。 */
-  fallbackGateway?: {
-    hasSubtasks(): boolean
-    listProjects(): Promise<ClusterProject[]>
-    callNode(targetNodeId: string, op: SubtaskNodeOp, body: unknown): Promise<unknown>
-  }
   connectTimeoutMs?: number
   projectQueryTimeoutMs?: number
   logger?: Logger
@@ -114,7 +106,7 @@ export function createMeshClusterTransport(options: MeshClusterTransportOptions)
               const online =
                 pool.isOnline(summary.deviceId) ||
                 (await pool.ensureConnected(summary.deviceId, connectTimeoutMs))
-              if (!online || !pool.hasFeature(summary.deviceId, 'mesh.v1')) return
+              if (!online) return
               const res = await pool.request(
                 summary.deviceId,
                 'projects.list',
@@ -139,32 +131,16 @@ export function createMeshClusterTransport(options: MeshClusterTransportOptions)
         )
       }
 
-      // 3. 过渡期兜底：补充网关侧非 mesh 节点（网关不可达时静默忽略，不影响 mesh 结果）
-      if (options.fallbackGateway?.hasSubtasks() === true) {
-        try {
-          const fallbackProjects = await options.fallbackGateway.listProjects()
-          for (const project of fallbackProjects) put(project)
-        } catch (error) {
-          options.logger?.debug(
-            `gateway fallback cluster.projects failed: ${String(error)}`,
-          )
-        }
-      }
-
       return [...byKey.values()]
     },
 
     async callNode(targetNodeId: string, op: SubtaskNodeOp, body: unknown): Promise<unknown> {
-      // 1. 优先走 mesh.v1 mTLS 1 跳直连
       const pool = options.getPeerPool()
       if (pool !== null && pool.getSummary(targetNodeId) !== undefined) {
         const connected =
           pool.isOnline(targetNodeId) ||
           (await pool.ensureConnected(targetNodeId, connectTimeoutMs))
         if (connected) {
-          if (!pool.hasFeature(targetNodeId, 'subtasks.v1')) {
-            throw new Error(`目标节点 ${targetNodeId} 未协商 subtasks.v1，请先升级该节点 broker`)
-          }
           return pool.request(
             targetNodeId,
             op,
@@ -174,14 +150,7 @@ export function createMeshClusterTransport(options: MeshClusterTransportOptions)
         }
       }
 
-      // 2. 目标不在 mesh 或直连不可达时，降级到无状态网关中继
-      if (options.fallbackGateway?.hasSubtasks() === true) {
-        return options.fallbackGateway.callNode(targetNodeId, op, body)
-      }
-
-      throw new Error(
-        `目标节点 ${targetNodeId} 当前不可达（mesh.v1 直连未就绪且未连接兼容 subtasks.v1 的网关）`,
-      )
+      throw new Error(`目标节点 ${targetNodeId} 当前不可达（P2P mTLS 直连未就绪）`)
     },
   }
 }

@@ -7,7 +7,7 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
-import { BrokerRequestError, dispatchBrokerRequest } from './router.js'
+import { dispatchBrokerRequest } from './router.js'
 
 type RouterContext = Parameters<typeof dispatchBrokerRequest>[1]
 
@@ -42,12 +42,6 @@ function makeCtx(negotiated: readonly BrokerFeature[] = ['engines.v1', 'engines.
   const ctx = {
     negotiated,
     peer: { deviceId: 'mba-m4', role: 'member' as const },
-    hasFeature: (feature: BrokerFeature) => negotiated.includes(feature),
-    requireFeature: (feature: BrokerFeature) => {
-      if (!negotiated.includes(feature)) {
-        throw new BrokerRequestError('BAD_REQUEST', `${feature} is not negotiated on this connection`)
-      }
-    },
     requireEngines: () => ({ ensure: ensureMock }),
     systemEngines: { update: updateSystemMock },
     engineLogin: { start: loginStartMock },
@@ -139,19 +133,4 @@ describe('dispatchBrokerRequest engines.* 前向兼容与安全收窄', () => {
     ).resolves.toEqual({})
     expect(ensureMock).toHaveBeenCalledWith('codex', validLock.version, validLock)
   })
-
-  it.each([
-    { t: 'req', id: 'f1', op: 'engines.ensure', body: { engine: 'omo', version: '5.1.193' } },
-    { t: 'req', id: 'f2', op: 'engines.updateSystem', body: { engine: 'omo' } },
-    { t: 'req', id: 'f3', op: 'engines.loginStart', body: { engine: 'future-engine' } },
-  ] satisfies BrokerRequestFrame[])(
-    '未协商 engines.v1 时 $op（即使携带未知引擎）仍按原契约抛出 BAD_REQUEST',
-    async frame => {
-      const { ctx, ensureMock, updateSystemMock, loginStartMock } = makeCtx([])
-      await expect(dispatchBrokerRequest(frame, ctx)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
-      expect(ensureMock).not.toHaveBeenCalled()
-      expect(updateSystemMock).not.toHaveBeenCalled()
-      expect(loginStartMock).not.toHaveBeenCalled()
-    },
-  )
 })

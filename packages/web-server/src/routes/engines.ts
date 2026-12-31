@@ -151,20 +151,6 @@ async function fallbackEnsureDeviceEngine(
   if (!router.isOnline(deviceId)) {
     throw new WebHttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
   }
-  if (!router.hasFeature(deviceId, 'engines.v1')) {
-    throw new WebHttpError(
-      501,
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} did not negotiate engines.v1`,
-    )
-  }
-  if (engine === 'agy' && !router.hasEnginesV2(deviceId)) {
-    throw new WebHttpError(
-      501,
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} did not negotiate engines.v2`,
-    )
-  }
   const platform = normalizePlatform(summary.os, summary.arch)
   const lockEntry = getEngineLockEntry(engine, platform)
   if (lockEntry === undefined) {
@@ -190,20 +176,6 @@ async function fallbackUpdateDeviceSystemEngine(
   }
   if (!router.isOnline(deviceId)) {
     throw new WebHttpError(409, 'BROKER_DISCONNECTED', `device ${deviceId} is offline`)
-  }
-  if (!router.hasFeature(deviceId, 'engines.v1')) {
-    throw new WebHttpError(
-      501,
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} did not negotiate engines.v1`,
-    )
-  }
-  if (engine === 'agy' && !router.hasEnginesV2(deviceId)) {
-    throw new WebHttpError(
-      501,
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} did not negotiate engines.v2`,
-    )
   }
   await router.request(deviceId, 'engines.updateSystem', { engine })
   return { engine, accepted: true }

@@ -18,7 +18,7 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
     expect(features).toContain('hostAgent.queue.v1')
   })
 
-  it('fanoutHostAgentEvent 按 hostAgent.retry.v1 协商过滤 turn_retrying', () => {
+  it('fanoutBotEvent 将 turn_retrying 扇出到所有活跃会话（不再受过期特性门控过滤）', () => {
     const runtime = new DeviceRuntime({
       deviceId: 'self',
       home: '/tmp',
@@ -44,15 +44,15 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
       localUsage: {} as never,
       chatSupported: false,
     } as never)
-    const oldSent: unknown[] = []
-    const newSent: unknown[] = []
+    const firstSent: unknown[] = []
+    const secondSent: unknown[] = []
     runtime.createSession({
-      peerDeviceId: 'old-peer',
+      peerDeviceId: 'peer-1',
       isLocal: false,
       negotiated: ['chat.v3', 'tasks.v1', 'hostAgent.v1'],
       sink: {
         sendEvent: (op, body) => {
-          oldSent.push({ op, body })
+          firstSent.push({ op, body })
           return true
         },
         sendBinary: () => true,
@@ -60,12 +60,12 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
       },
     })
     runtime.createSession({
-      peerDeviceId: 'new-peer',
+      peerDeviceId: 'peer-2',
       isLocal: false,
       negotiated: ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.retry.v1'],
       sink: {
         sendEvent: (op, body) => {
-          newSent.push({ op, body })
+          secondSent.push({ op, body })
           return true
         },
         sendBinary: () => true,
@@ -83,7 +83,7 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
         discardChars: 0,
       },
     })
-    expect(oldSent).toHaveLength(0)
-    expect(newSent).toHaveLength(0)
+    expect(firstSent).toHaveLength(1)
+    expect(secondSent).toHaveLength(1)
   })
 })

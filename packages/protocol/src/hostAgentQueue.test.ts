@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
   brokerOps,
-  hasHostAgentQueueV1,
   hostAgentEventBodySchema,
   hostAgentQueueEditBodySchema,
   hostAgentSendBodySchema,
@@ -27,13 +26,8 @@ const queueItem: HostAgentQueueItem = {
 }
 
 describe('hostAgent.queue.v1 protocol', () => {
-  it('registers the feature and gates it on hostAgent.v1', () => {
+  it('registers hostAgent.queue.v1 in BROKER_FEATURES', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.queue.v1')
-    expect(hasHostAgentQueueV1(['hostAgent.queue.v1'])).toBe(false)
-    expect(hasHostAgentQueueV1(['chat.v3', 'tasks.v1', 'hostAgent.v1'])).toBe(false)
-    expect(
-      hasHostAgentQueueV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.queue.v1']),
-    ).toBe(true)
   })
 
   it('classifies queue requests and keeps retired hostAgent.queueEdit out of top-level ops', () => {

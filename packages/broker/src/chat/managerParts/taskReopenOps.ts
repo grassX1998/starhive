@@ -86,9 +86,6 @@ export async function handleTaskReopenOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskReopenResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.reopen 需要协商 tasks.v1')
-  }
   const parsed = taskReopenBodySchema.safeParse(body)
   if (!parsed.success) {
     throw new ChatOpError('BAD_REQUEST', 'invalid task.reopen body')

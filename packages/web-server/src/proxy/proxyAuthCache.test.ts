@@ -101,8 +101,6 @@ function makeRouter(opts?: {
     selfDeviceId: opts?.selfDeviceId ?? 'dev-local',
     isOnline: id => onlineIds.has(id),
     hasCap: () => false,
-    hasFeature: () => true,
-    hasEnginesV2: () => false,
     currentGen: () => 1,
     getSummary: id => summaries.find(s => s.deviceId === id),
     listSummaries: () => summaries,

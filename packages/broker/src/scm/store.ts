@@ -41,7 +41,6 @@ interface StoredProjectScmConfig extends ProjectScmConfig {
 }
 
 type LegacyDeliveryDefaults = NodeDeliveryDefaults & {
-  deliveryPromptEnabled?: unknown
   /** 3 天滚动升级窗口（2026-12-31 移除 Blast Radius 体量门禁后可删）。 */
   maxAutoMergeFiles?: unknown
   maxAutoMergeDiffLines?: unknown
@@ -52,7 +51,6 @@ function sanitizeDeliveryDefaults(
 ): NodeDeliveryDefaults | undefined {
   if (raw === undefined || raw === null || typeof raw !== 'object') return undefined
   const {
-    deliveryPromptEnabled: _legacy,
     maxAutoMergeFiles: _legacyMaxFiles,
     maxAutoMergeDiffLines: _legacyMaxDiffLines,
     ...rest

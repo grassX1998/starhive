@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   ERROR_CODES,
-  hasTasksV1,
   hostAgentRemoteTaskCreateBodySchema,
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
@@ -189,10 +188,8 @@ const taskReqCases: ReqCase[] = [
 ]
 
 describe('tasks.v1 schemas & negotiation helpers', () => {
-  it('contains TASK_NOT_MERGED and validates hasTasksV1', () => {
+  it('contains TASK_NOT_MERGED and classifies tasks.v1 ops', () => {
     expect(ERROR_CODES).toContain('TASK_NOT_MERGED')
-    expect(hasTasksV1(['tasks.v1'])).toBe(false)
-    expect(hasTasksV1(['chat.v3', 'tasks.v1'])).toBe(true)
     expect(isTasksV1OnlyOp('task.create')).toBe(true)
     expect(isTasksV1OnlyOp('task.setupProgress')).toBe(true)
     expect(isTasksV1OnlyOp('git.worktreeCreate')).toBe(true)
