@@ -10,11 +10,11 @@ import { ChatOpError } from '../errors.js'
 import {
   appendChatEvent,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   resolveNonGitSnapshotPaths,
   restoreArchivedNonGitSnapshot,
@@ -187,8 +187,8 @@ export async function handleTaskReopenOp(
         }
         const nextWorkspace =
           current.workspace !== undefined ? stripWorkspaceCleanedAt(current.workspace) : undefined
-        const updated = await patchChatMeta(
-          ctx.root,
+        const updated = await patchChatMetaAndInvalidate(
+          ctx,
           input.chatId,
           {
             recyclePolicy: nextRecyclePolicy,
@@ -238,7 +238,6 @@ export async function handleTaskReopenOp(
     }
 
     ctx.emit(input.chatId, nextSeq, reopenedEvent)
-    ctx.listSummaryCache.delete(input.chatId)
     ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)
     ctx.notifyChatsChanged()
 

@@ -222,6 +222,7 @@ export interface StallWatchdog {
   start(): void
   stop(): void
   scanOnce(): Promise<void>
+  clearChat(chatId: string): void
 }
 
 export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
@@ -384,5 +385,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     start(): void { if (timer === null) { timer = setInterval(() => void scanOnce(), scanIntervalMs); timer.unref?.() } },
     stop(): void { if (timer !== null) { clearInterval(timer); timer = null } },
     scanOnce,
+    clearChat(chatId: string): void { pruneTurnKeys(chatId) },
   }
 }

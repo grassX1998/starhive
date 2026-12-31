@@ -366,6 +366,7 @@ export interface ChatManagerOpsContext {
   allocateChatId: () => Promise<string>
   requireMeta: (chatId: string) => Promise<ChatMeta>
   closeServer: (runtime: ChatRuntime, removeFile: boolean) => Promise<void>
+  disposeRuntime?: (chatId: string, removeFile?: boolean) => Promise<void>
   ensureServer: (runtime: ChatRuntime) => Promise<void>
   waitForConnection: (runtime: ChatRuntime) => Promise<void>
   waitForAttach: (runtime: ChatRuntime, meta: ChatMeta) => Promise<void>

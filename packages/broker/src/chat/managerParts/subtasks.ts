@@ -32,13 +32,17 @@ import {
   ensureChatDir,
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   removeChatFiles,
   withChatMetaLock,
-  writeChatMeta,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  invalidateSummaryAndNotify,
+  patchChatMetaAndInvalidate,
+  writeChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import {
   enrichRuntimeWithSubtaskIpc,
   resolveDefaultSubtaskBaseRef,
@@ -80,7 +84,7 @@ export function createSubtaskOpHandlers(
   ctx: ChatManagerOpsContext,
   deps: SubtaskOpDeps = {},
 ): SubtaskOpHandlers {
-  const { root, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, now, notifyChatsChanged } = ctx
   const inFlightCreates = new Map<string, Promise<SubtaskCreateResponse>>()
 
   function assertSubtaskOwner(meta: ChatMeta, parentNodeId: string, parentChatId: string): void {
@@ -265,7 +269,7 @@ export function createSubtaskOpHandlers(
         }
 
         await ensureChatDir(root, chatId)
-        await writeChatMeta(root, meta)
+        await writeChatMetaAndInvalidate(ctx, meta)
         await ctx.ensureHost(chatId)
 
         const subtaskNotice =
@@ -281,8 +285,7 @@ export function createSubtaskOpHandlers(
           clientProto: 3,
         })
 
-        listSummaryCache.delete(chatId)
-        notifyChatsChanged()
+        invalidateSummaryAndNotify(ctx, chatId)
 
         return {
           linkId: input.linkId,
@@ -297,12 +300,8 @@ export function createSubtaskOpHandlers(
           const runtime = ctx.runtimes.get(createdChatId)
           if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          if (runtime !== undefined) {
-            await ctx.closeServer(runtime, true).catch(() => undefined)
-            ctx.runtimes.delete(createdChatId)
-          }
+          await disposeChatRuntimeFromContext(ctx, createdChatId, true)
           await removeChatFiles(root, createdChatId).catch(() => undefined)
-          listSummaryCache.delete(createdChatId)
           notifyChatsChanged()
         }
         if (createdWorktree !== null) {
@@ -393,8 +392,7 @@ export function createSubtaskOpHandlers(
       }
     }
 
-    listSummaryCache.delete(meta.chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify(ctx, meta.chatId)
     const finalDelivery = sendRes?.delivery ?? effectiveDelivery
     if (finalDelivery === undefined) {
       return { dispatched: true }
@@ -438,8 +436,7 @@ export function createSubtaskOpHandlers(
       await ctx.requestHost(runtime, 'interrupt', { chatId: meta.chatId })
     }
     await ctx.onChatInterrupt?.(meta.chatId)
-    listSummaryCache.delete(meta.chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify(ctx, meta.chatId)
 
     const { state: afterState } = await loadChatState(root, meta)
     return {
@@ -579,7 +576,7 @@ export function createSubtaskOpHandlers(
       }
       const updatedAt = now().toISOString()
       const updated =
-        (await patchChatMeta(root, parentChatId, {
+        (await patchChatMetaAndInvalidate(ctx, parentChatId, {
           subtasks: nextSubtasks,
           updatedAt,
         })) ?? {
@@ -587,7 +584,6 @@ export function createSubtaskOpHandlers(
           subtasks: nextSubtasks,
           updatedAt,
         }
-      listSummaryCache.delete(parentChatId)
       notifyChatsChanged()
       return updated
     })
@@ -616,11 +612,10 @@ export function createSubtaskOpHandlers(
         }
       })
       if (!changed) return
-      await patchChatMeta(root, parentChatId, {
+      await patchChatMetaAndInvalidate(ctx, parentChatId, {
         subtasks: nextSubtasks,
         updatedAt: stamp,
       })
-      listSummaryCache.delete(parentChatId)
       notifyChatsChanged()
     })
   }

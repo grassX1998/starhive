@@ -51,6 +51,13 @@ import {
   type StaleHostRecycleDeps,
 } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
+import {
+  disposeChatRuntimeEntry,
+  invalidateSummaryCache,
+  rejectConnectWaiters,
+  rejectPendingHostOps,
+  resolveConnectWaiters,
+} from './runtimeLifecycle.js'
 import { observeChatActivityEvent, resetChatActivity } from './stallWatchdog.js'
 import type { CachedListSummary, ChatManagerOptions, ChatRuntime } from './types.js'
 
@@ -71,11 +78,13 @@ export interface HostPoolDeps {
   notifyChatsChanged: () => void
   clearChatsChanged: () => void
   cancelInFlightTasks?: () => Promise<void>
+  onRuntimeDisposed?: (chatId: string) => void
 }
 
 export interface ChatHostPool {
   runtimeFor(chatId: string): ChatRuntime
   closeServer(runtime: ChatRuntime, removeFile: boolean): Promise<void>
+  disposeRuntime(chatId: string, removeFile?: boolean): Promise<void>
   ensureServer(runtime: ChatRuntime): Promise<void>
   waitForConnection(runtime: ChatRuntime): Promise<void>
   waitForAttach(runtime: ChatRuntime, meta: ChatMeta): Promise<void>
@@ -169,6 +178,20 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     if (removeFile) removeSocketFile(socketPath)
   }
 
+  async function disposeRuntime(chatId: string, removeFile = true, reason?: string): Promise<void> {
+    await disposeChatRuntimeEntry(
+      {
+        runtimes, knownTurnStates, listSummaryCache, closeServer,
+        onDisposed: id => { summaryTracker.clearKey(id); deps.onRuntimeDisposed?.(id) },
+        removeOrphanSocket: id => {
+          if (pipeAuthTokens.delete(id)) removeChatPipeEndpointFile(root, id)
+          removeSocketFile(chatSocketPath(root, id))
+        },
+      },
+      chatId, removeFile, reason,
+    )
+  }
+
   async function ensureServer(runtime: ChatRuntime): Promise<void> {
     if (runtime.server !== null) return
     if (runtime.serverPromise !== null) return runtime.serverPromise
@@ -197,6 +220,11 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         removeSocketFile(socketPath)
         await listenUnixServer(server, socketPath)
       }
+      if (runtime.stopping || isStopping()) {
+        await closeUnixServer(server, sockets).catch(() => undefined)
+        removeSocketFile(socketPath)
+        return
+      }
       if (pipeDesc !== null) {
         pipeAuthTokens.set(runtime.chatId, pipeDesc.token)
         writeChatPipeEndpointFile(root, runtime.chatId, pipeDesc)
@@ -207,20 +235,6 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       await runtime.serverPromise
     } finally {
       runtime.serverPromise = null
-    }
-  }
-
-  function rejectConnectWaiters(runtime: ChatRuntime, error: Error): void {
-    for (const waiter of runtime.connectWaiters.splice(0)) {
-      clearTimeout(waiter.timer)
-      waiter.reject(error)
-    }
-  }
-
-  function resolveConnectWaiters(runtime: ChatRuntime): void {
-    for (const waiter of runtime.connectWaiters.splice(0)) {
-      clearTimeout(waiter.timer)
-      waiter.resolve()
     }
   }
 
@@ -321,7 +335,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     runtime.connected = true
     runtime.unoperable = false
     void deliverHelloHandshake(deliveryDeps, runtime, socket, resolveConnectWaiters)
-    listSummaryCache.delete(runtime.chatId)
+    invalidateSummaryCache(listSummaryCache, runtime.chatId)
     notifyChatsChanged()
     if (
       brokerVersion !== undefined &&
@@ -352,7 +366,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       return
     }
     if (value.t === 'meta_changed') {
-      listSummaryCache.delete(runtime.chatId)
+      invalidateSummaryCache(listSummaryCache, runtime.chatId)
       notifyChatsChanged()
       return
     }
@@ -392,7 +406,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     if (event.type === 'turn_state') knownTurnStates.set(runtime.chatId, event.state)
     const activityDirty = observeChatActivityEvent(runtime, seq, event, now().getTime()).summaryDirty
     if (summaryTracker.observe(runtime.chatId, event) || activityDirty) {
-      listSummaryCache.delete(runtime.chatId)
+      invalidateSummaryCache(listSummaryCache, runtime.chatId)
       notifyChatsChanged()
     }
     if (event.type === 'turn_state' && (event.state === 'idle' || event.state === 'interrupted')) {
@@ -411,13 +425,10 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     summaryTracker.clearKey(runtime.chatId)
     resetChatActivity(runtime)
     knownTurnStates.delete(runtime.chatId)
-    listSummaryCache.delete(runtime.chatId)
-    for (const [id, pending] of runtime.pendingOps) {
-      runtime.pendingOps.delete(id)
-      clearTimeout(pending.timer)
-      pending.reject(new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断'))
-    }
-    rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断'))
+    invalidateSummaryCache(listSummaryCache, runtime.chatId)
+    const disconnectErr = new ChatOpError('SERVICE_UNAVAILABLE', '对话服务连接中断')
+    rejectPendingHostOps(runtime, disconnectErr)
+    rejectConnectWaiters(runtime, disconnectErr)
     if (isStopping() || runtime.stopping) return
     notifyChatsChanged()
     void recoverAfterHostDeath(runtime).catch(error => {
@@ -428,7 +439,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   async function recoverAfterHostDeath(runtime: ChatRuntime): Promise<void> {
     const recovered = await recoverAfterHostDeathInternal(deliveryDeps, runtime)
     if (recovered) {
-      listSummaryCache.delete(runtime.chatId)
+      invalidateSummaryCache(listSummaryCache, runtime.chatId)
       if (!isStopping()) notifyChatsChanged()
     }
   }
@@ -578,7 +589,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     const scan = (async () => {
       const metas = await listChatMetas(root)
       for (const meta of metas) {
-        if (meta.closedAt !== undefined) continue
+        if (meta.closedAt !== undefined || meta.archived === true) continue
         void startAttachExisting(runtimeFor(meta.chatId))
       }
     })()
@@ -596,16 +607,11 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     for (const timer of recycleTimers) clearTimeout(timer)
     recycleTimers.clear()
     await deps.cancelInFlightTasks?.().catch(() => undefined)
-    for (const runtime of runtimes.values()) {
-      runtime.stopping = true
-      rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))
-      for (const [id, pending] of runtime.pendingOps) {
-        runtime.pendingOps.delete(id)
-        clearTimeout(pending.timer)
-        pending.reject(new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))
-      }
-      await closeServer(runtime, true).catch(() => undefined)
+    for (const chatId of [...runtimes.keys()]) {
+      await disposeRuntime(chatId, true, 'broker 正在停止').catch(() => undefined)
     }
+    knownTurnStates.clear()
+    listSummaryCache.clear()
   }
 
   function onAgentConfigApplied(): void {
@@ -631,20 +637,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   }
 
   return {
-    runtimeFor,
-    closeServer,
-    ensureServer,
-    waitForConnection,
-    waitForAttach,
-    recoverAfterHostDeath,
-    ensureHost,
-    recycleIfStale,
-    restartHostEngine,
-    requestHost,
-    emit,
-    handleLiveEvent,
-    start,
-    stop,
-    onAgentConfigApplied,
+    runtimeFor, closeServer, disposeRuntime, ensureServer, waitForConnection, waitForAttach,
+    recoverAfterHostDeath, ensureHost, recycleIfStale, restartHostEngine, requestHost,
+    emit, handleLiveEvent, start, stop, onAgentConfigApplied,
   }
 }

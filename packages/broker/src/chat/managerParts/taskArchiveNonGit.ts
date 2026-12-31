@@ -8,11 +8,14 @@ import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  patchChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import { computeCopyWorkspaceDiff, removeCopyWorkspace } from '../storage/copyWorkspace.js'
 import {
   archiveNonGitSnapshotFor24h,
@@ -71,7 +74,7 @@ export async function archiveNonWorktreeTask(
   ) => Promise<void>,
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, logger, now, notifyChatsChanged } = ctx
   const initialMeta = await ctx.requireMeta(input.chatId)
   const wsMode = initialMeta.workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
@@ -81,6 +84,7 @@ export async function archiveNonWorktreeTask(
     const projectPath = latest.projectPath ?? latest.cwd
 
     if (latest.archived === true) {
+      await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
       return {
         archived: true,
         reason: latest.archiveReason ?? 'completed',
@@ -171,11 +175,10 @@ export async function archiveNonWorktreeTask(
               }
             })
             if (changed) {
-              await patchChatMeta(root, latest.chatId, {
+              await patchChatMetaAndInvalidate(ctx, latest.chatId, {
                 subtasks: nextSubtasks,
                 updatedAt: partialStamp,
               })
-              listSummaryCache.delete(latest.chatId)
             }
           }).catch(() => undefined)
           notifyChatsChanged()
@@ -300,10 +303,10 @@ export async function archiveNonWorktreeTask(
           }
         })
       }
-      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+      return (await patchChatMetaAndInvalidate(ctx, current.chatId, patch)) ?? { ...current, ...patch }
     })
 
-    listSummaryCache.delete(latest.chatId)
+    await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
     await syncSubtaskParentFn(ctx, afterClose, reason, stamp)
     recordArchivedFindingDismissal(root, afterClose, input, stamp)
     notifyChatsChanged()
