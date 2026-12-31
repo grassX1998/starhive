@@ -10,16 +10,6 @@ export type {
   ClientTimeouts,
   ReadyInfo,
 } from './client.js'
-export {
-  credentialsPath,
-  enrollDevice,
-  readCredentials,
-  writeCredentials,
-  writeEnrollmentState,
-} from './enroll.js'
-export type { Credentials, EnrollOptions } from './enroll.js'
-export { gatewayRequest, downloadToFile } from './http.js'
-export type { GatewayHttpOptions, GatewayHttpResponse, DownloadOptions } from './http.js'
 export { createExecManager } from './exec.js'
 export type {
   ExecEventSink,
@@ -68,8 +58,6 @@ export type {
 } from './chat/contracts.js'
 export { detectTools } from './tools.js'
 export type { DetectToolsOptions } from './tools.js'
-export { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa, strictTlsOptions } from './tls.js'
-export type { GatewayCaOptions } from './tls.js'
 export { addTrustKey, addTrustKeyFile, readTrustKeys, trustPath } from './trust.js'
 export type { AddTrustKeyResult } from './trust.js'
 export {
@@ -89,7 +77,7 @@ export {
   createUpdater,
 } from './updater.js'
 export type {
-  StartUpdateInput,
+  StartDirectUpdateOptions,
   StartUpdateResult,
   UpdateGuardReason,
   Updater,
@@ -98,8 +86,6 @@ export type {
   UpdaterSwitchGuard,
   UpdaterTimeouts,
 } from './updater.js'
-export { brokerArtifactUrls, brokerUrl, enrollUrl, normalizeGatewayUrl } from './url.js'
-export type { BrokerArtifactUrls } from './url.js'
 export { getBrokerVersion } from './version.js'
 export {
   LocalProjectsStore,

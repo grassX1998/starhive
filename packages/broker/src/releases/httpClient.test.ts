@@ -380,8 +380,6 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
       const failed = new Promise<void>(resolve => {
         const updater = createUpdater({
           root,
-          gatewayUrl: '',
-          credentials: { deviceId: 'd1', deviceSecret: 's1' },
           getDirectReleaseToken: () => 'ghp_top_secret_token',
           fetchImpl: async (input, init) => {
             const h = new Headers(init?.headers)

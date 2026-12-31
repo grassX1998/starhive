@@ -9,13 +9,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { HostRemoteCluster } from '../hostAgent/remoteCluster.js'
 import { renderLayer2LiveStateBoard } from '../hostAgent/stateProjection.js'
 import { compactDeviceForOverviewSnapshot } from '../hostAgent/tools.js'
-import { silentLogger } from '../log.js'
 import { sanitizeControlPeerDevice } from '../mesh/controlSocket.js'
 import {
-  HeartbeatController,
   buildBrokerLocalSummary,
   buildBrokerRequestedFeatures,
-  collectBrokerHelloBody,
   createTerminalReadyProbe,
 } from './helloAndHeartbeat.js'
 
@@ -89,26 +86,7 @@ describe('terminalReady observability & backward compatibility', () => {
     expect(await failingProbe()).toBeUndefined()
   })
 
-  it('propagates optional terminalReady through hello, local summary, controlSocket, remoteCluster, and stateProjection', async () => {
-    const helloWithReady = await collectBrokerHelloBody({
-      negotiated: ['chat.v2', 'mesh.v1'],
-      version: '0.203.0',
-      hostname: 'win-node',
-      os: 'win32',
-      arch: 'x64',
-      home: 'C:\\Users\\dev',
-      toolsEnv: {},
-      toolsTimeoutMs: 1_000,
-      tailnetTimeoutMs: 1_000,
-      toolsDetector: async () => ({ codex: true, agy: true }),
-      tailnetDetector: async () => null,
-      probeTerminalReady: async () => false,
-      engines: null,
-      pendingUpdateReceipt: null,
-      logger: silentLogger,
-    })
-    expect(helloWithReady.terminalReady).toBe(false)
-
+  it('propagates optional terminalReady through local summary, controlSocket, remoteCluster, and stateProjection', async () => {
     const selfSummary = buildBrokerLocalSummary({
       deviceId: 'dev-self',
       hostname: 'linux-root',
@@ -207,24 +185,5 @@ describe('terminalReady observability & backward compatibility', () => {
     })
     expect(md).toContain('grass-fam')
     expect(md).toContain('终端服务未就绪')
-
-    const heartbeats: Array<{ terminalReady?: boolean }> = []
-    const hb = new HeartbeatController({
-      intervalMs: 10,
-      isOpen: () => true,
-      isStopping: () => false,
-      getNegotiated: () => ['mesh.v1'],
-      engines: null,
-      probeTerminalReady: async () => false,
-      logger: silentLogger,
-      sendHeartbeat: async body => {
-        heartbeats.push(body)
-      },
-    })
-    hb.reschedule()
-    await new Promise(r => setTimeout(r, 80))
-    hb.clear()
-    expect(heartbeats.length).toBeGreaterThanOrEqual(1)
-    expect(heartbeats[0]?.terminalReady).toBe(false)
   })
 })

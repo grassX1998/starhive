@@ -93,7 +93,6 @@ export interface BrokerZeroHubServices {
 export function createBrokerZeroHubServices(input: {
   root: string | null
   deviceId: string
-  zeroHub: boolean
   workspace: WorkspaceRuntime | null
   agentConfig: AgentConfigManager | null
   getPeerPool?: () => MtlsPeerPool | null
@@ -129,7 +128,7 @@ export function createBrokerZeroHubServices(input: {
       : null
   workspaceAgentConfig?.startAutoSync()
   const directReleases =
-    input.root !== null && (input.workspace !== null || input.zeroHub)
+    input.root !== null
       ? new BrokerDirectReleaseService({
           root: input.root,
           workspace: input.workspace,
@@ -261,7 +260,6 @@ export function createBrokerMeshEndpoints(input: {
   root: string | null
   deviceId: string
   version: string
-  zeroHub: boolean
   runtime: DeviceRuntime
   workspace: WorkspaceRuntime | null
   workspaceAgentConfig: WorkspaceAgentConfigService | null
@@ -307,7 +305,7 @@ export function createBrokerMeshEndpoints(input: {
     return { localWebService, subtaskPeerPool: null }
   }
 
-  if (input.meshOptions?.peerEnabled === true || input.zeroHub) {
+  if (input.meshOptions?.peerEnabled !== false) {
     const callbacks = createNoopPeerPoolCallbacks()
     if (input.onMetricsUpdated !== undefined) {
       callbacks.onDeviceChanged = summary => {
@@ -399,7 +397,6 @@ export async function bootstrapBrokerPeerServer(ctx: {
   home: string
   toolsEnv: NodeJS.ProcessEnv
   tailnetTimeoutMs: number
-  zeroHub: boolean
   isStopping: () => boolean
   meshOptions: BrokerClientOptions['mesh']
   tailnetDetector?: () => Promise<TailnetInfo | null>
@@ -415,7 +412,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
   requestedFeatures: () => BrokerFeature[]
   onPeerServerCreated: (server: PeerServer) => void
   onTailnetWatcherCreated?: (watcher: TailnetWatcher) => void
-  onZeroHubReady: () => void
+  onZeroHubReady: (peerPort: number) => void
   logger: Logger
 }): Promise<void> {
   if (ctx.workspace === null) return
@@ -547,9 +544,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
     watcher.start()
   }
   ctx.logger.info(
-    `peer server listening on ${listenRes.bound.join(', ')}:${listenRes.port} (mTLS${ctx.workspace !== null ? ', zero-hub' : ''})`,
+    `peer server listening on ${listenRes.bound.join(', ')}:${listenRes.port} (mTLS, zero-hub)`,
   )
-  if (ctx.zeroHub) {
-    ctx.onZeroHubReady()
-  }
+  ctx.onZeroHubReady(listenRes.port)
 }

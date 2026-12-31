@@ -365,8 +365,6 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     let exitCode: number | null = null
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-headless', deviceSecret: 'sec' },
       platform: hostPlatform,
       send: {
         progress: body => {
@@ -473,8 +471,6 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     let exitCode: number | null = null
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-busy', deviceSecret: 'sec' },
       platform: hostPlatform,
       send: {
         progress: body => { svc.handleUpdateProgress('dev-busy', body) },
@@ -715,7 +711,6 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
       getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
       directReleases: svc1,
       updater: {
-        start: vi.fn(() => 'started' as const),
         startDirect: body => {
           if (busy) throw new UpdateInProgressError('other-update')
           started.push(body.version)
@@ -749,7 +744,6 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
       getSelfSummary: () => makeSummary({ deviceId: 'dev-1', version: '0.29.1' }),
       directReleases: svc2,
       updater: {
-        start: vi.fn(() => 'started' as const),
         startDirect: body => {
           started2.push(body.version)
           return 'started' as const
@@ -1004,8 +998,7 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     let workerExitCode: number | null = null
 
     const workerBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-worker', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-worker',
       tmuxSocket: `starhive-au-w-${Date.now()}`,
       root: rootWorker,
       hostname: 'worker-node',
@@ -1019,7 +1012,6 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
         workerExitCode = code
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
@@ -1036,8 +1028,7 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     cleanups.push(() => workerBroker.stop())
 
     const adminBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-admin', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-admin',
       tmuxSocket: `starhive-au-a-${Date.now()}`,
       root: rootAdmin,
       hostname: 'admin-node',
@@ -1047,7 +1038,6 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
       toolsDetector: async () => ({ codex: false }),
       tailnetDetector: async () => ({ ip: '127.0.0.1', name: 'admin-node' }),
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
@@ -1161,8 +1151,6 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     let exitCode: number | null = null
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-confirm', deviceSecret: 'sec' },
       platform: hostPlatform,
       send: {
         progress: body => svc.handleUpdateProgress('dev-confirm', body),

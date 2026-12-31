@@ -45,8 +45,6 @@ describe('updater clearPreparedTxn safety', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: 'http://127.0.0.1:1',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       send: {
         progress: () => undefined,
         failed: () => failedResolve(),
@@ -60,7 +58,13 @@ describe('updater clearPreparedTxn safety', () => {
       },
     })
 
-    updater.start({ updateId: 'upd-keep-txn', version: '2.0.0' })
+    updater.startDirect({
+      updateId: 'upd-keep-txn',
+      version: '2.0.0',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      manifestUrl: 'https://example.invalid/a.json',
+      sigUrl: 'https://example.invalid/a.sig',
+    })
     await failedDone
 
     const txn = readTxn(root)
@@ -92,16 +96,11 @@ describe('updater clearPreparedTxn safety', () => {
 
       const updater = createUpdater({
         root,
-        gatewayUrl: 'http://127.0.0.1:1',
-        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         send: { progress: () => undefined, failed: () => undefined },
         exec: { activeCount: () => 0, killAll: () => undefined },
         terminal: { closeAll: () => undefined },
       })
 
-      expect(() => updater.start({ updateId: 'upd-new', version: '3.0.0' })).toThrow(
-        UpdateInProgressError,
-      )
       expect(() =>
         updater.startDirect({
           updateId: 'upd-direct-new',
@@ -149,8 +148,6 @@ describe('updater clearPreparedTxn safety', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       now: () => new Date(nowMs),
       timeouts: {
         downloadMs: 5_000,
@@ -282,8 +279,6 @@ describe('updater watchdog abort & switching window guard', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       timeouts: { downloadMs: 5_000, downloadIdleMs: 5_000, drainMs: 500, watchdogMs: 50 },
       send: {
         progress: () => undefined,
@@ -343,8 +338,6 @@ describe('updater watchdog abort & switching window guard', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       timeouts: { downloadMs: 5_000, drainMs: 260, pollMs: 15, killWaitMs: 50, watchdogMs: 80 },
       send: {
@@ -426,8 +419,6 @@ describe('updater watchdog abort & switching window guard', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 5 },
       send: {
@@ -506,8 +497,6 @@ describe('updater watchdog abort & switching window guard', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 30, watchdogMs: 100 },
       send: {
@@ -566,9 +555,7 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
       currentVersion: '2.0.0',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       send: { progress: () => undefined, failed: () => undefined },
       exec: { activeCount: () => 0, killAll: () => undefined },
       terminal: { closeAll: () => undefined },
@@ -576,17 +563,15 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
     })
 
     // 1. 默认拒绝降级
-    expect(() =>
+    try {
       updater.startDirect({
         updateId: 'upd-down',
         version: '1.9.0',
         tgzUrl: 'https://example.invalid/a.tgz',
         manifestUrl: 'https://example.invalid/a.json',
         sigUrl: 'https://example.invalid/a.sig',
-      }),
-    ).toThrow(UpdateGuardError)
-    try {
-      updater.start({ updateId: 'upd-down-2', version: '1.9.0' })
+      })
+      expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(UpdateGuardError)
       expect((err as UpdateGuardError).code).toBe('BAD_REQUEST')
@@ -595,7 +580,13 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     // 2. 同版本重复热切拒绝
     try {
-      updater.start({ updateId: 'upd-same', version: '2.0.0' })
+      updater.startDirect({
+        updateId: 'upd-same',
+        version: '2.0.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.json',
+        sigUrl: 'https://example.invalid/a.sig',
+      })
       expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(UpdateGuardError)
@@ -622,7 +613,13 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     // 4. 非 SemVer 版本号 fail-closed 拒绝
     try {
-      updater.start({ updateId: 'upd-non-semver', version: 'v3' })
+      updater.startDirect({
+        updateId: 'upd-non-semver',
+        version: 'v3',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.json',
+        sigUrl: 'https://example.invalid/a.sig',
+      })
       expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(UpdateGuardError)
@@ -658,9 +655,7 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     const updater1 = createUpdater({
       root,
-      gatewayUrl: '',
       currentVersion: '1.0.0',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       now: () => new Date(nowMs),
       timeouts: { flushMs: 1 },
@@ -701,9 +696,7 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
     nowMs += 30_000
     const updater2 = createUpdater({
       root,
-      gatewayUrl: '',
       currentVersion: '2.0.0',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       now: () => new Date(nowMs),
       send: { progress: () => undefined, failed: () => undefined },
@@ -713,7 +706,13 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
     })
 
     try {
-      updater2.start({ updateId: 'upd-in-cooldown', version: '2.1.0' })
+      updater2.startDirect({
+        updateId: 'upd-in-cooldown',
+        version: '2.1.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.manifest.json',
+        sigUrl: 'https://example.invalid/a.manifest.sig',
+      })
       expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(UpdateGuardError)
@@ -728,7 +727,13 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     nowMs += 140_000
     try {
-      updater2.start({ updateId: 'upd-circuit-blocked', version: '2.1.0' })
+      updater2.startDirect({
+        updateId: 'upd-circuit-blocked',
+        version: '2.1.0',
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.manifest.json',
+        sigUrl: 'https://example.invalid/a.manifest.sig',
+      })
       expect.unreachable()
     } catch (err) {
       expect(err).toBeInstanceOf(UpdateGuardError)
@@ -737,7 +742,16 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
     }
 
     // 显式 allowDowngrade: true 可穿透并重置熔断
-    expect(updater2.start({ updateId: 'upd-manual-rollback', version: '1.5.0', allowDowngrade: true })).toBe('started')
+    expect(
+      updater2.startDirect({
+        updateId: 'upd-manual-rollback',
+        version: '1.5.0',
+        allowDowngrade: true,
+        tgzUrl: 'https://example.invalid/a.tgz',
+        manifestUrl: 'https://example.invalid/a.manifest.json',
+        sigUrl: 'https://example.invalid/a.manifest.sig',
+      }),
+    ).toBe('started')
     expect(store.getCircuitOpenUntil()).toBeUndefined()
   })
 
@@ -755,9 +769,7 @@ describe('updater monotonic semver guard, cooldown & persistent circuit breaker'
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
       currentVersion: '1.0.0',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform: fixture.platform,
       send: {
         progress: body => {
@@ -840,8 +852,6 @@ describe('updater exit notification & bounded cleanup', () => {
     try {
       const updater = createUpdater({
         root,
-        gatewayUrl: '',
-        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: fixture.platform,
         timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 10 },
         logger,
@@ -900,8 +910,6 @@ describe('updater exit notification & bounded cleanup', () => {
     try {
       const updater = createUpdater({
         root,
-        gatewayUrl: '',
-        credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
         platform: fixture.platform,
         timeouts: { downloadMs: 5_000, drainMs: 200, flushMs: 5 },
         send: { progress: () => undefined, failed: () => undefined },

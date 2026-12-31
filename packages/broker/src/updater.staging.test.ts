@@ -55,8 +55,6 @@ describe('updater atomic staging & env proxy password redaction', () => {
     const failedEvents: Array<{ phase: string; detail: string }> = []
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform,
       send: {
         progress: () => undefined,
@@ -113,8 +111,6 @@ describe('updater atomic staging & env proxy password redaction', () => {
     const failedEvents: Array<{ phase: string; detail: string }> = []
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       send: {
         progress: () => undefined,
         failed: body => failedEvents.push({ phase: body.phase, detail: body.detail ?? '' }),
@@ -220,8 +216,6 @@ describe('updater atomic staging & env proxy password redaction', () => {
 
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform,
       send: {
         progress: body => progressEvents.push({ phase: body.phase, ...(body.detail !== undefined ? { detail: body.detail } : {}) }),
@@ -310,8 +304,6 @@ describe('updater atomic staging & env proxy password redaction', () => {
     let exitCode: number | null = null
     const updater = createUpdater({
       root,
-      gatewayUrl: '',
-      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
       platform,
       send: { progress: () => undefined, failed: () => undefined },
       exec: { activeCount: () => 0, killAll: () => undefined },

@@ -66,7 +66,7 @@ afterEach(async () => {
 })
 
 describe('tmux 托管模式（-N）', () => {
-  it('CLI 解析 --tmux-managed / --token-stdin / --ca', () => {
+  it('CLI 解析 --tmux-managed 并拒绝退役的 enroll / set-gateway / --gateway / --ca', () => {
     const command = parseCliArgs([
       'run',
       '--tmux-socket',
@@ -78,18 +78,10 @@ describe('tmux 托管模式（-N）', () => {
     expect(command.tmuxManaged).toBe(true)
     expect(command.tmuxSocket).toBe('sock')
 
-    const enroll = parseCliArgs([
-      'enroll',
-      '--gateway',
-      'https://127.0.0.1:8443',
-      '--token-stdin',
-      '--ca',
-      '/data/ca.pem',
-      '--root',
-      '/data/root',
-    ])
-    expect(enroll.tokenStdin).toBe(true)
-    expect(enroll.caFile).toBe('/data/ca.pem')
+    expect(() => parseCliArgs(['enroll', '--root', '/data/root'])).toThrow(/unknown command/)
+    expect(() => parseCliArgs(['set-gateway', 'https://127.0.0.1:8443'])).toThrow(/unknown command/)
+    expect(() => parseCliArgs(['run', '--gateway', 'https://127.0.0.1:8443'])).toThrow(/unknown option/)
+    expect(() => parseCliArgs(['run', '--ca', '/data/ca.pem'])).toThrow(/unknown option/)
     expect(() => parseCliArgs(['run', '--tmux-managed=1'])).toThrow(/does not take a value/)
   })
 

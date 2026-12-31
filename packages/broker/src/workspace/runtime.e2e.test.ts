@@ -236,8 +236,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
     let adminReady = false
     let workerReady = false
     const workerBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-worker', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-worker',
       tmuxSocket: uniqueTmuxSocket('zh-worker'),
       root: rootWorker,
       hostname: 'hub-node',
@@ -248,7 +247,6 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
         workerReady = true
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
@@ -276,8 +274,7 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
     portMap.set('dev-worker', workerPeerPort)
 
     const adminBroker = new BrokerClient({
-      credentials: { deviceId: 'dev-admin', deviceSecret: '', gatewayUrl: '' },
-      gatewayUrl: '',
+      deviceId: 'dev-admin',
       tmuxSocket: uniqueTmuxSocket('zh-admin'),
       root: rootAdmin,
       hostname: 'macbook-root',
@@ -288,7 +285,6 @@ describe('Zero-Hub Workspace runtime + CA-less mTLS + tailnet-admin P2P', () => 
         adminReady = true
       },
       mesh: {
-        zeroHub: true,
         peerEnabled: true,
         peerPort: 0,
         peerHosts: ['127.0.0.1'],
