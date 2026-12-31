@@ -8,6 +8,11 @@ import {
   type HostLoopGuard,
   type StepToolCallSummary,
 } from './loopGuards.js'
+import {
+  compactErroredToolCallInput,
+  ingestToolResult,
+  type ActiveWindowToolIndex,
+} from './toolResultIngestion.js'
 import type {
   HostAgentLoopHooks,
   HostToolDefinition,
@@ -44,6 +49,7 @@ export interface ExecuteToolBatchOptions {
   calls: readonly LlmToolCall[]
   toolMap: ReadonlyMap<string, HostToolDefinition>
   loopGuard: HostLoopGuard
+  ingestionIndex?: ActiveWindowToolIndex
   origin: HostTurnOrigin
   disallowMutation: boolean
   hostId: string
@@ -65,6 +71,10 @@ export interface ExecuteToolBatchResult {
   stepFingerprints: Set<string>
   stepToolNames: Set<string>
   stepCallSummaries: StepToolCallSummary[]
+  /** 写入前确定性剪枝（Ingestion-time DCP）本批次命中的裁剪次数。 */
+  prunedToolResults: number
+  /** 报错且入参过大的 tool_use 精简替换表（key=callId），供当步未发往上游的新 assistantMsg 落地瘦身。 */
+  prunedErroredCallInputs: Map<string, { input: Record<string, unknown>; rawInputJson: string }>
   anyIntercepted: boolean
   allErrored: boolean
   allEmptyResults: boolean
@@ -100,19 +110,17 @@ async function runSingleTool(
   def: HostToolDefinition,
   call: LlmToolCall,
   ctx: HostToolExecutionContext,
-): Promise<{ outputText: string; isError: boolean; autoHandled: boolean }> {
+): Promise<{ rawText: string; isError: boolean; autoHandled: boolean }> {
   try {
     const execRes = await def.execute(call.input, ctx)
     return {
-      outputText: truncateToolOutput(execRes.text),
+      rawText: execRes.text,
       isError: execRes.isError === true,
       autoHandled: execRes.autoHandled === true,
     }
   } catch (error) {
     return {
-      outputText: truncateToolOutput(
-        `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
-      ),
+      rawText: `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
       isError: true,
       autoHandled: false,
     }
@@ -216,11 +224,17 @@ export async function executeToolBatch(
       hooks?.onToolStart?.(call.callId, call.name, safeInputJson)
       const def = toolMap.get(call.name)!
       const res = await runSingleTool(def, call, ctx)
-      hooks?.onToolEnd?.(call.callId, call.name, res.outputText, res.isError, res.autoHandled || undefined)
+      hooks?.onToolEnd?.(
+        call.callId,
+        call.name,
+        truncateToolOutput(res.rawText),
+        res.isError,
+        res.autoHandled || undefined,
+      )
       outcomes[idx] = {
         call,
         safeInputJson,
-        outputText: res.outputText,
+        outputText: res.rawText,
         isError: res.isError,
         autoHandled: res.autoHandled,
         aborted: false,
@@ -229,22 +243,44 @@ export async function executeToolBatch(
   })
   await Promise.all(workers)
 
-  // 严格按原始 tool_use 顺序落盘与组装 resultBlocks
+  // 严格按原始 tool_use 顺序执行写入前确定性瘦身、落盘与组装 resultBlocks
   const resultBlocks: LlmToolResultBlock[] = []
   const stepCallSummaries: StepToolCallSummary[] = []
+  const prunedErroredCallInputs = new Map<string, { input: Record<string, unknown>; rawInputJson: string }>()
+  let prunedToolResults = 0
   let allErrored = true
   let allEmptyResults = calls.length > 0
   for (let i = 0; i < calls.length; i += 1) {
     const out = outcomes[i]!
-    const isEmpty = !out.isError && isEmptyToolOutput(out.outputText)
+    const def = toolMap.get(out.call.name)
+    const ingested = out.aborted
+      ? { content: out.outputText, pruned: false, deduped: false }
+      : ingestToolResult({
+          call: out.call,
+          ...(def !== undefined ? { toolDef: def } : {}),
+          rawText: out.outputText,
+          isError: out.isError,
+          ...(opts.ingestionIndex !== undefined ? { activeIndex: opts.ingestionIndex } : {}),
+        })
+    let itemPruned = ingested.pruned
+    if (out.isError && !out.aborted) {
+      const compactInput = compactErroredToolCallInput(out.call)
+      if (compactInput !== null) {
+        prunedErroredCallInputs.set(out.call.callId, compactInput)
+        itemPruned = true
+      }
+    }
+    if (itemPruned) prunedToolResults += 1
+    const outputText = ingested.content
+    const isEmpty = !out.isError && isEmptyToolOutput(outputText)
     if (!out.isError) allErrored = false
     if (out.isError || !isEmpty) allEmptyResults = false
     stepCallSummaries.push({
       toolName: out.call.name,
       input: out.call.input,
-      isPureReadOnly: isPureReadOnlyTool(toolMap.get(out.call.name)),
-      outputHash: hashToolOutput(out.outputText),
-      outputChars: out.outputText.length,
+      isPureReadOnly: isPureReadOnlyTool(def),
+      outputHash: hashToolOutput(outputText),
+      outputChars: outputText.length,
       isError: out.isError,
       isEmpty,
     })
@@ -252,14 +288,14 @@ export async function executeToolBatch(
       callId: out.call.callId,
       name: out.call.name,
       inputJson: out.safeInputJson,
-      outputText: out.outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
+      outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
       ...(out.isError ? { isError: true } : {}),
       ...(out.autoHandled ? { autoHandled: true } : {}),
     })
     resultBlocks.push({
       callId: out.call.callId,
       name: out.call.name,
-      content: out.outputText,
+      content: outputText,
       ...(out.isError ? { isError: true } : {}),
     })
   }
@@ -270,6 +306,8 @@ export async function executeToolBatch(
     stepFingerprints,
     stepToolNames,
     stepCallSummaries,
+    prunedToolResults,
+    prunedErroredCallInputs,
     anyIntercepted,
     allErrored,
     allEmptyResults: !allErrored && !anyIntercepted && allEmptyResults,
@@ -285,7 +323,9 @@ async function executeToolBatchSequential(
   const { calls, toolMap, loopGuard, origin, disallowMutation, signal, hooks, recordedCalls } = opts
   const resultBlocks: LlmToolResultBlock[] = []
   const stepCallSummaries: StepToolCallSummary[] = []
+  const prunedErroredCallInputs = new Map<string, { input: Record<string, unknown>; rawInputJson: string }>()
   const ctx = buildExecContext(opts)
+  let prunedToolResults = 0
   let anyIntercepted = false
   let allErrored = true
   let allEmptyResults = calls.length > 0
@@ -338,10 +378,28 @@ async function executeToolBatchSequential(
         opts.onMutationStarting()
       }
       const res = await runSingleTool(def, call, ctx)
-      outputText = res.outputText
+      outputText = res.rawText
       isError = res.isError
       autoHandled = res.autoHandled
     }
+
+    const ingested = ingestToolResult({
+      call,
+      ...(def !== undefined ? { toolDef: def } : {}),
+      rawText: outputText,
+      isError,
+      ...(opts.ingestionIndex !== undefined ? { activeIndex: opts.ingestionIndex } : {}),
+    })
+    let itemPruned = ingested.pruned
+    if (isError) {
+      const compactInput = compactErroredToolCallInput(call)
+      if (compactInput !== null) {
+        prunedErroredCallInputs.set(call.callId, compactInput)
+        itemPruned = true
+      }
+    }
+    if (itemPruned) prunedToolResults += 1
+    outputText = ingested.content
 
     const isEmpty = !isError && isEmptyToolOutput(outputText)
     if (!isError) allErrored = false
@@ -378,6 +436,8 @@ async function executeToolBatchSequential(
     stepFingerprints,
     stepToolNames,
     stepCallSummaries,
+    prunedToolResults,
+    prunedErroredCallInputs,
     anyIntercepted,
     allErrored,
     allEmptyResults: !allErrored && !anyIntercepted && allEmptyResults,

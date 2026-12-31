@@ -31,6 +31,7 @@ import {
   type LoopBreakReason,
 } from './loopGuards.js'
 import { executeToolBatch } from './loopToolExec.js'
+import { ActiveWindowToolIndex } from './toolResultIngestion.js'
 import {
   createClientRequestId,
   isMissingToolsError,
@@ -149,6 +150,8 @@ export async function runHostAgentLoop(
   const totalUsage: HostAgentUsage = { inputTokens: 0, outputTokens: 0 }
   const finalTextParts: string[] = []
   const reasoningParts: string[] = []
+  const ingestionIndex = new ActiveWindowToolIndex(options.initialMessages)
+  let prunedToolResults = 0
   const hardBudgetTokens =
     options.hardBudgetTokens ?? computeContextBudgets(options.route.contextWindow).hardBudgetTokens
   const fixedTokens = estimateTokens(options.systemPrefix) + estimateToolsTokens(toolSchemas)
@@ -202,6 +205,7 @@ export async function runHostAgentLoop(
       stopKind,
       ...(stopDetail !== undefined && stopDetail.trim().length > 0 ? { stopDetail } : {}),
       hasExecutedMutation,
+      ...(prunedToolResults > 0 ? { prunedToolResults } : {}),
       newMessages,
     }
   }
@@ -459,6 +463,7 @@ export async function runHostAgentLoop(
       calls: normalizedCalls,
       toolMap,
       loopGuard,
+      ingestionIndex,
       origin: options.origin,
       disallowMutation,
       hostId: options.hostId,
@@ -471,12 +476,16 @@ export async function runHostAgentLoop(
       ...(options.taintSources !== undefined ? { taintSources: options.taintSources } : {}),
       ...(options.hooks !== undefined ? { hooks: options.hooks } : {}),
       recordedCalls,
-      onMutationStarting: () => {
-        hasExecutedMutation = true
-        emitSnapshot()
-      },
+      onMutationStarting: () => { hasExecutedMutation = true; emitSnapshot() },
       emitSnapshot,
     })
+    prunedToolResults += batch.prunedToolResults
+    if (batch.prunedErroredCallInputs.size > 0) {
+      assistantMsg.toolCalls = assistantMsg.toolCalls.map(c => {
+        const compacted = batch.prunedErroredCallInputs.get(c.callId)
+        return compacted !== undefined ? { ...c, ...compacted } : c
+      })
+    }
 
     const guardOutcome =
       batch.abortedMidTools || options.signal.aborted
@@ -547,13 +556,7 @@ export async function runHostAgentLoop(
     }
 
     if (steps < maxSteps) await appendSteerMessages()
-    protectedTailIdx = enforceLoopStepBudget(
-      workingMessages,
-      fixedTokens,
-      hardBudgetTokens,
-      protectedTailIdx,
-      newMessages,
-    )
+    protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
   }
 
   // 退出主循环且末步执行了工具：
@@ -628,21 +631,9 @@ export async function runHostAgentLoop(
   }
   totalUsage.durationMs = Math.max(0, Math.round(nowMs() - turnStartMs))
   logLoopStopDiagnostics(options.logger, {
-    hostId: options.hostId,
-    origin: options.origin,
-    providerId: options.route.providerId,
-    model: options.route.model,
-    protocol: options.route.protocol,
-    stopKind,
-    ...(stopDetail !== undefined ? { stopDetail } : {}),
-    steps,
-    maxSteps,
-    toolCallsCount: recordedCalls.length,
-    lastStopReason,
-    usage: totalUsage,
-    ...(breakReason !== undefined ? { breakReason } : {}),
-    progressSteps: loopGuard.getProgressSteps(),
-    hasTailText: tailText.length > 0,
+    hostId: options.hostId, origin: options.origin, providerId: options.route.providerId, model: options.route.model, protocol: options.route.protocol,
+    stopKind, ...(stopDetail !== undefined ? { stopDetail } : {}), steps, maxSteps, toolCallsCount: recordedCalls.length,
+    lastStopReason, usage: totalUsage, ...(breakReason !== undefined ? { breakReason } : {}), progressSteps: loopGuard.getProgressSteps(), hasTailText: tailText.length > 0,
   })
 
   return buildResult(false, stopKind, stopDetail)

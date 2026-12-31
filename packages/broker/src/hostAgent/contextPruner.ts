@@ -26,7 +26,7 @@ import {
   type CompressionSpan,
 } from './store.js'
 import type { LlmDocumentBlock, LlmImageBlock, LlmMessage, LlmToolDefinition, WireAttachmentRef } from './types.js'
-import { ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
+import { buildWireTurnSeqOwnership, ensureAlternatingMessagesImmutable, type MaterializedWireTurn } from './wireJournal.js'
 
 export {
   DOCUMENT_TOKENS_ESTIMATE, IMAGE_TOKENS_ESTIMATE, MAX_ACTIVE_COMPRESSED_SPANS, MAX_ACTIVE_COMPRESSED_TOKENS,
@@ -231,7 +231,9 @@ function selectAutoCompressRange(params: {
 
   const selected = candidates.slice(0, pickCount)
   if (!qualifiesForAutoCompress(selected, enforceTokenFloor)) return undefined
-  return { startSeq: selected[0]!.startSeq, endSeq: selected[selected.length - 1]!.endSeq }
+  const startSeq = Math.min(...selected.map(c => c.startSeq))
+  const endSeq = Math.max(...selected.map(c => c.endSeq))
+  return { startSeq, endSeq }
 }
 
 /**
@@ -335,8 +337,21 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       return wt.messages.length > 0
     })
     .sort((a, b) => a.turnSeq - b.turnSeq)
+  const uncoveredSeqs: number[] = []
+  let spanPreCursor = 0
+  for (const entry of filteredTranscript) {
+    while (spanPreCursor < activeSpans.length && activeSpans[spanPreCursor]!.endSeq < entry.seq) {
+      spanPreCursor += 1
+    }
+    const sp = activeSpans[spanPreCursor]
+    if (sp !== undefined && entry.seq >= sp.startSeq && entry.seq <= sp.endSeq) continue
+    uncoveredSeqs.push(entry.seq)
+  }
+  const { ownerBySeq, ownedCountByTurnSeq } = buildWireTurnSeqOwnership(
+    uncoveredSeqs,
+    activeWireTurns,
+  )
   const emittedWireTurns = new Set<number>()
-  let wireCursor = 0
 
   for (const entry of filteredTranscript) {
     while (spanCursor < activeSpans.length && activeSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
@@ -346,22 +361,12 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       continue
     }
 
-    while (wireCursor < activeWireTurns.length && activeWireTurns[wireCursor]!.endSeq < entry.seq) {
-      wireCursor += 1
-    }
-    const candidateWire = activeWireTurns[wireCursor]
-    if (
-      candidateWire !== undefined &&
-      entry.seq >= candidateWire.turnSeq &&
-      entry.seq <= candidateWire.endSeq
-    ) {
+    const candidateWire = ownerBySeq.get(entry.seq)
+    if (candidateWire !== undefined) {
       if (!emittedWireTurns.has(candidateWire.turnSeq)) {
         emittedWireTurns.add(candidateWire.turnSeq)
-        const covered = filteredTranscript.reduce(
-          (n, it) => n + (it.seq >= candidateWire.turnSeq && it.seq <= candidateWire.endSeq ? 1 : 0),
-          0,
-        )
-        const spanCount = Math.max(1, covered, candidateWire.endSeq - candidateWire.turnSeq + 1)
+        prunedToolResults += candidateWire.prunedToolResults ?? 0
+        const spanCount = Math.max(1, ownedCountByTurnSeq.get(candidateWire.turnSeq) ?? 1)
         chunks.push(makeChunk(candidateWire.turnSeq, candidateWire.endSeq, candidateWire.messages, false, false, spanCount))
       }
       continue

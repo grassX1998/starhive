@@ -32,7 +32,7 @@ import { formatHostTurnErrorWithRouteHealth, getDefaultToolContractHealthTracker
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmMessage, LlmStreamRequest, LlmStreamResponse, WireAttachmentRef } from './types.js'
-import { buildReplyInjectionPrefix, closeWireTurnMessages, materializeWireTurns, resolveLatestBaselineSnapshot, resolveNextWireEpoch, toStoredWireMessages } from './wireJournal.js'
+import { buildReplyInjectionPrefix, closeWireTurnMessages, materializeWireTurns, normalizeCoveredSeqs, resolveLatestBaselineSnapshot, resolveNextWireEpoch, toStoredWireMessages } from './wireJournal.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -204,24 +204,18 @@ export async function executeHostTurn(
   const archivedChats = new Set<string>()
   const wokenChats = new Set<string>()
   const createdTasks: DelegatedCreatedTask[] = []
+  const consumedSteerSeqs: number[] = []
   let latestBoardSnapshot: HostAgentStateBoard | undefined
   let wireCtx:
-    | {
-        tail: LlmMessage
-        attachmentRefs: WireAttachmentRef[]
-        snapshot: CompactLiveBoardSnapshot
-        isBaseline: boolean
-        epoch: number
-      }
+    | { tail: LlmMessage; attachmentRefs: WireAttachmentRef[]; snapshot: CompactLiveBoardSnapshot; isBaseline: boolean; epoch: number }
     | undefined
-  const persistWire = (endSeq: number, at: string, extra: readonly LlmMessage[], fallback: string): void => {
+  const persistWire = (endSeq: number, at: string, extra: readonly LlmMessage[], fallback: string, prunedToolResults?: number): void => {
     if (wireCtx === undefined) return
+    const coveredSeqs = normalizeCoveredSeqs([currentSeq, ...consumedSteerSeqs, endSeq])
     deps.store.appendWireTurn(hostId, {
-      turnSeq: currentSeq,
-      endSeq,
-      epoch: wireCtx.epoch,
-      at,
-      isBaseline: wireCtx.isBaseline,
+      turnSeq: currentSeq, endSeq, ...(coveredSeqs !== undefined ? { coveredSeqs } : {}),
+      ...(prunedToolResults !== undefined && prunedToolResults > 0 ? { prunedToolResults } : {}),
+      epoch: wireCtx.epoch, at, isBaseline: wireCtx.isBaseline,
       messages: toStoredWireMessages(closeWireTurnMessages([wireCtx.tail, ...extra], fallback), wireCtx.attachmentRefs),
       boardSnapshot: wireCtx.snapshot,
     })
@@ -385,7 +379,13 @@ export async function executeHostTurn(
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
       ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
       ...(origin === 'user' && !priorMutation && drainSteer !== undefined
-        ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment, routeRes.route.protocol) }
+        ? {
+            drainSteerMessages: async (segment: HostSteerSegment) => {
+              const res = await drainSteer(hostId, segment, routeRes.route.protocol)
+              if (res.consumedSeqs !== undefined) consumedSteerSeqs.push(...res.consumedSeqs)
+              return res
+            },
+          }
         : {}),
       retry: {
         delaysMs: deps.retryDelaysMs ?? HOST_TURN_RETRY_DELAYS_MS,
@@ -488,7 +488,7 @@ export async function executeHostTurn(
       ...(entryStopKind !== undefined ? { stopKind: entryStopKind, ...(loopRes.stopDetail !== undefined ? { stopDetail: loopRes.stopDetail } : {}) } : {}),
     })
     recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
-    persistWire(assistantEntry.seq, nowIso, loopRes.newMessages, finalText)
+    persistWire(assistantEntry.seq, nowIso, loopRes.newMessages, finalText, loopRes.prunedToolResults)
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
