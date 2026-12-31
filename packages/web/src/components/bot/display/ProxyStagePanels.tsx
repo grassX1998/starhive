@@ -58,7 +58,7 @@ export function ProxyEmbedToolbar(props: ProxyEmbedToolbarProps): ReactNode {
       data-starhive-no-swipe="true"
       data-swipe-ignore="true"
     >
-      <div className={styles.toolbarLeft}>
+      <div className={styles.toolbarLeft} data-testid="proxy-embed-toolbar-left">
         <div className={styles.modeSwitch} role="group" aria-label="视图切换">
           <button
             type="button"
@@ -123,7 +123,7 @@ export function ProxyEmbedToolbar(props: ProxyEmbedToolbarProps): ReactNode {
         ) : null}
       </div>
 
-      <div className={styles.toolbarRight}>
+      <div className={styles.toolbarRight} data-testid="proxy-embed-toolbar-right">
         <button
           type="button"
           className={styles.actionBtn}

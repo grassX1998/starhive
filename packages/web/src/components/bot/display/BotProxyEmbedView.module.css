@@ -20,6 +20,8 @@
     border-bottom: 1px solid var(--line);
     flex: none;
     flex-wrap: wrap;
+    min-width: 0;
+    box-sizing: border-box;
   }
 
   .compact .toolbar {
@@ -32,6 +34,7 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
+    max-width: 100%;
     flex-wrap: wrap;
   }
 
@@ -40,20 +43,16 @@
     align-items: center;
     gap: 6px;
     flex: none;
+    max-width: 100%;
     flex-wrap: wrap;
   }
 
   .compact .toolbarLeft,
   .compact .toolbarRight {
-    flex-wrap: nowrap;
-    overflow-x: auto;
+    flex: 1 1 100%;
+    min-width: 0;
     max-width: 100%;
-    scrollbar-width: none;
-  }
-
-  .compact .toolbarLeft::-webkit-scrollbar,
-  .compact .toolbarRight::-webkit-scrollbar {
-    display: none;
+    flex-wrap: wrap;
   }
 
   .modeSwitch {
@@ -63,6 +62,7 @@
     background: var(--panel);
     overflow: hidden;
     flex: none;
+    max-width: 100%;
   }
 
   .modeSwitchBtn {
@@ -75,6 +75,11 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+  }
+
+  .compact .modeSwitchBtn {
+    padding: 0 8px;
+    font-size: 11.5px;
   }
 
   .modeSwitchBtnActive {
@@ -94,6 +99,7 @@
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
+    box-sizing: border-box;
   }
 
   .groupSelect {
@@ -102,9 +108,19 @@
   }
 
   .compact .select {
-    min-width: 108px;
-    max-width: 168px;
+    flex: 1 1 112px;
+    min-width: 0;
+    max-width: 100%;
+    height: 26px;
+    padding: 0 6px;
     font-size: 12px;
+    text-overflow: ellipsis;
+  }
+
+  .compact .groupSelect {
+    flex: 1 1 88px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .healthBadge {
@@ -119,6 +135,15 @@
     font-size: 11.5px;
     color: var(--muted);
     white-space: nowrap;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+
+  .healthBadge > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .dot {
@@ -152,7 +177,40 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-sizing: border-box;
     transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .compact .toolbar .actionBtn {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  @media (max-width: 640px) {
+    .toolbarLeft,
+    .toolbarRight {
+      flex: 1 1 100%;
+      min-width: 0;
+      max-width: 100%;
+      flex-wrap: wrap;
+    }
+
+    .select {
+      flex: 1 1 112px;
+      min-width: 0;
+      max-width: 100%;
+      text-overflow: ellipsis;
+    }
+
+    .groupSelect {
+      flex: 1 1 88px;
+      min-width: 0;
+      max-width: 100%;
+    }
   }
 
   .actionBtn:hover:not(:disabled) {
@@ -323,6 +381,8 @@
   .overviewHeaderActions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    max-width: 100%;
     gap: 6px;
   }
 
@@ -440,10 +500,11 @@
   }
 
   .compact .cardGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .serviceCard {
+    min-width: 0;
     padding: 12px;
     border-radius: 10px;
     border: 1px solid var(--line);
