@@ -53,6 +53,7 @@ export interface ScmPollStatusInput extends ScmFetchStatusInput {
   etagPipelineId?: number
   previousChecks?: readonly TaskCiCheck[]
   previousPr?: TaskPrInfo
+  previousHeadSha?: string
 }
 
 export interface AutoMergeAttemptResult {

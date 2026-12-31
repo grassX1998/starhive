@@ -51,7 +51,10 @@ export interface TaskMonitor {
   pollOnce(): Promise<void>
   refreshTask(chatId: string, opts?: { force?: boolean }): Promise<TaskRefreshRemoteResponse>
   failedCheckLog(chatId: string, checkId: string): Promise<TaskFailedCheckLogResponse>
-  checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null>
+  checkRemoteMerged(
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ): Promise<RemoteMergeStatus | null>
   triggerForRepo(repoRoot: string): void
   triggerForChat(chatId: string): void
   scheduleRefresh(chatId: string, delayMs: number): void
@@ -395,20 +398,41 @@ export function createTaskMonitor(deps: TaskMonitorDeps): TaskMonitor {
     return deps.scm.fetchFailedCheckLog(ctx, checkId)
   }
 
-  async function checkRemoteMerged(meta: ChatMeta): Promise<RemoteMergeStatus | null> {
+  async function checkRemoteMerged(
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ): Promise<RemoteMergeStatus | null> {
     const cachedEntry = entries.get(meta.chatId)
     const diskCached =
       cachedEntry?.status ?? (await readTaskRemoteStatus(deps.brokerRoot, meta.chatId).catch(() => null))
 
-    const toMergeStatus = (status: TaskRemoteStatus): RemoteMergeStatus => ({
-      merged: status.mergedIntoBase || status.pr?.state === 'merged',
-      ...(status.pr !== undefined ? { prState: status.pr.state, prUrl: status.pr.url } : {}),
-      ciState: status.ci.state,
-    })
+    const normalizeSha = (sha: string | undefined): string | undefined => {
+      const trimmed = sha?.trim().toLowerCase()
+      return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined
+    }
+
+    const toMergeStatus = (status: TaskRemoteStatus): RemoteMergeStatus => {
+      const merged = status.mergedIntoBase || status.pr?.state === 'merged'
+      return {
+        merged,
+        ...(merged && status.headSha !== undefined ? { mergedHeadSha: status.headSha } : {}),
+        ...(status.pr !== undefined ? { prState: status.pr.state, prUrl: status.pr.url } : {}),
+        ciState: status.ci.state,
+      }
+    }
+
+    const requestedLocalHead = normalizeSha(opts?.localHeadSha)
 
     if (diskCached !== null) {
       const quick = toMergeStatus(diskCached)
-      if (quick.merged) return quick
+      const cachedMergedHead = normalizeSha(quick.mergedHeadSha)
+      if (
+        quick.merged &&
+        cachedMergedHead !== undefined &&
+        (requestedLocalHead === undefined || cachedMergedHead === requestedLocalHead)
+      ) {
+        return quick
+      }
       const nowMs = now().getTime()
       const syncedMs = Date.parse(diskCached.syncedAt)
       if (

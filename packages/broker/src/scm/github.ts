@@ -461,6 +461,8 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     const headQuery = owner.length > 0 ? `${owner}:${input.branch}` : input.branch
     let pr: TaskPrInfo | undefined = input.previousPr
     let resolvedSha = input.headSha
+    const fallbackHeadSha =
+      pr?.state === 'merged' ? input.previousHeadSha : (input.previousHeadSha ?? input.headSha)
     let nextEtag: string | undefined = input.etag
     let notModified = false
 
@@ -486,7 +488,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           ownerRepo: input.ownerRepo,
           branch: input.branch,
           baseBranch: input.baseBranch,
-          ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
+          ...(fallbackHeadSha !== undefined ? { headSha: fallbackHeadSha } : {}),
           ...(pr !== undefined ? { pr } : {}),
           ci: summarizeChecks(prevChecks, pr !== undefined ? safeUrl(`${pr.url}/checks`) : undefined),
           mergedIntoBase: pr?.state === 'merged',
@@ -513,6 +515,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const mapped = mapGitHubPr(chosen)
         pr = mapped.pr
         if (mapped.headSha !== undefined) resolvedSha = mapped.headSha
+        else if (pr.state === 'merged') resolvedSha = undefined
         if (pr.state === 'open' && pr.mergeable === undefined) {
           const detailRes = await request(
             input.account,
@@ -537,6 +540,7 @@ export function createGitHubAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         pr = undefined
       }
     } else {
+      resolvedSha = fallbackHeadSha
       pollError = extractScmApiError(pullsRes, input.token)
     }
 

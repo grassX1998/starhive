@@ -504,4 +504,157 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       merged: true,
     })
   })
+
+  async function setupRemoteGuardFixture(opts: {
+    chatId: string
+    branch: string
+    mergeCheck: { isAncestor: boolean; dirtyFiles: number; unpushedCommits: number; headSha: string | null }
+    remote: { merged: boolean; mergedHeadSha?: string; prState?: 'open' | 'merged' | 'closed'; prUrl?: string; ciState?: 'none' | 'pending' | 'running' | 'passed' | 'failed' | 'cancelled' }
+  }) {
+    const tmpBase = await mkdtemp(join(tmpdir(), 'starhive-archive-remote-guard-'))
+    dirs.push(tmpBase)
+    const root = join(tmpBase, 'broker')
+    const wtPath = join(tmpBase, 'wt')
+    await mkdir(root, { recursive: true })
+    await mkdir(wtPath, { recursive: true })
+    await ensureChatDir(root, opts.chatId)
+    await writeChatMeta(root, {
+      chatId: opts.chatId,
+      engine: 'agy',
+      cwd: wtPath,
+      mode: 'default',
+      kind: 'task',
+      projectPath: join(tmpBase, 'repo'),
+      worktree: { path: wtPath, branch: opts.branch, baseBranch: 'main', managed: true },
+      createdAt: '2026-12-20T00:00:00.000Z',
+      updatedAt: '2026-12-20T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    const worktreeRemove = vi.fn(async () => undefined)
+    const branchDelete = vi.fn(async () => undefined)
+    const checkRemoteMerged = vi.fn(async () => opts.remote)
+    const ctx = {
+      root,
+      selfNodeId: 'node-a',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      now: () => new Date('2026-12-20T01:00:00.000Z'),
+      sink: { sendEvent: () => true },
+      launcher: { ensure: vi.fn(), stop: vi.fn(async () => undefined), isAlive: vi.fn(async () => false) },
+      git: {
+        syncBranch: vi.fn(async () => null),
+        mergeCheck: vi.fn(async () => opts.mergeCheck),
+        remoteInfo: vi.fn(async () => ({ remotes: [{ name: 'origin', url: 'git@github.com:o/r.git' }] })),
+        worktreeRemove,
+        branchDelete,
+      },
+      checkRemoteMerged,
+      env: {},
+      setupScriptTimeoutMs: 5_000,
+      archiveRemoteCheckTimeoutMs: 1_000,
+      isStopping: () => false,
+      notifyChatsChanged: vi.fn(),
+      runtimes: new Map(),
+      listSummaryCache: new Map(),
+      withCwdLock: async <T>(_cwd: string, fn: () => Promise<T>) => fn(),
+      runtimeFor: (id: string) => ({ chatId: id, connected: false, stopping: false }) as never,
+      resolveChatCwd: async (cwd: string) => cwd,
+      allocateChatId: async () => 'unused000004',
+      requireMeta: async (id: string) => {
+        const meta = await readChatMeta(root, id)
+        if (meta === null) throw new Error(`missing ${id}`)
+        return meta
+      },
+      closeServer: vi.fn(async () => undefined),
+      ensureServer: vi.fn(async () => undefined),
+      waitForConnection: vi.fn(async () => undefined),
+      waitForAttach: vi.fn(async () => undefined),
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      ensureHost: vi.fn(),
+      recycleIfStale: vi.fn(async () => undefined),
+      requestHost: vi.fn(async () => ({})),
+      emit: vi.fn(),
+      handleLiveEvent: vi.fn(),
+    } as unknown as ChatManagerOpsContext
+    return { ctx, wtPath, worktreeRemove, branchDelete, checkRemoteMerged }
+  }
+
+  it.each([
+    {
+      name: 'blocks dirty worktree even when remoteMerged and mergedHeadSha match',
+      mergeCheck: { isAncestor: false, dirtyFiles: 2, unpushedCommits: 0, headSha: 'sha111' },
+      remote: { merged: true, mergedHeadSha: 'sha111', prState: 'merged' as const, prUrl: 'https://github.com/o/r/pull/1', ciState: 'passed' as const },
+      expectedDirty: 2,
+      expectedUnpushed: 0,
+    },
+    {
+      name: 'blocks post-merge local commits when HEAD diverges from mergedHeadSha',
+      mergeCheck: { isAncestor: false, dirtyFiles: 0, unpushedCommits: 1, headSha: 'sha222' },
+      remote: { merged: true, mergedHeadSha: 'sha111', prState: 'merged' as const, prUrl: 'https://github.com/o/r/pull/1', ciState: 'passed' as const },
+      expectedDirty: 0,
+      expectedUnpushed: 1,
+    },
+    {
+      name: 'fails closed when remoteMerged is true without mergedHeadSha and branch is not ancestor',
+      mergeCheck: { isAncestor: false, dirtyFiles: 0, unpushedCommits: 1, headSha: 'sha111' },
+      remote: { merged: true, prState: 'merged' as const, prUrl: 'https://github.com/o/r/pull/1', ciState: 'passed' as const },
+      expectedDirty: 0,
+      expectedUnpushed: 1,
+    },
+  ])('remoteMerged guard: $name', async ({ mergeCheck, remote, expectedDirty, expectedUnpushed }) => {
+    const chatId = 'taskguard001'
+    const { ctx, worktreeRemove, branchDelete, checkRemoteMerged } = await setupRemoteGuardFixture({
+      chatId,
+      branch: 'feat/remote-guard',
+      mergeCheck,
+      remote,
+    })
+    const { archiveTaskInternal } = await import('./taskArchive.js')
+    const res = await archiveTaskInternal(
+      { ctx, closeChatInternal: async () => undefined },
+      { chatId, force: false },
+    )
+    expect(checkRemoteMerged).toHaveBeenCalledWith(expect.objectContaining({ chatId }), {
+      localHeadSha: mergeCheck.headSha,
+    })
+    expect(res).toMatchObject({
+      archived: false,
+      blocked: {
+        reason: 'not_merged',
+        dirtyFiles: expectedDirty,
+        unpushedCommits: expectedUnpushed,
+        prState: 'merged',
+      },
+    })
+    expect(worktreeRemove).not.toHaveBeenCalled()
+    expect(branchDelete).not.toHaveBeenCalled()
+  })
+
+  it('archives clean squash-merged worktree with worktreeRemove force:false and branchDelete force:true', async () => {
+    const chatId = 'taskclean001'
+    const { ctx, wtPath, worktreeRemove, branchDelete } = await setupRemoteGuardFixture({
+      chatId,
+      branch: 'feat/squash-clean',
+      mergeCheck: { isAncestor: false, dirtyFiles: 0, unpushedCommits: 1, headSha: 'abc123def' },
+      remote: { merged: true, mergedHeadSha: 'ABC123DEF', prState: 'merged', ciState: 'passed' },
+    })
+    const { archiveTaskInternal } = await import('./taskArchive.js')
+    const res = await archiveTaskInternal(
+      { ctx, closeChatInternal: async () => undefined },
+      { chatId, force: false },
+    )
+    expect(res).toMatchObject({
+      archived: true,
+      reason: 'merged',
+      cleanup: { worktreeRemoved: true, branchDeleted: true },
+    })
+    expect(worktreeRemove).toHaveBeenCalledWith(
+      expect.objectContaining({ path: wtPath, force: false }),
+    )
+    expect(branchDelete).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'feat/squash-clean', force: true }),
+    )
+  })
 })
