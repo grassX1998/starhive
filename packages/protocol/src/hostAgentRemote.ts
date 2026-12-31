@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import { filePathSchema, nonEmptyStringSchema, sourceTrustSchema } from './common.js'
 import { MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { engineNameSchema } from './engines.js'
 import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
@@ -92,6 +92,8 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     flowRunId: nonEmptyStringSchema.max(128).optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     triggerOrigin: taskTriggerOriginSchema.optional(),
+    sourceTrust: sourceTrustSchema.optional(),
+    taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),
   })

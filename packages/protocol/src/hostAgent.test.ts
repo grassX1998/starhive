@@ -294,6 +294,72 @@ describe('hostAgent.remote.v1 protocol', () => {
       }),
     )
     expect(createFrame.ok).toBe(true)
+
+    // 跨节点 Flow 派发携带 sourceTrust / taintSources 时必须通过严格帧校验
+    const untrustedCreateFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-2',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '外部告警巡检',
+          prompt: '只读分析外部告警',
+          sourceTrust: 'untrusted',
+          taintSources: ['webhook', 'issue:#42:@external'],
+        },
+      }),
+    )
+    expect(untrustedCreateFrame.ok).toBe(true)
+    if (untrustedCreateFrame.ok && untrustedCreateFrame.frame.t === 'req' && untrustedCreateFrame.frame.op === 'hostAgent.remote.taskCreate') {
+      expect(untrustedCreateFrame.frame.body.sourceTrust).toBe('untrusted')
+      expect(untrustedCreateFrame.frame.body.taintSources).toEqual(['webhook', 'issue:#42:@external'])
+    }
+
+    const trustedCreateFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-3',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '受信任巡检',
+          prompt: '执行日常巡检',
+          sourceTrust: 'trusted',
+        },
+      }),
+    )
+    expect(trustedCreateFrame.ok).toBe(true)
+
+    const invalidTrustFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-4',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '非法信任值',
+          prompt: '测试',
+          sourceTrust: 'unknown',
+        },
+      }),
+    )
+    expect(invalidTrustFrame.ok).toBe(false)
+
+    const emptyTaintFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-5',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/workspace/api',
+          title: '非法空污点项',
+          prompt: '测试',
+          taintSources: [''],
+        },
+      }),
+    )
+    expect(emptyTaintFrame.ok).toBe(false)
   })
 
   it('strips remote fields from state board for peers without hostAgent.remote.v1', () => {
