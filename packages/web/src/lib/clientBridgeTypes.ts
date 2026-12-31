@@ -22,6 +22,13 @@ export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'replie
 
 export type AndroidOemRomFamily = 'hyperos' | 'coloros' | 'originos' | 'harmonyos' | 'other'
 export type DeviceRingerMode = 'normal' | 'vibrate' | 'silent'
+export type AndroidFcmStatus =
+  | 'registered'
+  | 'degraded_no_gms'
+  | 'degraded_not_configured'
+  | 'token_fetch_failed'
+  | 'upload_failed'
+  | 'unpaired'
 
 export interface NativeNotificationSettings {
   backgroundSyncEnabled: boolean
@@ -48,6 +55,11 @@ export interface NativeNotificationSettings {
   lastErrorAtMs?: number
   wakeupChannelMode?: 'fcm' | 'local_live'
   bgPingIntervalSec?: number
+  fcmStatus?: AndroidFcmStatus
+  fcmLastError?: string
+  fcmLastRegisteredAtMs?: number
+  fcmLastWakeAtMs?: number
+  fcmLastWakeOutcome?: string
 }
 
 export interface NativeNotificationSettingsPatch {

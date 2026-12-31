@@ -543,6 +543,71 @@ class PowerModeAndLanBypassTest {
     }
 
     @Test
+    fun watchdogBreaksAndroid12BackgroundFgsDeadlockAndFallsBackToL0BurstReconcile() {
+        val scheduler = FakeScheduler()
+        val stateFile = tempFile("power-mode-deadlock.json")
+
+        val ctl = PowerModeController(
+            stateFile = stateFile,
+            scheduleDelayed = scheduler::schedule,
+            isChargingProvider = { false },
+            isBackgroundSyncEnabledProvider = { true },
+            hasHealthyWakeupChannelProvider = { false }, // No FCM configured
+        )
+
+        // 1. Enter background -> L1_LOW_POWER_LIVE -> FGS unavailable degrades to L0
+        ctl.onBackground()
+        assertTrue(scheduler.runLatestActive())
+        assertEquals(PowerTier.L1_LOW_POWER_LIVE, ctl.getTier())
+        assertTrue(ctl.shouldKeepForegroundServiceInBackground())
+
+        ctl.onForegroundServiceUnavailable()
+        assertEquals(PowerTier.L0_DEEP_SLEEP, ctl.getTier())
+        // Critical regression guard: L0 degradation MUST override !hasHealthyWakeupChannel
+        assertFalse(ctl.shouldKeepForegroundServiceInBackground())
+
+        // 2. Even if shouldKeepFgs was true (e.g. REALTIME or race), Watchdog degrades & runs L0 burst immediately when startFgs fails
+        val burstRuns = AtomicInteger(0)
+        val fgsFailedCallbacks = AtomicInteger(0)
+        val outcome = NotificationWatchdogWorker.executeWatchdogDecision(
+            shouldKeepFgs = true,
+            isServiceRunning = false,
+            ensureNetworkReady = {},
+            startFgs = { false }, // Simulates ForegroundServiceStartNotAllowedException
+            onFgsStartFailed = { fgsFailedCallbacks.incrementAndGet() },
+            runL0BurstReconcile = {
+                burstRuns.incrementAndGet()
+                true
+            },
+        )
+        assertEquals(
+            NotificationWatchdogWorker.Companion.WatchdogExecutionOutcome.DEGRADED_FGS_START_FAILED_BURST_OK,
+            outcome,
+        )
+        assertEquals(1, fgsFailedCallbacks.get())
+        assertEquals(1, burstRuns.get())
+
+        // 3. When FGS start succeeds, no burst reconcile is needed
+        val okOutcome = NotificationWatchdogWorker.executeWatchdogDecision(
+            shouldKeepFgs = true,
+            isServiceRunning = false,
+            ensureNetworkReady = {},
+            startFgs = { true },
+            onFgsStartFailed = { fgsFailedCallbacks.incrementAndGet() },
+            runL0BurstReconcile = {
+                burstRuns.incrementAndGet()
+                true
+            },
+        )
+        assertEquals(
+            NotificationWatchdogWorker.Companion.WatchdogExecutionOutcome.STARTED_FGS,
+            okOutcome,
+        )
+        assertEquals(1, fgsFailedCallbacks.get())
+        assertEquals(1, burstRuns.get())
+    }
+
+    @Test
     fun cellularSkipsLanCandidatesPersistedEndpointPrioritizesSameNetworkAndLanTimeoutIs500ms() {
         assertEquals(500L, NetworkAddressClassifier.LAN_PROBE_TIMEOUT_MS)
 

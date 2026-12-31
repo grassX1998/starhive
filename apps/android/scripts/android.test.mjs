@@ -502,7 +502,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       join(repoRoot, 'scripts/build-desktop-bundle.mjs'),
       'utf8',
     )
-    expect(bundleBuildScript).toContain("DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.198.3'")
+    expect(bundleBuildScript).toContain("DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.206.4'")
 
     const watchdogKt = readFileSync(join(kotlinDir, 'NotificationWatchdogWorker.kt'), 'utf8')
     expect(watchdogKt).toContain('UNIQUE_WORK_NAME = "starhive_notification_watchdog"')
@@ -918,7 +918,8 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const mainKt = readFileSync(join(kotlinDir, 'MainActivity.kt'), 'utf8')
     expect(mainKt).toContain('StarhiveApplication.from(this)')
     expect(mainKt).toContain('tsnetController.rebind(onComplete = finishResume)')
-    expect(mainKt).toContain('proxyServer.cancelActiveWebSockets()')
+    expect(mainKt).toContain('proxyServer.closeActiveWebSocketsGracefully(')
+    expect(mainKt).toContain('app.fcmPushRegistrar.syncRegistrationAsync(app)')
     expect(mainKt).toContain('app.ensureNetworkReadyPreferringLan()')
     expect(mainKt).toContain('WebViewBackgroundFreezeController(')
     expect(mainKt).toContain('__starhiveAndroidOnBackground')

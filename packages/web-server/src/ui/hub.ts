@@ -29,11 +29,13 @@ import { dispatchUiRequest, shouldPushBotsSnapshot } from './dispatch.js'
 import { UiSubscriptionManager } from './subscriptions.js'
 import { UiTerminalManager } from './terminals.js'
 import {
+  DEFAULT_ACTIVE_FG_STALE_MS,
   WS_OPEN,
   asProtocolError,
   capabilityForOp,
   chatKey,
   execTruncationKey,
+  isActiveForegroundDeviceConnection,
   isReadOnlyUiConnection,
   rawDataToBytes,
   type MeshUiHubOptions,
@@ -62,6 +64,8 @@ export class MeshUiHub {
     defaultEngine: import('@starhive/protocol').EngineName | null,
   ) => Promise<BotDefinition>
   private readonly maxBufferedBytes: () => number
+  private readonly activeFgStaleMs: number
+  private readonly now: () => number
   private readonly onActivityChange?: (activeClients: number) => void
   private readonly logger: WebLogger
   private readonly connections = new Set<UiConnection>()
@@ -82,6 +86,8 @@ export class MeshUiHub {
       this.setBotDefaultEngine = options.setBotDefaultEngine
     }
     this.maxBufferedBytes = options.maxBufferedBytes ?? (() => MAX_WS_BUFFERED_BYTES)
+    this.activeFgStaleMs = options.activeFgStaleMs ?? DEFAULT_ACTIVE_FG_STALE_MS
+    this.now = options.now ?? (() => Date.now())
     this.onActivityChange = options.onActivityChange
     this.logger = options.logger
     this.terminals = new UiTerminalManager({
@@ -114,23 +120,21 @@ export class MeshUiHub {
     return this.connections.size
   }
 
-  /** 判断指定设备当前是否存在活跃的 `/ws/ui` 实时连接（用于 FCM 唤醒抑制，避免重复打扰）。 */
+  /** 判断指定设备当前是否存在活跃的 `mode=fg` `/ws/ui` 前台连接（仅活跃前台连接抑制 FCM 唤醒）。 */
   hasActiveDeviceConnection(deviceId: string): boolean {
+    const nowMs = this.now()
     for (const conn of this.connections) {
-      if (!conn.closed && conn.ws.readyState === WS_OPEN && conn.principal?.kind === 'device' && conn.principal.id === deviceId) {
-        return true
-      }
+      if (conn.principal?.id === deviceId && isActiveForegroundDeviceConnection(conn, nowMs, this.activeFgStaleMs)) return true
     }
     return false
   }
 
-  /** 返回当前持有活跃 `/ws/ui` 连接的设备 ID 集合。 */
+  /** 返回当前持有活跃前台 `/ws/ui` 连接的设备 ID 集合。 */
   listActiveUiDeviceIds(): ReadonlySet<string> {
     const ids = new Set<string>()
+    const nowMs = this.now()
     for (const conn of this.connections) {
-      if (!conn.closed && conn.ws.readyState === WS_OPEN && conn.principal?.kind === 'device') {
-        ids.add(conn.principal.id)
-      }
+      if (isActiveForegroundDeviceConnection(conn, nowMs, this.activeFgStaleMs)) ids.add(conn.principal!.id)
     }
     return ids
   }
@@ -152,6 +156,7 @@ export class MeshUiHub {
       ws,
       closed: false,
       alive: true,
+      lastActivityAtMs: this.now(),
       mode: authContext?.mode ?? 'fg',
       subscribedAll: true,
       features: new Set(features),
@@ -178,18 +183,13 @@ export class MeshUiHub {
     this.connections.add(conn)
     this.onActivityChange?.(this.connections.size)
 
-    ws.on('pong', () => {
-      conn.alive = true
-    })
+    ws.on('pong', () => { conn.alive = true; conn.lastActivityAtMs = this.now() })
     ws.on('message', (data, isBinary) => {
-      if (conn.closed) return
-      if (!this.refreshConnectionAuth(conn)) return
+      if (conn.closed || !this.refreshConnectionAuth(conn)) return
       conn.alive = true
+      conn.lastActivityAtMs = this.now()
       if (isBinary) {
-        if (isReadOnlyUiConnection(conn)) {
-          return
-        }
-        this.terminals.handleBinary(conn, rawDataToBytes(data))
+        if (!isReadOnlyUiConnection(conn)) this.terminals.handleBinary(conn, rawDataToBytes(data))
       } else {
         this.handleText(conn, data.toString())
       }

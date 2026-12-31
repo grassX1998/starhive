@@ -18,14 +18,16 @@ import {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
-import { FcmWakeupSender, isHighPriorityBotEventForWakeup } from '../push/fcmWakeupSender.js'
+import {
+  FcmWakeupSender,
+  isHighPriorityBotEventForWakeup,
+  isHighPriorityChatEventForWakeup,
+  isHighPriorityTaskRemoteStatusForWakeup,
+} from '../push/fcmWakeupSender.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { mergeProxyTargets } from '../workspace/clusterProxyTargets.js'
 import { listActiveDevicePushEndpoints } from '../workspace/devicePushEndpoint.js'
-import type {
-  BrokerDirectReleaseService,
-  PeerAutoUpdateTransport,
-} from '../releases/index.js'
+import type { BrokerDirectReleaseService, PeerAutoUpdateTransport } from '../releases/index.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
 import { WORKSPACE_TAILNET_POLICY_KEY, type WorkspaceTailnetPolicyRecord } from '../tailnet/index.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
@@ -173,20 +175,18 @@ export class LocalWebService implements WebConfigController {
         routerRef?.clearPeerExecs(deviceId)
         uiHubRef?.peerDisconnected(deviceId, gen)
       },
-      onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
-        uiHubRef?.execOutput(deviceId, body),
-      onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => {
-        routerRef?.markExecExited(deviceId, body.execId)
-        uiHubRef?.execExit(deviceId, body)
+      onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) => uiHubRef?.execOutput(deviceId, body),
+      onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => { routerRef?.markExecExited(deviceId, body.execId); uiHubRef?.execExit(deviceId, body) },
+      onFsChanged: (deviceId: string, body: Parameters<MeshUiHub['fsChanged']>[1]) => uiHubRef?.fsChanged(deviceId, body),
+      onChatEvent: (deviceId: string, body: Parameters<MeshUiHub['chatEvent']>[1]) => {
+        uiHubRef?.chatEvent(deviceId, body)
+        if (isHighPriorityChatEventForWakeup(body.event)) void this.fcmWakeupSender?.notifyHighPriorityAttention()
       },
-      onFsChanged: (deviceId: string, body: Parameters<MeshUiHub['fsChanged']>[1]) =>
-        uiHubRef?.fsChanged(deviceId, body),
-      onChatEvent: (deviceId: string, body: Parameters<MeshUiHub['chatEvent']>[1]) =>
-        uiHubRef?.chatEvent(deviceId, body),
-      onTaskSetupProgress: (deviceId: string, body: Parameters<MeshUiHub['taskSetupProgress']>[1]) =>
-        uiHubRef?.taskSetupProgress(deviceId, body),
-      onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) =>
-        uiHubRef?.taskRemoteStatus(deviceId, body),
+      onTaskSetupProgress: (deviceId: string, body: Parameters<MeshUiHub['taskSetupProgress']>[1]) => uiHubRef?.taskSetupProgress(deviceId, body),
+      onTaskRemoteStatus: (deviceId: string, body: Parameters<MeshUiHub['taskRemoteStatus']>[1]) => {
+        uiHubRef?.taskRemoteStatus(deviceId, body)
+        if (isHighPriorityTaskRemoteStatusForWakeup(body.status)) void this.fcmWakeupSender?.notifyHighPriorityAttention()
+      },
       onBotEvent: (deviceId: string, body: Parameters<MeshUiHub['botEvent']>[1]) => {
         uiHubRef?.botEvent(deviceId, body)
         if (isHighPriorityBotEventForWakeup(body.event)) void this.fcmWakeupSender?.notifyHighPriorityAttention()
@@ -446,11 +446,9 @@ export class LocalWebService implements WebConfigController {
 
   async close(): Promise<void> {
     this.closing = true
-    this.engineRuntime?.close()
-    this.unsubscribeReleaseSync?.()
+    this.fcmWakeupSender?.close(); this.engineRuntime?.close(); this.unsubscribeReleaseSync?.()
     await this.enqueueOp(() => this.stopServer())
-    this.uiHub.close()
-    this.pool.close()
+    this.uiHub.close(); this.pool.close()
     await this.router.close()
   }
 

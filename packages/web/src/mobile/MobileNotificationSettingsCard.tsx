@@ -10,6 +10,8 @@ import type {
 } from '../lib/clientBridge'
 import { Button, StatusDot } from '../ui'
 import {
+  formatFcmStatusSummary,
+  formatFcmWakeSummary,
   formatOemGuidance,
   formatPowerTierLabel,
   formatSyncTimeLabel,
@@ -173,6 +175,7 @@ export function MobileNotificationSettingsCard(
   const repliesEnabled = settings.repliesEnabled ?? true
   const shellOutdated = isAndroidNotificationShellOutdated(bridge, settings, loading)
   const urgentDiag = formatUrgentChannelSummary(settings)
+  const fcmDiag = formatFcmStatusSummary(settings)
   const oemGuidance = formatOemGuidance(settings)
 
   const statusTone = loading
@@ -453,6 +456,24 @@ export function MobileNotificationSettingsCard(
                   后台连接：{formatWsStateLabel(settings)}
                   {settings.bgPingIntervalSec ? ` · ${settings.bgPingIntervalSec}s 心跳` : ''}
                   {settings.wakeupChannelMode === 'fcm' ? ' · FCM 云唤醒' : ' · 本地防失联长连'}
+                </div>
+                <div
+                  data-testid="diag-fcm-status"
+                  style={{ color: fcmDiag.warn ? 'var(--warn, #e5a000)' : undefined }}
+                >
+                  云推送（FCM）：{fcmDiag.text}
+                </div>
+                {fcmDiag.guidance ? (
+                  <div
+                    data-testid="diag-fcm-guidance"
+                    className="muted"
+                    style={{ fontSize: 11, lineHeight: 1.45 }}
+                  >
+                    {fcmDiag.guidance}
+                  </div>
+                ) : null}
+                <div data-testid="diag-fcm-wake">
+                  最近云唤醒：{formatFcmWakeSummary(settings)}
                 </div>
                 <div data-testid="diag-last-sync">
                   最近同步：{formatSyncTimeLabel(settings.lastSyncAtMs)}

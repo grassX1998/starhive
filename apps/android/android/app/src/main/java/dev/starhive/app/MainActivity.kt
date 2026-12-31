@@ -354,6 +354,7 @@ class MainActivity : AppCompatActivity() {
         pairingClient = PairingClient(vault, tsnetController) {
             runOnUiThread {
                 ensureNotificationPermissionAndSync()
+                app.fcmPushRegistrar.syncRegistrationAsync(app)
                 if (::webView.isInitialized) webView.reload()
             }
         }
@@ -665,7 +666,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onDisconnectWebSockets = {
-                if (::proxyServer.isInitialized) proxyServer.cancelActiveWebSockets()
+                if (::proxyServer.isInitialized) proxyServer.closeActiveWebSocketsGracefully("app_backgrounded")
             },
             onFreezeWebView = {
                 if (!isFinishing && !isDestroyed && ::webView.isInitialized) {

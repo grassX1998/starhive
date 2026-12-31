@@ -151,26 +151,51 @@ describe('/api/devices/self/push-token & MeshUiHub active device tracking', () =
     uiHub.close()
   })
 
-  it('tracks active device UI WebSocket connections accurately', () => {
+  it('tracks active foreground device UI WebSocket connections and ignores bg/stale/zombie sockets', () => {
+    let nowMs = 1_700_000_000_000
     const uiHub = new MeshUiHub({
       router: dummyRouter,
       pingIntervalMs: 0,
+      activeFgStaleMs: 60_000,
+      now: () => nowMs,
       logger: { info: () => {}, warn: () => {}, error: () => {} },
     })
-    const listeners = new Map<string, (...args: unknown[]) => void>()
-    const fakeWs = {
-      readyState: 1,
-      bufferedAmount: 0,
-      on: (evt: string, fn: (...args: unknown[]) => void) => listeners.set(evt, fn),
-      send: () => {},
-      close: () => {
-        fakeWs.readyState = 3
-        listeners.get('close')?.()
-      },
-      terminate: () => {},
-      ping: () => {},
+    const makeFakeWs = () => {
+      const listeners = new Map<string, (...args: unknown[]) => void>()
+      const ws = {
+        readyState: 1,
+        bufferedAmount: 0,
+        on: (evt: string, fn: (...args: unknown[]) => void) => listeners.set(evt, fn),
+        send: () => {},
+        close: () => {
+          ws.readyState = 3
+          listeners.get('close')?.()
+        },
+        terminate: () => {},
+        ping: () => {},
+        emit: (evt: string, ...args: unknown[]) => listeners.get(evt)?.(...args),
+      }
+      return ws
     }
-    uiHub.attach(fakeWs as never, ['bot.v1'], {
+
+    // 1. mode=bg connection must NOT suppress FCM wakeup
+    const bgWs = makeFakeWs()
+    uiHub.attach(bgWs as never, ['bot.v1'], {
+      mode: 'bg',
+      principal: {
+        kind: 'device',
+        id: 'dev_bg_only',
+        role: 'member',
+        authMethod: 'device-challenge',
+      },
+    })
+    expect(uiHub.hasActiveDeviceConnection('dev_bg_only')).toBe(false)
+    expect(uiHub.listActiveUiDeviceIds().has('dev_bg_only')).toBe(false)
+
+    // 2. Fresh mode=fg connection suppresses FCM wakeup
+    const fgWs = makeFakeWs()
+    uiHub.attach(fgWs as never, ['bot.v1'], {
+      mode: 'fg',
       principal: {
         kind: 'device',
         id: 'dev_mobile_9',
@@ -182,7 +207,17 @@ describe('/api/devices/self/push-token & MeshUiHub active device tracking', () =
     expect(uiHub.hasActiveDeviceConnection('dev_other')).toBe(false)
     expect(uiHub.listActiveUiDeviceIds().has('dev_mobile_9')).toBe(true)
 
-    fakeWs.close()
+    // 3. Stale fg connection (> activeFgStaleMs without message/pong) stops suppressing FCM
+    nowMs += 61_000
+    expect(uiHub.hasActiveDeviceConnection('dev_mobile_9')).toBe(false)
+    expect(uiHub.listActiveUiDeviceIds().has('dev_mobile_9')).toBe(false)
+
+    // 4. Pong refreshes activity timestamp and restores suppression
+    fgWs.emit('pong')
+    expect(uiHub.hasActiveDeviceConnection('dev_mobile_9')).toBe(true)
+
+    // 5. Closing socket clears suppression
+    fgWs.close()
     expect(uiHub.hasActiveDeviceConnection('dev_mobile_9')).toBe(false)
     uiHub.close()
   })

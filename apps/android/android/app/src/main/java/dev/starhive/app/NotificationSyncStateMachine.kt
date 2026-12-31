@@ -60,6 +60,13 @@ internal open class NotificationSyncStateMachine(
     var baselineCompleted: Boolean = false
         private set
 
+    /**
+     * True once both Bot summaries/boards AND initial device `chat.list` reconciliation
+     * (when `subscribeDevicesOnOpen == true`) have completed or timed out.
+     */
+    val fullReconcileCompleted: Boolean
+        get() = baselineCompleted && !isWaitingForInitialDeviceChats()
+
     fun snapshotOfflineBotIds(): Set<String> = HashSet(offlineBotIds)
 
     fun onSocketOpened() {

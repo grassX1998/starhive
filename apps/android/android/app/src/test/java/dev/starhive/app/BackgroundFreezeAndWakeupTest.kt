@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
  */
 class BackgroundFreezeAndWakeupTest {
     @Test
-    fun webViewFreezeDecouplesFiveSecondFreezeAndNinetySecondWsDisconnect() {
+    fun webViewFreezeAlignsFiveSecondFreezeWithGracefulWsDisconnect() {
         var bgNotifyCount = 0
         var fgNotifyCount = 0
         val events = ArrayList<String>()
@@ -69,40 +69,37 @@ class BackgroundFreezeAndWakeupTest {
             item.task.run()
         }
 
-        // 1. Quick background -> foreground (< 5s): cancels both 5s freeze & 90s WS timers
+        // 1. Quick background -> foreground (< 5s): cancels 5s freeze+disconnect timer
         controller.onBackground()
         assertEquals(1, bgNotifyCount)
-        assertEquals(listOf(5_000L, 90_000L), scheduled.filter { !it.cancelled }.map { it.delayMs })
+        assertEquals(listOf(5_000L), scheduled.filter { !it.cancelled }.map { it.delayMs })
         assertTrue(controller.hasPendingFreeze)
-        assertTrue(controller.hasPendingWsDisconnect)
         assertFalse(controller.isFrozen)
         assertFalse(controller.isWebSocketsDisconnected)
         assertEquals(0, disconnectCount)
         assertEquals(0, freezeCount)
 
         controller.onForeground()
-        assertEquals(2, cancelledCount)
+        assertEquals(1, cancelledCount)
         assertEquals(1, fgNotifyCount)
         assertFalse(controller.hasPendingFreeze)
-        assertFalse(controller.hasPendingWsDisconnect)
         assertFalse(controller.isFrozen)
         assertFalse(controller.consumeWebSocketsDisconnected())
         assertEquals(0, disconnectCount)
         assertEquals(0, freezeCount)
         assertEquals(0, unfreezeCount)
 
-        // 2. Stay in background past 5s but < 90s: freezes WebView ONLY, keeps WS alive!
+        // 2. Stay in background past 5s: freezes WebView AND closes fg WS in lockstep
         controller.onBackground()
         assertEquals(2, bgNotifyCount)
         runActiveWithDelay(5_000L)
         assertTrue(controller.isFrozen)
         assertFalse(controller.hasPendingFreeze)
-        assertTrue(controller.hasPendingWsDisconnect)
-        assertFalse(controller.isWebSocketsDisconnected)
+        assertTrue(controller.isWebSocketsDisconnected)
         assertEquals(1, freezeCount)
-        assertEquals(0, disconnectCount)
+        assertEquals(1, disconnectCount)
 
-        // Routine UI_HIDDEN & RUNNING_LOW trim do NOT tear down WS prematurely
+        // Routine UI_HIDDEN & RUNNING_LOW trim notify frontend & close idle connections without double-disconnecting WS
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_MODERATE)
         assertTrue(trimLevels.isEmpty())
         assertEquals(0, closeIdleCount)
@@ -111,43 +108,29 @@ class BackgroundFreezeAndWakeupTest {
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_UI_HIDDEN)
         assertEquals(listOf(10, 20), trimLevels)
         assertEquals(2, closeIdleCount)
-        assertEquals(0, disconnectCount)
-        assertTrue(controller.hasPendingWsDisconnect)
-
-        // Returning before 90s unfreezes WebView and cancels 90s WS timer without disconnecting WS
-        controller.onForeground()
-        assertFalse(controller.isFrozen)
-        assertFalse(controller.hasPendingWsDisconnect)
-        assertFalse(controller.consumeWebSocketsDisconnected())
-        assertEquals(1, unfreezeCount)
-        assertEquals(0, disconnectCount)
-        assertEquals(listOf("bg", "fg", "bg", "freeze", "unfreeze", "fg"), events)
-
-        // 3. Stay in background past 90s: disconnects WS after 90s and records flag for onResume
-        controller.onBackground()
-        runActiveWithDelay(5_000L)
-        runActiveWithDelay(90_000L)
-        assertTrue(controller.isFrozen)
-        assertTrue(controller.isWebSocketsDisconnected)
-        assertFalse(controller.hasPendingWsDisconnect)
         assertEquals(1, disconnectCount)
 
+        // Returning unfreezes WebView and reports WS disconnected once
         controller.onForeground()
+        assertFalse(controller.isFrozen)
         assertTrue(controller.consumeWebSocketsDisconnected())
         assertFalse(controller.consumeWebSocketsDisconnected())
+        assertEquals(1, unfreezeCount)
+        assertEquals(listOf("bg", "fg", "bg", "freeze", "ws-disconnect", "unfreeze", "fg"), events)
 
-        // 4. RUNNING_CRITICAL in background disconnects WS ahead of 90s timer
+        // 3. RUNNING_CRITICAL in background disconnects WS ahead of 5s freeze timer without double-disconnecting on 5s expiry
         controller.onBackground()
-        assertTrue(controller.hasPendingWsDisconnect)
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_RUNNING_CRITICAL)
         assertTrue(controller.isWebSocketsDisconnected)
-        assertFalse(controller.hasPendingWsDisconnect)
+        assertEquals(2, disconnectCount)
+        runActiveWithDelay(5_000L)
+        assertTrue(controller.isFrozen)
         assertEquals(2, disconnectCount)
         // Subsequent critical trim is idempotent
         controller.onTrimMemory(WebViewBackgroundFreezeController.LEVEL_BACKGROUND)
         assertEquals(2, disconnectCount)
 
-        // 5. onDestroy cancels any pending freeze & WS disconnect timers
+        // 4. onDestroy cancels any pending freeze timer
         controller.onForeground()
         controller.onBackground()
         val pendingTasks = scheduled.filter { !it.cancelled }.map { it.task }

@@ -1,26 +1,26 @@
 package dev.starhive.app
 
 /**
- * Pure JVM-testable two-stage lifecycle coordinator for background WebView freezing, delayed
- * upstream WebSocket disconnection, and memory trimming.
+ * Pure JVM-testable lifecycle coordinator for background WebView freezing, aligned
+ * upstream foreground WebSocket disconnection, and memory trimming.
  *
  * - On `onBackground()` (`MainActivity.onStop`): immediately notifies the frontend via
- *   `window.__starhiveAndroidOnBackground()`, then schedules two independent timers:
- *   1. 5s grace timer: freezes WebView (`webView.onPause()` + `webView.pauseTimers()`) to save CPU
- *      while keeping the upstream `/ws/ui` socket warm for instant return.
- *   2. 90s grace timer: disconnects upstream `/ws/ui` sockets (`onDisconnectWebSockets()`) once the
- *      user has stayed away long enough.
- * - On `onForeground()` (`MainActivity.onStart`): cancels both pending timers, restores
+ *   `window.__starhiveAndroidOnBackground()`, then schedules a 5s grace timer:
+ *   - On 5s expiry: freezes WebView (`webView.onPause()` + `webView.pauseTimers()`) AND
+ *     gracefully closes foreground `/ws/ui` WebSockets (`onDisconnectWebSockets()`) in lockstep,
+ *     eliminating the 5s~90s frozen-WebView blackout where Broker still considered the `mode=fg`
+ *     socket active and suppressed FCM wakeups.
+ * - On `onForeground()` (`MainActivity.onStart`): cancels any pending timers, restores
  *   `webView.resumeTimers()` + `webView.onResume()` if frozen, and notifies the frontend.
  * - On `onTrimMemory(level)`:
  *   - `level >= LEVEL_RUNNING_LOW` (10): notifies the frontend to release inactive resources and
  *     closes idle connections.
  *   - Critical memory pressure while in background (`level >= LEVEL_RUNNING_CRITICAL` excluding
- *     routine `LEVEL_UI_HIDDEN`): disconnects upstream WebSockets immediately ahead of the 90s timer.
+ *     routine `LEVEL_UI_HIDDEN`): disconnects upstream WebSockets immediately ahead of the freeze timer.
  */
 internal class WebViewBackgroundFreezeController(
     private val freezeDelayMs: Long = DEFAULT_FREEZE_DELAY_MS,
-    private val wsDisconnectDelayMs: Long = DEFAULT_WS_DISCONNECT_DELAY_MS,
+    private val wsDisconnectDelayMs: Long = DEFAULT_FREEZE_DELAY_MS,
     private val scheduleDelayed: (delayMs: Long, task: Runnable) -> Runnable,
     private val onNotifyBackground: () -> Unit,
     private val onNotifyForeground: () -> Unit = {},
@@ -89,17 +89,26 @@ internal class WebViewBackgroundFreezeController(
                 if (destroyed || !inBackground || frozen) return@Runnable
                 frozen = true
                 onFreezeWebView()
+                // Close foreground `/ws/ui` synchronously when freezing WebView so Broker
+                // never mistakes a frozen WebView socket for an active foreground UI.
+                if (!wsDisconnected) {
+                    cancelPendingWsDisconnect?.run()
+                    cancelPendingWsDisconnect = null
+                    wsDisconnected = true
+                    onDisconnectWebSockets()
+                }
             }
             cancelPendingFreeze = scheduleDelayed(freezeDelayMs.coerceAtLeast(0L), freezeTask)
         }
-        if (!wsDisconnected && cancelPendingWsDisconnect == null) {
+        val disconnectDelay = wsDisconnectDelayMs.coerceAtLeast(0L)
+        if (!wsDisconnected && cancelPendingWsDisconnect == null && disconnectDelay < freezeDelayMs.coerceAtLeast(0L)) {
             val disconnectTask = Runnable {
                 cancelPendingWsDisconnect = null
                 if (destroyed || !inBackground || wsDisconnected) return@Runnable
                 wsDisconnected = true
                 onDisconnectWebSockets()
             }
-            cancelPendingWsDisconnect = scheduleDelayed(wsDisconnectDelayMs.coerceAtLeast(0L), disconnectTask)
+            cancelPendingWsDisconnect = scheduleDelayed(disconnectDelay, disconnectTask)
         }
     }
 

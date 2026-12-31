@@ -43,10 +43,12 @@ export const DEFAULT_MIN_SHELL_VERSION = '0.40.1'
  * - v0.189.2 修复同版本 Web OTA 锁死 APK 换壳问题并补齐后台轻量 WS `chat.v2` 订阅；
  * - v0.192.0 补齐 `VIBRATE` 权限、迁移 `starhive_urgent_v3` 显式震动/声音高优渠道并清理旧渠道；
  * - v0.198.3 修复后台 `turn_end.replyPreview` / `lastAssistantReply` 回复补发、移除 `DEFAULT_ALL` 冲突、
- *   补齐声音/静音诊断、可重入状态键撤回清理、`chat.list` 重连时序与 `onResume` 权限复检。
+ *   补齐声音/静音诊断、可重入状态键撤回清理、`chat.list` 重连时序与 `onResume` 权限复检；
+ * - v0.206.4 内置 Firebase/GMS FCM 推送配置、修复后台 `/ws/ui` 特性协商、打破 Android 12+ FGS/Watchdog 死锁、
+ *   对齐 5s 退后台冻结与 fg WS 优雅断开、补齐配对/网络就绪 FCM 自动注册与 24h 续期及唤醒失败补偿。
  * 低于此版本的旧 Android 壳检查更新时会自动平滑降级走 APK 整包升级。
  */
-export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.198.3'
+export const DEFAULT_MIN_ANDROID_SHELL_VERSION = '0.206.4'
 export const DESKTOP_BUNDLE_MANIFEST_FILE = 'latest-desktop-bundle.json'
 export const DESKTOP_BUNDLE_SIG_FILE = 'latest-desktop-bundle.json.sig'
 

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import {
   compareSemverStrict,
   type PairingEndpoint,
@@ -325,12 +327,17 @@ export function createZeroHubWebController(
     async setDevicePushToken(deviceId, body) {
       const { endpoint, delta } = applyDevicePushEndpointUpdate(workspace.store, deviceId, body)
       await workspace.syncEngine.broadcastLocalDelta(delta)
+      const tokenHashPrefix = createHash('sha256').update(body.token, 'utf8').digest('hex').slice(0, 8)
+      params.logger?.info(
+        `device push token registered: deviceId=${deviceId} kind=${endpoint.kind} tokenSha256=${tokenHashPrefix}`,
+      )
       return { ok: true, kind: endpoint.kind, updatedAt: endpoint.updatedAt }
     },
 
     async deleteDevicePushToken(deviceId) {
       const { delta } = applyDevicePushEndpointDelete(workspace.store, deviceId)
       await workspace.syncEngine.broadcastLocalDelta(delta)
+      params.logger?.info(`device push token deleted: deviceId=${deviceId}`)
       return { ok: true }
     },
 
