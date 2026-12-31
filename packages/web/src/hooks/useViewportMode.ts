@@ -20,7 +20,7 @@ function computeViewportMode(): ViewportMode {
 
 /**
  * 视口与宿主模式探测 Hook：
- * - Android Capacitor 宿主或宽度 ≤ 767px 自动切入专用移动端壳层（零 Monaco 加载）；
+ * - Android 原生宿主或宽度 ≤ 767px 自动切入专用移动端壳层（零 Monaco 加载）；
  * - macOS / Windows 桌面端与宽屏浏览器保持标准三栏工作台；
  * - 支持 `?viewport=mobile|desktop` 调试强制覆盖。
  */

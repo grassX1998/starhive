@@ -1,45 +1,21 @@
-export type ClientHostKind = 'desktop' | 'android' | 'browser'
+import type {
+  AutoUpdatePolicy,
+  ClientHostKind,
+  ClientVersionInfo,
+  DesktopAttentionNotificationPayload,
+  DesktopNotificationChannel,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
+} from '@starhive/protocol'
 
-export type AutoUpdatePolicy = 'wifi_only' | 'always' | 'manual'
-
-export interface ClientVersionInfo {
-  version?: string
-  shellVersion?: string
-  bundleSource?: 'builtin' | 'bundle'
-}
-
-export interface DesktopUpdateState {
-  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
-  version?: string
-  progress?: number
-  error?: string
-  /** 更新方式：`hot` 为免重装纯 JS 热更新，`shell` 为整包客户端安装更新。 */
-  mode?: 'hot' | 'shell'
-  /** Android 自动预下载策略（默认 `wifi_only`）。 */
-  policy?: AutoUpdatePolicy
-  /** 用户已忽略提示的版本号。 */
-  dismissedVersion?: string
-}
-
-export type DesktopNotificationTarget =
-  | { kind: 'chat'; projectKey: string; chatId: string }
-  | { kind: 'host'; deviceId: string; projectKey?: string }
-  | {
-      kind: 'bot'
-      botId: string
-      reportSeq?: number
-      confirmationId?: string
-      chatId?: string
-    }
-  | { kind: 'workspace-settings' }
-
-export interface DesktopAttentionNotificationPayload {
-  id: string
-  title: string
-  body: string
-  channel?: 'confirmations' | 'decisions' | 'replies'
-  target?: DesktopNotificationTarget
-  badgeCount?: number
+export type {
+  AutoUpdatePolicy,
+  ClientHostKind,
+  ClientVersionInfo,
+  DesktopAttentionNotificationPayload,
+  DesktopNotificationChannel,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
 }
 
 export type AndroidNotificationChannel = 'confirmations' | 'decisions' | 'replies' | 'urgent' | 'bg_sync'

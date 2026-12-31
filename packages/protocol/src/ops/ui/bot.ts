@@ -75,7 +75,7 @@ export interface UiBotEvtDef<Body> {
   readonly body: z.ZodType<Body, z.ZodTypeDef, unknown>
 }
 
-export interface UiBotOps {
+export type UiBotOps = {
   readonly 'bot.rpc': UiBotReqDef<z.infer<typeof uiBotRpcBodySchema>, unknown>
   readonly 'bot.listSummaries': UiBotReqDef<Record<string, never>, UiBotListSummariesResponse>
   readonly 'bot.setDefaultEngine': UiBotReqDef<BotSetDefaultEngineBody, BotSetDefaultEngineResponse>

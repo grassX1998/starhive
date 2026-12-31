@@ -80,13 +80,55 @@ describe('attentionBridge & tray badge', () => {
         id: 'host_att:bot:scn-1',
         title: '待确认 · 发布管家',
         body: '1 项待拍板',
-        target: { kind: 'bot', botId: 'scn-1' },
+        channel: 'confirmations',
+        badgeCount: 4,
+        target: {
+          kind: 'bot',
+          botId: 'scn-1',
+          reportSeq: 42,
+          confirmationId: 'conf-42',
+          chatId: 'chat-9',
+        },
       }),
     ).toEqual({
       id: 'host_att:bot:scn-1',
       title: '待确认 · 发布管家',
       body: '1 项待拍板',
-      target: { kind: 'bot', botId: 'scn-1' },
+      channel: 'confirmations',
+      badgeCount: 4,
+      target: {
+        kind: 'bot',
+        botId: 'scn-1',
+        reportSeq: 42,
+        confirmationId: 'conf-42',
+        chatId: 'chat-9',
+      },
+    })
+
+    // 非法 channel / 非正整数 reportSeq / 空 confirmationId 应被清洗丢弃，但保留合法字段
+    expect(
+      sanitizeNotificationPayload({
+        id: 'host_att:bot:scn-2',
+        title: '待确认 · 过滤脏值',
+        body: '详情',
+        channel: 'invalid-channel',
+        target: {
+          kind: 'bot',
+          botId: 'scn-2',
+          reportSeq: 0,
+          confirmationId: '',
+          chatId: 'chat-10',
+        },
+      }),
+    ).toEqual({
+      id: 'host_att:bot:scn-2',
+      title: '待确认 · 过滤脏值',
+      body: '详情',
+      target: {
+        kind: 'bot',
+        botId: 'scn-2',
+        chatId: 'chat-10',
+      },
     })
 
     expect(
@@ -174,6 +216,42 @@ describe('attentionBridge & tray badge', () => {
     expect(blurredRes).toEqual({ notified: true, badgeCount: 3 })
     expect(showNativeNotification).toHaveBeenCalledTimes(1)
     expect(onNotificationClick).toHaveBeenCalledWith({ kind: 'chat', projectKey: 'd1::/repo', chatId: 'c1' })
+
+    // Bot 通知点击时完整透传 reportSeq / confirmationId / chatId 精准定位字段
+    onNotificationClick.mockClear()
+    const botRes = dispatchDesktopAttentionNotification(
+      {
+        platform: 'darwin',
+        setDockBadge: vi.fn(),
+        updateTray,
+        isWindowFocused: () => false,
+        isNotificationSupported: () => true,
+        showNativeNotification,
+        onNotificationClick,
+      },
+      {
+        id: 'confirm:scn-1:task-1:12',
+        title: '待确认 · 发布管家',
+        body: '需要拍板',
+        channel: 'confirmations',
+        badgeCount: 1,
+        target: {
+          kind: 'bot',
+          botId: 'scn-1',
+          reportSeq: 12,
+          confirmationId: 'conf-12',
+          chatId: 'task-1',
+        },
+      },
+    )
+    expect(botRes).toEqual({ notified: true, badgeCount: 1 })
+    expect(onNotificationClick).toHaveBeenCalledWith({
+      kind: 'bot',
+      botId: 'scn-1',
+      reportSeq: 12,
+      confirmationId: 'conf-12',
+      chatId: 'task-1',
+    })
   })
 
   it('shouldHideWindowOnClose 支持 macOS 与 Windows 最小化到托盘，windowBounds 持久化并过滤离屏坐标', () => {

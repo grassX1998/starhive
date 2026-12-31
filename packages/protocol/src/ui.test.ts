@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import {
   isUiOpFrom,
   parseUiFrame,
   parseUiResponse,
+  type DesktopAttentionNotificationPayload,
+  type DesktopNotificationTarget,
+  type DesktopUpdateState,
+  type GatewayInfoResponse,
+  type GatewayTailnetInfo,
+  type GatewayTlsInfo,
+  type GatewayWorkspaceInfo,
+  type GitWorktreeInfo,
   type UiEvtOp,
+  type UiReqBody,
   type UiReqOp,
 } from './index.js'
 
@@ -296,6 +305,40 @@ describe('ui 帧信封', () => {
     })
     expect(parseUiFrame(text).ok).toBe(true)
     expect(parseUiResponse('term.open', text).ok).toBe(true)
+  })
+
+  it('withDeviceId / withDeviceIdChat 保留精确请求体类型且统一导出共享契约', () => {
+    expectTypeOf<UiReqBody<'fs.watch'>>().toEqualTypeOf<{ deviceId: string; path: string }>()
+    expectTypeOf<UiReqBody<'fs.unwatch'>>().toEqualTypeOf<{ deviceId: string; watchId: string }>()
+    expectTypeOf<UiReqBody<'chat.subscribe'>>().toEqualTypeOf<{
+      deviceId: string
+      chatId: string
+      fromSeq: number
+      subscriptionId?: string | undefined
+    }>()
+    expectTypeOf<UiReqBody<'git.branchRename'>>().toEqualTypeOf<{
+      deviceId: string
+      root: string
+      oldBranch: string
+      newBranch: string
+    }>()
+    expectTypeOf<Extract<DesktopNotificationTarget, { kind: 'bot' }>>().toMatchTypeOf<{
+      kind: 'bot'
+      botId: string
+      reportSeq?: number
+      confirmationId?: string
+      chatId?: string
+    }>()
+    expectTypeOf<DesktopAttentionNotificationPayload['channel']>().toEqualTypeOf<
+      'confirmations' | 'decisions' | 'replies' | undefined
+    >()
+    expectTypeOf<DesktopUpdateState['status']>().toEqualTypeOf<
+      'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
+    >()
+    expectTypeOf<GatewayInfoResponse['tls']>().toEqualTypeOf<GatewayTlsInfo | undefined>()
+    expectTypeOf<GatewayInfoResponse['tailnet']>().toEqualTypeOf<GatewayTailnetInfo | undefined>()
+    expectTypeOf<GatewayInfoResponse['workspace']>().toEqualTypeOf<GatewayWorkspaceInfo | undefined>()
+    expectTypeOf<GitWorktreeInfo['path']>().toEqualTypeOf<string>()
   })
 })
 

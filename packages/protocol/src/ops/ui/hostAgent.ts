@@ -43,7 +43,7 @@ type UiEvtDef<Body> = {
   readonly body: z.ZodType<Body, z.ZodTypeDef, unknown>
 }
 
-export interface UiHostAgentOps {
+export type UiHostAgentOps = {
   readonly 'hostAgent.memory.inspect': UiReqDef<
     z.infer<typeof uiHostAgentMemoryInspectBodySchema>,
     HostAgentMemoryInspectResponse

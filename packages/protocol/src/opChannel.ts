@@ -164,7 +164,7 @@ export function toForwardCompatibleSchema(schema: z.ZodTypeAny): z.ZodTypeAny {
 /** 通道共享的文本帧解析器（broker 与 ui 共用）。 */
 export function parseChannelFrame<TFrame>(
   channelName: string,
-  ops: Record<string, ChannelOpDef>,
+  ops: Readonly<Record<string, ChannelOpDef>>,
   text: string,
 ): ParseResult<TFrame> {
   const raw = parseJson(text)

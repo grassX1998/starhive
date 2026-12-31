@@ -15,7 +15,6 @@ import {
   type BotDefinition,
   type BrokerReqOp,
   type BrokerResBody,
-  type ChatAttachment,
   type DeviceSummary,
   type EngineName,
   type HostAgentSummary,
@@ -62,6 +61,23 @@ function assertUiWriteAllowed(conn: UiConnection, op: string): void {
     throw protocolError('UNAUTHORIZED', `当前节点不是活跃入域成员，无权执行 ${op}`)
   }
 }
+
+/** 由 gateway 本地终结处理、不走通用 `forwardOp` 透传的 UI 请求 op。 */
+type LocalHandledUiOp =
+  | 'devices.subscribe'
+  | 'resume'
+  | 'term.open'
+  | 'term.resize'
+  | 'term.close'
+  | 'fs.watch'
+  | 'fs.unwatch'
+  | 'chat.subscribe'
+  | 'chat.unsubscribe'
+  | 'bot.rpc'
+  | 'bot.listSummaries'
+  | 'bot.setDefaultEngine'
+
+type ForwardedUiRequestFrame = Exclude<UiRequestFrame, { op: LocalHandledUiOp }>
 
 /** 首连/前台探活（`devices.subscribe`）与断线重连（`resume`）后，向已协商 `bot.v1` 的连接补推权威 Bot 列表。 */
 export function shouldPushBotsSnapshot(op: UiRequestFrame['op'], conn: UiConnection): boolean {
@@ -113,38 +129,29 @@ export async function dispatchUiRequest(
     }
     case 'fs.watch': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; path: string }
-      const watchId = await ctx.subscriptions.openWatch(conn, body.deviceId, body.path)
+      const watchId = await ctx.subscriptions.openWatch(conn, frame.body.deviceId, frame.body.path)
       return { watchId }
     }
     case 'fs.unwatch': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; watchId: string }
-      ctx.subscriptions.releaseWatch(conn, watchKey(body.deviceId, body.watchId), true)
+      ctx.subscriptions.releaseWatch(conn, watchKey(frame.body.deviceId, frame.body.watchId), true)
       return {}
     }
     case 'chat.subscribe': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as {
-        deviceId: string
-        chatId: string
-        fromSeq: number
-      }
       if (!conn.features.has('chat.v2')) {
         throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate chat.v2 for chat.subscribe')
       }
-      const subscribed = await ctx.subscriptions.subscribeChat(
+      return ctx.subscriptions.subscribeChat(
         conn,
-        body.deviceId,
-        body.chatId,
-        body.fromSeq,
+        frame.body.deviceId,
+        frame.body.chatId,
+        frame.body.fromSeq,
       )
-      return subscribed as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
       assertUiWriteAllowed(conn, frame.op)
-      const body = frame.body as unknown as { deviceId: string; chatId: string }
-      ctx.subscriptions.unsubscribeChat(conn, body.deviceId, body.chatId)
+      ctx.subscriptions.unsubscribeChat(conn, frame.body.deviceId, frame.body.chatId)
       return {}
     }
     case 'bot.rpc': {
@@ -352,17 +359,17 @@ async function handleResume(
     ...(wantsChats ? { chats } : {}),
     ...(wantsChats && failedChats.length > 0 ? { failedChats } : {}),
   }
-  return response as unknown as UiResBody<'resume'>
+  return response
 }
 
 function assertForwardedOpFeatures(
   ctx: UiDispatchContext,
   conn: UiConnection,
-  op: UiRequestFrame['op'],
-  deviceId: string,
-  body: Record<string, unknown>,
+  frame: ForwardedUiRequestFrame,
 ): void {
-  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in body)) {
+  const { op } = frame
+  const { deviceId } = frame.body
+  if (isChatV3OnlyOp(op) || (op === 'chat.list' && 'includeArchived' in frame.body)) {
     if (!conn.features.has('chat.v3')) {
       throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate chat.v3 for ${op}`)
     }
@@ -373,7 +380,7 @@ function assertForwardedOpFeatures(
       )
     }
   }
-  if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(body))) {
+  if (isTasksV1OnlyOp(op) || (op === 'git.diffBase' && isTasksV1DiffBaseBody(frame.body))) {
     if (!hasTasksV1(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', `UI did not negotiate tasks.v1 for ${op}`)
     }
@@ -415,8 +422,8 @@ function assertForwardedOpFeatures(
     }
   }
   if (
-    (op === 'chat.create' || op === 'task.create') &&
-    (body as { engine?: string }).engine === 'agy'
+    (frame.op === 'chat.create' || frame.op === 'task.create') &&
+    frame.body.engine === 'agy'
   ) {
     if (!hasEnginesV2(conn.features)) {
       throw protocolError('PROTOCOL_UNSUPPORTED', 'UI did not negotiate engines.v2')
@@ -428,66 +435,63 @@ function assertForwardedOpFeatures(
       )
     }
   }
-  if (
-    op === 'chat.send' &&
-    (hasImageAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
-      hasImageAttachment(
-        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
-      )) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support image attachments (broker too old)`,
-    )
+  if (frame.op === 'chat.send') {
+    const attachments =
+      'input' in frame.body
+        ? 'attachments' in frame.body.input
+          ? frame.body.input.attachments
+          : undefined
+        : frame.body.attachments
+    if (
+      hasImageAttachment(attachments) &&
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'chat.images.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support image attachments (broker too old)`,
+      )
+    }
+    if (
+      hasGenericAttachment(attachments) &&
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support file attachments (broker too old)`,
+      )
+    }
   }
-  if (
-    op === 'task.create' &&
-    hasImageAttachment(
-      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
-    ) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.images.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support image attachments (broker too old)`,
-    )
-  }
-  if (
-    op === 'chat.send' &&
-    (hasGenericAttachment((body as { attachments?: ChatAttachment[] }).attachments) ||
-      hasGenericAttachment(
-        (body as { input?: { attachments?: ChatAttachment[] } }).input?.attachments,
-      )) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support file attachments (broker too old)`,
-    )
-  }
-  if (
-    op === 'task.create' &&
-    hasGenericAttachment(
-      (body as { initialInput?: { attachments?: ChatAttachment[] } }).initialInput?.attachments,
-    ) &&
-    ctx.router.isOnline(deviceId) &&
-    !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
-  ) {
-    throw protocolError(
-      'UNSUPPORTED_BY_DEVICE',
-      `device ${deviceId} does not support file attachments (broker too old)`,
-    )
+  if (frame.op === 'task.create') {
+    const attachments = frame.body.initialInput?.attachments
+    if (
+      hasImageAttachment(attachments) &&
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'chat.images.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support image attachments (broker too old)`,
+      )
+    }
+    if (
+      hasGenericAttachment(attachments) &&
+      ctx.router.isOnline(deviceId) &&
+      !ctx.router.hasFeature(deviceId, 'chat.attachments.v1')
+    ) {
+      throw protocolError(
+        'UNSUPPORTED_BY_DEVICE',
+        `device ${deviceId} does not support file attachments (broker too old)`,
+      )
+    }
   }
 }
 
 async function handleForwardedOp(
   ctx: UiDispatchContext,
   conn: UiConnection,
-  frame: UiRequestFrame,
+  frame: ForwardedUiRequestFrame,
 ): Promise<UiResBody<typeof frame.op>> {
   assertUiWriteAllowed(conn, frame.op)
   if (frame.op.startsWith('hostAgent.') && !frame.op.startsWith('hostAgent.memory.')) {
@@ -499,13 +503,10 @@ async function handleForwardedOp(
   if (capabilityForOp(frame.op) === undefined) {
     throw protocolError('BAD_REQUEST', `ui op ${frame.op} is not implemented yet`)
   }
-  const { deviceId, ...body } = frame.body as unknown as {
-    deviceId: string
-    [field: string]: unknown
-  }
-  assertForwardedOpFeatures(ctx, conn, frame.op, deviceId, body)
+  const { deviceId, ...body } = frame.body
+  assertForwardedOpFeatures(ctx, conn, frame)
 
-  const result = await ctx.forwardOp(conn, deviceId, frame.op as BrokerReqOp, body)
+  const result = await ctx.forwardOp(conn, deviceId, frame.op, body)
   if (
     frame.op === 'chat.create' ||
     frame.op === 'chat.close' ||
