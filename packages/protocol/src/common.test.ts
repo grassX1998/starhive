@@ -229,7 +229,7 @@ describe('metricsSchema 与跨平台扩展字段兼容', () => {
     ).toBe(false)
   })
 
-  it('HostAgentDeviceOverview 可选透出 tailnet 与 metrics', () => {
+  it('HostAgentDeviceOverview 可选透出 tailnet、metrics 与 terminalReady，并保持 hello/heartbeat 向后兼容', () => {
     const overview = {
       deviceId: 'dev-1',
       hostname: 'node-1',
@@ -240,10 +240,37 @@ describe('metricsSchema 与跨平台扩展字段兼容', () => {
       metrics: { ...baseMetrics, cpuPercent: 12.3, cpuCores: 4 },
       supportsRemoteHost: true,
       canDispatch: true,
+      terminalReady: false,
       managedProjectsCount: 2,
       activeTasksCount: 1,
       blockedDecisionsCount: 0,
     }
     expect(hostAgentDeviceOverviewSchema.safeParse(overview).success).toBe(true)
+    const { terminalReady: _omit, ...legacyOverview } = overview
+    expect(hostAgentDeviceOverviewSchema.safeParse(legacyOverview).success).toBe(true)
+    expect(helloBodySchema.safeParse({ ...helloV1, terminalReady: true }).success).toBe(true)
+    expect(helloBodySchema.safeParse({ ...helloV1, terminalReady: 'yes' }).success).toBe(false)
+    expect(
+      parseBrokerFrame(
+        JSON.stringify({ t: 'req', id: 2, op: 'heartbeat', body: { metrics: baseMetrics, terminalReady: false } }),
+      ).ok,
+    ).toBe(true)
+    expect(
+      parseBrokerFrame(
+        JSON.stringify({ t: 'evt', op: 'metrics.update', body: { metrics: baseMetrics, terminalReady: true } }),
+      ).ok,
+    ).toBe(true)
+    expect(
+      deviceSummarySchema.safeParse({
+        deviceId: 'dev-1',
+        hostname: 'win-box',
+        os: 'win32',
+        arch: 'x64',
+        version: '0.203.0',
+        status: 'online',
+        lastSeenAt: null,
+        terminalReady: false,
+      }).success,
+    ).toBe(true)
   })
 })

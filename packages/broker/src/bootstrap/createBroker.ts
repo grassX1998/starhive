@@ -19,6 +19,7 @@ import { gatewayCaPath, isSecureGatewayUrl, loadGatewayCa } from '../tls.js'
 import type { PendingUpdateReceipt } from '../update-receipt.js'
 import type { UpdaterTimeouts } from '../updater.js'
 import { getBrokerVersion } from '../version.js'
+import type { WindowsPtyHostRecoveryController } from '../win/ptyHostRecovery.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 
 export interface CreateBrokerOptions {
@@ -33,6 +34,8 @@ export interface CreateBrokerOptions {
   commands?: TmuxCommands
   /** 托管模式：tmux 命令加 -N，server 由 systemd 管理（run --tmux-managed）。 */
   tmuxManaged?: boolean
+  /** Windows 平台共享 `StarhivePtyHost` 受控恢复器。 */
+  ptyHostRecovery?: WindowsPtyHostRecoveryController
   /** 钉扎的 gateway CA PEM；未提供时读 `<root>/state/gateway-ca.pem`。 */
   ca?: string
   /** 显式 CA 文件路径（优先于 root 下的默认路径）。 */
@@ -176,6 +179,7 @@ export function createBroker(options: CreateBrokerOptions): Broker {
         tmuxSocket: options.tmuxSocket ?? 'starhive2',
         ...(options.root !== undefined ? { root: options.root } : {}),
         ...(options.tmuxManaged !== undefined ? { tmuxManaged: options.tmuxManaged } : {}),
+        ...(options.ptyHostRecovery !== undefined ? { ptyHostRecovery: options.ptyHostRecovery } : {}),
         ...(ca !== null ? { ca } : {}),
         ...(options.toolsEnv !== undefined ? { toolsEnv: options.toolsEnv } : {}),
         ...(options.toolsDetector !== undefined

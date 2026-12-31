@@ -452,6 +452,8 @@ export const deviceSummarySchema = z
     webPort: portSchema.optional(),
     /** mesh.v1：当前入口节点到达该设备的连接方式。 */
     linkMode: peerLinkModeSchema.optional(),
+    /** 可选：节点终端守护服务（Windows StarhivePtyHost / Linux 托管 tmux）就绪态；旧节点或非托管节点省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 

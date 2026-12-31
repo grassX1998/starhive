@@ -68,6 +68,7 @@ export interface ControlPeerDeviceSummary {
   tailnet?: TailnetInfo
   peerPort?: number
   webEnabled?: boolean
+  terminalReady?: boolean
   metrics?: Metrics
 }
 
@@ -103,6 +104,7 @@ export function sanitizeControlPeerDevice(
     ...(tailnet !== undefined ? { tailnet } : {}),
     ...(summary.peerPort !== undefined ? { peerPort: summary.peerPort } : {}),
     ...(summary.webEnabled !== undefined ? { webEnabled: summary.webEnabled } : {}),
+    ...(summary.terminalReady !== undefined ? { terminalReady: summary.terminalReady } : {}),
     ...(summary.metrics !== undefined ? { metrics: summary.metrics } : {}),
   }
 }

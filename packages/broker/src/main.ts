@@ -25,8 +25,9 @@ import { addTrustKeyFile } from './trust.js'
 import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-receipt.js'
 import { applyMemberBundle, exportMemberBundleFromRoot } from './workspace/memberBundle.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
+import { WindowsConPtySessionManager } from './win/conptySessionManager.js'
 import { resolvePtyHostEndpoint, WindowsPtyHostServer } from './win/ptyHost.js'
-import { repairStarhiveWindowsScheduledTasks } from './win/scheduledTaskFix.js'
+import { createWindowsPtyHostRecoveryController, ensureWindowsPtyHostOnStartup } from './win/ptyHostRecovery.js'
 
 export { DEFAULT_ROOT, parseCliArgs, type CliCommand, type CliIo }
 
@@ -549,24 +550,24 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   }
 
   let readySent = false
+  let ptyHostRecovery: ReturnType<typeof createWindowsPtyHostRecoveryController> | undefined
   if (process.platform === 'linux' && command.tmuxManaged === true) repairStarhiveSystemdUserUnits({ logger })
-  else if (process.platform === 'win32') void repairStarhiveWindowsScheduledTasks({ root: command.root, logger })
+  else if (process.platform === 'win32') {
+    ptyHostRecovery = createWindowsPtyHostRecoveryController({ root: command.root, logger })
+    const probeMgr = new WindowsConPtySessionManager({ root: command.root, logger })
+    void ensureWindowsPtyHostOnStartup({ root: command.root, logger, recovery: ptyHostRecovery, checkPtyHostReady: () => probeMgr.hasServer() })
+  }
   const pendingUpdateReceipt = loadPendingUpdateReceipt(command.root)
   const broker = createBroker({
     root: command.root,
     ...(command.tmuxSocket !== undefined ? { tmuxSocket: command.tmuxSocket } : {}),
     ...(command.tmuxManaged !== undefined ? { tmuxManaged: command.tmuxManaged } : {}),
+    ...(ptyHostRecovery !== undefined ? { ptyHostRecovery } : {}),
     ...(command.caFile !== undefined ? { caPath: command.caFile } : {}),
-    ...(command.drainTimeoutMs !== undefined
-      ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } }
-      : {}),
+    ...(command.drainTimeoutMs !== undefined ? { updaterTimeouts: { drainMs: command.drainTimeoutMs } } : {}),
     ...(pendingUpdateReceipt !== null ? { pendingUpdateReceipt } : {}),
     mesh: {
-      peerEnabled: true,
-      webSupported: true,
-      controlSocket: true,
-      autoDetectTailnetProvider: true,
-      releaseAutoCheck: true,
+      peerEnabled: true, webSupported: true, controlSocket: true, autoDetectTailnetProvider: true, releaseAutoCheck: true,
       ...(command.zeroHub === true ? { zeroHub: true } : {}),
       ...(command.peerPort !== undefined ? { peerPort: command.peerPort } : {}),
       ...(command.webDir !== undefined ? { webDir: command.webDir } : {}),

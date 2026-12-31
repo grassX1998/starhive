@@ -17,8 +17,32 @@ import { probeAllLocalEngineAuth, type EngineManager } from '../engines/index.js
 import type { Logger } from '../log.js'
 import { collectMetrics } from '../metrics.js'
 import { detectTailnet } from '../tailnet.js'
+import type { TmuxManager } from '../tmux.js'
 import { detectTools } from '../tools.js'
 import type { PendingUpdateReceipt } from '../update-receipt.js'
+
+/**
+ * 构造终端守护服务就绪态探测函数：
+ * - 仅在依赖独立守护服务的模式（Windows `StarhivePtyHost` 或 Linux/macOS `--tmux-managed`）启用；
+ * - 非托管 POSIX 模式下 tmux 会按需拉起 server，返回 undefined 以避免把无活跃会话误判为未就绪；
+ * - 探测异常时静默降级为 undefined，绝不阻断 hello/heartbeat 或误拦调度。
+ */
+export function createTerminalReadyProbe(
+  tmux: Pick<TmuxManager, 'hasServer'>,
+  enabled: boolean,
+  onResult?: (ready: boolean) => void,
+): (() => Promise<boolean | undefined>) | undefined {
+  if (!enabled) return undefined
+  return async () => {
+    try {
+      const ready = await tmux.hasServer()
+      onResult?.(ready)
+      return ready
+    } catch {
+      return undefined
+    }
+  }
+}
 
 export interface HelloPayloadOptions {
   negotiated: readonly BrokerFeature[]
@@ -32,6 +56,7 @@ export interface HelloPayloadOptions {
   tailnetTimeoutMs: number
   toolsDetector?: () => Promise<DeviceTools>
   tailnetDetector?: () => Promise<TailnetInfo | null>
+  probeTerminalReady?: () => Promise<boolean | undefined>
   engines: EngineManager | null
   pendingUpdateReceipt: PendingUpdateReceipt | null
   peerPort?: number
@@ -75,6 +100,15 @@ export async function collectBrokerHelloBody(
     tailnet = null
   }
 
+  let terminalReady: boolean | undefined
+  if (opts.probeTerminalReady !== undefined) {
+    try {
+      terminalReady = await opts.probeTerminalReady()
+    } catch {
+      terminalReady = undefined
+    }
+  }
+
   return buildBrokerHelloBody(opts.negotiated, {
     protocol: PROTOCOL_VERSION,
     version: opts.version,
@@ -92,6 +126,7 @@ export async function collectBrokerHelloBody(
     ...(opts.webEnabled !== undefined ? { webEnabled: opts.webEnabled } : {}),
     ...(opts.webBind !== undefined ? { webBind: opts.webBind } : {}),
     ...(opts.webPort !== undefined ? { webPort: opts.webPort } : {}),
+    ...(terminalReady !== undefined ? { terminalReady } : {}),
   })
 }
 
@@ -157,6 +192,7 @@ export function buildBrokerLocalSummary(input: {
   tailnet: TailnetInfo | null
   engines: EngineManager | null
   metrics?: Metrics
+  terminalReady?: boolean
   peerPort: number
   web?: NodeWebConfig
 }): DeviceSummary {
@@ -174,6 +210,7 @@ export function buildBrokerLocalSummary(input: {
     status: 'online',
     lastSeenAt: input.metrics?.sampledAt ?? new Date().toISOString(),
     ...(input.metrics !== undefined ? { metrics: input.metrics } : {}),
+    ...(input.terminalReady !== undefined ? { terminalReady: input.terminalReady } : {}),
     home: input.home,
     caps,
     ...(input.tailnet !== null ? { tailnet: input.tailnet } : {}),
@@ -235,6 +272,7 @@ export interface HeartbeatControllerDeps {
   isStopping: () => boolean
   getNegotiated: () => readonly BrokerFeature[]
   engines: EngineManager | null
+  probeTerminalReady?: () => Promise<boolean | undefined>
   logger: Logger
   sendHeartbeat: (body: BrokerReqBody<'heartbeat'>) => Promise<unknown>
 }
@@ -277,10 +315,19 @@ export class HeartbeatController {
     this.inFlight = true
     try {
       const metrics = await collectMetrics()
+      let terminalReady: boolean | undefined
+      if (this.deps.probeTerminalReady !== undefined) {
+        try {
+          terminalReady = await this.deps.probeTerminalReady()
+        } catch {
+          terminalReady = undefined
+        }
+      }
       await this.deps.sendHeartbeat(
         buildBrokerHeartbeatBody(this.deps.getNegotiated(), {
           metrics,
           ...(this.deps.engines !== null ? { engines: this.deps.engines.status() } : {}),
+          ...(terminalReady !== undefined ? { terminalReady } : {}),
         }),
       )
     } catch (error) {

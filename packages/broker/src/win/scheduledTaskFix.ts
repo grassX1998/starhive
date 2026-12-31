@@ -287,7 +287,7 @@ export function taskBelongsToRoot(
   return actualArgs.includes(targetRoot)
 }
 
-function defaultRunPowerShell(
+export function runWindowsPowerShell(
   script: string,
   extraEnv?: Record<string, string>,
   baseEnv: NodeJS.ProcessEnv = process.env,
@@ -387,7 +387,7 @@ export async function repairStarhiveWindowsScheduledTasks(
   const existsImpl = options.existsImpl ?? existsSync
   const runPowerShell: RunPowerShellImpl =
     options.runPowerShell ??
-    ((script, extraEnv) => defaultRunPowerShell(script, extraEnv, env))
+    ((script, extraEnv) => runWindowsPowerShell(script, extraEnv, env))
 
   const root = normalizeRoot(options.root)
   const nodeExe = resolveTargetNodeExe(root, options.execPath ?? process.execPath, existsImpl)

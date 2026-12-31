@@ -160,6 +160,7 @@ export function compactDeviceForOverviewSnapshot(
     online: compact.online,
     role: compact.role,
     canDispatch: compact.canDispatch,
+    ...(compact.terminalReady !== undefined ? { terminalReady: compact.terminalReady } : {}),
     ...(compact.supportsRemoteHost === false ? { supportsRemoteHost: false } : {}),
     managedProjectsCount: compact.managedProjectsCount,
     activeTasksCount: compact.activeTasksCount,

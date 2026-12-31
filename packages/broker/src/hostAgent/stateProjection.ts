@@ -244,8 +244,9 @@ export function renderLayer2LiveStateBoard(input: {
               ? '可读写调度'
               : '仅只读'
         const eng = dev.engines && dev.engines.length > 0 ? ` | 引擎:${dev.engines.join(',')}` : ''
+        const termWarn = dev.terminalReady === false ? ' | 终端服务未就绪' : ''
         lines.push(
-          `- [${oneLine(dev.hostname, 64)}|${dev.deviceId}] ${st} | 角色:${dev.role} | ${cap} | 项目:${dev.managedProjectsCount} | 活跃:${dev.activeTasksCount} | 阻塞:${dev.blockedDecisionsCount}${eng}`,
+          `- [${oneLine(dev.hostname, 64)}|${dev.deviceId}] ${st} | 角色:${dev.role} | ${cap}${termWarn} | 项目:${dev.managedProjectsCount} | 活跃:${dev.activeTasksCount} | 阻塞:${dev.blockedDecisionsCount}${eng}`,
         )
       }
       if (remotes.length > 16) {

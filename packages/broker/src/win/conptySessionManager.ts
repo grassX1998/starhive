@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder'
 
 import type { ChatEngine, SessionInfo } from '@starhive/protocol'
 
+import { silentLogger, type Logger } from '../log.js'
 import type { SessionBackend } from '../sessionBackend.js'
 import {
   splitCommand,
@@ -23,8 +24,16 @@ import {
   type PtyHostRequest,
   type PtyHostResponse,
 } from './ptyHost.js'
+import {
+  formatWindowsPtyHostUnavailableMessage,
+  type PtyHostRecoveryAttempt,
+  type WindowsPtyHostRecoveryController,
+} from './ptyHostRecovery.js'
 
 const DEFAULT_TIMEOUT_MS = 5_000
+const DEFAULT_RECOVERY_WAIT_MS = 2_500
+const DEFAULT_RECOVERY_COOLDOWN_WAIT_MS = 1_000
+const DEFAULT_RECOVERY_POLL_INTERVAL_MS = 200
 const MAX_STREAM_BUFFER_CHARS = 1024 * 1024
 
 export interface WindowsConPtySessionManagerOptions {
@@ -36,6 +45,15 @@ export interface WindowsConPtySessionManagerOptions {
   timeoutMs?: number
   commands?: TmuxCommands
   managedBinDir?: string
+  logger?: Logger
+  /** 可选：受控 `StarhivePtyHost` 恢复器（遇 UNAVAILABLE 时冷却节流拉起并短时等待重试）。 */
+  recovery?: WindowsPtyHostRecoveryController
+  /** 触发恢复后最多等待 `pty-host` 管道就绪的毫秒数（默认 2500ms）。 */
+  recoveryWaitMs?: number
+  /** 恢复轮询间隔毫秒数（默认 200ms）。 */
+  recoveryPollIntervalMs?: number
+  /** 可选：终端服务可用态变化回调（用于实时更新本机 `terminalReady` 摘要）。 */
+  onAvailabilityChange?: (ready: boolean) => void
   /** 可选：返回指定引擎的运行时环境变量（仅内存注入 ConPTY 会话环境，不写磁盘或历史）。 */
   resolveEngineEnv?: (
     kind: ChatEngine,
@@ -60,9 +78,16 @@ class RpcError extends Error {
   }
 }
 
-function isUnavailableErrno(err: unknown): boolean {
+function unavailableErrnoCode(err: unknown): string | null {
   const code = (err as NodeJS.ErrnoException | null)?.code
-  return code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'EPIPE'
+  return code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'EPIPE' ? code : null
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
 }
 
 function sendControlRpc(
@@ -121,12 +146,15 @@ function sendControlRpc(
     })
     socket.once('timeout', () => {
       socket.destroy()
-      finish(() => rejectPromise(new RpcError('UNAVAILABLE', `pty-host ${action} timed out`)))
+      finish(() =>
+        rejectPromise(new RpcError('UNAVAILABLE', `pty-host ${action} timed out after ${timeoutMs}ms`)),
+      )
     })
     socket.once('error', err => {
       socket.destroy()
-      if (isUnavailableErrno(err)) {
-        finish(() => rejectPromise(new RpcError('UNAVAILABLE', err.message)))
+      const errno = unavailableErrnoCode(err)
+      if (errno !== null) {
+        finish(() => rejectPromise(new RpcError('UNAVAILABLE', `named pipe ${errno}: ${err.message}`)))
       } else {
         finish(() => rejectPromise(err))
       }
@@ -170,6 +198,11 @@ export class WindowsConPtySessionManager implements SessionBackend {
   private readonly platform: NodeJS.Platform
   private readonly commands: TmuxCommands
   private readonly managedBinDir: string | undefined
+  private readonly logger: Logger
+  private readonly recovery: WindowsPtyHostRecoveryController | undefined
+  private readonly recoveryWaitMs: number
+  private readonly recoveryPollIntervalMs: number
+  private readonly onAvailabilityChange: ((ready: boolean) => void) | undefined
   private readonly resolveEngineEnv: WindowsConPtySessionManagerOptions['resolveEngineEnv']
 
   constructor(options: WindowsConPtySessionManagerOptions) {
@@ -181,6 +214,14 @@ export class WindowsConPtySessionManager implements SessionBackend {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.commands = options.commands ?? {}
     this.managedBinDir = options.managedBinDir
+    this.logger = options.logger ?? silentLogger
+    this.recovery = options.recovery
+    this.recoveryWaitMs = Math.max(0, options.recoveryWaitMs ?? DEFAULT_RECOVERY_WAIT_MS)
+    this.recoveryPollIntervalMs = Math.max(
+      10,
+      options.recoveryPollIntervalMs ?? DEFAULT_RECOVERY_POLL_INTERVAL_MS,
+    )
+    this.onAvailabilityChange = options.onAvailabilityChange
     this.resolveEngineEnv = options.resolveEngineEnv
   }
 
@@ -216,6 +257,93 @@ export class WindowsConPtySessionManager implements SessionBackend {
     return sendControlRpc(target.endpoint, target.authToken, action, params, timeoutMs)
   }
 
+  private notifyAvailability(ready: boolean): void {
+    try {
+      this.onAvailabilityChange?.(ready)
+    } catch {
+      // ignore availability listener error
+    }
+  }
+
+  private async waitForServerReady(waitMs: number): Promise<boolean> {
+    if (waitMs <= 0) return this.hasServer()
+    const deadline = Date.now() + waitMs
+    while (Date.now() < deadline) {
+      if (await this.hasServer()) return true
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) break
+      await delayMs(Math.min(this.recoveryPollIntervalMs, remaining))
+    }
+    return this.hasServer()
+  }
+
+  private buildUnavailableError(
+    action: string,
+    cause: string,
+    attempt: PtyHostRecoveryAttempt | null,
+  ): TmuxServerUnavailableError {
+    const recoveryMeta =
+      attempt === null
+        ? 'recovery=disabled'
+        : `recovery=${attempt.status}${attempt.previousStatus !== undefined ? ` prev=${attempt.previousStatus}` : ''}${attempt.cooldownRemainingMs !== undefined ? ` cooldownMs=${attempt.cooldownRemainingMs}` : ''}${attempt.detail !== undefined ? ` detail=${attempt.detail}` : ''}`
+    this.logger.warn(
+      `windows pty-host unavailable during ${action}: cause=${cause}; ${recoveryMeta}`,
+    )
+    return new TmuxServerUnavailableError(formatWindowsPtyHostUnavailableMessage(attempt))
+  }
+
+  private async tryRecover(
+    action: string,
+    cause: string,
+  ): Promise<{ recovered: true } | { recovered: false; error: TmuxServerUnavailableError }> {
+    this.notifyAvailability(false)
+    if (this.recovery === undefined) {
+      return { recovered: false, error: this.buildUnavailableError(action, cause, null) }
+    }
+    const attempt = await this.recovery.recover(action)
+    const waitMs = attempt.triggered
+      ? this.recoveryWaitMs
+      : attempt.status === 'cooldown' && attempt.previousStatus === 'triggered'
+        ? Math.min(this.recoveryWaitMs, DEFAULT_RECOVERY_COOLDOWN_WAIT_MS)
+        : 0
+    if (waitMs > 0 && (await this.waitForServerReady(waitMs))) {
+      this.logger.info(`windows pty-host recovered during ${action}; retrying operation`)
+      return { recovered: true }
+    }
+    return { recovered: false, error: this.buildUnavailableError(action, cause, attempt) }
+  }
+
+  private async withUnavailableRecovery<T>(action: string, op: () => Promise<T>): Promise<T> {
+    try {
+      const res = await op()
+      this.notifyAvailability(true)
+      return res
+    } catch (err) {
+      if (!(err instanceof RpcError && err.errorCode === 'UNAVAILABLE')) throw err
+      const rec = await this.tryRecover(action, err.message)
+      if (!rec.recovered) throw rec.error
+      try {
+        const res = await op()
+        this.notifyAvailability(true)
+        return res
+      } catch (retryErr) {
+        if (retryErr instanceof RpcError && retryErr.errorCode === 'UNAVAILABLE') {
+          this.notifyAvailability(false)
+          throw this.buildUnavailableError(action, retryErr.message, this.recovery?.lastAttempt() ?? null)
+        }
+        throw retryErr
+      }
+    }
+  }
+
+  private rpcWithRecovery(
+    action: PtyHostRequest['action'],
+    params: Record<string, unknown> | undefined,
+    timeoutMs = this.timeoutMs,
+  ): Promise<unknown> {
+    return this.withUnavailableRecovery(action, () => this.rpc(action, params, timeoutMs))
+  }
+
   async configure(): Promise<void> {
     // Windows ConPTY 无需额外全局服务器选项配置。
   }
@@ -223,8 +351,10 @@ export class WindowsConPtySessionManager implements SessionBackend {
   async hasServer(): Promise<boolean> {
     try {
       await this.rpc('ping', undefined, Math.min(this.timeoutMs, 1_500))
+      this.notifyAvailability(true)
       return true
     } catch {
+      this.notifyAvailability(false)
       return false
     }
   }
@@ -297,14 +427,12 @@ export class WindowsConPtySessionManager implements SessionBackend {
     }
 
     try {
-      const res = (await this.rpc('create', params)) as {
+      const res = (await this.rpcWithRecovery('create', params)) as {
         session: SessionInfo
       }
       return res.session
     } catch (err) {
-      if (err instanceof RpcError && err.errorCode === 'UNAVAILABLE') {
-        throw new TmuxServerUnavailableError()
-      }
+      if (err instanceof TmuxServerUnavailableError) throw err
       throw new TmuxOperationError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -319,33 +447,23 @@ export class WindowsConPtySessionManager implements SessionBackend {
       throw new Error('createInternal requires a non-empty command argv')
     }
     const envOverride = buildPathOverrideEnv(this.managedBinDir, this.platform)
-    try {
-      await this.rpc('create', {
-        name: input.name,
-        kind: 'shell',
-        cwd: input.cwd,
-        file,
-        args,
-        internal: true,
-        ...(envOverride !== undefined ? { env: envOverride } : {}),
-      })
-    } catch (err) {
-      if (err instanceof RpcError && err.errorCode === 'UNAVAILABLE') {
-        throw new TmuxServerUnavailableError()
-      }
-      throw err
-    }
+    await this.rpcWithRecovery('create', {
+      name: input.name,
+      kind: 'shell',
+      cwd: input.cwd,
+      file,
+      args,
+      internal: true,
+      ...(envOverride !== undefined ? { env: envOverride } : {}),
+    })
   }
 
   async kill(name: string): Promise<void> {
     try {
-      await this.rpc('kill', { name })
+      await this.rpcWithRecovery('kill', { name })
     } catch (err) {
       if (err instanceof RpcError && err.errorCode === 'NOT_FOUND') {
         throw new TmuxSessionNotFoundError(name)
-      }
-      if (err instanceof RpcError && err.errorCode === 'UNAVAILABLE') {
-        throw new TmuxServerUnavailableError()
       }
       throw err
     }
@@ -354,9 +472,21 @@ export class WindowsConPtySessionManager implements SessionBackend {
   /**
    * 建立长连接流式 attach 到指定 ConPTY 会话：
    * - 保证 `onReplay` 严格早于任何同包/后续 `onData`/`onExit` 回调执行；
-   * - 支持握手超时、1 MiB 行缓冲防 DoS 与 `pause()`/`resume()` 背压。
+   * - 支持握手超时、1 MiB 行缓冲防 DoS 与 `pause()`/`resume()` 背压；
+   * - 遇管道不可达时自动触发受控恢复并在短时就绪后重试一次。
    */
   attachStream(
+    name: string,
+    handlers: {
+      onReplay?: (replay: Buffer) => void
+      onData: (chunk: Buffer) => void
+      onExit: (exitCode: number) => void
+    },
+  ): Promise<AttachedPtyStream> {
+    return this.withUnavailableRecovery('attach', () => this.attachStreamOnce(name, handlers))
+  }
+
+  private attachStreamOnce(
     name: string,
     handlers: {
       onReplay?: (replay: Buffer) => void
@@ -368,65 +498,40 @@ export class WindowsConPtySessionManager implements SessionBackend {
     try {
       target = this.resolveTarget()
     } catch (err) {
-      return Promise.reject(
-        err instanceof RpcError && err.errorCode === 'UNAVAILABLE'
-          ? new TmuxServerUnavailableError()
-          : err,
-      )
+      return Promise.reject(err)
     }
     return new Promise((resolveStream, rejectStream) => {
       const socket: Socket = netConnect(target.endpoint)
       const attachId = randomBytes(8).toString('hex')
       const decoder = new StringDecoder('utf8')
-      let attached = false
-      let exited = false
-      let detached = false
-      let settled = false
-      let buf = ''
+      let attached = false, exited = false, detached = false, settled = false, buf = ''
 
       const handshakeTimer = setTimeout(() => {
         if (!attached) {
           socket.destroy()
           if (!settled) {
             settled = true
-            rejectStream(new TmuxServerUnavailableError())
+            rejectStream(new RpcError('UNAVAILABLE', `pty-host attach timed out after ${this.timeoutMs}ms`))
           }
         }
       }, this.timeoutMs)
-
-      const clearHandshake = (): void => {
-        clearTimeout(handshakeTimer)
-      }
-
+      const clearHandshake = (): void => clearTimeout(handshakeTimer)
       const emitExitOnce = (code: number): void => {
-        if (exited) return
-        exited = true
-        handlers.onExit(code)
+        if (!exited) { exited = true; handlers.onExit(code) }
       }
-
       const sendRaw = (req: PtyHostRequest): boolean => {
         if (socket.destroyed || !socket.writable) return false
-        const withAuth: PtyHostRequest =
-          target.authToken !== undefined ? { ...req, auth: target.authToken } : req
-        socket.write(`${JSON.stringify(withAuth)}\n`)
+        socket.write(`${JSON.stringify(target.authToken !== undefined ? { ...req, auth: target.authToken } : req)}\n`)
         return true
       }
 
-      socket.once('connect', () => {
-        sendRaw({ id: attachId, action: 'attach', params: { name } })
-      })
-
+      socket.once('connect', () => { sendRaw({ id: attachId, action: 'attach', params: { name } }) })
       socket.on('data', (chunk: Buffer) => {
         buf += decoder.write(chunk)
         if (buf.length > MAX_STREAM_BUFFER_CHARS) {
-          clearHandshake()
-          socket.destroy()
-          if (!attached && !settled) {
-            settled = true
-            rejectStream(new Error('pty-host stream buffer exceeded'))
-          } else if (attached && !detached) {
-            emitExitOnce(-1)
-          }
+          clearHandshake(); socket.destroy()
+          if (!attached && !settled) { settled = true; rejectStream(new Error('pty-host stream buffer exceeded')) }
+          else if (attached && !detached) emitExitOnce(-1)
           return
         }
         let idx = buf.indexOf('\n')
@@ -442,17 +547,12 @@ export class WindowsConPtySessionManager implements SessionBackend {
                   socket.destroy()
                   if (!settled) {
                     settled = true
-                    rejectStream(
-                      msg.errorCode === 'NOT_FOUND'
-                        ? new TmuxSessionNotFoundError(name)
-                        : new Error(msg.error ?? 'attach failed'),
-                    )
+                    rejectStream(msg.errorCode === 'NOT_FOUND' ? new TmuxSessionNotFoundError(name) : new Error(msg.error ?? 'attach failed'))
                   }
                   return
                 }
                 attached = true
-                const body = msg.body as { replayB64?: string } | undefined
-                const replay = Buffer.from(body?.replayB64 ?? '', 'base64')
+                const replay = Buffer.from((msg.body as { replayB64?: string } | undefined)?.replayB64 ?? '', 'base64')
                 // 严格保证历史回放先于同包中紧随其后的实时 data/exit 帧。
                 if (replay.byteLength > 0) handlers.onReplay?.(replay)
                 if (!settled) {
@@ -460,59 +560,26 @@ export class WindowsConPtySessionManager implements SessionBackend {
                   resolveStream({
                     replay,
                     write: async data => {
-                      if (socket.destroyed || !socket.writable) {
-                        throw new Error('pty-host stream is not writable')
-                      }
-                      const b64 = Buffer.isBuffer(data)
-                        ? data.toString('base64')
-                        : Buffer.from(data, 'utf8').toString('base64')
-                      if (
-                        !sendRaw({
-                          id: randomBytes(6).toString('hex'),
-                          action: 'write',
-                          params: { name, dataB64: b64 },
-                        })
-                      ) {
+                      const b64 = Buffer.isBuffer(data) ? data.toString('base64') : Buffer.from(data, 'utf8').toString('base64')
+                      if (!sendRaw({ id: randomBytes(6).toString('hex'), action: 'write', params: { name, dataB64: b64 } })) {
                         throw new Error('pty-host stream is not writable')
                       }
                     },
                     resize: async (cols, rows) => {
-                      if (socket.destroyed || !socket.writable) {
-                        throw new Error('pty-host stream is not writable')
-                      }
-                      if (
-                        !sendRaw({
-                          id: randomBytes(6).toString('hex'),
-                          action: 'resize',
-                          params: { name, cols, rows },
-                        })
-                      ) {
+                      if (!sendRaw({ id: randomBytes(6).toString('hex'), action: 'resize', params: { name, cols, rows } })) {
                         throw new Error('pty-host stream is not writable')
                       }
                     },
-                    pause: () => {
-                      socket.pause()
-                    },
-                    resume: () => {
-                      socket.resume()
-                    },
+                    pause: () => socket.pause(),
+                    resume: () => socket.resume(),
                     detach: async () => {
                       detached = true
-                      sendRaw({
-                        id: randomBytes(6).toString('hex'),
-                        action: 'detach',
-                        params: { name },
-                      })
+                      sendRaw({ id: randomBytes(6).toString('hex'), action: 'detach', params: { name } })
                       socket.end()
                     },
                   })
                 }
-              } else if (
-                attached &&
-                msg.type === 'data' &&
-                msg.name === name &&
-                typeof msg.dataB64 === 'string'
-              ) {
+              } else if (attached && msg.type === 'data' && msg.name === name && typeof msg.dataB64 === 'string') {
                 handlers.onData(Buffer.from(msg.dataB64, 'base64'))
               } else if (attached && msg.type === 'exit' && msg.name === name) {
                 emitExitOnce(msg.exitCode ?? 0)
@@ -525,24 +592,18 @@ export class WindowsConPtySessionManager implements SessionBackend {
           idx = buf.indexOf('\n')
         }
       })
-
       socket.once('error', err => {
         clearHandshake()
         if (!attached && !settled) {
           settled = true
-          rejectStream(isUnavailableErrno(err) ? new TmuxServerUnavailableError() : err)
-        } else if (attached && !detached) {
-          emitExitOnce(-1)
-        }
+          const errno = unavailableErrnoCode(err)
+          rejectStream(errno !== null ? new RpcError('UNAVAILABLE', `named pipe ${errno}: ${err.message}`) : err)
+        } else if (attached && !detached) emitExitOnce(-1)
       })
       socket.once('close', () => {
         clearHandshake()
-        if (!attached && !settled) {
-          settled = true
-          rejectStream(new Error('pty-host closed before attach completed'))
-        } else if (attached && !detached) {
-          emitExitOnce(-1)
-        }
+        if (!attached && !settled) { settled = true; rejectStream(new Error('pty-host closed before attach completed')) }
+        else if (attached && !detached) emitExitOnce(-1)
       })
     })
   }

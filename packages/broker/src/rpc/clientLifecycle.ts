@@ -283,6 +283,7 @@ export interface HelloHandshakeContext {
   timeouts: ClientTimeouts
   toolsDetector?: () => Promise<DeviceTools>
   tailnetDetector?: () => Promise<TailnetInfo | null>
+  probeTerminalReady?: () => Promise<boolean | undefined>
   pendingUpdateReceipt: PendingUpdateReceipt | null
   clearPendingUpdateReceipt: () => PendingUpdateReceipt | null
   peerPort: number
@@ -312,6 +313,7 @@ export function runBrokerHelloHandshake(ctx: HelloHandshakeContext): void {
     tailnetTimeoutMs: ctx.timeouts.tailnetTimeoutMs,
     ...(ctx.toolsDetector !== undefined ? { toolsDetector: ctx.toolsDetector } : {}),
     ...(ctx.tailnetDetector !== undefined ? { tailnetDetector: ctx.tailnetDetector } : {}),
+    ...(ctx.probeTerminalReady !== undefined ? { probeTerminalReady: ctx.probeTerminalReady } : {}),
     engines: ctx.services.engines,
     pendingUpdateReceipt: ctx.pendingUpdateReceipt,
     ...(ctx.peerPort > 0 ? { peerPort: ctx.peerPort } : {}),

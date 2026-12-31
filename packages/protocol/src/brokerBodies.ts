@@ -39,6 +39,8 @@ export const heartbeatBodySchema = z
     metrics: metricsSchema,
     /** 三引擎安装状态；旧 broker 省略。 */
     engines: engineStatusMapSchema.optional(),
+    /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 
@@ -46,6 +48,8 @@ export const heartbeatBodySchema = z
 export const metricsUpdateBodySchema = z
   .object({
     metrics: metricsSchema,
+    /** 可选：节点终端守护服务就绪态；旧节点或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 
@@ -71,6 +75,8 @@ export const helloBodySchema = z
     webEnabled: z.boolean().optional(),
     webBind: webBindModeSchema.optional(),
     webPort: portSchema.optional(),
+    /** 终端守护服务就绪态；旧 broker 或非托管模式省略。 */
+    terminalReady: z.boolean().optional(),
   })
   .strict()
 
@@ -92,6 +98,7 @@ export interface BrokerHelloData {
   webEnabled?: boolean
   webBind?: WebBindMode
   webPort?: number
+  terminalReady?: boolean
 }
 
 /**
@@ -126,6 +133,7 @@ export function buildBrokerHelloBody(
     ...(has('mesh.v1') && data.webEnabled !== undefined ? { webEnabled: data.webEnabled } : {}),
     ...(has('mesh.v1') && data.webBind !== undefined ? { webBind: data.webBind } : {}),
     ...(has('mesh.v1') && data.webPort !== undefined ? { webPort: data.webPort } : {}),
+    ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
   }
   return helloBodySchema.parse(body)
 }
@@ -135,6 +143,7 @@ export type BrokerHeartbeatBody = z.infer<typeof heartbeatBodySchema>
 export interface BrokerHeartbeatData {
   metrics: z.infer<typeof metricsSchema>
   engines?: EngineStatusMap
+  terminalReady?: boolean
 }
 
 /** 按协商结果构造 heartbeat body；未协商 engines.v1 时保持旧形状。 */
@@ -146,6 +155,7 @@ export function buildBrokerHeartbeatBody(
   const body: BrokerHeartbeatBody = {
     metrics: data.metrics,
     ...(reportEngines && data.engines !== undefined ? { engines: data.engines } : {}),
+    ...(data.terminalReady === undefined ? {} : { terminalReady: data.terminalReady }),
   }
   return heartbeatBodySchema.parse(body)
 }

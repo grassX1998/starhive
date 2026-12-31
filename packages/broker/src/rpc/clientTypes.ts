@@ -20,6 +20,7 @@ import { expandHomeCwd } from '../shared/paths.js'
 import type { TmuxCommands } from '../tmux.js'
 import type { PendingUpdateReceipt } from '../update-receipt.js'
 import type { UpdaterTimeouts } from '../updater.js'
+import type { WindowsPtyHostRecoveryController } from '../win/ptyHostRecovery.js'
 
 export { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
 
@@ -92,6 +93,8 @@ export interface BrokerClientOptions {
   commands?: TmuxCommands
   /** 托管模式：tmux 命令加 -N，server 由 systemd 管理。 */
   tmuxManaged?: boolean
+  /** Windows 平台共享 `StarhivePtyHost` 受控恢复器（启动自愈与运行期自愈单一真相源）。 */
+  ptyHostRecovery?: WindowsPtyHostRecoveryController
   /** 钉扎的 gateway CA PEM（wss 与 https 请求严格校验）。 */
   ca?: string
   /** 工具探测所用环境（默认 process.env）；测试可注入临时 PATH。 */
