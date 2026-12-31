@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -14,7 +14,10 @@ import {
 import {
   buildDshPromptBlocks,
   buildDshSendText,
+  formatDshSessionParams,
   parseDshConfigOptions,
+  prepareDshTaskPromptPatch,
+  renderDshTaskPromptPatchYaml,
 } from './dsh/helpers.js'
 import { failRunningDshTools, finishDshTurn, handleDshNotification, type DshSessionHost } from './dsh/sessionOps.js'
 
@@ -765,6 +768,142 @@ rl.on('line', line => {
     const payload = JSON.parse(lastMsg.text) as { setModeCalls: number; permDecisions: string[] }
     expect(payload.setModeCalls).toBe(0)
     expect(payload.permDecisions).toEqual(['allow-once', 'reject-once', 'allow-once'])
+  })
+
+  it.each([
+    {
+      name: 'detached readonly worktree guard',
+      env: {
+        STARHIVE_TASK_MODE: '1',
+        STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+        STARHIVE_TASK_DELIVERY_MODE: 'none',
+        STARHIVE_TASK_DETACHED_READONLY: '1',
+        STARHIVE_TASK_BASE_BRANCH: 'master',
+        STARHIVE_TASK_BASE_COMMIT: '1234567890abcdef',
+      } as Record<string, string>,
+      expectedFragments: ['只读快照工作区', 'master@12345678', '请勿修改代码'],
+    },
+    {
+      name: 'non-git copy workspace anti-commit guard',
+      env: {
+        STARHIVE_TASK_MODE: '1',
+        STARHIVE_TASK_WORKSPACE_MODE: 'copy',
+        STARHIVE_TASK_VCS: 'non-git',
+        STARHIVE_TASK_DELIVERY_MODE: 'apply-copy',
+      },
+      expectedFragments: ['非 Git 隔离副本工作区', '严禁执行 `git commit`'],
+    },
+    {
+      name: 'PR delivery brief + project memory index with {{}} escaping',
+      env: {
+        STARHIVE_TASK_MODE: '1',
+        STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+        STARHIVE_TASK_DELIVERY_MODE: 'pr',
+        STARHIVE_TASK_SCM_BOUND: '1',
+      },
+      taskDeliveryBrief: '## Starhive Task 交付\n使用 starhive-task push',
+      taskProjectMemoryIndex: '- 模板占位符 {{prev.step.summary}} 须防插值异常',
+      expectedFragments: ['Starhive Task 交付', '项目长期记忆索引'],
+    },
+  ])(
+    'injects runtime task append prompt for $name into session params and patch yaml',
+    async ({ env, taskDeliveryBrief, taskProjectMemoryIndex, expectedFragments }) => {
+      const runtime = {
+        engine: 'dsh' as const,
+        version: '0.1.0',
+        binPath: '/usr/local/bin/dsh',
+        configDir: '/tmp/dsh',
+        configRev: 1,
+        env,
+        ...(taskDeliveryBrief !== undefined ? { taskDeliveryBrief } : {}),
+        ...(taskProjectMemoryIndex !== undefined ? { taskProjectMemoryIndex } : {}),
+      }
+      const params = formatDshSessionParams({
+        chatId: 'chat-task-1',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        signal: new AbortController().signal,
+        runtime,
+      })
+      const metaAppend = (
+        params._meta as { systemPrompt?: { append?: string } } | undefined
+      )?.systemPrompt?.append
+      expect(metaAppend).toBeDefined()
+      for (const fragment of expectedFragments) {
+        expect(metaAppend).toContain(fragment)
+      }
+
+      const yaml = renderDshTaskPromptPatchYaml(metaAppend!)
+      expect(yaml).toContain('id: system-prompt')
+      expect(yaml).toContain('personaPrefix: "You are a coding agent powered by the {{model}} model."')
+      expect(yaml).not.toContain('{{prev.step.summary}}')
+
+      const prepared = await prepareDshTaskPromptPatch(runtime)
+      expect(prepared).toBeDefined()
+      temps.push(prepared!.tempDir)
+      const content = await readFile(prepared!.patchPath, 'utf8')
+      for (const fragment of expectedFragments) {
+        expect(content).toContain(fragment)
+      }
+    },
+  )
+
+  it('omits runtime task patch for plain sessions and cleans temp patch dir on close', async () => {
+    const plainParams = formatDshSessionParams({
+      chatId: 'chat-plain',
+      cwd: '/repo',
+      mode: 'bypassPermissions',
+      signal: new AbortController().signal,
+      runtime: { engine: 'dsh', version: '0.1.0', binPath: '/bin/dsh', configDir: '', configRev: 1, env: {} },
+    })
+    expect(plainParams._meta).toBeUndefined()
+    expect(await prepareDshTaskPromptPatch({ env: {} })).toBeUndefined()
+
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-task-e2e-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+    const adapter = createTrackedDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const events: AdapterEvent[] = []
+    const reader = (async () => { for await (const e of adapter.events()) events.push(e) })()
+
+    await adapter.start({
+      chatId: 'chat-dsh-task-e2e',
+      cwd: dir,
+      mode: 'bypassPermissions',
+      signal: new AbortController().signal,
+      runtime: {
+        engine: 'dsh',
+        version: '0.1.0',
+        binPath,
+        configDir: dir,
+        configRev: 1,
+        env: {
+          STARHIVE_TASK_MODE: '1',
+          STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+          STARHIVE_TASK_DELIVERY_MODE: 'none',
+          STARHIVE_TASK_DETACHED_READONLY: '1',
+          STARHIVE_TASK_BASE_BRANCH: 'main',
+        },
+      },
+    })
+    await adapter.send({ text: 'inspect' })
+    const deadline = Date.now() + 5_000
+    while (!events.some(e => e.type === 'turn_finished') && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    const msg = events.find(e => e.type === 'assistant_message') as Extract<
+      AdapterEvent,
+      { type: 'assistant_message' }
+    >
+    const payload = JSON.parse(msg.text) as { argv: string[] }
+    const patchIdx = payload.argv.indexOf('--patch')
+    expect(patchIdx).toBeGreaterThanOrEqual(0)
+    const tempPatchPath = payload.argv[patchIdx + 1]!
+    expect(await readFile(tempPatchPath, 'utf8')).toContain('只读快照工作区')
+
+    await adapter.close()
+    await reader
+    await expect(stat(tempPatchPath)).rejects.toThrow()
   })
 
   it('瞬态流超时自动重试：零副作用原样重发、有工具活动改发幂等续跑词；污点/黑名单/滑窗上限与 interrupt 取消', async () => {

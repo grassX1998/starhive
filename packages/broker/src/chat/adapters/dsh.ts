@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { rm } from 'node:fs/promises'
 
 import type { ChatApprovalDecision, ChatCatalogCommand, ChatCatalogMcp, ChatEngine, ChatMode } from '@starhive/protocol'
 
@@ -17,7 +18,7 @@ import {
   DSH_REQUEST_TIMEOUT_MS, DSH_SESSION_INIT_TIMEOUT_MS, DSH_SIGTERM_GRACE_MS,
   DSH_STDERR_TAIL_CHARS, buildDshArgs, buildDshCatalogSnapshot, buildDshPromptBlocks,
   buildDshSendText, createDshModelState, isDshMode, normalizeDshMode,
-  resolveDshSpawnSpec, stripSocksProxyEnv, terminateWindowsProcessTree,
+  prepareDshTaskPromptPatch, resolveDshSpawnSpec, stripSocksProxyEnv, terminateWindowsProcessTree,
   type DshActiveTurn,
 } from './dsh/helpers.js'
 import {
@@ -75,6 +76,7 @@ class DshEngineAdapter implements EngineAdapter {
   private tainted = false
 
   private child: ChildProcessWithoutNullStreams | null = null
+  private tempPatchDir: string | null = null
   private cwd = ''
   private firstUserPrompt: string | undefined
   private useWindowsTreeKill = false
@@ -164,19 +166,15 @@ class DshEngineAdapter implements EngineAdapter {
     stripSocksProxyEnv(dshEnv)
     applyExtraPathDirs(dshEnv, options.runtime.extraPathDirs, this.platform)
 
-    const rawArgs = await buildDshArgs(options.runtime.configDir)
+    const taskPatch = await prepareDshTaskPromptPatch(options.runtime)
+    if (taskPatch !== undefined) this.tempPatchDir = taskPatch.tempDir
+    const rawArgs = await buildDshArgs(options.runtime.configDir, taskPatch !== undefined ? [taskPatch.patchPath] : [])
     if (this.closed || this.closing || options.signal.aborted) {
-      this.abortCleanup?.()
-      this.abortCleanup = null
+      this.abortCleanup?.(); this.abortCleanup = null
+      await this.cleanupTempPatchDir()
       throw new Error('dsh adapter closed before spawn')
     }
-
-    const spec = resolveDshSpawnSpec(
-      options.runtime.binPath,
-      rawArgs,
-      this.platform,
-      dshEnv.ComSpec ?? dshEnv.COMSPEC,
-    )
+    const spec = resolveDshSpawnSpec(options.runtime.binPath, rawArgs, this.platform, dshEnv.ComSpec ?? dshEnv.COMSPEC)
     this.useWindowsTreeKill = spec.useWindowsTreeKill
 
     const child = spawn(spec.command, spec.args, {
@@ -314,8 +312,14 @@ class DshEngineAdapter implements EngineAdapter {
         await cleanupExitedProcessGroup(child)
       }
       this.emitExit(child?.exitCode ?? null)
+      await this.cleanupTempPatchDir()
     })()
     return this.closePromise
+  }
+
+  private async cleanupTempPatchDir(): Promise<void> {
+    const dir = this.tempPatchDir; this.tempPatchDir = null
+    if (dir !== null) await rm(dir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   private cancelActiveTurn(): void {

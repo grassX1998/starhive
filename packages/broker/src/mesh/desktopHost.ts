@@ -174,7 +174,10 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
 
   const callbacks = {
     onDeviceChanged: (summary: DeviceSummary) => uiHub.deviceStatus(summary),
-    onPeerDisconnected: (deviceId: string, gen: number) => uiHub.peerDisconnected(deviceId, gen),
+    onPeerDisconnected: (deviceId: string, gen: number) => {
+      router.clearPeerExecs(deviceId)
+      uiHub.peerDisconnected(deviceId, gen)
+    },
     onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
       uiHub.execOutput(deviceId, body),
     onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => {

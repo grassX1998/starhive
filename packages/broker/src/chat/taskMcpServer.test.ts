@@ -1,15 +1,27 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
+import { writeChatMeta } from './log.js'
 import { enrichRuntimeWithSubtaskIpc } from './managerParts/subtaskHelpers.js'
+import { createSubtaskIpcServer } from './subtaskIpc.js'
 import {
+  BASE_TASK_MCP_TOOLS,
+  PLAN_MISSION_TOOLS,
   isCronScoutContext,
   isSubtaskContext,
   runTaskMcpServer,
   visibleTaskMcpTools,
 } from './taskMcpServer.js'
+
+const tempDirs: string[] = []
+afterEach(() => {
+  while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true })
+})
 
 async function sendRpcMessages(
   env: NodeJS.ProcessEnv,
@@ -266,4 +278,130 @@ describe('taskMcpServer Subtask 工具过滤', () => {
       }
     },
   )
+
+  it.each([
+    { intent: 'explore', expectPlanTools: true },
+    { intent: 'plan', expectPlanTools: true },
+    { intent: 'execute', expectPlanTools: false },
+    { intent: 'ops', expectPlanTools: false },
+    { intent: undefined, expectPlanTools: false },
+  ])(
+    'conditionally hides PLAN_MISSION_TOOLS when taskIntent=$intent',
+    ({ intent, expectPlanTools }) => {
+      const env: NodeJS.ProcessEnv = {
+        STARHIVE_TASK_MODE: '1',
+        ...(intent !== undefined ? { STARHIVE_TASK_INTENT: intent } : {}),
+      }
+      const names = visibleTaskMcpTools(env).map(t => t.name)
+      const expectedCount = expectPlanTools
+        ? BASE_TASK_MCP_TOOLS.length + PLAN_MISSION_TOOLS.length
+        : BASE_TASK_MCP_TOOLS.length
+      expect(names).toHaveLength(expectedCount)
+      for (const planTool of PLAN_MISSION_TOOLS) {
+        expect(names.includes(planTool.name)).toBe(expectPlanTools)
+      }
+    },
+  )
+
+  it('declares tools.listChanged and emits notifications/tools/list_changed on hot intent switch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-mcp-intent-'))
+    tempDirs.push(root)
+    const chatId = 'task00000001'
+    await writeChatMeta(root, {
+      chatId,
+      kind: 'task',
+      taskIntent: 'execute',
+      engine: 'agy',
+      cwd: root,
+      projectPath: root,
+      mode: 'bypassPermissions',
+      createdAt: '2026-12-30T00:00:00.000Z',
+      updatedAt: '2026-12-30T00:00:00.000Z',
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const ipc = createSubtaskIpcServer({
+      root,
+      local: { dispatch: vi.fn(), attachSubtaskLink: vi.fn() },
+      transport: { selfNodeId: 'dev-1', listClusterProjects: async () => [], callNode: vi.fn() },
+    })
+    await ipc.start()
+    const token = ipc.issueToken(chatId)
+
+    const stdin = new PassThrough()
+    const messages: Array<{ id?: unknown; method?: string; result?: Record<string, unknown> }> = []
+    let buffer = ''
+    const done = runTaskMcpServer(
+      {
+        STARHIVE_TASK_MODE: '1',
+        STARHIVE_TASK_INTENT: 'execute',
+        STARHIVE_TASK_IPC: ipc.socketPath,
+        STARHIVE_TASK_TOKEN: token,
+      },
+      {
+        stdin,
+        stdout: {
+          write(chunk: string) {
+            buffer += chunk
+            let idx = buffer.indexOf('\n')
+            while (idx >= 0) {
+              const line = buffer.slice(0, idx).trim()
+              buffer = buffer.slice(idx + 1)
+              idx = buffer.indexOf('\n')
+              if (line.length > 0) {
+                messages.push(JSON.parse(line) as { id?: unknown; method?: string; result?: Record<string, unknown> })
+              }
+            }
+            return true
+          },
+        },
+      },
+    )
+
+    const waitUntil = async (pred: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 3_000
+      while (!pred() && Date.now() < deadline) await new Promise(r => setTimeout(r, 10))
+    }
+
+    try {
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`)
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`)
+      await waitUntil(() => messages.some(m => m.id === 2))
+
+      const initRes = messages.find(m => m.id === 1)
+      expect((initRes?.result?.capabilities as { tools?: { listChanged?: boolean } })?.tools?.listChanged).toBe(true)
+      const list1 = (messages.find(m => m.id === 2)?.result?.tools as Array<{ name: string }>) ?? []
+      expect(list1.map(t => t.name)).not.toContain('propose_mission')
+
+      // 等待后台 intent 订阅建立后触发 execute -> plan 热切
+      await new Promise(r => setTimeout(r, 50))
+      ipc.notifyTaskIntentChanged(chatId, 'plan')
+      await waitUntil(() => messages.filter(m => m.method === 'notifications/tools/list_changed').length === 1)
+
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} })}\n`)
+      await waitUntil(() => messages.some(m => m.id === 3))
+      const list2 = (messages.find(m => m.id === 3)?.result?.tools as Array<{ name: string }>) ?? []
+      expect(list2.map(t => t.name)).toContain('propose_mission')
+
+      // plan -> explore 工具集不变，不发多余通知；再切回 execute 触发第 2 次通知并重新隐藏
+      ipc.notifyTaskIntentChanged(chatId, 'explore')
+      await new Promise(r => setTimeout(r, 30))
+      expect(messages.filter(m => m.method === 'notifications/tools/list_changed')).toHaveLength(1)
+
+      ipc.notifyTaskIntentChanged(chatId, 'execute')
+      await waitUntil(() => messages.filter(m => m.method === 'notifications/tools/list_changed').length === 2)
+
+      stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} })}\n`)
+      await waitUntil(() => messages.some(m => m.id === 4))
+      const list3 = (messages.find(m => m.id === 4)?.result?.tools as Array<{ name: string }>) ?? []
+      expect(list3.map(t => t.name)).not.toContain('propose_mission')
+    } finally {
+      stdin.end()
+      await done
+      await ipc.stop()
+    }
+  })
 })

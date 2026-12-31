@@ -121,6 +121,7 @@ export class MeshPeerRouter implements PeerRouter {
   private readonly localGen = 1
   private readonly activeExecs = new Map<string, Set<string>>()
   private readonly cachedProjects = new Map<string, Project[]>()
+  private readonly unsubscribePool?: () => void
 
   constructor(options: MeshPeerRouterOptions) {
     this.selfDeviceId = options.selfDeviceId
@@ -130,6 +131,11 @@ export class MeshPeerRouter implements PeerRouter {
     this.callbacks = options.callbacks
     this.getUpdateAvailable = options.getUpdateAvailable
     this.getDeviceCustomName = options.getDeviceCustomName
+    if (typeof this.pool.addEventListener === 'function') {
+      this.unsubscribePool = this.pool.addEventListener({
+        onPeerDisconnected: deviceId => this.clearPeerExecs(deviceId),
+      })
+    }
 
     this.localSession = this.runtime.createSession({
       peerDeviceId: this.selfDeviceId,
@@ -268,6 +274,7 @@ export class MeshPeerRouter implements PeerRouter {
       await this.request(deviceId, 'exec.start', body)
     } catch (error) {
       set.delete(execId)
+      if (set.size === 0) this.activeExecs.delete(deviceId)
       throw error
     }
   }
@@ -277,7 +284,14 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   markExecExited(deviceId: string, execId: string): void {
-    this.activeExecs.get(deviceId)?.delete(execId)
+    const set = this.activeExecs.get(deviceId)
+    if (set === undefined) return
+    set.delete(execId)
+    if (set.size === 0) this.activeExecs.delete(deviceId)
+  }
+
+  clearPeerExecs(deviceId: string): void {
+    this.activeExecs.delete(deviceId)
   }
 
   sendTerminalFrame(deviceId: string, channel: number, payload: Uint8Array, gen?: number): boolean {
@@ -436,6 +450,8 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   async close(): Promise<void> {
+    this.unsubscribePool?.()
+    this.activeExecs.clear()
     await this.localSession.close()
   }
 

@@ -168,7 +168,10 @@ export class LocalWebService implements WebConfigController {
           this.engineRuntime?.orchestrator.autoEnsure(summary.deviceId)
         }
       },
-      onPeerDisconnected: (deviceId: string, gen: number) => uiHubRef?.peerDisconnected(deviceId, gen),
+      onPeerDisconnected: (deviceId: string, gen: number) => {
+        routerRef?.clearPeerExecs(deviceId)
+        uiHubRef?.peerDisconnected(deviceId, gen)
+      },
       onExecOutput: (deviceId: string, body: Parameters<MeshUiHub['execOutput']>[1]) =>
         uiHubRef?.execOutput(deviceId, body),
       onExecExit: (deviceId: string, body: Parameters<MeshUiHub['execExit']>[1]) => {

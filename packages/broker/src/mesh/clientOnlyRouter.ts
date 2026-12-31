@@ -33,6 +33,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 export class ClientOnlyPeerRouter implements PeerRouter {
   private pool: MtlsPeerPool | null = null
   private selfDeviceIdValue: string | undefined
+  private unsubscribePool?: () => void
   private readonly activeExecs = new Map<string, Set<string>>()
   private readonly cachedProjects = new Map<string, Project[]>()
 
@@ -41,11 +42,20 @@ export class ClientOnlyPeerRouter implements PeerRouter {
   }
 
   attachPool(pool: MtlsPeerPool, selfDeviceId: string): void {
+    this.unsubscribePool?.()
+    this.unsubscribePool = undefined
     this.pool = pool
     this.selfDeviceIdValue = selfDeviceId
+    if (typeof pool.addEventListener === 'function') {
+      this.unsubscribePool = pool.addEventListener({
+        onPeerDisconnected: deviceId => this.clearPeerExecs(deviceId),
+      })
+    }
   }
 
   detachPool(): void {
+    this.unsubscribePool?.()
+    this.unsubscribePool = undefined
     this.pool = null
     this.activeExecs.clear()
     this.cachedProjects.clear()
@@ -116,12 +126,20 @@ export class ClientOnlyPeerRouter implements PeerRouter {
       await this.pool.request(deviceId, 'exec.start', body, DEFAULT_TIMEOUT_MS)
     } catch (error) {
       set.delete(execId)
+      if (set.size === 0) this.activeExecs.delete(deviceId)
       throw error
     }
   }
 
   markExecExited(deviceId: string, execId: string): void {
-    this.activeExecs.get(deviceId)?.delete(execId)
+    const set = this.activeExecs.get(deviceId)
+    if (set === undefined) return
+    set.delete(execId)
+    if (set.size === 0) this.activeExecs.delete(deviceId)
+  }
+
+  clearPeerExecs(deviceId: string): void {
+    this.activeExecs.delete(deviceId)
   }
 
   hasActiveExec(deviceId: string, execId: string): boolean {

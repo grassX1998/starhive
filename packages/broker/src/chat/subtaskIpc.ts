@@ -8,10 +8,10 @@ import {
   type ChatWorkspacePromotionRequestEvent, type ClusterProject, type LinkedSubtaskRef,
   type SubtaskArchiveResponse, type SubtaskCreateBody, type SubtaskCreateResponse,
   type SubtaskDetailResponse, type SubtaskDispatchDelivery, type SubtaskDispatchResponse,
-  type SubtaskInterruptResponse, type SubtaskNodeOp,
+  type SubtaskInterruptResponse, type SubtaskNodeOp, type TaskIntent,
 } from '@starhive/protocol'
 import type { MissionService } from '../mission/missionService.js'
-import { handlePlanMissionTool, handleRequestWorkspacePromotion, isPlanMissionIpcTool } from './subtaskPlanMission.js'
+import { asNonEmptyString, asOptionalString, createIntentSubscriberRegistry, handlePlanMissionTool, handleRequestWorkspacePromotion, isPlanMissionIpcTool } from './subtaskPlanMission.js'
 
 import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -91,6 +91,7 @@ export interface SubtaskIpcServer {
   stop(): Promise<void>
   issueToken(chatId: string): string
   revokeToken(chatId: string): void
+  notifyTaskIntentChanged(chatId: string, taskIntent: TaskIntent): void
 }
 
 export function subtaskIpcSocketPath(
@@ -99,19 +100,6 @@ export function subtaskIpcSocketPath(
 ): string {
   if (platform === 'win32') return windowsNamedPipePath('starhive-subtask', root)
   return join(root, 'state', 'subtask-ipc.sock')
-}
-
-function asNonEmptyString(value: unknown, field: string): string {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new ChatOpError('BAD_REQUEST', `缺少必填参数 ${field}`)
-  }
-  return value.trim()
-}
-
-function asOptionalString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : undefined
 }
 
 export function createSubtaskIpcServer(options: {
@@ -128,21 +116,15 @@ export function createSubtaskIpcServer(options: {
   const tokenStorePath = join(options.root, 'state', 'subtask-ipc-tokens.json')
   const tokenStore = createPersistedChatTokenStore(tokenStorePath, logger)
   const activeSockets = new Set<Socket>()
+  const intentSubscribers = createIntentSubscriberRegistry(options.root)
   const MAX_IPC_BUFFER_BYTES = 1024 * 1024
   let server: Server | null = null
   let startPromise: Promise<void> | null = null
 
-  function resolveChatIdForToken(token: string): string | null {
-    return tokenStore.resolve(token)
-  }
-
-  function issueToken(chatId: string): string {
-    return tokenStore.issue(chatId)
-  }
-
-  function revokeToken(chatId: string): void {
-    tokenStore.revoke(chatId)
-  }
+  const resolveChatIdForToken = (token: string): string | null => tokenStore.resolve(token)
+  const issueToken = (chatId: string): string => tokenStore.issue(chatId)
+  const revokeToken = (chatId: string): void => { tokenStore.revoke(chatId); intentSubscribers.revoke(chatId) }
+  const notifyTaskIntentChanged = (chatId: string, taskIntent: TaskIntent): void => { intentSubscribers.notify(chatId, taskIntent) }
 
   async function callTargetNode<T>(
     targetNodeId: string,
@@ -555,10 +537,20 @@ export function createSubtaskIpcServer(options: {
   }
 
   async function processLine(socket: Socket, line: string): Promise<void> {
-    let parsed: SubtaskIpcRequest
+    let parsed: (SubtaskIpcRequest & { op?: string }) | null = null
     try {
-      parsed = JSON.parse(line) as SubtaskIpcRequest
+      parsed = JSON.parse(line) as SubtaskIpcRequest & { op?: string }
     } catch {
+      return
+    }
+    if (parsed === null) return
+    if (parsed.op === 'subscribe_intent') {
+      const chatId = typeof parsed.token === 'string' && parsed.token.length > 0 ? resolveChatIdForToken(parsed.token) : null
+      if (chatId === null) {
+        if (!socket.destroyed) socket.destroy()
+        return
+      }
+      await intentSubscribers.subscribe(chatId, socket)
       return
     }
     const id = typeof parsed.id === 'string' ? parsed.id : 'unknown'
@@ -622,6 +614,7 @@ export function createSubtaskIpcServer(options: {
       await startPromise.catch(() => undefined)
     }
     tokenStore.clearMemory()
+    intentSubscribers.clear()
     for (const socket of activeSockets) {
       if (!socket.destroyed) socket.destroy()
     }
@@ -642,5 +635,6 @@ export function createSubtaskIpcServer(options: {
     stop,
     issueToken,
     revokeToken,
+    notifyTaskIntentChanged,
   }
 }
