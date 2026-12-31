@@ -239,7 +239,7 @@ export function listSkillSourcesAdmin(deps: SkillSourcesAdminDeps): ListSkillSou
     updatedAt: config.updatedAt,
     canWrite: service.canWrite(),
     currentDeviceId: service.deviceId,
-    pullModeNote: 'Zero-Hub 架构下由任意 Root/Trusted 管理节点拉取仓库并经 NS2 CRDT 自动同步至全网设备',
+    pullModeNote: 'Zero-Hub 架构下由任意活跃入域成员节点拉取仓库并经 NS2 CRDT 自动同步至全网设备',
     sources: (config.skillSources ?? []).map(toSkillSourceView),
   }
 }
@@ -251,7 +251,7 @@ export async function upsertSkillSourceAdmin(
   const service = requireService(deps)
   if (!service.canWrite()) {
     throw new Error(
-      '当前节点非管理角色（untrusted），无权修改 Skills 订阅源；请在 Root / Trusted 管理节点执行',
+      '当前节点已吊销或未入域，无权修改 Skills 订阅源；请在活跃入域成员节点执行',
     )
   }
 
@@ -490,7 +490,7 @@ export async function deleteSkillSourceAdmin(
   const service = requireService(deps)
   if (!service.canWrite()) {
     throw new Error(
-      '当前节点非管理角色（untrusted），无权删除 Skills 订阅源；请在 Root / Trusted 管理节点执行',
+      '当前节点已吊销或未入域，无权删除 Skills 订阅源；请在活跃入域成员节点执行',
     )
   }
   const cleanId = sourceId.trim()

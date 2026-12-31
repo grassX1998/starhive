@@ -40,8 +40,8 @@ function generateFlowId(): string {
 
 /**
  * Scenario Flow 存储层：
- * - 权威定义优先读写 NS2 `bots.flows.<botId>`（`root`/`trusted` 签名同步至全网）；
- * - 若节点非管理角色或无 WorkspaceRuntime，本地回退读取 `<botStateDir>/flows.json`；
+ * - 权威定义优先读写 NS2 `bots.flows.<botId>`（活跃入域成员签名同步至全网）；
+ * - 若节点未入域/已吊销或无 WorkspaceRuntime，本地回退读取 `<botStateDir>/flows.json`；
  * - 运行态统计（`lastRunAt`/`silentCount`/`consecutiveFailures`）与执行历史 `flow-runs.jsonl` 仅存于宿主本地目录；
  * - 支持幂等迁移旧版 `<brokerRoot>/state/cron/jobs.json` 到 `bot:host:<selfDeviceId>`。
  */
@@ -130,12 +130,12 @@ export class ScenarioFlowStore {
     const ns2Rec = this.readNs2Record(botId)
     const localRec = this.readLocalRecord(botId)
     if (ns2Rec !== null && localRec !== null) {
-      // untrusted 节点本地自管理或对账清理的 updatedAt 严格高于旧 NS2 快照时优先本地，避免被旧 NS2 阴影覆盖
-      const isUntrusted =
+      // 非活跃成员节点本地自管理或对账清理的 updatedAt 严格高于旧 NS2 快照时优先本地，避免被旧 NS2 阴影覆盖
+      const isNonMember =
         this.deps.workspace !== undefined &&
         this.deps.workspace !== null &&
-        !this.deps.workspace.isTrusted
-      if (isUntrusted && localRec.updatedAt > ns2Rec.updatedAt) {
+        !this.deps.workspace.canWrite
+      if (isNonMember && localRec.updatedAt > ns2Rec.updatedAt) {
         return localRec.flows
       }
       return ns2Rec.flows
@@ -159,7 +159,7 @@ export class ScenarioFlowStore {
     atomicWriteJsonSync(this.localFlowsPath(botId), record)
 
     const ws = this.deps.workspace
-    if (ws !== undefined && ws !== null && ws.isTrusted) {
+    if (ws !== undefined && ws !== null && ws.canWrite) {
       await ws.putConfig(botFlowsNs2Key(botId), record)
     }
     this.deps.onFlowsChanged?.(botId, this.listFlows(botId))

@@ -21,9 +21,7 @@ const ACTIVE_DEVICES = new Set(['dev-root', 'dev-member'])
 function createWorkspaceStub(): WorkspaceRuntime {
   return {
     canWrite: true,
-    isTrusted: true,
     isMember: (id: string) => ACTIVE_DEVICES.has(id),
-    isTrustedRole: (id: string) => ACTIVE_DEVICES.has(id),
     getRoleOf: (id: string) => (id === 'dev-root' ? 'root' : id === 'dev-member' ? 'member' : 'revoked'),
     getConfig: () => undefined,
   } as unknown as WorkspaceRuntime

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { BROKER_FEATURES, type BrokerEvtBody, type BrokerRequestFrame } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { runSanitizedShellCheck } from './cron/gateRunner.js'
+import { runSanitizedShellCheck } from './flow/shellCheck.js'
 import { buildSanitizedExecEnv, createExecManager, type ExecManager } from './exec.js'
 import { silentLogger } from './log.js'
 import { dispatchBrokerRequest } from './rpc/router.js'

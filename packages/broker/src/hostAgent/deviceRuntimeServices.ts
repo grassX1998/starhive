@@ -11,7 +11,6 @@ import {
   clearMemoryScopeForOps,
   deleteMemoryTopicForOps,
   inspectMemoryScopes,
-  migrateLegacyMemoryOnce,
   readMemoryTopicForOps,
 } from '../memory/index.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -88,11 +87,6 @@ export class DeviceRuntimeServices {
 
     this.store = new HostAgentStore(options.brokerRoot)
     this.memoryStore = new HierarchicalMemoryStore(options.brokerRoot, { now: this.now })
-    migrateLegacyMemoryOnce({
-      brokerRoot: options.brokerRoot,
-      managedProjects: listManaged(),
-      now: this.now,
-    })
     this.confirmations = new TaskConfirmationStore(options.brokerRoot)
     this.sharedBoardCache = options.sharedBoardCache ?? new SharedStateBoardCache()
 
@@ -116,7 +110,6 @@ export class DeviceRuntimeServices {
       logger: this.logger,
       listManagedProjects: listManaged,
       confirmations: this.confirmations,
-      countEnabledCrons: () => 0,
       countActiveTriggers: () => countActiveTriggers(triggersRef),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin, actorDeviceId) =>
@@ -177,7 +170,6 @@ export class DeviceRuntimeServices {
         memoryStore: this.memoryStore,
         confirmations: this.confirmations,
         listManagedProjects: listManaged,
-        getCronBridge: () => null,
         emit: () => undefined,
         now: this.now,
       })

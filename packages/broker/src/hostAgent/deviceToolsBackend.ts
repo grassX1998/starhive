@@ -1,6 +1,5 @@
 import type {
   BotKind,
-  CronJob,
   EngineName,
   HostAgentScope,
   HostAgentStreamEvent,
@@ -65,14 +64,6 @@ export function buildDeviceToolsBackend(
     getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
     onAgentConfigChanged?: (rev: number) => void
     onProjectRegistered?: (projectPath: string) => Promise<void> | void
-    getCronBridge: () => {
-      list: (scope?: HostAgentScope) => { jobs: CronJob[]; recentRuns: unknown[] }
-      upsert: (input: never, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
-      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
-      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null | Promise<HostAgentScope | null>
-      runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) => Promise<unknown>
-      countEnabled: (scope?: HostAgentScope) => number
-    } | null
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     botContext?: {
       id: string
@@ -120,7 +111,6 @@ export function buildDeviceToolsBackend(
     ...(deps.onProjectRegistered !== undefined
       ? { onProjectRegistered: deps.onProjectRegistered }
       : {}),
-    getCronBridge: deps.getCronBridge as never,
     emit: deps.emit,
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),

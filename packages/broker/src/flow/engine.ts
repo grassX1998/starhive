@@ -8,7 +8,7 @@ import {
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
 
-import { computeNextRunAt } from '../cron/parser.js'
+import { computeNextRunAt } from './cronParser.js'
 import { silentLogger, type Logger } from '../log.js'
 import {
   AttentionGateEvaluator,

@@ -21,7 +21,7 @@ import { BrokerRequestError } from '../shared/errors.js'
 import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { assertTargetDeviceEngineReady } from './engineGuard.js'
 import {
-  extractEngines, isTrustedRole, projectNameOf, remoteProjectKey, withRpcTimeout,
+  extractEngines, isMemberRole, projectNameOf, remoteProjectKey, withRpcTimeout,
   type CachedPeerOverview, type ClusterProjectItem, type HostRemoteClusterDeps, type HostRemotePeerPool,
 } from './remoteClusterTypes.js'
 import { normalizeProjectPath } from './store.js'
@@ -43,8 +43,8 @@ const MAX_CLUSTER_PROJECTS_TOTAL = 100
 /**
  * 跨设备感知、轻量概览缓存与统一 mTLS 1 跳路由器：
  * - 聚合本机与 `MtlsPeerPool` 在线节点元数据及 NS1 有效角色；
- * - 读操作对 `root` / `trusted` / `untrusted` 开放；
- * - 写操作在发起端预检本机角色（纵深防御第 2 层），最终由目标节点入站 PeerServer 硬拦截。
+ * - 活跃入域成员（`root` / `member`）平权访问；
+ * - 写操作在发起端预检本机成员身份（纵深防御第 2 层），最终由目标节点入站 PeerServer 硬拦截。
  */
 export class HostRemoteCluster {
   private readonly overviewCache = new Map<string, CachedPeerOverview>()
@@ -66,8 +66,8 @@ export class HostRemoteCluster {
   get selfHostname(): string { return this.deps.getSelfHostname() }
   get selfRole(): PeerEffectiveRole { return this.deps.getSelfRole?.() ?? 'root' }
   getPeerRole(deviceId: string): PeerEffectiveRole { return this.deps.getPeerRole?.(deviceId) ?? 'unknown' }
-  canDispatchRemoteWrite(): boolean { return isTrustedRole(this.selfRole) }
-  private canProbePeerOverview(): boolean { return isTrustedRole(this.selfRole) }
+  canDispatchRemoteWrite(): boolean { return isMemberRole(this.selfRole) }
+  private canProbePeerOverview(): boolean { return isMemberRole(this.selfRole) }
 
   invalidatePeerCache(deviceId: string): void {
     this.overviewCache.delete(deviceId)
@@ -84,7 +84,7 @@ export class HostRemoteCluster {
   private assertSelfCanWriteRemote(): void {
     if (!this.canDispatchRemoteWrite()) {
       throw new Error(
-        `权限拒绝：当前节点角色为 "${this.selfRole}"，仅允许跨设备只读查询；如需跨设备派发或操控任务，请在 root / trusted 管理节点发起（FORBIDDEN_UNTRUSTED_PEER）`,
+        `权限拒绝：当前节点角色为 "${this.selfRole}"，已吊销或未入域，无权发起跨设备写操作（FORBIDDEN_UNTRUSTED_PEER）`,
       )
     }
   }

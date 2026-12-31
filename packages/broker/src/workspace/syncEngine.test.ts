@@ -488,7 +488,7 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
     })
     await mba.broadcastLocalDelta(approveDelta)
     await net.drain()
-    expect(glu.store.isTrusted(mba2Id.deviceId)).toBe(true)
+    expect(glu.store.isMember(mba2Id.deviceId)).toBe(true)
 
     const badClockStore = new WorkspaceStore({
       identity: mba2Id,

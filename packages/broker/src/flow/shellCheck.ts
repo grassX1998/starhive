@@ -1,22 +1,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { computeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import { homedir } from 'node:os'
-
-import type { CronJob } from '@starhive/protocol'
 
 import { buildGitEnv, buildSafeGitArgs, collectRepoDriverDisableArgs } from '../git/env.js'
 import { isValidGitRefName } from '../git/worktree.js'
 import { sanitizeSubprocessEnv } from '../shared/sanitizeEnv.js'
 import { assertPathAllowed, defaultSensitiveRoots } from '../shared/sensitivePaths.js'
-
-export interface GateCheckResult {
-  pass: boolean
-  reason: string
-  headSha?: string
-  recentChanges?: string
-  gateCommandOutput?: string
-}
 
 export function buildSanitizedGateEnv(
   source: NodeJS.ProcessEnv = process.env,
@@ -144,7 +133,7 @@ async function runSafeGitCmd(
 
 /**
  * 优先解析并轻量刷新远端基线分支（origin/HEAD -> origin/main -> origin/master -> @{u} -> HEAD），
- * 避免主工作区停留在旧特性分支或本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
+ * 避免主工作区停留在旧特性分支或本地 HEAD 长期陈旧导致锁死旧提交；
  * 无远端或离线时优雅回退到本地已有 ref 或 HEAD。
  */
 export async function resolveGitBaseline(
@@ -254,184 +243,6 @@ export async function resolveGitBaseline(
       ? { headSha: headRes.stdout.trim() }
       : {}),
     baselineRef: 'HEAD',
-  }
-}
-
-/**
- * 确定性零 Token 前置门控：
- * - 项目级校验目录存在、检查默认分支 HEAD 变化，并采集变更范围（若 lastHeadSha 失效自动回退 24h）；
- * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时/中止回收）；
- * - 手动 runNow 时项目级/设备级一致放行。
- */
-export async function runCronGate(
-  job: CronJob,
-  options: {
-    isManual?: boolean
-    homeDir?: string
-    brokerRoot?: string
-    now?: Date
-    signal?: AbortSignal
-  } = {},
-): Promise<GateCheckResult> {
-  const gate = job.gate
-  const safeEnv = buildSanitizedGateEnv()
-  const { signal } = options
-
-  if (job.scope.kind === 'device') {
-    if (gate?.command === undefined) {
-      return { pass: true, reason: '设备级定时任务放行' }
-    }
-    const timeoutMs = gate.timeoutMs ?? 60_000
-    const safeCwd = options.homeDir ?? homedir()
-    const res = await runProcessGroupCmd(
-      process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
-      process.platform === 'win32' ? ['/c', gate.command] : ['-c', gate.command],
-      safeCwd,
-      timeoutMs,
-      safeEnv,
-      signal,
-    )
-    if (res.aborted) {
-      return { pass: false, reason: '前置门控已中止' }
-    }
-    const triggerOn = gate.commandTriggerOn ?? 'non_zero'
-    const matched = triggerOn === 'non_zero' ? res.exitCode !== 0 : res.exitCode === 0
-    const output = `${res.stdout}\n${res.stderr}`.trim().slice(0, 4000)
-    const pass = options.isManual === true ? true : matched
-    const reason = pass
-      ? `设备预检通过（exitCode=${res.exitCode}${options.isManual ? ', manual' : ''}）`
-      : `设备预检未命中触发条件（exitCode=${res.exitCode}），跳过（0 Token）`
-    return {
-      pass,
-      reason,
-      ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-    }
-  }
-
-  const cwd = job.scope.projectPath
-  if (!existsSync(cwd)) {
-    throw new Error(`项目目录不存在：${cwd}`)
-  }
-
-  const baseline = await resolveGitBaseline(cwd, safeEnv, signal)
-  if (baseline.aborted) return { pass: false, reason: '前置门控已中止' }
-  let headSha = baseline.headSha
-  const baselineRef = baseline.baselineRef
-
-  // Phase 2：非 Git 目录支持目录文件指纹变更门禁（复用 lastHeadSha 存储 dir:<sha>）
-  let dirUnchanged = false
-  let dirFp: string | null = null
-  if (headSha === undefined && gate?.requireDirChangesSinceLastRun === true) {
-    dirFp = await computeDirFingerprint(cwd).catch(() => null)
-    if (dirFp !== null) {
-      headSha = `dir:${dirFp}`
-      if (!options.isManual && job.lastHeadSha !== undefined && headSha === job.lastHeadSha) {
-        dirUnchanged = true
-      }
-    }
-  }
-
-  const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
-  const hasGitChanges =
-    headSha !== undefined && (job.lastHeadSha === undefined || headSha !== job.lastHeadSha)
-  const gitUnchanged =
-    !options.isManual && requireGitChanges && headSha !== undefined && !dirUnchanged && !hasGitChanges
-
-  if (dirUnchanged || gitUnchanged) {
-    const baseSkip = dirUnchanged
-      ? `自上次成功运行以来目录文件无变化（${(dirFp ?? '').slice(0, 8)}）`
-      : `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha!.slice(0, 8)}）`
-    return {
-      pass: false,
-      reason: `${baseSkip}，跳过（0 Token）`,
-      ...(headSha !== undefined ? { headSha } : {}),
-    }
-  }
-
-  let recentChanges: string | undefined
-  if (headSha !== undefined && !headSha.startsWith('dir:') && !gitUnchanged && isValidGitRefName(headSha)) {
-    const driverDisableArgs = await collectRepoDriverDisableArgs(cwd)
-    const canDiffFromLast =
-      job.lastHeadSha !== undefined &&
-      !job.lastHeadSha.startsWith('dir:') &&
-      job.lastHeadSha !== headSha &&
-      isValidGitRefName(job.lastHeadSha)
-    let logRes = canDiffFromLast
-      ? await runSafeGitCmd(
-          ['log', '--stat', '-n', '20', '--end-of-options', `${job.lastHeadSha}..${headSha}`, '--'],
-          cwd,
-          15_000,
-          safeEnv,
-          signal,
-          { driverDisableArgs },
-        )
-      : { exitCode: 1, stdout: '', stderr: '' }
-    if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
-    // 若 lastHeadSha 缺失、无新提交或因 rebase/gc 失效，基于远端基线回退采集最近 24h 提交日志
-    if (logRes.exitCode !== 0) {
-      logRes = await runSafeGitCmd(
-        ['log', '--stat', '-n', '10', '--since=24 hours ago', '--end-of-options', headSha, '--'],
-        cwd,
-        15_000,
-        safeEnv,
-        signal,
-        { driverDisableArgs },
-      )
-      if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
-    }
-    if (logRes.exitCode === 0 && logRes.stdout.trim().length > 0) {
-      recentChanges = logRes.stdout.trim().slice(0, 4000)
-    }
-  }
-
-  if (gate?.command !== undefined) {
-    const timeoutMs = gate.timeoutMs ?? 60_000
-    const cmdRes = await runProcessGroupCmd(
-      process.platform === 'win32' ? 'cmd.exe' : '/bin/sh',
-      process.platform === 'win32' ? ['/c', gate.command] : ['-c', gate.command],
-      cwd,
-      timeoutMs,
-      safeEnv,
-      signal,
-    )
-    if (cmdRes.aborted) return { pass: false, reason: '前置门控已中止' }
-    const triggerOn = gate.commandTriggerOn ?? 'non_zero'
-    const matched = triggerOn === 'non_zero' ? cmdRes.exitCode !== 0 : cmdRes.exitCode === 0
-    const output = `${cmdRes.stdout}\n${cmdRes.stderr}`.trim().slice(0, 4000)
-    if (!matched && !options.isManual) {
-      return {
-        pass: false,
-        reason: `预检命令未命中异常信号（exitCode=${cmdRes.exitCode}），跳过（0 Token）`,
-        ...(headSha !== undefined ? { headSha } : {}),
-        ...(recentChanges !== undefined ? { recentChanges } : {}),
-        ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-      }
-    }
-    return {
-      pass: true,
-      reason: `前置门控通过（exitCode=${cmdRes.exitCode}）`,
-      ...(headSha !== undefined ? { headSha } : {}),
-      ...(recentChanges !== undefined ? { recentChanges } : {}),
-      ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-    }
-  }
-
-  let passReason = '前置门控通过'
-  if (headSha !== undefined) {
-    if (hasGitChanges) {
-      passReason = `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
-    } else if (options.isManual === true) {
-      passReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
-    } else {
-      passReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
-    }
-  }
-
-  return {
-    pass: true,
-    reason: passReason,
-    ...(headSha !== undefined ? { headSha } : {}),
-    ...(recentChanges !== undefined ? { recentChanges } : {}),
   }
 }
 

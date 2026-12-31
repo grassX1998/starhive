@@ -92,7 +92,6 @@ function createHarness(options: {
       : {}),
     listManagedProjects: () => managed,
     confirmations,
-    countEnabledCrons: () => 0,
     logger: silentLogger,
   })
   const backend = createHostToolsBackend({
@@ -104,7 +103,6 @@ function createHarness(options: {
     ...(options.remote !== undefined ? { remote: options.remote } : {}),
     now: () => new Date('2026-12-14T10:30:00.000Z'),
     listManagedProjects: () => managed,
-    getCronBridge: () => null,
     emit: () => {},
     ...(options.botContext !== undefined ? { botContext: options.botContext } : {}),
   })
@@ -333,7 +331,6 @@ describe('resume_task_delivery MCP tool', () => {
       getChat: () => chat,
       listManagedProjects: () => ['/workspace/demo'],
       confirmations,
-      countEnabledCrons: () => 0,
       logger: silentLogger,
     })
     const backend = createHostToolsBackend({
@@ -344,7 +341,6 @@ describe('resume_task_delivery MCP tool', () => {
       taskBridge,
       now: () => new Date('2026-12-14T10:30:00.000Z'),
       listManagedProjects: () => ['/workspace/demo'],
-      getCronBridge: () => null,
       emit: () => {},
     })
     const scope: HostAgentScope = { kind: 'device' }

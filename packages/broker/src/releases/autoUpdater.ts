@@ -211,9 +211,9 @@ export class BrokerAutoUpdateController {
       return !this.closing
     }
 
-    // 1. 若当前为管理节点且连有在线 Peer，先向远端在线设备派发（避免本机先重启导致远端延迟）。
+    // 1. 若当前为活跃入域成员节点且连有在线 Peer，先向远端在线设备派发（避免本机先重启导致远端延迟）。
     const canOrchestratePeers =
-      transport !== null && (this.workspace === null || this.workspace.isTrusted)
+      transport !== null && (this.workspace === null || this.workspace.canWrite)
     if (canOrchestratePeers) {
       const peers = transport.listRemoteOnlineSummaries()
       for (const peer of peers) {

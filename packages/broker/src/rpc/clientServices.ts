@@ -449,7 +449,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         })
   taskMonitorRef = taskMonitor
-  const sudo: BrokerSudoBundle | null = root === null ? null : createBrokerSudoBundle({ root, selfDeviceId: credentials.deviceId, selfHostname: params.hostname ?? credentials.deviceId, getWorkspaceView: () => { const ws = params.getWorkspace?.() ?? null; return ws === null ? { selfRole: 'root', isTrusted: true, members: [] } : { selfRole: ws.getRoleOf(credentials.deviceId), isTrusted: ws.isTrusted, members: ws.listMembers().map(m => ({ deviceId: m.deviceId, hostname: m.label || m.deviceId, role: m.role })) } }, getPeerPool: () => params.getMeshPeerPool?.() ?? null, logger })
+  const sudo: BrokerSudoBundle | null = root === null ? null : createBrokerSudoBundle({ root, selfDeviceId: credentials.deviceId, selfHostname: params.hostname ?? credentials.deviceId, getWorkspaceView: () => { const ws = params.getWorkspace?.() ?? null; return ws === null ? { selfRole: 'root', isTrusted: true, members: [] } : { selfRole: ws.getRoleOf(credentials.deviceId), isTrusted: ws.canWrite, members: ws.listMembers().map(m => ({ deviceId: m.deviceId, hostname: m.label || m.deviceId, role: m.role })) } }, getPeerPool: () => params.getMeshPeerPool?.() ?? null, logger })
   let subtaskIpcRef: SubtaskIpcServer | null = null
   let clusterTransportRef: ClusterTransport | null = null
   const mcpNodePath = options.chat?.nodePath ?? process.execPath

@@ -230,7 +230,7 @@ export class BotManager {
           : event
       return this.deps.publishBotEvent?.(bot.id, normalized) ?? false
     })
-    // 若本地分层记忆尚为空但 NS2 有迁移记忆快照（v1/v2），自动预热到 state/memory/bots/<botId>/
+    // 若本地分层记忆尚为空但 NS2 有分层记忆快照（v2），自动预热到 state/memory/bots/<botId>/
     const snap = this.deps.registry.readMemorySnapshot(bot.id)
     if (snap !== undefined) {
       this.memoryStore.importBotMemorySnapshot(bot.id, snap)
@@ -513,31 +513,6 @@ export class BotManager {
       return this.memoryStore.readIndex({ kind: 'bot', botId })
     }
     return ''
-  }
-
-  async writeBotMemory(botId: string, content: string): Promise<string> {
-    this.requireHostedBot(botId)
-    const trimmed = content.trim()
-    if (trimmed.length === 0) {
-      this.memoryStore.forgetByMatch({ kind: 'bot', botId }, { slug: 'legacy-notes' })
-    } else {
-      this.memoryStore.upsertTopic(
-        { kind: 'bot', botId },
-        {
-          slug: 'legacy-notes',
-          title: 'Bot 长期记忆',
-          summary: 'Bot 专属长期规则与偏好',
-          origin: 'explicit',
-          confidence: 0.95,
-          body: trimmed,
-        },
-      )
-    }
-    if (this.deps.registry.canWrite()) {
-      const bundle = this.memoryStore.exportBotMemoryBundleV2(botId)
-      await this.deps.registry.writeMemorySnapshot(botId, bundle)
-    }
-    return this.memoryStore.readIndex({ kind: 'bot', botId })
   }
 
   /**

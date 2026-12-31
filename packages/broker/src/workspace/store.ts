@@ -244,11 +244,6 @@ export class WorkspaceStore {
     return role === 'root' || role === 'member'
   }
 
-  /** 所有已入域活跃成员平权（root / member 均返回 true；仅 revoked / unknown 返回 false）。 */
-  isTrusted(deviceId: string): boolean {
-    return this.isMember(deviceId)
-  }
-
   /** 去 CA 化 mTLS 握手核心白名单核验。 */
   verifyPeerTlsIdentity(deviceId: string, peerSignPubKeyB64: string): boolean {
     if (this.isRevoked(deviceId)) return false

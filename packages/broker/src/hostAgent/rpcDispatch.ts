@@ -1,8 +1,5 @@
 import type {
   ChatAttachment,
-  CronJob,
-  CronJobUpsertInput,
-  CronRunRecord,
   HostAgentMemoryClearScopeResponse,
   HostAgentMemoryDeleteTopicResponse,
   HostAgentMemoryInspectResponse,
@@ -20,23 +17,6 @@ import type {
 
 import { BrokerRequestError } from '../shared/errors.js'
 import type { HostSendQueueInput } from './queueOrchestrator.js'
-import { hostIdForScope } from './storeHelpers.js'
-
-/**
- * @deprecated 3-day compatibility window — forwards legacy `cron.*` RPCs to Unified Flow.
- */
-export interface HostCronBridge {
-  list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
-  toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
-  delete(
-    jobId: string,
-    callerScope?: HostAgentScope,
-  ): HostAgentScope | null | Promise<HostAgentScope | null>
-  runNow(jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
-  startNow?(jobId: string, callerScope?: HostAgentScope): CronRunRecord
-  countEnabled(scope?: HostAgentScope): number
-}
 
 export interface HostAgentDispatchTarget {
   listAgents(): Promise<unknown>
@@ -228,20 +208,5 @@ export async function dispatchHostAgentRpc(
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported hostAgent op: ${op}`)
-  }
-}
-
-/**
- * 校验 Cron 操作归属：
- * - 单机设备级 Host Agent（`callerScope.kind === 'device'`）天然拥有本机全部设备级与已托管项目级 Cron 权限；
- * - 兼容旧项目级调用方：仍仅允许操作匹配自身项目的 Cron。
- */
-export function assertCronOwnedByScope(
-  jobScope: HostAgentScope,
-  callerScope?: HostAgentScope,
-): void {
-  if (callerScope === undefined || callerScope.kind === 'device') return
-  if (hostIdForScope(jobScope) !== hostIdForScope(callerScope)) {
-    throw new Error('权限拒绝：不允许跨作用域操作其他项目或设备的定时任务')
   }
 }

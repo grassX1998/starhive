@@ -458,7 +458,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(workspaceAgentConfig.getConfig().skillSources).toBeUndefined()
     expect(workspaceAgentConfig.getConfig().skills).toHaveLength(0)
 
-    // 7. 非管理节点（untrusted）允许只读 list_skill_sources，但拒绝写操作
+    // 7. 已吊销/未入域节点允许只读 list_skill_sources，但拒绝写操作
     vi.spyOn(workspaceAgentConfig, 'canWrite').mockReturnValue(false)
     const listReadonly = JSON.parse((await byName('list_skill_sources').execute({}, ctx)).text) as {
       canWrite: boolean
@@ -469,10 +469,10 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
         { action: 'upsert', repoUrl: 'https://github.com/acme/other.git' },
         ctx,
       ),
-    ).rejects.toThrow(/非管理角色|untrusted/)
+    ).rejects.toThrow(/已吊销|未入域/)
     await expect(
       byName('manage_skill_source').execute({ action: 'delete', sourceId: 'team-skills' }, ctx),
-    ).rejects.toThrow(/非管理角色|untrusted/)
+    ).rejects.toThrow(/已吊销|未入域/)
 
     wired.hostAgent.stop()
   })

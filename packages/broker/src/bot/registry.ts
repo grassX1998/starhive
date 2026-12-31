@@ -50,10 +50,6 @@ export class WorkspaceBotRegistryService {
     return this.workspace.canWrite
   }
 
-  isTrustedDevice(deviceId: string): boolean {
-    return this.workspace.isMember(deviceId)
-  }
-
   private assertCanWrite(): void {
     if (!this.workspace.canWrite) {
       throw new BrokerRequestError(

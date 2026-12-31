@@ -27,7 +27,6 @@ import {
   resolveAllowedProjectRoots,
 } from './projectAdmin.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
-import type { HostCronBridge } from './rpcDispatch.js'
 import {
   deleteSkillSourceAdmin,
   listSkillSourcesAdmin,
@@ -66,7 +65,6 @@ export interface CreateToolsBackendDeps {
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   onProjectRegistered?: (projectPath: string) => Promise<void> | void
-  getCronBridge: () => HostCronBridge | null
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
@@ -87,7 +85,6 @@ export interface CreateToolsBackendDeps {
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
-  const cron = (): HostCronBridge | null => deps.getCronBridge()
   const isRemoteDevice = (deviceId?: string): deviceId is string =>
     deviceId !== undefined &&
     deviceId.length > 0 &&
@@ -519,14 +516,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         },
         input,
       ),
-    listCrons: (_scope, projectPath) => {
-      const bridge = cron()
-      if (bridge === null) return { jobs: [], recentRuns: [] }
-      if (projectPath !== undefined) {
-        return bridge.list({ kind: 'project', projectPath: normalizeProjectPath(projectPath) })
-      }
-      return bridge.list(DEVICE_HOST_SCOPE)
-    },
+    listCrons: () => ({ jobs: [], recentRuns: [] }),
     ...(deps.getFlowToolsContext !== undefined
       ? {
           canManageCrossBotFlows: () => {

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { safeBotDirName } from '../bot/uiWorkspace.js'
-import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
+import { filterActionableTelemetryFindings } from '../flow/findingProtocol.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import { classifyTelemetryDomain } from './botRouter.js'
 import { telemetryClusterToFinding } from './phase2Runner.js'

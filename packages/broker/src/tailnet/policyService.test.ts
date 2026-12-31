@@ -139,8 +139,8 @@ function createFixture(options: TestFixtureOptions = {}) {
     options.withWorkspace === false
       ? null
       : ({
-          isTrusted: options.selfIsTrusted ?? true,
-          isTrustedRole: (id: string) => trustedSet.has(id),
+          canWrite: options.selfIsTrusted ?? true,
+          isMember: (id: string) => trustedSet.has(id),
           getConfig: <T,>(key: string) => configMap.get(key) as T | undefined,
           putConfig,
         } as unknown as WorkspaceRuntime)

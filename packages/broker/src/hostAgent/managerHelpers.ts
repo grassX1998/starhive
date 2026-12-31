@@ -122,7 +122,7 @@ export async function buildDeviceHostSummary(
 }
 
 export async function configureDeviceHost(
-  deps: Pick<ManagerHelperDeps, 'store' | 'memoryStore' | 'now' | 'emit' | 'buildSummary' | 'botContext'>,
+  deps: Pick<ManagerHelperDeps, 'store' | 'now' | 'emit' | 'buildSummary'>,
   input: {
     effectiveMemTarget: HostAgentScope
     modelSelection?: HostAgentModelSelection
@@ -130,24 +130,9 @@ export async function configureDeviceHost(
   },
 ): Promise<HostAgentConfigureResponse> {
   const nowIso = deps.now().toISOString()
-  let memoryBytes: number | undefined
-  if (input.memory !== undefined) {
-    const trimmed = input.memory.trim()
-    const targetRef = input.effectiveMemTarget.kind === 'project' ? ({ kind: 'project', projectPath: input.effectiveMemTarget.projectPath } as const)
-      : deps.botContext !== undefined ? ({ kind: 'bot', botId: deps.botContext.id } as const) : ({ kind: 'global' } as const)
-    if (trimmed.length === 0) deps.memoryStore.forgetByMatch(targetRef, { slug: 'legacy-notes' })
-    else {
-      const summary = trimmed.split(/\r?\n/).map(l => l.replace(/^#+\s*|^[-*+]\s+/, '').trim()).find(Boolean)?.slice(0, 120) ?? '显式配置的长期规则与偏好'
-      deps.memoryStore.upsertTopic(targetRef, { slug: 'legacy-notes', title: targetRef.kind === 'project' ? '项目长期记忆' : targetRef.kind === 'bot' ? 'Bot 长期记忆' : '全局长期记忆', summary, origin: 'explicit', confidence: 0.95, body: trimmed })
-    }
-    if (targetRef.kind !== 'project') memoryBytes = Buffer.byteLength(deps.memoryStore.readIndex(targetRef), 'utf8')
-  }
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, current => ({
     ...current,
     ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-    ...(memoryBytes !== undefined
-      ? { compression: { ...current.compression, memoryBytes } }
-      : {}),
   }))
   const summary = await deps.buildSummary(updated)
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary })
