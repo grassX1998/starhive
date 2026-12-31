@@ -138,6 +138,12 @@ export interface LlmStreamRequest {
   temperature?: number
   signal?: AbortSignal
   timeoutMs?: number
+  /** 首包超时（建连至收到首个上游数据字节，默认 120s）。 */
+  firstByteTimeoutMs?: number
+  /** 帧间空闲超时（收到任意非空字节流/SSE 帧/心跳均刷新，默认 120s）。 */
+  idleTimeoutMs?: number
+  /** 整条流硬总超时上限（默认 600s，防止极端长思考无限挂死）。 */
+  totalTimeoutMs?: number
   /** 可选代理环境变量覆盖（缺省使用 process.env，供 LaunchDaemon/systemd 注入 shell 代理）。 */
   proxyEnv?: Readonly<Record<string, string | undefined>>
   /** 为 true 时打破 Keep-Alive 连接复用（直连/HTTP代理设 agent:false + connection:close），用于逃离异常上游通道。 */

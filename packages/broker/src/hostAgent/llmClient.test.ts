@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import { HostLlmError, streamHostLlm } from './llmClient.js'
 
 function sseResponse(chunks: string[], status = 200): Response {
@@ -816,5 +817,276 @@ describe('streamHostLlm', () => {
       },
     )
     expect(capturedBodies[3]?.tool_choice).toBeUndefined()
+  })
+
+  it.each(['anthropic-messages', 'openai-chat'] as const)(
+    '读流期触发 idle_timeout（%s）：还原真实超时错误而非流提前中断，并记录完整诊断字段',
+    async protocol => {
+      const warns: string[] = []
+      const logger: Logger = {
+        debug: () => {},
+        info: () => {},
+        warn: (msg: string) => {
+          warns.push(msg)
+        },
+        error: () => {},
+      }
+      const route: ResolvedHostLlmRoute = {
+        providerId: 'magpie',
+        providerName: 'magpie',
+        model: 'group/bot-agent',
+        protocol,
+        endpointUrl:
+          protocol === 'anthropic-messages'
+            ? 'https://magpie.example/v1/messages'
+            : 'https://magpie.example/v1/chat/completions',
+        apiKey: 'sk-test-idle',
+      }
+      const encoder = new TextEncoder()
+      const hangingAfterStartFetch: typeof fetch = async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (protocol === 'anthropic-messages') {
+              controller.enqueue(
+                encoder.encode(
+                  'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_hang","model":"gemini-4-neon","usage":{"input_tokens":100}}}\n\n',
+                ),
+              )
+              controller.enqueue(
+                encoder.encode(
+                  'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"深度思考中"}}\n\n',
+                ),
+              )
+            } else {
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"id":"chatcmpl_hang","model":"gemini-4-neon","choices":[{"delta":{"reasoning_content":"深度思考中"}}]}\n\n',
+                ),
+              )
+            }
+            // 不再发送后续帧且不关闭流，等待触发 idle_timeout
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+
+      let caught: unknown
+      try {
+        await streamHostLlm(
+          route,
+          {
+            systemPrefix: 'SYS',
+            messages: [{ role: 'user', content: 'hi' }],
+            tools: [],
+            idleTimeoutMs: 60,
+            totalTimeoutMs: 5_000,
+            origin: 'user',
+            logger,
+          },
+          hangingAfterStartFetch,
+        )
+      } catch (err) {
+        caught = err
+      }
+
+      expect(caught).toBeInstanceOf(HostLlmError)
+      const llmErr = caught as HostLlmError
+      expect(llmErr.code).toBe('idle_timeout')
+      expect(llmErr.retryable).toBe(true)
+      expect(llmErr.message).toMatch(/空闲超时/)
+      expect(llmErr.message).not.toMatch(/流提前中断/)
+
+      const diagLine = warns.find(w => w.includes('"reason":"llm_stream_error"'))
+      expect(diagLine).toBeDefined()
+      const diag = JSON.parse(diagLine!.slice(diagLine!.indexOf('{'))) as Record<string, unknown>
+      expect(diag.guardTimedOut).toBe(true)
+      expect(diag.abortSource).toBe('idle_timeout')
+      expect(diag.receivedBytes).toBeGreaterThan(0)
+      expect(diag.receivedFrames).toBeGreaterThanOrEqual(1)
+      expect(diag.reasoningChars).toBe(5)
+      expect(diag.textChars).toBe(0)
+      expect(diag.activeToolsCount).toBe(0)
+      expect(typeof diag.elapsedMs).toBe('number')
+      expect(typeof diag.firstFrameMs).toBe('number')
+      expect(typeof diag.lastFrameAgeMs).toBe('number')
+      expect(String(diag.errorMessage)).toMatch(/空闲超时/)
+    },
+  )
+
+  it('三段式默认超时：持续收到 thinking_delta 与 SSE 心跳跨越 120s 正常完成；长思考超 600s 触发 total_timeout 且不可重试；长耗时静默超 120s 触发不可重试 idle_timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const encoder = new TextEncoder()
+      const route: ResolvedHostLlmRoute = {
+        providerId: 'magpie',
+        providerName: 'magpie',
+        model: 'group/bot-agent',
+        protocol: 'anthropic-messages',
+        endpointUrl: 'https://magpie.example/v1/messages',
+        apiKey: 'sk-test-long-think',
+      }
+
+      // 1) 持续每 40s 下发 thinking_delta / SSE 注释心跳，总耗时 220s（> 原 120s 上限）后正常完成
+      let ctrl1!: ReadableStreamDefaultController<Uint8Array>
+      const longOkPromise = streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                ctrl1 = controller
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+      )
+      await vi.advanceTimersByTimeAsync(1_000)
+      ctrl1.enqueue(
+        encoder.encode(
+          'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":50}}}\n\n',
+        ),
+      )
+      for (let i = 0; i < 5; i += 1) {
+        await vi.advanceTimersByTimeAsync(40_000)
+        ctrl1.enqueue(
+          encoder.encode(
+            i % 2 === 0
+              ? 'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"想"}}\n\n'
+              : ': keep-alive heartbeat\n\n',
+          ),
+        )
+      }
+      await vi.advanceTimersByTimeAsync(20_000)
+      ctrl1.enqueue(
+        encoder.encode(
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"长思考结论"}}\n\n',
+        ),
+      )
+      ctrl1.enqueue(
+        encoder.encode(
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+        ),
+      )
+      ctrl1.close()
+      const longOk = await longOkPromise
+      expect(longOk.text).toBe('长思考结论')
+      expect(longOk.reasoning).toBe('想想想')
+
+      // 2) 持续心跳直到撞满 600s 总上限 -> 抛出 total_timeout 且 retryable=false
+      let ctrl2!: ReadableStreamDefaultController<Uint8Array>
+      const totalPromise = streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                ctrl2 = controller
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+      )
+      const totalSettled = totalPromise.catch(err => err)
+      await vi.advanceTimersByTimeAsync(1_000)
+      ctrl2.enqueue(
+        encoder.encode(
+          'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_2","usage":{"input_tokens":50}}}\n\n',
+        ),
+      )
+      for (let t = 0; t < 12; t += 1) {
+        await vi.advanceTimersByTimeAsync(50_000)
+        try {
+          ctrl2.enqueue(encoder.encode(': ping\n\n'))
+        } catch {
+          // 已超时关闭流
+        }
+      }
+      const totalErr = (await totalSettled) as HostLlmError
+      expect(totalErr).toBeInstanceOf(HostLlmError)
+      expect(totalErr.code).toBe('total_timeout')
+      expect(totalErr.retryable).toBe(false)
+      expect(totalErr.message).toMatch(/总耗时超时/)
+
+      // 3) 持续思考 90s 后静默超 120s（总耗时 210s >= 180s）-> 抛出 idle_timeout 且 retryable=false
+      let ctrl3!: ReadableStreamDefaultController<Uint8Array>
+      const longIdlePromise = streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                ctrl3 = controller
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          ),
+      )
+      const longIdleSettled = longIdlePromise.catch(err => err)
+      await vi.advanceTimersByTimeAsync(1_000)
+      ctrl3.enqueue(
+        encoder.encode(
+          'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_3","usage":{"input_tokens":50}}}\n\n',
+        ),
+      )
+      await vi.advanceTimersByTimeAsync(90_000)
+      ctrl3.enqueue(
+        encoder.encode(
+          'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"继续"}}\n\n',
+        ),
+      )
+      await vi.advanceTimersByTimeAsync(121_000)
+      const longIdleErr = (await longIdleSettled) as HostLlmError
+      expect(longIdleErr).toBeInstanceOf(HostLlmError)
+      expect(longIdleErr.code).toBe('idle_timeout')
+      expect(longIdleErr.retryable).toBe(false)
+      expect(longIdleErr.message).toMatch(/空闲超时/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('上游真实提前 EOF 时诊断日志标记 guardTimedOut=false 与 abortSource=upstream_eof', async () => {
+    const warns: string[] = []
+    const logger: Logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (msg: string) => {
+        warns.push(msg)
+      },
+      error: () => {},
+    }
+    const route: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/bot-agent',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-test-eof',
+    }
+    await expect(
+      streamHostLlm(
+        route,
+        { systemPrefix: 'SYS', messages: [{ role: 'user', content: 'hi' }], tools: [], logger },
+        async () =>
+          sseResponse([
+            'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_eof","usage":{"input_tokens":10}}}\n\n',
+            'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu1","name":"list_tasks","input":{}}}\n\n',
+          ]),
+      ),
+    ).rejects.toMatchObject({ code: 'upstream_eof', retryable: true })
+
+    const diagLine = warns.find(w => w.includes('"reason":"llm_stream_error"'))
+    expect(diagLine).toBeDefined()
+    const diag = JSON.parse(diagLine!.slice(diagLine!.indexOf('{'))) as Record<string, unknown>
+    expect(diag.guardTimedOut).toBe(false)
+    expect(diag.abortSource).toBe('upstream_eof')
+    expect(diag.activeToolsCount).toBe(1)
+    expect(diag.receivedFrames).toBe(2)
   })
 })

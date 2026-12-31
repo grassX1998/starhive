@@ -108,6 +108,8 @@ export async function executeHostTurn(
     replyTo?: HostAgentReplyContext
     triggerEvents?: readonly HostControlEvent[]
     currentSeq: number
+    /** 手动重试同一失败轮次时需一并排除的历次失败尝试条目 seq（partial assistant / error）。 */
+    excludeFailedSeqs?: readonly number[]
     parentSignal?: AbortSignal
     resumeFrom?: HostTurnCheckpoint
     isRemoteDelegatedTurn?: boolean
@@ -116,7 +118,7 @@ export async function executeHostTurn(
 ): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[] }> {
   const {
     hostId, scope, origin, payloadText, attachments, replyTo,
-    triggerEvents, currentSeq, parentSignal, resumeFrom, isRemoteDelegatedTurn, delegationContext,
+    triggerEvents, currentSeq, excludeFailedSeqs, parentSignal, resumeFrom, isRemoteDelegatedTurn, delegationContext,
   } = input
   const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
@@ -148,6 +150,7 @@ export async function executeHostTurn(
       ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       triggerSeq: currentSeq,
       errorSeq: errEntry.seq,
+      failedAttemptSeqs: [errEntry.seq],
       sideEffects: false,
       at: errEntry.at,
     })
@@ -282,6 +285,9 @@ export async function executeHostTurn(
     })
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
+    if (excludeFailedSeqs !== undefined) {
+      for (const seq of excludeFailedSeqs) excludeSeqs.add(seq)
+    }
 
     const rawWireTurns = deps.store.readWireJournal(hostId).filter(
       t => t.endSeq > skipCompressedSeq && t.endSeq > contextStartSeq && !excludeSeqs.has(t.turnSeq),
@@ -568,6 +574,7 @@ export async function executeHostTurn(
     })
     const nowIso = deps.now().toISOString()
     // 若失败前已成功执行过工具调用，先落盘部分 assistant 记录以免已执行操作（如 create_task）在界面与后续上下文中隐身。
+    let partialSeq: number | undefined
     if (latestToolCalls.length > 0) {
       const partialRelated = await collectTurnRelatedTasks({
         ...(latestBoardSnapshot !== undefined ? { board: latestBoardSnapshot } : {}),
@@ -590,6 +597,7 @@ export async function executeHostTurn(
         origin,
         ...(partialRelated.length > 0 ? { relatedTasks: partialRelated } : {}),
       })
+      partialSeq = partialEntry.seq
       deps.emit(hostId, scope, { type: 'entry_appended', entry: partialEntry })
     }
     const errEntry = deps.store.appendTranscriptEntry(meta, {
@@ -607,6 +615,7 @@ export async function executeHostTurn(
       ...(attachments !== undefined && attachments.length > 0 ? { attachments: [...attachments] } : {}),
       triggerSeq: currentSeq,
       errorSeq: errEntry.seq,
+      failedAttemptSeqs: partialSeq !== undefined ? [partialSeq, errEntry.seq] : [errEntry.seq],
       sideEffects,
       at: errEntry.at,
     })
