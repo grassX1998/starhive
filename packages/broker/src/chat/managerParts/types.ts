@@ -302,6 +302,7 @@ export interface CachedListSummary {
   fallbackTitle?: string
   remoteStatus?: TaskRemoteStatus
   missionProgress?: MissionProgress
+  ownerPlanChatId?: string
 }
 
 export interface ChatManagerOpsContext {

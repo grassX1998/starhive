@@ -323,7 +323,7 @@ export function resolveSummaryTitle(
 export function buildChatSummary(
   meta: ChatMeta,
   state: ReconstructedChat,
-  options: { hostAlive: boolean } = { hostAlive: true },
+  options: { hostAlive: boolean; ownerPlanChatId?: string } = { hostAlive: true },
 ): ChatSummary {
   const turnState =
     !options.hostAlive && meta.closedAt === undefined ? 'unknown' : state.turnState
@@ -369,6 +369,7 @@ export function buildChatSummary(
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
+  if (options.ownerPlanChatId !== undefined) summary.ownerPlanChatId = options.ownerPlanChatId
   if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
   if (meta.sourceTrust !== undefined) summary.sourceTrust = meta.sourceTrust

@@ -541,7 +541,7 @@ export class HostTaskBridge {
 
   async archiveTask(
     chatId: string, scope: HostAgentScope, force: boolean, origin: 'user' | 'event' = 'user', actorDeviceId?: string,
-  ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> {
+  ): Promise<{ ok: boolean; reason?: string; projectPath?: string; archivedOwnerPlanChatId?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
@@ -570,7 +570,7 @@ export class HostTaskBridge {
       }
       this.events.clearTask(chatId)
       this.invalidateStateBoardCache()
-      return { ok: true, projectPath: proj }
+      return { ok: true, projectPath: proj, ...(res?.archived === true && res.archivedOwnerPlanChatId !== undefined ? { archivedOwnerPlanChatId: res.archivedOwnerPlanChatId } : {}) }
     }
     if (origin === 'event' || !force) {
       return { ok: false, reason: '非隔离 Task 普通会话不允许自动回收，请由用户显式确认或强制归档' }

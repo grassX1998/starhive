@@ -123,7 +123,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
 
   const archiveTaskViaBroker = async (
     chatId: string,
-  ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> => {
+  ): Promise<{ ok: boolean; reason?: string; projectPath?: string; archivedOwnerPlanChatId?: string }> => {
     const bridge = resolveTaskBridge()
     if (bridge !== null) {
       return bridge.archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
@@ -138,7 +138,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     if (res !== undefined && res.archived === false) {
       return { ok: false, reason: res.blocked?.reason ?? 'archive_blocked' }
     }
-    return { ok: true }
+    return { ok: true, ...(res?.archived === true && res.archivedOwnerPlanChatId !== undefined ? { archivedOwnerPlanChatId: res.archivedOwnerPlanChatId } : {}) }
   }
 
   const autoRecycler = new MissionAutoRecycler(

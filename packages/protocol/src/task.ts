@@ -19,7 +19,7 @@ import {
   stagingDraftEditSchema,
 } from './flow.js'
 import { taskOrchestratorRefSchema } from './hostAgentShared.js'
-import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
+import { missionBudgetInputSchema, missionPhaseSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
   TASK_DELIVERY_MODES,
@@ -251,6 +251,8 @@ export const taskArchiveBodySchema = z
     archiveChildren: z.boolean().optional(),
     /** 级联归档下属 L3 Execution Task 时是否强制放弃未合并改动。 */
     forceChildren: z.boolean().optional(),
+    /** 归档 orchestrator 任务时是否同步安全联动归档来源 Plan Task（缺省对非强删安全启用，传 false 仅归档 Mission）。 */
+    archiveOwnerPlan: z.boolean().optional(),
     /** tasks.v2：纯本地 Git 归档时仅删除 worktree 与归档对话，保留本地分支。 */
     keepBranch: z.boolean().optional(),
     /** tasks.v2：非 Git inplace 放弃归档时是否按 Pre-edit Backup 回滚本次改动。 */
@@ -306,11 +308,21 @@ export const taskMergeGateBlockActiveChildrenSchema = z
   })
   .strict()
 
+export const taskMergeGateBlockActiveMissionSchema = z
+  .object({
+    reason: z.literal('active_mission'),
+    missionChatId: chatIdSchema,
+    missionPhase: missionPhaseSchema,
+    message: z.string().max(400).optional(),
+  })
+  .strict()
+
 export const taskMergeGateBlockSchema = z.discriminatedUnion('reason', [
   taskMergeGateBlockNotMergedSchema,
   taskMergeGateBlockActiveRunningSchema,
   taskMergeGateBlockUnappliedCopySchema,
   taskMergeGateBlockActiveChildrenSchema,
+  taskMergeGateBlockActiveMissionSchema,
 ])
 
 export type TaskMergeGateBlock = z.infer<typeof taskMergeGateBlockSchema>
@@ -336,6 +348,8 @@ export const taskArchiveResponseSchema = z.union([
       archived: z.literal(true),
       reason: chatArchiveReasonSchema,
       cleanup: taskArchiveCleanupSchema,
+      /** 归档 orchestrator 任务时若同步联动归档了来源 Plan Task，返回其 chatId。 */
+      archivedOwnerPlanChatId: chatIdSchema.optional(),
     })
     .strict(),
   z
