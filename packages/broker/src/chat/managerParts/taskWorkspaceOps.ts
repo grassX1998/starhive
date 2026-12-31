@@ -23,7 +23,8 @@ import {
 } from '@starhive/protocol'
 
 import { ChatOpError } from '../errors.js'
-import { patchChatMeta, readChatLog, readChatMeta, withChatMetaLock } from '../log.js'
+import { readChatLog, readChatMeta, withChatMetaLock } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
@@ -52,7 +53,7 @@ export function createTaskWorkspaceOpHandlers(
   ctx: ChatManagerOpsContext,
   archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
 ): TaskWorkspaceOpHandlers {
-  const { root, now, listSummaryCache, notifyChatsChanged } = ctx
+  const { root, now, notifyChatsChanged } = ctx
 
   async function handleProjectInspect(body: unknown): Promise<ProjectInspectResponse> {
     const parsed = projectInspectBodySchema.safeParse(body)
@@ -197,12 +198,11 @@ export function createTaskWorkspaceOpHandlers(
         rootPath: current.worktree?.path ?? current.cwd,
         vcsKind: 'git-local' as const,
       }
-      await patchChatMeta(root, meta.chatId, {
+      await patchChatMetaAndInvalidate(ctx, meta.chatId, {
         workspace: { ...existingWs, mergedLocallyAt: stamp },
         updatedAt: stamp,
       })
     })
-    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
 
     if (parsed.data.autoArchive === true) {
@@ -377,7 +377,7 @@ export function createTaskWorkspaceOpHandlers(
     await withChatMetaLock(root, meta.chatId, async () => {
       const current = (await readChatMeta(root, meta.chatId)) ?? meta
       if (current.workspace !== undefined) {
-        await patchChatMeta(root, meta.chatId, {
+        await patchChatMetaAndInvalidate(ctx, meta.chatId, {
           ...(allChangesApplied
             ? { workspace: { ...current.workspace, appliedCopyAt: stamp } }
             : {}),
@@ -385,7 +385,6 @@ export function createTaskWorkspaceOpHandlers(
         })
       }
     })
-    listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
     if (allChangesApplied) {
       ctx.onTaskCopyApplied?.(meta.chatId)

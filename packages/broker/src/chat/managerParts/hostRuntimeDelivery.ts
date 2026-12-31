@@ -23,6 +23,7 @@ import {
 } from '../log.js'
 import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
+import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
 import { hydrateChatActivityFromState, resetChatActivity } from './stallWatchdog.js'
 import { applyTaskRuntimePatch } from './tasks.js'
@@ -620,11 +621,12 @@ export async function restartChatHostEngine(
 export async function handleMuteStallOp(ctx: ChatManagerOpsContext, body: unknown): Promise<ChatMuteStallResponse> {
   const parsed = chatMuteStallBodySchema.safeParse(body)
   if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.muteStall body')
-  await ctx.requireMeta(parsed.data.chatId)
-  const runtime = ctx.runtimeFor(parsed.data.chatId)
-  const turnId = parsed.data.turnId ?? runtime.currentTurnId ?? undefined
-  if (turnId === undefined) return { muted: false }
-  runtime.stallMutedTurnId = turnId; ctx.listSummaryCache.delete(parsed.data.chatId); ctx.notifyChatsChanged()
+  const meta = await ctx.requireMeta(parsed.data.chatId)
+  if (meta.closedAt !== undefined || meta.archived === true) return { muted: false }
+  const runtime = ctx.runtimes !== undefined ? ctx.runtimes.get(parsed.data.chatId) : ctx.runtimeFor(parsed.data.chatId)
+  const turnId = parsed.data.turnId ?? runtime?.currentTurnId ?? undefined
+  if (runtime === undefined || turnId === undefined) return { muted: false }
+  runtime.stallMutedTurnId = turnId; invalidateSummaryAndNotify(ctx, parsed.data.chatId)
   return { muted: true, turnId }
 }
 
@@ -639,6 +641,6 @@ export async function handleRestartEngineOp(
   assertNotReadOnlySubtask(meta)
   if (meta.closedAt !== undefined || meta.archived === true) return { restarted: false }
   const restarted = (await ctx.restartHostEngine?.(ctx.runtimeFor(meta.chatId))) ?? false
-  if (restarted) { ctx.listSummaryCache.delete(meta.chatId); ctx.notifyChatsChanged() }
+  if (restarted) invalidateSummaryAndNotify(ctx, meta.chatId)
   return { restarted }
 }

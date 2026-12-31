@@ -7,13 +7,17 @@ import type {
 import {
   listChatMetas,
   loadChatState,
-  patchChatMeta,
   patchMissionLedger,
   readChatMeta,
   readMissionLedger,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  invalidateSummaryCache,
+  patchChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import { countRunningTasks } from '../storage/state-reducer.js'
 import {
   evaluateOwnerPlanAutoArchiveEligibility,
@@ -99,7 +103,7 @@ export async function archiveOrchestratorTask(
   archiveChildFn: (childInput: TaskArchiveOrchestratorInput) => Promise<TaskArchiveResponse>,
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, logger, now, notifyChatsChanged } = ctx
   const initialMeta = await ctx.requireMeta(input.chatId)
   const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
 
@@ -117,6 +121,7 @@ export async function archiveOrchestratorTask(
     > => {
       const latest = await ctx.requireMeta(input.chatId)
       if (latest.archived === true) {
+        await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
         return {
           immediate: {
             archived: true,
@@ -215,13 +220,13 @@ export async function archiveOrchestratorTask(
           ...(ctx.onTaskRecyclePolicyChanged !== undefined
             ? { onRecyclePolicyChanged: ctx.onTaskRecyclePolicyChanged }
             : {}),
-          invalidateChatSummary: id => listSummaryCache.delete(id),
+          invalidateChatSummary: id => invalidateSummaryCache(ctx, id),
         }).catch(() => undefined)
       }
 
       // 3. 落盘归档元数据
       await withChatMetaLock(root, latest.chatId, async () => {
-        await patchChatMeta(root, latest.chatId, {
+        await patchChatMetaAndInvalidate(ctx, latest.chatId, {
           archived: true,
           archiveReason,
           closedAt: latest.closedAt ?? stamp,
@@ -232,7 +237,7 @@ export async function archiveOrchestratorTask(
         })
       })
 
-      listSummaryCache.delete(latest.chatId)
+      await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
       return {
         missionChatId: latest.chatId,
         archiveReason,

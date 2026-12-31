@@ -8,11 +8,14 @@ import { TmuxSessionNotFoundError } from '../../tmux.js'
 import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
-  patchChatMeta,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import {
+  disposeChatRuntimeFromContext,
+  patchChatMetaAndInvalidate,
+} from './runtimeLifecycle.js'
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
 import {
   archiveOrchestratorTask,
@@ -213,11 +216,10 @@ export async function persistArchivedSubtaskSnapshots(
       }
     })
     if (changed) {
-      await patchChatMeta(ctx.root, parentChatId, {
+      await patchChatMetaAndInvalidate(ctx, parentChatId, {
         subtasks: nextSubtasks,
         updatedAt: stamp,
       })
-      ctx.listSummaryCache.delete(parentChatId)
     }
   })
 }
@@ -252,11 +254,10 @@ async function syncArchivedSubtaskToParent(
         }
       })
       if (changed) {
-        await patchChatMeta(ctx.root, parentRef.chatId, {
+        await patchChatMetaAndInvalidate(ctx, parentRef.chatId, {
           subtasks: nextSubtasks,
           updatedAt: stamp,
         })
-        ctx.listSummaryCache.delete(parentMeta.chatId)
       }
     })
   } catch (error) {
@@ -272,7 +273,7 @@ export async function archiveTaskInternal(
   input: TaskArchiveInternalInput,
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, logger, now, notifyChatsChanged } = ctx
   return runWithChatLifecycleLock(ctx, input.chatId, async (): Promise<TaskArchiveResponse> => {
     const meta = await ctx.requireMeta(input.chatId)
     if (meta.kind !== 'task') {
@@ -302,6 +303,7 @@ export async function archiveTaskInternal(
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
     }
     if (latest.archived === true) {
+      await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
       const cleaned = wt.cleanedAt !== undefined
       return {
         archived: true,
@@ -574,9 +576,9 @@ export async function archiveTaskInternal(
           }
         })
       }
-      return (await patchChatMeta(root, current.chatId, patch)) ?? { ...current, ...patch }
+      return (await patchChatMetaAndInvalidate(ctx, current.chatId, patch)) ?? { ...current, ...patch }
     })
-    listSummaryCache.delete(latest.chatId)
+    await disposeChatRuntimeFromContext(ctx, latest.chatId, true)
 
     await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)
     recordArchivedFindingDismissal(root, afterClose, input, stamp)

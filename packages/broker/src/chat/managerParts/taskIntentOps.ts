@@ -11,7 +11,8 @@ import {
 } from '@starhive/protocol'
 
 import { ChatOpError } from '../errors.js'
-import { patchChatMeta, readChatMeta, withChatMetaLock } from '../log.js'
+import { readChatMeta, withChatMetaLock } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   captureNonGitBaseline,
   cleanupNonGitSnapshot,
@@ -238,7 +239,7 @@ export async function handleTaskSetIntentOp(
                   nextIntent === 'execute'
                     ? markFindingAdopted(current.findingMeta, nowIso)
                     : undefined
-                const updated = await patchChatMeta(ctx.root, input.chatId, {
+                const updated = await patchChatMetaAndInvalidate(ctx, input.chatId, {
                   taskIntent: nextIntent,
                   recyclePolicy: nextRecyclePolicy,
                   ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
@@ -285,7 +286,6 @@ export async function handleTaskSetIntentOp(
 
             upgradedInplaceLease = false
             capturedNewBaseline = false
-            ctx.listSummaryCache.delete(input.chatId)
             ctx.notifyChatsChanged()
             ctx.onTaskRecyclePolicyChanged?.(input.chatId, committed.nextRecyclePolicy)
 
@@ -400,13 +400,12 @@ export async function handleTaskSetRecyclePolicyOp(
       if (isChatInactive(meta)) {
         throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可更新自动回收策略')
       }
-      await patchChatMeta(ctx.root, input.chatId, {
+      await patchChatMetaAndInvalidate(ctx, input.chatId, {
         recyclePolicy: input.recyclePolicy,
         updatedAt: ctx.now().toISOString(),
       })
       return meta.recyclePolicy
     })
-    ctx.listSummaryCache.delete(input.chatId)
     ctx.notifyChatsChanged()
     ctx.onTaskRecyclePolicyChanged?.(input.chatId, input.recyclePolicy)
 

@@ -21,11 +21,11 @@ import { ChatOpError } from '../errors.js'
 import {
   appendChatEvent,
   loadChatState,
-  patchChatMeta,
   readChatMeta,
   readMissionLedger,
   withChatMetaLock,
 } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import {
   createCopyWorkspace,
   evaluateCopyEligibility,
@@ -526,8 +526,8 @@ export async function handleTaskPromoteWorkspaceOp(
             if (isChatInactive(current)) return { state: 'inactive' }
             try {
               const adoptedFinding = markFindingAdopted(current.findingMeta, promotedAt)
-              const updated = await patchChatMeta(
-                ctx.root,
+              const updated = await patchChatMetaAndInvalidate(
+                ctx,
                 input.chatId,
                 {
                   cwd: nextCwd,
@@ -592,7 +592,6 @@ export async function handleTaskPromoteWorkspaceOp(
                 )
               })
           }
-          ctx.listSummaryCache.delete(input.chatId)
           ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)
           ctx.onTaskWorkspacePromoted?.(input.chatId)
           ctx.notifyChatsChanged()

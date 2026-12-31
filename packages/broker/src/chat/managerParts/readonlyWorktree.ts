@@ -16,7 +16,8 @@ import {
 import type { GitManager } from '../../git/runner.js'
 import { isPathWithin, isRealPathStrictlyWithin } from '../../git/worktree.js'
 import type { Logger } from '../../log.js'
-import { listChatMetas, loadChatState, patchChatMeta, type ChatMeta } from '../log.js'
+import { listChatMetas, loadChatState, type ChatMeta } from '../log.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 
 /** 孤儿只读 detached worktree（`ro-*`）清理宽限期：默认 10 分钟。 */
 export const DEFAULT_ORPHAN_READONLY_WT_GRACE_MS = 10 * 60 * 1000
@@ -257,8 +258,7 @@ export async function syncWorktreeBranchMeta(options: {
     if (meta.worktree.branch === options.branch) continue
     const nextWorktree = { ...meta.worktree, branch: options.branch }
     const updatedAt = options.now().toISOString()
-    await patchChatMeta(options.root, meta.chatId, { worktree: nextWorktree, updatedAt })
-    options.listSummaryCache.delete(meta.chatId)
+    await patchChatMetaAndInvalidate(options, meta.chatId, { worktree: nextWorktree, updatedAt })
     updated = true
   }
   if (updated) options.notifyChatsChanged()

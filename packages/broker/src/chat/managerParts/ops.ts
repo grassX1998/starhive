@@ -46,6 +46,7 @@ import {
 } from '../wire.js'
 import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
+import { invalidateSummaryAndNotify } from './runtimeLifecycle.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
@@ -93,7 +94,7 @@ export function createChatOpDispatcher(
   ctx: ChatManagerOpsContext,
   subtaskHandlersInput?: SubtaskOpHandlers,
 ): ChatOpDispatcherResult {
-  const { root, launcher, notifyChatsChanged, runtimes, listSummaryCache } = ctx
+  const { root, launcher, notifyChatsChanged, runtimes } = ctx
 
   async function ensureHostWithCap(
     chatId: string,
@@ -341,10 +342,10 @@ export function createChatOpDispatcher(
     if (meta.engine === 'agy') {
       await assertAgyChildOwnedByChat(meta, parsed.data.childRef)
     }
-    const runtime = ctx.runtimeFor(meta.chatId)
+    const runtime = runtimes.get(meta.chatId)
     // agy 子会话历史直接落盘在 ~/.gemini/antigravity-cli/brain/<childRef>/：
     // 已关闭对话或未拉起 host 时直接只读读取，避免被「对话已关闭」拒绝或无谓拉起进程。
-    if (meta.engine === 'agy' && (meta.closedAt !== undefined || !runtime.connected)) {
+    if (meta.engine === 'agy' && (meta.closedAt !== undefined || runtime?.connected !== true)) {
       const result = await readAgyChildHistory({
         childRef: parsed.data.childRef,
         ...(parsed.data.cursor !== undefined ? { cursor: parsed.data.cursor } : {}),
@@ -381,12 +382,14 @@ export function createChatOpDispatcher(
     const meta = await ctx.requireMeta(parsed.data.chatId)
     assertNotReadOnlySubtask(meta)
     if (meta.closedAt !== undefined) return { stopped: false }
-    const runtime = ctx.runtimeFor(meta.chatId)
-    if (!runtime.connected) {
+    let runtime = runtimes.get(meta.chatId)
+    if (runtime?.connected !== true) {
       const alive = await launcher.isAlive(meta.chatId).catch(() => false)
       if (!alive) return { stopped: false }
       await ctx.ensureHost(meta.chatId)
+      runtime = runtimes.get(meta.chatId)
     }
+    if (runtime === undefined) return { stopped: false }
     if (!runtime.hostCaps.includes(HOST_CAP_STOP_TASK)) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', '对话服务版本过旧，不支持手动停止后台任务')
     }
@@ -394,10 +397,7 @@ export function createChatOpDispatcher(
       ...parsed.data,
       clientProto: 3,
     })) as ChatStopTaskResponse
-    if (result.stopped) {
-      listSummaryCache.delete(meta.chatId)
-      notifyChatsChanged()
-    }
+    if (result.stopped) invalidateSummaryAndNotify(ctx, meta.chatId)
     return result
   }
 
@@ -405,26 +405,10 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
     }
-    await ctx.requireMeta(body.chatId)
-    const runtime = ctx.runtimeFor(body.chatId)
-    if (!runtime.connected) {
-      const alive = await launcher.isAlive(body.chatId).catch(() => false)
-      if (!alive) {
-        await ctx.recoverAfterHostDeath(runtime).catch(() => undefined)
-        throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
-      }
-      await ctx.ensureServer(runtime)
-      await ctx.waitForConnection(runtime)
-    }
+    const runtime = await connectLiveApprovalHost(body.chatId)
+    if (runtime === null) throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
     const forward: Record<string, unknown> = { chatId: body.chatId, clientProto: 3 }
-    for (const key of [
-      'requestId',
-      'decision',
-      'proposalId',
-      'message',
-      'edited',
-      'nextMode',
-    ]) {
+    for (const key of ['requestId', 'decision', 'proposalId', 'message', 'edited', 'nextMode']) {
       if (key in body) forward[key] = body[key]
     }
     await ctx.requestHost(runtime, 'approve', forward)
@@ -432,7 +416,8 @@ export function createChatOpDispatcher(
   }
 
   async function connectLiveApprovalHost(chatId: string): Promise<ChatRuntime | null> {
-    await ctx.requireMeta(chatId)
+    const meta = await ctx.requireMeta(chatId)
+    if (meta.closedAt !== undefined || meta.archived === true) return null
     const runtime = ctx.runtimeFor(chatId)
     if (!runtime.connected) {
       const alive = await launcher.isAlive(chatId).catch(() => false)

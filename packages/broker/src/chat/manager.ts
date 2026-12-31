@@ -27,11 +27,11 @@ import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import { pruneEmptyChatDirs, pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
+import { BoundedSummaryCache, invalidateSummaryAndNotify } from './managerParts/runtimeLifecycle.js'
 import { buildChatActivitySnapshot, createStallWatchdog } from './managerParts/stallWatchdog.js'
 import { createReentrantKeyedLock } from './managerParts/taskLifecycleGuard.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
-  CachedListSummary,
   ChatManager,
   ChatManagerOptions,
   ChatManagerSink,
@@ -60,7 +60,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const cwdLock = new KeyedLock()
   let stopping = false
   const knownTurnStates = new Map<string, ChatTurnState>()
-  const listSummaryCache = new Map<string, CachedListSummary>()
+  const listSummaryCache = new BoundedSummaryCache()
   const chatsChanged = createChatsChangedNotifier(options.sink.onChatsChanged, () => stopping)
   const notifyChatsChanged = chatsChanged.notify
   const deniedRoots = defaultSensitiveRoots(options.home, [
@@ -136,6 +136,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   }
 
   let cancelInFlightTasks: () => Promise<void> = async () => undefined
+  let clearStallWatchdogChat: (chatId: string) => void = () => undefined
   const hostPool = createChatHostPool({
     options,
     logger,
@@ -153,6 +154,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged,
     clearChatsChanged: () => chatsChanged.clear(),
     cancelInFlightTasks: () => cancelInFlightTasks(),
+    onRuntimeDisposed: chatId => clearStallWatchdogChat(chatId),
   })
 
   const { dispatch, subtaskHandlers, cancelAllInFlightTasks } = createChatOpDispatcher({
@@ -208,6 +210,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     allocateChatId,
     requireMeta,
     closeServer: hostPool.closeServer,
+    disposeRuntime: hostPool.disposeRuntime,
     ensureServer: hostPool.ensureServer,
     waitForConnection: hostPool.waitForConnection,
     waitForAttach: hostPool.waitForAttach,
@@ -235,8 +238,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     })
 
   function invalidateChatSummary(chatId: string): void {
-    listSummaryCache.delete(chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
   }
 
   function isHostAlive(chatId: string): boolean {
@@ -276,8 +278,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       return nextSeq
     })
     hostPool.emit(chatId, seq, event)
-    listSummaryCache.delete(chatId)
-    notifyChatsChanged()
+    invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
     return seq
   }
 
@@ -330,8 +331,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     isStopping: () => stopping,
     recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
     onStallStateChanged: chatId => {
-      listSummaryCache.delete(chatId)
-      notifyChatsChanged()
+      invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
     },
     ...(options.onTaskStalled !== undefined ? { onTaskStalled: options.onTaskStalled } : {}),
     sendReadonlyProbe: async (chatId, turnId) => {
@@ -344,6 +344,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     },
     ...(options.stallWatchdog !== undefined ? { options: options.stallWatchdog } : {}),
   })
+  clearStallWatchdogChat = chatId => stallWatchdog.clearChat(chatId)
 
   async function start(): Promise<void> {
     await hostPool.start()

@@ -18,9 +18,10 @@ import {
   scopeKeyForProjectPath,
 } from '../../telemetry/findingDedupeStore.js'
 import { ChatOpError } from '../errors.js'
-import { patchChatMeta, readChatMeta, withChatMetaLock } from '../log.js'
+import { readChatMeta, withChatMetaLock } from '../log.js'
 import type { ChatMeta } from '../storage/paths.js'
 import { isRecord } from '../wire.js'
+import { patchChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaintCheckTarget {
@@ -235,12 +236,11 @@ export async function handleTaskExecuteStagingDraftsOp(
 
   if (result.changed) {
     await withChatMetaLock(ctx.root, meta.chatId, async () => {
-      await patchChatMeta(ctx.root, meta.chatId, {
+      await patchChatMetaAndInvalidate(ctx, meta.chatId, {
         stagingDrafts: result.stagingDrafts,
         updatedAt: nowIso,
       })
     })
-    ctx.listSummaryCache.delete(meta.chatId)
     ctx.notifyChatsChanged()
   }
 

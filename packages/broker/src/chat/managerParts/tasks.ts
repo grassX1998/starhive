@@ -13,7 +13,8 @@ import { cleanupScopeAttachments } from '../attachmentGc.js'
 import { prepareChatAttachments } from '../attachments.js'
 import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
-import { ensureChatDir, removeChatFiles, writeChatMeta, type ChatMeta } from '../log.js'
+import { ensureChatDir, removeChatFiles, type ChatMeta } from '../log.js'
+import { disposeChatRuntimeFromContext, invalidateSummaryAndNotify, writeChatMetaAndInvalidate } from './runtimeLifecycle.js'
 import { createCopyWorkspace, removeCopyWorkspace, saveCopyBaseManifest } from '../storage/copyWorkspace.js'
 import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, DEFAULT_PENDING_META_GRACE_MS, releaseInplaceLease } from '../storage/workspaceLease.js'
@@ -40,7 +41,7 @@ export function createTaskOpHandlers(
   ctx: ChatManagerOpsContext,
   archiveTask: (input: TaskArchiveInternalInput) => Promise<TaskArchiveResponse>,
 ): TaskOpHandlers {
-  const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
+  const { root, logger, now, notifyChatsChanged } = ctx
   const completedCreates = new Map<string, TaskCreateResponse>()
   const inFlightCreates = new Map<string, InFlightCreate>()
 
@@ -444,7 +445,7 @@ export function createTaskOpHandlers(
         } else if (resolvedMode === 'copy' && copyManifestToSave !== null) {
           await saveCopyBaseManifest(root, chatId, copyManifestToSave)
         }
-        await writeChatMeta(root, meta)
+        await writeChatMetaAndInvalidate(ctx, meta)
         await ctx.ensureHost(chatId)
 
         assertNotCancelled()
@@ -481,8 +482,7 @@ export function createTaskOpHandlers(
 
         stages = updateStageList(stages, 'agent', 'done')
         pushProgress('done')
-        listSummaryCache.delete(chatId)
-        notifyChatsChanged()
+        invalidateSummaryAndNotify(ctx, chatId)
 
         const result: TaskCreateResponse = {
           chatId,
@@ -501,16 +501,13 @@ export function createTaskOpHandlers(
           const runtime = ctx.runtimes.get(createdChatId)
           if (runtime !== undefined) runtime.stopping = true
           await ctx.launcher.stop(createdChatId).catch(() => undefined)
-          if (runtime !== undefined) {
-            await ctx.closeServer(runtime, true).catch(() => undefined)
-            ctx.runtimes.delete(createdChatId)
-          }
+          await disposeChatRuntimeFromContext(ctx, createdChatId, true)
           await removeChatFiles(root, createdChatId).catch(() => undefined)
           await cleanupScopeAttachments(createdChatId, {
             ...(ctx.home !== undefined ? { home: ctx.home } : {}),
             logger,
           }).catch(() => undefined)
-          listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
+          notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {
           await git
