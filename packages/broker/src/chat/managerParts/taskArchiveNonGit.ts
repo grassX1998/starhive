@@ -21,6 +21,7 @@ import {
 } from '../storage/nonGitSnapshot.js'
 import { releaseInplaceLease } from '../storage/workspaceLease.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { runWithCwdLock } from './taskLifecycleGuard.js'
 import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -74,7 +75,7 @@ export async function archiveNonWorktreeTask(
   const wsMode = initialMeta.workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
 
-  return ctx.withCwdLock(lockPath, async (): Promise<TaskArchiveResponse> => {
+  return runWithCwdLock(ctx, lockPath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
     const projectPath = latest.projectPath ?? latest.cwd
 
