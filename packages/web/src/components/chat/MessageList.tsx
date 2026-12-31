@@ -30,6 +30,8 @@ import { useReasoningDurations } from './useReasoningDurations'
 import { MessageTime, UserMessage } from './UserMessage'
 import { useWorkBlockExpandState } from './useWorkBlockExpandState'
 import { isEmptyAssistantItem, isGroupableTool, scanWorkBlockRun, toolKindOf } from './workBlock'
+import { WorkspacePromotionCard } from './WorkspacePromotionCard'
+import type { InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 
 /** 自适应刷新时钟：1 分钟内消息每秒刷新，1 小时内每 30 秒，更早每 60 秒；无时间戳消息不启动定时器。 */
 function useRelativeClock(items: readonly ChatItem[]): number {
@@ -235,6 +237,7 @@ export const MessageList = memo(function MessageList({
   loadImage,
   loadBlob,
   focusTarget,
+  promotionActions,
   v3 = false,
   features,
 }: {
@@ -261,6 +264,7 @@ export const MessageList = memo(function MessageList({
   loadBlob?: BlobLoader
   /** 后台任务「定位」目标；命中折叠组内工具时自动展开。 */
   focusTarget?: { toolId: string; seq: number }
+  promotionActions?: InlinePromotionActions
   v3?: boolean
   /** catalog.features；v3 状态事件按能力逐项显示。 */
   features?: ReadonlySet<ChatCatalogFeature>
@@ -481,6 +485,13 @@ export const MessageList = memo(function MessageList({
         return <AnsweredRecord item={item} />
       case 'workspace_promoted':
         return <WorkspacePromotedMilestone item={item} />
+      case 'workspace_promotion_req':
+        return (
+          <WorkspacePromotionCard
+            item={item}
+            {...(promotionActions === undefined ? {} : { actions: promotionActions })}
+          />
+        )
     }
   }
 

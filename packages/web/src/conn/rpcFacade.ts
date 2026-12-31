@@ -358,6 +358,12 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'task.promoteWorkspace'>> {
     return this.chatClient.promoteTaskWorkspace(deviceId, body)
   }
+  respondTaskPromotion(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.respondPromotion'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.respondPromotion'>> {
+    return this.chatClient.respondTaskPromotion(deviceId, body)
+  }
   reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,

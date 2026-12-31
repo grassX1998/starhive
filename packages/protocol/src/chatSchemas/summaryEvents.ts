@@ -137,7 +137,8 @@ export class ChatSummaryChangeTracker {
       event.type === 'mode_changed' ||
       event.type === 'error' ||
       event.type === 'workspace_promoted' ||
-      event.type === 'workspace_promotion_req'
+      event.type === 'workspace_promotion_req' ||
+      event.type === 'workspace_promotion_res'
     ) {
       return true
     }

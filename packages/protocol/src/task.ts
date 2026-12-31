@@ -427,6 +427,7 @@ export type TaskPromoteUncommittedStrategy = z.infer<typeof taskPromoteUncommitt
 export const taskPromoteWorkspaceBodySchema = z
   .object({
     chatId: chatIdSchema,
+    requestId: opaqueIdSchema.optional(),
     targetMode: taskPromoteTargetModeSchema,
     baseRef: nonEmptyStringSchema.optional(),
     branch: nonEmptyStringSchema.optional(),
@@ -481,6 +482,30 @@ export const taskPromoteWorkspaceResponseSchema = z.discriminatedUnion('promoted
 ])
 
 export type TaskPromoteWorkspaceResponse = z.infer<typeof taskPromoteWorkspaceResponseSchema>
+
+export const taskRespondPromotionBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    requestId: opaqueIdSchema,
+    action: z.enum(['dismiss', 'reject']),
+    note: z.string().max(2000).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskRespondPromotionBody = z.infer<typeof taskRespondPromotionBodySchema>
+
+export const taskRespondPromotionResponseSchema = z
+  .object({
+    responded: z.literal(true),
+    chatId: chatIdSchema,
+    requestId: opaqueIdSchema,
+    action: z.enum(['dismiss', 'reject']),
+    forwarded: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskRespondPromotionResponse = z.infer<typeof taskRespondPromotionResponseSchema>
 
 export const TASK_REOPEN_RECYCLE_POLICIES = ['manual', 'on_idle_grace'] as const
 
@@ -546,6 +571,7 @@ export const TASKS_V1_ONLY_OPS = [
   'task.setIntent',
   'task.setRecyclePolicy',
   'task.promoteWorkspace',
+  'task.respondPromotion',
   'task.executeStagingDrafts',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,

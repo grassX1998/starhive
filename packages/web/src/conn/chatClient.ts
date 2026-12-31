@@ -287,6 +287,13 @@ export class ChatRpcClient {
     return this.host.request('task.promoteWorkspace', { deviceId, ...body })
   }
 
+  async respondTaskPromotion(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.respondPromotion'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.respondPromotion'>> {
+    return this.host.request('task.respondPromotion', { deviceId, ...body })
+  }
+
   async reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,

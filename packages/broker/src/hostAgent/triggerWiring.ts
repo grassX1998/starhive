@@ -122,7 +122,13 @@ export async function resolveLocalTriggerEventFromChatEvent(input: {
 }): Promise<TaskTriggerEvent | null> {
   const ev = input.body.event
   if (ev.type === 'error' || (ev.type === 'turn_state' && ev.state === 'interrupted')) return 'error'
-  if (ev.type === 'question_req' || ev.type === 'approval_req') return 'decision_needed'
+  if (
+    ev.type === 'question_req' ||
+    ev.type === 'approval_req' ||
+    ev.type === 'workspace_promotion_req'
+  ) {
+    return 'decision_needed'
+  }
   const isIdle = ev.type === 'turn_state' && ev.state === 'idle'
   const isTerminalTool =
     ev.type === 'tool_call' &&
@@ -134,7 +140,7 @@ export async function resolveLocalTriggerEventFromChatEvent(input: {
   if (loaded === null) return isIdle ? 'completed' : null
   const state = loaded.state
   if (state.turnState !== 'idle') return null
-  if (state.questions.size > 0 || state.pending.size > 0) return null
+  if (state.questions.size > 0 || state.pending.size > 0 || state.promotions.size > 0) return null
   const hostAlive = input.isHostAlive?.(input.body.chatId) ?? true
   if (hostAlive && meta.closedAt === undefined) {
     const bg = countRunningTasks(state.runningTools, state.turnState)

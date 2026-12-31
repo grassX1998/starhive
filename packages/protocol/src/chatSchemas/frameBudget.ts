@@ -20,9 +20,11 @@ import {
   chatApprovalRequestEventAnySchema,
   chatQuestionRequestEventSchema,
   chatStreamEventSchema,
+  chatWorkspacePromotionRequestEventSchema,
   type ChatQuestionRequestEvent,
   type ChatSnapshotEventV3,
   type ChatStreamEvent,
+  type ChatWorkspacePromotionRequestEvent,
 } from './events.js'
 import {
   chatEventBodySchema,
@@ -180,6 +182,7 @@ export interface ChatSnapshotBuildInput {
   model?: ChatModelSnapshot
   revert?: ChatRevertSnapshot
   questions?: readonly ChatQuestionRequestEvent[]
+  promotions?: readonly ChatWorkspacePromotionRequestEvent[]
   runningTools?: readonly Extract<ChatStreamEvent, { type: 'tool_call' }>[]
   subscriptionId?: string
 }
@@ -194,7 +197,8 @@ export function buildChatSnapshotEvent(
 ): ChatFrameBuildResult<ChatEventBody> {
   if (
     input.pending.length > MAX_PENDING_APPROVALS ||
-    (input.questions?.length ?? 0) > MAX_PENDING_APPROVALS
+    (input.questions?.length ?? 0) > MAX_PENDING_APPROVALS ||
+    (input.promotions?.length ?? 0) > MAX_PENDING_APPROVALS
   ) {
     return {
       ok: false,
@@ -219,6 +223,15 @@ export function buildChatSnapshotEvent(
       }
     }
   }
+  for (const promotion of input.promotions ?? []) {
+    const parsed = chatWorkspacePromotionRequestEventSchema.safeParse(promotion)
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: protocolError('BAD_REQUEST', `promotion request is invalid: ${formatChatIssues(parsed.error)}`),
+      }
+    }
+  }
 
   let frameTruncated = false
   const snapshot: ChatSnapshotEventV3 = {
@@ -230,6 +243,7 @@ export function buildChatSnapshotEvent(
     mode: input.mode,
     truncated: false,
     ...(input.questions === undefined ? {} : { questions: [...input.questions] }),
+    ...(input.promotions === undefined ? {} : { promotions: [...input.promotions] }),
   }
 
   if (input.draft !== undefined) {

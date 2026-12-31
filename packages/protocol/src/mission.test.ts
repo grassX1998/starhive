@@ -4,6 +4,10 @@ import {
   buildMissionProgress,
   chatSummarySchema,
   chatWorkspacePromotionRequestEventSchema,
+  chatWorkspacePromotionResponseEventSchema,
+  TASKS_V1_ONLY_OPS,
+  taskRespondPromotionBodySchema,
+  taskRespondPromotionResponseSchema,
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
   findReadyMissionStages,
@@ -292,6 +296,47 @@ describe('mission & orchestrator protocol contracts', () => {
       requestedAt: NOW,
     })
     expect(promoReq.type).toBe('workspace_promotion_req')
+
+    const promoRes = chatWorkspacePromotionResponseEventSchema.parse({
+      type: 'workspace_promotion_res',
+      requestId: 'prom_123456',
+      action: 'reject',
+      note: '补充测试方案后再晋升',
+      by: 'user',
+      respondedAt: NOW,
+    })
+    expect(promoRes.type).toBe('workspace_promotion_res')
+    expect(TASKS_V1_ONLY_OPS).toContain('task.respondPromotion')
+    expect(
+      taskRespondPromotionBodySchema.parse({
+        chatId: 'plan00000001',
+        requestId: 'prom_123456',
+        action: 'reject',
+        note: '先补齐风险评估',
+      }).action,
+    ).toBe('reject')
+    expect(
+      taskRespondPromotionResponseSchema.parse({
+        responded: true,
+        chatId: 'plan00000001',
+        requestId: 'prom_123456',
+        action: 'reject',
+        forwarded: true,
+      }).forwarded,
+    ).toBe(true)
+    const promoDecision = hostAgentPendingDecisionSchema.parse({
+      chatId: 'plan00000001',
+      taskTitle: '方案设计',
+      projectPath: '/repo/starhive',
+      kind: 'promotion',
+      requestId: 'prom_123456',
+      summary: '申请晋升至隔离 Worktree：需要修改代码并提交 PR',
+      promotionTargetMode: 'worktree',
+      promotionBaseRef: 'master',
+      promotionBranch: 'fix/promo',
+      createdAt: NOW,
+    })
+    expect(promoDecision.kind).toBe('promotion')
 
     const summary = chatSummarySchema.parse({
       chatId: 'plan00000001',

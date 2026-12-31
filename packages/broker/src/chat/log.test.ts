@@ -8,7 +8,9 @@ import { MAX_TEXT_FRAME_BYTES, type ChatEvent } from '@starhive/protocol'
 
 import {
   appendChatEvent,
+  applyChatStateEvent,
   buildChatSnapshot,
+  buildChatSummary,
   chatPaths,
   compactChatLog,
   ensureChatDir,
@@ -655,6 +657,62 @@ describe('并发写盘', () => {
       },
     ])
     expect([...state.runningTools.keys()]).toEqual(['t1'])
+  })
+
+  it('readChatLog 对非单调/撞号 seq 输出结构化告警，state-reducer 与 snapshot 保真 promotions 且不污染 pendingApprovals', async () => {
+    const root = await newRoot()
+    try {
+      const meta = baseMeta()
+      await writeChatMeta(root, meta)
+      await appendChatEvent(root, CHAT_ID, 1, {
+        type: 'workspace_promotion_req',
+        requestId: 'prom_aaa111',
+        targetMode: 'worktree',
+        reason: '方案定稿申请晋升',
+        branch: 'feat/demo',
+        requestedAt: '2026-12-31T00:00:00.000Z',
+      })
+      // 模拟双写撞号写入重复 seq=1
+      await appendChatEvent(root, CHAT_ID, 1, {
+        type: 'tool_call',
+        id: 't-dup',
+        name: 'request_workspace_promotion',
+        status: 'succeeded',
+        summary: 'duplicate seq',
+      })
+      const warnings: string[] = []
+      const log = await readChatLog(root, CHAT_ID, {
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: msg => warnings.push(msg),
+          error: () => undefined,
+        },
+      })
+      expect(log.nonMonotonicSeqs).toEqual([1])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('chat_log_non_monotonic_seq')
+
+      const state = reconstructChat(meta, log.events)
+      expect(state.promotions.size).toBe(1)
+      expect(buildChatSummary(meta, state, { hostAlive: true }).pendingApprovals).toBe(0)
+
+      const snap = buildChatSnapshot(meta, state, { baseSeq: 1 })
+      expect(snap.promotions).toHaveLength(1)
+      const fromSnap = reconstructChat(meta, [], { snapshot: snap })
+      expect(fromSnap.promotions.get('prom_aaa111')?.branch).toBe('feat/demo')
+
+      applyChatStateEvent(fromSnap, {
+        type: 'workspace_promotion_res',
+        requestId: 'prom_aaa111',
+        action: 'dismiss',
+        by: 'user',
+        respondedAt: '2026-12-31T00:01:00.000Z',
+      })
+      expect(fromSnap.promotions.size).toBe(0)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

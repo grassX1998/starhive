@@ -357,6 +357,7 @@ async function handleForwardedOp(
     frame.op === 'task.create' ||
     frame.op === 'task.setIntent' ||
     frame.op === 'task.setRecyclePolicy' ||
+    frame.op === 'task.respondPromotion' ||
     frame.op === 'task.executeStagingDrafts' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||

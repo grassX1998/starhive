@@ -43,6 +43,7 @@ export type ChatHostOp =
   | 'diff'
   | 'childHistory'
   | 'stopTask'
+  | 'appendEvent'
   | 'close'
   | 'snapshot'
   | 'state'

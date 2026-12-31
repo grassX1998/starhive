@@ -133,7 +133,7 @@ export const hostAgentTaskDigestSchema = z
     autoMergeLocal: z.boolean().optional(),
     /** 纯本地 Git 受控自动合并策略（hostAgent.v2，未协商旧端按需剥离）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
-    blockedKind: z.enum(['question', 'approval']).optional(),
+    blockedKind: z.enum(['question', 'approval', 'promotion']).optional(),
     blockedSummary: z.string().max(500).optional(),
     /** hostAgent.remote.v1：任务所在设备 ID（本机任务可省略，远端任务必填）。 */
     deviceId: nonEmptyStringSchema.max(128).optional(),
@@ -184,7 +184,7 @@ export const hostAgentPendingDecisionSchema = z
     taskTitle: z.string().max(200),
     projectPath: filePathSchema,
     branch: z.string().max(200).optional(),
-    kind: z.enum(['question', 'approval']),
+    kind: z.enum(['question', 'approval', 'promotion']),
     requestId: nonEmptyStringSchema.max(128),
     summary: z.string().max(2000),
     options: z.array(z.string().max(500)).max(16).optional(),
@@ -198,6 +198,10 @@ export const hostAgentPendingDecisionSchema = z
     command: z.string().max(4000).optional(),
     target: filePathSchema.optional(),
     choices: chatApprovalChoicesSchema.optional(),
+    promotionTargetMode: z.enum(['worktree', 'copy', 'inplace-write']).optional(),
+    promotionBaseRef: nonEmptyStringSchema.max(200).optional(),
+    promotionBranch: nonEmptyStringSchema.max(200).optional(),
+    promotionSuggestedMessage: z.string().max(2000).optional(),
     /** hostAgent.remote.v1：决策所属设备 ID。 */
     deviceId: nonEmptyStringSchema.max(128).optional(),
     /** hostAgent.remote.v1：决策所属设备展示名。 */

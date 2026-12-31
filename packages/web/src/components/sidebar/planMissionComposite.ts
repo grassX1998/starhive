@@ -18,7 +18,7 @@ export type CompositeAttentionKind =
 
 export interface InboxChatApprovalPreview {
   requestId: string
-  kind: 'approval' | 'question'
+  kind: 'approval' | 'question' | 'promotion'
   summary: string
   tool?: string
   command?: string
@@ -33,12 +33,19 @@ export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): st
   return detail
 }
 
-export function waitingKindLabel(kind?: 'approval' | 'question'): string {
-  return kind === 'question' ? '待回答' : '待审批'
+export function waitingKindLabel(kind?: 'approval' | 'question' | 'promotion'): string {
+  if (kind === 'question') return '待回答'
+  if (kind === 'promotion') return '待晋升'
+  return '待审批'
 }
 
-export function waitingBannerLabel(kind: 'approval' | 'question' | undefined, count: number): string {
-  return kind === 'question' ? `等待回答 (${count})` : `等待审批 (${count})`
+export function waitingBannerLabel(
+  kind: 'approval' | 'question' | 'promotion' | undefined,
+  count: number,
+): string {
+  if (kind === 'question') return `等待回答 (${count})`
+  if (kind === 'promotion') return `等待晋升 (${count})`
+  return `等待审批 (${count})`
 }
 
 export interface AttentionChatTarget {

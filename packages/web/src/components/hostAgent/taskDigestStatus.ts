@@ -334,7 +334,11 @@ export function primaryBadgeLabel(
   if (isMissionDigest(t)) {
     switch (status) {
       case 'blocked':
-        return t.blockedKind === 'approval' ? '阶段待审批' : '阶段待作答'
+        return t.blockedKind === 'approval'
+          ? '阶段待审批'
+          : t.blockedKind === 'promotion'
+            ? '待晋升工作区'
+            : '阶段待作答'
       case 'unconfirmed':
         if ((t.missionProgress?.failedStages ?? 0) > 0) return '阶段失败'
         if (t.missionProgress?.phase === 'paused') return '已暂停'
@@ -354,7 +358,11 @@ export function primaryBadgeLabel(
   }
   switch (status) {
     case 'blocked':
-      return t.blockedKind === 'approval' ? '待审批' : '待作答'
+      return t.blockedKind === 'approval'
+        ? '待审批'
+        : t.blockedKind === 'promotion'
+          ? '待晋升工作区'
+          : '待作答'
     case 'running':
       return '运行中'
     case 'subrunning':

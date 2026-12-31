@@ -116,7 +116,11 @@ object NotificationAttentionParser {
                 val kind = item.optString("kind").trim()
                 val taskTitle = item.optString("taskTitle").trim()
                 val summary = item.optString("summary").trim()
-                val titlePrefix = if (kind == "question") "待确认问题" else "待审批"
+                val titlePrefix = when (kind) {
+                    "question" -> "待确认问题"
+                    "promotion" -> "待晋升工作区"
+                    else -> "待审批"
+                }
                 val body = formatNotificationBody(taskTitle, summary, "有新的决策请求待处理")
                 val target = JSONObject().apply {
                     put("kind", "bot")

@@ -53,6 +53,7 @@ import { createTaskOpHandlers } from './tasks.js'
 import { handleTaskExecuteStagingDraftsOp } from './taskGovernance.js'
 import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './taskIntentOps.js'
 import { handleTaskPromoteWorkspaceOp } from './taskPromoteOps.js'
+import { handleTaskRespondPromotionOp } from './taskPromotionResponseOp.js'
 import { handleTaskReopenOp } from './taskReopenOps.js'
 import { createTaskWorkspaceOpHandlers } from './taskWorkspaceOps.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
@@ -608,6 +609,7 @@ export function createChatOpDispatcher(
       ctx.onTaskIntentChanged?.(res.chatId, 'execute')
       return res
     },
+    'task.respondPromotion': body => handleTaskRespondPromotionOp(ctx, body),
     'task.executeStagingDrafts': body => handleTaskExecuteStagingDraftsOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),

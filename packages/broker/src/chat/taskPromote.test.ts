@@ -23,6 +23,7 @@ import { readCopyBaseManifest } from './storage/copyWorkspace.js'
 import { readNonGitManifest } from './storage/nonGitSnapshot.js'
 import { acquireInplaceLease, checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { handleTaskPromoteWorkspaceOp } from './managerParts/taskPromoteOps.js'
+import { handleTaskRespondPromotionOp } from './managerParts/taskPromotionResponseOp.js'
 import { buildHandoffPrompt } from './managerParts/taskPromoteHandoff.js'
 import { handleRequestWorkspacePromotion } from './subtaskPlanMission.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './managerParts/types.js'
@@ -910,5 +911,80 @@ describe('task.promoteWorkspace', () => {
     expect((await stat(createdWtPath)).isDirectory()).toBe(true)
     expect(await readFile(join(createdWtPath, 'app.ts'), 'utf8')).toBe('export const v = 99\n')
     expect(await readFile(join(createdWtPath, 'notes.txt'), 'utf8')).toBe('keep-me\n')
+  })
+
+  it('allows task.promoteWorkspace when pendingPromotion exists (no CHAT_BUSY) and handles task.respondPromotion dismiss/reject', async () => {
+    const repo = await createTempGitRepo()
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        taskIntent: 'plan',
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local', readonly: true },
+      },
+    })
+    const emitted: ChatStreamEvent[] = []
+    fx.ctx.appendAndEmitEvent = async (chatId, event) => {
+      const log = await readChatLog(fx.root, chatId)
+      const seq = log.lastSeq + 1
+      await appendChatEvent(fx.root, chatId, seq, event)
+      emitted.push(event)
+      return seq
+    }
+
+    // 1. 写入两条晋升请求，分别测 reject + note（转发至子任务）与 dismiss（仅关闭不发消息）
+    await fx.ctx.appendAndEmitEvent(fx.chatId, {
+      type: 'workspace_promotion_req',
+      requestId: 'prom_reject1',
+      targetMode: 'worktree',
+      reason: '初步方案申请晋升',
+      requestedAt: '2026-12-31T00:00:00.000Z',
+    })
+    const rejectRes = await handleTaskRespondPromotionOp(fx.ctx, {
+      chatId: fx.chatId,
+      requestId: 'prom_reject1',
+      action: 'reject',
+      note: '请先补充回滚与边界说明',
+    })
+    expect(rejectRes).toMatchObject({
+      responded: true,
+      requestId: 'prom_reject1',
+      action: 'reject',
+      forwarded: true,
+    })
+    expect(
+      fx.hostCalls.some(
+        c =>
+          c.op === 'send' &&
+          JSON.stringify(c.body).includes('请先补充回滚与边界说明'),
+      ),
+    ).toBe(true)
+
+    // 重复响应幂等放行
+    const dupRes = await handleTaskRespondPromotionOp(fx.ctx, {
+      chatId: fx.chatId,
+      requestId: 'prom_reject1',
+      action: 'dismiss',
+    })
+    expect(dupRes.forwarded).toBe(false)
+
+    // 2. 再发一条 pendingPromotion，验证 task.promoteWorkspace 不会被误判 CHAT_BUSY 且自动附带 requestId
+    await fx.ctx.appendAndEmitEvent(fx.chatId, {
+      type: 'workspace_promotion_req',
+      requestId: 'prom_approve1',
+      targetMode: 'worktree',
+      reason: '最终定稿申请晋升',
+      requestedAt: '2026-12-31T00:01:00.000Z',
+    })
+    const promoted = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+    })
+    expect(promoted.promoted).toBe(true)
+    const log = await readChatLog(fx.root, fx.chatId)
+    const promotedEvent = log.events.find(e => e.event.type === 'workspace_promoted')
+    expect(promotedEvent?.event).toMatchObject({
+      type: 'workspace_promoted',
+      requestId: 'prom_approve1',
+    })
   })
 })

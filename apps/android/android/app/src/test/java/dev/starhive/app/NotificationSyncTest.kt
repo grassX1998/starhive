@@ -135,18 +135,27 @@ class NotificationSyncTest {
             )
             .put(
                 "pendingDecisions",
-                JSONArray().put(
-                    JSONObject()
-                        .put("chatId", "chat-99")
-                        .put("requestId", "req-99")
-                        .put("kind", "approval")
-                        .put("taskTitle", "数据库迁移")
-                        .put("summary", "请求执行迁移脚本"),
-                ),
+                JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("chatId", "chat-99")
+                            .put("requestId", "req-99")
+                            .put("kind", "approval")
+                            .put("taskTitle", "数据库迁移")
+                            .put("summary", "请求执行迁移脚本"),
+                    )
+                    .put(
+                        JSONObject()
+                            .put("chatId", "chat-100")
+                            .put("requestId", "prom_100")
+                            .put("kind", "promotion")
+                            .put("taskTitle", "重构控制面")
+                            .put("summary", "申请晋升至隔离 Worktree：方案已定稿"),
+                    ),
             )
 
         val parsed = NotificationSyncService.parseBoardNotifications("bot-alpha", "研发助手", board)
-        assertEquals(3, parsed.size)
+        assertEquals(4, parsed.size)
 
         val confirm = parsed[0]
         assertEquals("confirm:bot-alpha:chat-42:42", confirm.id)
@@ -167,6 +176,12 @@ class NotificationSyncTest {
         assertEquals("待审批 · 研发助手", decision.title)
         assertEquals("数据库迁移：请求执行迁移脚本", decision.body)
         assertEquals(LocalNotificationHelper.CHANNEL_DECISIONS_ID, decision.channelId)
+
+        val promoDecision = parsed[3]
+        assertEquals("decision:bot-alpha:chat-100:prom_100", promoDecision.id)
+        assertEquals("待晋升工作区 · 研发助手", promoDecision.title)
+        assertEquals("重构控制面：申请晋升至隔离 Worktree：方案已定稿", promoDecision.body)
+        assertEquals(LocalNotificationHelper.CHANNEL_DECISIONS_ID, promoDecision.channelId)
     }
 
     @Test
