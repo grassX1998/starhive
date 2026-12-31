@@ -59,8 +59,6 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
     selfDeviceId: 'dev-1',
     isOnline: () => true,
     hasCap: () => true,
-    hasFeature: () => false,
-    hasEnginesV2: () => false,
     currentGen: () => 1,
     getSummary: () => summary,
     listSummaries: () => [summary],
@@ -76,25 +74,20 @@ function makeRouter(overrides: Partial<PeerRouter> = {}): PeerRouter {
   }
 }
 
-describe('MeshUiHub protocol feature gates & events', () => {
-  it('enforces broker feature gates for tasks.v1, scm.v1, engines.v2, and chat.images.v1', async () => {
+describe('MeshUiHub protocol routing & events', () => {
+  it('forwards chat.create (agy), chat.send (image & generic attachments), and task.create without expired feature gates', async () => {
+    const attachment = {
+      kind: 'attachment' as const,
+      path: '/home/u/.cache/starhive/chat-attachments/s1/doc.pdf',
+      mimeType: 'application/pdf',
+    }
     const router = makeRouter({
-      hasFeature: (_id, feature) => feature === 'chat.v3',
-      hasEnginesV2: () => false,
+      request: vi.fn(async () => ({}) as never),
     })
     const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
     const ws = new FakeWebSocket()
-    hub.attach(ws as unknown as WebSocket, [
-      'chat.v2',
-      'chat.v3',
-      'tasks.v1',
-      'scm.v1',
-      'engines.v1',
-      'engines.v2',
-      'chat.images.v1',
-    ])
+    hub.attach(ws as unknown as WebSocket, [])
 
-    // 1. chat.create with system engine (agy) rejected when broker lacks engines.v2
     ws.emit(
       'message',
       JSON.stringify({
@@ -105,68 +98,11 @@ describe('MeshUiHub protocol feature gates & events', () => {
       }),
       false,
     )
-    // 2. chat.send with image attachment rejected when broker lacks chat.images.v1
     ws.emit(
       'message',
       JSON.stringify({
         t: 'req',
         id: 'r2',
-        op: 'chat.send',
-        body: {
-          deviceId: 'dev-1',
-          chatId: 'chat12345678',
-          text: 'hi',
-          attachments: [{ kind: 'image', path: '/tmp/a.png', mimeType: 'image/png' }],
-        },
-      }),
-      false,
-    )
-    await new Promise(resolve => setTimeout(resolve, 10))
-
-    const r1 = ws.sent.find(m => (m as { id?: string }).id === 'r1') as {
-      ok: boolean
-      error?: { code: string }
-    }
-    const r2 = ws.sent.find(m => (m as { id?: string }).id === 'r2') as {
-      ok: boolean
-      error?: { code: string }
-    }
-    expect(r1?.ok).toBe(false)
-    expect(r1?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
-    expect(r2?.ok).toBe(false)
-    expect(r2?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
-    expect(router.request).not.toHaveBeenCalled()
-    hub.close()
-  })
-
-  it('enforces chat.attachments.v1 gate on chat.send (v2/v3) and task.create', async () => {
-    const attachment = {
-      kind: 'attachment' as const,
-      path: '/home/u/.cache/starhive/chat-attachments/s1/doc.pdf',
-      mimeType: 'application/pdf',
-    }
-    const routerWithout = makeRouter({
-      hasFeature: (_id, feature) => feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.images.v1',
-    })
-    const hub = new MeshUiHub({ router: routerWithout, logger: silentLogger, pingIntervalMs: 0 })
-    const ws = new FakeWebSocket()
-    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.images.v1', 'chat.attachments.v1'])
-
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'att-v2',
-        op: 'chat.send',
-        body: { deviceId: 'dev-1', chatId: 'chat12345678', text: '', attachments: [attachment] },
-      }),
-      false,
-    )
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'att-v3',
         op: 'chat.send',
         body: {
           deviceId: 'dev-1',
@@ -181,7 +117,7 @@ describe('MeshUiHub protocol feature gates & events', () => {
       'message',
       JSON.stringify({
         t: 'req',
-        id: 'att-task',
+        id: 'r3',
         op: 'task.create',
         body: {
           deviceId: 'dev-1',
@@ -195,59 +131,25 @@ describe('MeshUiHub protocol feature gates & events', () => {
     )
     await new Promise(resolve => setTimeout(resolve, 15))
 
-    for (const id of ['att-v2', 'att-v3', 'att-task']) {
-      const res = ws.sent.find(m => (m as { id?: string }).id === id) as {
-        ok: boolean
-        error?: { code: string }
-      }
-      expect(res?.ok).toBe(false)
-      expect(res?.error?.code).toBe('UNSUPPORTED_BY_DEVICE')
+    for (const id of ['r1', 'r2', 'r3']) {
+      const res = ws.sent.find(m => (m as { id?: string }).id === id) as { ok: boolean }
+      expect(res?.ok).toBe(true)
     }
-    expect(routerWithout.request).not.toHaveBeenCalled()
+    expect(router.request).toHaveBeenCalledTimes(3)
     hub.close()
-
-    // 已协商 chat.attachments.v1 时放行转发
-    const routerWith = makeRouter({
-      hasFeature: (_id, feature) =>
-        feature === 'chat.v3' || feature === 'tasks.v1' || feature === 'chat.attachments.v1',
-      request: vi.fn(async () => ({}) as never),
-    })
-    const hubOk = new MeshUiHub({ router: routerWith, logger: silentLogger, pingIntervalMs: 0 })
-    const wsOk = new FakeWebSocket()
-    hubOk.attach(wsOk as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'chat.attachments.v1'])
-    wsOk.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'att-ok',
-        op: 'chat.send',
-        body: {
-          deviceId: 'dev-1',
-          chatId: 'chat12345678',
-          clientMessageId: 'cm-ok',
-          input: { kind: 'prompt', text: '', attachments: [attachment] },
-        },
-      }),
-      false,
-    )
-    await new Promise(resolve => setTimeout(resolve, 15))
-    const okRes = wsOk.sent.find(m => (m as { id?: string }).id === 'att-ok') as { ok: boolean }
-    expect(okRes?.ok).toBe(true)
-    expect(routerWith.request).toHaveBeenCalledTimes(1)
-    hubOk.close()
   })
 
-  it('broadcasts agentConfig.changed only to clients negotiating agentConfig.v1', () => {
+  it('broadcasts agentConfig.changed to all attached clients', () => {
     const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsNew = new FakeWebSocket()
-    const wsOld = new FakeWebSocket()
-    hub.attach(wsNew as unknown as WebSocket, ['agentConfig.v1'])
-    hub.attach(wsOld as unknown as WebSocket, [])
+    const wsA = new FakeWebSocket()
+    const wsB = new FakeWebSocket()
+    hub.attach(wsA as unknown as WebSocket, ['agentConfig.v1'])
+    hub.attach(wsB as unknown as WebSocket, [])
 
     hub.agentConfigChanged(7)
 
-    expect(wsNew.sent).toEqual([{ t: 'evt', op: 'agentConfig.changed', body: { rev: 7 } }])
-    expect(wsOld.sent).toEqual([])
+    expect(wsA.sent).toEqual([{ t: 'evt', op: 'agentConfig.changed', body: { rev: 7 } }])
+    expect(wsB.sent).toEqual([{ t: 'evt', op: 'agentConfig.changed', body: { rev: 7 } }])
     hub.close()
   })
 
@@ -359,68 +261,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('P3-1: rejects chat.v3 ops with UNSUPPORTED_BY_DEVICE when target broker lacks chat.v3', async () => {
-    const requestMock = vi.fn(async () => ({}) as never)
-    const router = makeRouter({
-      isOnline: () => true,
-      hasFeature: (_id, feature) => feature === 'chat.v2',
-      request: requestMock,
-    })
-    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
-    const ws = new FakeWebSocket()
-    hub.attach(ws as unknown as WebSocket, ['chat.v2', 'chat.v3'])
-
-    ws.emit(
-      'message',
-      Buffer.from(
-        JSON.stringify({
-          t: 'req',
-          id: 'req-v3-1',
-          op: 'chat.catalog',
-          body: { deviceId: 'dev-1', chatId: 'aaaaaaaaaaaa' },
-        }),
-      ),
-    )
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(requestMock).not.toHaveBeenCalled()
-    expect(ws.sent).toContainEqual({
-      t: 'res',
-      id: 'req-v3-1',
-      ok: false,
-      error: {
-        code: 'UNSUPPORTED_BY_DEVICE',
-        message: 'device dev-1 does not support chat.v3 (broker too old)',
-      },
-    })
-
-    // chat.list with includeArchived also requires target broker chat.v3
-    ws.emit(
-      'message',
-      Buffer.from(
-        JSON.stringify({
-          t: 'req',
-          id: 'req-v3-2',
-          op: 'chat.list',
-          body: { deviceId: 'dev-1', includeArchived: true },
-        }),
-      ),
-    )
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(requestMock).not.toHaveBeenCalled()
-    expect(ws.sent).toContainEqual({
-      t: 'res',
-      id: 'req-v3-2',
-      ok: false,
-      error: {
-        code: 'UNSUPPORTED_BY_DEVICE',
-        message: 'device dev-1 does not support chat.v3 (broker too old)',
-      },
-    })
-    hub.close()
-  })
-
   it('fails closed on UI WS write ops and terminal binary input when workspaceInfo is undefined', async () => {
     const requestMock = vi.fn(async () => ({}) as never)
     const sendTerminalMock = vi.fn(() => true)
@@ -498,37 +338,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
         id: 'req-oversize',
         ok: false,
         error: expect.objectContaining({ code: 'BAD_REQUEST' }),
-      }),
-    )
-    hub.close()
-  })
-
-  it('rejects chat.subscribe with PROTOCOL_UNSUPPORTED when chat.v2 is not negotiated', async () => {
-    const requestMock = vi.fn(async () => ({}) as never)
-    const router = makeRouter({ request: requestMock })
-    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
-    const ws = new FakeWebSocket()
-    hub.attach(ws as unknown as WebSocket, [])
-
-    ws.emit(
-      'message',
-      JSON.stringify({
-        t: 'req',
-        id: 'r-sub',
-        op: 'chat.subscribe',
-        body: { deviceId: 'dev-1', chatId: 'chat12345678', fromSeq: 0 },
-      }),
-      false,
-    )
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(requestMock).not.toHaveBeenCalled()
-    expect(ws.sent).toContainEqual(
-      expect.objectContaining({
-        t: 'res',
-        id: 'r-sub',
-        ok: false,
-        error: expect.objectContaining({ code: 'PROTOCOL_UNSUPPORTED' }),
       }),
     )
     hub.close()
@@ -630,25 +439,20 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
-  it('delivers chats.changed to mode=bg clients only when chat.v2 feature is negotiated', () => {
+  it('delivers chats.changed to subscribed mode=bg clients', () => {
     const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
-    const wsBotOnly = new FakeWebSocket()
-    const wsBotAndChat = new FakeWebSocket()
-    hub.attach(wsBotOnly as unknown as WebSocket, ['bot.v1'], { mode: 'bg' })
-    hub.attach(wsBotAndChat as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
+    const wsBg = new FakeWebSocket()
+    hub.attach(wsBg as unknown as WebSocket, ['bot.v1', 'chat.v2'], { mode: 'bg' })
 
     hub.chatsChanged('dev-1')
 
-    expect(wsBotOnly.sent).not.toContainEqual(
-      expect.objectContaining({ t: 'evt', op: 'chats.changed' }),
-    )
-    expect(wsBotAndChat.sent).toContainEqual(
+    expect(wsBg.sent).toContainEqual(
       expect.objectContaining({ t: 'evt', op: 'chats.changed', body: { deviceId: 'dev-1' } }),
     )
     hub.close()
   })
 
-  it('pushes authoritative active bots.changed on devices.subscribe and resume only for bot.v1 clients', async () => {
+  it('pushes authoritative active bots.changed on devices.subscribe and resume', async () => {
     const activeBot = {
       id: 'bot:scn_mind_journal',
       kind: 'scenario' as const,
@@ -675,16 +479,13 @@ describe('MeshUiHub protocol feature gates & events', () => {
     })
 
     const wsBot = new FakeWebSocket()
-    const wsLegacy = new FakeWebSocket()
     hub.attach(wsBot as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1', 'bot.v1'])
-    hub.attach(wsLegacy as unknown as WebSocket, ['chat.v2', 'chat.v3', 'tasks.v1', 'hostAgent.v1'])
 
     for (const [id, op] of [
       ['sub-1', 'devices.subscribe'],
       ['res-1', 'resume'],
     ] as const) {
       wsBot.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
-      wsLegacy.emit('message', JSON.stringify({ t: 'req', id, op, body: {} }), false)
     }
     await new Promise(resolve => setImmediate(resolve))
 
@@ -694,11 +495,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
     expect(botEvents).toHaveLength(2)
     expect(botEvents[0]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
     expect(botEvents[1]?.body.bots.map(b => b.id)).toEqual(['bot:scn_mind_journal'])
-
-    const legacyBotEvents = wsLegacy.sent.filter(
-      m => (m as { t?: string; op?: string }).t === 'evt' && (m as { op?: string }).op === 'bots.changed',
-    )
-    expect(legacyBotEvents).toHaveLength(0)
     hub.close()
   })
 })

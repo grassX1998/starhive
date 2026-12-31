@@ -24,8 +24,6 @@ import {
   encodedFrameBytes,
   engineCompat,
   engineUseSchema,
-  hasAgentConfigV6,
-  hasAgentConfigV7,
   importScanSchema,
   instructionsSchema,
   mcpServerSchema,
@@ -312,8 +310,6 @@ describe('极简 AgentConfig schema 正反例', () => {
   })
 
   it('Provider 代理配置、分协议 modelTest 响应与 HostAgent defaultModel/dreamModel', () => {
-    expect(hasAgentConfigV6(['agentConfig.v6'])).toBe(true)
-    expect(hasAgentConfigV7(['agentConfig.v7'])).toBe(true)
     const cfg = makeConfig({
       providers: [
         {

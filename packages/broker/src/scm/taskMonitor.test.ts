@@ -421,7 +421,6 @@ describe('broker Phase 3: TaskMonitor、ETag/限流、失败日志与远端合�
       root: brokerRoot,
       home: brokerRoot,
       git,
-      tasksAllowed: () => true,
       checkRemoteMerged: meta => monitor.checkRemoteMerged(meta),
       runtimeProvider: {
         resolve: async () => ({ unavailable: { reason: 'not-installed', message: 'mock' } }),

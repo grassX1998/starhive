@@ -27,7 +27,6 @@ import type {
   SshCredentialSubmitInput,
   SshCredentialTicketResponse,
   SshTargetInput,
-  BrokerFeature,
   BrokerReqBody,
   BrokerReqOp,
   BrokerResBody,
@@ -150,8 +149,6 @@ export interface PeerRouter {
   readonly selfDeviceId?: string
   isOnline(deviceId: string): boolean
   hasCap(deviceId: string, cap: DeviceCap): boolean
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean
-  hasEnginesV2(deviceId: string): boolean
   currentGen(deviceId: string): number | undefined
   getSummary(deviceId: string): DeviceSummary | undefined
   listSummaries(): DeviceSummary[]

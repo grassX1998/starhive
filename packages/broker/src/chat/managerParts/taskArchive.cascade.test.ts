@@ -186,9 +186,6 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       setupScriptTimeoutMs: 5_000,
       archiveRemoteCheckTimeoutMs: 1_000,
       isStopping: () => false,
-      systemEnginesAllowed: () => true,
-      lazyEventsAllowed: () => true,
-      tasksAllowed: () => true,
       callClusterNode: vi.fn(async (nodeId: string, op: string, body: unknown) => {
         remoteArchived.push({ nodeId, op, body })
         return {
@@ -338,9 +335,6 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       setupScriptTimeoutMs: 5_000,
       archiveRemoteCheckTimeoutMs: 1_000,
       isStopping: () => false,
-      systemEnginesAllowed: () => true,
-      lazyEventsAllowed: () => true,
-      tasksAllowed: () => true,
       notifyChatsChanged: vi.fn(),
       runtimes: new Map(),
       listSummaryCache: new Map(),
@@ -468,9 +462,6 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
       setupScriptTimeoutMs: 5_000,
       archiveRemoteCheckTimeoutMs: 1_000,
       isStopping: () => false,
-      systemEnginesAllowed: () => true,
-      lazyEventsAllowed: () => true,
-      tasksAllowed: () => true,
       callClusterNode: vi.fn(async () => ({
         archived: true,
         reason: 'completed',

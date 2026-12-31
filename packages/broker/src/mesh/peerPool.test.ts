@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import {
   FEATURE_HEADER,
   MAX_WS_PAYLOAD_BYTES,
-  hasTelemetryPullV1,
   type BrokerFeature,
   type DeviceSummary,
   type PeerDirectoryDocument,
@@ -1214,7 +1213,7 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
           negotiated,
           dispatch: async (frame: { op: string }) => {
             if (frame.op === 'telemetry.pullClusters') {
-              if (!hasTelemetryPullV1(negotiated)) {
+              if (!negotiated.includes('mesh.v1') || !negotiated.includes('telemetry.pull.v1')) {
                 throw new Error('UNSUPPORTED_BY_DEVICE')
               }
               return { sourceDeviceId: peerId.deviceId, clusters: [] }
@@ -1298,7 +1297,8 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
 
     expect(await pool.ensureConnected(peerId.deviceId, 3_000)).toBe(true)
     expect(pool.hasFeature(peerId.deviceId, 'telemetry.pull.v1')).toBe(true)
-    expect(hasTelemetryPullV1(serverNegotiated)).toBe(true)
+    expect(serverNegotiated).toContain('mesh.v1')
+    expect(serverNegotiated).toContain('telemetry.pull.v1')
 
     const res = await pool.request(peerId.deviceId, 'telemetry.pullClusters', { limit: 10 })
     expect(res).toEqual({ sourceDeviceId: peerId.deviceId, clusters: [] })

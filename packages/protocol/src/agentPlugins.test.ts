@@ -20,7 +20,6 @@ import {
   agentConfigSchema,
   getAgentPlugin,
   getSystemSkill,
-  hasAgentConfigV4,
   isDefaultAutoUpdateEngine,
   isEngineAutoUpdateEnabled,
   resolveEngineAutoUpdateDistTag,
@@ -146,10 +145,8 @@ describe('systemSkills pluginized rendering', () => {
 })
 
 describe('极简 engineUpdate 与 dsh 一等支持', () => {
-  it('negotiates agentConfig.v4 feature flag', () => {
+  it('registers agentConfig.v4 feature flag', () => {
     expect(BROKER_FEATURES).toContain('agentConfig.v4')
-    expect(hasAgentConfigV4(['agentConfig.v4'])).toBe(true)
-    expect(hasAgentConfigV4(['agentConfig.v3'])).toBe(false)
   })
 
   it('resolves simplified engineUpdate autoUpdate and dshChannel', () => {

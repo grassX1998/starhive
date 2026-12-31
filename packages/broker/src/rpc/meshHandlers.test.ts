@@ -264,27 +264,11 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     expect(memberCtx.sudoService!.listAudit).toHaveBeenCalledWith(10)
   })
 
-  it('enforces feature negotiation, project scope filtering, updater error mapping, and op classification', async () => {
+  it('enforces project scope filtering, updater error mapping, and op classification', async () => {
     expect(isMeshRpcOp('projects.list')).toBe(true)
     expect(isMeshRpcOp('tailnet.policy.publish', false)).toBe(false)
     expect(isMeshRpcOp('tailnet.policy.publish', true)).toBe(true)
     expect(isMeshRpcOp('unknown.op', true)).toBe(false)
-
-    // 缺少 mesh.v1
-    await expect(
-      dispatchMeshRequest(
-        { t: 'req', id: 'f1', op: 'projects.list', body: {} } as BrokerRequestFrame,
-        createMeshContext({ negotiated: [] }),
-      ),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
-
-    // 缺少 agentConfig.v8/v6
-    await expect(
-      dispatchMeshRequest(
-        { t: 'req', id: 'f2', op: 'agentConfig.syncSkillSource', body: { sourceId: 's1' } } as BrokerRequestFrame,
-        createMeshContext({ negotiated: ['mesh.v1'] }),
-      ),
-    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
 
     // projects.list 作用域过滤
     const listRes = (await dispatchMeshRequest(

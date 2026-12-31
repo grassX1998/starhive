@@ -5,7 +5,6 @@ import {
   peerProjectsToProjects,
   protocolError,
   sinceMsForUsageRange,
-  type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
   type BrokerResBody,
@@ -67,17 +66,6 @@ export class ClientOnlyPeerRouter implements PeerRouter {
 
   hasCap(deviceId: string, cap: DeviceCap): boolean {
     return this.pool?.hasCap(deviceId, cap) ?? false
-  }
-
-  hasFeature(deviceId: string, feature: BrokerFeature): boolean {
-    return this.pool?.hasFeature(deviceId, feature) ?? false
-  }
-
-  hasEnginesV2(deviceId: string): boolean {
-    return (
-      (this.pool?.hasFeature(deviceId, 'engines.v1') ?? false) &&
-      (this.pool?.hasFeature(deviceId, 'engines.v2') ?? false)
-    )
   }
 
   currentGen(deviceId: string): number | undefined {
@@ -240,7 +228,7 @@ export class ClientOnlyPeerRouter implements PeerRouter {
       )
       await Promise.all(
         targets.map(async summary => {
-          if (summary.status !== 'online' || !this.pool!.hasFeature(summary.deviceId, 'mesh.v1')) {
+          if (summary.status !== 'online') {
             return
           }
           try {

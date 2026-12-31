@@ -186,22 +186,6 @@ export class ZeroHubEngineOrchestrator {
         new BrokerRequestError('BROKER_DISCONNECTED', `device ${deviceId} is offline`),
       )
     }
-    if (!this.router.hasFeature(deviceId, 'engines.v1')) {
-      return Promise.reject(
-        new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          `device ${deviceId} did not negotiate engines.v1`,
-        ),
-      )
-    }
-    if (engine === 'agy' && !this.router.hasEnginesV2(deviceId)) {
-      return Promise.reject(
-        new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          `device ${deviceId} did not negotiate engines.v2`,
-        ),
-      )
-    }
     const platform = normalizePlatform(summary.os, summary.arch)
     const target = isEnginePlatform(platform) ? this.targetLockFor(engine, platform) : undefined
     if (target === undefined) {
@@ -213,14 +197,6 @@ export class ZeroHubEngineOrchestrator {
       )
     }
     const { lock, custom } = target
-    if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) {
-      return Promise.reject(
-        new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          `device ${deviceId} did not negotiate agentConfig.v3 for custom engine versions`,
-        ),
-      )
-    }
 
     const version = lock.version
     const key = `${deviceId}\u0000${engine}\u0000${version}`
@@ -251,22 +227,6 @@ export class ZeroHubEngineOrchestrator {
     if (!this.router.isOnline(deviceId)) {
       return Promise.reject(
         new BrokerRequestError('BROKER_DISCONNECTED', `device ${deviceId} is offline`),
-      )
-    }
-    if (!this.router.hasFeature(deviceId, 'engines.v1')) {
-      return Promise.reject(
-        new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          `device ${deviceId} did not negotiate engines.v1`,
-        ),
-      )
-    }
-    if (engine === 'agy' && !this.router.hasEnginesV2(deviceId)) {
-      return Promise.reject(
-        new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          `device ${deviceId} did not negotiate engines.v2`,
-        ),
       )
     }
 
@@ -302,28 +262,6 @@ export class ZeroHubEngineOrchestrator {
             hostname: displayName,
             status: 'skipped',
             reason: '设备离线',
-          }),
-        )
-        continue
-      }
-      if (!this.router.hasFeature(deviceId, 'engines.v1')) {
-        tasks.push(
-          Promise.resolve({
-            deviceId,
-            hostname: displayName,
-            status: 'skipped',
-            reason: '设备端版本较旧，不支持托管安装',
-          }),
-        )
-        continue
-      }
-      if (engine === 'agy' && !this.router.hasEnginesV2(deviceId)) {
-        tasks.push(
-          Promise.resolve({
-            deviceId,
-            hostname: displayName,
-            status: 'skipped',
-            reason: '设备端版本较旧，不支持此引擎托管安装',
           }),
         )
         continue
@@ -412,18 +350,15 @@ export class ZeroHubEngineOrchestrator {
     for (const summary of this.router.listSummaries()) {
       const deviceId = summary.deviceId
       if (!this.router.isOnline(deviceId)) continue
-      if (!this.router.hasFeature(deviceId, 'engines.v1')) continue
       if (this.getDevicePolicy(deviceId) === 'off') continue
       const platform = normalizePlatform(summary.os, summary.arch)
       if (!isEnginePlatform(platform)) continue
       const engines = summary.engines ?? missingEngines()
       for (const engine of enginesFilter) {
-        if (engine === 'agy' && !this.router.hasEnginesV2(deviceId)) continue
         if (!this.isEngineEnabledForDevice(deviceId, engine)) continue
         const target = this.targetLockFor(engine, platform)
         if (target === undefined) continue
-        const { lock, custom } = target
-        if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) continue
+        const { lock } = target
         const status = engineStatusOf(engines, engine)
         if (status?.activeVersion === lock.version || status?.targetVersion === lock.version) {
           continue
@@ -446,18 +381,15 @@ export class ZeroHubEngineOrchestrator {
     if (summary === undefined) return
     if (this.getDevicePolicy(deviceId) !== 'auto') return
     if (!this.router.isOnline(deviceId)) return
-    if (!this.router.hasFeature(deviceId, 'engines.v1')) return
     const platform = normalizePlatform(summary.os, summary.arch)
     if (!isEnginePlatform(platform)) return
 
     const engines = summary.engines ?? missingEngines()
     for (const engine of ENGINE_NAMES) {
-      if (engine === 'agy' && !this.router.hasEnginesV2(deviceId)) continue
       if (!this.isEngineEnabledForDevice(deviceId, engine)) continue
       const target = this.targetLockFor(engine, platform)
       if (target === undefined) continue
-      const { lock, custom } = target
-      if (custom && !this.router.hasFeature(deviceId, 'agentConfig.v3')) continue
+      const { lock } = target
       const status = engineStatusOf(engines, engine)
       if (status?.status === 'installing' || status?.status === 'failed') continue
       if (status?.activeVersion === lock.version || status?.targetVersion === lock.version) continue

@@ -39,21 +39,12 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
   }
 }
 
-function makeRouter(devices: DeviceSummary[], opts?: {
-  features?: Record<string, Set<string>>
-}): PeerRouter {
+function makeRouter(devices: DeviceSummary[]): PeerRouter {
   const byId = new Map(devices.map(d => [d.deviceId, d]))
-  const hasFeat = (deviceId: string, feat: string): boolean => {
-    const custom = opts?.features?.[deviceId]
-    if (custom !== undefined) return custom.has(feat)
-    return true
-  }
   return {
     selfDeviceId: devices[0]?.deviceId ?? 'dev-self',
     isOnline: id => byId.get(id)?.status === 'online',
     hasCap: () => true,
-    hasFeature: (id, feat) => hasFeat(id, feat),
-    hasEnginesV2: id => hasFeat(id, 'engines.v1') && hasFeat(id, 'engines.v2'),
     currentGen: () => 1,
     getSummary: id => byId.get(id),
     listSummaries: () => [...byId.values()],
@@ -379,20 +370,12 @@ describe('MeshWebServer engine management routes', () => {
     }
   })
 
-  it('handles unknown engine/device, offline, unsupported feature/platform, invalid body and preserves probe-auth/login routes', async () => {
+  it('handles unknown engine/device, offline, unsupported platform, invalid body and preserves probe-auth/login routes', async () => {
     const linux = makeDevice({ deviceId: 'dev-linux', status: 'online' })
     const offline = makeDevice({ deviceId: 'dev-offline', status: 'offline' })
-    const legacy = makeDevice({ deviceId: 'dev-legacy', status: 'online' })
     const win = makeDevice({ deviceId: 'dev-win', os: 'win32', arch: 'x64', status: 'online' })
 
-    const router = makeRouter([linux, offline, legacy, win], {
-      features: {
-        'dev-linux': new Set(['engines.v1', 'engines.v2', 'agentConfig.v3']),
-        'dev-offline': new Set(['engines.v1', 'engines.v2']),
-        'dev-legacy': new Set(['engines.v1']),
-        'dev-win': new Set(['engines.v1', 'engines.v2']),
-      },
-    })
+    const router = makeRouter([linux, offline, win])
     const sampleSession = {
       sessionId: 'sess-1',
       engine: 'agy',
@@ -431,11 +414,6 @@ describe('MeshWebServer engine management routes', () => {
     expect(
       (await fetch(`${origin}/api/devices/dev-offline/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
     ).toBe(409)
-
-    // Missing engines.v2 for agy -> 501
-    expect(
-      (await fetch(`${origin}/api/devices/dev-legacy/engines/agy/ensure`, { method: 'POST', headers, body: '{}' })).status,
-    ).toBe(501)
 
     // Supported win32/x64 for agy -> 200; unsupported win32/x64 for codex -> 400
     expect(

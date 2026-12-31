@@ -52,8 +52,6 @@ function makeRouter(): PeerRouter {
     selfDeviceId: 'dev-self',
     isOnline: () => false,
     hasCap: () => false,
-    hasFeature: () => false,
-    hasEnginesV2: () => false,
     currentGen: () => undefined,
     getSummary: () => undefined,
     listSummaries: () => [],

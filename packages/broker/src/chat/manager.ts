@@ -48,9 +48,6 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const now = options.now ?? (() => new Date())
   const connectTimeoutMs = options.hostConnectTimeoutMs ?? 10_000
   const opTimeoutMs = options.hostOpTimeoutMs ?? 15_000
-  const systemEnginesAllowed = options.systemEnginesAllowed ?? (() => false)
-  const lazyEventsAllowed = options.lazyEventsAllowed ?? (() => true)
-  const tasksAllowed = options.tasksAllowed ?? (() => true)
   const setupScriptTimeoutMs = options.setupScriptTimeoutMs ?? 120_000
   const archiveRemoteCheckTimeoutMs = options.archiveRemoteCheckTimeoutMs ?? 3_000
   const env = options.env ?? process.env
@@ -171,9 +168,6 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     setupScriptTimeoutMs,
     archiveRemoteCheckTimeoutMs,
     isStopping: () => stopping,
-    systemEnginesAllowed,
-    lazyEventsAllowed,
-    tasksAllowed,
     ...(options.selfNodeId !== undefined ? { selfNodeId: options.selfNodeId } : {}),
     ...(options.callClusterNode !== undefined ? { callClusterNode: options.callClusterNode } : {}),
     ...(options.checkRemoteMerged !== undefined

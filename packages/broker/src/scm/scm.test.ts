@@ -665,8 +665,6 @@ describe('broker scm.v1 模块', () => {
       chat: chatManager,
       scm,
       systemEngines: null,
-      hasFeature: f => baseCtx.negotiated.includes(f),
-      requireFeature: () => undefined,
       requireEngines: () => {
         throw new Error('unused')
       },
@@ -678,14 +676,17 @@ describe('broker scm.v1 模块', () => {
       sendEvent: () => undefined,
     }
 
+    const noScmCtx: BrokerDispatchContext = {
+      ...baseCtx,
+      scm: null,
+    }
     await expect(
-      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, baseCtx),
+      dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, noScmCtx),
     ).rejects.toBeInstanceOf(BrokerRequestError)
 
     const newCtx: BrokerDispatchContext = {
       ...baseCtx,
       negotiated: [...BROKER_FEATURES],
-      hasFeature: f => newCtx.negotiated.includes(f),
     }
     const newList = (await dispatchBrokerRequest(
       { t: 'req', id: 'r3', op: 'chat.list', body: { clientProto: 3 } },

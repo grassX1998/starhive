@@ -302,7 +302,6 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       notifyChatsChanged: () => undefined,
       listSummaryCache: new Map(),
       runtimes: new Map(),
-      systemEnginesAllowed: () => true,
       resolveChatCwd: async (p: string) => p,
       allocateChatId: async () => `subchat${String(++chatSeq).padStart(5, '0')}`,
       ensureHost: async (chatId: string) => ({ chatId }) as never,

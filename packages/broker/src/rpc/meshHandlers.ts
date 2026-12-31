@@ -1,8 +1,4 @@
 import {
-  hasAgentConfigV6,
-  hasAgentConfigV8,
-  hasMeshV1,
-  hasTelemetryPullV1,
   isHiddenSystemWorkspacePath,
   type BrokerFeature,
   type BrokerRequestFrame,
@@ -89,9 +85,6 @@ export async function dispatchMeshRequest(
   frame: BrokerRequestFrame,
   ctx: MeshRpcContext,
 ): Promise<unknown> {
-  if (!hasMeshV1(ctx.negotiated)) {
-    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
-  }
   switch (frame.op) {
     case 'projects.list': {
       const all = (ctx.projects?.list() ?? []).filter(p => !isHiddenSystemWorkspacePath(p.path))
@@ -210,12 +203,6 @@ export async function dispatchMeshRequest(
       return svc.listAudit(frame.body.limit)
     }
     case 'telemetry.pullClusters': {
-      if (!hasTelemetryPullV1(ctx.negotiated)) {
-        throw new BrokerRequestError(
-          'UNSUPPORTED_BY_DEVICE',
-          'telemetry.pullClusters requires telemetry.pull.v1',
-        )
-      }
       assertMemberCaller(ctx, '拉取节点遥测聚类摘要')
       const brokerRoot = ctx.brokerRoot ?? ctx.workspace?.root ?? null
       const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId
@@ -264,9 +251,6 @@ function requireMemberSkillSyncPeer(
   ctx: MeshRpcContext,
   op: string,
 ): WorkspaceAgentConfigService {
-  if (!hasAgentConfigV8(ctx.negotiated) && !hasAgentConfigV6(ctx.negotiated)) {
-    throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${op} requires agentConfig.v8`)
-  }
   const ws = ctx.workspace
   const caller = ctx.peerDeviceId ?? ''
   if (ws === null || ws === undefined) {

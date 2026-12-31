@@ -94,9 +94,6 @@ export async function handleTaskSetIntentOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskSetIntentResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.setIntent 需要协商 tasks.v1')
-  }
   const parsed = taskSetIntentBodySchema.safeParse(body)
   if (!parsed.success) {
     throw new ChatOpError('BAD_REQUEST', 'invalid task.setIntent body')
@@ -380,9 +377,6 @@ export async function handleTaskSetRecyclePolicyOp(
   ctx: ChatManagerOpsContext,
   body: unknown,
 ): Promise<TaskSetRecyclePolicyResponse> {
-  if (!ctx.tasksAllowed()) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.setRecyclePolicy 需要协商 tasks.v1')
-  }
   const parsed = taskSetRecyclePolicyBodySchema.safeParse(body)
   if (!parsed.success) {
     throw new ChatOpError('BAD_REQUEST', 'invalid task.setRecyclePolicy body')

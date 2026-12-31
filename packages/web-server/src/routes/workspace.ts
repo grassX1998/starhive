@@ -317,15 +317,9 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         throw new WebHttpError(503, 'BROKER_DISCONNECTED', '目标设备离线，无法执行连通测试')
       }
       const rpcBody = {
-        ...(body.providerId !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v3')
-          ? { providerId: body.providerId }
-          : {}),
-        ...(body.protocol !== undefined && router.hasFeature(targetDeviceId, 'agentConfig.v6')
-          ? { protocol: body.protocol }
-          : {}),
-        ...(body.probeToolContract === true && router.hasFeature(targetDeviceId, 'agentConfig.v6')
-          ? { probeToolContract: true }
-          : {}),
+        ...(body.providerId !== undefined ? { providerId: body.providerId } : {}),
+        ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
+        ...(body.probeToolContract === true ? { probeToolContract: true } : {}),
       }
       const rawResult = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
       const parsedResult = agentConfigModelTestResponseSchema.parse(rawResult)

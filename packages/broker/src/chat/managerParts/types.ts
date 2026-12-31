@@ -115,18 +115,6 @@ export interface ChatManagerOptions {
   /** 环境变量（供 setup-script 登录 shell 使用）。 */
   env?: NodeJS.ProcessEnv
   now?: () => Date
-  /**
-   * 当前 gateway 连接是否协商了 engines.v2（A4）。为 false 时：chat.list 过滤系统引擎（agy）
-   * 对话，agy 的 chat.subscribe 在登记订阅前、chat.create 一律回 PROTOCOL_UNSUPPORTED。
-   * 缺省 false（按未协商处理）。
-   */
-  systemEnginesAllowed?: () => boolean
-  /**
-   * 当前对端是否支持 chat.lazy.v1（回放/历史分页启用按需 blob 压缩）；默认 true。
-   */
-  lazyEventsAllowed?: () => boolean
-  /** 当前对端是否协商 tasks.v1。 */
-  tasksAllowed?: () => boolean
   /** 可选远端合并校验回调（Phase 3 接入）；若未配置则仅检查本地合并状态。 */
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
   /** scm.v1 / tasks.v2：读取项目级默认 worktreeCopy / setupCommand / defaultTaskMode。 */
@@ -322,9 +310,6 @@ export interface ChatManagerOpsContext {
   setupScriptTimeoutMs: number
   archiveRemoteCheckTimeoutMs: number
   isStopping: () => boolean
-  systemEnginesAllowed: () => boolean
-  lazyEventsAllowed: () => boolean
-  tasksAllowed: () => boolean
   selfNodeId?: string
   callClusterNode?: (targetNodeId: string, op: SubtaskNodeOp, body: unknown) => Promise<unknown>
   checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>

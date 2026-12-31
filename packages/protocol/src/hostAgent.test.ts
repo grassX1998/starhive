@@ -7,11 +7,6 @@ import {
   HOST_AGENT_V1_OPS,
   brokerOps,
   cronJobUpsertInputSchema,
-  hasHostAgentProjectVcsV1,
-  hasHostAgentRemoteV1,
-  hasHostAgentRetryV1,
-  hasHostAgentV1,
-  hasHostAgentV2,
   hostAgentScopeSchema,
   hostAgentSendBodySchema,
   hostAgentStreamEventSchema,
@@ -25,15 +20,13 @@ import {
   parseBrokerResponse,
   parseUiFrame,
   parseUiResponse,
-  presenceSafeFeatures,
+  toAnnouncedFeatures,
   uiOps,
 } from './index.js'
 
 describe('hostAgent.v1 protocol', () => {
-  it('registers hostAgent.v1 in BROKER_FEATURES and gates hasHostAgentV1 on tasks.v1', () => {
+  it('registers hostAgent.v1 in BROKER_FEATURES', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.v1')
-    expect(hasHostAgentV1(['hostAgent.v1'])).toBe(false)
-    expect(hasHostAgentV1(['chat.v3', 'tasks.v1', 'hostAgent.v1'])).toBe(true)
   })
 
   it('registers all hostAgent ops symmetrically on brokerOps and uiOps', () => {
@@ -171,11 +164,8 @@ describe('hostAgent.v1 protocol', () => {
     expect(summaryEvt.ok).toBe(true)
   })
 
-  it('registers hostAgent.v2 and strips v2 digest fields for legacy v1 peers', () => {
+  it('registers hostAgent.v2 and parses v2 digest fields', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.v2')
-    expect(hasHostAgentV2(['hostAgent.v2'])).toBe(false)
-    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1'])).toBe(false)
-    expect(hasHostAgentV2(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2'])).toBe(true)
 
     const digestV2 = hostAgentTaskDigestSchema.parse({
       chatId: 'task-1',
@@ -203,9 +193,7 @@ describe('hostAgent.v1 protocol', () => {
 })
 
 describe('hostAgent.retry.v1 protocol', () => {
-  it('turn_retrying 事件可被解析且已退场的 hostAgent.retry 帧被拒绝；特性依赖 hostAgent.v1', () => {
-    expect(hasHostAgentRetryV1(['hostAgent.retry.v1'])).toBe(false)
-    expect(hasHostAgentRetryV1(['hostAgent.v1', 'hostAgent.retry.v1'])).toBe(true)
+  it('turn_retrying 事件可被解析且已退场的 hostAgent.retry 帧被拒绝', () => {
     expect(isHostAgentV1OnlyOp('hostAgent.retry')).toBe(false)
     const evt = parseBrokerFrame(
       JSON.stringify({
@@ -227,7 +215,7 @@ describe('hostAgent.retry.v1 protocol', () => {
 
   it('握手专用特性不写入签名 presence：旧端封闭枚举仍可解析新设备的特性集合', () => {
     const legacyEnum = new Set<string>(BROKER_FEATURES.filter(f => !HANDSHAKE_ONLY_FEATURES.includes(f)))
-    const presence = presenceSafeFeatures([...BROKER_FEATURES])
+    const presence = toAnnouncedFeatures([...BROKER_FEATURES])
     expect(presence).not.toContain('hostAgent.retry.v1')
     expect(presence).not.toContain('hostAgent.v2')
     expect(presence).not.toContain('hostAgent.remote.v1')
@@ -238,8 +226,6 @@ describe('hostAgent.retry.v1 protocol', () => {
 describe('hostAgent.remote.v1 protocol', () => {
   it('registers hostAgent.remote.v1 ops and enforces read/write separation helpers', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.remote.v1')
-    expect(hasHostAgentRemoteV1(['hostAgent.remote.v1'])).toBe(false)
-    expect(hasHostAgentRemoteV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.remote.v1'])).toBe(true)
     for (const op of HOST_AGENT_REMOTE_V1_OPS) {
       expect(isHostAgentRemoteOp(op)).toBe(true)
       expect(brokerOps[op].direction).toBe('gateway->broker')
@@ -326,14 +312,7 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
   it('registers hostAgent.projectVcs.v1 as handshake-only', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.projectVcs.v1')
     expect(HANDSHAKE_ONLY_FEATURES).toContain('hostAgent.projectVcs.v1')
-    expect(presenceSafeFeatures([...BROKER_FEATURES])).not.toContain('hostAgent.projectVcs.v1')
-    expect(hasHostAgentProjectVcsV1(['hostAgent.projectVcs.v1'])).toBe(false)
-    expect(
-      hasHostAgentProjectVcsV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']),
-    ).toBe(false)
-    expect(
-      hasHostAgentProjectVcsV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.projectVcs.v1']),
-    ).toBe(true)
+    expect(toAnnouncedFeatures([...BROKER_FEATURES])).not.toContain('hostAgent.projectVcs.v1')
   })
 
   it('strips future unknown keys in hostAgent responses/events while keeping sensitive ScmAccountSummary strict', () => {

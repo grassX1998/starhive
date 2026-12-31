@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   BROKER_FEATURES,
-  hasScmV1,
   isScmV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
@@ -71,10 +70,8 @@ function makeChatSummary(withRemoteStatus = true): ChatSummary {
 }
 
 describe('scm.v1 protocol schemas & negotiation', () => {
-  it('registers scm.v1 in BROKER_FEATURES and checks hasScmV1 / isScmV1OnlyOp', () => {
+  it('registers scm.v1 in BROKER_FEATURES and checks isScmV1OnlyOp', () => {
     expect(BROKER_FEATURES).toContain('scm.v1')
-    expect(hasScmV1(['chat.v3'])).toBe(false)
-    expect(hasScmV1(['scm.v1'])).toBe(true)
 
     expect(isScmV1OnlyOp('git.remoteInfo')).toBe(true)
     expect(isScmV1OnlyOp('git.fetch')).toBe(true)

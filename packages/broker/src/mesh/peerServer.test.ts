@@ -233,22 +233,16 @@ describe('PeerServer feature negotiation & capability gating', () => {
     cleanups.push(() => server.close())
     const { port } = await server.listen(['127.0.0.1'], 0)
 
-    // 1. 空特性握手：无交集响应头，需协商特性的 op 一律返回 BAD_REQUEST
+    // 1. 空特性握手：仍宽容完成握手并返回空交集，但不再被过期特性门控拦断 RPC
     const emptyConn = await connectPeerWs({ port, keyPem: peerTls.keyPem, certPem: peerTls.certPem, requestedFeatures: [] })
     cleanups.push(() => emptyConn.close())
     expect(emptyConn.negotiated).toEqual([])
     expect(await emptyConn.request('engines.ensure', { engine: 'agy', version: '1.0.0' })).toMatchObject({
-      ok: false,
-      error: { code: 'BAD_REQUEST' },
+      ok: true,
+      body: {},
     })
-    expect(await emptyConn.request('agentConfig.scan', {})).toMatchObject({
-      ok: false,
-      error: { code: 'BAD_REQUEST' },
-    })
-    expect(await emptyConn.request('agentConfig.modelTest', { providerId: 'magpie' })).toMatchObject({
-      ok: false,
-      error: { code: 'BAD_REQUEST' },
-    })
+    expect(stub.ensureCalls).toEqual([['agy', '1.0.0']])
+    stub.ensureCalls.length = 0
 
     // 2. 子集握手：返回精确交集，engines.ensure 与 agentConfig.apply 正常放行并回传 applied 事件
     const richConn = await connectPeerWs({
@@ -280,7 +274,7 @@ describe('PeerServer feature negotiation & capability gating', () => {
     )
     expect(applied.body).toMatchObject({ deliveryId: 'd1', rev: 1, ok: true })
 
-    // 3. 服务端能力缩减后重连：协商结果严格绑定当前连接
+    // 3. 服务端能力缩减后重连：协商头交集仍严格绑定当前连接，且不因过期特性门控拦断 RPC
     serverSupported = []
     const degradedConn = await connectPeerWs({
       port,
@@ -291,8 +285,8 @@ describe('PeerServer feature negotiation & capability gating', () => {
     cleanups.push(() => degradedConn.close())
     expect(degradedConn.negotiated).toEqual([])
     expect(await degradedConn.request('engines.ensure', { engine: 'codex', version: '1.0.0' })).toMatchObject({
-      ok: false,
-      error: { code: 'BAD_REQUEST' },
+      ok: true,
+      body: {},
     })
   })
 

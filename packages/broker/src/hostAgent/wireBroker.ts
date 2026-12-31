@@ -1,7 +1,4 @@
 import {
-  hasHostAgentQueueV1,
-  hasHostAgentRetryV1,
-  hasHostAgentV1,
   type BrokerEvtBody,
   type BrokerFeature,
   type HostAgentScope,
@@ -105,14 +102,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
         : { ok: false, reason: 'Agent 配置服务尚未就绪' },
     isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
     publishEvent: body => {
-      const negotiated = input.getNegotiated()
-      const eventGated =
-        (body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)) ||
-        (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(negotiated))
-      const hubSent =
-        hasHostAgentV1(negotiated) && !eventGated
-          ? input.sendEvent('hostAgent.event', body)
-          : false
+      const hubSent = input.sendEvent('hostAgent.event', body)
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent
     },

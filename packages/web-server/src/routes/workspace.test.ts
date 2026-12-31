@@ -20,8 +20,6 @@ function makeRouter(): PeerRouter {
     selfDeviceId: 'dev-1',
     isOnline: () => true,
     hasCap: () => true,
-    hasFeature: () => true,
-    hasEnginesV2: () => true,
     currentGen: () => 1,
     getSummary: () => undefined,
     listSummaries: () => [],
@@ -263,7 +261,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     )
   })
 
-  it('P2-1: Desktop client-only mode falls back to online compute node and gates providerId on agentConfig.v3', async () => {
+  it('P2-1: Desktop client-only mode falls back to online compute node and forwards providerId/protocol directly', async () => {
     const webDir = mkdtempSync(join(tmpdir(), 'starhive-web-server-'))
     temps.push(webDir)
     writeFileSync(join(webDir, 'index.html'), '<html><body>ok</body></html>')
@@ -274,7 +272,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       // Desktop ClientOnlyPeerRouter: selfDeviceId 非空，但自身不是在线 broker 节点
       selfDeviceId: 'desktop-client-1',
       isOnline: deviceId => deviceId === 'compute-old',
-      hasFeature: (_deviceId, feature) => feature === 'agentConfig.v1' || feature === 'agentConfig.v2',
       listSummaries: () => [
         {
           deviceId: 'compute-old',
@@ -340,19 +337,23 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     })
     const cookieHeader = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
 
-    // 省略 deviceId 时自动回落到在线计算节点 compute-old，且对 pre-v3 broker 门控 providerId 与 protocol
+    // 省略 deviceId 时自动回落到在线计算节点 compute-old 并透传 providerId 与 protocol
     const res = await fetch(`${origin}/api/agent-config/model-test`, {
       method: 'POST',
       headers: {
         origin,
         cookie: cookieHeader,
         'content-type': 'application/json',
-        'x-starhive-features': 'agentConfig.v6',
       },
       body: JSON.stringify({ providerId: 'magpie', protocol: 'anthropic-messages' }),
     })
     expect(res.status).toBe(200)
-    expect(requestMock).toHaveBeenCalledWith('compute-old', 'agentConfig.modelTest', {}, 30_000)
+    expect(requestMock).toHaveBeenCalledWith(
+      'compute-old',
+      'agentConfig.modelTest',
+      { providerId: 'magpie', protocol: 'anthropic-messages' },
+      30_000,
+    )
   })
 
   it('projects/preserves agentConfig.v6 skill fields on GET/PUT and maps UNSUPPORTED_BY_DEVICE on sync to 409', async () => {

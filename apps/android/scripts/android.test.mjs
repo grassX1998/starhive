@@ -20,7 +20,6 @@ import {
   desktopStatusResponseSchema,
   deviceLoginVerifyRequestSchema,
   gatewayInfoResponseSchema,
-  hasBotV1,
   parseFeatureHeader,
   spkiPinSchema,
   workspacePairSubmitRequestSchema,
@@ -476,7 +475,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     const wsPathMatch = syncSvcKt.match(/\/ws\/ui\?features=([^"&]+)&mode=bg/)
     expect(wsPathMatch).not.toBeNull()
     const parsedBgFeatures = parseFeatureHeader(wsPathMatch?.[1])
-    expect(hasBotV1(parsedBgFeatures)).toBe(true)
+    expect(parsedBgFeatures).toContain('bot.v1')
     expect(parsedBgFeatures).toContain('chat.v2')
     expect(syncSvcKt).toContain('bot.listSummaries')
     expect(syncSvcKt).toContain('state_board')

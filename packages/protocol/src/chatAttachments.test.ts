@@ -13,7 +13,6 @@ import {
   chatSendBodySchema,
   chatSendV3BodySchema,
   chatSendV3PromptInputSchema,
-  hasChatAttachmentsV1,
   hasGenericAttachment,
   hasUploadedAttachment,
   hostAgentSendBodySchema,
@@ -55,8 +54,6 @@ describe('通用文件附件协议（chat.attachments.v1）', () => {
     expect(BROKER_FEATURES).toContain('chat.attachments.v1')
     expect(HANDSHAKE_ONLY_FEATURES).toContain('chat.attachments.v1')
     expect(toAnnouncedFeatures([...BROKER_FEATURES])).not.toContain('chat.attachments.v1')
-    expect(hasChatAttachmentsV1(['chat.images.v1'])).toBe(false)
-    expect(hasChatAttachmentsV1(['chat.attachments.v1'])).toBe(true)
   })
 
   it('校验 chatAttachmentSchema 的 kind=attachment 与 kind=image 隔离契约', () => {
