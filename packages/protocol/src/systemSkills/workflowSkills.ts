@@ -120,7 +120,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 
 先读取环境变量 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\`（也可通过 \`starhive-task status\` 的 \`deliveryPolicy.mode\` 核对；四层优先级 \`Task.deliveryOverride > Project.deliveryDefaults > Node.deliveryDefaults > Global(autopilot)\`，缺省为 \`autopilot\`），在完成核心开发、本地校验（如 typecheck / test / lint）、存在未提交或未推送改动且当前分支尚未打开/合并 PR/MR 时按模式执行：
 
-- **\`autopilot\`（全局默认，免审批直交）**：**跳过** 2 题确认提问，直接执行 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（自动继承自动合并与 CI/冲突自愈；仅外部触发命中高危路径或超出体量红线——默认 \`20\` 文件/\`1000\` 行，\`0\` 关闭——时确定性降级 Draft 并禁用自动合并，按 \`downgradeReason\` 汇报）。
+- **\`autopilot\`（全局默认，免审批直交）**：**跳过** 2 题确认提问，直接执行 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（自动继承自动合并与 CI/冲突自愈；仅外部触发命中高危路径时确定性降级 Draft 并禁用自动合并，按 \`downgradeReason\` 汇报）。
 - **\`prompt\`（节点/项目/任务显式开启，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
 - **\`manual\`**：完成本地开发、提交与验证后仅向用户汇报结果，**不主动**执行 \`starhive-task push\` 或创建 PR（除非用户明确要求）。
 
@@ -140,7 +140,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <codex|agy|dsh>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
-3. 创建 PR 并写入托管策略（\`autopilot\` 自动继承；外部触发命中高危路径或体量超限时降级 Draft；多行描述推荐 \`--body-file <path|->\`）：
+3. 创建 PR 并写入托管策略（\`autopilot\` 自动继承；外部触发命中高危路径时降级 Draft；多行描述推荐 \`--body-file <path|->\`）：
    - \`starhive-task pr create --title "<简洁清晰的标题>" [--body "<改动摘要与验证结果>" | --body-file <path|->] [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
 4. 如需更新已创建 PR/MR 的标题、描述或托管策略，使用：
    - \`starhive-task pr update [--title "<新标题>"] [--body "<新描述>" | --body-file <path|->] [--auto-merge on|off] [--merge-method squash|merge|rebase] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]\`

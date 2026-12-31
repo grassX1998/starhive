@@ -44,13 +44,6 @@ const KNOWN_GUARD_BLOCKS: readonly GuardBlockBadgeMeta[] = [
     testIdPrefix: 'flow-run-downgrade-high-risk',
   },
   {
-    code: 'downgraded:diff_budget_draft_pr',
-    badge: '超体量→Draft',
-    detail: 'Blast Radius 超限降级：变更文件数或 Diff 行数超出阈值，已自动降级为 Draft PR',
-    tone: 'warn',
-    testIdPrefix: 'flow-run-downgrade-diff-budget',
-  },
-  {
     code: 'concurrency_lock:active_auto_repair_task',
     badge: '并发锁拦截',
     detail: '并发锁拦截：同仓库/分支已存在活跃自动修复 Task，已降级为只读 Plan Task',
@@ -87,10 +80,7 @@ function runStatusMeta(run: ScenarioFlowRunRecord): { label: string; pillClass: 
   if (blocks.some(b => b.startsWith('circuit_breaker:'))) {
     return { label: '已熔断', pillClass: `${hostStyles.pill} ${hostStyles.pillErr}` }
   }
-  if (
-    blocks.includes('downgraded:high_risk_path_draft_pr') ||
-    blocks.includes('downgraded:diff_budget_draft_pr')
-  ) {
+  if (blocks.includes('downgraded:high_risk_path_draft_pr')) {
     return { label: '降级 Draft', pillClass: `${hostStyles.pill} ${hostStyles.pillWarn}` }
   }
   if (run.downgradedReason) {

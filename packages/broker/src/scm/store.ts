@@ -40,11 +40,23 @@ interface StoredProjectScmConfig extends ProjectScmConfig {
   ciMonitorExplicit?: boolean
 }
 
+type LegacyDeliveryDefaults = NodeDeliveryDefaults & {
+  deliveryPromptEnabled?: unknown
+  /** 3 天滚动升级窗口（2026-12-31 移除 Blast Radius 体量门禁后可删）。 */
+  maxAutoMergeFiles?: unknown
+  maxAutoMergeDiffLines?: unknown
+}
+
 function sanitizeDeliveryDefaults(
-  raw: (NodeDeliveryDefaults & { deliveryPromptEnabled?: unknown }) | undefined,
+  raw: LegacyDeliveryDefaults | undefined,
 ): NodeDeliveryDefaults | undefined {
   if (raw === undefined || raw === null || typeof raw !== 'object') return undefined
-  const { deliveryPromptEnabled: _legacy, ...rest } = raw
+  const {
+    deliveryPromptEnabled: _legacy,
+    maxAutoMergeFiles: _legacyMaxFiles,
+    maxAutoMergeDiffLines: _legacyMaxDiffLines,
+    ...rest
+  } = raw
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 
@@ -54,7 +66,7 @@ function stripStoredProjectConfig(
 ): ProjectScmConfig {
   const { ciMonitorExplicit, deliveryDefaults, ...rest } = raw
   const cleanDelivery = sanitizeDeliveryDefaults(
-    deliveryDefaults as (NodeDeliveryDefaults & { deliveryPromptEnabled?: unknown }) | undefined,
+    deliveryDefaults as LegacyDeliveryDefaults | undefined,
   )
   const base: ProjectScmConfig = {
     ...rest,

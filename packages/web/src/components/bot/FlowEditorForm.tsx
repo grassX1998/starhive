@@ -553,10 +553,6 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
           </div>
           {approvalMode === 'auto_if_trusted' ? (
             <FlowAutoRepairGuardrailFields
-              maxAutoMergeFiles={guardrails.maxAutoMergeFiles}
-              onMaxAutoMergeFilesChange={v => setGuardrails(prev => ({ ...prev, maxAutoMergeFiles: v }))}
-              maxAutoMergeDiffLines={guardrails.maxAutoMergeDiffLines}
-              onMaxAutoMergeDiffLinesChange={v => setGuardrails(prev => ({ ...prev, maxAutoMergeDiffLines: v }))}
               maxConsecutiveAutoRepairs={guardrails.maxConsecutiveAutoRepairs}
               onMaxConsecutiveAutoRepairsChange={v => setGuardrails(prev => ({ ...prev, maxConsecutiveAutoRepairs: v }))}
               signatureCooldownHours={guardrails.signatureCooldownHours}

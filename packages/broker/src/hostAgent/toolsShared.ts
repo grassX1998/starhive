@@ -387,8 +387,6 @@ export const DELIVERY_OVERRIDE_SCHEMA = {
     autoFixCi: { type: 'boolean' },
     autoFixConflict: { type: 'boolean' },
     draft: { type: 'boolean' },
-    maxAutoMergeFiles: { type: 'number' },
-    maxAutoMergeDiffLines: { type: 'number' },
   },
 } as const
 

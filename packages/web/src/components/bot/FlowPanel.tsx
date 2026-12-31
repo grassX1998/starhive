@@ -1,6 +1,4 @@
 import {
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
-  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
   DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
@@ -386,15 +384,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                     ) : null}
                     {flow.approvalPolicy?.mode === 'auto_if_trusted' ? (
                       <div data-testid={`flow-detail-guardrails-${flow.id}`}>
-                        自动修复护栏：
-                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles === 0
-                          ? '文件不限'
-                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES} 文件`}
-                        {' / '}
-                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines === 0
-                          ? 'Diff 不限'
-                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES} 行`}
-                        {' · 连续熔断 '}
+                        自动修复护栏：连续熔断{' '}
                         {flow.approvalPolicy.autoRepairGuardrails?.maxConsecutiveAutoRepairs ??
                           DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.maxConsecutiveAutoRepairs}
                         {' 次 · 冷却 '}
