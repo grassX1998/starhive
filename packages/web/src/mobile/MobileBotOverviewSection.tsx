@@ -71,6 +71,7 @@ export interface MobileBotOverviewSectionProps {
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
+  onOpenMission?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
   onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
@@ -292,7 +293,7 @@ export function MobileBotOverviewSection(props: MobileBotOverviewSectionProps): 
             ? { batchArchiveProgress: props.batchArchiveProgress }
             : {})}
           onOpenChat={props.onOpenChat}
-          onOpenMission={props.onOpenChat}
+          onOpenMission={props.onOpenMission ?? props.onOpenChat}
           onOpenStageTask={props.onOpenTask}
           {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
           {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}

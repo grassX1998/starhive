@@ -18,6 +18,18 @@ export interface MobileArchiveTarget {
   chatId: string
   deviceId?: string
   kind?: ChatSummary['kind']
+  archiveOwnerPlan?: boolean
+  ownerPlanChatId?: string
+  ownerPlanDeviceId?: string
+}
+
+function formatMobileArchiveBlockedToast(
+  blocked?: { reason?: string; message?: string },
+): string {
+  if (blocked?.reason === 'active_mission') {
+    return blocked.message ?? '该方案仍绑定活跃 Mission，请先归档对应 Mission'
+  }
+  return blocked?.message ?? blocked?.reason ?? '归档被门禁拦截，请进入任务详情确认'
 }
 
 export interface MobileReopenTarget {
@@ -98,27 +110,65 @@ export function useMobileBotTaskActions(
       const targetDeviceId = target.deviceId ?? bot.hostDeviceId
       setArchivingChatId(target.chatId)
       try {
+        let archivedOwnerPlanChatId: string | undefined
+        const archiveOpts =
+          target.archiveOwnerPlan !== undefined
+            ? { archiveOwnerPlan: target.archiveOwnerPlan }
+            : undefined
         if (target.kind === 'task' && typeof connection.archiveTask === 'function') {
-          const res = await connection.archiveTask(targetDeviceId, target.chatId, false)
+          const res =
+            archiveOpts !== undefined
+              ? await connection.archiveTask(targetDeviceId, target.chatId, false, archiveOpts)
+              : await connection.archiveTask(targetDeviceId, target.chatId, false)
           if (res.archived === false) {
-            onToast(res.blocked?.reason ?? '归档被门禁拦截，请进入任务详情确认')
+            onToast(formatMobileArchiveBlockedToast(res.blocked))
             return
           }
+          archivedOwnerPlanChatId = res.archivedOwnerPlanChatId
         } else if (typeof connection.chatArchive === 'function') {
           await connection.chatArchive(targetDeviceId, target.chatId, true)
         } else if (typeof connection.archiveTask === 'function') {
-          const res = await connection.archiveTask(targetDeviceId, target.chatId, false)
+          const res =
+            archiveOpts !== undefined
+              ? await connection.archiveTask(targetDeviceId, target.chatId, false, archiveOpts)
+              : await connection.archiveTask(targetDeviceId, target.chatId, false)
           if (res.archived === false) {
-            onToast(res.blocked?.reason ?? '归档被门禁拦截，请进入任务详情确认')
+            onToast(formatMobileArchiveBlockedToast(res.blocked))
             return
           }
+          archivedOwnerPlanChatId = res.archivedOwnerPlanChatId
         } else {
           onToast('当前连接暂不支持归档操作')
           return
         }
+        // 跨节点 Plan↔Mission 场景：Mission 所在节点无本地 Plan 元数据时，安全补归档远端来源 Plan（force=false）
+        if (
+          target.archiveOwnerPlan === true &&
+          target.ownerPlanChatId !== undefined &&
+          target.ownerPlanChatId !== target.chatId &&
+          target.ownerPlanDeviceId !== undefined &&
+          target.ownerPlanDeviceId !== targetDeviceId &&
+          archivedOwnerPlanChatId === undefined &&
+          typeof connection.archiveTask === 'function'
+        ) {
+          try {
+            const planRes = await connection.archiveTask(
+              target.ownerPlanDeviceId,
+              target.ownerPlanChatId,
+              false,
+            )
+            if (planRes.archived) archivedOwnerPlanChatId = target.ownerPlanChatId
+          } catch {
+            // 远端 Plan 归档被门禁拦截或网络异常时不阻断已完成的 Mission 归档反馈
+          }
+        }
         getClientBridge().haptic('success')
-        onToast('已归档任务')
-        await refreshAfterMutation([targetDeviceId])
+        onToast(archivedOwnerPlanChatId !== undefined ? '已归档 Mission 与来源 Plan' : '已归档任务')
+        const refreshDeviceIds = [
+          targetDeviceId,
+          ...(target.ownerPlanDeviceId !== undefined ? [target.ownerPlanDeviceId] : []),
+        ]
+        await refreshAfterMutation(refreshDeviceIds)
       } catch (error) {
         onToast(error instanceof Error ? error.message : '归档任务失败')
       } finally {

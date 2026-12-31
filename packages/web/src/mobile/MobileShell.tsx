@@ -7,6 +7,7 @@ import {
   type HostAgentSummary,
   type HostAgentTaskConfirmation,
   type MissionGetResponse,
+  type PlanMissionFace,
   type Project,
   type SessionInfo,
 } from '@starhive/protocol'
@@ -26,8 +27,8 @@ import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
 import { MobileBotRail } from './MobileBotRail'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
-import { MobileChatOrMissionRoute } from './MobileMissionPage'
 import { MobileNodesDrawer } from './MobileNodesDrawer'
+import { MobileChatOrMissionRoute } from './MobilePlanMissionRoute'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
 import { MobileSettingsView } from './MobileSettingsView'
@@ -53,7 +54,7 @@ import './mobile.css'
 type MobileRoute =
   | { kind: 'settings' }
   | { kind: 'project'; project: Project }
-  | { kind: 'chat'; deviceId: string; chat: ChatSummary }
+  | { kind: 'chat'; deviceId: string; chat: ChatSummary; initialFace?: PlanMissionFace }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
 
 interface ActiveBotIntent {
@@ -127,9 +128,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
 
   const pushRoute = useCallback((route: MobileRoute): void => setStack(prev => [...prev, route]), [])
   const popRoute = useCallback((): void => setStack(prev => prev.slice(0, -1)), [])
-  const replaceChatRoute = useCallback((deviceId: string, chat: ChatSummary): void => {
-    setStack(prev => (prev.length > 0 ? [...prev.slice(0, -1), { kind: 'chat', deviceId, chat }] : [{ kind: 'chat', deviceId, chat }]))
-  }, [])
 
   // Android 返回键统一消费栈（仅注册一次，通过 ref 读取最新状态防止流式刷新反复解绑）
   useEffect(() => {
@@ -438,13 +436,11 @@ export function MobileShell(props: MobileShellProps): ReactNode {
               chatsByDevice={props.chatsByDevice}
               routeDeviceId={currentRoute.deviceId}
               routeChat={currentRoute.chat}
-              {...(props.initialMissionDataByChatId !== undefined
-                ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
-                : {})}
+              {...(currentRoute.initialFace !== undefined ? { initialFace: currentRoute.initialFace } : {})}
+              {...(props.initialMissionDataByChatId !== undefined ? { initialMissionDataByChatId: props.initialMissionDataByChatId } : {})}
               onBack={popRoute}
               onOpenTerminal={devId => pushRoute({ kind: 'terminal', deviceId: devId })}
               onOpenTaskById={handleOpenTaskById}
-              onReplaceChatRoute={replaceChatRoute}
               onRefreshChats={props.onRefreshChats}
               onToast={props.onToast}
             />
@@ -482,22 +478,11 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                   connection={props.connection}
                   now={props.now}
                   onBack={popRoute}
-                  onOpenChat={chat =>
-                    pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })
-                  }
-                  onQuoteTask={chat =>
-                    handleQuoteTaskToBot(chat, projDev, currentRoute.project.deviceId)
-                  }
-                  onOpenTerminal={sessionName =>
-                    pushRoute({
-                      kind: 'terminal',
-                      deviceId: currentRoute.project.deviceId,
-                      ...(sessionName !== undefined ? { sessionName } : {}),
-                    })
-                  }
-                  onCreateShell={() =>
-                    props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)
-                  }
+                  onOpenChat={chat => pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat })}
+                  onOpenMission={chat => pushRoute({ kind: 'chat', deviceId: currentRoute.project.deviceId, chat, initialFace: 'mission' })}
+                  onQuoteTask={chat => handleQuoteTaskToBot(chat, projDev, currentRoute.project.deviceId)}
+                  onOpenTerminal={sessionName => pushRoute({ kind: 'terminal', deviceId: currentRoute.project.deviceId, ...(sessionName !== undefined ? { sessionName } : {}) })}
+                  onCreateShell={() => props.onCreateShell(currentRoute.project.deviceId, currentRoute.project.path)}
                 />
               )
             })()
@@ -547,6 +532,9 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                     paneBackHandlerRef={workspaceBackRef}
                     onSwitchBot={botId => activateBot(botId)}
                     onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
+                    onOpenMission={(deviceId, chat) =>
+                      pushRoute({ kind: 'chat', deviceId, chat, initialFace: 'mission' })
+                    }
                     onOpenTask={handleOpenTaskById}
                     onCreateChat={handleCreateChat}
                     onQuickApproveChat={handleQuickApproveChat}
