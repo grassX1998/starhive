@@ -60,6 +60,7 @@ import {
   archiveTaskInternal,
   persistArchivedSubtaskSnapshots,
 } from './taskArchive.js'
+import { runWithChatLifecycleLock } from './taskLifecycleGuard.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const CLOSE_HOST_TIMEOUT_MS = 4_000
@@ -497,69 +498,71 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
   }
 
   async function closeChatInternal(chatId: string): Promise<void> {
-    const meta = await ctx.requireMeta(chatId)
-    if (meta.closedAt !== undefined) {
-      await ctx.closeServer(ctx.runtimeFor(chatId), true)
-      return
-    }
-    const runtime = ctx.runtimeFor(chatId)
-    runtime.stopping = true
-    try {
-      if (runtime.connected) {
-        try {
-          await ctx.requestHost(runtime, 'close', { chatId }, CLOSE_HOST_TIMEOUT_MS)
-        } catch (error) {
-          logger.warn(`chat.close host call failed: ${(error as Error).message}`)
-        }
-      } else {
-        const { state } = await loadChatState(root, meta)
-        const plan = planRecoveryExpirations({
-          startSeq: state.lastSeq,
-          pending: state.pending,
-          pendingNativeConfirms: meta.pendingNativeConfirms,
-          questions: state.questions,
-          runningTools: state.runningTools,
-          turnState: state.turnState,
-          turnStateReason: 'user_close',
-          note: '对话已关闭',
-          toolOutput: tool =>
-            isSubagentToolCall(tool)
-              ? '对话已关闭，子代理已停止'
-              : '对话已关闭，后台任务已停止',
-        })
-        if (plan.entries.length > 0) {
-          await appendChatEvents(root, chatId, plan.entries)
-          for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
-        }
-        meta.pendingNativeConfirms = plan.pendingNativeConfirms
+    return runWithChatLifecycleLock(ctx, chatId, async () => {
+      const meta = await ctx.requireMeta(chatId)
+      if (meta.closedAt !== undefined) {
+        await ctx.closeServer(ctx.runtimeFor(chatId), true)
+        return
       }
-      await launcher.stop(chatId).catch(error => {
-        logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
+      const runtime = ctx.runtimeFor(chatId)
+      runtime.stopping = true
+      try {
+        if (runtime.connected) {
+          try {
+            await ctx.requestHost(runtime, 'close', { chatId }, CLOSE_HOST_TIMEOUT_MS)
+          } catch (error) {
+            logger.warn(`chat.close host call failed: ${(error as Error).message}`)
+          }
+        } else {
+          const { state } = await loadChatState(root, meta)
+          const plan = planRecoveryExpirations({
+            startSeq: state.lastSeq,
+            pending: state.pending,
+            pendingNativeConfirms: meta.pendingNativeConfirms,
+            questions: state.questions,
+            runningTools: state.runningTools,
+            turnState: state.turnState,
+            turnStateReason: 'user_close',
+            note: '对话已关闭',
+            toolOutput: tool =>
+              isSubagentToolCall(tool)
+                ? '对话已关闭，子代理已停止'
+                : '对话已关闭，后台任务已停止',
+          })
+          if (plan.entries.length > 0) {
+            await appendChatEvents(root, chatId, plan.entries)
+            for (const entry of plan.entries) ctx.emit(chatId, entry.seq, entry.event)
+          }
+          meta.pendingNativeConfirms = plan.pendingNativeConfirms
+        }
+        await launcher.stop(chatId).catch(error => {
+          logger.warn(`failed to stop agent-host: ${(error as Error).message}`)
+        })
+        await ctx.closeServer(runtime, true)
+      } finally {
+        runtime.stopping = false
+      }
+      await withChatMetaLock(root, chatId, async () => {
+        const latest = await readChatMeta(root, chatId)
+        if (latest !== null && latest.closedAt === undefined) {
+          const closedAt = now().toISOString()
+          await patchChatMeta(root, chatId, {
+            closedAt,
+            updatedAt: closedAt,
+            pendingNativeConfirms: [],
+          })
+        }
       })
-      await ctx.closeServer(runtime, true)
-    } finally {
-      runtime.stopping = false
-    }
-    await withChatMetaLock(root, chatId, async () => {
-      const latest = await readChatMeta(root, chatId)
-      if (latest !== null && latest.closedAt === undefined) {
-        const closedAt = now().toISOString()
-        await patchChatMeta(root, chatId, {
-          closedAt,
-          updatedAt: closedAt,
-          pendingNativeConfirms: [],
-        })
-      }
+      listSummaryCache.delete(chatId)
+      void cleanupScopeAttachments(chatId, {
+        ...(ctx.home !== undefined ? { home: ctx.home } : {}),
+        logger,
+      }).catch(error => {
+        logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
+      })
+      ctx.onChatClosed?.(chatId)
+      notifyChatsChanged()
     })
-    listSummaryCache.delete(chatId)
-    void cleanupScopeAttachments(chatId, {
-      ...(ctx.home !== undefined ? { home: ctx.home } : {}),
-      logger,
-    }).catch(error => {
-      logger.warn(`cleanupScopeAttachments failed for ${chatId}: ${(error as Error).message}`)
-    })
-    ctx.onChatClosed?.(chatId)
-    notifyChatsChanged()
   }
 
   async function handleClose(body: unknown): Promise<Record<string, never>> {

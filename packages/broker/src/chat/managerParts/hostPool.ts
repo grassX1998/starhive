@@ -441,7 +441,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
         `该引擎（${meta.retiredEngine}）已下线，历史对话仅支持只读查看，请新建对话继续`,
       )
     }
-    if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
+    if (meta.archived === true || meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', meta.archived === true ? '对话已归档' : '对话已关闭')
     const runtime = runtimeFor(chatId)
     if (runtime.connected) {
       if (runtime.runtimeSending !== null) {

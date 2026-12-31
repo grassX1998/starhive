@@ -16,6 +16,7 @@ import {
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
 import { archiveOrchestratorTask } from './taskArchiveOrchestrator.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { runWithChatLifecycleLock, runWithCwdLock } from './taskLifecycleGuard.js'
 import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -268,28 +269,29 @@ export async function archiveTaskInternal(
 ): Promise<TaskArchiveResponse> {
   const { ctx, closeChatInternal } = deps
   const { root, logger, now, notifyChatsChanged, listSummaryCache } = ctx
-  const meta = await ctx.requireMeta(input.chatId)
-  if (meta.kind !== 'task') {
-    throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
-  }
-  if (meta.taskKind === 'orchestrator') {
-    return archiveOrchestratorTask(deps, input, childInput =>
-      archiveTaskInternal(deps, childInput),
-    )
-  }
-  if (meta.worktree === undefined) {
-    if (meta.workspace === undefined) {
+  return runWithChatLifecycleLock(ctx, input.chatId, async (): Promise<TaskArchiveResponse> => {
+    const meta = await ctx.requireMeta(input.chatId)
+    if (meta.kind !== 'task') {
       throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
     }
-    return archiveNonWorktreeTask(deps, input, archiveLinkedSubtasks, syncArchivedSubtaskToParent)
-  }
-  if (ctx.git === undefined) {
-    throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
-  }
-  const git = ctx.git
-  const worktreePath = meta.worktree.path
+    if (meta.taskKind === 'orchestrator') {
+      return archiveOrchestratorTask(deps, input, childInput =>
+        archiveTaskInternal(deps, childInput),
+      )
+    }
+    if (meta.worktree === undefined) {
+      if (meta.workspace === undefined) {
+        throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+      }
+      return archiveNonWorktreeTask(deps, input, archiveLinkedSubtasks, syncArchivedSubtaskToParent)
+    }
+    if (ctx.git === undefined) {
+      throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
+    }
+    const git = ctx.git
+    const worktreePath = meta.worktree.path
 
-  return ctx.withCwdLock(worktreePath, async (): Promise<TaskArchiveResponse> => {
+    return runWithCwdLock(ctx, worktreePath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
     const wt = latest.worktree
     if (latest.kind !== 'task' || wt === undefined) {
@@ -581,5 +583,6 @@ export async function archiveTaskInternal(
         ...(branchKept ? { branchKept: true } : {}),
       },
     }
+  })
   })
 }
