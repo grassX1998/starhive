@@ -8,11 +8,18 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  buildChildMountIsolationSpawn,
   consumeSudodAuthTokenFromEnv,
   DEFAULT_SUDOD_AUDIT_DIR,
   DEFAULT_SUDOD_CONFIG_DIR,
   DEFAULT_SUDOD_POLICY_PATH,
+  DEFAULT_SUDOD_SYSTEMD_DROPIN_DIR,
+  DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  ETC_SUDOERS_DIR,
+  ETC_SUDOERS_PATH,
   execViaSudod,
+  getSudodStatus,
+  inspectSudodSystemdUnitNeedsRefresh,
   readSudoAuditFromFile,
   renderSudodSystemdUnit,
   saveSudoPolicyToFile,
@@ -55,7 +62,7 @@ function sendRawSudodRequest(
   })
 }
 
-describe('sudod root-side auth, policy, audit & isolation', () => {
+describe('sudod root-side auth, policy, audit & layered kernel isolation', () => {
   const dirs: string[] = []
   const servers: SudodServerHandle[] = []
 
@@ -76,7 +83,7 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     const sockPath = join(dir, 'sudod.sock')
     const policyPath = join(dir, 'etc-sudod', 'sudo-policy.json')
     const auditPath = join(dir, 'log-sudod', 'sudo-audit.jsonl')
-    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: false })
 
     const srv = await startSudodServer({
       socketPath: sockPath,
@@ -88,7 +95,6 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     })
     servers.push(srv)
 
-    // 1. 无 authToken 直连 UDS 发送 exec -> 拒绝并记审计
     const missingTokenRes = await sendRawSudodRequest(sockPath, {
       id: 'unauth-1',
       op: 'exec',
@@ -97,7 +103,6 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     expect(missingTokenRes.ok).toBe(false)
     expect(missingTokenRes.code).toBe('UNAUTHORIZED')
 
-    // 2. 伪造错误 authToken -> 拒绝并记审计
     const wrongTokenRes = await sendRawSudodRequest(sockPath, {
       id: 'unauth-2',
       authToken: '0'.repeat(64),
@@ -110,10 +115,11 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     const entries = readSudoAuditFromFile(auditPath, 10)
     expect(entries).toHaveLength(2)
     expect(entries.every(e => e.decision === 'denied')).toBe(true)
+    expect(entries.every(e => e.denialCode === 'SUDOD_AUTH_FAILED')).toBe(true)
     expect(entries.every(e => e.callerDeviceId === 'unauthenticated-uds')).toBe(true)
   })
 
-  it('enforces policy (enabled=false, allowedCommands, deniedPatterns, sensitive dirs) inside sudod even when skipping SudoService', async () => {
+  it('enforces default-deny, structured remote whitelist, and sensitive dirs inside sudod', async () => {
     const dir = makeTempDir()
     const brokerRoot = join(dir, 'broker-root')
     const sockPath = join(dir, 'sudod.sock')
@@ -133,40 +139,30 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     })
     servers.push(srv)
 
-    // 1. enabled=false 时直接调用 execViaSudod -> 被 sudod 拒绝并落盘审计
+    // 1. enabled=false -> 拒绝并落盘审计
     await expect(
       execViaSudod(sockPath, { argv: ['id'], timeoutMs: 5_000 }, { authToken: srv.authToken }),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<SudodError>)
 
-    // 2. 启用策略但限制白名单与拒绝模式
-    saveSudoPolicyToFile(policyPath, {
-      enabled: true,
-      allowRemote: false,
-      allowedCommands: ['systemctl'],
-      deniedPatterns: ['/reboot/'],
-    })
-
-    // 非白名单命令被 sudod 拒绝
-    await expect(
-      execViaSudod(sockPath, { argv: ['id'], timeoutMs: 5_000 }, { authToken: srv.authToken }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<SudodError>)
-
-    // 远端调用在 allowRemote=false 时被 sudod 拒绝
+    // 2. 存量 allowRemote=true 空白名单 -> 远端立即 Fail-Closed
+    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
     await expect(
       execViaSudod(
         sockPath,
-        { argv: ['systemctl', 'status'], timeoutMs: 5_000 },
+        { argv: ['id', '-u'], timeoutMs: 5_000 },
         { authToken: srv.authToken, meta: { source: 'remote', callerDeviceId: 'peer-1', callerRole: 'member' } },
       ),
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<SudodError>)
 
-    // 3. 放开白名单，验证 sudod 自身护栏阻断 <brokerRoot>/state、/etc/starhive-sudod、/var/log/starhive-sudod 及 $HOME/starhive-net
-    saveSudoPolicyToFile(policyPath, { enabled: true, allowRemote: true })
+    // 3. 验证本机护栏阻断 state、/etc/starhive-sudod、/var/log/starhive-sudod、10-sudod-auth.conf、/etc/sudoers 及 tar -C / 绕过
     const blockedCmds = [
       { argv: ['cat', join(brokerRoot, 'state', 'workspace', 'root.key')], timeoutMs: 5_000 },
       { argv: ['cat', join(DEFAULT_SUDOD_CONFIG_DIR, 'auth.token')], timeoutMs: 5_000 },
       { argv: ['cat', join(DEFAULT_SUDOD_AUDIT_DIR, 'sudo-audit.jsonl')], timeoutMs: 5_000 },
       { argv: ['cat', policyPath], timeoutMs: 5_000 },
+      { argv: ['cat', join(dir, '.config', 'systemd', 'user', 'starhive-broker.service.d', '10-sudod-auth.conf')], timeoutMs: 5_000 },
+      { argv: ['cat', ETC_SUDOERS_PATH], timeoutMs: 5_000 },
+      { argv: ['tar', '-C', '/', '-cf', '-', 'etc/starhive-sudod/sudo-policy.json'], cwd: '/tmp', timeoutMs: 5_000 },
       { shell: 'cat "$HOME/.local/share/starhive-net/secret.key"', timeoutMs: 5_000 },
     ]
     for (const params of blockedCmds) {
@@ -176,9 +172,121 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     }
 
     const entries = readSudoAuditFromFile(auditPath, 20)
-    expect(entries).toHaveLength(3 + blockedCmds.length)
+    expect(entries).toHaveLength(2 + blockedCmds.length)
     expect(entries.every(e => e.decision === 'denied')).toBe(true)
     expect(entries.every(e => e.backend === 'sudod')).toBe(true)
+  })
+
+  it('enforces Linux child mount namespace fail-closed for remote exec and passes mask dirs to unshare', async () => {
+    const dir = makeTempDir()
+    const sockFail = join(dir, 'sudod-fail.sock')
+    const policyPath = join(dir, 'etc-sudod', 'sudo-policy.json')
+    const auditPath = join(dir, 'log-sudod', 'sudo-audit.jsonl')
+    saveSudoPolicyToFile(policyPath, {
+      enabled: true,
+      allowRemote: true,
+      remoteProfile: 'readonly-diag',
+    })
+
+    // 1. 强制开启 childMountIsolation 但探测不可用 -> 远端 Fail-Closed
+    const failSrv = await startSudodServer({
+      socketPath: sockFail,
+      policyPath,
+      auditPath,
+      platform: 'linux',
+      childMountIsolationMode: 'required',
+      probeChildMountIsolation: () => false,
+    })
+    servers.push(failSrv)
+
+    await expect(
+      execViaSudod(
+        sockFail,
+        { argv: ['id', '-u'], timeoutMs: 5_000 },
+        { authToken: failSrv.authToken, meta: { source: 'remote', callerDeviceId: 'peer-1', callerRole: 'member' } },
+      ),
+    ).rejects.toThrow(/Mount Namespace/)
+    const deniedAudit = readSudoAuditFromFile(auditPath, 5)
+    expect(deniedAudit[0]?.denialCode).toBe('MOUNT_ISOLATION_UNAVAILABLE')
+
+    // 2. 校验 buildChildMountIsolationSpawn 构造参数且通过 fake unshare 跑通完整 UDS 隔离路径
+    const built = buildChildMountIsolationSpawn(
+      'id',
+      ['-u'],
+      [DEFAULT_SUDOD_CONFIG_DIR, DEFAULT_SUDOD_AUDIT_DIR],
+      '/usr/bin/unshare',
+    )
+    expect(built.file).toBe('/usr/bin/unshare')
+    expect(built.args.slice(0, 5)).toEqual(['--mount', '--propagation', 'slave', '--', '/bin/sh'])
+    expect(built.args).toContain(DEFAULT_SUDOD_CONFIG_DIR)
+    expect(built.args).toContain(DEFAULT_SUDOD_AUDIT_DIR)
+    expect(built.args.slice(-2)).toEqual(['id', '-u'])
+
+    // fake unshare：记录遮蔽目录个数与路径，跳过实际 mount（普通用户无 CAP_SYS_ADMIN），直接执行目标命令
+    const fakeUnshare = join(dir, 'fake-unshare.sh')
+    writeFileSync(
+      fakeUnshare,
+      [
+        '#!/bin/sh',
+        'set -eu',
+        '# args: --mount --propagation slave -- /bin/sh -euc <script> -- <n> <masks...> <cmd> <args...>',
+        'shift 8',
+        'n="$1"; shift',
+        'masks=""',
+        'i=0',
+        'while [ "$i" -lt "$n" ]; do',
+        '  masks="${masks}${1},"',
+        '  shift',
+        '  i=$((i + 1))',
+        'done',
+        'printf "MASKED=%s\\n" "$masks"',
+        'exec "$@"',
+      ].join('\n'),
+      { mode: 0o755 },
+    )
+
+    const sockOk = join(dir, 'sudod-ok.sock')
+    const unitFile = join(dir, 'starhive-sudod.service')
+    writeFileSync(
+      unitFile,
+      renderSudodSystemdUnit({
+        nodePath: '/usr/bin/node',
+        entryPath: '/opt/starhive/main.mjs',
+        socketPath: sockOk,
+        allowedUid: 1000,
+        allowedGid: 1000,
+        brokerRoot: join(dir, 'broker'),
+        brokerHome: dir,
+      }),
+    )
+
+    const okSrv = await startSudodServer({
+      socketPath: sockOk,
+      policyPath,
+      auditPath,
+      platform: 'linux',
+      unitPath: unitFile,
+      childMountIsolationMode: 'required',
+      probeChildMountIsolation: () => true,
+      unsharePath: fakeUnshare,
+    })
+    servers.push(okSrv)
+
+    const status = await getSudodStatus(sockOk, okSrv.authToken)
+    expect(status?.osIsolation).toBe('systemd+child-mntns')
+    expect(status?.unitNeedsRefresh).toBe(false)
+    expect(status?.legacyUnrestrictedRemoteBlocked).toBe(false)
+
+    const execRes = await execViaSudod(
+      sockOk,
+      { argv: ['id', '-u'], timeoutMs: 5_000 },
+      { authToken: okSrv.authToken, meta: { source: 'remote', callerDeviceId: 'peer-1', callerRole: 'member' } },
+    )
+    expect(execRes.exitCode).toBe(0)
+    expect(execRes.stdout).toContain(`MASKED=${DEFAULT_SUDOD_CONFIG_DIR},${DEFAULT_SUDOD_AUDIT_DIR},`)
+    const okAudit = readSudoAuditFromFile(auditPath, 1)
+    expect(okAudit[0]?.decision).toBe('allowed')
+    expect(okAudit[0]?.matchedRule).toBe('readonly-diag:id')
   })
 
   it('fails closed when authTokenPath is missing', async () => {
@@ -204,7 +312,8 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     expect(stdout).toBe('')
   })
 
-  it('renders systemd unit with root-only paths, 0700 RuntimeDirectoryMode, and InaccessiblePaths', () => {
+  it('renders hardened systemd unit (ReadOnlyPaths + InaccessiblePaths) and detects legacy unit drift', () => {
+    const dir = makeTempDir()
     const unit = renderSudodSystemdUnit({
       nodePath: '/usr/bin/node',
       entryPath: '/opt/starhive/main.mjs',
@@ -217,12 +326,32 @@ describe('sudod root-side auth, policy, audit & isolation', () => {
     expect(unit).toContain(`--policy ${DEFAULT_SUDOD_POLICY_PATH}`)
     expect(unit).toContain('--auth-token-file /etc/starhive-sudod/auth.token')
     expect(unit).toContain('--audit /var/log/starhive-sudod/sudo-audit.jsonl')
-    expect(unit).toContain('--broker-root /home/alice/.local/share/starhive-broker2')
-    expect(unit).toContain('--broker-home /home/alice')
     expect(unit).toContain('RuntimeDirectoryMode=0700')
-    expect(unit).toContain('InaccessiblePaths=')
+    expect(unit).toContain(`ReadOnlyPaths=-${DEFAULT_SUDOD_CONFIG_DIR}`)
+    expect(unit).toContain(`-${DEFAULT_SUDOD_SYSTEMD_UNIT_PATH}`)
+    expect(unit).toContain(`-${DEFAULT_SUDOD_SYSTEMD_DROPIN_DIR}`)
+    expect(unit).toContain(`-${ETC_SUDOERS_PATH}`)
+    expect(unit).toContain(`-${ETC_SUDOERS_DIR}`)
+    expect(unit).toContain('-/home/alice/.config/systemd/user/starhive-broker.service.d')
     expect(unit).toContain('-/home/alice/.local/share/starhive-broker2/state')
     expect(unit).toContain('-/home/alice/.local/share/starhive-net')
     expect(unit).toContain('-/home/alice/.config/starhive-hub')
+
+    // 确认 /etc/starhive-sudod 与 /var/log/starhive-sudod 未放进 unit 顶层 InaccessiblePaths（避免 sudod 无法自读写）
+    const inaccessibleLine = /^InaccessiblePaths=(.+)$/m.exec(unit)?.[1] ?? ''
+    expect(inaccessibleLine).not.toContain(DEFAULT_SUDOD_CONFIG_DIR)
+    expect(inaccessibleLine).not.toContain(DEFAULT_SUDOD_AUDIT_DIR)
+
+    // 漂移检测：新版 unit 返回 false，旧版缺失 ReadOnlyPaths/sudoers/drop-in 的 unit 返回 true
+    const newUnitFile = join(dir, 'new.service')
+    const oldUnitFile = join(dir, 'old.service')
+    writeFileSync(newUnitFile, unit)
+    writeFileSync(
+      oldUnitFile,
+      '[Service]\nInaccessiblePaths=-/home/alice/.local/share/starhive-broker2/state\n',
+    )
+    expect(inspectSudodSystemdUnitNeedsRefresh(newUnitFile, 'linux')).toBe(false)
+    expect(inspectSudodSystemdUnitNeedsRefresh(oldUnitFile, 'linux')).toBe(true)
+    expect(inspectSudodSystemdUnitNeedsRefresh(oldUnitFile, 'darwin')).toBe(false)
   })
 })

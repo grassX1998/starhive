@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 
-import type { SudoAuditEntry, SudoPolicySummary } from '@starhive/protocol'
+import type { SudoAuditEntry, SudoOsIsolation, SudoPolicySummary } from '@starhive/protocol'
 
 export const DEFAULT_SUDOD_SOCKET_PATH = '/run/starhive-sudod/sudod.sock'
 export const SUDOD_AUTH_TOKEN_ENV = 'STARHIVE_SUDOD_AUTH_TOKEN'
@@ -94,6 +94,9 @@ export interface SudodExecMeta {
 export interface SudodStatusBody {
   enabled: boolean
   allowRemote: boolean
+  osIsolation: SudoOsIsolation
+  unitNeedsRefresh: boolean
+  legacyUnrestrictedRemoteBlocked: boolean
   policySummary: SudoPolicySummary
 }
 
