@@ -84,7 +84,7 @@ describe('Mission verification UI (stage node, drawer verdict & completion banne
         { name: 'pnpm verify', command: 'pnpm verify', status: 'pass', evidence: 'all passed' },
         {
           name: 'Playwright E2E',
-          command: 'node scripts/verify-mission-acceptance.mjs',
+          command: 'pnpm --filter @starhive/web verify:ui',
           status: 'fail',
           evidence: 'AssertionError: drawer badge missing',
         },

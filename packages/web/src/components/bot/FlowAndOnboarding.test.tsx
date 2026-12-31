@@ -1,9 +1,4 @@
-import {
-  DEFAULT_FLOW_ATTENTION_GATE,
-  type BotDefinition,
-  type DeviceSummary,
-  type ScenarioFlowUpsertInput,
-} from '@starhive/protocol'
+import type { BotDefinition, DeviceSummary } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -13,41 +8,10 @@ import { makeDevice } from '../../test/fixtures'
 import { AddDeviceWizardModal } from '../AddDeviceWizardModal'
 import { BotEditorModal } from './BotEditorModal'
 import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
-import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 import { StarhiveOnboardingCards } from './OnboardingCards'
 
 describe('Phase 3 & Phase 4 Bot UI components', () => {
-  it('FlowDraftCard enables drafted flow on one click', async () => {
-    const onConfirmEnable = vi.fn().mockResolvedValue(true)
-    const draft: ScenarioFlowUpsertInput = {
-      name: '每日证书巡检',
-      enabled: true,
-      sourceTrust: 'trusted',
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      steps: [
-        { id: 'c1', kind: 'remote_check', target: { deviceId: 'hk-gw' }, command: 'echo ok' },
-      ],
-      attentionGate: { ...DEFAULT_FLOW_ATTENTION_GATE },
-      createdBy: 'bot_conversation',
-    }
-
-    render(
-      <FlowDraftCard
-        flow={draft}
-        requiresConfirmation={true}
-        onConfirmEnable={onConfirmEnable}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toBeTruthy()
-    fireEvent.click(screen.getByTestId('flow-draft-confirm-btn'))
-    await waitFor(() => {
-      expect(onConfirmEnable).toHaveBeenCalledWith(draft)
-      expect(screen.getByTestId('flow-draft-enabled-badge')).toBeTruthy()
-    })
-  })
-
   it('FlowPanel renders empty state and allows opening flow editor', () => {
     render(
       <FlowPanel

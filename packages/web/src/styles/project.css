@@ -689,48 +689,6 @@
   border-color: var(--ok);
   color: var(--on-accent);
 }
-.task-review-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 7px 10px;
-  background: color-mix(in srgb, var(--pri) 6%, var(--card));
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
-}
-.task-review-card.merged {
-  background: color-mix(in srgb, var(--ok) 7%, var(--card));
-}
-.task-review-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.task-review-summary svg.i {
-  width: 14px;
-  height: 14px;
-  color: var(--pri);
-  flex: none;
-}
-.task-review-card.merged .task-review-summary svg.i {
-  color: var(--ok);
-}
-.task-review-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.task-review-acts {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
 
 /* Task Draft 延迟创建面板 */
 .task-draft {

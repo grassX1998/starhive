@@ -12,7 +12,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../../conn/UiConnection'
 import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
 import { TaskPlanReviewPanel } from '../chat/TaskStagingDrafts'
-import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 
 function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
@@ -474,75 +473,6 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         }),
       )
     })
-  })
-
-  it('FlowDraftCard 正确渲染 github_workflow_run 触发器摘要（仓库、分支、Workflow 与自动重跑）', () => {
-    const ciFlow = makeWorkflowRunFlow()
-    const { rerender } = render(
-      <FlowDraftCard
-        flow={{
-          name: ciFlow.name,
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: ciFlow.trigger,
-          steps: ciFlow.steps,
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
-      'CI/CD · octocat/starhive (master, main) · Workflow: CI, Release · 自动重跑 ≤2次',
-    )
-
-    rerender(
-      <FlowDraftCard
-        flow={{
-          name: '只读 CI 监控',
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: {
-            kind: 'github_workflow_run',
-            source: { projectPath: '/srv/app' },
-            branches: ['master'],
-            conclusions: ['failure'],
-            events: ['push'],
-            pollIntervalSec: 180,
-            includeFailedJobLogs: true,
-            maxFailedJobs: 3,
-          },
-          steps: ciFlow.steps,
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-
-    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
-      'CI/CD · /srv/app (master) · 不自动重跑',
-    )
-
-    rerender(
-      <FlowDraftCard
-        flow={{
-          name: '主分支 CI 0 确认自迭代',
-          enabled: true,
-          sourceTrust: 'trusted',
-          trigger: ciFlow.trigger,
-          steps: ciFlow.steps,
-          approvalPolicy: {
-            mode: 'auto_if_trusted',
-            maxAutoDispatchesPerDay: 5,
-            deliveryOverride: { maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 1500 },
-            autoRepairGuardrails: { maxConsecutiveAutoRepairs: 3, signatureCooldownHours: 12 },
-          },
-        }}
-        onConfirmEnable={vi.fn().mockResolvedValue(true)}
-      />,
-    )
-    expect(screen.getByTestId('flow-draft-auto-repair-guardrails')).toHaveTextContent(
-      '自动修复护栏：不限文件 / ≤1500 行 · 连续熔断 3 次 · 冷却 12h · 每日上限 5',
-    )
-    expect(screen.getByTestId('flow-draft-auto-repair-guardrails')).toHaveTextContent('Draft PR')
   })
 
   it('FlowEditorForm 支持 auto_if_trusted 自动修复护栏配置、0 不限制语义、编辑无损回显与协议 Schema 校验', async () => {

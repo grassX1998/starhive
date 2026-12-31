@@ -6,7 +6,7 @@ import type {
   HostAgentSummary,
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
-import { act, render, renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { useMemo } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -26,7 +26,6 @@ import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { useBots } from '../hooks/useBots'
 import { useDeviceChats } from '../hooks/useDeviceChats'
-import { MobileBotsView } from '../mobile/MobileBotsView'
 import { useMobileBotDecisions } from '../mobile/useMobileBotDecisions'
 import { useMobileBotFlows } from '../mobile/useMobileBotTaskActions'
 import { createInMemoryIdbFactory } from '../test/inMemoryIdb'
@@ -269,33 +268,6 @@ describe('跨端 SWR 缓存集成与增量游标同步', () => {
     )
     await waitFor(() => expect(chatsHook.result.current.chatsByDevice['dev-1']).toHaveLength(1))
     expect(chatsHook.result.current.chatsByDevice['dev-1']?.[0]?.chatId).toBe('chat-cached')
-  })
-
-  it('MobileBotsView 不再发起 2N 并发 bot.ideas.list / bot.ui.listPages 请求风暴', () => {
-    const ideasList = vi.fn(async () => ({ ideas: [] }))
-    const listPages = vi.fn(async () => ({ pages: [], rev: 'r1', lastKnownGoodCommit: null }))
-    const conn = {
-      bot: { ideas: { list: ideasList }, ui: { listPages } },
-    } as unknown as UiConnection
-    const bots: BotDefinition[] = [
-      { id: 'bot:1', name: 'Bot 1', hostDeviceId: 'dev-1', kind: 'starhive' } as BotDefinition,
-      { id: 'bot:2', name: 'Bot 2', hostDeviceId: 'dev-1', kind: 'scenario' } as BotDefinition,
-      { id: 'bot:3', name: 'Bot 3', hostDeviceId: 'dev-1', kind: 'scenario' } as BotDefinition,
-    ]
-    const devices = [{ deviceId: 'dev-1', hostname: 'node-1', status: 'online' } as DeviceSummary]
-    render(
-      <MobileBotsView
-        bots={bots}
-        botSummaries={{}}
-        offlineBotIds={new Set()}
-        devices={devices}
-        connection={conn}
-        connectionOpen={true}
-        onOpenBot={vi.fn()}
-      />,
-    )
-    expect(ideasList).not.toHaveBeenCalled()
-    expect(listPages).not.toHaveBeenCalled()
   })
 
   it('复用 hook 实例快切 Bot（A→B→C→B）绝不把 A 状态写入 B 的内存 SWR 或 IDB，也不触发 fromSeq 错位混拼', async () => {
