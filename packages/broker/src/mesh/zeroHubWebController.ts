@@ -1,4 +1,10 @@
-import { compareSemverStrict, type PairingEndpoint, type PairingTailnetBootstrap, type UpdateRecord } from '@starhive/protocol'
+import {
+  compareSemverStrict,
+  type PairingEndpoint,
+  type PairingTailnetBootstrap,
+  type UpdateRecord,
+  type WebProxyTarget,
+} from '@starhive/protocol'
 import type { MeshUiHub, PeerRouter, ZeroHubWebController } from '@starhive/web-server'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -13,6 +19,13 @@ import type { Logger } from '../log.js'
 import type { BrokerDirectReleaseService } from '../releases/directReleaseService.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { UPDATE_GUARD_REASON_PREFIXES } from '../updaterGuard.js'
+import {
+  applyClusterProxyTargetDelete,
+  applyClusterProxyTargetUpsert,
+  listClusterProxyTargets,
+  mergeProxyTargets,
+  resolveTargetEndpoint,
+} from '../workspace/clusterProxyTargets.js'
 import {
   applyDevicePushEndpointDelete,
   applyDevicePushEndpointUpdate,
@@ -103,6 +116,7 @@ export interface CreateZeroHubWebControllerParams {
   engineRegistry?: EngineRegistryService
   logger?: Logger
   getPairingAdvertiseInfo?: () => PairingAdvertiseInfo | undefined
+  getLocalProxyTargets?: () => readonly WebProxyTarget[]
 }
 
 /**
@@ -467,6 +481,30 @@ export function createZeroHubWebController(
     onboardRemoteNode: req => onboarding.onboardRemoteNode(req),
     discoverOnboardingProjects: req => onboarding.discoverNodeProjects(req),
     incubateOnboardingBots: req => onboarding.incubateScenarioBots(req),
+    listProxyConfigTargets: () => ({
+      targets: mergeProxyTargets(
+        params.getLocalProxyTargets?.() ?? [],
+        listClusterProxyTargets(workspace.store),
+        router,
+      ),
+    }),
+    async upsertProxyConfigTarget(id, input) {
+      const { target, delta } = applyClusterProxyTargetUpsert(workspace.store, id, input)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      const ep = resolveTargetEndpoint(target, router)
+      return {
+        ...target,
+        source: 'cluster',
+        resolved: ep.resolved,
+        ...(ep.targetUrl !== undefined ? { resolvedTargetUrl: ep.targetUrl } : {}),
+        ...(ep.unresolvedReason !== undefined ? { unresolvedReason: ep.unresolvedReason } : {}),
+      }
+    },
+    async deleteProxyConfigTarget(id) {
+      const { delta } = applyClusterProxyTargetDelete(workspace.store, id)
+      await workspace.syncEngine.broadcastLocalDelta(delta)
+      return { ok: true, id }
+    },
   }
 }
 
@@ -527,5 +565,8 @@ export function createDelegatingZeroHubWebController(
     onboardRemoteNode: req => requireMethod('onboardRemoteNode')(req),
     discoverOnboardingProjects: req => requireMethod('discoverOnboardingProjects')(req),
     incubateOnboardingBots: req => requireMethod('incubateOnboardingBots')(req),
+    listProxyConfigTargets: () => requireMethod('listProxyConfigTargets')(),
+    upsertProxyConfigTarget: (id, input) => requireMethod('upsertProxyConfigTarget')(id, input),
+    deleteProxyConfigTarget: id => requireMethod('deleteProxyConfigTarget')(id),
   }
 }

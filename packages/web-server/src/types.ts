@@ -64,6 +64,10 @@ import type {
   TailnetPolicyPublishResponse,
   UpdateRecord,
   UsageQueryResponse,
+  WebProxyConfigTarget,
+  WebProxyConfigTargetsResponse,
+  WebProxyTargetDeleteResponse,
+  WebProxyTargetUpsertRequest,
   WorkspaceApproveJoinRequest,
   WorkspaceApproveJoinResponse,
   WorkspaceInviteResponse,
@@ -264,4 +268,11 @@ export interface ZeroHubWebController {
   onboardRemoteNode?(req: OnboardRemoteNodeRequest): Promise<OnboardRemoteNodeResult>
   discoverOnboardingProjects?(req: DiscoverNodeProjectsRequest): Promise<DiscoverNodeProjectsResult>
   incubateOnboardingBots?(req: IncubateScenarioBotsRequest): Promise<IncubateScenarioBotsResult>
+
+  listProxyConfigTargets?(): WebProxyConfigTargetsResponse
+  upsertProxyConfigTarget?(
+    id: string,
+    input: WebProxyTargetUpsertRequest,
+  ): Promise<WebProxyConfigTarget>
+  deleteProxyConfigTarget?(id: string): Promise<WebProxyTargetDeleteResponse>
 }

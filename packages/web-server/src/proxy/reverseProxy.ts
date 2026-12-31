@@ -1,16 +1,15 @@
-import http, { type IncomingMessage, type ServerResponse } from 'node:http'
-import https from 'node:https'
+import type http from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 
 import {
   WEB_PROXY_TARGET_ID_PATTERN,
   effectiveProxyTargetAuth,
   isAllowedProxyTargetUrl,
-  webProxyHealthResponseSchema,
   webProxyTargetSchema,
-  type WebProxyHealthResponse,
+  type WebProxyConfigTarget,
   type WebProxyPublicTarget,
-  type WebProxyTarget,
+  type WebProxyTargetSource,
 } from '@starhive/protocol'
 
 import { sendJson } from '../http/helpers.js'
@@ -26,25 +25,35 @@ import {
   rewriteSetCookieHeader,
   rewriteSetCookieHeaders,
 } from './proxyHeaders.js'
+import {
+  PROXY_BATCH_HEALTH_CONCURRENCY,
+  PROXY_HEALTH_TIMEOUT_MS,
+  joinUpstreamPath,
+  probeAllProxyTargetsHealth,
+  probeProxyTargetHealth,
+  transportFor,
+  type ActiveResolvedProxyTarget,
+  type ProxyTargetEntryInput,
+  type ResolvedProxyTarget,
+} from './proxyHealth.js'
 
 export {
+  PROXY_BATCH_HEALTH_CONCURRENCY,
+  PROXY_HEALTH_TIMEOUT_MS,
   filterUpstreamCookies,
   mergeUpstreamCookies,
+  probeAllProxyTargetsHealth,
+  probeProxyTargetHealth,
   rewriteCspFrameAncestors,
   rewriteLocationHeader,
   rewriteSetCookieHeader,
   rewriteSetCookieHeaders,
+  type ProxyTargetEntryInput,
+  type ResolvedProxyTarget,
 }
 
-export const PROXY_HEALTH_TIMEOUT_MS = 2_000
 export const PROXY_WS_UPGRADE_TIMEOUT_MS = 10_000
 const PROXY_HTTP_TIMEOUT_MS = 0 // 禁用全局空闲超时以支持长连接 SSE / 流式输出
-
-export interface ResolvedProxyTarget {
-  config: WebProxyTarget
-  upstream: URL
-  mountPath: string
-}
 
 export interface ParsedProxyPath {
   id: string
@@ -53,21 +62,47 @@ export interface ParsedProxyPath {
 }
 
 export function resolveProxyTargets(
-  targets: readonly WebProxyTarget[] | undefined,
+  targets: readonly ProxyTargetEntryInput[] | undefined,
 ): Map<string, ResolvedProxyTarget> {
   const map = new Map<string, ResolvedProxyTarget>()
   if (targets === undefined || targets.length === 0) return map
   for (const raw of targets) {
-    const parsed = webProxyTargetSchema.safeParse(raw)
+    const meta = raw as Partial<WebProxyConfigTarget>
+    const source: WebProxyTargetSource = meta.source === 'cluster' ? 'cluster' : 'local'
+    const {
+      source: _source,
+      resolved: preResolved,
+      resolvedTargetUrl,
+      unresolvedReason,
+      ...configPart
+    } = meta
+    const parsed = webProxyTargetSchema.safeParse(configPart)
     if (!parsed.success) continue
     const cfg = parsed.data
-    if (!isAllowedProxyTargetUrl(cfg.targetUrl)) continue
     if (map.has(cfg.id)) continue
-    const upstream = new URL(cfg.targetUrl)
+
+    let upstream: URL | undefined
+    let reason = unresolvedReason
+    if (preResolved !== false) {
+      const candidate = resolvedTargetUrl ?? cfg.targetUrl
+      if (candidate !== undefined && isAllowedProxyTargetUrl(candidate)) {
+        upstream = new URL(candidate)
+      } else if (cfg.deviceEndpoint !== undefined) {
+        reason ??= `target device "${cfg.deviceEndpoint.deviceId}" endpoint is currently unresolved`
+      } else {
+        continue
+      }
+    } else {
+      reason ??= `proxy target "${cfg.id}" endpoint is currently unresolved (device offline)`
+    }
+
     map.set(cfg.id, {
       config: cfg,
       upstream,
       mountPath: `/proxy/${cfg.id}/`,
+      source,
+      resolved: upstream !== undefined,
+      ...(upstream === undefined && reason !== undefined ? { unresolvedReason: reason } : {}),
     })
   }
   return map
@@ -81,6 +116,15 @@ export function toPublicProxyTarget(target: ResolvedProxyTarget): WebProxyPublic
     kind: target.config.kind,
     mountPath: target.mountPath,
     ...(autoAuth ? { autoAuth: true } : {}),
+    ...(target.config.group !== undefined ? { group: target.config.group } : {}),
+    order: target.config.order,
+    ...(target.config.icon !== undefined ? { icon: target.config.icon } : {}),
+    ...(target.config.description !== undefined ? { description: target.config.description } : {}),
+    embedMode: target.config.embedMode,
+    ...(target.config.directUrl !== undefined ? { directUrl: target.config.directUrl } : {}),
+    ...(target.config.queryAuth !== undefined ? { queryAuth: target.config.queryAuth } : {}),
+    source: target.source,
+    resolved: target.resolved,
   }
 }
 
@@ -99,16 +143,6 @@ export function parseProxyPath(pathname: string): ParsedProxyPath | null {
   return { id, subpath, needsTrailingSlash: false }
 }
 
-function joinUpstreamPath(upstreamBasePath: string, subpath: string, search: string): string {
-  const base = upstreamBasePath.endsWith('/') ? upstreamBasePath.slice(0, -1) : upstreamBasePath
-  const normalizedSub = subpath.startsWith('/') ? subpath : `/${subpath}`
-  return `${base}${normalizedSub}${search}`
-}
-
-function transportFor(upstream: URL): typeof http | typeof https {
-  return upstream.protocol === 'https:' ? https : http
-}
-
 export async function proxyHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -120,6 +154,18 @@ export async function proxyHttpRequest(
   authCache?: ProxyAuthCache,
 ): Promise<void> {
   const upstream = target.upstream
+  if (upstream === undefined) {
+    sendJson(req, res, 503, {
+      error: {
+        code: 'SERVICE_UNAVAILABLE',
+        message:
+          target.unresolvedReason ??
+          `proxy target "${target.config.id}" endpoint is currently unresolved (device offline)`,
+      },
+    })
+    return
+  }
+  const activeTarget: ActiveResolvedProxyTarget = { ...target, upstream }
   const method = req.method ?? 'GET'
   const upstreamPath = joinUpstreamPath(upstream.pathname, subpath, search)
   const transport = transportFor(upstream)
@@ -130,12 +176,12 @@ export async function proxyHttpRequest(
     authCache !== undefined &&
     effectiveProxyTargetAuth(target.config).type !== 'none'
 
-  const initialCookie = autoAuthEnabled ? await authCache.getCookie(target) : undefined
+  const initialCookie = autoAuthEnabled ? await authCache.getCookie(activeTarget) : undefined
   if (req.destroyed || res.destroyed || res.writableEnded) return
 
   const forwardOnce = (injectedCookie: string | undefined, allowRetryOn401: boolean): Promise<void> =>
     new Promise(resolveProxy => {
-      const headers = buildUpstreamRequestHeaders(req, target, false, injectedCookie)
+      const headers = buildUpstreamRequestHeaders(req, activeTarget, false, injectedCookie)
       let settled = false
       let currentUpstreamReq: http.ClientRequest | undefined
       let currentUpstreamRes: IncomingMessage | undefined
@@ -181,7 +227,7 @@ export async function proxyHttpRequest(
           finish()
           return
         }
-        const outHeaders = buildDownstreamResponseHeaders(upstreamRes.headers, target, isTls)
+        const outHeaders = buildDownstreamResponseHeaders(upstreamRes.headers, activeTarget, isTls)
         res.writeHead(upstreamRes.statusCode ?? 502, outHeaders)
         res.flushHeaders()
         upstreamRes.on('error', err => {
@@ -223,7 +269,7 @@ export async function proxyHttpRequest(
             if (allowRetryOn401) {
               upstreamRes.pause()
               void authCache
-                .getCookie(target, { forceRefresh: true })
+                .getCookie(activeTarget, { forceRefresh: true })
                 .then(refreshed => {
                   if (settled || req.destroyed || res.destroyed || res.writableEnded) {
                     if (!upstreamRes.destroyed) upstreamRes.destroy()
@@ -298,6 +344,14 @@ export async function proxyWebSocketUpgrade(
   upgradeTimeoutMs = PROXY_WS_UPGRADE_TIMEOUT_MS,
 ): Promise<void> {
   const upstream = target.upstream
+  if (upstream === undefined) {
+    if (!clientSocket.destroyed) {
+      clientSocket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
+      clientSocket.destroy()
+    }
+    return
+  }
+  const activeTarget: ActiveResolvedProxyTarget = { ...target, upstream }
   const upstreamPath = joinUpstreamPath(upstream.pathname, subpath, search)
   const transport = transportFor(upstream)
   const autoAuthEnabled =
@@ -308,7 +362,7 @@ export async function proxyWebSocketUpgrade(
   }
   clientSocket.on('error', ignoreClientError)
 
-  const initialCookie = autoAuthEnabled ? await authCache.getCookie(target) : undefined
+  const initialCookie = autoAuthEnabled ? await authCache.getCookie(activeTarget) : undefined
   if (clientSocket.destroyed) {
     clientSocket.off('error', ignoreClientError)
     return
@@ -327,7 +381,7 @@ export async function proxyWebSocketUpgrade(
       clientSocket.off('error', ignoreClientError)
       return
     }
-    const headers = buildUpstreamRequestHeaders(req, target, true, injectedCookie)
+    const headers = buildUpstreamRequestHeaders(req, activeTarget, true, injectedCookie)
 
     const upstreamReq = transport.request({
       protocol: upstream.protocol,
@@ -426,7 +480,7 @@ export async function proxyWebSocketUpgrade(
       if (status === 401 && allowRetryOn401 && authCache !== undefined && !clientSocket.destroyed) {
         authCache.invalidate(target.config.id)
         void authCache
-          .getCookie(target, { forceRefresh: true })
+          .getCookie(activeTarget, { forceRefresh: true })
           .then(refreshed => {
             if (clientSocket.destroyed) {
               clientSocket.off('error', ignoreClientError)
@@ -467,118 +521,4 @@ export async function proxyWebSocketUpgrade(
   }
 
   attemptUpgrade(initialCookie, autoAuthEnabled)
-}
-
-function probeProxyTargetHealthOnce(
-  target: ResolvedProxyTarget,
-  timeoutMs: number,
-  cookieHeader: string | undefined,
-): Promise<WebProxyHealthResponse> {
-  const startedAt = Date.now()
-  const upstream = target.upstream
-  const transport = transportFor(upstream)
-  const path = joinUpstreamPath(upstream.pathname, target.config.healthPath, '')
-
-  return new Promise(resolveProbe => {
-    let settled = false
-    const done = (result: WebProxyHealthResponse): void => {
-      if (settled) return
-      settled = true
-      resolveProbe(webProxyHealthResponseSchema.parse(result))
-    }
-
-    const req = transport.request(
-      {
-        protocol: upstream.protocol,
-        hostname: upstream.hostname,
-        port: upstream.port !== '' ? Number(upstream.port) : upstream.protocol === 'https:' ? 443 : 80,
-        method: 'GET',
-        path,
-        headers: {
-          host: upstream.host,
-          'accept-encoding': 'identity',
-          'sec-fetch-site': 'same-origin',
-          ...(cookieHeader !== undefined ? { cookie: cookieHeader } : {}),
-        },
-        timeout: timeoutMs,
-      },
-      res => {
-        res.on('error', () => {
-          // 探活仅关心状态码，主动销毁响应流时吸收底层中断错误。
-        })
-        const statusCode = res.statusCode ?? 500
-        if (!res.destroyed) res.destroy()
-        const latencyMs = Math.max(0, Date.now() - startedAt)
-        const online =
-          target.config.kind === 'dsh'
-            ? statusCode === 200 || statusCode === 303 || statusCode === 401
-            : statusCode < 500
-        const authRequired =
-          target.config.kind === 'dsh'
-            ? statusCode === 401
-            : statusCode === 401 || statusCode === 403
-        done({
-          id: target.config.id,
-          online,
-          statusCode,
-          authRequired,
-          latencyMs,
-          checkedAt: new Date().toISOString(),
-        })
-      },
-    )
-
-    req.on('timeout', () => {
-      req.destroy()
-      done({
-        id: target.config.id,
-        online: false,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        checkedAt: new Date().toISOString(),
-        error: `health probe timed out after ${timeoutMs}ms`,
-      })
-    })
-
-    req.on('error', err => {
-      done({
-        id: target.config.id,
-        online: false,
-        latencyMs: Math.max(0, Date.now() - startedAt),
-        checkedAt: new Date().toISOString(),
-        error: err.message.slice(0, 200),
-      })
-    })
-
-    req.end()
-  })
-}
-
-export async function probeProxyTargetHealth(
-  target: ResolvedProxyTarget,
-  timeoutMs = PROXY_HEALTH_TIMEOUT_MS,
-  cookieHeader?: string,
-  authCache?: ProxyAuthCache,
-): Promise<WebProxyHealthResponse> {
-  const autoAuthEnabled =
-    authCache !== undefined && effectiveProxyTargetAuth(target.config).type !== 'none'
-  const initialCookie = autoAuthEnabled ? await authCache.getCookie(target) : undefined
-  const firstResult = await probeProxyTargetHealthOnce(
-    target,
-    timeoutMs,
-    mergeUpstreamCookies(cookieHeader, initialCookie, target.config.kind),
-  )
-
-  if (firstResult.statusCode === 401 && autoAuthEnabled && authCache !== undefined) {
-    authCache.invalidate(target.config.id)
-    const refreshed = await authCache.getCookie(target, { forceRefresh: true })
-    if (refreshed !== undefined) {
-      return probeProxyTargetHealthOnce(
-        target,
-        timeoutMs,
-        mergeUpstreamCookies(cookieHeader, refreshed, target.config.kind),
-      )
-    }
-  }
-
-  return firstResult
 }

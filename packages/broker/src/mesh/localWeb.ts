@@ -20,6 +20,7 @@ import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
 import { FcmWakeupSender, isHighPriorityBotEventForWakeup } from '../push/fcmWakeupSender.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { mergeProxyTargets } from '../workspace/clusterProxyTargets.js'
 import { listActiveDevicePushEndpoints } from '../workspace/devicePushEndpoint.js'
 import type {
   BrokerDirectReleaseService,
@@ -569,6 +570,20 @@ export class LocalWebService implements WebConfigController {
     const hosts = resolveLocalWebListenHosts(effectiveBind, this.options.getTailnetIp?.(), tls.certPem)
 
     const ws = this.options.workspace ?? null
+    const zeroHubControl =
+      ws !== null
+        ? createZeroHubWebController({
+            workspace: ws,
+            agentConfig: this.options.workspaceAgentConfig ?? null,
+            directReleases: this.options.directReleases ?? null,
+            router: this.router,
+            uiHub: this.uiHub,
+            engineRuntime: this.engineRuntime,
+            logger: this.logger,
+            getPairingAdvertiseInfo: () => this.resolvePairingAdvertiseInfo(),
+            getLocalProxyTargets: () => this.config.proxyTargets ?? [],
+          })
+        : undefined
     const server = createMeshWebServer({
       webDir: this.options.webDir,
       version: this.options.version,
@@ -577,33 +592,20 @@ export class LocalWebService implements WebConfigController {
       router: this.router,
       uiHub: this.uiHub,
       tls,
-      getProxyTargets: () => this.config.proxyTargets ?? [],
+      getProxyTargets: () =>
+        zeroHubControl?.listProxyConfigTargets?.().targets ??
+        mergeProxyTargets(this.config.proxyTargets ?? [], [], this.router),
       getTlsInfo: () => {
         const mat = this.resolveWebTls()
         return mat === null ? undefined : tlsPublicInfoOf(mat)
       },
-      ...(ws !== null
+      ...(ws !== null && zeroHubControl !== undefined
         ? {
-            getWorkspaceInfo: () => {
-              const role = ws.role
-              if (role !== 'root' && role !== 'member') return undefined
-              return {
-                workspaceId: ws.workspaceId,
-                deviceId: ws.deviceId,
-                role,
-                canWrite: ws.canWrite,
-              }
-            },
-            zeroHubControl: createZeroHubWebController({
-              workspace: ws,
-              agentConfig: this.options.workspaceAgentConfig ?? null,
-              directReleases: this.options.directReleases ?? null,
-              router: this.router,
-              uiHub: this.uiHub,
-              engineRuntime: this.engineRuntime,
-              logger: this.logger,
-              getPairingAdvertiseInfo: () => this.resolvePairingAdvertiseInfo(),
-            }),
+            getWorkspaceInfo: () =>
+              ws.role === 'root' || ws.role === 'member'
+                ? { workspaceId: ws.workspaceId, deviceId: ws.deviceId, role: ws.role, canWrite: ws.canWrite }
+                : undefined,
+            zeroHubControl,
             onTailnetPolicyPublished: async res => {
               if (!ws.isTrusted) return
               try {
