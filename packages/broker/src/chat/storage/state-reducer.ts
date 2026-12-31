@@ -64,17 +64,22 @@ export function isExplicitBgToolEvent(event: RunningToolEvent): boolean {
   return isExplicitBgToolCall(event)
 }
 
-/** 统计当前运行中的子 Agent 与后台任务数量（用于 ChatSummary 驱动左侧四态状态图标）。 */
+/** 统计当前运行中的子 Agent 与后台任务数量（按 childRef 对运行中子代理去重，供 ChatSummary 驱动左侧状态图标）。 */
 export function countRunningTasks(
   runningTools: ReadonlyMap<string, RunningToolEvent>,
   turnState: ChatTurnState,
 ): { runningSubagents: number; runningBgTasks: number } {
   let runningSubagents = 0
   let runningBgTasks = 0
+  const seenSubagentChildRefs = new Set<string>()
   for (const tool of runningTools.values()) {
     if (tool.parentId !== undefined) continue
     if (isInteractiveQuestionToolName(tool.name)) continue
     if (isSubagentToolEvent(tool)) {
+      if (tool.childRef !== undefined) {
+        if (seenSubagentChildRefs.has(tool.childRef)) continue
+        seenSubagentChildRefs.add(tool.childRef)
+      }
       runningSubagents += 1
     } else if (turnState !== 'running' || isExplicitBgToolEvent(tool)) {
       runningBgTasks += 1

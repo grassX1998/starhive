@@ -219,10 +219,7 @@ export function BackgroundTasksBar({
             {tasks.map(task => {
               const subagent = isSubagentTool(task, v3)
               const display = subagent ? subagentDisplayTitle(task) : undefined
-              const rowTitle =
-                display !== undefined && display.subagentType !== undefined
-                  ? display.description
-                  : task.summary
+              const rowTitle = display !== undefined ? display.description : task.summary
               const openTitle = display?.fullTitle ?? task.summary
               const elapsed = formatCompactDurationMs(effectiveToolDurationMs(task, nowMs))
               const stats = statsByToolId.get(task.toolId)

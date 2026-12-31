@@ -16,6 +16,15 @@ import styles from './HostWorkspace.module.css'
 
 export type { MissionStageTarget }
 
+export interface HostCanvasTaskActionContext {
+  /** 仅主 Turn 运行态（`turnState === 'running'`），用于决定「停止主 Turn」与「插话发送」。 */
+  isRunning: boolean
+  isTurnRunning: boolean
+  hasRunningBgTasks: boolean
+  runningBgCount: number
+  disabled: boolean
+}
+
 export interface HostCanvasMissionPreviewProps {
   deviceId: string
   connection: UiConnection | null
@@ -33,7 +42,7 @@ export interface HostCanvasMissionPreviewProps {
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onMissionChanged?: () => void
   onToast?: (message: string) => void
-  extraHeaderActions?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  extraHeaderActions?: (ctx: HostCanvasTaskActionContext) => ReactNode
 }
 
 /** 判断当前任务是否为 L2 编排型 Mission（不运行主对话 LLM，由 MissionRunner 确定性编排阶段子任务）。 */
@@ -385,7 +394,13 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           >
             进入主会话 ↗
           </button>
-          {props.extraHeaderActions?.({ isRunning: isActive, disabled })}
+          {props.extraHeaderActions?.({
+            isRunning: isActive,
+            isTurnRunning: isActive,
+            hasRunningBgTasks: false,
+            runningBgCount: 0,
+            disabled,
+          })}
         </div>
 
         {totalStages > 0 ? (

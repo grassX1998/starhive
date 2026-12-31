@@ -276,7 +276,7 @@ describe('chat.v3 第三批：消息操作菜单、暂存回退横幅与子会�
     })
     const { rerender } = render(<ChatView {...baseProps} />)
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.childEnter }))
-    expect(onOpenChildSession).toHaveBeenCalledWith('ses_child_1', '子代理：查代码')
+    expect(onOpenChildSession).toHaveBeenCalledWith('ses_child_1', '查代码')
 
     rerender(
       <ChatView

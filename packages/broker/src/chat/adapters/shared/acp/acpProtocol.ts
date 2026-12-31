@@ -308,21 +308,40 @@ export function toolPresentation(
   const bgPres = bgPrimitivePresentation(state)
   if (bgPres !== null) return bgPres
   if (state.name === 'invoke_subagent' || state.kind === 'subagent' || state.kind === 'task') {
-    const description =
+    const promptFirstLine = (stringField(input.Prompt) ?? stringField(input.prompt))
+      ?.split(/\r?\n/)
+      .map(line => line.trim().replace(/^#{1,6}\s+/, '').trim())
+      .find(line => line.length >= 2 && !/^(?:<!--|-->|```|<\/?[a-z_][a-z0-9_-]*>)/i.test(line))
+    const promptShort =
+      promptFirstLine !== undefined ? truncate(promptFirstLine, 60) : undefined
+    const rawDesc =
       stringField(input.Role) ??
       stringField(input.role) ??
       stringField(input.description) ??
-      (title.length > 0 ? title : '子代理任务')
+      promptShort ??
+      (title.length > 0 ? title : undefined)
+    const cleanDesc =
+      rawDesc !== undefined &&
+      !/^(?:子代理|子代理任务|委派子任务|invoke_subagent|subagent|agent|task)$/i.test(rawDesc.trim())
+        ? rawDesc.trim()
+        : undefined
     const subagentType =
       stringField(input.TypeName) ??
       stringField(input.typeName) ??
       stringField(input.type_name) ??
       stringField(input.subagent_type)
+    const summary =
+      cleanDesc !== undefined
+        ? `委派子任务 ${cleanDesc}`
+        : subagentType !== undefined
+          ? `委派子任务 ${subagentType}`
+          : '委派子任务'
+    const detailDesc = cleanDesc ?? subagentType ?? '子代理任务'
     return {
-      summary: `委派子任务 ${description}`,
+      summary,
       kind: 'task',
       detail: {
-        description: description.slice(0, MAX_CHAT_TEXT_CHARS),
+        description: detailDesc.slice(0, MAX_CHAT_TEXT_CHARS),
         ...(subagentType !== undefined && subagentType.length <= 128 ? { subagentType } : {}),
       },
     }

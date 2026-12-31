@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ChatStreamEvent } from '@starhive/protocol'
 
@@ -416,5 +420,103 @@ describe('AgyToolTracker 后台任务证据判定与防幽灵计数自愈', () =
         '',
       ),
     ).toBe(false)
+  })
+
+  it('T9（分叉 1A）：无 descriptor 的 run_workflow 子会话自动归属活跃 workflow 卡片，唤醒收尾后自动对账收敛', async () => {
+    const brainRoot = await mkdtemp(join(tmpdir(), 'agy-wf-test-'))
+    const prevRoot = process.env.STARHIVE_AGY_BRAIN_ROOT
+    process.env.STARHIVE_AGY_BRAIN_ROOT = brainRoot
+    const wfChild = '7a112233-4455-4666-8777-8899aabbccdd'
+    const orphanChild = '8b112233-4455-4666-8777-8899aabbccdd'
+    let wfTranscriptOutcome: 'succeeded' | 'failed' | undefined
+    const { tracker, emitted, state, cb, latestTool } = makeHarness({
+      checkWorkflowTranscriptCompleted: async () => wfTranscriptOutcome,
+    })
+    try {
+      const conv = '0e6239c5-6725-4999-8369-09544b62e515'
+      // 1. 启动后台 run_workflow
+      tracker.handleUpdate(
+        { toolCallId: 'wf_main', name: 'run_workflow', kind: 'other', status: 'in_progress', rawInput: { Description: '全仓审计' } },
+        cb,
+      )
+      tracker.handleUpdate(
+        {
+          toolCallId: 'wf_main',
+          status: 'completed',
+          rawOutput: { status: 'running', taskId: `${conv}/task-42`, output: 'running in the background' },
+        },
+        cb,
+      )
+      expect(tracker.isTrackedBgTask('wf_main')).toBe(true)
+
+      // 2. workflow 派生的子会话（无 subagents/<id>.json）触发子工具：应挂载到 wf_main 下，绝不新建合成子代理卡片
+      tracker.handleUpdate(
+        { toolCallId: `${wfChild}:read_1`, name: 'read_file', kind: 'read', status: 'in_progress', rawInput: { Path: '/repo/a.ts' } },
+        cb,
+      )
+      tracker.handleUpdate(
+        { toolCallId: `${wfChild}:read_1`, name: 'read_file', kind: 'read', status: 'completed' },
+        cb,
+      )
+      expect(emitted.some(e => e.type === 'tool_call' && e.id === `agy-subagent-${wfChild}`)).toBe(false)
+      expect(latestTool(`${wfChild}:read_1`)).toMatchObject({ parentId: 'wf_main', status: 'succeeded' })
+
+      // 3. Turn 1 结束但 workflow 未完成：保持 running
+      tracker.reconcileOnTurnFinished('completed', cb)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(tracker.isTrackedBgTask('wf_main')).toBe(true)
+
+      // 4. workflow 完成后唤醒主 Agent 汇报并结束 Turn：自动对账收敛为 succeeded，runningBgTasks 归零
+      wfTranscriptOutcome = 'succeeded'
+      tracker.reconcileOnTurnFinished('completed', cb)
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(tracker.isTrackedBgTask('wf_main')).toBe(false)
+      expect(latestTool('wf_main')).toMatchObject({ status: 'succeeded' })
+      expect(countRunningTasks(state.runningTools, 'idle')).toEqual({
+        runningSubagents: 0,
+        runningBgTasks: 0,
+      })
+
+      // 5. workflow 已结算后的迟到子工具仍归属原 wf_main，绝不复活或新建幽灵卡
+      tracker.handleUpdate(
+        { toolCallId: `${wfChild}:late_finish`, name: 'finish', kind: 'other', status: 'completed' },
+        cb,
+      )
+      expect(latestTool(`${wfChild}:late_finish`)).toMatchObject({ parentId: 'wf_main' })
+      expect(emitted.some(e => e.type === 'tool_call' && e.id === `agy-subagent-${wfChild}`)).toBe(false)
+
+      // 6. 无活跃 workflow 时的孤立 workflow agent：优雅降级为带首行 prompt 命名与 finish 终态收敛的独立卡片
+      const orphanDir = join(brainRoot, orphanChild, '.system_generated', 'logs')
+      await mkdir(orphanDir, { recursive: true })
+      await writeFile(
+        join(orphanDir, 'transcript.jsonl'),
+        [
+          { step_index: 1, type: 'USER_MESSAGE', content: '# 审计安全边界与权限矩阵\n详细说明...' },
+          { step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'finish', args: { summary: '安全审计通过' } }] },
+          { step_index: 3, type: 'GENERIC', status: 'DONE' },
+        ]
+          .map(line => JSON.stringify(line))
+          .join('\n') + '\n',
+        'utf8',
+      )
+      tracker.handleUpdate(
+        { toolCallId: `${orphanChild}:read_2`, name: 'read_file', kind: 'read', status: 'completed' },
+        cb,
+      )
+      expect(latestTool(`agy-subagent-${orphanChild}`)).toMatchObject({
+        summary: '审计安全边界与权限矩阵',
+        status: 'running',
+      })
+      await tracker.pollSubagentsOnce()
+      expect(latestTool(`agy-subagent-${orphanChild}`)).toMatchObject({
+        status: 'succeeded',
+        output: '安全审计通过',
+      })
+    } finally {
+      tracker.dispose()
+      if (prevRoot === undefined) delete process.env.STARHIVE_AGY_BRAIN_ROOT
+      else process.env.STARHIVE_AGY_BRAIN_ROOT = prevRoot
+      await rm(brainRoot, { recursive: true, force: true })
+    }
   })
 })

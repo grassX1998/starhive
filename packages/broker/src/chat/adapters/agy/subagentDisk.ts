@@ -1,5 +1,4 @@
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 
 import type { ChatStreamEvent } from '@starhive/protocol'
@@ -7,29 +6,50 @@ import type { ChatStreamEvent } from '@starhive/protocol'
 import { isValidAgyConversationId, resolveAgyBrainDir } from '../../shared/planEnv.js'
 import { isRecord, stringField } from '../shared/parse.js'
 import {
-  countToolCallsInLine,
   estimateToolEventTimes,
   extractSubagentMetaFromToolEvent,
   pickDescriptorForEvent,
   type AgySubagentDescriptor,
   type AgyTranscriptTail,
 } from './subagentHelpers.js'
+import {
+  countChildTranscriptStepsSync,
+  evaluateChildTranscriptTerminal,
+  MAX_STEP_SCAN_CHUNK_BYTES,
+  MAX_TRANSCRIPT_TAIL_WINDOW_BYTES,
+  parseAgyTranscriptTail,
+  readChildTranscriptTailAsync,
+  readChildTranscriptTailSync,
+  readChildTranscriptTitleAsync,
+  readChildTranscriptTitleSync,
+  resolveSafeAgyFileAsync,
+  resolveSafeAgyFileSync,
+  scanChildTranscriptStepsAsync,
+  TRANSCRIPT_TAIL_WINDOW_BYTES,
+  type AgyTranscriptStepsAsyncResult,
+  type AgyTranscriptTailAsyncResult,
+  type AgyTranscriptTerminalResult,
+} from './subagentTranscript.js'
 
-export type { AgySubagentDescriptor, AgyTranscriptTail }
-
-export const TRANSCRIPT_TAIL_WINDOW_BYTES = 128 * 1024
-
-export type AgyTranscriptTailAsyncResult =
-  | { kind: 'missing' }
-  | { kind: 'unchanged'; mtimeMs: number; size: number }
-  | { kind: 'read'; mtimeMs: number; size: number; tail: AgyTranscriptTail | undefined }
-
-export type AgyTranscriptStepsAsyncResult =
-  | { kind: 'missing' }
-  | { kind: 'unchanged'; mtimeMs: number; size: number }
-  | { kind: 'read'; mtimeMs: number; size: number; nextOffset: number; deltaSteps: number; reset: boolean }
-
-export const MAX_STEP_SCAN_CHUNK_BYTES = 4 * 1024 * 1024
+export {
+  countChildTranscriptStepsSync,
+  evaluateChildTranscriptTerminal,
+  MAX_STEP_SCAN_CHUNK_BYTES,
+  MAX_TRANSCRIPT_TAIL_WINDOW_BYTES,
+  parseAgyTranscriptTail,
+  readChildTranscriptTailAsync,
+  readChildTranscriptTailSync,
+  readChildTranscriptTitleAsync,
+  readChildTranscriptTitleSync,
+  resolveSafeAgyFileAsync,
+  scanChildTranscriptStepsAsync,
+  TRANSCRIPT_TAIL_WINDOW_BYTES,
+  type AgySubagentDescriptor,
+  type AgyTranscriptStepsAsyncResult,
+  type AgyTranscriptTail,
+  type AgyTranscriptTailAsyncResult,
+  type AgyTranscriptTerminalResult,
+}
 
 export interface EnrichAgySubagentOptions {
   /** 整段对话中已被其他页或快照占用的 childRef 集合。 */
@@ -42,94 +62,13 @@ export interface EnrichAgySubagentOptions {
   eventTimestampsMs?: ReadonlyMap<string, number>
 }
 
-/** 同步校验 `baseDir` 及逐级子路径均非符号链接且严格位于 `baseDir` 内，返回最终路径与元信息。 */
-function resolveSafeFileSync(
-  baseDir: string,
-  segments: readonly string[],
-  expectDir: boolean,
-): { path: string; size: number; mtimeMs: number } | undefined {
-  const root = resolve(baseDir)
-  try {
-    const rootStat = lstatSync(root)
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return undefined
-  } catch {
-    return undefined
-  }
-  let cursor = root
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!
-    if (seg.length === 0 || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\')) {
-      return undefined
-    }
-    cursor = resolve(cursor, seg)
-    const rel = relative(root, cursor)
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
-    let info
-    try {
-      info = lstatSync(cursor)
-    } catch {
-      return undefined
-    }
-    if (info.isSymbolicLink()) return undefined
-    const isLast = i === segments.length - 1
-    if (!isLast) {
-      if (!info.isDirectory()) return undefined
-    } else if (expectDir ? !info.isDirectory() : !info.isFile()) {
-      return undefined
-    } else {
-      return { path: cursor, size: info.size, mtimeMs: info.mtimeMs }
-    }
-  }
-  return undefined
-}
-
-/** 异步校验 `baseDir` 及逐级子路径均非符号链接且严格位于 `baseDir` 内，返回最终路径与 lstat。 */
-export async function resolveSafeAgyFileAsync(
-  baseDir: string,
-  segments: readonly string[],
-): Promise<{ path: string; size: number; mtimeMs: number } | undefined> {
-  const root = resolve(baseDir)
-  try {
-    const rootStat = await lstat(root)
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return undefined
-  } catch {
-    return undefined
-  }
-  let cursor = root
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!
-    if (seg.length === 0 || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\')) {
-      return undefined
-    }
-    cursor = resolve(cursor, seg)
-    const rel = relative(root, cursor)
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
-    let info
-    try {
-      info = await lstat(cursor)
-    } catch {
-      return undefined
-    }
-    if (info.isSymbolicLink()) return undefined
-    const isLast = i === segments.length - 1
-    if (!isLast) {
-      if (!info.isDirectory()) return undefined
-    } else if (!info.isFile()) {
-      return undefined
-    } else {
-      return { path: cursor, size: info.size, mtimeMs: info.mtimeMs }
-    }
-  }
-  return undefined
-}
-
 /** 解析 `<parentBrainDir>/.system_generated/subagents/*.json` 元数据列表。 */
 export function readAgySubagentDescriptorsSync(
   parentSessionId: string | undefined,
 ): AgySubagentDescriptor[] {
   const brainDir = resolveAgyBrainDir(parentSessionId)
   if (brainDir === undefined) return []
-  const subagentsDirInfo = resolveSafeFileSync(brainDir, ['.system_generated', 'subagents'], true)
+  const subagentsDirInfo = resolveSafeAgyFileSync(brainDir, ['.system_generated', 'subagents'], true)
   if (subagentsDirInfo === undefined) return []
   const dir = subagentsDirInfo.path
   let files: string[]
@@ -186,7 +125,7 @@ export function readSingleSubagentDescriptorSync(
   if (!isValidAgyConversationId(childConvId)) return undefined
   const brainDir = resolveAgyBrainDir(parentSessionId)
   if (brainDir === undefined) return undefined
-  const safeFile = resolveSafeFileSync(
+  const safeFile = resolveSafeAgyFileSync(
     brainDir,
     ['.system_generated', 'subagents', `${childConvId}.json`],
     false,
@@ -219,231 +158,12 @@ export function isFailedSubagentState(state: string | undefined): boolean {
 
 export function isTerminatedSubagentState(state: string | undefined): boolean {
   if (state === undefined) return false
-  return /KILLED|TERMINATED|CANCELLED/i.test(state)
+  return /KILLED|TERMINATED|CANCELLED|CANCELED/i.test(state)
 }
 
 export function isCompletedSubagentState(state: string | undefined): boolean {
   if (state === undefined) return false
   return /(?:^|_)(IDLE|DONE|COMPLETED|FINISHED)(?:$|_)/i.test(state)
-}
-
-/** 增量按字节偏移扫描子会话 transcript.jsonl，累加 PLANNER_RESPONSE.tool_calls 数量。 */
-export async function scanChildTranscriptStepsAsync(
-  childConvId: string,
-  options: { offset?: number; knownMtimeMs?: number; knownSize?: number } = {},
-): Promise<AgyTranscriptStepsAsyncResult> {
-  const childBrainDir = resolveAgyBrainDir(childConvId)
-  if (childBrainDir === undefined) return { kind: 'missing' }
-  const safeFile = await resolveSafeAgyFileAsync(childBrainDir, [
-    '.system_generated',
-    'logs',
-    'transcript.jsonl',
-  ])
-  if (safeFile === undefined) return { kind: 'missing' }
-  const rawOffset = Math.max(0, options.offset ?? 0)
-  const reset = safeFile.size < rawOffset
-  const startOffset = reset ? 0 : rawOffset
-  if (
-    !reset &&
-    options.knownMtimeMs === safeFile.mtimeMs &&
-    options.knownSize === safeFile.size &&
-    startOffset >= safeFile.size
-  ) {
-    return { kind: 'unchanged', mtimeMs: safeFile.mtimeMs, size: safeFile.size }
-  }
-  if (safeFile.size <= startOffset) {
-    return { kind: 'read', mtimeMs: safeFile.mtimeMs, size: safeFile.size, nextOffset: startOffset, deltaSteps: 0, reset }
-  }
-  const readLen = Math.min(safeFile.size - startOffset, MAX_STEP_SCAN_CHUNK_BYTES)
-  let handle
-  try {
-    handle = await open(safeFile.path, 'r')
-    const buf = Buffer.allocUnsafe(readLen)
-    let filled = 0
-    while (filled < readLen) {
-      const { bytesRead } = await handle.read(buf, filled, readLen - filled, startOffset + filled)
-      if (bytesRead <= 0) break
-      filled += bytesRead
-    }
-    const slice = filled === readLen ? buf : buf.subarray(0, filled)
-    const lastNl = slice.lastIndexOf(0x0a)
-    let deltaSteps = 0
-    let consumed = 0
-    if (lastNl >= 0) {
-      const complete = slice.subarray(0, lastNl + 1).toString('utf8')
-      for (const line of complete.split(/\r?\n/)) {
-        const n = countToolCallsInLine(line.trim())
-        if (n > 0) deltaSteps += n
-      }
-      consumed = lastNl + 1
-    }
-    if (consumed < slice.length) {
-      const trailing = slice.subarray(consumed).toString('utf8').trim()
-      if (trailing.length === 0) {
-        consumed = slice.length
-      } else {
-        const n = countToolCallsInLine(trailing)
-        if (n >= 0) {
-          deltaSteps += n
-          consumed = slice.length
-        }
-      }
-    }
-    return {
-      kind: 'read',
-      mtimeMs: safeFile.mtimeMs,
-      size: safeFile.size,
-      nextOffset: startOffset + consumed,
-      deltaSteps,
-      reset,
-    }
-  } catch {
-    return { kind: 'missing' }
-  } finally {
-    if (handle !== undefined) await handle.close().catch(() => undefined)
-  }
-}
-
-/** 同步统计子会话 transcript.jsonl 的累计工具调用数（用于历史回放补齐 stepCount）。 */
-export function countChildTranscriptStepsSync(childConvId: string): number {
-  const childBrainDir = resolveAgyBrainDir(childConvId)
-  if (childBrainDir === undefined) return 0
-  const safeFile = resolveSafeFileSync(
-    childBrainDir,
-    ['.system_generated', 'logs', 'transcript.jsonl'],
-    false,
-  )
-  if (safeFile === undefined || safeFile.size <= 0 || safeFile.size > 32 * 1024 * 1024) return 0
-  try {
-    const raw = readFileSync(safeFile.path, 'utf8')
-    let total = 0
-    for (const line of raw.split(/\r?\n/)) {
-      const n = countToolCallsInLine(line.trim())
-      if (n > 0) total += n
-    }
-    return total
-  } catch {
-    return 0
-  }
-}
-
-function decodeTailSlice(buf: Buffer, droppedHead: boolean): string {
-  if (!droppedHead) return buf.toString('utf8')
-  const firstNl = buf.indexOf(0x0a)
-  if (firstNl < 0) return buf.toString('utf8')
-  return buf.subarray(firstNl + 1).toString('utf8')
-}
-
-/** 从尾部文本窗口解析最后一条合法 JSON 对象（从尾向前扫描，O(末行长度)）。 */
-export function parseAgyTranscriptTail(
-  raw: string,
-  fileSize = Buffer.byteLength(raw, 'utf8'),
-): AgyTranscriptTail | undefined {
-  const lines = raw.split(/\r?\n/)
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const trimmed = lines[i]?.trim() ?? ''
-    if (trimmed.length === 0) continue
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      if (!isRecord(parsed)) continue
-      return { fileSize, lastLineRaw: trimmed, last: parsed }
-    } catch {
-      // 忽略写入中的半行，继续向前找最近一条完整 JSON
-    }
-  }
-  return undefined
-}
-
-/** 同步读取子会话 transcript.jsonl 尾部窗口（默认 128 KiB）的最后有效行（用于唤醒基线）。 */
-export function readChildTranscriptTailSync(
-  childConvId: string,
-  windowBytes = TRANSCRIPT_TAIL_WINDOW_BYTES,
-): AgyTranscriptTail | undefined {
-  const childBrainDir = resolveAgyBrainDir(childConvId)
-  if (childBrainDir === undefined) return undefined
-  const safeFile = resolveSafeFileSync(
-    childBrainDir,
-    ['.system_generated', 'logs', 'transcript.jsonl'],
-    false,
-  )
-  if (safeFile === undefined || safeFile.size <= 0) return undefined
-  const fileSize = safeFile.size
-  const readLen = Math.min(windowBytes, fileSize)
-  const start = fileSize - readLen
-  let fd: number | undefined
-  try {
-    fd = openSync(safeFile.path, 'r')
-    const buf = Buffer.allocUnsafe(readLen)
-    let filled = 0
-    while (filled < readLen) {
-      const n = readSync(fd, buf, filled, readLen - filled, start + filled)
-      if (n <= 0) break
-      filled += n
-    }
-    const text = decodeTailSlice(filled === readLen ? buf : buf.subarray(0, filled), start > 0)
-    return parseAgyTranscriptTail(text, fileSize)
-  } catch {
-    return undefined
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd)
-      } catch {
-        // ignore close error
-      }
-    }
-  }
-}
-
-/** 异步按尾部窗口（默认 128 KiB）读取子会话 transcript.jsonl 最后有效行，避免全量读盘。 */
-export async function readChildTranscriptTailAsync(
-  childConvId: string,
-  options: { windowBytes?: number; knownMtimeMs?: number; knownSize?: number } = {},
-): Promise<AgyTranscriptTailAsyncResult> {
-  const childBrainDir = resolveAgyBrainDir(childConvId)
-  if (childBrainDir === undefined) return { kind: 'missing' }
-  const safeFile = await resolveSafeAgyFileAsync(childBrainDir, [
-    '.system_generated',
-    'logs',
-    'transcript.jsonl',
-  ])
-  if (safeFile === undefined) return { kind: 'missing' }
-  if (
-    options.knownMtimeMs !== undefined &&
-    options.knownSize !== undefined &&
-    options.knownMtimeMs === safeFile.mtimeMs &&
-    options.knownSize === safeFile.size
-  ) {
-    return { kind: 'unchanged', mtimeMs: safeFile.mtimeMs, size: safeFile.size }
-  }
-  if (safeFile.size <= 0) {
-    return { kind: 'read', mtimeMs: safeFile.mtimeMs, size: safeFile.size, tail: undefined }
-  }
-  const windowBytes = options.windowBytes ?? TRANSCRIPT_TAIL_WINDOW_BYTES
-  const readLen = Math.min(windowBytes, safeFile.size)
-  const start = safeFile.size - readLen
-  let handle
-  try {
-    handle = await open(safeFile.path, 'r')
-    const buf = Buffer.allocUnsafe(readLen)
-    let filled = 0
-    while (filled < readLen) {
-      const { bytesRead } = await handle.read(buf, filled, readLen - filled, start + filled)
-      if (bytesRead <= 0) break
-      filled += bytesRead
-    }
-    const text = decodeTailSlice(filled === readLen ? buf : buf.subarray(0, filled), start > 0)
-    return {
-      kind: 'read',
-      mtimeMs: safeFile.mtimeMs,
-      size: safeFile.size,
-      tail: parseAgyTranscriptTail(text, safeFile.size),
-    }
-  } catch {
-    return { kind: 'missing' }
-  } finally {
-    if (handle !== undefined) await handle.close().catch(() => undefined)
-  }
 }
 
 function resolveToolRefsFromEntries(
@@ -565,7 +285,7 @@ export function enrichAgySubagentEvents<T extends { event: ChatStreamEvent }>(
         } else if (nextDetail === undefined) {
           const meta = extractSubagentMetaFromToolEvent(entry.event)
           nextDetail = {
-            description: meta.role ?? (entry.event.summary || '子代理任务'),
+            description: meta.role ?? (entry.event.summary || `子会话 ${resolvedRef.slice(0, 8)}`),
             ...(meta.typeName !== undefined && meta.typeName.length <= 128
               ? { subagentType: meta.typeName }
               : {}),
