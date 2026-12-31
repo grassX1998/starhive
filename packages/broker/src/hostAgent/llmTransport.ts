@@ -1,12 +1,11 @@
-import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
-import { request as httpsRequest } from 'node:https'
 import { Readable } from 'node:stream'
-import { connect as tlsConnect, type TLSSocket } from 'node:tls'
-import type { Duplex } from 'node:stream'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { redact, sanitizeMessage } from '../agentConfig/modelTest.js'
-import { connectViaProxy, isSocks5ProxyUrl } from '../shared/httpProxy.js'
+import {
+  openOutboundHttpStream,
+  type OutboundHttpStreamHandle,
+} from '../shared/outboundHttp.js'
 import { resolveProviderProxyTarget } from '../shared/providerProxy.js'
 import { extractUrlSecrets, redactUrlCredentials } from '../shared/redact.js'
 import type { StreamAbortGuard } from './sseStream.js'
@@ -63,7 +62,7 @@ function sanitizeDiagnosticHeaderValue(raw: string, secrets: readonly string[]):
 
 /** 仅按严格白名单提取并脱敏非敏感上游诊断响应头，单值截断 <= 128 字符。 */
 export function extractDiagnosticHeaders(
-  rawHeaders: Headers | IncomingMessage['headers'] | undefined,
+  rawHeaders: Headers | Readonly<Record<string, string | string[] | undefined>> | undefined,
   secrets: readonly string[],
 ): Readonly<Record<string, string>> | undefined {
   if (rawHeaders === undefined) return undefined
@@ -78,7 +77,9 @@ export function extractDiagnosticHeaders(
   if (typeof (rawHeaders as Headers).forEach === 'function') {
     ;(rawHeaders as Headers).forEach((value, key) => recordEntry(key, value))
   } else {
-    for (const [key, value] of Object.entries(rawHeaders as IncomingMessage['headers'])) {
+    for (const [key, value] of Object.entries(
+      rawHeaders as Readonly<Record<string, string | string[] | undefined>>,
+    )) {
       recordEntry(key, value)
     }
   }
@@ -136,13 +137,7 @@ export async function openHostLlmStreamResponse(
   )
 }
 
-function buildProxyAuthHeader(proxy: URL): string | undefined {
-  if (proxy.username === '' && proxy.password === '') return undefined
-  const raw = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
-  return `Basic ${Buffer.from(raw).toString('base64')}`
-}
-
-function readLimitedResponseText(res: IncomingMessage, maxBytes: number): Promise<string> {
+function readLimitedResponseText(res: Readable, maxBytes: number): Promise<string> {
   return new Promise(resolve => {
     const chunks: Buffer[] = []
     let total = 0
@@ -172,57 +167,38 @@ function readLimitedResponseText(res: IncomingMessage, maxBytes: number): Promis
   })
 }
 
-function wrapIncomingResponse(
-  res: IncomingMessage,
-  signal: AbortSignal,
-  cleanupSockets: () => void,
+function wrapStreamHandle(
+  handle: OutboundHttpStreamHandle,
   secrets: readonly string[],
 ): HostLlmHttpResponse {
-  const status = res.statusCode ?? 0
-  const ok = status >= 200 && status < 300
-  const diagnosticHeaders = extractDiagnosticHeaders(res.headers, secrets)
-  let disposed = false
-  const onAbort = (): void => {
-    dispose()
-  }
-  const dispose = (): void => {
-    if (disposed) return
-    disposed = true
-    signal.removeEventListener('abort', onAbort)
-    if (!res.destroyed) res.destroy()
-    cleanupSockets()
-  }
-  signal.addEventListener('abort', onAbort, { once: true })
-  res.once('close', () => {
-    signal.removeEventListener('abort', onAbort)
-    cleanupSockets()
-  })
+  const ok = handle.status >= 200 && handle.status < 300
+  const diagnosticHeaders = extractDiagnosticHeaders(handle.headers, secrets)
 
   if (!ok) {
     return {
       ok: false,
-      status,
+      status: handle.status,
       body: null,
       ...(diagnosticHeaders !== undefined ? { diagnosticHeaders } : {}),
       text: async () => {
         try {
-          return await readLimitedResponseText(res, MAX_ERROR_BODY_BYTES)
+          return await readLimitedResponseText(handle.stream, MAX_ERROR_BODY_BYTES)
         } finally {
-          dispose()
+          handle.dispose()
         }
       },
-      dispose,
+      dispose: handle.dispose,
     }
   }
 
-  const webBody = Readable.toWeb(res) as ReadableStream<Uint8Array>
+  const webBody = Readable.toWeb(handle.stream) as ReadableStream<Uint8Array>
   return {
     ok: true,
-    status,
+    status: handle.status,
     body: webBody,
     ...(diagnosticHeaders !== undefined ? { diagnosticHeaders } : {}),
     text: async () => '',
-    dispose,
+    dispose: handle.dispose,
   }
 }
 
@@ -244,8 +220,8 @@ export function resolveHostLlmSecrets(
 }
 
 /**
- * 遵循统一 Provider 代理策略（direct / auto / proxy + HTTP CONNECT / SOCKS5(h)）的流式 POST 传输层。
- * 拒绝 3xx 重定向，并在 AbortSignal 触发或流结束时释放全部底层隧道 socket。
+ * 委托 `openOutboundHttpStream` 发起流式 POST（遵循 Provider 代理策略、拒绝 3xx 重定向），
+ * 并在 AbortSignal 触发或流结束时释放全部底层隧道 socket。
  */
 async function postHostLlmStream(input: {
   route: ResolvedHostLlmRoute
@@ -258,12 +234,6 @@ async function postHostLlmStream(input: {
   proxyEnv?: Readonly<Record<string, string | undefined>>
 }): Promise<HostLlmHttpResponse> {
   const { route, headers, body, signal, timeoutMs, secrets, forceFreshConnection, proxyEnv } = input
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error('request aborted')
-  }
-  const parsed = new URL(route.endpointUrl)
-  const isHttps = parsed.protocol === 'https:'
-  const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
   const proxyResolution = resolveProviderProxyTarget({
     targetUrl: route.endpointUrl,
     ...(route.proxyMode !== undefined ? { proxyMode: route.proxyMode } : {}),
@@ -273,126 +243,17 @@ async function postHostLlmStream(input: {
   if (proxyResolution.error !== undefined) {
     throw new Error(proxyResolution.error)
   }
-
   const proxyUrl = proxyResolution.bypassProxy ? undefined : proxyResolution.proxyUrl
-  const contentLength = Buffer.byteLength(body)
-  const wireHeaders: Record<string, string | number> = {
-    ...headers,
-    'content-length': contentLength,
-    ...(forceFreshConnection === true ? { connection: 'close' } : {}),
-  }
-
-  let rawSocket: Duplex | null = null
-  let tlsSocket: TLSSocket | null = null
-  const cleanupSockets = (): void => {
-    if (tlsSocket !== null && !tlsSocket.destroyed) tlsSocket.destroy()
-    if (rawSocket !== null && !rawSocket.destroyed) rawSocket.destroy()
-  }
-
-  if (proxyUrl !== undefined && (isHttps || isSocks5ProxyUrl(proxyUrl))) {
-    const connectTimeoutMs = Math.max(1000, Math.min(timeoutMs, 30_000))
-    rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectTimeoutMs)
-    if (signal.aborted) {
-      cleanupSockets()
-      throw signal.reason instanceof Error ? signal.reason : new Error('request aborted')
-    }
-    if (isHttps) {
-      tlsSocket = tlsConnect({ socket: rawSocket, servername: parsed.hostname })
-    }
-  }
-
-  return new Promise<HostLlmHttpResponse>((resolvePromise, rejectPromise) => {
-    let settled = false
-    let req: ClientRequest
-    const fail = (error: Error): void => {
-      if (settled) return
-      settled = true
-      signal.removeEventListener('abort', onAbortBeforeResponse)
-      cleanupSockets()
-      rejectPromise(error)
-    }
-    const onAbortBeforeResponse = (): void => {
-      const abortErr =
-        signal.reason instanceof Error
-          ? signal.reason
-          : Object.assign(new Error('request aborted'), { name: 'AbortError' })
-      req?.destroy(abortErr)
-      fail(abortErr)
-    }
-    signal.addEventListener('abort', onAbortBeforeResponse, { once: true })
-
-    if (tlsSocket !== null) {
-      tlsSocket.on('error', fail)
-    } else if (rawSocket !== null) {
-      rawSocket.on('error', fail)
-    }
-
-    const onResponse = (res: IncomingMessage): void => {
-      if (settled) {
-        res.destroy()
-        return
-      }
-      signal.removeEventListener('abort', onAbortBeforeResponse)
-      const status = res.statusCode ?? 0
-      if (status >= 300 && status < 400) {
-        settled = true
-        res.destroy()
-        cleanupSockets()
-        rejectPromise(new Error(`unexpected redirect status ${status}`))
-        return
-      }
-      settled = true
-      resolvePromise(wrapIncomingResponse(res, signal, cleanupSockets, secrets))
-    }
-
-    if (rawSocket !== null) {
-      const requestFn = isHttps ? httpsRequest : httpRequest
-      req = requestFn(
-        {
-          hostname: parsed.hostname,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'POST',
-          headers: { ...wireHeaders, Host: parsed.host },
-          createConnection: () => (tlsSocket ?? rawSocket) as never,
-        },
-        onResponse,
-      )
-    } else if (proxyUrl !== undefined && !isHttps) {
-      const proxy = new URL(proxyUrl)
-      const proxyIsHttps = proxy.protocol === 'https:'
-      const proxyPort = proxy.port !== '' ? Number(proxy.port) : proxyIsHttps ? 443 : 80
-      const proxyAuth = buildProxyAuthHeader(proxy)
-      const requestFn = proxyIsHttps ? httpsRequest : httpRequest
-      req = requestFn(
-        {
-          hostname: proxy.hostname,
-          port: proxyPort,
-          path: route.endpointUrl,
-          method: 'POST',
-          ...(forceFreshConnection === true ? { agent: false } : {}),
-          headers: {
-            ...wireHeaders,
-            Host: parsed.host,
-            ...(proxyAuth !== undefined ? { 'Proxy-Authorization': proxyAuth } : {}),
-          },
-        },
-        onResponse,
-      )
-    } else {
-      const requestFn = isHttps ? httpsRequest : httpRequest
-      req = requestFn(
-        parsed,
-        {
-          method: 'POST',
-          ...(forceFreshConnection === true ? { agent: false } : {}),
-          headers: wireHeaders,
-        },
-        onResponse,
-      )
-    }
-
-    req.on('error', fail)
-    req.end(body)
+  const handle = await openOutboundHttpStream({
+    method: 'POST',
+    url: route.endpointUrl,
+    headers,
+    body,
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    connectTimeoutMs: Math.max(1000, Math.min(timeoutMs, 30_000)),
+    redirect: 'error',
+    forceFreshConnection: forceFreshConnection === true,
+    signal,
   })
+  return wrapStreamHandle(handle, secrets)
 }

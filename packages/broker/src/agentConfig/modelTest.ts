@@ -1,7 +1,3 @@
-import { request as httpRequest, type IncomingMessage } from 'node:http'
-import { request as httpsRequest } from 'node:https'
-import { connect as tlsConnect } from 'node:tls'
-
 import {
   type AgentConfigModelTestCheck,
   type AgentConfigModelTestResponse,
@@ -11,7 +7,7 @@ import {
   type ProviderConfig,
 } from '@starhive/protocol'
 
-import { connectViaProxy, isSocks5ProxyUrl } from '../shared/httpProxy.js'
+import { sendOutboundHttp } from '../shared/outboundHttp.js'
 import { resolveProviderProxyTarget } from '../shared/providerProxy.js'
 import { extractUrlSecrets, redactUrlCredentials } from '../shared/redact.js'
 import {
@@ -48,48 +44,6 @@ export function redact(message: string, secrets: Iterable<string>): string {
   return result
 }
 
-/** 有界读取 HTTP 响应体，超过上限立即截断并关闭流，防止异常大响应导致 OOM。 */
-function readBoundedIncomingBody(
-  response: IncomingMessage,
-  onDone: (result: { status: number; body: string }) => void,
-  onError: (error: Error) => void,
-): void {
-  const chunks: Buffer[] = []
-  let totalBytes = 0
-  let finished = false
-  const complete = (): void => {
-    if (finished) return
-    finished = true
-    onDone({
-      status: response.statusCode ?? 0,
-      body: Buffer.concat(chunks).toString('utf8'),
-    })
-  }
-  response.on('data', (chunk: Buffer) => {
-    if (finished) return
-    const remaining = MAX_MODEL_TEST_BODY_BYTES - totalBytes
-    if (remaining <= 0) return
-    if (chunk.byteLength >= remaining) {
-      chunks.push(chunk.subarray(0, remaining))
-      totalBytes = MAX_MODEL_TEST_BODY_BYTES
-      complete()
-      response.destroy()
-      return
-    }
-    chunks.push(chunk)
-    totalBytes += chunk.byteLength
-  })
-  response.on('end', complete)
-  response.on('error', error => {
-    if (!finished) onError(error)
-  })
-  response.on('close', () => {
-    if (!finished && !response.complete) {
-      onError(new Error('model test response closed prematurely'))
-    }
-  })
-}
-
 async function postWithFetch(
   fetchImpl: typeof fetch,
   url: string,
@@ -107,13 +61,7 @@ async function postWithFetch(
   return { status: response.status, body: text.slice(0, MAX_MODEL_TEST_BODY_BYTES) }
 }
 
-function buildProxyAuthHeader(proxy: URL): string | undefined {
-  if (proxy.username === '' && proxy.password === '') return undefined
-  const raw = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`
-  return `Basic ${Buffer.from(raw).toString('base64')}`
-}
-
-/** 支持直连、HTTP(S) 代理、HTTPS CONNECT 与 SOCKS5(h) 隧道的有界 JSON POST；模型连通测试用。 */
+/** 委托统一出站传输原语发起有界 JSON POST；模型连通测试用。 */
 async function postJson(
   url: string,
   headers: Record<string, string>,
@@ -121,154 +69,18 @@ async function postJson(
   timeoutMs: number,
   proxyUrl?: string,
 ): Promise<{ status: number; body: string }> {
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    throw new Error(`invalid model service URL: ${url}`)
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`unsupported model service protocol: ${parsed.protocol}`)
-  }
-
-  const contentLength = Buffer.byteLength(body)
-  const isHttps = parsed.protocol === 'https:'
-  const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
-
-  if (proxyUrl !== undefined && (isHttps || isSocks5ProxyUrl(proxyUrl))) {
-    const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, timeoutMs)
-    const tlsSocket = isHttps
-      ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
-      : null
-    const requestFn = isHttps ? httpsRequest : httpRequest
-    return new Promise((resolvePromise, rejectPromise) => {
-      let settled = false
-      const cleanup = (): void => {
-        tlsSocket?.destroy()
-        rawSocket.destroy()
-      }
-      const fail = (error: Error): void => {
-        if (settled) return
-        settled = true
-        cleanup()
-        rejectPromise(error)
-      }
-      if (tlsSocket !== null) tlsSocket.on('error', fail)
-      else rawSocket.on('error', fail)
-      const req = requestFn(
-        {
-          hostname: parsed.hostname,
-          port: targetPort,
-          path: `${parsed.pathname}${parsed.search}`,
-          method: 'POST',
-          headers: { ...headers, Host: parsed.host, 'content-length': contentLength },
-          createConnection: () => (tlsSocket ?? rawSocket) as never,
-        },
-        response => {
-          readBoundedIncomingBody(
-            response,
-            result => {
-              if (settled) return
-              settled = true
-              cleanup()
-              resolvePromise(result)
-            },
-            fail,
-          )
-        },
-      )
-      req.on('error', fail)
-      if (timeoutMs > 0) {
-        req.setTimeout(timeoutMs, () => {
-          req.destroy(new Error(`model test timed out after ${timeoutMs}ms`))
-        })
-      }
-      req.end(body)
-    })
-  }
-
-  if (proxyUrl !== undefined && !isHttps) {
-    const proxy = new URL(proxyUrl)
-    const proxyIsHttps = proxy.protocol === 'https:'
-    const proxyPort = proxy.port !== '' ? Number(proxy.port) : proxyIsHttps ? 443 : 80
-    const proxyAuth = buildProxyAuthHeader(proxy)
-    const requestFn = proxyIsHttps ? httpsRequest : httpRequest
-    return new Promise((resolvePromise, rejectPromise) => {
-      let settled = false
-      const fail = (error: Error): void => {
-        if (settled) return
-        settled = true
-        rejectPromise(error)
-      }
-      const req = requestFn(
-        {
-          hostname: proxy.hostname,
-          port: proxyPort,
-          path: url,
-          method: 'POST',
-          headers: {
-            ...headers,
-            Host: parsed.host,
-            'content-length': contentLength,
-            ...(proxyAuth !== undefined ? { 'Proxy-Authorization': proxyAuth } : {}),
-          },
-        },
-        response => {
-          readBoundedIncomingBody(
-            response,
-            result => {
-              if (settled) return
-              settled = true
-              resolvePromise(result)
-            },
-            fail,
-          )
-        },
-      )
-      req.on('error', fail)
-      if (timeoutMs > 0) {
-        req.setTimeout(timeoutMs, () => {
-          req.destroy(new Error(`model test timed out after ${timeoutMs}ms`))
-        })
-      }
-      req.end(body)
-    })
-  }
-
-  return new Promise((resolvePromise, rejectPromise) => {
-    const requestFn = isHttps ? httpsRequest : httpRequest
-    let settled = false
-    const fail = (error: Error): void => {
-      if (settled) return
-      settled = true
-      rejectPromise(error)
-    }
-    const request = requestFn(
-      parsed,
-      {
-        method: 'POST',
-        headers: { ...headers, 'content-length': contentLength },
-      },
-      response => {
-        readBoundedIncomingBody(
-          response,
-          result => {
-            if (settled) return
-            settled = true
-            resolvePromise(result)
-          },
-          fail,
-        )
-      },
-    )
-    request.on('error', error => fail(error))
-    if (timeoutMs > 0) {
-      request.setTimeout(timeoutMs, () => {
-        request.destroy(new Error(`model test timed out after ${timeoutMs}ms`))
-      })
-    }
-    request.end(body)
+  const res = await sendOutboundHttp({
+    method: 'POST',
+    url,
+    headers,
+    body,
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+    ...(timeoutMs > 0 ? { timeoutMs } : {}),
+    redirect: 'manual',
+    responseMode: 'tail',
+    maxBytes: MAX_MODEL_TEST_BODY_BYTES,
   })
+  return { status: res.status, body: res.body.toString('utf8') }
 }
 
 function pickModelForProtocol(

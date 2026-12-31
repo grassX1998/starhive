@@ -1,16 +1,11 @@
-import http from 'node:http'
-import https from 'node:https'
-import { connect as tlsConnect } from 'node:tls'
-
+import { ProxyTransportError } from '../shared/httpProxy.js'
 import {
-  ProxyTransportError,
-  connectViaProxy,
-  isSocks5ProxyUrl,
-  normalizeHttpHeaders,
-} from '../shared/httpProxy.js'
+  OutboundHttpError,
+  sendOutboundHttp,
+  stripSensitiveRedirectHeaders,
+} from '../shared/outboundHttp.js'
 import {
   abortErrorOf,
-  bindAbortSignal,
   BrokerReleaseHttpError,
   buildCandidateProxyRoutes,
   redactProxyPassword,
@@ -51,369 +46,61 @@ const RETRYABLE_ERROR_CODES = new Set([
   'EHOSTUNREACH',
 ])
 
-const normalizeHeaders = normalizeHttpHeaders
-
-function collectResponse(
-  res: http.IncomingMessage,
-  maxBytes: number,
-  route: ResolvedProxyRoute,
-  onDone: (result: BrokerReleaseHttpResponse) => void,
-  onError: (error: Error) => void,
-  onActivity?: () => void,
-): void {
-  const declared = Number.parseInt(String(res.headers['content-length'] ?? ''), 10)
-  if (Number.isSafeInteger(declared) && declared > maxBytes) {
-    res.destroy()
-    onError(new Error(`response too large: ${declared} bytes (limit ${maxBytes})`))
-    return
-  }
-  const chunks: Buffer[] = []
-  let total = 0
-  res.on('data', chunk => {
-    onActivity?.()
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.byteLength
-    if (total > maxBytes) {
-      res.destroy()
-      onError(new Error(`response exceeded limit of ${maxBytes} bytes`))
-      return
-    }
-    chunks.push(buf)
-  })
-  res.on('error', err => onError(err instanceof Error ? err : new Error(String(err))))
-  res.on('close', () => {
-    if (!res.complete) {
-      onError(new Error('HTTP response stream closed prematurely'))
-    }
-  })
-  res.on('end', () => {
-    onDone({
-      status: res.statusCode ?? 0,
-      headers: normalizeHeaders(res.headers),
-      body: Buffer.concat(chunks),
-      route,
-    })
-  })
-}
-
-interface RequestTimers {
-  armTotal(ms: number, onExpire: () => void): void
-  resetIdle(ms: number, onExpire: () => void): void
-  clear(): void
-}
-
-function createRequestTimers(): RequestTimers {
-  let totalTimer: NodeJS.Timeout | null = null
-  let idleTimer: NodeJS.Timeout | null = null
-  return {
-    armTotal(ms, onExpire) {
-      if (totalTimer !== null) clearTimeout(totalTimer)
-      totalTimer = setTimeout(onExpire, Math.max(1, ms))
-      totalTimer.unref?.()
-    },
-    resetIdle(ms, onExpire) {
-      if (idleTimer !== null) clearTimeout(idleTimer)
-      idleTimer = setTimeout(onExpire, Math.max(1, ms))
-      idleTimer.unref?.()
-    },
-    clear() {
-      if (totalTimer !== null) {
-        clearTimeout(totalTimer)
-        totalTimer = null
-      }
-      if (idleTimer !== null) {
-        clearTimeout(idleTimer)
-        idleTimer = null
-      }
-    },
-  }
-}
-
 async function performSingleGet(
   req: BrokerReleaseHttpRequest,
   route: ResolvedProxyRoute,
   connectTimeoutOverrideMs?: number,
 ): Promise<BrokerReleaseHttpResponse> {
   if (req.signal?.aborted) throw abortErrorOf(req.signal)
-  const parsed = new URL(req.url)
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`unsupported URL protocol: ${parsed.protocol}`)
-  }
   const totalTimeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   const idleTimeoutMs = Math.max(1, Math.min(req.idleTimeoutMs ?? totalTimeoutMs, totalTimeoutMs))
-  const maxBytes = req.maxBytes ?? DEFAULT_MAX_BYTES
-  const headers: Record<string, string> = { ...(req.headers ?? {}) }
-  const isHttps = parsed.protocol === 'https:'
-  const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
-  const deadline = Date.now() + totalTimeoutMs
-  const proxyUrl = route.proxyUrl
-
-  // 1. HTTPS over HTTP(S) CONNECT 隧道，或任意 HTTP/HTTPS over SOCKS5(h) 隧道
-  if (proxyUrl !== undefined && (isHttps || isSocks5ProxyUrl(proxyUrl))) {
-    const connectBudget = Math.max(
-      1,
-      connectTimeoutOverrideMs !== undefined
-        ? Math.min(connectTimeoutOverrideMs, deadline - Date.now())
-        : Math.min(idleTimeoutMs, deadline - Date.now()),
-    )
-    const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
-    if (req.signal?.aborted) {
-      rawSocket.destroy()
-      throw abortErrorOf(req.signal)
+  try {
+    const res = await sendOutboundHttp({
+      method: 'GET',
+      url: req.url,
+      ...(req.headers !== undefined ? { headers: req.headers } : {}),
+      ...(route.proxyUrl !== undefined ? { proxyUrl: route.proxyUrl } : {}),
+      timeoutMs: totalTimeoutMs,
+      idleTimeoutMs,
+      ...(connectTimeoutOverrideMs !== undefined ? { connectTimeoutMs: connectTimeoutOverrideMs } : {}),
+      maxBytes: req.maxBytes ?? DEFAULT_MAX_BYTES,
+      responseMode: 'full',
+      redirect: 'manual',
+      ...(req.signal !== undefined ? { signal: req.signal } : {}),
+    })
+    return {
+      status: res.status,
+      headers: res.headers,
+      body: res.body,
+      route,
     }
-    const remainingAfterConnect = deadline - Date.now()
-    if (remainingAfterConnect <= 0) {
-      rawSocket.destroy()
-      throw new BrokerReleaseHttpError(`HTTP request timed out after ${totalTimeoutMs}ms`, {
-        route,
-        timedOut: true,
-        timeoutMs: totalTimeoutMs,
-      })
-    }
-    let transportSocket: ReturnType<typeof tlsConnect> | typeof rawSocket
-    try {
-      transportSocket = isHttps
-        ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
-        : rawSocket
-    } catch (err) {
-      if (!rawSocket.destroyed) rawSocket.destroy()
+  } catch (err) {
+    if (req.signal?.aborted) throw abortErrorOf(req.signal)
+    if (err instanceof ProxyTransportError || err instanceof BrokerReleaseHttpError) {
       throw err
     }
-    const transportMod = isHttps ? https : http
-    const tunnelAgent = new transportMod.Agent({ keepAlive: false, maxSockets: 1 })
-    tunnelAgent.createConnection = () => transportSocket
-
-    return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
-      let settled = false
-      let request: http.ClientRequest | null = null
-      let unbindAbort = (): void => undefined
-      const timers = createRequestTimers()
-
-      const cleanupSockets = (): void => {
-        tunnelAgent.destroy()
-        if (!transportSocket.destroyed) transportSocket.destroy()
-        if (!rawSocket.destroyed) rawSocket.destroy()
-      }
-
-      const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
-        if (settled) return
-        settled = true
-        unbindAbort()
-        timers.clear()
-        if (request !== null && !request.destroyed) request.destroy()
-        cleanupSockets()
-        if (err instanceof BrokerReleaseHttpError) {
-          rejectPromise(err)
-          return
-        }
-        const code = (err as NodeJS.ErrnoException).code
-        rejectPromise(
-          new BrokerReleaseHttpError(err.message, {
-            route,
-            timedOut,
-            ...(timedOut ? { timeoutMs: reportedTimeoutMs } : {}),
-            ...(typeof code === 'string' ? { code } : {}),
-            cause: err,
-          }),
-        )
-      }
-
-      const succeed = (result: BrokerReleaseHttpResponse): void => {
-        if (settled) return
-        settled = true
-        unbindAbort()
-        timers.clear()
-        cleanupSockets()
-        resolvePromise(result)
-      }
-
-      const resetIdle = (): void => {
-        if (!settled) {
-          timers.resetIdle(idleTimeoutMs, () => {
-            fail(
-              new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`),
-              true,
-              idleTimeoutMs,
-            )
-          })
-        }
-      }
-
-      timers.armTotal(deadline - Date.now(), () => {
-        fail(new Error(`HTTP request timed out after ${totalTimeoutMs}ms`), true, totalTimeoutMs)
+    if (err instanceof OutboundHttpError) {
+      throw new BrokerReleaseHttpError(err.message, {
+        route,
+        timedOut: err.timedOut,
+        ...(err.timeoutMs !== undefined ? { timeoutMs: err.timeoutMs } : {}),
+        ...(err.code !== undefined ? { code: err.code } : {}),
+        cause: err,
       })
-      resetIdle()
-
-      if (transportSocket !== rawSocket) {
-        rawSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-      }
-      transportSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-      const tunnelHeaders: Record<string, string> = { ...headers }
-      if (!Object.keys(tunnelHeaders).some(k => k.toLowerCase() === 'connection')) {
-        tunnelHeaders.connection = 'close'
-      }
-      try {
-        request = transportMod.request(
-          {
-            hostname: parsed.hostname,
-            port: targetPort,
-            path: `${parsed.pathname}${parsed.search}`,
-            method: 'GET',
-            headers: tunnelHeaders,
-            timeout: idleTimeoutMs,
-            agent: tunnelAgent,
-          },
-          res => {
-            resetIdle()
-            collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
-          },
-        )
-        request.on('timeout', () =>
-          fail(
-            new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`),
-            true,
-            idleTimeoutMs,
-          ),
-        )
-        request.on('error', err => fail(err))
-        request.end()
-        unbindAbort = bindAbortSignal(req.signal, err => fail(err))
-      } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)))
-      }
+    }
+    const base = err instanceof Error ? err : new Error(String(err))
+    const code = (base as NodeJS.ErrnoException).code
+    throw new BrokerReleaseHttpError(base.message, {
+      route,
+      timedOut: false,
+      ...(typeof code === 'string' ? { code } : {}),
+      cause: base,
     })
   }
-
-  // 2. 明文 HTTP over HTTP(S) 代理，或直连 HTTP/HTTPS
-  return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
-    let settled = false
-    let receivedResponse = false
-    let request: http.ClientRequest | null = null
-    let unbindAbort = (): void => undefined
-    const timers = createRequestTimers()
-
-    const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
-      if (settled) return
-      settled = true
-      unbindAbort()
-      timers.clear()
-      if (request !== null && !request.destroyed) request.destroy()
-      if (err instanceof ProxyTransportError || err instanceof BrokerReleaseHttpError) {
-        rejectPromise(err)
-        return
-      }
-      const code = (err as NodeJS.ErrnoException).code
-      rejectPromise(
-        new BrokerReleaseHttpError(err.message, {
-          route,
-          timedOut,
-          ...(timedOut ? { timeoutMs: reportedTimeoutMs } : {}),
-          ...(typeof code === 'string' ? { code } : {}),
-          cause: err,
-        }),
-      )
-    }
-
-    const succeed = (result: BrokerReleaseHttpResponse): void => {
-      if (settled) return
-      settled = true
-      unbindAbort()
-      timers.clear()
-      resolvePromise(result)
-    }
-
-    const usingExplicitHttpProxy = proxyUrl !== undefined && !isHttps
-    const connectOrFirstByteTimeout =
-      usingExplicitHttpProxy && connectTimeoutOverrideMs !== undefined
-        ? Math.min(connectTimeoutOverrideMs, idleTimeoutMs)
-        : idleTimeoutMs
-    let requestOptions: http.RequestOptions & {
-      autoSelectFamily?: boolean
-      autoSelectFamilyAttemptTimeout?: number
-    }
-    let transport: typeof http | typeof https
-    if (usingExplicitHttpProxy) {
-      const proxy = new URL(proxyUrl)
-      transport = proxy.protocol === 'https:' ? https : http
-      const proxyPort =
-        proxy.port !== '' ? Number(proxy.port) : proxy.protocol === 'https:' ? 443 : 80
-      const proxyHeaders: Record<string, string> = { ...headers, Host: parsed.host }
-      if (proxy.username !== '' || proxy.password !== '') {
-        const auth = Buffer.from(
-          `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
-        ).toString('base64')
-        proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`
-      }
-      requestOptions = {
-        hostname: proxy.hostname,
-        port: proxyPort,
-        path: parsed.toString(),
-        method: 'GET',
-        headers: proxyHeaders,
-        timeout: connectOrFirstByteTimeout,
-        autoSelectFamily: true,
-        autoSelectFamilyAttemptTimeout: 300,
-      }
-    } else {
-      transport = isHttps ? https : http
-      requestOptions = {
-        hostname: parsed.hostname,
-        port: targetPort,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: 'GET',
-        headers,
-        timeout: idleTimeoutMs,
-        autoSelectFamily: true,
-        autoSelectFamilyAttemptTimeout: 300,
-      }
-    }
-
-    const totalTimeoutError = (): Error =>
-      usingExplicitHttpProxy && !receivedResponse
-        ? new ProxyTransportError(`proxy HTTP request timed out after ${connectOrFirstByteTimeout}ms`)
-        : new Error(`HTTP request timed out after ${totalTimeoutMs}ms`)
-
-    const idleTimeoutError = (): Error =>
-      usingExplicitHttpProxy && !receivedResponse
-        ? new ProxyTransportError(`proxy HTTP request timed out after ${connectOrFirstByteTimeout}ms`)
-        : new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`)
-
-    const resetIdle = (): void => {
-      if (!settled) {
-        timers.resetIdle(idleTimeoutMs, () => fail(idleTimeoutError(), true, idleTimeoutMs))
-      }
-    }
-
-    timers.armTotal(totalTimeoutMs, () => fail(totalTimeoutError(), true, totalTimeoutMs))
-    timers.resetIdle(connectOrFirstByteTimeout, () =>
-      fail(idleTimeoutError(), true, connectOrFirstByteTimeout),
-    )
-
-    request = transport.request(requestOptions, res => {
-      receivedResponse = true
-      resetIdle()
-      collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
-    })
-    request.on('timeout', () => fail(idleTimeoutError(), true, idleTimeoutMs))
-    request.on('error', err => {
-      fail(
-        usingExplicitHttpProxy && !(err instanceof ProxyTransportError)
-          ? new ProxyTransportError(`proxy HTTP error: ${err.message}`)
-          : err,
-      )
-    })
-    request.end()
-    unbindAbort = bindAbortSignal(req.signal, err => fail(err))
-  })
 }
 
 export function stripAuthHeaders(headers: Record<string, string>): Record<string, string> {
-  const next: Record<string, string> = {}
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === 'authorization') continue
-    next[k] = v
-  }
-  return next
+  return stripSensitiveRedirectHeaders(headers)
 }
 
 function isRetryableError(error: unknown): boolean {
@@ -589,13 +276,15 @@ async function fetchBrokerReleaseHttpOnce(
       if (redirects >= MAX_REDIRECTS) {
         throw new Error(`too many redirects while fetching ${req.url}`)
       }
-      const prevOrigin = new URL(currentUrl).origin
-      const nextUrl = new URL(location, currentUrl).toString()
-      const nextOrigin = new URL(nextUrl).origin
-      if (nextOrigin !== prevOrigin) {
+      const prevUrl = new URL(currentUrl)
+      const nextUrl = new URL(location, currentUrl)
+      if (prevUrl.protocol === 'https:' && nextUrl.protocol === 'http:') {
+        throw new Error('refused HTTPS to HTTP redirect downgrade')
+      }
+      if (nextUrl.origin !== prevUrl.origin) {
         currentHeaders = stripAuthHeaders(currentHeaders)
       }
-      currentUrl = nextUrl
+      currentUrl = nextUrl.toString()
       continue
     }
     return response
@@ -605,7 +294,7 @@ async function fetchBrokerReleaseHttpOnce(
 
 /**
  * 执行 GET 请求，支持 HTTP/HTTPS/SOCKS5 代理、系统代理回退、显式代理不通时降级直连、
- * 可选短退避重试以及最多 5 次重定向；跨 origin 重定向自动剥离 Authorization 头。
+ * 可选短退避重试以及最多 5 次重定向；跨 origin 重定向自动剥离敏感头。
  */
 export async function fetchBrokerReleaseHttp(
   req: BrokerReleaseHttpRequest,

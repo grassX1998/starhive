@@ -1,9 +1,6 @@
 import { createHash, createSign } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import http from 'node:http'
-import https from 'node:https'
 import { join } from 'node:path'
-import { connect as tlsConnect } from 'node:tls'
 
 import {
   isHighPriorityTaskConfirmation,
@@ -13,12 +10,12 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import {
-  connectViaProxy,
   formatProxyLabelForDisplay,
   isNoProxyMatch,
   isSupportedProxyProtocol,
   readEnvValue,
 } from '../shared/httpProxy.js'
+import { sendOutboundHttp } from '../shared/outboundHttp.js'
 
 /** FCM Service Account 凭据固定路径（严格隔离于 `<root>/state/` 禁区，绝不入库、绝不经文件 API 暴露）。 */
 export const FCM_SERVICE_ACCOUNT_REL_PATH = join('state', 'push', 'fcm-service-account.json')
@@ -234,118 +231,28 @@ export function resolveFcmProxyUrl(
   }
 }
 
-async function postViaProxy(
-  proxyUrl: string,
-  url: string,
-  init: {
-    method: 'POST'
-    headers: Record<string, string>
-    body: string
-    signal?: AbortSignal
-  },
-): Promise<{ ok: boolean; status: number; text(): Promise<string> }> {
-  if (init.signal?.aborted) {
-    throw init.signal.reason instanceof Error ? init.signal.reason : new Error('aborted')
-  }
-  const parsed = new URL(url)
-  const isHttps = parsed.protocol === 'https:'
-  const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
-  const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, DEFAULT_HTTP_TIMEOUT_MS)
-  if (init.signal?.aborted) {
-    rawSocket.destroy()
-    throw init.signal.reason instanceof Error ? init.signal.reason : new Error('aborted')
-  }
-  const transportSocket = isHttps
-    ? tlsConnect({ socket: rawSocket, servername: parsed.hostname })
-    : rawSocket
-  const bodyBuf = Buffer.from(init.body, 'utf8')
-  const headers: Record<string, string> = {
-    ...init.headers,
-    'Content-Length': String(bodyBuf.byteLength),
-  }
-  const mod = isHttps ? https : http
-
-  return new Promise((resolvePromise, rejectPromise) => {
-    let settled = false
-    let cleanupAbort = (): void => undefined
-    const destroySockets = (): void => {
-      if (!transportSocket.destroyed) transportSocket.destroy()
-      if (transportSocket !== rawSocket && !rawSocket.destroyed) rawSocket.destroy()
-    }
-    const fail = (err: Error): void => {
-      if (settled) return
-      settled = true
-      cleanupAbort()
-      destroySockets()
-      rejectPromise(err)
-    }
-    const succeed = (status: number, textBody: string): void => {
-      if (settled) return
-      settled = true
-      cleanupAbort()
-      destroySockets()
-      resolvePromise({
-        ok: status >= 200 && status < 300,
-        status,
-        text: async () => textBody,
-      })
-    }
-
-    const req = mod.request(
-      {
-        hostname: parsed.hostname,
-        port: targetPort,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: init.method,
-        headers,
-        createConnection: () => transportSocket,
-        agent: false,
-      },
-      res => {
-        const chunks: Buffer[] = []
-        let total = 0
-        res.on('data', (chunk: Buffer) => {
-          if (settled) return
-          total += chunk.byteLength
-          if (total > 256 * 1024) {
-            fail(new Error('fcm_response_too_large'))
-            return
-          }
-          chunks.push(chunk)
-        })
-        res.on('end', () => succeed(res.statusCode ?? 0, Buffer.concat(chunks).toString('utf8')))
-        res.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-      },
-    )
-    req.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-    transportSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-    if (transportSocket !== rawSocket) {
-      rawSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
-    }
-    if (init.signal !== undefined) {
-      const onAbort = (): void => {
-        const err =
-          init.signal?.reason instanceof Error ? init.signal.reason : new Error('aborted')
-        req.destroy(err)
-        fail(err)
-      }
-      cleanupAbort = () => init.signal?.removeEventListener('abort', onAbort)
-      init.signal.addEventListener('abort', onAbort, { once: true })
-    }
-    req.write(bodyBuf)
-    req.end()
-  })
-}
-
 function createDefaultFcmFetch(
   proxyEnv: Readonly<Record<string, string | undefined>> | undefined,
 ): FcmFetchLike {
   return async (url, init) => {
     const proxyUrl = resolveFcmProxyUrl(url, proxyEnv)
-    if (proxyUrl !== undefined) {
-      return postViaProxy(proxyUrl, url, init)
+    const res = await sendOutboundHttp({
+      method: init.method,
+      url,
+      headers: init.headers,
+      body: init.body,
+      ...(proxyUrl !== undefined ? { proxyUrl } : {}),
+      timeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+      redirect: 'error',
+      responseMode: 'full',
+      maxBytes: 256 * 1024,
+      ...(init.signal !== undefined ? { signal: init.signal } : {}),
+    })
+    return {
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      text: async () => res.body.toString('utf8'),
     }
-    return fetch(url, init)
   }
 }
 

@@ -1,5 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
-import type { AddressInfo, Socket } from 'node:net'
+import net, { type AddressInfo, type Socket } from 'node:net'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -234,5 +234,134 @@ describe('scm/httpClient security and stability (P1-25)', () => {
 
     await new Promise(resolve => setTimeout(resolve, 40))
     expect(peerEnded).toBe(true)
+  })
+
+  it('supports SOCKS5(h) proxy with authentication and immediate AbortSignal cancellation', async () => {
+    const target = await startHttpServer((req, res) => {
+      if (req.url === '/slow') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.write('{"partial":')
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, via: 'socks5h' }))
+    })
+    closers.push(target.close)
+
+    const socksTargets: string[] = []
+    const socksSockets = new Set<Socket>()
+    const socksServer = net.createServer(client => {
+      socksSockets.add(client)
+      let stage: 'greeting' | 'auth' | 'req' | 'tunnel' = 'greeting'
+      let buf: Buffer = Buffer.alloc(0)
+      let upstream: Socket | null = null
+      const onData = (chunk: Buffer): void => {
+        if (stage === 'tunnel') return
+        buf = buf.byteLength === 0 ? chunk : Buffer.concat([buf, chunk])
+        while (true) {
+          if (stage === 'greeting') {
+            if (buf.byteLength < 2) return
+            const n = buf[1] ?? 0
+            if (buf.byteLength < 2 + n) return
+            buf = buf.subarray(2 + n)
+            stage = 'auth'
+            client.write(Buffer.from([0x05, 0x02]))
+            continue
+          }
+          if (stage === 'auth') {
+            if (buf.byteLength < 2) return
+            const uLen = buf[1] ?? 0
+            if (buf.byteLength < 3 + uLen) return
+            const pLen = buf[2 + uLen] ?? 0
+            if (buf.byteLength < 3 + uLen + pLen) return
+            const u = buf.subarray(2, 2 + uLen).toString('utf8')
+            const p = buf.subarray(3 + uLen, 3 + uLen + pLen).toString('utf8')
+            buf = buf.subarray(3 + uLen + pLen)
+            if (u === 'scm' && p === 'pass123') {
+              stage = 'req'
+              client.write(Buffer.from([0x01, 0x00]))
+            } else {
+              client.end(Buffer.from([0x01, 0x01]))
+              return
+            }
+            continue
+          }
+          if (stage === 'req') {
+            if (buf.byteLength < 5) return
+            const atyp = buf[3]!
+            let host = ''
+            let portOffset = 0
+            if (atyp === 0x01) {
+              if (buf.byteLength < 10) return
+              host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`
+              portOffset = 8
+            } else if (atyp === 0x03) {
+              const len = buf[4]!
+              if (buf.byteLength < 5 + len + 2) return
+              host = buf.subarray(5, 5 + len).toString('utf8')
+              portOffset = 5 + len
+            } else {
+              client.end(Buffer.from([0x05, 0x08, 0, 1, 0, 0, 0, 0, 0, 0]))
+              return
+            }
+            const port = buf.readUInt16BE(portOffset)
+            const rest = buf.subarray(portOffset + 2)
+            buf = Buffer.alloc(0)
+            stage = 'tunnel'
+            socksTargets.push(`${host}:${port}`)
+            client.off('data', onData)
+            upstream = net.connect(port, host === 'localhost' ? '127.0.0.1' : host, () => {
+              client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]))
+              if (rest.byteLength > 0) upstream?.write(rest)
+              client.pipe(upstream!)
+              upstream!.pipe(client)
+            })
+            upstream.on('error', () => client.destroy())
+            return
+          }
+        }
+      }
+      client.on('data', onData)
+      client.on('close', () => {
+        socksSockets.delete(client)
+        upstream?.destroy()
+      })
+      client.on('error', () => upstream?.destroy())
+    })
+    await new Promise<void>(r => socksServer.listen(0, '127.0.0.1', () => r()))
+    const socksPort = (socksServer.address() as AddressInfo).port
+    closers.push(
+      () =>
+        new Promise<void>(r => {
+          for (const s of socksSockets) s.destroy()
+          socksServer.close(() => r())
+        }),
+    )
+
+    const res = await scmHttpRequest({
+      method: 'GET',
+      url: `http://localhost:${target.port}/ok`,
+      proxyMode: 'proxy',
+      proxyEnv: { ALL_PROXY: `socks5h://scm:pass123@127.0.0.1:${socksPort}` },
+      timeoutMs: 3_000,
+    })
+    expect(res.status).toBe(200)
+    expect(res.json).toEqual({ ok: true, via: 'socks5h' })
+    expect(socksTargets).toContain(`localhost:${target.port}`)
+
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(new Error('scm-abort-test')), 50)
+    const started = Date.now()
+    await expect(
+      scmHttpRequest({
+        method: 'GET',
+        url: `http://localhost:${target.port}/slow`,
+        proxyMode: 'proxy',
+        proxyEnv: { ALL_PROXY: `socks5h://scm:pass123@127.0.0.1:${socksPort}` },
+        timeoutMs: 5_000,
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow(/scm-abort-test/)
+    expect(Date.now() - started).toBeLessThan(1_000)
   })
 })
