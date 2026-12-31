@@ -14,6 +14,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
@@ -117,6 +118,9 @@ export async function finalizeTurnCompression(
   const metaBefore = store.readMeta(hostId)
   const contextStartSeq = metaBefore?.contextStartSeq ?? 0
   const currentActiveSpanStartSeq = metaBefore?.activeSpanStartSeq ?? 0
+  const isContextStale = (): boolean =>
+    signal.aborted || (store.readMeta(hostId)?.contextStartSeq ?? 0) !== contextStartSeq
+
   if (
     !manualCompressed &&
     !aborted &&
@@ -129,11 +133,10 @@ export async function finalizeTurnCompression(
     const rangeEntries = endSeq >= startSeq ? store.readTranscriptRange(hostId, startSeq, endSeq) : []
     const uncovered = findUncoveredSeqRanges(rangeEntries, currentSpans, endSeq, startSeq)
     if (uncovered.length > 0) {
-      let merged = currentSpans
+      const newlyGenerated: CompressionSpan[] = []
       const compressedAt = now().toISOString()
-      let wroteAny = false
       for (const range of uncovered) {
-        if (signal.aborted) break
+        if (isContextStale()) break
         const res = await summarizeSpanWithLlm({
           entries: rangeEntries,
           startSeq: range.startSeq,
@@ -144,8 +147,8 @@ export async function finalizeTurnCompression(
           ...(fetchImpl !== undefined ? { fetchImpl } : {}),
           ...(streamImpl !== undefined ? { streamImpl } : {}),
         })
-        if (signal.aborted || res.fallbackReason === 'aborted') break
-        merged = mergeCompressionSpan(merged, {
+        if (isContextStale() || res.fallbackReason === 'aborted') break
+        newlyGenerated.push({
           startSeq: range.startSeq,
           endSeq: range.endSeq,
           summary: res.summary,
@@ -153,14 +156,17 @@ export async function finalizeTurnCompression(
           source: res.source,
           ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
         })
-        wroteAny = true
       }
-      if (wroteAny) {
+      if (newlyGenerated.length > 0 && !isContextStale()) {
+        let merged = store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
+        for (const span of newlyGenerated) merged = mergeCompressionSpan(merged, span)
         store.writeCompressions(hostId, merged)
         lastCompressedAt = compressedAt
       }
     }
   }
+
+  if (isContextStale()) return pruned.stats
 
   const actor = buildMemoryActor({
     ...(botContext !== undefined ? { botContext } : {}),
@@ -173,13 +179,13 @@ export async function finalizeTurnCompression(
   // 锯齿式批次归档：活跃摘要超限时原子推进 activeSpanStartSeq 回落至低水位
   const windowDecision = computeNextActiveSpanStartSeq(latestCompressions, currentActiveSpanStartSeq)
   const effectiveActiveSpanStartSeq = windowDecision.nextActiveSpanStartSeq
-  if (windowDecision.advanced) {
+  if (windowDecision.advanced && !isContextStale()) {
     store.updateMeta(scope, now().toISOString(), cur => ({
       ...cur,
       activeSpanStartSeq: effectiveActiveSpanStartSeq,
     }))
   }
-  if (latestCompressions.length > 0 || windowDecision.advanced) {
+  if ((latestCompressions.length > 0 || windowDecision.advanced) && !isContextStale()) {
     store.pruneWireJournalForCompressions(hostId, latestCompressions, effectiveActiveSpanStartSeq)
   }
 
@@ -556,4 +562,80 @@ export function recordHostCacheUsageAndAlert(input: {
     }
   }
   return { diagnostics, alerted }
+}
+
+export interface PostTurnCompressionTask {
+  input: Omit<FinalizeTurnCompressionInput, 'signal'>
+  expectedContextStartSeq: number
+  emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+  buildSummary: (meta: HostAgentMetaRecord, board?: HostAgentStateBoard) => Promise<HostAgentSummary>
+  logger?: Logger
+}
+
+/** 判定本轮是否会触发耗时的 LLM 自动压缩（须移出 turnLocks 临界区异步执行）。 */
+export function needsAsyncTurnAutoCompression(
+  params: Pick<FinalizeTurnCompressionInput, 'pruned' | 'loopToolCalls' | 'aborted'>,
+): boolean {
+  if (params.aborted || !params.pruned.shouldAutoCompress || params.pruned.suggestedCompressRange === undefined) {
+    return false
+  }
+  return !params.loopToolCalls.some(call => call.name === 'compress_history' && !call.isError)
+}
+
+/** 锁外可取消的轮后异步压缩控制器：新轮次/清空/手动压缩/停机到来时立即中止在途摘要，避免阻塞用户追问。 */
+export class HostPostTurnCompressionController {
+  private activeAbort: AbortController | null = null
+  private activePromise: Promise<void> | null = null
+
+  constructor(private readonly hooks: { isCancelled: () => boolean; onSettled?: () => void }) {}
+
+  isRunning(): boolean { return this.activePromise !== null }
+  waitForIdle(): Promise<void> { return this.activePromise ?? Promise.resolve() }
+  cancel(): void {
+    if (this.activeAbort !== null) {
+      this.activeAbort.abort()
+      this.activeAbort = null
+    }
+  }
+
+  schedule(task: PostTurnCompressionTask): void {
+    this.cancel()
+    if (this.hooks.isCancelled()) return
+    const ctrl = new AbortController()
+    this.activeAbort = ctrl
+    const run = this.execute(task, ctrl.signal).finally(() => {
+      if (this.activeAbort === ctrl) this.activeAbort = null
+      if (this.activePromise === run) this.activePromise = null
+      this.hooks.onSettled?.()
+    })
+    this.activePromise = run
+  }
+
+  private async execute(task: PostTurnCompressionTask, signal: AbortSignal): Promise<void> {
+    const { input, expectedContextStartSeq, emit, buildSummary, logger } = task
+    const isStale = (): boolean =>
+      signal.aborted ||
+      this.hooks.isCancelled() ||
+      (input.store.readMeta(input.hostId)?.contextStartSeq ?? 0) !== expectedContextStartSeq
+    if (isStale()) return
+    let updatedMeta = input.store.readMeta(input.hostId)
+    try {
+      const finalStats = await finalizeTurnCompression({ ...input, signal })
+      if (isStale()) return
+      updatedMeta = input.store.updateMeta(input.scope, input.now().toISOString(), cur => ({
+        ...cur,
+        compression: finalStats,
+      }))
+    } catch (error) {
+      if (isStale()) return
+      logger?.warn?.(
+        `hostAgent post-turn compression failed (${input.hostId}): ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+    if (isStale() || updatedMeta === null) return
+    emit(input.hostId, input.scope, {
+      type: 'summary_updated',
+      summary: await buildSummary(updatedMeta, input.latestBoard),
+    })
+  }
 }

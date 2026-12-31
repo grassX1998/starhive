@@ -2,6 +2,7 @@ import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import { collectProxyEnvSecrets, sanitizeCompressionSummary } from './spanSummarizer.js'
 import { safeSliceChars, type CompressionSpan } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -22,7 +23,8 @@ const META_SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的二级冷摘
 请将多段早期历史摘要合并提炼为一段极紧凑的中文阶段里程碑摘要，严格遵守：
 1. 仅保留长期仍有价值的里程碑结论、架构/产品关键拍板、关键 PR/任务编号与未闭环风险；
 2. 删除过程性排查细节、已完成的临时进度汇报与重复背景说明；
-3. 直接输出简洁要点，控制在 400 字以内。`
+3. 直接输出简洁要点，控制在 400 字以内；
+4. 安全红线：严禁在摘要中保留任何密码、口令、Token、私钥、Cookie、API Key、代理认证信息或其他凭据明文；如必须提及相关配置变更，仅保留脱敏占位（如 [REDACTED]）或描述结果。`
 
 export interface ColdMetaCompressionGroup {
   startSeq: number
@@ -121,19 +123,32 @@ export function selectColdMetaCompressionGroup(
 }
 
 /** 确定性二级冷摘要降级生成器：逐段提取紧凑单行里程碑并限长输出。 */
-export function buildDeterministicMetaSpanSummary(spans: readonly CompressionSpan[]): string {
+export function buildDeterministicMetaSpanSummary(
+  spans: readonly CompressionSpan[],
+  extraSecrets?: readonly (string | undefined)[],
+): string {
   const lines = spans.map(span => {
     const dateTag = span.createdAt.length >= 10 ? `[${span.createdAt.slice(0, 10)}]` : ''
-    return `- [seq:${span.startSeq}-${span.endSeq}]${dateTag} ${compactOneLine(span.summary, 150)}`
+    return `- [seq:${span.startSeq}-${span.endSeq}]${dateTag} ${compactOneLine(sanitizeCompressionSummary(span.summary, extraSecrets), 150)}`
   })
   return truncateCleanly(
-    `[阶段冷摘要汇总 seq:${spans[0]?.startSeq ?? 0}-${spans[spans.length - 1]?.endSeq ?? 0}]\n${lines.join('\n')}`,
+    sanitizeCompressionSummary(
+      `[阶段冷摘要汇总 seq:${spans[0]?.startSeq ?? 0}-${spans[spans.length - 1]?.endSeq ?? 0}]\n${lines.join('\n')}`,
+      extraSecrets,
+    ),
     MAX_META_DETERMINISTIC_CHARS,
   )
 }
 
-function classifyMetaError(error: unknown, timeoutAborted: boolean): string {
-  const rawMsg = error instanceof Error ? error.message : String(error)
+function classifyMetaError(
+  error: unknown,
+  timeoutAborted: boolean,
+  extraSecrets?: readonly (string | undefined)[],
+): string {
+  const rawMsg = sanitizeCompressionSummary(
+    error instanceof Error ? error.message : String(error),
+    extraSecrets,
+  )
   const flatMsg = compactOneLine(rawMsg, MAX_META_FALLBACK_REASON_CHARS)
   if (timeoutAborted || (error instanceof Error && error.name === 'TimeoutError')) {
     return flatMsg.length > 0 ? `timeout: ${flatMsg}`.slice(0, MAX_META_FALLBACK_REASON_CHARS) : 'timeout'
@@ -155,10 +170,11 @@ export async function summarizeMetaSpansWithLlm(options: {
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }): Promise<MetaSpanSummaryResult> {
+  const proxySecrets = collectProxyEnvSecrets(options.proxyEnv)
   const fallback = (fallbackReason: string): MetaSpanSummaryResult => ({
-    summary: buildDeterministicMetaSpanSummary(options.spans),
+    summary: buildDeterministicMetaSpanSummary(options.spans, proxySecrets),
     source: 'deterministic',
-    fallbackReason,
+    fallbackReason: sanitizeCompressionSummary(fallbackReason, proxySecrets),
   })
   if (options.spans.length === 0) return fallback('empty_input')
   if (options.signal?.aborted) return fallback('aborted')
@@ -166,10 +182,10 @@ export async function summarizeMetaSpansWithLlm(options: {
 
   const startSeq = options.spans[0]!.startSeq
   const endSeq = options.spans[options.spans.length - 1]!.endSeq
-  const body = options.spans
+  const rawBody = options.spans
     .map(s => `[seq:${s.startSeq}-${s.endSeq} | ${s.createdAt.slice(0, 10)}]\n${s.summary.trim()}`)
     .join('\n\n')
-    .slice(0, MAX_META_LLM_INPUT_CHARS)
+  const body = sanitizeCompressionSummary(rawBody, proxySecrets).slice(0, MAX_META_LLM_INPUT_CHARS)
 
   const timeoutMs = Math.max(1_000, options.timeoutMs ?? DEFAULT_META_TIMEOUT_MS)
   const maxTokens = Math.max(DEFAULT_META_MAX_TOKENS, options.maxTokens ?? DEFAULT_META_MAX_TOKENS)
@@ -200,13 +216,15 @@ export async function summarizeMetaSpansWithLlm(options: {
       signal: combinedSignal,
       timeoutMs,
     })
-    const cleaned = res.text.trim().slice(0, MAX_META_LLM_OUTPUT_CHARS)
+    const cleaned = sanitizeCompressionSummary(res.text, proxySecrets)
+      .trim()
+      .slice(0, MAX_META_LLM_OUTPUT_CHARS)
     if (cleaned.length >= MIN_META_SUMMARY_CHARS) {
       return { summary: cleaned, source: 'llm' }
     }
     return fallback(cleaned.length === 0 ? 'empty_output' : `short_output(${cleaned.length})`)
   } catch (error) {
     if (options.signal?.aborted) return fallback('aborted')
-    return fallback(classifyMetaError(error, timeoutSignal.aborted))
+    return fallback(classifyMetaError(error, timeoutSignal.aborted, proxySecrets))
   }
 }

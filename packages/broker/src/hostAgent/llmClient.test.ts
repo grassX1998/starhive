@@ -555,12 +555,12 @@ describe('streamHostLlm', () => {
       role: 'user',
       content: [
         { type: 'tool_result', tool_use_id: 't1', content: 'ok' },
-        { type: 'text', text: '插话' },
+        { type: 'text', text: '插话', cache_control: { type: 'ephemeral' } },
       ],
     })
   })
 
-  it('adds Anthropic ephemeral cache_control breakpoint on penultimate message for multi-turn history only', async () => {
+  it('places Anthropic 4th ephemeral cache_control breakpoint on last message (including tool_result) for multi-turn history only', async () => {
     const captured: Array<{ messages: Array<{ role: string; content: unknown }> }> = []
     const mockFetch: typeof fetch = async (_url, init) => {
       captured.push(JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: unknown }> })
@@ -586,7 +586,7 @@ describe('streamHostLlm', () => {
     )
     expect(captured[0]!.messages).toEqual([{ role: 'user', content: '单轮摘要' }])
 
-    // 2. 多轮历史：倒数第二条（稳定历史末尾）自动打 cache_control 断点，最后一条（动态 live tail）不打
+    // 2. 多轮历史：第 4 断点落于末条消息（out[out.length - 1]），确保本轮动态输入/工具结果跨步命中缓存
     await streamHostLlm(
       route,
       {
@@ -602,14 +602,14 @@ describe('streamHostLlm', () => {
     )
     expect(captured[1]!.messages).toEqual([
       { role: 'user', content: '历史问题' },
+      { role: 'assistant', content: [{ type: 'text', text: '历史回复' }] },
       {
-        role: 'assistant',
-        content: [{ type: 'text', text: '历史回复', cache_control: { type: 'ephemeral' } }],
+        role: 'user',
+        content: [{ type: 'text', text: '本轮动态状态板与新提问', cache_control: { type: 'ephemeral' } }],
       },
-      { role: 'user', content: '本轮动态状态板与新提问' },
     ])
 
-    // 3. 含压缩段标记（cacheBreakpoint: true）：在压缩段末尾与倒数第二条分别放置 cache_control 断点
+    // 3. 含压缩段标记 + 末条为 user_tool_results：在压缩段末尾与末条 tool_result 最后一 block 分别落断点
     await streamHostLlm(
       route,
       {
@@ -618,8 +618,14 @@ describe('streamHostLlm', () => {
           { role: 'user', content: '[历史阶段折叠 seq:1-10] 阶段一摘要' },
           { role: 'assistant', text: '已记录阶段一摘要', toolCalls: [], cacheBreakpoint: true },
           { role: 'user', content: '活跃窗口提问' },
-          { role: 'assistant', text: '活跃窗口回复', toolCalls: [] },
-          { role: 'user', content: '本轮动态状态板与新提问' },
+          { role: 'assistant', text: '', toolCalls: [{ callId: 'c1', name: 'list_tasks', input: {}, rawInputJson: '{}' }] },
+          {
+            role: 'user_tool_results',
+            results: [
+              { callId: 'c1', name: 'list_tasks', content: 'result-1' },
+              { callId: 'c2', name: 'get_task_detail', content: 'result-2' },
+            ],
+          },
         ],
         tools: [],
       },
@@ -634,10 +640,71 @@ describe('streamHostLlm', () => {
       { role: 'user', content: '活跃窗口提问' },
       {
         role: 'assistant',
-        content: [{ type: 'text', text: '活跃窗口回复', cache_control: { type: 'ephemeral' } }],
+        content: [{ type: 'tool_use', id: 'c1', name: 'list_tasks', input: {} }],
       },
-      { role: 'user', content: '本轮动态状态板与新提问' },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'c1', content: 'result-1' },
+          { type: 'tool_result', tool_use_id: 'c2', content: 'result-2', cache_control: { type: 'ephemeral' } },
+        ],
+      },
     ])
+  })
+
+  it('preserves message_start usage when Anthropic message_delta reports zero input_tokens and supports toolChoiceNone on both protocols', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+    const tools = [{ name: 'list_tasks', description: 'list', inputSchema: { type: 'object' } }]
+    const anthropicRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/main',
+      protocol: 'anthropic-messages',
+      endpointUrl: 'https://magpie.example/v1/messages',
+      apiKey: 'sk-ant-key',
+    }
+    const antRes = await streamHostLlm(
+      anthropicRoute,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: '总结' }], tools, toolChoiceNone: true },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return sseResponse([
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1500,"cache_read_input_tokens":900,"cache_creation_input_tokens":120}}}\n\n',
+          'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"总结正文"}}\n\n',
+          'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":0,"output_tokens":55,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}\n\n',
+        ])
+      },
+    )
+    expect(capturedBodies[0]?.tool_choice).toEqual({ type: 'none' })
+    expect((capturedBodies[0]?.tools as unknown[]).length).toBe(1)
+    expect(antRes.usage).toEqual({
+      inputTokens: 1500,
+      outputTokens: 55,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 120,
+    })
+
+    const openaiRoute: ResolvedHostLlmRoute = {
+      providerId: 'magpie',
+      providerName: 'magpie',
+      model: 'group/fast',
+      protocol: 'openai-chat',
+      endpointUrl: 'https://magpie.example/v1/chat/completions',
+      apiKey: 'sk-oai-key',
+    }
+    await streamHostLlm(
+      openaiRoute,
+      { systemPrefix: 'SYS', messages: [{ role: 'user', content: '总结' }], tools, toolChoiceNone: true },
+      async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return sseResponse([
+          'data: {"choices":[{"delta":{"content":"总结"},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      },
+    )
+    expect(capturedBodies[1]?.tool_choice).toBe('none')
+    expect((capturedBodies[1]?.tools as unknown[]).length).toBe(1)
   })
 
   it.each([

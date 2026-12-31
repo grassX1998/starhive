@@ -213,7 +213,7 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
     expect(Buffer.byteLength(delta.text, 'utf8')).toBeLessThan(400)
   })
 
-  it('never mutates prior user messages when consecutive user turns occur', () => {
+  it('never mutates prior user messages and keeps user_tool_results -> user wire-exact without fake interruption message', () => {
     const u1: LlmMessage = { role: 'user', content: '第一轮消息' }
     const u2: LlmMessage = { role: 'user', content: '第二轮消息' }
     const out = ensureAlternatingMessagesImmutable([u1, u2])
@@ -221,6 +221,72 @@ describe('HostAgent immutable prefix, Layer 0 static topology & state delta', ()
     expect(out[0]).toEqual(u1)
     expect(out[1]).toEqual({ role: 'assistant', text: '（上一轮未生成回复）', toolCalls: [] })
     expect(out[2]).toEqual(u2)
+
+    // Steer / 强制收尾：user_tool_results 后紧跟 user 合法透传，绝不插入虚假「（上一轮中断）」
+    const steerSeq: LlmMessage[] = [
+      { role: 'user', content: '查状态' },
+      { role: 'assistant', text: '', toolCalls: [{ callId: 'c1', name: 'list_tasks', input: {}, rawInputJson: '{}' }] },
+      { role: 'user_tool_results', results: [{ callId: 'c1', name: 'list_tasks', content: '[]' }] },
+      { role: 'user', content: '顺便看下 PR' },
+      { role: 'assistant', text: '已合并处理。', toolCalls: [] },
+    ]
+    const preserved = ensureAlternatingMessagesImmutable(steerSeq)
+    expect(preserved).toEqual(steerSeq)
+    expect(JSON.stringify(preserved)).not.toContain('上一轮中断')
+  })
+
+  it('preserves executed tool trajectory on mid-turn error instead of overwriting with empty wireTurn', async () => {
+    const brokerRoot = makeTempDir('starhive-error-tool-preserve-')
+    const capturedReqs: LlmMessage[][] = []
+    let callIdx = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot,
+      getChat: () => null,
+      listManagedProjects: () => ['/repo/alpha'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      idleCompression: { enabled: false },
+      turnRetry: { retryDelaysMs: [] },
+      logger: silentLogger,
+      streamImpl: async (_route, req) => {
+        capturedReqs.push(structuredClone(req.messages))
+        callIdx += 1
+        if (callIdx === 1) {
+          return {
+            text: '先查一下状态快照。',
+            toolCalls: [{ callId: 'c-snap', name: 'get_state_snapshot', input: { section: 'overview' }, rawInputJson: '{"section":"overview"}' }],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 200, outputTokens: 30 },
+          }
+        }
+        if (callIdx === 2) {
+          throw new Error('simulated step-2 upstream failure')
+        }
+        return {
+          text: '看到上一轮已执行 get_state_snapshot，不再重复。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 300, outputTokens: 30 },
+        }
+      },
+    })
+
+    try {
+      const failedTurn = await manager.sendUserMessageAndWait({ kind: 'device' }, '执行一次巡检')
+      expect(failedTurn.ok).toBe(false)
+      // 异常前已执行过工具：不得写入空 extra=[] 的残缺 wireTurn 覆盖 partialEntry
+      expect(manager.store.readWireJournal(DEVICE_HOST_ID)).toEqual([])
+
+      const nextTurn = await manager.sendUserMessageAndWait({ kind: 'device' }, '继续')
+      expect(nextTurn.ok).toBe(true)
+      const nextSerialized = JSON.stringify(capturedReqs[2])
+      expect(nextSerialized).toContain('get_state_snapshot')
+      expect(nextSerialized).toContain('先查一下状态快照')
+    } finally {
+      manager.stop()
+    }
   })
 
   it('guarantees 100% byte-identical wire prefix across 6 mixed turns (tool_use, event, replyTo, error, unchanged) and controlled single reset on compression', async () => {

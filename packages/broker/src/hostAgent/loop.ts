@@ -270,6 +270,7 @@ export async function runHostAgentLoop(
   const invokeLlmStep = async (
     stepTools: readonly LlmToolDefinition[],
     checkDegradation: boolean,
+    toolChoiceNone = false,
   ): Promise<{ aborted: true } | { aborted: false; response: LlmStreamResponse; stepReasoning: string }> => {
     steps += 1
     let stepText = ''
@@ -300,6 +301,7 @@ export async function runHostAgentLoop(
           clientRequestId,
           ...(forceFreshNext ? { forceFreshConnection: true } : {}),
           ...(omitToolCacheNext ? { omitToolCacheControl: true } : {}),
+          ...(toolChoiceNone ? { toolChoiceNone: true } : {}),
           ...(options.logger !== undefined ? { logger: options.logger } : {}),
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
           ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -387,8 +389,8 @@ export async function runHostAgentLoop(
       const contUserMsg: LlmMessage = { role: 'user', content: buildMaxTokensContinuationPrompt() }
       workingMessages.push(contUserMsg)
       newMessages.push(contUserMsg)
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
-      const contInvoked = await invokeLlmStep([], false)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      const contInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (contInvoked.aborted) return true
       recordStepOutput(contInvoked.response, contInvoked.stepReasoning)
       const contAssistant: LlmMessage = { role: 'assistant', text: contInvoked.response.text, toolCalls: [] }
@@ -533,14 +535,14 @@ export async function runHostAgentLoop(
         stopKind = 'loop_broken'
         stopDetail = guardOutcome.breakDetail
       }
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
       break
     }
 
     if (budgetEval !== null && budgetEval.exceeded) {
       budgetExceeded = true
       pendingBudgetDetail = budgetEval.detail
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
       break
     }
 
@@ -550,6 +552,7 @@ export async function runHostAgentLoop(
       fixedTokens,
       hardBudgetTokens,
       protectedTailIdx,
+      newMessages,
     )
   }
 
@@ -605,8 +608,8 @@ export async function runHostAgentLoop(
       }
       workingMessages.push(summaryPromptMsg)
       newMessages.push(summaryPromptMsg)
-      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
-      const finalInvoked = await invokeLlmStep([], false)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx, newMessages)
+      const finalInvoked = await invokeLlmStep(toolSchemas, false, true)
       if (finalInvoked.aborted) return buildResult(true, stopKind, stopDetail)
       recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
       const finalAssistant: LlmMessage = {

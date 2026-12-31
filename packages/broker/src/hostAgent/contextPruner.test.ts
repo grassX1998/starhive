@@ -806,7 +806,8 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(floodPruned.shouldAutoCompress).toBe(true)
     expect(floodPruned.suggestedCompressRange).toBeDefined()
     const floodStr = JSON.stringify(floodPruned.messages)
-    expect(floodStr).toContain('早期对话确定性摘要')
+    // 软水位超限当轮不做内存临时确定性折叠（保住热缓存，消除双重击穿），仅给出建议压缩区间
+    expect(floodStr).not.toContain('早期对话确定性摘要')
     expect(floodStr).toContain('事件响应 #20')
 
     // 4. 实时状态板 archiveDigests 降至 10 条且单条截断 <=140 chars
@@ -1106,7 +1107,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(shortStr).not.toContain('早期对话确定性摘要')
     expect(shortStr).toContain('前置巡检事件一')
 
-    // 2. totalUserTurns = 10 (>8) 含前置 system_event：前置 chunkTurn===0 连同前 2 轮用户对话从 seq:1 连续折叠，尾部 8 轮保留
+    // 2. totalUserTurns = 10 (>8) 含前置 system_event：按低水位滞回一次性批量压回低水位，且当轮不做内存临时折叠以保住热缓存
     const longEntries = buildWithLeadingEvents(10)
     const longLead = buildPrunedLlmMessages({
       systemPrefix: 'SYS',
@@ -1119,11 +1120,30 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       memoryBytes: 0,
     })
     expect(longLead.shouldAutoCompress).toBe(true)
-    expect(longLead.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 6 })
+    expect(longLead.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 18 })
     const longStr = JSON.stringify(longLead.messages)
-    expect(longStr).toContain('早期对话确定性摘要 seq:1-6')
-    expect(longStr).toContain('用户轮次 #3')
+    expect(longStr).not.toContain('早期对话确定性摘要')
+    expect(longStr).toContain('用户轮次 #1')
     expect(longStr).toContain('用户轮次 #10')
+
+    // 2b. 滞回低水位验证：单次建议区间一次性压回 softBudget * 0.6，避免仅压 1-2 轮微碎片抖动
+    const hysteresisEntries = buildWithLeadingEvents(10)
+    const hysteresisPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: hysteresisEntries,
+      compressions: [],
+      liveTailMessage: '继续',
+      softBudgetTokens: 8_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(hysteresisPruned.shouldAutoCompress).toBe(true)
+    // 10 轮总计约 9.8k tokens，softBudget=8k -> 低水位目标 4.8k，需一次性卸掉 >=5k（多轮批次而非仅 2 轮）
+    expect(hysteresisPruned.suggestedCompressRange!.startSeq).toBe(1)
+    expect(hysteresisPruned.suggestedCompressRange!.endSeq).toBeGreaterThanOrEqual(12)
+    expect(hysteresisPruned.suggestedCompressRange!.endSeq).toBeLessThanOrEqual(18)
+    expect(JSON.stringify(hysteresisPruned.messages)).not.toContain('早期对话确定性摘要')
 
     // 3. skipEphemeralPrune: true 跳过内存临时折叠与硬水位裁剪，如实反映未持久压缩窗口的真实 Token 体积
     const hardCapped = buildPrunedLlmMessages({

@@ -447,7 +447,8 @@ export function resolveNextWireEpoch(
 /**
  * 确保消息序列严格满足 Anthropic/OpenAI 角色交替约束，且**绝不回溯改写任何已发消息**：
  * - 遇相邻 `user` 消息时，在中间插入固定合成占位 `assistant` 而非拼接改写前一条 `user`；
- * - 遇 `user_tool_results` 后紧跟 `user` 时，先补一条中断占位 `assistant`；
+ * - 允许 `user_tool_results` 后合法紧跟 `user`（插话 Steer / 强制收尾提示，Anthropic 自动合并为同条 user 块、OpenAI 原生支持 tool -> user），
+ *   不再插入虚假「（上一轮中断）」，确保轮内发送与 wire-journal.jsonl 100% 字节一致；
  * - 遇相邻纯文本 `assistant` 时，插入合成占位 `user` 而非改写前一条 `assistant`。
  */
 export function ensureAlternatingMessagesImmutable(messages: readonly LlmMessage[]): LlmMessage[] {
@@ -457,8 +458,6 @@ export function ensureAlternatingMessagesImmutable(messages: readonly LlmMessage
     if (prev !== undefined) {
       if (prev.role === 'user' && msg.role === 'user') {
         out.push({ role: 'assistant', text: '（上一轮未生成回复）', toolCalls: [] })
-      } else if (prev.role === 'user_tool_results' && msg.role === 'user') {
-        out.push({ role: 'assistant', text: '（上一轮中断）', toolCalls: [] })
       } else if (
         prev.role === 'assistant' &&
         msg.role === 'assistant' &&

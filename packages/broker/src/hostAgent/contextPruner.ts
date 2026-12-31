@@ -46,6 +46,9 @@ export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
 export const MIN_AUTO_COMPRESS_LARGE_TOKENS = 6_000
 export const MIN_AUTO_COMPRESS_SINGLE_CHUNK_TOKENS = 12_000
+export const SOFT_BUDGET_LOW_WATER_RATIO = 0.6
+export const MIN_KEEP_TAIL_USER_TURNS = 2
+export const MIN_KEEP_TAIL_ENTRIES = 4
 export const MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW = 32
 export const KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW = 8
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
@@ -113,125 +116,6 @@ function makeChunk(
   }
 }
 
-function buildFoldedRunChunk(run: readonly RenderedChunk[]): RenderedChunk {
-  const startSeq = run[0]!.startSeq
-  const endSeq = run[run.length - 1]!.endSeq
-  const digestLines = run
-    .slice(-6)
-    .map(chunk => {
-      const first = chunk.messages[0]
-      const raw =
-        first?.role === 'user' ? first.content : first?.role === 'assistant' ? first.text : ''
-      return raw.replace(/[\r\n]+/g, ' ').slice(0, 90)
-    })
-    .filter(s => s.length > 0)
-  return makeChunk(
-    startSeq,
-    endSeq,
-    [
-      {
-        role: 'user',
-        content: `[早期对话确定性摘要 seq:${startSeq}-${endSeq}，共 ${run.length} 条] ${digestLines.join(' | ')}`,
-      },
-      {
-        role: 'assistant',
-        text: '已记录。',
-        toolCalls: [],
-      },
-    ],
-    true,
-  )
-}
-
-/**
- * 原地折叠连续的超出活跃窗口未压缩块，严格保持时间顺序单调递增（绝不倒挂）。
- * 同时兜底高频后台 event Turn：当未压缩区超过条目阈值（32 条）时，即使全属同一 userTurn，
- * 也保留尾部 8 条，将更早批次原地折叠并生成 suggestedCompressRange。
- */
-function foldOverflowRunsInPlace(
-  chunks: readonly RenderedChunk[],
-  userTurnBySeq: ReadonlyMap<number, number>,
-  totalUserTurns: number,
-  activeCutoffUserTurn: number,
-): { folded: RenderedChunk[]; suggestedRange?: { startSeq: number; endSeq: number } } {
-  const folded: RenderedChunk[] = []
-  let run: RenderedChunk[] = []
-  let suggestedRange: { startSeq: number; endSeq: number } | undefined
-
-  const flushRun = (enforceTokenFloor: boolean): void => {
-    if (run.length === 0) return
-    // 最小批量门禁：按覆盖原始条数或高 Token 体积准入，兼顾 wireTurn 单 chunk 与防微碎片
-    if (!qualifiesForAutoCompress(run, enforceTokenFloor)) {
-      folded.push(...run)
-      run = []
-      return
-    }
-    const startSeq = run[0]!.startSeq
-    const endSeq = run[run.length - 1]!.endSeq
-    if (suggestedRange === undefined) {
-      suggestedRange = { startSeq, endSeq }
-    }
-    folded.push(buildFoldedRunChunk(run))
-    run = []
-  }
-
-  if (activeCutoffUserTurn > 0) {
-    for (const chunk of chunks) {
-      const chunkTurn = userTurnBySeq.get(chunk.endSeq) ?? totalUserTurns
-      if (!chunk.isCompressed && chunkTurn <= activeCutoffUserTurn) {
-        run.push(chunk)
-      } else {
-        flushRun(true)
-        folded.push(chunk)
-      }
-    }
-    flushRun(true)
-  } else {
-    folded.push(...chunks)
-  }
-
-  // 高频后台 event Turn 折叠护栏：未压缩区超过 32 条时，保留尾部 8 条，折叠更早批次
-  const uncompressedIndices: number[] = []
-  for (let i = 0; i < folded.length; i += 1) {
-    if (!folded[i]!.isCompressed) uncompressedIndices.push(i)
-  }
-  if (uncompressedIndices.length <= MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW) {
-    return { folded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
-  }
-
-  const keepFromIdx =
-    uncompressedIndices[uncompressedIndices.length - KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW]!
-  const guarded: RenderedChunk[] = []
-  let overflowRun: RenderedChunk[] = []
-  const flushOverflowRun = (): void => {
-    if (overflowRun.length === 0) return
-    if (!qualifiesForAutoCompress(overflowRun, false)) {
-      guarded.push(...overflowRun)
-      overflowRun = []
-      return
-    }
-    const startSeq = overflowRun[0]!.startSeq
-    const endSeq = overflowRun[overflowRun.length - 1]!.endSeq
-    if (suggestedRange === undefined) {
-      suggestedRange = { startSeq, endSeq }
-    }
-    guarded.push(buildFoldedRunChunk(overflowRun))
-    overflowRun = []
-  }
-  for (let i = 0; i < folded.length; i += 1) {
-    const chunk = folded[i]!
-    if (!chunk.isCompressed && i < keepFromIdx) {
-      overflowRun.push(chunk)
-    } else {
-      flushOverflowRun()
-      guarded.push(chunk)
-    }
-  }
-  flushOverflowRun()
-
-  return { folded: guarded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
-}
-
 function qualifiesForAutoCompress(
   target: readonly RenderedChunk[],
   enforceTokenFloor = true,
@@ -245,42 +129,109 @@ function qualifiesForAutoCompress(
   return !enforceTokenFloor || tokens >= MIN_AUTO_COMPRESS_TOKENS
 }
 
-function findFallbackSoftRange(
-  chunks: readonly RenderedChunk[],
-  userTurnBySeq: ReadonlyMap<number, number>,
-  totalUserTurns: number,
-): { startSeq: number; endSeq: number } | undefined {
-  if (totalUserTurns > 2) {
-    const oldCutoff = totalUserTurns - 2
-    const oldUncompressed = chunks.filter(
-      c => !c.isCompressed && (userTurnBySeq.get(c.endSeq) ?? totalUserTurns) <= oldCutoff,
-    )
-    if (qualifiesForAutoCompress(oldUncompressed)) {
-      return {
-        startSeq: oldUncompressed[0]!.startSeq,
-        endSeq: oldUncompressed[oldUncompressed.length - 1]!.endSeq,
+/**
+ * 基于锯齿式低水位滞回策略计算单次自动压缩区间（只计算建议区间，绝不在内存中临时改写当轮发送前缀）：
+ * - 严格保护最近 2 轮用户对话（或 ≤2 用户轮时至少保留尾部 4 条 / 至少 1 段）；
+ * - 越过软水位时一次性推进至低水位滞回目标（softBudget * 0.6），并覆盖活跃窗口外/事件溢出区间；
+ * - 对齐用户轮次边界并校验最小批量门禁，杜绝 1–2 轮微碎片抖动与双重缓存击穿。
+ */
+function selectAutoCompressRange(params: {
+  chunks: readonly RenderedChunk[]
+  userTurnBySeq: ReadonlyMap<number, number>
+  totalUserTurns: number
+  rawEstimatedTokens: number
+  softBudget: number
+  wireImageLimitExceeded: boolean
+}): { startSeq: number; endSeq: number } | undefined {
+  const {
+    chunks,
+    userTurnBySeq,
+    totalUserTurns,
+    rawEstimatedTokens,
+    softBudget,
+    wireImageLimitExceeded,
+  } = params
+  const uncompressed = chunks.filter(c => !c.isCompressed)
+  if (uncompressed.length === 0) return undefined
+
+  const overflowCandidateCount =
+    uncompressed.length > MAX_UNCOMPRESSED_CHUNKS_IN_ACTIVE_WINDOW
+      ? Math.max(0, uncompressed.length - KEEP_TAIL_UNCOMPRESSED_CHUNKS_ON_OVERFLOW)
+      : 0
+
+  let maxCandidateCount = 0
+  if (totalUserTurns > MIN_KEEP_TAIL_USER_TURNS) {
+    const maxTurn = totalUserTurns - MIN_KEEP_TAIL_USER_TURNS
+    while (
+      maxCandidateCount < uncompressed.length &&
+      (userTurnBySeq.get(uncompressed[maxCandidateCount]!.endSeq) ?? totalUserTurns) <= maxTurn
+    ) {
+      maxCandidateCount += 1
+    }
+    maxCandidateCount = Math.max(maxCandidateCount, overflowCandidateCount)
+  } else {
+    let tailEntries = 0
+    let cutIdx = uncompressed.length
+    while (cutIdx > 0 && tailEntries < MIN_KEEP_TAIL_ENTRIES) {
+      cutIdx -= 1
+      tailEntries += uncompressed[cutIdx]!.entryCount
+    }
+    if (cutIdx > 0) {
+      maxCandidateCount = Math.max(cutIdx, overflowCandidateCount)
+    } else if (uncompressed.length >= 2) {
+      maxCandidateCount = Math.max(uncompressed.length - 1, overflowCandidateCount)
+    } else {
+      maxCandidateCount = overflowCandidateCount
+    }
+  }
+
+  const candidates = uncompressed.slice(0, maxCandidateCount)
+  if (candidates.length === 0) return undefined
+
+  const enforceTokenFloor = overflowCandidateCount === 0
+  const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
+  const lowWaterTargetTokens = Math.floor(softBudget * SOFT_BUDGET_LOW_WATER_RATIO)
+  const targetShedTokens =
+    rawEstimatedTokens >= softBudget ? Math.max(0, rawEstimatedTokens - lowWaterTargetTokens) : 0
+
+  let pickCount = 0
+  let shedTokens = 0
+  while (pickCount < candidates.length) {
+    const c = candidates[pickCount]!
+    const pastActiveWindow =
+      activeCutoffUserTurn > 0 &&
+      (userTurnBySeq.get(c.endSeq) ?? totalUserTurns) <= activeCutoffUserTurn
+    const pastOverflow = pickCount < overflowCandidateCount
+    const needMoreForLowWater = targetShedTokens > 0 && shedTokens < targetShedTokens
+    const needMoreForMedia = wireImageLimitExceeded && pickCount === 0
+    if (
+      !pastActiveWindow &&
+      !pastOverflow &&
+      !needMoreForLowWater &&
+      !needMoreForMedia &&
+      qualifiesForAutoCompress(candidates.slice(0, pickCount), enforceTokenFloor)
+    ) {
+      break
+    }
+    shedTokens += c.tokens
+    pickCount += 1
+  }
+
+  if (totalUserTurns > MIN_KEEP_TAIL_USER_TURNS && pickCount > 0 && pickCount < candidates.length) {
+    const lastPickedTurn = userTurnBySeq.get(candidates[pickCount - 1]!.endSeq) ?? 0
+    if (lastPickedTurn > 0) {
+      while (
+        pickCount < candidates.length &&
+        (userTurnBySeq.get(candidates[pickCount]!.endSeq) ?? 0) === lastPickedTurn
+      ) {
+        pickCount += 1
       }
     }
   }
-  const uncompressed = chunks.filter(c => !c.isCompressed)
-  let tailEntries = 0
-  let cutIdx = uncompressed.length
-  while (cutIdx > 0 && tailEntries < 4) {
-    cutIdx -= 1
-    tailEntries += uncompressed[cutIdx]!.entryCount
-  }
-  if (cutIdx > 0) {
-    const target = uncompressed.slice(0, cutIdx)
-    if (qualifiesForAutoCompress(target)) {
-      return { startSeq: target[0]!.startSeq, endSeq: target[target.length - 1]!.endSeq }
-    }
-  } else if (uncompressed.length >= 2) {
-    const head = uncompressed.slice(0, -1)
-    if (qualifiesForAutoCompress(head)) {
-      return { startSeq: head[0]!.startSeq, endSeq: head[head.length - 1]!.endSeq }
-    }
-  }
-  return undefined
+
+  const selected = candidates.slice(0, pickCount)
+  if (!qualifiesForAutoCompress(selected, enforceTokenFloor)) return undefined
+  return { startSeq: selected[0]!.startSeq, endSeq: selected[selected.length - 1]!.endSeq }
 }
 
 /**
@@ -497,23 +448,21 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
 
-  // 以 Token 软水位（或活跃窗口图片超限）为主触发自动压缩与窗口折叠；低水位保持前缀 append-only 稳定
-  let activeChunks: RenderedChunk[] = normalizedChunks
+  // 越过软水位（或活跃窗口图片超限）时仅计算滞回批量压缩区间，当轮保持原始 normalizedChunks 以保住热缓存（绝不做内存临时折叠）
+  const activeChunks: RenderedChunk[] = [...normalizedChunks]
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
   if (
     input.skipEphemeralPrune !== true &&
     (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true)
   ) {
-    const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
-    const { folded, suggestedRange } = foldOverflowRunsInPlace(
-      normalizedChunks,
+    effectiveSuggestedRange = selectAutoCompressRange({
+      chunks: normalizedChunks,
       userTurnBySeq,
       totalUserTurns,
-      activeCutoffUserTurn,
-    )
-    activeChunks = rawEstimatedTokens >= softBudget ? folded : normalizedChunks
-    effectiveSuggestedRange =
-      suggestedRange ?? findFallbackSoftRange(activeChunks, userTurnBySeq, totalUserTurns)
+      rawEstimatedTokens,
+      softBudget,
+      wireImageLimitExceeded: input.wireImageLimitExceeded === true,
+    })
   }
 
   if (input.skipEphemeralPrune !== true) {

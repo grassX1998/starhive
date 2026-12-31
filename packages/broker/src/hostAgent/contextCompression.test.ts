@@ -667,37 +667,54 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(baseSoft)
   })
 
-  it('coalesces consecutive compressed spans into a single index message block', () => {
-    const entries: HostAgentTranscriptEntry[] = Array.from({ length: 12 }, (_, idx) => {
+  it('keeps active compressed spans append-only immutable without rewriting prior headers when new spans append', () => {
+    const entries: HostAgentTranscriptEntry[] = Array.from({ length: 14 }, (_, idx) => {
       const seq = idx + 1
       const at = `2026-12-14T01:${String(seq).padStart(2, '0')}:00.000Z`
       return seq % 2 === 1
         ? { seq, at, kind: 'user', text: `第 ${seq} 条用户消息` }
         : { seq, at, kind: 'assistant', text: `第 ${seq} 条助手回复`, origin: 'user' }
     })
-    const pruned = buildPrunedLlmMessages({
+    const twoSpans = [
+      { startSeq: 1, endSeq: 4, summary: '阶段一：完成网关接入', createdAt: '2026-12-14T01:00:00.000Z' },
+      { startSeq: 5, endSeq: 8, summary: '阶段二：完成权限校验', createdAt: '2026-12-14T01:01:00.000Z' },
+    ]
+    const threeSpans = [
+      ...twoSpans,
+      { startSeq: 9, endSeq: 10, summary: '阶段三：完成告警收敛', createdAt: '2026-12-14T01:02:00.000Z' },
+    ]
+    const before = buildPrunedLlmMessages({
       systemPrefix: 'SYS',
       transcript: entries,
-      compressions: [
-        { startSeq: 1, endSeq: 4, summary: '阶段一：完成网关接入', createdAt: '2026-12-14T01:00:00.000Z' },
-        { startSeq: 5, endSeq: 8, summary: '阶段二：完成权限校验', createdAt: '2026-12-14T01:01:00.000Z' },
-        { startSeq: 9, endSeq: 10, summary: '阶段三：完成告警收敛', createdAt: '2026-12-14T01:02:00.000Z' },
-      ],
+      compressions: twoSpans,
       liveTailMessage: '请汇报当前状态',
       archiveDigestCount: 0,
       memoryBytes: 0,
     })
-    const indexMsgs = pruned.messages.filter(
-      m => m.role === 'user' && m.content.includes('[历史阶段索引 seq:1-10，共 3 段'),
-    )
-    expect(indexMsgs).toHaveLength(1)
-    expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:1-4] 阶段一：完成网关接入')
-    expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:9-10] 阶段三：完成告警收敛')
-    const ackMsgs = pruned.messages.filter(
-      m => m.role === 'assistant' && m.text === '已记录。',
-    )
-    expect(ackMsgs).toHaveLength(1)
-    expect(ackMsgs[0]?.role === 'assistant' && ackMsgs[0].cacheBreakpoint).toBe(true)
+    const after = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: entries,
+      compressions: threeSpans,
+      liveTailMessage: '请汇报当前状态',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    // 活跃热压缩段不改写前序首行计数，不生成动态 [历史阶段索引 ... 共 N 段]
+    expect(JSON.stringify(after.messages)).not.toContain('[历史阶段索引')
+    // 前 2 段（4 条消息，去除随末段移动的 cacheBreakpoint 元数据）内容 100% 字节恒定
+    const stripBp = (msgs: typeof before.messages) =>
+      msgs.map(m => (m.role === 'user_tool_results' ? m : { ...m, cacheBreakpoint: undefined }))
+    expect(stripBp(after.messages.slice(0, 4))).toEqual(stripBp(before.messages.slice(0, 4)))
+    expect(after.messages[4]).toEqual({
+      role: 'user',
+      content: '[历史阶段折叠 seq:9-10] 阶段三：完成告警收敛',
+    })
+    expect(after.messages[5]).toEqual({
+      role: 'assistant',
+      text: '已记录。',
+      toolCalls: [],
+      cacheBreakpoint: true,
+    })
   })
 
   it('reads transcript tail pages identically to full-file scan across chunk boundaries and corrupt lines', () => {

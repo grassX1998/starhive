@@ -24,7 +24,7 @@ const SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的历史上下文�
 3. 直接输出结构化要点（纯文本/简洁列表），不要寒暄或添加多余前缀，控制在 600 字以内。
 4. 安全红线：严禁在摘要中保留任何密码、口令、Token、私钥、Cookie、API Key、代理认证信息或其他凭据明文；如必须提及相关配置变更，仅保留脱敏占位（如 [REDACTED]）或描述结果。`
 
-function collectProxyEnvSecrets(
+export function collectProxyEnvSecrets(
   proxyEnv?: Readonly<Record<string, string | undefined>>,
 ): string[] {
   if (proxyEnv === undefined) return []
