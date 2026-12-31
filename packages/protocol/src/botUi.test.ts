@@ -216,7 +216,7 @@ describe('botUi protocol schemas', () => {
     expect(dataEvt.type).toBe('ui_data_changed')
   })
 
-  it('documents hostState.meta.devices contract in STARHIVE_BOT_UI_SKILL', () => {
+  it('documents hostState.meta.devices and folded tasks contract in STARHIVE_BOT_UI_SKILL', () => {
     const body = STARHIVE_BOT_UI_SKILL.body
     expect(body).toContain('hostState.meta.devices[]')
     expect(body).toContain('status: "online" | "offline"')
@@ -224,5 +224,11 @@ describe('botUi protocol schemas', () => {
     expect(body).toContain('无 `role` 字段')
     expect(body).toContain('cpuPercent?')
     expect(body).toContain('data/*.json')
+    expect(body).toContain('topLevelTasks')
+    expect(body).toContain('rawTasks')
+    expect(body).toContain('taskCounts')
+    expect(body).toContain('boundMission')
+    expect(body).toContain('stageChildren')
+    expect(body).toContain('defaultFace')
   })
 })

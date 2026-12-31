@@ -341,6 +341,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const missionExpanded = hasStageToggle && expandedMissions[task.chatId] === true
                 const missionTargetId = boundMission?.chatId ?? task.chatId
                 const missionDeviceId = boundMission?.deviceId ?? task.deviceId
+                const compositeDefaultFace = boundMission !== undefined ? (grouped.defaultFaceByPlanId.get(task.chatId) ?? 'plan') : undefined
+                const previewTargetId = compositeDefaultFace === 'mission' && boundMission !== undefined ? boundMission.chatId : task.chatId
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
                 const isBotUiTask = isBotUiWorkspacePath(task.projectPath)
                 const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
@@ -358,12 +360,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
                     className={`${styles.taskRow} ${styles.taskRowInteractive} ${isRowUrgent ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''} ${props.highlightedChatIds?.has(task.chatId) ? styles.taskRowJustAdded : ''}`}
-                    onClick={() => props.onPreviewTask(task.chatId)}
+                    onClick={() => props.onPreviewTask(previewTargetId)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget) return
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault()
-                        props.onPreviewTask(task.chatId)
+                        props.onPreviewTask(previewTargetId)
                       }
                     }}
                   >
@@ -494,8 +496,13 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       if (decKey !== undefined) actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
                       if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
                       if (canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
-                      actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
-                      if (boundMission !== undefined) actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                      if (boundMission !== undefined && compositeDefaultFace === 'mission') {
+                        actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                        actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                      } else {
+                        actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                        if (boundMission !== undefined) actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                      }
                       if (!canArchive && props.onArchiveTask !== undefined) actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
                       if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
                       if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })

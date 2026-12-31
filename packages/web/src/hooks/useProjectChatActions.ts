@@ -8,7 +8,7 @@ import type { TaskArchiveResult } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { CHAT_UI, KIND_LABEL } from '../copy'
 import { parseProjectKey } from '../state/projects'
-import type { WorkspacePatch, WorkspaceV2State } from '../state/workspaceState'
+import { keyForProject, type WorkspacePatch, type WorkspaceV2State } from '../state/workspaceState'
 
 export interface ArchiveConfirmState {
   key: string
@@ -171,7 +171,21 @@ export function useProjectChatActions({
         const res = await conn.archiveTask(deviceId, chat.chatId, false)
         if (res.archived) {
           showToast(formatArchiveToast(chat, res.cleanup.sharedByOthers, 0))
-          syncArchivedChats([{ nodeId: deviceId, projectKey: key, chatId: chat.chatId }])
+          const entries: ArchivedChatEntry[] = [{ nodeId: deviceId, projectKey: key, chatId: chat.chatId }]
+          if (res.archivedOwnerPlanChatId !== undefined && res.archivedOwnerPlanChatId !== chat.chatId) {
+            const ownerPlan = (chatsByDevice[deviceId] ?? []).find(
+              c => c.chatId === res.archivedOwnerPlanChatId,
+            )
+            entries.push({
+              nodeId: deviceId,
+              projectKey:
+                ownerPlan !== undefined
+                  ? keyForProject({ deviceId, path: ownerPlan.projectPath ?? ownerPlan.cwd })
+                  : key,
+              chatId: res.archivedOwnerPlanChatId,
+            })
+          }
+          syncArchivedChats(entries)
           return
         }
         setTaskArchiveTarget({ key, deviceId, chat, initialBlocked: res.blocked })
@@ -181,7 +195,7 @@ export function useProjectChatActions({
         directArchivingRef.current.delete(guardKey)
       }
     },
-    [connectionRef, showToast, syncArchivedChats],
+    [chatsByDevice, connectionRef, showToast, syncArchivedChats],
   )
 
   const handleArchiveProjectChat = useCallback(

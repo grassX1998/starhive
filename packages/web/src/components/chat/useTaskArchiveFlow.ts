@@ -30,7 +30,9 @@ export function subtaskArchiveKey(item: Pick<ResolvedSubtask, 'targetNodeId' | '
 
 function blockedSubtaskMessage(blocked: BlockedArchiveInfo, forceRejected: boolean): string {
   if (blocked.reason === 'not_merged') return forceRejected ? `分支 ${blocked.branch} 尚未合并，归档被拒绝` : `分支 ${blocked.branch} 存在未合并改动，请确认后强制归档或取消一并归档`
-  return blocked.reason === 'unapplied_copy' ? `副本中有 ${blocked.changedFiles} 个未回写改动` : '子任务仍在运行中，请先停止或勾选强制归档'
+  if (blocked.reason === 'unapplied_copy') return `副本中有 ${blocked.changedFiles} 个未回写改动`
+  if (blocked.reason === 'active_mission') return blocked.message ?? '该方案仍绑定活跃 Mission，请先归档对应 Mission'
+  return '子任务仍在运行中，请先停止或勾选强制归档'
 }
 
 export function subtaskArchiveBadge(
@@ -462,6 +464,7 @@ export function useTaskArchiveFlow({
         ...(skipCascade ? { archiveSubtasks: false } : {}),
         ...(extra?.archiveChildren === true ? { archiveChildren: true } : {}),
         ...(extra?.forceChildren === true ? { forceChildren: true } : {}),
+        ...(isOrchestratorTask && canArchiveOwnerPlan ? { archiveOwnerPlan } : {}),
         ...(keepBranch ? { keepBranch: true } : {}),
         ...(rollbackChanges ? { rollbackChanges: true } : {}),
         ...(hasFindingFingerprint && dismissFindingPermanently
@@ -485,27 +488,19 @@ export function useTaskArchiveFlow({
         return
       }
       const allArchived = [...archivedSubtaskRefs, ...newlyArchivedRefs]
-      if (canArchiveOwnerPlan && archiveOwnerPlan && ownerPlanChat !== null) {
-        try {
-          const planRes = await withTimeout(
-            connection.archiveTask(deviceId, ownerPlanChat.chatId, false),
-            ARCHIVE_SUBMIT_TIMEOUT_MS,
-            '归档来源 Plan Task 超时',
-          )
-          if (planRes.archived) {
-            const planRef: ArchivedSubtaskRef = {
-              nodeId: deviceId,
-              projectKey: keyForProject({ deviceId, path: ownerPlanChat.projectPath ?? ownerPlanChat.cwd }),
-              chatId: ownerPlanChat.chatId,
-            }
-            allArchived.push(planRef)
-            onSubtasksArchived?.([planRef])
-          }
-        } catch {
-          // Mission 已成功归档并释放 manual 锁；来源 Plan 归档失败时不阻断主流程
+      if (result.archivedOwnerPlanChatId !== undefined && result.archivedOwnerPlanChatId !== chat.chatId) {
+        const planProjectPath =
+          ownerPlanChat?.chatId === result.archivedOwnerPlanChatId
+            ? (ownerPlanChat.projectPath ?? ownerPlanChat.cwd)
+            : (chat.projectPath ?? chat.cwd)
+        const planRef: ArchivedSubtaskRef = {
+          nodeId: deviceId,
+          projectKey: keyForProject({ deviceId, path: planProjectPath }),
+          chatId: result.archivedOwnerPlanChatId,
         }
+        allArchived.push(planRef)
+        onSubtasksArchived?.([planRef])
       }
-      if (!mountedRef.current) return
       onArchived(result, { archivedSubtasks: allArchived })
     } catch (err) {
       if (!mountedRef.current) return
