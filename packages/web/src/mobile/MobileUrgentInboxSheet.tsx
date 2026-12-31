@@ -13,35 +13,6 @@ import {
 } from './mobileUrgentInbox'
 import { MobileUrgentInboxItemCard } from './MobileUrgentInboxItemCard'
 
-export interface MobileUrgentInboxButtonProps {
-  badgeCount: number
-  hasSoftNotice: boolean
-  onClick: () => void
-}
-
-/** 顶栏 `🔔 (N)` 全局急件入口按钮（4A 降噪口径：阻塞数显数字，仅柔和提醒显 6px 圆点）。 */
-export function MobileUrgentInboxButton(props: MobileUrgentInboxButtonProps): ReactNode {
-  const { badgeCount, hasSoftNotice, onClick } = props
-  return (
-    <button
-      type="button"
-      className="m-icon-btn m-bell-btn"
-      aria-label="全局急件收件箱"
-      data-testid="mobile-open-urgent-inbox-btn"
-      onClick={onClick}
-    >
-      <span aria-hidden="true">🔔</span>
-      {badgeCount > 0 ? (
-        <span className="m-bell-badge" data-testid="mobile-urgent-inbox-badge">
-          {badgeCount > 99 ? '99+' : badgeCount}
-        </span>
-      ) : hasSoftNotice ? (
-        <span className="m-bell-dot" data-testid="mobile-urgent-inbox-soft-dot" aria-hidden="true" />
-      ) : null}
-    </button>
-  )
-}
-
 export interface MobileUrgentInboxSheetProps {
   open: boolean
   devices: readonly DeviceSummary[]

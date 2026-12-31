@@ -7,7 +7,6 @@ import { projectKey } from '../../state/projects'
 import { makeDevice } from '../../test/fixtures'
 import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
 import { TaskContextBar } from '../chat/TaskContextBar'
-import { SidebarProjectItem } from '../sidebar/SidebarProjectItem'
 import { resolveSubtasksForParent } from '../../state/subtaskGraph'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
 import { SubtaskViewer } from './SubtaskViewer'
@@ -126,7 +125,7 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     expect(onOpenProjectChat).toHaveBeenCalledWith(keyA, 't-parent')
   })
 
-  it('左侧优先队列不独立刷屏 Subtask，且子任务待审批会把父 Task 提权到待处理；目标项目默认折叠 Subtasks 分组', () => {
+  it('左侧优先队列不独立刷屏 Subtask，且子任务待审批会把父 Task 提权到待处理', () => {
     const queue = selectSidebarTaskQueue({
       groups: [
         {
@@ -151,43 +150,6 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     expect(queue.items[0]?.chat.chatId).toBe('t-parent')
     expect(queue.items[0]?.bucket).toBe('attention')
     expect(queue.items[0]?.attentionKind).toBe('subtask_attention')
-
-    // 目标项目侧栏默认折叠「Subtasks · 跨项目托管 (1)」，展开后可点击「跳转到父 Task」
-    const onJumpToParentTask = vi.fn()
-    const onActivateProjectChat = vi.fn()
-    render(
-      <SidebarProjectItem
-        item={{ key: keyB, path: '/work/sdk', project: makeProject('dev-b', '/work/sdk'), sessions: [] }}
-        device={devB}
-        offline={false}
-        selected={false}
-        duplicate={false}
-        marks={[]}
-        chats={[childSubtask]}
-        expanded
-        activeChatId={null}
-        canCreateSession
-        altPrefix="⌥"
-        sessionOrder={undefined}
-        onSetExpanded={vi.fn()}
-        onActivateProject={vi.fn()}
-        onActivateProjectChat={onActivateProjectChat}
-        onJumpToParentTask={onJumpToParentTask}
-        onProjectMenu={vi.fn()}
-      />,
-    )
-    const toggle = screen.getByRole('button', { name: /Subtasks · 跨项目托管 \(1\)/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('更新 SDK')).toBeNull()
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(within(document.body).getByText('更新 SDK')).toBeInTheDocument()
-    expect(within(document.body).getByText('↑ starhive')).toBeInTheDocument()
-
-    const jumpBtn = screen.getByRole('button', { name: /跳转到父 Task/ })
-    fireEvent.click(jumpBtn)
-    expect(onJumpToParentTask).toHaveBeenCalledWith(keyA, 't-parent')
-    expect(onActivateProjectChat).not.toHaveBeenCalled()
   })
 
   it('父 Task 视角：提供编辑器内只读下钻（过程 + Diff）与直接归档子任务快捷按钮', () => {

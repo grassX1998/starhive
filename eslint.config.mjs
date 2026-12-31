@@ -364,7 +364,13 @@ export default [
     ),
   },
   {
-    files: ['packages/*/src/**/*.{ts,tsx}', 'apps/*/src/**/*.{ts,tsx}', 'apps/*/scripts/**/*.{js,mjs}', 'scripts/**/*.{js,mjs}'],
+    files: [
+      'packages/*/src/**/*.{ts,tsx}',
+      'packages/*/scripts/**/*.{js,mjs}',
+      'apps/*/src/**/*.{ts,tsx}',
+      'apps/*/scripts/**/*.{js,mjs}',
+      'scripts/**/*.{js,mjs}',
+    ],
     ignores: ['**/*.test.*', '**/*.spec.*', '**/__fixtures__/**', '**/test/**', '**/contract/**'],
     rules: {
       'max-lines': ['error', { max: 650, skipBlankLines: false, skipComments: false }],
