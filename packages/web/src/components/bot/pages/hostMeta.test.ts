@@ -1,7 +1,7 @@
-import type { DeviceSummary, Project, TaskTriggerRecord } from '@starhive/protocol'
+import type { DeviceSummary, HostAgentTaskDigest, Project, TaskTriggerRecord } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
-import { buildBotUiHostMeta, projectHostMetaDevice } from './hostMeta'
+import { buildBotUiHostMeta, foldBotUiHostTasks, projectHostMetaDevice } from './hostMeta'
 
 function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
   return {
@@ -113,5 +113,83 @@ describe('projectHostMetaDevice / buildBotUiHostMeta', () => {
     expect(defaults.triggers).toEqual([])
     expect(defaults.devices).toEqual([])
     expect(defaults.memorySummary).toBe('')
+    expect(defaults.topLevelTasks).toEqual([])
+    expect(defaults.rawTasks).toEqual([])
+    expect(defaults.taskCounts).toEqual({ attention: 0, running: 0, merged: 0, total: 0 })
+  })
+
+  it('folds Plan↔Mission pairs and stage children into single-card tasks/topLevelTasks while preserving rawTasks and aligned taskCounts', () => {
+    const planTask: HostAgentTaskDigest = {
+      chatId: 'plan-ui-1',
+      title: '自举看板优化方案',
+      engine: 'agy',
+      projectPath: '/srv/app',
+      turnState: 'idle',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-ui-1',
+      updatedAt: '2026-12-28T01:00:00.000Z',
+    }
+    const missionTask: HostAgentTaskDigest = {
+      chatId: 'miss-ui-1',
+      title: '自举看板 Mission',
+      engine: 'agy',
+      projectPath: '/srv/app',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-ui-1',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-28T01:05:00.000Z',
+    }
+    const stageChild: HostAgentTaskDigest = {
+      chatId: 'stage-ui-1',
+      title: 'Stage 2',
+      engine: 'agy',
+      projectPath: '/srv/app',
+      turnState: 'running',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:miss-ui-1',
+        parentTaskId: 'miss-ui-1',
+        parentTaskTitle: '自举看板 Mission',
+        milestoneId: 's2',
+        boundAt: '2026-12-28T01:03:00.000Z',
+      },
+      updatedAt: '2026-12-28T01:06:00.000Z',
+    }
+
+    const folded = foldBotUiHostTasks([planTask, missionTask, stageChild])
+    expect(folded).toHaveLength(1)
+    expect(folded[0]).toMatchObject({
+      chatId: 'plan-ui-1',
+      compositeKind: 'composite',
+      defaultFace: 'mission',
+      managedMissionId: 'miss-ui-1',
+      isRunning: true,
+      isBlocked: false,
+      runningChildrenCount: 1,
+    })
+    expect(folded[0]?.boundMission?.chatId).toBe('miss-ui-1')
+    expect(folded[0]?.stageChildren.map(c => c.chatId)).toEqual(['stage-ui-1'])
+
+    const meta = buildBotUiHostMeta({
+      tasks: [planTask, missionTask, stageChild],
+      decisions: [],
+      confirmations: [],
+      flows: [],
+      scopedProjects: [],
+    })
+    expect(meta.tasks).toHaveLength(1)
+    expect(meta.topLevelTasks).toEqual(meta.tasks)
+    expect(meta.rawTasks).toHaveLength(3)
+    expect(meta.taskCounts).toEqual({ attention: 0, running: 1, merged: 0, total: 1 })
   })
 })

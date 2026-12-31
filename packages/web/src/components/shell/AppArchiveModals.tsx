@@ -71,7 +71,11 @@ export function AppArchiveModals({
         const ownerPlanChat =
           taskArchiveTarget.chat.taskKind === 'orchestrator'
             ? (chatsByDevice[taskArchiveTarget.deviceId] ?? []).find(
-                c => c.archived !== true && c.managedMissionId === taskArchiveTarget.chat.chatId,
+                c =>
+                  c.archived !== true &&
+                  (c.managedMissionId === taskArchiveTarget.chat.chatId ||
+                    (taskArchiveTarget.chat.ownerPlanChatId !== undefined &&
+                      c.chatId === taskArchiveTarget.chat.ownerPlanChatId)),
               )
             : undefined
         return (

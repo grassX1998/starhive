@@ -16,7 +16,12 @@ import { describeHostTool } from '../hostAgent/HostToolWorkBlock'
 import { MessageList } from './MessageList'
 import { MissionBoard } from './MissionBoard'
 import { PlanCard } from './PlanCard'
-import { computeDualFaceState, PlanMissionDualFaceBar } from './PlanMissionDualFaceBar'
+import {
+  computeDualFaceState,
+  PlanMissionDualFaceBar,
+  resolveChatColumnDefaultFace,
+  resolvePlanMissionPair,
+} from './PlanMissionDualFaceBar'
 import { TaskArchiveDialog } from './TaskArchiveDialog'
 import { TaskContextBar } from './TaskContextBar'
 import { InspectorMissionSwitcher } from '../editor/InspectorMissionSwitcher'
@@ -695,6 +700,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       archived: true as const,
       reason: 'completed' as const,
       cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+      archivedOwnerPlanChatId: 'plan00000001',
     }))
     const conn = {
       archiveTask,
@@ -717,8 +723,9 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
 
     cleanup()
 
-    // 归档联动：Plan 无待审批阻塞时默认勾选，确认后顺序归档 Mission + 来源 Plan Task
+    // 归档联动：复用服务端 archiveOwnerPlan 单次 RPC 同步归档，并清理 archivedOwnerPlanChatId
     const onArchived = vi.fn()
+    const onSubtasksArchived = vi.fn()
     render(
       <TaskArchiveDialog
         connection={conn}
@@ -727,6 +734,7 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
         ownerPlanChat={planChat}
         terminalCount={0}
         sharedForkCount={0}
+        onSubtasksArchived={onSubtasksArchived}
         onCancel={vi.fn()}
         onArchived={onArchived}
       />,
@@ -734,14 +742,26 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     const chk = screen.getByTestId('mission-archive-owner-plan-checkbox') as HTMLInputElement
     expect(chk.checked).toBe(true)
     fireEvent.click(screen.getByTestId('archive-confirm-btn'))
-    await waitFor(() => expect(archiveTask).toHaveBeenCalledTimes(2))
-    expect(archiveTask).toHaveBeenNthCalledWith(1, 'dev-1', 'miss00000001', false)
-    expect(archiveTask).toHaveBeenNthCalledWith(2, 'dev-1', 'plan00000001', false)
-    expect(onArchived).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-1', 'miss00000001', false, {
+      archiveOwnerPlan: true,
+    })
+    expect(onSubtasksArchived).toHaveBeenCalledWith([
+      expect.objectContaining({ nodeId: 'dev-1', chatId: 'plan00000001' }),
+    ])
+    expect(onArchived).toHaveBeenCalledWith(
+      expect.objectContaining({ archived: true, archivedOwnerPlanChatId: 'plan00000001' }),
+      expect.objectContaining({
+        archivedSubtasks: [expect.objectContaining({ chatId: 'plan00000001' })],
+      }),
+    )
 
     cleanup()
 
-    // 若 Plan 存在待审批阻塞，默认不勾选并展示降级提示
+    // 若 Plan 存在待审批阻塞，默认不勾选，确认时向服务端显式传 archiveOwnerPlan: false
+    archiveTask.mockClear()
+    const onArchivedKeepPlan = vi.fn()
     render(
       <TaskArchiveDialog
         connection={conn}
@@ -751,12 +771,61 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
         terminalCount={0}
         sharedForkCount={0}
         onCancel={vi.fn()}
-        onArchived={vi.fn()}
+        onArchived={onArchivedKeepPlan}
       />,
     )
     const blockedChk = screen.getByTestId('mission-archive-owner-plan-checkbox') as HTMLInputElement
     expect(blockedChk.checked).toBe(false)
     expect(screen.getByTestId('mission-archive-keep-plan-hint')).toHaveTextContent('已归档 Mission 摘要')
+    fireEvent.click(screen.getByTestId('archive-confirm-btn'))
+    await waitFor(() => expect(onArchivedKeepPlan).toHaveBeenCalledTimes(1))
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-1', 'miss00000001', false, {
+      archiveOwnerPlan: false,
+    })
+  })
+
+  it.each([
+    { label: 'Mission running -> mission', phase: 'running' as const, planApprovals: 0, failedStages: 0, expected: 'mission' as const },
+    { label: 'Mission paused -> mission', phase: 'paused' as const, planApprovals: 0, failedStages: 0, expected: 'mission' as const },
+    { label: 'Mission waiting_trigger -> mission', phase: 'waiting_trigger' as const, planApprovals: 0, failedStages: 0, expected: 'mission' as const },
+    { label: 'Mission failedStages > 0 -> mission', phase: 'running' as const, planApprovals: 0, failedStages: 1, expected: 'mission' as const },
+    { label: 'Mission planning -> plan', phase: 'planning' as const, planApprovals: 0, failedStages: 0, expected: 'plan' as const },
+    { label: 'Plan pendingApprovals > 0 -> plan', phase: 'running' as const, planApprovals: 1, failedStages: 0, expected: 'plan' as const },
+  ])('ChatColumn 复合卡按态智能默认落面：$label', ({ phase, planApprovals, failedStages, expected }) => {
+    const planChat = makePlanChat({
+      chatId: 'plan-smart-1',
+      pendingApprovals: planApprovals,
+    })
+    const missionChat: ChatSummary = {
+      ...makePlanChat({ chatId: 'miss-smart-1', title: '智能落面 Mission' }),
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-smart-1',
+      missionProgress: {
+        phase,
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        failedStages,
+      },
+    }
+    const pair = resolvePlanMissionPair({
+      active: missionChat,
+      chats: [planChat, missionChat],
+      activeChatIds: new Set(['plan-smart-1', 'miss-smart-1']),
+      loaded: true,
+    })
+    expect(pair.paired).toBe(true)
+    expect(
+      resolveChatColumnDefaultFace({
+        active: planChat,
+        pair,
+        liveMissionData: null,
+      }),
+    ).toBe(expected)
   })
 
   it('renders inplace branch drift warning badge with tooltip in TaskContextBar when drifted, and hides when healthy', () => {

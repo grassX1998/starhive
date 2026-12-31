@@ -20,6 +20,7 @@ import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
 import {
   BotSubtaskDualTabs,
+  resolveBotModalDefaultFace,
   resolveBotPlanMissionPair,
   type BotModalPlanMissionFace,
 } from './BotSubtaskDualTabs'
@@ -51,8 +52,22 @@ export function resolveBotSubtaskDigest(params: {
     subtaskList.find(t => t.chatId === target.chatId) ??
     board?.activeTasks.find(t => t.chatId === target.chatId)
 
-  const resolvedDeviceId = target.deviceId ?? fromBoard?.deviceId ?? defaultDeviceId
-  const liveSummary = chatsByDevice?.[resolvedDeviceId]?.find(c => c.chatId === target.chatId)
+  const preferredDeviceId = target.deviceId ?? fromBoard?.deviceId ?? defaultDeviceId
+  let resolvedDeviceId = preferredDeviceId
+  let liveSummary = chatsByDevice?.[preferredDeviceId]?.find(c => c.chatId === target.chatId)
+  if (liveSummary === undefined && chatsByDevice !== undefined) {
+    for (const [devId, list] of Object.entries(chatsByDevice)) {
+      if (devId === preferredDeviceId) continue
+      const hit = list.find(c => c.chatId === target.chatId)
+      if (hit !== undefined) {
+        liveSummary = hit
+        if (target.deviceId === undefined && fromBoard?.deviceId === undefined) {
+          resolvedDeviceId = devId
+        }
+        break
+      }
+    }
+  }
 
   if (fromBoard !== undefined) {
     return { task: fromBoard, liveSummary }
@@ -72,6 +87,7 @@ export function resolveBotSubtaskDigest(params: {
     ...(liveSummary?.taskKind !== undefined ? { taskKind: liveSummary.taskKind } : {}),
     ...(liveSummary?.missionProgress !== undefined ? { missionProgress: liveSummary.missionProgress } : {}),
     ...(liveSummary?.managedMissionId !== undefined ? { managedMissionId: liveSummary.managedMissionId } : {}),
+    ...(liveSummary?.ownerPlanChatId !== undefined ? { ownerPlanChatId: liveSummary.ownerPlanChatId } : {}),
   }
   return { task: fallback, liveSummary }
 }
@@ -133,15 +149,10 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const [stopping, setStopping] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [discoveredOwnerPlanId, setDiscoveredOwnerPlanId] = useState<string | undefined>(undefined)
-  const [localFace, setLocalFace] = useState<BotModalPlanMissionFace>(() =>
-    isMissionTask(task, props.liveSummary) ? 'mission' : 'plan',
-  )
-
-  useEffect(() => {
-    setDiscoveredOwnerPlanId(undefined)
-    setLocalFace(isMissionTask(task, props.liveSummary) ? 'mission' : 'plan')
-  }, [task.chatId])
-
+  const [localManualFace, setLocalManualFace] = useState<{
+    chatId: string
+    face: BotModalPlanMissionFace
+  } | null>(null)
   const localPair =
     props.dualFaceControl === undefined && props.onBackToMission === undefined
       ? resolveBotPlanMissionPair({
@@ -151,6 +162,25 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           defaultDeviceId: hostDeviceId,
         })
       : { paired: false }
+  const defaultLocalFace = resolveBotModalDefaultFace(
+    localPair,
+    isMissionTask(task, props.liveSummary),
+  )
+  const localFace: BotModalPlanMissionFace =
+    localManualFace !== null && localManualFace.chatId === task.chatId
+      ? localManualFace.face
+      : defaultLocalFace
+
+  useEffect(() => {
+    setDiscoveredOwnerPlanId(undefined)
+  }, [task.chatId])
+
+  const handleLocalFaceChange = useCallback(
+    (next: BotModalPlanMissionFace) => {
+      setLocalManualFace({ chatId: task.chatId, face: next })
+    },
+    [task.chatId],
+  )
   const activeTask =
     localPair.paired
       ? localFace === 'mission'
@@ -168,7 +198,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     (localPair.paired
       ? {
           activeFace: localFace,
-          onChangeFace: setLocalFace,
+          onChangeFace: handleLocalFaceChange,
           planAttention: localPair.planTask?.blockedKind !== undefined,
         }
       : undefined)
@@ -357,7 +387,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           setDiscoveredOwnerPlanId(target.chatId)
           props.onMissionOwnerPlanResolved?.(target.chatId)
           if (effectiveDualControl !== undefined) effectiveDualControl.onChangeFace('plan')
-          else setLocalFace('plan')
+          else handleLocalFaceChange('plan')
         }}
         onMissionOwnerPlanResolved={ownerId => {
           if (ownerId !== undefined) setDiscoveredOwnerPlanId(ownerId)

@@ -235,7 +235,30 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         void session.runAction(async () => {
           const res = await connection.archiveTask(effectiveDeviceId, chatId, false)
           if (res.archived === false) onToast(res.blocked?.reason ?? '归档被门禁拦截')
-          else onToast('已安全归档任务（保留工作区目录）')
+          else {
+            const entries: ArchivedChatEntry[] = [
+              {
+                nodeId: effectiveDeviceId,
+                projectKey: keyForProject({ deviceId: effectiveDeviceId, path: projectPath }),
+                chatId,
+              },
+            ]
+            if (res.archivedOwnerPlanChatId !== undefined && res.archivedOwnerPlanChatId !== chatId) {
+              const ownerPlan = props.chatsByDevice?.[effectiveDeviceId]?.find(
+                c => c.chatId === res.archivedOwnerPlanChatId,
+              )
+              entries.push({
+                nodeId: effectiveDeviceId,
+                projectKey: keyForProject({
+                  deviceId: effectiveDeviceId,
+                  path: ownerPlan?.projectPath ?? ownerPlan?.cwd ?? projectPath,
+                }),
+                chatId: res.archivedOwnerPlanChatId,
+              })
+            }
+            props.onTasksArchived?.(entries)
+            onToast('已安全归档任务（保留工作区目录）')
+          }
         })
         return
       }
@@ -524,44 +547,21 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         {!narrow || mobilePane === 'panel' ? (
           <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
             <BotWorkspaceRightPane
-              bot={bot}
-              allBots={props.allBots}
-              devices={devices}
-              projects={projects}
-              hostOffline={hostOffline}
-              connection={connection}
-              connectionOpen={connectionOpen}
-              onPrefillChat={triggerPrefill}
-              memorySummary={session.memoryDraft}
-              chatCollapsed={chatCollapsed}
-              onToggleChatCollapsed={() => setChatCollapsed(v => !v)}
-              sidebarVisible={props.sidebarVisible}
-              onShowSidebar={props.onShowSidebar}
-              narrow={narrow}
-              activeTabId={activeDisplayTab}
-              onSelectTab={setActiveDisplayTab}
-              onRequestNewPage={handleRequestNewPage}
-              onRequestMemoryInspect={handleRequestMemoryInspect}
-              subtasks={subtasks}
-              deemphasizeAlerts={decisionDeckVisible}
-              {...(session.board?.recentAutoArchived !== undefined
-                ? { recentAutoArchived: session.board.recentAutoArchived }
-                : {})}
-              {...(session.summary?.compression !== undefined
-                ? { compression: session.summary.compression }
-                : {})}
-              triggers={session.triggers}
-              triggerRecentRuns={session.triggerRecentRuns}
-              triggerTaskMeta={session.triggerTaskMeta}
-              onCancelTrigger={session.cancelTrigger}
-              onCancelTriggersBatch={session.cancelTriggersBatch}
-              onToast={onToast}
-              flows={flows}
-              flowRuns={flowRuns}
-              onCompressNow={handleCompressNow}
-              onFocusDecision={triggerFocusDecision}
-              onLocateReport={triggerLocateReport}
-              onQuickReplyTask={triggerQuickReply}
+              bot={bot} allBots={props.allBots} devices={devices} projects={projects}
+              hostOffline={hostOffline} connection={connection} connectionOpen={connectionOpen}
+              onPrefillChat={triggerPrefill} memorySummary={session.memoryDraft}
+              chatCollapsed={chatCollapsed} onToggleChatCollapsed={() => setChatCollapsed(v => !v)}
+              sidebarVisible={props.sidebarVisible} onShowSidebar={props.onShowSidebar} narrow={narrow}
+              activeTabId={activeDisplayTab} onSelectTab={setActiveDisplayTab}
+              onRequestNewPage={handleRequestNewPage} onRequestMemoryInspect={handleRequestMemoryInspect}
+              subtasks={subtasks} deemphasizeAlerts={decisionDeckVisible}
+              {...(session.board?.recentAutoArchived !== undefined ? { recentAutoArchived: session.board.recentAutoArchived } : {})}
+              {...(session.summary?.compression !== undefined ? { compression: session.summary.compression } : {})}
+              triggers={session.triggers} triggerRecentRuns={session.triggerRecentRuns} triggerTaskMeta={session.triggerTaskMeta}
+              onCancelTrigger={session.cancelTrigger} onCancelTriggersBatch={session.cancelTriggersBatch}
+              onToast={onToast} flows={flows} flowRuns={flowRuns}
+              onCompressNow={handleCompressNow} onFocusDecision={triggerFocusDecision}
+              onLocateReport={triggerLocateReport} onQuickReplyTask={triggerQuickReply}
               onInspectTask={chatId => handleInspectTask(chatId)}
               onInspectArchivedTask={item =>
                 setInspectedTaskRef({

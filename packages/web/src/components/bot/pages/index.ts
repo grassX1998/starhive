@@ -8,7 +8,9 @@ export {
 } from './BotPageSandbox'
 export {
   buildBotUiHostMeta,
+  foldBotUiHostTasks,
   projectHostMetaDevice,
+  type BotUiFoldedTask,
   type BotUiHostDeviceProjection,
   type BotUiHostMeta,
   type BotUiHostMetaInput,
