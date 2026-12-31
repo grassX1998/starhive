@@ -3,7 +3,7 @@ import os from 'node:os'
 import {
   effectiveProxyTargetAuth,
   proxyIssueUpstreamAuthResponseSchema,
-  type WebProxyTarget,
+  type WebProxyTargetInput,
 } from '@starhive/protocol'
 
 import type { PeerRouter, WebLogger } from '../types.js'
@@ -22,7 +22,7 @@ export interface ProxyAuthCacheOptions {
 }
 
 export interface ProxyAuthTargetLike {
-  config: WebProxyTarget
+  config: WebProxyTargetInput
   upstream: URL
 }
 
@@ -96,6 +96,9 @@ export function resolveProxyAuthDeviceId(
   const auth = effectiveProxyTargetAuth(target.config)
   if (auth.type !== 'dsh-broker') return undefined
   if (auth.deviceId !== undefined) return auth.deviceId
+  if (target.config.deviceEndpoint?.deviceId !== undefined) {
+    return target.config.deviceEndpoint.deviceId
+  }
 
   const targetHost = normalizeHostLiteral(target.upstream.hostname)
   const localSet = new Set(

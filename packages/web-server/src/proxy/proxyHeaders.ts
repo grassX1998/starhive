@@ -144,20 +144,25 @@ export function rewriteSetCookieHeaders(
 }
 
 /**
- * 仅在 `/proxy/<id>/*` 响应中将 CSP 的 `frame-ancestors 'none'` 放宽为 `frame-ancestors 'self'`，
- * 以便 Starhive 同源受控 iframe 正常展示 `dsh` 401 授权页，同时仍阻止任何第三方站点嵌套。
+ * 仅在 `/proxy/<id>/*` 响应中将任意 CSP `frame-ancestors` 指令规范化为 `frame-ancestors 'self'`，
+ * 以便 Starhive 同源受控 iframe 正常展示上游页面（含 401 授权页），同时仍阻止任何第三方站点嵌套。
  */
 export function rewriteCspFrameAncestors(csp: string): string {
   return csp
-    .split(';')
-    .map(directive => {
-      const trimmed = directive.trim()
-      if (/^frame-ancestors\b/i.test(trimmed)) {
-        return trimmed.replace(/'none'/gi, "'self'")
-      }
-      return directive
-    })
-    .join(';')
+    .split(',')
+    .map(policy =>
+      policy
+        .split(';')
+        .map(directive => {
+          const trimmed = directive.trim()
+          if (/^frame-ancestors(?:\s|$)/i.test(trimmed)) {
+            return "frame-ancestors 'self'"
+          }
+          return directive
+        })
+        .join(';'),
+    )
+    .join(',')
 }
 
 export function rewriteLocationHeader(
@@ -202,14 +207,16 @@ export function buildUpstreamRequestHeaders(
     }
   }
 
+  const allowUpstreamAuth = target.config.allowUpstreamAuthorization === true
   for (const [key, value] of Object.entries(req.headers)) {
     if (value === undefined) continue
     const lower = key.toLowerCase()
     if (
       lower === 'host' ||
       lower === 'cookie' ||
-      lower === 'authorization' ||
+      (!allowUpstreamAuth && lower === 'authorization') ||
       lower === 'proxy-authorization' ||
+      lower === 'x-forwarded-prefix' ||
       lower === 'origin' ||
       lower === 'referer' ||
       lower === 'sec-fetch-site' ||
@@ -224,6 +231,7 @@ export function buildUpstreamRequestHeaders(
   }
 
   headers.host = target.upstream.host
+  headers['x-forwarded-prefix'] = `/proxy/${target.config.id}`
   if (req.headers.origin !== undefined) {
     headers.origin = target.upstream.origin
   }
@@ -292,7 +300,8 @@ export function buildDownstreamResponseHeaders(
     out[lower] = value
   }
 
-  // 禁止中间层缓冲（对 SSE / 流式分块响应至关重要）
+  // 禁止中间层缓冲（对 SSE / 流式分块响应至关重要）并透传挂载前缀
   out['x-accel-buffering'] = 'no'
+  out['x-forwarded-prefix'] = `/proxy/${target.config.id}`
   return out
 }

@@ -16,7 +16,7 @@ export const STARHIVE_BOT_UI_SKILL: SystemSkillDefinition = {
 - 布局：\`ui/pages.json\`、\`ui/<pageId>/\`、\`data/\`（L2a，\`.json/.md/.csv/.txt\`，单文件 \`≤ 1 MiB\`）。
 - 预算：最多 \`12\` 页；单页 \`≤ 32\` 文件、单文件 \`≤ 2 MiB\`、总计 \`≤ 8 MiB\`；\`bot_ui_read\` \`≤ 256 KiB\`。
 - \`pageId\` 匹配 \`/^[a-z0-9][a-z0-9-]{0,47}$/\`，**禁用 \`"overview"\`**。
-- 反代嵌入：\`kind: "proxy-embed"\` + \`proxyTargets?: string[]\`（仅限 \`web.proxyTargets\` 白名单 ID；\`kind: "dsh"\` 默认自动授权，可配 \`auth: { type: "none" }\`；无需 \`ui/<pageId>/\`）。
+- 反代嵌入：\`kind: "proxy-embed"\` + \`proxyTargets?: string[]\`（引用本机 \`web.proxyTargets\` 或集群 \`ns2\` 注册表 \`proxy.target.<id>\` 白名单 ID，同 ID 本机优先；支持 \`deviceEndpoint\` 动态解析、\`group\`/\`order\`/\`icon\`/\`embedMode\`/\`directUrl\`/\`queryAuth\` 及 \`GET /api/proxy/targets/health\` 批量探活；\`kind: "dsh"\` 默认自动授权，可配 \`auth: { type: "none" }\`；无需 \`ui/<pageId>/\`）。
 
 \`\`\`json
 {"schemaVersion":1,"pages":[{"id":"metrics-board","title":"指标看板","icon":"📊","entry":"index.html","order":0,"pinned":true,"badgeDataKey":"alerts.json","dataSubscriptions":["metrics.json","alerts.json"]}]}

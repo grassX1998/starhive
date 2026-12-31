@@ -10,7 +10,7 @@ import {
   isAllowedProxyTargetUrl,
   webProxyTargetSchema,
   type AdminAuthVerifier,
-  type WebProxyTarget,
+  type WebProxyTargetInput,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -281,7 +281,7 @@ describe('web-server reverse proxy & SSRF hardening', () => {
     const auth = new LocalWebAuth({ getVerifier: () => makeVerifier('admin-pass-123') })
     const router = makeRouter()
     const uiHub = new MeshUiHub({ router, logger: silentLogger })
-    const targets: WebProxyTarget[] = [
+    const targets: WebProxyTargetInput[] = [
       { id: 'dsh-mba', label: 'mba-m4', kind: 'dsh', targetUrl: upA.url, healthPath: '/health-auth' },
       { id: 'dsh-fam', label: 'GRASS-FAM', kind: 'dsh', targetUrl: upB.url, healthPath: '/' },
       { id: 'dsh-dead', label: 'Offline', kind: 'dsh', targetUrl: 'http://127.0.0.1:1', healthPath: '/' },
@@ -335,6 +335,10 @@ describe('web-server reverse proxy & SSRF hardening', () => {
       kind: 'dsh',
       mountPath: '/proxy/dsh-mba/',
       autoAuth: true,
+      order: 0,
+      embedMode: 'iframe',
+      source: 'local',
+      resolved: true,
     })
     expect(targetsBody.targets[0]).not.toHaveProperty('targetUrl')
     expect(targetsBody.targets[0]).not.toHaveProperty('deviceId')
@@ -540,9 +544,17 @@ describe('web-server reverse proxy & SSRF hardening', () => {
     })
 
     const target: ResolvedProxyTarget = {
-      config: { id: 'dsh-comp', label: 'Comp', kind: 'dsh', targetUrl: `http://127.0.0.1:${upPort}`, healthPath: '/' },
+      config: webProxyTargetSchema.parse({
+        id: 'dsh-comp',
+        label: 'Comp',
+        kind: 'dsh',
+        targetUrl: `http://127.0.0.1:${upPort}`,
+        healthPath: '/',
+      }),
       upstream: new URL(`http://127.0.0.1:${upPort}`),
       mountPath: '/proxy/dsh-comp/',
+      source: 'local',
+      resolved: true,
     }
 
     const invalidate = vi.fn()
@@ -692,9 +704,17 @@ describe('web-server reverse proxy & SSRF hardening', () => {
       })
 
       const target: ResolvedProxyTarget = {
-        config: { id: 'dsh-retry', label: 'Retry', kind: 'dsh', targetUrl: `http://127.0.0.1:${upPort}`, healthPath: '/' },
+        config: webProxyTargetSchema.parse({
+          id: 'dsh-retry',
+          label: 'Retry',
+          kind: 'dsh',
+          targetUrl: `http://127.0.0.1:${upPort}`,
+          healthPath: '/',
+        }),
         upstream: new URL(`http://127.0.0.1:${upPort}`),
         mountPath: '/proxy/dsh-retry/',
+        source: 'local',
+        resolved: true,
       }
 
       const fakeAuthCache = {
