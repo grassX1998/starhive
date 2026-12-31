@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer as createHttpServer } from 'node:http'
+import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -439,9 +439,33 @@ describe('Phase 3: FCM zero-plaintext wakeup protocol, NS2 storage & sender', ()
     await new Promise<void>(r => targetServer.listen(0, '127.0.0.1', r))
     const targetPort = (targetServer.address() as { port: number }).port
 
+    const forwardTargets: string[] = []
     const connectTargets: string[] = []
     const proxyAuthHeaders: string[] = []
-    const proxyServer = createHttpServer()
+    const proxyServer = createHttpServer((req, res) => {
+      forwardTargets.push(req.url ?? '')
+      if (typeof req.headers['proxy-authorization'] === 'string') {
+        proxyAuthHeaders.push(req.headers['proxy-authorization'])
+      }
+      const targetUrl = new URL(req.url ?? '')
+      const upstream = httpRequest(
+        {
+          hostname: targetUrl.hostname,
+          port: Number(targetUrl.port || 80),
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: req.method,
+          headers: { ...req.headers, host: targetUrl.host },
+        },
+        upRes => {
+          res.writeHead(upRes.statusCode ?? 502, upRes.headers)
+          upRes.pipe(res)
+        },
+      )
+      upstream.on('error', () => {
+        res.writeHead(502).end()
+      })
+      req.pipe(upstream)
+    })
     proxyServer.on('connect', (req, clientSocket, head) => {
       connectTargets.push(req.url ?? '')
       if (typeof req.headers['proxy-authorization'] === 'string') {
@@ -498,7 +522,7 @@ describe('Phase 3: FCM zero-plaintext wakeup protocol, NS2 storage & sender', ()
       })
 
       await sender.notifyHighPriorityAttention('proxy-1')
-      expect(connectTargets).toContain(`127.0.0.1:${targetPort}`)
+      expect(forwardTargets).toContain(`http://127.0.0.1:${targetPort}/token`)
       expect(connectTargets).toContain('fcm.googleapis.com:443')
       expect(proxyAuthHeaders.length).toBeGreaterThanOrEqual(2)
 
