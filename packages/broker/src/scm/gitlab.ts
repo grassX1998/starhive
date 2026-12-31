@@ -368,6 +368,8 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
     const projectId = encodeURIComponent(input.ownerRepo)
     let pr: TaskPrInfo | undefined = input.previousPr
     let resolvedSha = input.headSha
+    const fallbackHeadSha =
+      pr?.state === 'merged' ? input.previousHeadSha : (input.previousHeadSha ?? input.headSha)
     let nextEtag = input.etag
     let notModified = false
 
@@ -387,7 +389,7 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           ownerRepo: input.ownerRepo,
           branch: input.branch,
           baseBranch: input.baseBranch,
-          ...(resolvedSha !== undefined ? { headSha: resolvedSha } : {}),
+          ...(fallbackHeadSha !== undefined ? { headSha: fallbackHeadSha } : {}),
           ...(pr !== undefined ? { pr } : {}),
           ci: summarizeChecks(fallbackPollChecks(input.previousChecks), pr?.url),
           mergedIntoBase: pr?.state === 'merged',
@@ -414,10 +416,12 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
         const mapped = mapGitLabMr(chosen, input.account.host)
         pr = mapped.pr
         if (mapped.headSha !== undefined) resolvedSha = mapped.headSha
+        else if (pr.state === 'merged') resolvedSha = undefined
       } else {
         pr = undefined
       }
     } else {
+      resolvedSha = fallbackHeadSha
       checkError = extractScmApiError(mrRes, input.token)
     }
 
@@ -454,7 +458,12 @@ export function createGitLabAdapter(httpClient: ScmHttpClient = scmHttpRequest):
           const p = first as Record<string, unknown>
           if (typeof p.id === 'number' && Number.isInteger(p.id)) pipelineId = p.id
           pipelineUrl = safeUrl(p.web_url)
-          if (resolvedSha === undefined && typeof p.sha === 'string' && p.sha.length > 0) {
+          if (
+            resolvedSha === undefined &&
+            pr?.state !== 'merged' &&
+            typeof p.sha === 'string' &&
+            p.sha.length > 0
+          ) {
             resolvedSha = p.sha
           }
         }

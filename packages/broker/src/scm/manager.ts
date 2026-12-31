@@ -558,6 +558,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
         ? {
             previousChecks: opts.previous.ci.checks,
             ...(opts.previous.pr !== undefined ? { previousPr: opts.previous.pr } : {}),
+            ...(opts.previous.headSha !== undefined
+              ? { previousHeadSha: opts.previous.headSha }
+              : {}),
           }
         : {}),
       now: now(),

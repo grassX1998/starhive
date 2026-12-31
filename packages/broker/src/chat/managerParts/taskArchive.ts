@@ -347,25 +347,6 @@ export async function archiveTaskInternal(
 
     const isDetachedReadonly = activeWt.detached === true && activeLatest.workspace?.readonly === true
 
-    let remoteMerged = false
-    let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
-    if (!isDetachedReadonly && input.force !== true && ctx.checkRemoteMerged !== undefined) {
-      const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
-      let timer: NodeJS.Timeout | undefined
-      try {
-        remoteInfo = await Promise.race([
-          ctx.checkRemoteMerged(activeLatest).catch(() => null),
-          new Promise<null>(resolveTimeout => {
-            timer = setTimeout(() => resolveTimeout(null), timeoutMs)
-            timer.unref?.()
-          }),
-        ])
-      } finally {
-        if (timer !== undefined) clearTimeout(timer)
-      }
-      remoteMerged = remoteInfo?.merged === true
-    }
-
     if (!isDetachedReadonly && input.force !== true) {
       const [localCheck, remoteMeta] = await Promise.all([
         git.mergeCheck({
@@ -377,12 +358,44 @@ export async function archiveTaskInternal(
           ? git.remoteInfo({ root: projectRoot }).catch(() => ({ remotes: [] }))
           : Promise.resolve({ remotes: [] }),
       ])
+
+      let remoteMerged = false
+      let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
+      if (ctx.checkRemoteMerged !== undefined) {
+        const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
+        let timer: NodeJS.Timeout | undefined
+        try {
+          remoteInfo = await Promise.race([
+            ctx
+              .checkRemoteMerged(
+                activeLatest,
+                localCheck.headSha !== null ? { localHeadSha: localCheck.headSha } : undefined,
+              )
+              .catch(() => null),
+            new Promise<null>(resolveTimeout => {
+              timer = setTimeout(() => resolveTimeout(null), timeoutMs)
+              timer.unref?.()
+            }),
+          ])
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+        remoteMerged = remoteInfo?.merged === true
+      }
+
       const hasRemote = remoteMeta.remotes.length > 0
       const dirtyFiles = wtExists ? localCheck.dirtyFiles : 0
+      const normalizedLocalHead = localCheck.headSha?.trim().toLowerCase() ?? null
+      const normalizedMergedHead = remoteInfo?.mergedHeadSha?.trim().toLowerCase()
+      const remoteHeadMatches =
+        remoteMerged &&
+        normalizedMergedHead !== undefined &&
+        normalizedMergedHead.length > 0 &&
+        normalizedLocalHead !== null &&
+        normalizedLocalHead === normalizedMergedHead
       const merged =
-        remoteMerged ||
         (!wtExists && localCheck.headSha === null) ||
-        (localCheck.isAncestor && dirtyFiles === 0)
+        (dirtyFiles === 0 && (localCheck.isAncestor || remoteHeadMatches))
       if (!merged) {
         return {
           archived: false,
@@ -486,7 +499,7 @@ export async function archiveTaskInternal(
           )
         })
 
-        const forceCleanup = input.force === true || remoteMerged || isDetachedReadonly
+        const forceCleanup = input.force === true || isDetachedReadonly
         await git.worktreeRemove({
           root: projectRoot,
           path: activeWt.path,

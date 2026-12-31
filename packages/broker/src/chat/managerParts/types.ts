@@ -77,6 +77,7 @@ export interface StallWatchdogOptions {
 
 export interface RemoteMergeStatus {
   merged: boolean
+  mergedHeadSha?: string
   prState?: 'open' | 'merged' | 'closed'
   prUrl?: string
   ciState?: 'none' | 'pending' | 'running' | 'passed' | 'failed' | 'cancelled'
@@ -116,7 +117,10 @@ export interface ChatManagerOptions {
   env?: NodeJS.ProcessEnv
   now?: () => Date
   /** 可选远端合并校验回调（Phase 3 接入）；若未配置则仅检查本地合并状态。 */
-  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  checkRemoteMerged?: (
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ) => Promise<RemoteMergeStatus | null>
   /** scm.v1 / tasks.v2：读取项目级默认 worktreeCopy / setupCommand / defaultTaskMode。 */
   getProjectTaskDefaults?: (
     projectPath: string,
@@ -312,7 +316,10 @@ export interface ChatManagerOpsContext {
   isStopping: () => boolean
   selfNodeId?: string
   callClusterNode?: (targetNodeId: string, op: SubtaskNodeOp, body: unknown) => Promise<unknown>
-  checkRemoteMerged?: (meta: ChatMeta) => Promise<RemoteMergeStatus | null>
+  checkRemoteMerged?: (
+    meta: ChatMeta,
+    opts?: { localHeadSha?: string },
+  ) => Promise<RemoteMergeStatus | null>
   getProjectTaskDefaults?: (
     projectPath: string,
   ) => Promise<{

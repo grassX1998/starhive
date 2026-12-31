@@ -445,7 +445,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); botManagerRef?.notifyBoardMutated(); params.onChatsChanged?.() },
           },
           ...(taskMonitor !== null
-            ? { checkRemoteMerged: meta => taskMonitor.checkRemoteMerged(meta) }
+            ? { checkRemoteMerged: (meta, opts) => taskMonitor.checkRemoteMerged(meta, opts) }
             : {}),
           ...(scm !== null
             ? {
