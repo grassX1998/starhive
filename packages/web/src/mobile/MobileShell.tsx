@@ -81,6 +81,7 @@ export interface MobileShellProps {
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds?: ReadonlySet<string>
+  onActiveBotChange?: (botId: string | null) => void
   unifiedAttention?: readonly UnifiedAttentionItem[]
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   enabledEnginesByDevice?: Readonly<Record<string, ReadonlySet<ChatEngine>>>
@@ -98,7 +99,7 @@ export interface MobileShellProps {
 }
 
 export function MobileShell(props: MobileShellProps): ReactNode {
-  const { onToast } = props
+  const { onToast, onActiveBotChange } = props
   useMobileViewportSync()
   const bridge = useMemo(() => getClientBridge(), [])
   const nativeUpdate = useNativeClientUpdate()
@@ -202,6 +203,10 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   useEffect(() => {
     if (activeBotId !== undefined) writeStoredMobileActiveBotId(activeBotId)
   }, [activeBotId])
+  const visibleBotId = stack.length === 0 && !urgentInboxOpen && !nodesDrawerOpen ? (activeBotId ?? null) : null
+  useEffect(() => {
+    onActiveBotChange?.(visibleBotId)
+  }, [onActiveBotChange, visibleBotId])
 
   const activateBot = useCallback((botId: string, intent?: Omit<ActiveBotIntent, 'botId'>): void => {
     setSelectedBotId(botId)

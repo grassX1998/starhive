@@ -1,4 +1,4 @@
-import type { HostAgentTaskConfirmation } from '@starhive/protocol'
+import type { HostAgentSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import {
@@ -14,6 +14,7 @@ import {
   ATTENTION_NOTIFICATION_COALESCE_MS,
   BASE_TITLE,
   buildAttentionNotification,
+  buildBotReplyNotification,
   collectHighPriorityTaskConfirmationNotifications,
   DEFAULT_NOTIFIED_CONFIRM_STORAGE_KEY,
   formatAttentionDocumentTitle,
@@ -27,7 +28,9 @@ import {
 
 export {
   ATTENTION_NOTIFICATION_COALESCE_MS,
+  botReplyNotificationId,
   buildAttentionNotification,
+  buildBotReplyNotification,
   buildTaskConfirmationNotification,
   collectHighPriorityTaskConfirmationNotifications,
   DEFAULT_NOTIFIED_CONFIRM_STORAGE_KEY,
@@ -41,6 +44,10 @@ export {
 
 export interface UseAttentionNotificationsOptions {
   items: readonly UnifiedAttentionItem[]
+  /** 各 Bot 当前摘要（用于监听跨 Bot `turn_end` 新回复提醒）。 */
+  botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  /** 当前正在前台查看的 Bot ID（观看该 Bot 时抑制同 Bot 回复提醒，跨 Bot 时正常提醒）。 */
+  activeBotId?: string | null
   /** 各 Bot 当前待确认任务明细（由 `bot.event` (`state_board`) 与 `bot.listSummaries`/`bot.get` 汇总）。 */
   taskConfirmationsByBotId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   /** Bot 展示名称映射（用于通知标题）。 */
@@ -74,6 +81,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
 } {
   const {
     items,
+    botSummaries,
+    activeBotId = null,
     taskConfirmationsByBotId,
     botLabelsById,
     offlineBotIds,
@@ -98,6 +107,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     notifiedConfirmKeysRef.current = readPersistedNotifiedConfirmKeys(persistStorageKey)
   }
   const confirmSeededRef = useRef(false)
+  const lastReplySeqByBotRef = useRef<Map<string, number>>(new Map())
+  const replySeededRef = useRef(false)
   const lastVisitedIdRef = useRef<string | null>(null)
   const pendingBucketsRef = useRef<
     Map<AttentionNotificationCategory, DesktopAttentionNotificationPayload[]>
@@ -279,6 +290,48 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     items,
     persistStorageKey,
   ])
+
+  // 监听跨 Bot 回复完成（turn_end / lastAssistantReply）：
+  // 首次静默建基线；后续任意非当前观看（或页面不可见）Bot 产出新回复且未与同 seq 待确认重复时即时发 `replies` 提醒。
+  useEffect(() => {
+    if (botSummaries === undefined) return
+    if (!confirmationsReady) {
+      replySeededRef.current = false
+      lastReplySeqByBotRef.current.clear()
+      return
+    }
+    const seqMap = lastReplySeqByBotRef.current
+    if (!replySeededRef.current) {
+      for (const [botId, summary] of Object.entries(botSummaries)) {
+        if (offlineBotIds?.has(botId) === true) continue
+        seqMap.set(botId, summary.lastAssistantReply?.seq ?? 0)
+      }
+      replySeededRef.current = true
+      return
+    }
+    const isPageVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
+    for (const [botId, summary] of Object.entries(botSummaries)) {
+      if (offlineBotIds?.has(botId) === true) continue
+      const reply = summary.lastAssistantReply
+      const seq = reply?.seq ?? 0
+      const prevSeq = seqMap.get(botId)
+      if (prevSeq === undefined) {
+        seqMap.set(botId, seq)
+        continue
+      }
+      if (reply === undefined || seq <= prevSeq) continue
+      seqMap.set(botId, seq)
+      if (isPageVisible && activeBotId === botId) continue
+      const hasMatchingConfirmation = activeConfirmations.some(
+        item => item.botId === botId && item.confirmation.reportSeq === seq,
+      )
+      if (hasMatchingConfirmation) continue
+      const payload = buildBotReplyNotification(botId, botLabelsById?.[botId] ?? botId, reply)
+      if (payload !== null) {
+        bridge.notifyAttention(payload)
+      }
+    }
+  }, [activeBotId, activeConfirmations, botLabelsById, botSummaries, bridge, confirmationsReady, offlineBotIds])
 
   useEffect(() => {
     if (!handleNotificationClicks) return

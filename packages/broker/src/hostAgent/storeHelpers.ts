@@ -28,6 +28,7 @@ import {
 
 export {
   computeContiguousCompressedEndSeq,
+  readLatestAssistantTranscriptEntry,
   readTranscriptAroundSeqFromFile,
   readTranscriptEntryBySeqFromFile,
   readTranscriptRangeFromFile,

@@ -1,5 +1,6 @@
 import {
   isHighPriorityTaskConfirmation,
+  type HostAgentLastAssistantReply,
   type HostAgentTaskConfirmation,
 } from '@starhive/protocol'
 
@@ -41,6 +42,31 @@ export function taskConfirmationNotificationId(
   confirmation: Pick<HostAgentTaskConfirmation, 'taskRef' | 'reportSeq' | 'createdAt'>,
 ): string {
   return `confirm:${botId}:${confirmation.taskRef.chatId}:${confirmation.reportSeq ?? confirmation.createdAt}`
+}
+
+export function botReplyNotificationId(botId: string, seq: number): string {
+  return `reply:${botId}:${seq}`
+}
+
+export function buildBotReplyNotification(
+  botId: string,
+  botLabel: string,
+  reply: HostAgentLastAssistantReply,
+): DesktopAttentionNotificationPayload | null {
+  const normalized = reply.preview.replace(/\s+/g, ' ').trim()
+  if (reply.seq <= 0 || normalized.length === 0) return null
+  const body = normalized.length <= 160 ? normalized : `${normalized.slice(0, 159)}…`
+  return {
+    id: botReplyNotificationId(botId, reply.seq),
+    title: `${reply.origin === 'event' ? '任务汇报' : '新回复'} · ${botLabel}`,
+    body,
+    channel: 'replies',
+    target: {
+      kind: 'bot',
+      botId,
+      reportSeq: reply.seq,
+    },
+  }
 }
 
 function formatTaskConfirmationBody(confirmation: HostAgentTaskConfirmation): string {

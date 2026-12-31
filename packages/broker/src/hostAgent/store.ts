@@ -38,6 +38,7 @@ import {
   safeSliceChars,
   sanitizeTranscriptDraft,
   parseHostCacheDiagnostics,
+  readLatestAssistantTranscriptEntry,
   readTranscriptAroundSeqFromFile,
   readTranscriptEntryBySeqFromFile,
   readTranscriptRangeFromFile,
@@ -359,6 +360,16 @@ export class HostAgentStore {
 
   readTranscriptEntryBySeq(hostId: string, seq: number): HostAgentTranscriptEntry | null {
     return readTranscriptEntryBySeqFromFile(this.transcriptPath(hostId), seq)
+  }
+
+  readLatestAssistantEntry(
+    hostId: string,
+    minAfterSeq = 0,
+  ): Extract<HostAgentTranscriptEntry, { kind: 'assistant' }> | null {
+    return readLatestAssistantTranscriptEntry(
+      this.transcriptPath(hostId),
+      Math.max(0, Math.floor(minAfterSeq)),
+    )
   }
 
   /** 尾部逆向读取 seq > afterSeq 的记录（用于跳过已被连续压缩段覆盖的历史原始行）。 */

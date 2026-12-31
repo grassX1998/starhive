@@ -472,13 +472,20 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
       reportSeq: assistantSeq,
       recommendedAction: { label: '原型通过', prompt: '原型通过，继续推进' },
     })
-    // 确认在压缩释放前尚未发出 turn_end（证明 state_board 已先于压缩推送）
-    expect(events.some(e => e.event.type === 'turn_end')).toBe(false)
+    // 确认在压缩释放前 state_board 与 turn_end(含 replyPreview) 均已推送，不再被慢速语义压缩阻塞；summary_updated 待压缩完成后补发
+    const preCompressionTurnEnd = events.find(e => e.event.type === 'turn_end')
+    expect(preCompressionTurnEnd?.event.type).toBe('turn_end')
+    if (preCompressionTurnEnd?.event.type === 'turn_end') {
+      expect(preCompressionTurnEnd.event.replyPreview?.seq).toBe(assistantSeq)
+      expect(preCompressionTurnEnd.event.replyPreview?.text).toContain('原型方案')
+    }
+    expect(events.some(e => e.event.type === 'summary_updated')).toBe(false)
 
-    // 放行压缩，完成本轮
+    // 放行压缩，完成本轮并补发 summary_updated
     releaseCompression!()
     const turnRes = await turnPromise
     expect(turnRes.ok).toBe(true)
+    expect(events.some(e => e.event.type === 'summary_updated')).toBe(true)
 
     // 在 1.5s 缓存窗口内用户点击确认发送带 replyTo 的消息，验证 markReplied 立即失效缓存并推送 state_board
     const eventsBeforeReply = events.length

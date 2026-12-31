@@ -1,4 +1,4 @@
-import type { HostAgentTaskConfirmation } from '@starhive/protocol'
+import type { HostAgentSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,7 +6,9 @@ import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { DesktopAttentionNotificationPayload, DesktopNotificationTarget } from '../lib/clientBridge'
 import { makeDevice } from '../test/fixtures'
 import {
+  botReplyNotificationId,
   buildAttentionNotification,
+  buildBotReplyNotification,
   taskConfirmationNotificationId,
   useAttentionNotifications,
 } from './useAttentionNotifications'
@@ -510,5 +512,148 @@ describe('useAttentionNotifications', () => {
     })
     expect(notifyAttention).toHaveBeenCalledTimes(2)
     remount.unmount()
+  })
+
+  it('前台浏览 A Bot 时对 B Bot 的 turn_end 触发 replies 提醒，抑制当前 A Bot 且与同 seq 待确认去重', () => {
+    const notifyAttention = vi.fn<
+      (payload: DesktopAttentionNotificationPayload) => Promise<{ notified: boolean }>
+    >(async () => ({ notified: true }))
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: vi.fn(),
+      scanQrCode: vi.fn(),
+      probeTailnet: vi.fn(),
+      openExternal: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+      notifyAttention,
+      cancelAttentionNotification: vi.fn(async () => ({ cancelled: true })),
+    }
+
+    const makeBotSummary = (
+      botId: string,
+      lastAssistantReply?: HostAgentSummary['lastAssistantReply'],
+    ): HostAgentSummary => ({
+      hostId: botId,
+      scope: { kind: 'device' },
+      title: botId,
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 10_000,
+        hardBudgetTokens: 20_000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: lastAssistantReply?.seq ?? 0,
+      ...(lastAssistantReply !== undefined ? { lastAssistantReply } : {}),
+      updatedAt: '2026-12-31T00:00:00.000Z',
+    })
+
+    const initialSummaries: Record<string, HostAgentSummary> = {
+      'bot-a': makeBotSummary('bot-a', { seq: 4, origin: 'user', preview: '历史旧回复 A' }),
+      'bot-b': makeBotSummary('bot-b', { seq: 2, origin: 'user', preview: '历史旧回复 B' }),
+    }
+
+    type ReplyHookProps = {
+      botSummaries: Record<string, HostAgentSummary>
+      activeBotId: string | null
+      confirmationsByBotId?: Record<string, readonly HostAgentTaskConfirmation[]>
+      confirmationsReady: boolean
+    }
+    const { rerender, unmount } = renderHook<
+      ReturnType<typeof useAttentionNotifications>,
+      ReplyHookProps
+    >(
+      props =>
+        useAttentionNotifications({
+          items: [],
+          botSummaries: props.botSummaries,
+          activeBotId: props.activeBotId,
+          ...(props.confirmationsByBotId !== undefined
+            ? { taskConfirmationsByBotId: props.confirmationsByBotId }
+            : {}),
+          botLabelsById: { 'bot-a': '助手 A', 'bot-b': '助手 B' },
+          confirmationsReady: props.confirmationsReady,
+          handleNotificationClicks: false,
+          onOpenProjectChat: vi.fn(),
+          onOpenProject: vi.fn(),
+          onOpenWorkspaceSettings: vi.fn(),
+          onToast: vi.fn(),
+        }),
+      {
+        initialProps: {
+          botSummaries: initialSummaries,
+          activeBotId: 'bot-a',
+          confirmationsReady: true,
+        },
+      },
+    )
+
+    // 1. 首次基线静默建仓，不弹历史旧回复
+    expect(notifyAttention).not.toHaveBeenCalled()
+
+    // 2. 前台正在查看 bot-a，bot-a 完成新回复 -> 抑制重复提醒
+    rerender({
+      botSummaries: {
+        ...initialSummaries,
+        'bot-a': makeBotSummary('bot-a', { seq: 5, origin: 'user', preview: '当前正在看的回复' }),
+      },
+      activeBotId: 'bot-a',
+      confirmationsReady: true,
+    })
+    expect(notifyAttention).not.toHaveBeenCalled()
+
+    // 3. 前台仍在查看 bot-a，此时 bot-b 完成 turn_end -> 立即通过 replies 通道提醒
+    rerender({
+      botSummaries: {
+        'bot-a': makeBotSummary('bot-a', { seq: 5, origin: 'user', preview: '当前正在看的回复' }),
+        'bot-b': makeBotSummary('bot-b', { seq: 3, origin: 'event', preview: '后端构建已完成，请查收' }),
+      },
+      activeBotId: 'bot-a',
+      confirmationsReady: true,
+    })
+    expect(notifyAttention).toHaveBeenCalledTimes(1)
+    expect(notifyAttention.mock.calls[0]?.[0]).toEqual({
+      id: botReplyNotificationId('bot-b', 3),
+      title: '任务汇报 · 助手 B',
+      body: '后端构建已完成，请查收',
+      channel: 'replies',
+      target: { kind: 'bot', botId: 'bot-b', reportSeq: 3 },
+    })
+
+    // 4. bot-b 新增回复且同 seq 已存在高优待确认事项 -> 去重，不重复弹 replies 通知
+    const sameSeqConfirm: HostAgentTaskConfirmation = {
+      id: 'conf-b-4',
+      state: 'pending',
+      category: 'decision_needed',
+      severity: 'high',
+      taskRef: { chatId: 'task-b', title: '发布审批', projectPath: '/repo' },
+      summary: '等待确认',
+      reportSeq: 4,
+      createdAt: '2026-12-31T00:01:00.000Z',
+      updatedAt: '2026-12-31T00:01:00.000Z',
+    }
+    rerender({
+      botSummaries: {
+        'bot-a': makeBotSummary('bot-a', { seq: 5, origin: 'user', preview: '当前正在看的回复' }),
+        'bot-b': makeBotSummary('bot-b', { seq: 4, origin: 'event', preview: '等待确认' }),
+      },
+      activeBotId: 'bot-a',
+      confirmationsByBotId: { 'bot-b': [sameSeqConfirm] },
+      confirmationsReady: true,
+    })
+    expect(notifyAttention).toHaveBeenCalledTimes(1)
+
+    // 5. buildBotReplyNotification 过滤空文本
+    expect(buildBotReplyNotification('bot-b', '助手 B', { seq: 9, origin: 'user', preview: '   ' })).toBeNull()
+
+    unmount()
   })
 })

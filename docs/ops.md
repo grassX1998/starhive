@@ -39,7 +39,7 @@
 - **macOS（`darwin-arm64` / `darwin-x64`）**：Electron 桌面 App（`apps/desktop`，`node scripts/build-desktop.mjs --target mac-arm64|mac-x64`）+ 可选本地 `broker` 节点（LaunchDaemon）。
 - **Android（`arm64-v8a`）**：纯客户端 App（`apps/android`，内嵌纯用户态 `tsnet` Go AAR `apps/android/tsnet-go` + 原生 Kotlin WebView + Keystore + SPKI 钉扎回环代理 + 局域网直连优先一键扫码入网，移动专版 UI 位于 `packages/web/src/mobile/`；先经 `node apps/android/scripts/build-tsnet-aar.mjs` 编译 AAR，再运行 `node scripts/build-android.mjs` 打包 APK）。
   - **可选 GMS/FCM 零明文唤醒配置**：
-    - **服务端凭据隔离**：将 Firebase Service Account JSON 放置于主节点 `<root>/state/push/fcm-service-account.json`（权限 `0600`，严格隔离于 `<root>/state/` 禁区，绝不入库、绝不经文件 API 暴露；缺失时静默禁用并仅打一次性 info 日志）。Broker 仅在设备无活跃 `/ws/ui` 连接且出现高优待办时按每设备 15s 冷却发送 `priority: "high"` 纯数据唤醒指针 `{ t: "wake", ws: sha256(workspaceId)[:16], seq, ts }`，严禁任何业务明文经过 Google。
+    - **服务端凭据隔离与专属代理**：将 Firebase Service Account JSON 放置于入口主节点 `<root>/state/push/fcm-service-account.json`（权限 `0600`，严格隔离于 `<root>/state/` 禁区，绝不入库、绝不经文件 API 暴露；缺失时静默禁用并仅打一次性 info 日志）。Broker 仅在设备无活跃 `/ws/ui` 连接且出现高优待办（`state_board` 待决策/待确认、入域申请）或 Bot 回复完成（非中止且带非空 `replyPreview` 的 `turn_end`）时按每设备 15s 冷却发送 `priority: "high"` 纯数据唤醒指针 `{ t: "wake", ws: sha256(workspaceId)[:16], seq, ts }`，严禁任何业务明文经过 Google。若节点无法直连 `oauth2.googleapis.com` / `fcm.googleapis.com`，优先配置专属环境变量 `STARHIVE_FCM_PROXY`（支持 `http://` / `https://` / `socks5://` / `socks5h://`，仅作用于 FCM 出站请求，不污染内网/Tailnet/LLM 流量；未设置时按需回退标准 `HTTPS_PROXY`/`HTTP_PROXY`，非法值安全降级直连且日志严格脱敏）。
     - **构建注入与优雅降级**：GitHub Actions Android 构建流支持可选 Secret `ANDROID_GOOGLE_SERVICES_JSON_B64`（Base64 编码的 `google-services.json`，仅构建期临时解码至 `apps/android/android/app/google-services.json` 并在结束时清理）；未配置该 Secret 或运行于无 GMS 机型时零崩溃自动降级为 `WorkManager` 15 分钟周期短连对账（FCM 健康注册时自动放宽至 60 分钟）。
 
 ## 日常发布与升级
