@@ -1,6 +1,11 @@
 export {
   appendSudoAudit,
   appendSudoAuditToFile,
+  brokerMacosAuthDir,
+  brokerMacosAuthTokenPath,
+  brokerSystemdAuthDropInDir,
+  brokerSystemdAuthDropInPath,
+  DEFAULT_BROKER_LAUNCHD_PLIST_PATH,
   DEFAULT_SUDO_MAX_TIMEOUT_MS,
   DEFAULT_SUDO_POLICY,
   DEFAULT_SUDO_TIMEOUT_MS,
@@ -10,7 +15,10 @@ export {
   DEFAULT_SUDOD_CONFIG_DIR,
   DEFAULT_SUDOD_LAUNCHD_PLIST_PATH,
   DEFAULT_SUDOD_POLICY_PATH,
+  DEFAULT_SUDOD_SYSTEMD_DROPIN_DIR,
   DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  ETC_SUDOERS_DIR,
+  ETC_SUDOERS_PATH,
   evaluateSudoPolicy,
   formatSudoCommand,
   loadSudoPolicy,
@@ -25,6 +33,28 @@ export {
   summarizeSudoPolicy,
   type PolicyEvaluation,
 } from './policyAndAudit.js'
+export {
+  collectChildMountMaskDirs,
+  collectSudoProtectedDirs,
+  collectSystemdUnitInaccessiblePaths,
+  collectSystemdUnitReadOnlyPaths,
+  inspectSudodSystemdUnitNeedsRefresh,
+} from './protectedPaths.js'
+export {
+  buildChildMountIsolationSpawn,
+  CHILD_MOUNT_ISOLATION_SCRIPT,
+  probeChildMountNamespaceSupport,
+  resolveUnshareBinary,
+} from './mountIsolation.js'
+export {
+  evaluateRemoteStructuredPolicy,
+  hasEffectiveRemotePolicy,
+  isLegacyUnrestrictedRemoteBlocked,
+  REMOTE_SETUP_HINT_CMD,
+  resolveEffectiveRemoteProfile,
+  validateRemoteAllowedServiceName,
+  type RemotePolicyDecision,
+} from './remoteRules.js'
 export {
   consumeSudodAuthTokenFromEnv,
   DEFAULT_SUDOD_SOCKET_PATH,
@@ -42,6 +72,7 @@ export {
   SUDOD_AUTH_TOKEN_FILE_ENV,
   SudodError,
   verifySudodAuthToken,
+  type RunPrivilegedChildOptions,
   type SudodExecMeta,
   type SudodExecParams,
   type SudodExecResult,

@@ -150,30 +150,31 @@ export const STARHIVE_SUDO_OPS_SKILL: SystemSkillDefinition = {
 Agent 会话中 \`PATH\` 已自动注入受限桥接命令 \`starhive-sudo\`（经本机 UDS + 会话 Token 与 Broker 通信，不暴露任何底层凭据）：
 
 - **探测状态（只读）**：
-  - \`starhive-sudo status [--node <deviceId|hostname>] [--json]\`
+  - \`starhive-sudo status [--node <deviceId|hostname>] [--json]\`（含 \`osIsolation\`、\`unitNeedsRefresh\` 与 \`legacyUnrestrictedRemoteBlocked\`）
   - \`starhive-sudo nodes [--json]\`（列出本机与域内在线节点、角色与在线态）
 - **本机受控特权执行**（优先 \`-- <argv...>\` 无 shell 注入）：
   - \`starhive-sudo exec [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
   - 需管道/重定向时显式使用：\`starhive-sudo exec --shell "<script>" [--cwd <dir>] [--timeout <sec>] [--json]\`
-- **远程特权执行（活跃入域节点且非 Subtask）**：
-  - \`starhive-sudo exec --node <deviceId|hostname> [--cwd <dir>] [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
+- **远程特权执行（活跃入域节点、非 Subtask，且目标节点须显式配置远程白名单）**：
+  - \`starhive-sudo exec --node <deviceId|hostname> [--timeout <sec>] [--reason "<why>"] [--json] -- <cmd> [args...]\`
 - **审计日志查询（只读）**：
   - \`starhive-sudo audit [--node <deviceId|hostname>] [--limit 20] [--json]\`
 - **节点管理员一次性初始化 / 卸载**（须在目标节点交互终端由管理员以 \`sudo\` 运行）：
-  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup [--local-only] [--backend auto|sudod|sudoers]\`
-  - \`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall\`
+  - 仅本机（默认 Default Deny，\`allowRemote: false\`）：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup\`
+  - 开启受控远程只读诊断白名单：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup --allow-remote --remote-profile readonly-diag\`
+  - 开启指定服务远程启停：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup --allow-remote --remote-profile service-ops --remote-service tailscaled.service\`
+  - 卸载：\`sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo uninstall\`
 
-## 2. 权限边界与诊断排查
+## 2. 权限边界、默认拒绝与平台内核隔离
 
-- **访问门禁**：远程 \`sudo.exec\` / \`sudo.audit\` 仅对活跃入域节点（\`root\` / \`member\`）放行；未入域/已吊销节点与跨项目 Subtask 一律被拒绝（403）。远程 \`sudo.exec\` 未配置 \`allowedCommands\` 白名单时默认拒绝 \`--shell\`、Shell/脚本解释器及 \`timeout\`/\`nice\`/\`nohup\`/\`env\`/\`awk\`/\`find\`/\`xargs\`/\`busybox\` 等命令包装器与子进程执行器。
-- **节点自治 Opt-in 与 root 侧强校验**：\`starhive-sudod\` 将策略（\`/etc/starhive-sudod/sudo-policy.json\`，默认 \`enabled: false\`）、认证密钥（\`/etc/starhive-sudod/auth.token\`）与审计（\`/var/log/starhive-sudod/sudo-audit.jsonl\`）置于仅 \`root:root\` 可写目录，在 root 侧强制校验 Broker 认证凭据与策略并落盘审计（回退 \`sudo -n\` 模式时沿用 \`<root>/state/sudo-{policy.json,audit.jsonl}\`）。
-- **Linux \`NoNewPrivileges=true\` 兼容**：优先走独立系统级 Helper Daemon（\`starhive-sudod\`，UDS + Broker 专属认证凭据 + \`InaccessiblePaths=\` 隔离敏感目录），未安装时自动回退 \`sudo -n\`；若 \`status\` 显示 \`noNewPrivilegesBlocked: true\`，须安装 \`starhive-sudod\`。
+- **严格 Default Deny 与结构化白名单**：\`allowRemote\` 默认 \`false\`；即使开启 \`allowRemote: true\`，未配置 \`remoteProfile\`（\`readonly-diag\` / \`service-ops\` / \`custom\`）或 \`remoteRules\` 的存量节点升级后立即 Fail-Closed 拒绝远程 \`sudo.exec\`。远程一律禁止 \`--shell\`、未转义通配符、切目录/逃逸旗标（\`-C\`/\`--root\`/\`--file\` 等）及默认自定义 \`cwd\`；\`service-ops\` 硬禁止 \`starhive-sudod\` / \`com.starhive.sudod\`。
+- **后端与平台防线边界**：\`sudoers\`（\`sudo -n\`）回退后端强制仅限本机调用（拒绝一切远程 \`sudo.exec\`）；Linux \`starhive-sudod\` 实施「systemd Unit \`InaccessiblePaths=\`/\`ReadOnlyPaths=-/etc/starhive-sudod\` + 子进程独立 Mount Namespace 遮蔽 \`/etc/starhive-sudod\` 与 \`/var/log/starhive-sudod\`」双层内核隔离（远程若无法创建子进程 mount ns 按 Fail-Closed 拒绝）；macOS \`sudod\` 在 \`status\` 如实上报 \`osIsolation: 'none'\`，禁止远程白名单放行通用 Shell/解释器/归档/文件工具，并通过 \`STARHIVE_SUDOD_AUTH_TOKEN_FILE\` 注入认证凭据。
+- **单元漂移诊断与刷新**：若 \`status\` 返回 \`unitNeedsRefresh: true\`，在目标节点幂等重跑 \`sudo setup\` 升级 systemd unit（保留原有 \`auth.token\`）。
 
 ## 3. 安全红线
 
 - **高危操作先确认**：执行破坏性或系统级变更前，必须先通过原生问题卡列出目标节点、精确命令与影响范围，获得确认后再执行。
-- **严禁读取或回显敏感凭据**：禁止借 \`sudo\` 读取 \`<root>/state/\`、\`/etc/shadow\`、SSH 私钥、Headscale API key 或 release 签名私钥。
-- **优先无 shell 直传**：远程 \`sudo.exec\` 禁止 \`--shell\`（须使用 \`-- <cmd> [args...]\`），且敏感凭据目录及其祖先目录均受策略硬拦截；严禁使用 \`pkill -f\` 等模糊杀进程命令。
+- **多基址敏感路径硬拦截**：禁止借 \`sudo\` 访问 \`<root>/state/\`、\`/etc/starhive-sudod\`、\`/var/log/starhive-sudod\`、\`starhive-sudod.service*\`、\`10-sudod-auth.conf\`、\`/etc/sudoers*\`、\`starhive-net\`、\`starhive-hub\` 或其祖先目录（含隐式 \`/\` 基址相对路径校验）；严禁使用 \`pkill -f\` 等模糊杀进程命令。
 `,
   renderBrief(): string {
     return ''

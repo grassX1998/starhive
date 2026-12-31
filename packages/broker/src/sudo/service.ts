@@ -25,6 +25,11 @@ import {
   summarizeSudoPolicy,
 } from './policyAndAudit.js'
 import {
+  DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
+  inspectSudodSystemdUnitNeedsRefresh,
+} from './protectedPaths.js'
+import { REMOTE_SETUP_HINT_CMD } from './remoteRules.js'
+import {
   consumeSudodAuthTokenFromEnv,
   execViaSudod,
   getSudodStatus,
@@ -50,6 +55,8 @@ export interface SudoServiceOptions {
   /** Broker 与 `starhive-sudod` 通信的专属认证凭据（未传时自动消费并清除进程环境变量）。 */
   authToken?: string
   platform?: NodeJS.Platform
+  /** 测试可注入：覆盖 systemd unit 路径以检查漂移。 */
+  unitPath?: string
   logger?: Logger
   /** 测试可注入：覆盖 NoNewPrivs 检测。 */
   detectNoNewPrivs?: () => boolean
@@ -196,14 +203,15 @@ function defaultRunSudoNonInteractive(params: {
 /**
  * 节点受控免密 Sudo 核心服务：
  * - 优先通过独立系统级 Helper Daemon（`starhive-sudod` UDS）执行，绕开 Linux `NoNewPrivileges=true`；
- * - 未安装 `sudod` 时自动回退原生 `sudo -n`；
- * - 强制校验节点本地 Opt-in 策略并写入不可跳过的脱敏审计日志。
+ * - 未安装 `sudod` 时仅允许本机回退原生 `sudo -n`（`sudoers` 后端强制拒绝一切远程 `sudo.exec`）；
+ * - 强制校验节点本地默认拒绝策略与结构化白名单并写入不可跳过的脱敏审计日志。
  */
 export class SudoService {
   private readonly root: string
   private readonly socketPath: string
   private readonly authToken: string | undefined
   private readonly platform: NodeJS.Platform
+  private readonly unitPath: string
   private readonly logger: Logger
   private readonly detectNoNewPrivs: () => boolean
   private readonly probeSudoNonInteractive: () => boolean
@@ -214,6 +222,7 @@ export class SudoService {
     this.socketPath = resolveSudodSocketPath(options.socketPath)
     this.authToken = options.authToken ?? consumeSudodAuthTokenFromEnv()
     this.platform = options.platform ?? process.platform
+    this.unitPath = options.unitPath ?? DEFAULT_SUDOD_SYSTEMD_UNIT_PATH
     this.logger = options.logger ?? silentLogger
     this.detectNoNewPrivs = options.detectNoNewPrivs ?? isLinuxNoNewPrivsEnabled
     this.probeSudoNonInteractive = options.probeSudoNonInteractive ?? defaultProbeSudoNonInteractive
@@ -223,6 +232,7 @@ export class SudoService {
   async getStatus(): Promise<SudoStatusResponse> {
     if (this.platform === 'win32') {
       const policy = loadSudoPolicy(this.root)
+      const summary = summarizeSudoPolicy(policy)
       return {
         supported: false,
         platform: this.platform,
@@ -232,7 +242,10 @@ export class SudoService {
         daemonConnected: false,
         sudoersReady: false,
         noNewPrivilegesBlocked: false,
-        policySummary: summarizeSudoPolicy(policy),
+        osIsolation: 'none',
+        unitNeedsRefresh: false,
+        legacyUnrestrictedRemoteBlocked: false,
+        policySummary: summary,
       }
     }
 
@@ -246,18 +259,27 @@ export class SudoService {
         ? 'sudo-n'
         : 'none'
     const fallbackPolicy = daemonConnected ? null : loadSudoPolicy(this.root)
+    const fallbackSummary = fallbackPolicy !== null ? summarizeSudoPolicy(fallbackPolicy) : null
 
     return {
       supported: true,
       platform: this.platform,
       enabled: sudodStatus?.enabled ?? fallbackPolicy!.enabled,
-      allowRemote: sudodStatus?.allowRemote ?? fallbackPolicy!.allowRemote,
+      // sudoers（sudo -n）回退后端强制禁止远程调用
+      allowRemote: daemonConnected ? sudodStatus.allowRemote : false,
       backend,
       daemonConnected,
       sudoersReady,
       noNewPrivilegesBlocked,
+      osIsolation: daemonConnected ? sudodStatus.osIsolation : 'none',
+      unitNeedsRefresh: daemonConnected
+        ? sudodStatus.unitNeedsRefresh
+        : inspectSudodSystemdUnitNeedsRefresh(this.unitPath, this.platform),
+      legacyUnrestrictedRemoteBlocked: daemonConnected
+        ? sudodStatus.legacyUnrestrictedRemoteBlocked
+        : fallbackSummary!.legacyUnrestrictedRemoteBlocked,
       socketPath: this.socketPath,
-      policySummary: sudodStatus?.policySummary ?? summarizeSudoPolicy(fallbackPolicy!),
+      policySummary: sudodStatus?.policySummary ?? fallbackSummary!,
     }
   }
 
@@ -313,8 +335,28 @@ export class SudoService {
       }
     }
 
+    // sudoers（sudo -n）回退后端缺乏 root-only 策略与内核挂载隔离，强制仅限本机调用。
+    if (caller.isRemote) {
+      const reason = `安全护栏拒绝：sudoers（sudo -n）回退后端缺乏 root-only 策略与挂载隔离，禁止远程 sudo.exec。请在目标节点安装 starhive-sudod 并配置远程白名单：${REMOTE_SETUP_HINT_CMD}`
+      appendSudoAudit(this.root, {
+        id: auditId,
+        ts,
+        source,
+        callerDeviceId: caller.deviceId,
+        callerRole: caller.role,
+        backend: 'none',
+        command,
+        ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
+        ...(req.reason !== undefined ? { reason: req.reason } : {}),
+        decision: 'denied',
+        denialCode: 'SUDOERS_REMOTE_FORBIDDEN',
+        error: reason,
+      })
+      throw new BrokerRequestError('UNAUTHORIZED', reason)
+    }
+
     const policy = loadSudoPolicy(this.root)
-    const evalRes = evaluateSudoPolicy(policy, req, caller.isRemote, this.root)
+    const evalRes = evaluateSudoPolicy(policy, req, false, this.root, undefined, [], this.platform)
     if (!evalRes.allowed) {
       const reason = evalRes.reason ?? '策略拒绝'
       appendSudoAudit(this.root, {
@@ -328,6 +370,7 @@ export class SudoService {
         ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
         ...(req.reason !== undefined ? { reason: req.reason } : {}),
         decision: 'denied',
+        ...(evalRes.denialCode !== undefined ? { denialCode: evalRes.denialCode } : {}),
         error: reason,
       })
       throw new BrokerRequestError('UNAUTHORIZED', reason)
@@ -336,8 +379,8 @@ export class SudoService {
     const noNewPrivs = this.detectNoNewPrivs()
     if (noNewPrivs || !this.probeSudoNonInteractive()) {
       const errMsg = noNewPrivs
-        ? '当前 Linux Broker 进程启用了 NoNewPrivileges=true 且未检测到 starhive-sudod，无法直接调用 sudo。请在该节点运行：sudo node <root>/current/main.mjs sudo setup'
-        : '未检测到可用的免密 sudo 后端（starhive-sudod 未运行且 sudo -n 不可用）。请在该节点运行：sudo node <root>/current/main.mjs sudo setup'
+        ? '当前 Linux Broker 进程启用了 NoNewPrivileges=true 且未检测到 starhive-sudod，无法直接调用 sudo。请在该节点运行：sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup'
+        : '未检测到可用的免密 sudo 后端（starhive-sudod 未运行且 sudo -n 不可用）。请在该节点运行：sudo node ~/.local/share/starhive-broker2/current/main.mjs sudo setup'
       appendSudoAudit(this.root, {
         id: auditId,
         ts,
@@ -349,6 +392,7 @@ export class SudoService {
         ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
         ...(req.reason !== undefined ? { reason: req.reason } : {}),
         decision: 'denied',
+        denialCode: noNewPrivs ? 'NO_NEW_PRIVILEGES_BLOCKED' : 'BACKEND_UNAVAILABLE',
         error: errMsg,
       })
       throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', errMsg)
@@ -381,6 +425,7 @@ export class SudoService {
         ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
         ...(req.reason !== undefined ? { reason: req.reason } : {}),
         decision: 'allowed',
+        ...(evalRes.matchedRule !== undefined ? { matchedRule: evalRes.matchedRule } : {}),
         exitCode: res.exitCode,
         signal: res.signal,
         durationMs: res.durationMs,
@@ -410,6 +455,7 @@ export class SudoService {
         ...(req.cwd !== undefined ? { cwd: req.cwd } : {}),
         ...(req.reason !== undefined ? { reason: req.reason } : {}),
         decision: 'allowed',
+        ...(evalRes.matchedRule !== undefined ? { matchedRule: evalRes.matchedRule } : {}),
         error: message,
       })
       throw new BrokerRequestError('INTERNAL', `sudo 执行失败: ${message}`)

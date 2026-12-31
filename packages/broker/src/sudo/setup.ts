@@ -2,9 +2,23 @@ import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+
+import type { SudoPolicy, SudoRemoteProfile } from '@starhive/protocol'
 
 import {
+  loadSudoPolicy,
+  loadSudoPolicyFromFile,
+  saveSudoPolicy,
+  saveSudoPolicyToFile,
+  sudoPolicyFilePath,
+} from './policyAndAudit.js'
+import {
+  brokerMacosAuthTokenPath,
+  brokerSystemdAuthDropInPath,
+  collectSystemdUnitInaccessiblePaths,
+  collectSystemdUnitReadOnlyPaths,
+  DEFAULT_BROKER_LAUNCHD_PLIST_PATH,
   DEFAULT_SUDOD_AUDIT_DIR,
   DEFAULT_SUDOD_AUDIT_PATH,
   DEFAULT_SUDOD_AUTH_TOKEN_PATH,
@@ -12,13 +26,12 @@ import {
   DEFAULT_SUDOD_LAUNCHD_PLIST_PATH,
   DEFAULT_SUDOD_POLICY_PATH,
   DEFAULT_SUDOD_SYSTEMD_UNIT_PATH,
-  loadSudoPolicy,
-  loadSudoPolicyFromFile,
-  saveSudoPolicy,
-  saveSudoPolicyToFile,
-  sudoPolicyFilePath,
-} from './policyAndAudit.js'
-import { resolveSudodSocketPath, SUDOD_AUTH_TOKEN_ENV } from './sudod.js'
+  inspectSudodSystemdUnitNeedsRefresh,
+} from './protectedPaths.js'
+import { validateRemoteAllowedServiceName } from './remoteRules.js'
+import { resolveSudodSocketPath, SUDOD_AUTH_TOKEN_ENV, SUDOD_AUTH_TOKEN_FILE_ENV } from './sudodClient.js'
+
+export { inspectSudodSystemdUnitNeedsRefresh }
 
 export interface RenderSudodTemplateOptions {
   nodePath: string
@@ -32,21 +45,6 @@ export interface RenderSudodTemplateOptions {
   brokerRoot?: string
   brokerHome?: string
   inaccessiblePaths?: readonly string[]
-}
-
-function collectInaccessiblePaths(opts: RenderSudodTemplateOptions): string[] {
-  const candidates: string[] = []
-  if (opts.brokerRoot?.trim()) candidates.push(join(resolve(opts.brokerRoot), 'state'))
-  if (opts.brokerHome?.trim()) {
-    const h = resolve(opts.brokerHome)
-    candidates.push(join(h, '.local', 'share', 'starhive-broker2', 'state'))
-    candidates.push(join(h, '.local', 'share', 'starhive-net'))
-    candidates.push(join(h, '.config', 'starhive-hub'))
-  }
-  for (const p of opts.inaccessiblePaths ?? []) {
-    if (p.trim().length > 0) candidates.push(resolve(p))
-  }
-  return [...new Set(candidates)]
 }
 
 /** 渲染 Linux 系统级 systemd unit（`/etc/systemd/system/starhive-sudod.service`）。 */
@@ -73,7 +71,8 @@ export function renderSudodSystemdUnit(opts: RenderSudodTemplateOptions): string
   ]
   if (opts.brokerRoot?.trim()) args.push('--broker-root', resolve(opts.brokerRoot))
   if (opts.brokerHome?.trim()) args.push('--broker-home', resolve(opts.brokerHome))
-  const inaccessible = collectInaccessiblePaths(opts)
+  const inaccessible = collectSystemdUnitInaccessiblePaths(opts)
+  const readOnly = collectSystemdUnitReadOnlyPaths({ policyPath, authTokenPath })
 
   return [
     '[Unit]',
@@ -88,6 +87,7 @@ export function renderSudodSystemdUnit(opts: RenderSudodTemplateOptions): string
     'RuntimeDirectory=starhive-sudod',
     'RuntimeDirectoryMode=0700',
     'UMask=0077',
+    ...(readOnly.length > 0 ? [`ReadOnlyPaths=${readOnly.map(p => `-${p}`).join(' ')}`] : []),
     ...(inaccessible.length > 0
       ? [`InaccessiblePaths=${inaccessible.map(p => `-${p}`).join(' ')}`]
       : []),
@@ -145,7 +145,14 @@ export interface SudoSetupOptions {
   entryPath: string
   nodePath?: string
   backend?: 'auto' | 'sudod' | 'sudoers'
+  /** 是否显式启用远程 sudo.exec（默认 false，严格 Default Deny）。 */
+  allowRemote?: boolean
+  /** 显式仅本机别名（与 `allowRemote: false` 等价；不可与 `allowRemote: true` 同传）。 */
   localOnly?: boolean
+  /** 启用远程 sudo.exec 时必须指定的结构化白名单预设档位。 */
+  remoteProfile?: SudoRemoteProfile
+  /** 配合 `remoteProfile: 'service-ops'` 使用的允许远程启停服务列表。 */
+  remoteAllowedServices?: string[]
   socketPath?: string
   dryRun?: boolean
   targetUser?: string
@@ -154,6 +161,8 @@ export interface SudoSetupOptions {
 export interface SudoSetupResult {
   backend: 'sudod' | 'sudoers'
   dryRun: boolean
+  allowRemote: boolean
+  remoteProfile: SudoRemoteProfile
   actions: string[]
   policyPath: string
 }
@@ -195,13 +204,53 @@ function ensureRootOnlyDir(dirPath: string): void {
   }
 }
 
-function brokerSystemdAuthDropInPath(brokerHome: string): string {
-  return join(brokerHome, '.config', 'systemd', 'user', 'starhive-broker.service.d', '10-sudod-auth.conf')
+function resolveRemoteSetupConfig(
+  opts: SudoSetupOptions,
+  backend: 'sudod' | 'sudoers',
+): { allowRemote: boolean; remoteProfile: SudoRemoteProfile; remoteAllowedServices?: string[] } {
+  if (opts.localOnly === true && opts.allowRemote === true) {
+    throw new Error('参数冲突：--local-only 与 --allow-remote 不能同时指定')
+  }
+  const allowRemote = opts.localOnly === true ? false : opts.allowRemote === true
+  if (!allowRemote) {
+    if (opts.remoteProfile !== undefined && opts.remoteProfile !== 'none') {
+      throw new Error('指定 --remote-profile 时必须同时传入 --allow-remote')
+    }
+    return { allowRemote: false, remoteProfile: 'none' }
+  }
+  if (backend === 'sudoers') {
+    throw new Error(
+      '安全护栏拒绝：sudoers（sudo -n）回退后端缺乏 root-only 策略与挂载隔离，禁止开启远程 sudo.exec；如需远程提权请改用 --backend sudod',
+    )
+  }
+  const profile = opts.remoteProfile
+  if (profile === undefined || profile === 'none') {
+    throw new Error(
+      '开启 --allow-remote 必须同时指定 --remote-profile <readonly-diag|service-ops|custom>',
+    )
+  }
+  if (profile === 'service-ops') {
+    const rawServices = (opts.remoteAllowedServices ?? []).map(s => s.trim()).filter(Boolean)
+    if (rawServices.length === 0) {
+      throw new Error(
+        '--remote-profile service-ops 必须至少指定一个 --remote-service <unit>（硬禁止 starhive-sudod）',
+      )
+    }
+    const validatedServices: string[] = []
+    for (const svc of rawServices) {
+      const check = validateRemoteAllowedServiceName(svc)
+      if (!check.ok) throw new Error(check.error)
+      if (!validatedServices.includes(svc)) validatedServices.push(svc)
+    }
+    return { allowRemote: true, remoteProfile: profile, remoteAllowedServices: validatedServices }
+  }
+  return { allowRemote: true, remoteProfile: profile }
 }
 
 /**
  * 一次性管理员初始化（需在目标节点通过 `sudo` 运行）：
- * - 安装 `starhive-sudod` 系统服务（或 `--backend sudoers` 写 `/etc/sudoers.d/starhive-<user>`）；
+ * - 默认 `allowRemote: false`（严格 Default Deny），仅开启本机受控免密 sudo；
+ * - 如需远程调用，须使用 `sudod` 后端并显式指定 `--allow-remote --remote-profile <readonly-diag|service-ops|custom>`；
  * - `sudod` 模式将策略、认证密钥与审计目录置于仅 `root:root` 可写的系统目录（`/etc/starhive-sudod/` 与 `/var/log/starhive-sudod/`）。
  */
 export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
@@ -214,6 +263,7 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
   }
 
   const backend: 'sudod' | 'sudoers' = opts.backend === 'sudoers' ? 'sudoers' : 'sudod'
+  const remoteCfg = resolveRemoteSetupConfig(opts, backend)
   const { user, uid, gid, home: brokerHome } = resolveTargetUserIds(opts.targetUser)
   const nodePath = opts.nodePath ?? process.execPath
   const socketPath = resolveSudodSocketPath(opts.socketPath)
@@ -225,7 +275,16 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
     const authTokenPath = DEFAULT_SUDOD_AUTH_TOKEN_PATH
     actions.push(`ensure ${DEFAULT_SUDOD_CONFIG_DIR} (0700 root:root) and ${DEFAULT_SUDOD_AUDIT_DIR} (0700 root:root)`)
     actions.push(`ensure ${authTokenPath} (0600 root:root)`)
-    actions.push(`update ${policyPath} (enabled=true, allowRemote=${opts.localOnly !== true})`)
+    actions.push(
+      `update ${policyPath} (enabled=true, allowRemote=${remoteCfg.allowRemote}, remoteProfile=${remoteCfg.remoteProfile}${
+        remoteCfg.remoteAllowedServices !== undefined
+          ? `, remoteAllowedServices=[${remoteCfg.remoteAllowedServices.join(',')}]`
+          : ''
+      })`,
+    )
+    if (remoteCfg.remoteProfile === 'custom') {
+      actions.push(`note: remoteProfile=custom requires explicit remoteRules in ${policyPath} (fail-closed until configured)`)
+    }
 
     let authToken = ''
     if (!dryRun) {
@@ -245,11 +304,16 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
         // ignore
       }
       const current = loadSudoPolicyFromFile(policyPath)
-      saveSudoPolicyToFile(policyPath, {
+      const nextPolicy: SudoPolicy = {
         ...current,
         enabled: true,
-        allowRemote: opts.localOnly !== true,
-      }, 0o600)
+        allowRemote: remoteCfg.allowRemote,
+        remoteProfile: remoteCfg.remoteProfile,
+        ...(remoteCfg.remoteAllowedServices !== undefined
+          ? { remoteAllowedServices: remoteCfg.remoteAllowedServices }
+          : {}),
+      }
+      saveSudoPolicyToFile(policyPath, nextPolicy, 0o600)
       try {
         chownSync(policyPath, 0, 0)
       } catch {
@@ -272,7 +336,7 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
         brokerHome,
       })
       const dropInPath = brokerSystemdAuthDropInPath(brokerHome)
-      actions.push(`write ${unitPath}`)
+      actions.push(`write ${unitPath} (with ReadOnlyPaths + hardened InaccessiblePaths)`)
       actions.push(`write ${dropInPath} (0600, injects ${SUDOD_AUTH_TOKEN_ENV} for broker main process)`)
       actions.push('systemctl daemon-reload && systemctl enable --now starhive-sudod.service')
       if (!dryRun) {
@@ -303,6 +367,7 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
       }
     } else if (process.platform === 'darwin') {
       const plistPath = DEFAULT_SUDOD_LAUNCHD_PLIST_PATH
+      const brokerTokenPath = brokerMacosAuthTokenPath(brokerHome)
       const content = renderSudodLaunchdPlist({
         nodePath,
         entryPath: opts.entryPath,
@@ -316,9 +381,19 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
         brokerHome,
       })
       actions.push(`write ${plistPath}`)
+      actions.push(`write ${brokerTokenPath} (0600 ${user}, configure ${SUDOD_AUTH_TOKEN_FILE_ENV}=${brokerTokenPath} in ${DEFAULT_BROKER_LAUNCHD_PLIST_PATH})`)
       actions.push(`launchctl bootout system ${plistPath} ; launchctl bootstrap system ${plistPath}`)
       if (!dryRun) {
         writeFileSync(plistPath, content, { mode: 0o644 })
+        mkdirSync(dirname(brokerTokenPath), { recursive: true, mode: 0o700 })
+        writeFileSync(brokerTokenPath, `${authToken}\n`, { mode: 0o600 })
+        try {
+          chmodSync(brokerTokenPath, 0o600)
+          chownSync(brokerTokenPath, uid, gid)
+          chownSync(dirname(brokerTokenPath), uid, gid)
+        } catch {
+          // ignore
+        }
         spawnSync('launchctl', ['bootout', 'system', plistPath], { encoding: 'utf8' })
         const boot = spawnSync('launchctl', ['bootstrap', 'system', plistPath], { encoding: 'utf8' })
         if (boot.status !== 0) {
@@ -329,7 +404,14 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
       throw new Error(`当前平台 ${process.platform} 暂不支持自动安装 sudod 系统服务`)
     }
 
-    return { backend, dryRun, actions, policyPath }
+    return {
+      backend,
+      dryRun,
+      allowRemote: remoteCfg.allowRemote,
+      remoteProfile: remoteCfg.remoteProfile,
+      actions,
+      policyPath,
+    }
   }
 
   const safeUser = user.replace(/[^a-zA-Z0-9_.-]/g, '_')
@@ -351,13 +433,14 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
   }
 
   const policyPath = sudoPolicyFilePath(opts.root)
-  actions.push(`update ${policyPath} (enabled=true, allowRemote=${opts.localOnly !== true})`)
+  actions.push(`update ${policyPath} (enabled=true, allowRemote=false, remoteProfile=none, local-only sudoers backend)`)
   if (!dryRun) {
     const current = loadSudoPolicy(opts.root)
     saveSudoPolicy(opts.root, {
       ...current,
       enabled: true,
-      allowRemote: opts.localOnly !== true,
+      allowRemote: false,
+      remoteProfile: 'none',
     })
     try {
       chownSync(policyPath, uid, gid)
@@ -366,7 +449,14 @@ export function runSudoSetup(opts: SudoSetupOptions): SudoSetupResult {
     }
   }
 
-  return { backend, dryRun, actions, policyPath }
+  return {
+    backend,
+    dryRun,
+    allowRemote: false,
+    remoteProfile: 'none',
+    actions,
+    policyPath,
+  }
 }
 
 /** 卸载本机 `starhive-sudod` 系统服务并将本地策略置为 `enabled: false`。 */
@@ -394,11 +484,13 @@ export function runSudoUninstall(opts: {
     }
   } else if (process.platform === 'darwin') {
     const plistPath = DEFAULT_SUDOD_LAUNCHD_PLIST_PATH
+    const brokerTokenPath = brokerMacosAuthTokenPath(brokerHome)
     actions.push(`launchctl bootout system ${plistPath}`)
-    actions.push(`rm -f ${plistPath}`)
+    actions.push(`rm -f ${plistPath} ${brokerTokenPath}`)
     if (!dryRun) {
       spawnSync('launchctl', ['bootout', 'system', plistPath], { encoding: 'utf8' })
       if (existsSync(plistPath)) unlinkSync(plistPath)
+      if (existsSync(brokerTokenPath)) unlinkSync(brokerTokenPath)
     }
   }
 
