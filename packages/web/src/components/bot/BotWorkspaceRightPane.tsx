@@ -240,6 +240,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     hostDeviceId: bot.hostDeviceId,
     online,
     canWrite,
+    devices,
     activeTabId,
     onSelectTab: handleSelectTab,
     hostMeta,

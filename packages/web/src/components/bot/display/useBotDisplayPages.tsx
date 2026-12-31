@@ -1,6 +1,7 @@
 import type {
   BotUiHistoryEntry,
   BotUiPageDefinition,
+  DeviceSummary,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
@@ -28,6 +29,7 @@ export interface UseBotDisplayPagesOptions {
   hostDeviceId: string
   online: boolean
   canWrite: boolean
+  devices?: readonly DeviceSummary[]
   activeTabId: BotDisplayTabId
   onSelectTab: (tabId: BotDisplayTabId) => void
   hostMeta: Record<string, unknown>
@@ -80,6 +82,7 @@ export function useBotDisplayPages(options: UseBotDisplayPagesOptions): UseBotDi
     hostDeviceId,
     online,
     canWrite,
+    devices,
     activeTabId,
     onSelectTab,
     hostMeta,
@@ -267,6 +270,8 @@ export function useBotDisplayPages(options: UseBotDisplayPagesOptions): UseBotDi
             botId={botId}
             page={page}
             hidden={hidden}
+            canWrite={canWrite}
+            {...(devices !== undefined ? { devices } : {})}
             onBackToOverview={() => onSelectTab('overview')}
           />
         )
@@ -351,6 +356,8 @@ export function useBotDisplayPages(options: UseBotDisplayPagesOptions): UseBotDi
       botName,
       canMutate,
       canRefresh,
+      canWrite,
+      devices,
       guardedRunFlow,
       handleRollbackLastKnownGood,
       hostDeviceId,
