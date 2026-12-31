@@ -965,4 +965,192 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(overGiant.shouldAutoCompress).toBe(true)
     expect(overGiant.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 2 })
   })
+
+  it('does not fold active window when totalUserTurns === 0 (pure system_event wireTurns) and keeps latest turn intact', () => {
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-30T11:11:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+    const makeEventTurns = (count: number, payloadRepeat: number): {
+      transcript: HostAgentTranscriptEntry[]
+      wireTurns: MaterializedWireTurn[]
+    } => {
+      const transcript: HostAgentTranscriptEntry[] = []
+      const wireTurns: MaterializedWireTurn[] = []
+      for (let t = 1; t <= count; t += 1) {
+        const eSeq = (t - 1) * 2 + 1
+        const aSeq = eSeq + 1
+        transcript.push(
+          { seq: eSeq, at: '2026-12-30T11:11:00.000Z', kind: 'system_event', source: 'task.completed', summary: `后台事件轮次 #${t}` },
+          { seq: aSeq, at: '2026-12-30T11:11:05.000Z', kind: 'assistant', text: `事件处理结论 #${t}`, origin: 'event' },
+        )
+        wireTurns.push({
+          turnSeq: eSeq,
+          endSeq: aSeq,
+          epoch: 1,
+          isBaseline: t === 1,
+          boardSnapshot: emptyBoard,
+          messages: [
+            { role: 'user', content: `【后台事件轮次】事件 #${t}` },
+            { role: 'assistant', text: '', toolCalls: [{ callId: `ev-${t}`, name: 'get_task_detail', input: { chatId: `t-${t}` }, rawInputJson: `{"chatId":"t-${t}"}` }] },
+            { role: 'user_tool_results', results: [{ callId: `ev-${t}`, name: 'get_task_detail', content: `事件${t}详情：${'巡检日志输出与验证明细'.repeat(payloadRepeat)}` }] },
+            { role: 'assistant', text: `事件处理结论 #${t}`, toolCalls: [] },
+          ],
+        })
+      }
+      return { transcript, wireTurns }
+    }
+
+    // 1. 4 轮大体积纯事件 wireTurns 触达 softBudget：严禁折叠全窗口，仅通过 fallback 建议压缩前 2 轮 [1..4]，尾部 2 轮完整保留
+    const fourEvents = makeEventTurns(4, 240)
+    const pruned4 = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: fourEvents.transcript,
+      compressions: [],
+      wireTurns: fourEvents.wireTurns,
+      liveTailMessage: '',
+      softBudgetTokens: 12_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const serialized4 = JSON.stringify(pruned4.messages)
+    expect(serialized4).not.toContain('早期对话确定性摘要')
+    expect(serialized4).toContain('事件处理结论 #1')
+    expect(serialized4).toContain('事件处理结论 #4')
+    expect(pruned4.shouldAutoCompress).toBe(true)
+    expect(pruned4.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 4 })
+    expect(pruned4.stats.estimatedTokens).toBeGreaterThan(15_000)
+
+    // 2. 2 轮纯事件：首轮中等 (<12K) 不触发微碎片；首轮超大 (>=12K) 仅建议首轮 [1..2]，绝不包含最后 1 轮
+    const twoMedium = makeEventTurns(2, 240)
+    const pruned2Medium = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: twoMedium.transcript,
+      compressions: [],
+      wireTurns: twoMedium.wireTurns,
+      liveTailMessage: '',
+      softBudgetTokens: 6_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(pruned2Medium.shouldAutoCompress).toBe(false)
+    expect(JSON.stringify(pruned2Medium.messages)).not.toContain('早期对话确定性摘要')
+
+    const twoGiant = makeEventTurns(2, 950)
+    const pruned2Giant = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: twoGiant.transcript,
+      compressions: [],
+      wireTurns: twoGiant.wireTurns,
+      liveTailMessage: '',
+      softBudgetTokens: 10_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(pruned2Giant.shouldAutoCompress).toBe(true)
+    expect(pruned2Giant.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 2 })
+    expect(JSON.stringify(pruned2Giant.messages)).toContain('事件处理结论 #2')
+
+    // 3. 仅 1 轮超大纯事件越过 softBudget：不触发压缩且完整保留原文
+    const oneGiant = makeEventTurns(1, 950)
+    const pruned1Giant = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: oneGiant.transcript,
+      compressions: [],
+      wireTurns: oneGiant.wireTurns,
+      liveTailMessage: '',
+      softBudgetTokens: 10_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(pruned1Giant.shouldAutoCompress).toBe(false)
+    expect(JSON.stringify(pruned1Giant.messages)).toContain('事件处理结论 #1')
+    expect(JSON.stringify(pruned1Giant.messages)).not.toContain('早期对话确定性摘要')
+  })
+
+  it('handles leading system_event across <=8 vs >8 user turns and preserves exact stats with skipEphemeralPrune', () => {
+    const buildWithLeadingEvents = (userTurns: number): HostAgentTranscriptEntry[] => {
+      const entries: HostAgentTranscriptEntry[] = [
+        { seq: 1, at: '2026-12-30T11:00:00.000Z', kind: 'system_event', source: 'cron', summary: '前置巡检事件一：' + '巡检详情'.repeat(40) },
+        { seq: 2, at: '2026-12-30T11:00:05.000Z', kind: 'assistant', text: '前置巡检响应一：' + '详细状态'.repeat(120), origin: 'event' },
+      ]
+      let seq = 2
+      for (let u = 1; u <= userTurns; u += 1) {
+        entries.push(
+          { seq: ++seq, at: '2026-12-30T11:01:00.000Z', kind: 'user', text: `用户轮次 #${u}：` + '需求上下文'.repeat(120) },
+          { seq: ++seq, at: '2026-12-30T11:01:05.000Z', kind: 'assistant', text: `助手回复 #${u}：` + '执行结果'.repeat(120), origin: 'user' },
+        )
+      }
+      return entries
+    }
+
+    // 1. totalUserTurns = 3 (<=8) 含前置 system_event：activeCutoffUserTurn===0，跳过首段折叠，前置事件不被误折
+    const shortLead = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: buildWithLeadingEvents(3),
+      compressions: [],
+      liveTailMessage: '继续',
+      softBudgetTokens: 2_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const shortStr = JSON.stringify(shortLead.messages)
+    expect(shortStr).not.toContain('早期对话确定性摘要')
+    expect(shortStr).toContain('前置巡检事件一')
+
+    // 2. totalUserTurns = 10 (>8) 含前置 system_event：前置 chunkTurn===0 连同前 2 轮用户对话从 seq:1 连续折叠，尾部 8 轮保留
+    const longEntries = buildWithLeadingEvents(10)
+    const longLead = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: longEntries,
+      compressions: [],
+      liveTailMessage: '继续',
+      softBudgetTokens: 4_000,
+      hardBudgetTokens: 60_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(longLead.shouldAutoCompress).toBe(true)
+    expect(longLead.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 6 })
+    const longStr = JSON.stringify(longLead.messages)
+    expect(longStr).toContain('早期对话确定性摘要 seq:1-6')
+    expect(longStr).toContain('用户轮次 #3')
+    expect(longStr).toContain('用户轮次 #10')
+
+    // 3. skipEphemeralPrune: true 跳过内存临时折叠与硬水位裁剪，如实反映未持久压缩窗口的真实 Token 体积
+    const hardCapped = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: longEntries,
+      compressions: [],
+      liveTailMessage: '继续',
+      softBudgetTokens: 2_000,
+      hardBudgetTokens: 3_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const persistedStatsOnly = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: longEntries,
+      compressions: [],
+      liveTailMessage: '继续',
+      skipEphemeralPrune: true,
+      softBudgetTokens: 2_000,
+      hardBudgetTokens: 3_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(hardCapped.stats.estimatedTokens).toBeLessThanOrEqual(3_000)
+    expect(persistedStatsOnly.shouldAutoCompress).toBe(false)
+    expect(persistedStatsOnly.stats.estimatedTokens).toBeGreaterThan(hardCapped.stats.estimatedTokens * 2)
+    expect(JSON.stringify(persistedStatsOnly.messages)).not.toContain('早期对话确定性摘要')
+    expect(JSON.stringify(persistedStatsOnly.messages)).not.toContain('硬水位自动裁剪')
+  })
 })
