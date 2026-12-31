@@ -469,7 +469,7 @@ export class HostIdleCompressor {
     const wireRecords = this.deps.store.readWireJournal(DEVICE_HOST_ID).filter(t => t.turnSeq > contextStartSeq)
     const selection = selectIdleCompressionRanges(entries, existingSpans, { minEntries: this.minEntries, minTokens: this.minTokens, keepTailEntries: this.keepTailEntries, keepTailUserTurns: this.keepTailUserTurns, wireTurns: wireRecords })
     const microGroups = selectAdjacentMicroSpanGroups(activeSpansForMaintenance, entries, { microSpanMaxSeq: this.microSpanMaxSeq, microSpanMinMergeCount: this.microSpanMinMergeCount, microSpanMaxMergedSeq: this.microSpanMaxMergedSeq })
-    const metaGroup = this.metaCompressMinOldSpans > 0 ? selectColdMetaCompressionGroup(existingSpans, entries, { keepRecentSpans: this.metaCompressKeepRecentSpans, minOldSpans: this.metaCompressMinOldSpans, batchSize: this.metaCompressBatchSize, maxMergedSeq: this.metaCompressMaxMergedSeq, excludeRanges: microGroups }) : null
+    const metaGroup = this.metaCompressMinOldSpans > 0 ? selectColdMetaCompressionGroup(activeSpansForMaintenance, entries, { keepRecentSpans: this.metaCompressKeepRecentSpans, minOldSpans: this.metaCompressMinOldSpans, batchSize: this.metaCompressBatchSize, maxMergedSeq: this.metaCompressMaxMergedSeq, excludeRanges: microGroups }) : null
     const upgradeSpans = selectDeterministicUpgradeSpans(activeSpansForMaintenance, entries, { maxCount: this.maxDeterministicUpgradesPerIdle, excludeRanges: [...microGroups, ...(metaGroup !== null ? [metaGroup] : [])] })
     const preWindow = computeNextActiveSpanStartSeq(existingSpans, currentActiveSpanStartSeq)
     if (!selection.eligible && microGroups.length === 0 && metaGroup === null && upgradeSpans.length === 0 && !preWindow.advanced) {

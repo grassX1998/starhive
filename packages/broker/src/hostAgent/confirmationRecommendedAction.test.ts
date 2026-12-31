@@ -472,7 +472,9 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
       reportSeq: assistantSeq,
       recommendedAction: { label: '原型通过', prompt: '原型通过，继续推进' },
     })
-    // 确认在压缩释放前 state_board 与 turn_end(含 replyPreview) 均已推送，不再被慢速语义压缩阻塞；summary_updated 待压缩完成后补发
+    // 确认在压缩释放前 state_board 与 turn_end(含 replyPreview) 均已推送，且 turnPromise 不被慢速语义压缩阻塞（已脱离 turnLocks）
+    const turnRes = await turnPromise
+    expect(turnRes.ok).toBe(true)
     const preCompressionTurnEnd = events.find(e => e.event.type === 'turn_end')
     expect(preCompressionTurnEnd?.event.type).toBe('turn_end')
     if (preCompressionTurnEnd?.event.type === 'turn_end') {
@@ -481,10 +483,12 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
     }
     expect(events.some(e => e.event.type === 'summary_updated')).toBe(false)
 
-    // 放行压缩，完成本轮并补发 summary_updated
+    // 放行后台异步压缩，等待异步补发 summary_updated
     releaseCompression!()
-    const turnRes = await turnPromise
-    expect(turnRes.ok).toBe(true)
+    const summaryDeadline = Date.now() + 3_000
+    while (Date.now() < summaryDeadline && !events.some(e => e.event.type === 'summary_updated')) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+    }
     expect(events.some(e => e.event.type === 'summary_updated')).toBe(true)
 
     // 在 1.5s 缓存窗口内用户点击确认发送带 replyTo 的消息，验证 markReplied 立即失效缓存并推送 state_board
@@ -517,5 +521,82 @@ describe('HostAgentTaskConfirmation recommendedAction & taint Fail-Closed', () =
     expect(repliedBoard).toBeDefined()
 
     manager.stop()
+  })
+
+  it('does not block follow-up user turns during slow post-turn compression and aborts in-flight summary cleanly', async () => {
+    const root = makeRoot()
+    let compressionStarted = false
+    let compressionSignalAborted = false
+    let releaseStalledCompression: (() => void) | undefined
+    let userTurnCount = 0
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/starhive'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({
+        ok: true,
+        route: {
+          providerId: 'mock',
+          providerName: 'Mock',
+          model: 'mock-1',
+          protocol: 'anthropic-messages',
+          endpointUrl: 'http://127.0.0.1:1/v1/messages',
+          apiKey: 'test',
+          contextWindow: 12_000,
+        },
+      }),
+      publishEvent: () => true,
+      idleCompression: { enabled: false },
+      streamImpl: async (_route, req) => {
+        if (req.tools === undefined || req.tools.length === 0) {
+          compressionStarted = true
+          req.signal?.addEventListener('abort', () => {
+            compressionSignalAborted = true
+            releaseStalledCompression?.()
+          })
+          await new Promise<void>(resolve => {
+            releaseStalledCompression = resolve
+          })
+          return { text: '永不应落盘的过期摘要', toolCalls: [], usage: { inputTokens: 10, outputTokens: 10 }, stopReason: 'end_turn' }
+        }
+        userTurnCount += 1
+        return { text: `回复 #${userTurnCount}`, toolCalls: [], usage: { inputTokens: 100, outputTokens: 20 }, stopReason: 'end_turn' }
+      },
+    })
+
+    try {
+      const meta = manager.store.ensureMeta({ kind: 'device' }, '2026-12-31T08:00:00.000Z')
+      for (let i = 0; i < 20; i += 1) {
+        manager.store.appendTranscriptEntry(
+          meta,
+          i % 2 === 0
+            ? { at: '2026-12-31T08:00:00.000Z', kind: 'user', text: `历史消息 ${i}：${'x'.repeat(1_200)}` }
+            : { at: '2026-12-31T08:00:00.000Z', kind: 'assistant', text: `历史消息 ${i}：${'x'.repeat(1_200)}`, origin: 'user' },
+        )
+      }
+
+      const t1 = await manager.sendUserMessageAndWait({ kind: 'device' }, '第一轮追问')
+      expect(t1.ok).toBe(true)
+
+      const startWait = Date.now() + 2_000
+      while (!compressionStarted && Date.now() < startWait) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      expect(compressionStarted).toBe(true)
+
+      // 后台压缩仍在卡死状态时发起第二轮追问：立即执行不阻塞，并中止在途过期摘要
+      const t2StartedAt = Date.now()
+      const t2 = await manager.sendUserMessageAndWait({ kind: 'device' }, '紧接着第二轮追问')
+      expect(t2.ok).toBe(true)
+      expect(t2.text).toBe('回复 #2')
+      expect(Date.now() - t2StartedAt).toBeLessThan(1_500)
+      expect(compressionSignalAborted).toBe(true)
+      expect(manager.store.readCompressions('device')).toEqual([])
+    } finally {
+      if (releaseStalledCompression !== undefined) releaseStalledCompression()
+      manager.stop()
+    }
   })
 })

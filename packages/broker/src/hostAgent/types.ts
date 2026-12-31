@@ -152,6 +152,8 @@ export interface LlmStreamRequest {
   clientRequestId?: string
   /** 为 true 时省略 Anthropic tool-level cache_control（仅末次 upstream_missing_tools 重试兼容逃生启用）。 */
   omitToolCacheControl?: boolean
+  /** 为 true 时保留 tools 声明以稳住 Prompt Cache 前缀，同时显式禁调工具（Anthropic `{ type: 'none' }` / OpenAI `'none'`）。 */
+  toolChoiceNone?: boolean
   /** 可选调用来源与日志器，用于异常路径输出结构化工具契约诊断日志。 */
   origin?: HostTurnOrigin
   logger?: Logger

@@ -94,17 +94,17 @@ export function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown
       if (msg.cacheBreakpoint) compressedBreakpointIdx = out.length - 1
     }
   }
-  // Anthropic 最多支持 4 个断点：system + tools + 压缩段末尾 + 倒数第二条稳定消息
-  const penultimateIdx = out.length >= 2 ? out.length - 2 : -1
+  // Anthropic 最多支持 4 个断点：system + tools + 压缩段末尾 + 末条消息（仅多轮历史启用，避免单轮独立摘要误写缓存）
+  const lastIdx = out.length >= 2 ? out.length - 1 : -1
   if (
     compressedBreakpointIdx >= 0 &&
     compressedBreakpointIdx < out.length - 1 &&
-    compressedBreakpointIdx !== penultimateIdx
+    compressedBreakpointIdx !== lastIdx
   ) {
     attachAnthropicCacheControl(out[compressedBreakpointIdx]!)
   }
-  if (penultimateIdx >= 0) {
-    attachAnthropicCacheControl(out[penultimateIdx]!)
+  if (lastIdx >= 0) {
+    attachAnthropicCacheControl(out[lastIdx]!)
   }
   return out
 }
@@ -146,7 +146,7 @@ export function buildAnthropicPayload(
     ...(req.tools.length > 0
       ? {
           tools: buildAnthropicTools(req.tools, req.omitToolCacheControl),
-          tool_choice: { type: 'auto' },
+          tool_choice: req.toolChoiceNone === true ? { type: 'none' } : { type: 'auto' },
         }
       : {}),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -223,7 +223,7 @@ export function buildOpenAiPayload(
               parameters: tool.inputSchema,
             },
           })),
-          tool_choice: 'auto',
+          tool_choice: req.toolChoiceNone === true ? 'none' : 'auto',
         }
       : {}),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),

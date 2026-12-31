@@ -29,7 +29,6 @@ const DETAIL_TOOL_NAMES = new Set([
 
 /** Layer 1 完整展开的近期压缩段数量上限；更早的压缩段折叠为紧凑的「历史里程碑冷索引」。 */
 export const RECENT_FULL_COMPRESSED_SPANS = 8
-export const MAX_COMPRESSED_INDEX_BATCH = 12
 export const MAX_COLD_INDEX_BATCH = 24
 export const COLD_SPAN_LINE_MAX_CHARS = 140
 const MAX_STRUCTURED_DETAIL_SUMMARY_CHARS = 260
@@ -208,10 +207,10 @@ export interface RenderedPrunerChunk {
 }
 
 /**
- * 将连续的早期压缩段按冷/热两层合并为索引块：
+ * 将连续的冷索引压缩段聚合为紧凑索引块，同时保证活跃热压缩段严格 append-only 不可变：
  * - 头部固定冷归档锚点（isColdAnchor=true）原样透传；
- * - 冷摘要段（isColdIndex=true）按每批最多 24 段聚合为极紧凑的「历史里程碑冷索引」；
- * - 热摘要段（最近 N 段完整摘要）按每批最多 12 段合并，消除重复模板回复并降低消息条数。
+ * - 活跃热压缩段（isCompressed && !isColdIndex）原样透传，绝不动态改写前序首行计数以免击穿 Layer 1 Prompt Cache；
+ * - 冷摘要段（isColdIndex=true）按每批最多 24 段聚合为极紧凑的「历史里程碑冷索引」。
  */
 export function coalesceAdjacentCompressedChunks(
   chunks: readonly RenderedPrunerChunk[],
@@ -227,42 +226,26 @@ export function coalesceAdjacentCompressedChunks(
   maxSingleMessageChars: number,
 ): RenderedPrunerChunk[] {
   const out: RenderedPrunerChunk[] = []
-  let run: RenderedPrunerChunk[] = []
-  let runCold = false
+  let coldRun: RenderedPrunerChunk[] = []
 
-  const flush = (): void => {
-    if (run.length === 0) return
-    if (!runCold && run.length === 1) {
-      out.push(run[0]!)
-      run = []
-      return
-    }
-    const maxBatch = runCold ? MAX_COLD_INDEX_BATCH : MAX_COMPRESSED_INDEX_BATCH
-    for (let idx = 0; idx < run.length; ) {
+  const flushColdRun = (): void => {
+    if (coldRun.length === 0) return
+    for (let idx = 0; idx < coldRun.length; ) {
       const batch: RenderedPrunerChunk[] = []
       const lines: string[] = []
       let chars = 0
-      while (idx < run.length && batch.length < maxBatch) {
-        const c = run[idx]!
-        const body = c.messages[0]?.role === 'user' ? c.messages[0].content : ''
-        const line = runCold
-          ? body
-          : `- ${body.replace(/^\[历史阶段折叠 (seq:\d+-\d+)\]\s*/, '[$1] ')}`
+      while (idx < coldRun.length && batch.length < MAX_COLD_INDEX_BATCH) {
+        const c = coldRun[idx]!
+        const line = c.messages[0]?.role === 'user' ? c.messages[0].content : ''
         if (batch.length > 0 && chars + line.length + 1 > maxSingleMessageChars) break
         batch.push(c)
         lines.push(line)
         chars += line.length + 1
         idx += 1
       }
-      if (!runCold && batch.length === 1) {
-        out.push(batch[0]!)
-        continue
-      }
       const s = batch[0]!.startSeq
       const e = batch[batch.length - 1]!.endSeq
-      const header = runCold
-        ? `[历史里程碑冷索引 seq:${s}-${e}，共 ${batch.length} 段；完整详情可调 search_history / read_history 回溯]`
-        : `[历史阶段索引 seq:${s}-${e}，共 ${batch.length} 段]`
+      const header = `[历史里程碑冷索引 seq:${s}-${e}，共 ${batch.length} 段；完整详情可调 search_history / read_history 回溯]`
       out.push(
         makeChunk(
           s,
@@ -274,29 +257,21 @@ export function coalesceAdjacentCompressedChunks(
           true,
           false,
           1,
-          runCold,
+          true,
         ),
       )
     }
-    run = []
+    coldRun = []
   }
 
   for (const chunk of chunks) {
-    if (chunk.isColdAnchor) {
-      flush()
-      out.push(chunk)
-    } else if (chunk.isCompressed) {
-      const chunkCold = chunk.isColdIndex === true
-      if (run.length > 0 && chunkCold !== runCold) {
-        flush()
-      }
-      runCold = chunkCold
-      run.push(chunk)
+    if (chunk.isCompressed && chunk.isColdIndex === true && !chunk.isColdAnchor) {
+      coldRun.push(chunk)
     } else {
-      flush()
+      flushColdRun()
       out.push(chunk)
     }
   }
-  flush()
+  flushColdRun()
   return out
 }

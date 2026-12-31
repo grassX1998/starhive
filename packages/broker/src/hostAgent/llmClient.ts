@@ -284,12 +284,12 @@ async function streamAnthropic(
       }
       const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
       if (u !== undefined) {
-        if (typeof u.input_tokens === 'number') usage.inputTokens = u.input_tokens
+        if (typeof u.input_tokens === 'number' && u.input_tokens > 0) usage.inputTokens = u.input_tokens
         if (typeof u.output_tokens === 'number') usage.outputTokens = u.output_tokens
-        if (typeof u.cache_read_input_tokens === 'number') {
+        if (typeof u.cache_read_input_tokens === 'number' && (u.cache_read_input_tokens > 0 || usage.cacheReadTokens === undefined)) {
           usage.cacheReadTokens = u.cache_read_input_tokens
         }
-        if (typeof u.cache_creation_input_tokens === 'number') {
+        if (typeof u.cache_creation_input_tokens === 'number' && (u.cache_creation_input_tokens > 0 || usage.cacheWriteTokens === undefined)) {
           usage.cacheWriteTokens = u.cache_creation_input_tokens
         }
       }

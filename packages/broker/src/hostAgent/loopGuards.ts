@@ -1,7 +1,7 @@
 import type { HostAgentStopKind, HostAgentUsage, ModelProtocol } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
-import { estimateLlmMessageTokens } from './contextPruner.js'
+import { clampTextToTokenBudget, estimateLlmMessageTokens, estimateTokens } from './contextBudget.js'
 import { computeEffectiveTokens } from './loopBudget.js'
 import {
   buildSameToolSoftReminder,
@@ -103,26 +103,83 @@ function totalWorkingTokens(fixedTokens: number, messages: readonly LlmMessage[]
   return total
 }
 
+function truncateToolResultBlocksToBudget(
+  results: readonly LlmToolResultBlock[],
+  availTokens: number,
+): { results: LlmToolResultBlock[]; changed: boolean } {
+  const perBlockTokens = Math.max(64, Math.floor(availTokens / Math.max(1, results.length)) - 24)
+  const suffix = '\n…[工具输出因单轮预算上限已截断]'
+  const contentBudget = Math.max(32, perBlockTokens - estimateTokens(suffix))
+  let changed = false
+  const next = results.map(block => {
+    if (estimateTokens(block.content) <= perBlockTokens) return block
+    changed = true
+    return { ...block, content: `${clampTextToTokenBudget(block.content, contentBudget)}${suffix}` }
+  })
+  return { results: next, changed }
+}
+
 /**
  * 多步循环单轮预算保护：
  * 在追加工具结果或插话后若总 Token 超过 hardBudgetTokens：
- * 1) 优先压缩同轮更早步骤的大体积 tool_result（不破坏 tool_use/tool_result 成对关系）；
- * 2) 仍超限时裁剪队首更早的历史消息对（保留本轮用户输入与本轮步骤）；
- * 3) 极端情况下裁剪最新一步超大 tool_result，防止单轮多步撑爆上下文窗口。
+ * 1) 优先截断尚未入缓的当前步最新 tool_result（保住前序步骤 Prompt Cache）；
+ * 2) 仍超限时压缩同轮更早步骤的大体积 tool_result（不破坏 tool_use/tool_result 成对关系）；
+ * 3) 仍超限时裁剪队首更早的跨轮历史消息对（保留本轮用户输入与本轮步骤）；
+ * 4) 所有本轮步骤截断/压缩同步写入 `newMessages`，保持轮内发送与落盘 `wire-journal.jsonl` 字节一致。
  */
 export function enforceLoopStepBudget(
   workingMessages: LlmMessage[],
   fixedTokens: number,
   hardBudgetTokens: number,
   protectedTailIdx: number,
+  newMessages?: LlmMessage[],
 ): number {
   let tailIdx = protectedTailIdx
   if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
     return tailIdx
   }
 
-  const lastIdx = workingMessages.length - 1
-  for (let i = tailIdx + 1; i < lastIdx; i += 1) {
+  const replaceAt = (idx: number, nextMsg: LlmMessage): void => {
+    workingMessages[idx] = nextMsg
+    if (newMessages !== undefined) {
+      const newIdx = idx - (workingMessages.length - newMessages.length)
+      if (newIdx >= 0 && newIdx < newMessages.length) {
+        newMessages[newIdx] = nextMsg
+      }
+    }
+  }
+
+  let lastAssistantIdx = -1
+  for (let i = workingMessages.length - 1; i > tailIdx; i -= 1) {
+    if (workingMessages[i]!.role === 'assistant') {
+      lastAssistantIdx = i
+      break
+    }
+  }
+  let uncachedToolIdx = -1
+  for (let i = workingMessages.length - 1; i > Math.max(tailIdx, lastAssistantIdx); i -= 1) {
+    if (workingMessages[i]!.role === 'user_tool_results') {
+      uncachedToolIdx = i
+      break
+    }
+  }
+
+  if (uncachedToolIdx >= 0) {
+    const latest = workingMessages[uncachedToolIdx]!
+    if (latest.role === 'user_tool_results' && latest.results.length > 0) {
+      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages) - estimateLlmMessageTokens(latest)
+      const truncated = truncateToolResultBlocksToBudget(latest.results, Math.max(256, hardBudgetTokens - otherTokens))
+      if (truncated.changed) {
+        replaceAt(uncachedToolIdx, { role: 'user_tool_results', results: truncated.results })
+        if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
+          return tailIdx
+        }
+      }
+    }
+  }
+
+  const earlyEnd = uncachedToolIdx >= 0 ? uncachedToolIdx : workingMessages.length
+  for (let i = tailIdx + 1; i < earlyEnd; i += 1) {
     const msg = workingMessages[i]!
     if (msg.role !== 'user_tool_results') continue
     let changed = false
@@ -135,7 +192,7 @@ export function enforceLoopStepBudget(
       }
     })
     if (changed) {
-      workingMessages[i] = { role: 'user_tool_results', results: compacted }
+      replaceAt(i, { role: 'user_tool_results', results: compacted })
       if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
         return tailIdx
       }
@@ -155,24 +212,15 @@ export function enforceLoopStepBudget(
     return tailIdx
   }
 
-  const latest = workingMessages[workingMessages.length - 1]
-  if (latest?.role === 'user_tool_results' && latest.results.length > 0) {
-    const otherTokens = totalWorkingTokens(fixedTokens, workingMessages.slice(0, -1))
-    const availForLatest = Math.max(256, hardBudgetTokens - otherTokens)
-    const perBlockChars = Math.max(
-      120,
-      Math.floor(((availForLatest / latest.results.length) - 24) / 1.6),
-    )
-    workingMessages[workingMessages.length - 1] = {
-      role: 'user_tool_results',
-      results: latest.results.map(block =>
-        block.content.length <= perBlockChars
-          ? block
-          : {
-              ...block,
-              content: `${block.content.slice(0, Math.max(80, perBlockChars - 48))}\n…[工具输出因单轮预算上限已截断]`,
-            },
-      ),
+  for (let i = workingMessages.length - 1; i > tailIdx; i -= 1) {
+    const msg = workingMessages[i]!
+    if (msg.role === 'user_tool_results' && msg.results.length > 0) {
+      const otherTokens = totalWorkingTokens(fixedTokens, workingMessages) - estimateLlmMessageTokens(msg)
+      const truncated = truncateToolResultBlocksToBudget(msg.results, Math.max(128, hardBudgetTokens - otherTokens))
+      if (truncated.changed) {
+        replaceAt(i, { role: 'user_tool_results', results: truncated.results })
+      }
+      break
     }
   }
   return tailIdx

@@ -14,6 +14,7 @@ import {
   selectDeterministicUpgradeSpans,
   selectIdleCompressionRanges,
 } from './idleCompression.js'
+import { buildDeterministicMetaSpanSummary, summarizeMetaSpansWithLlm } from './metaSpanSummarizer.js'
 import { HostAgentManager } from './manager.js'
 import { extractCompactLiveBoardSnapshot } from './stateDelta.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
@@ -1057,6 +1058,111 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       const updatedMeta = store.readMeta(DEVICE_HOST_ID)!
       // 剩余 2 轮（seq 9..12）在 wire-journal 中各含 >6K tokens，重算面板估算必须显著高于纯 transcript 估算（>10K）
       expect(updatedMeta.compression.estimatedTokens).toBeGreaterThan(10_000)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('sanitizes credentials and proxyEnv secrets in metaSpanSummarizer and skips cold zone (< activeSpanStartSeq) in HostIdleCompressor', async () => {
+    const proxyEnv = { HTTP_PROXY: 'http://user:MetaProxySecret99@proxy.internal:8080' }
+    const sensitiveSpans = [
+      {
+        startSeq: 1,
+        endSeq: 10,
+        summary: '配置代理 http://user:MetaProxySecret99@proxy.internal:8080 与令牌 ghp_mock_meta_1234567890abcdef',
+        createdAt: '2026-12-01T08:00:00.000Z',
+        source: 'llm' as const,
+      },
+      {
+        startSeq: 11,
+        endSeq: 20,
+        summary: '验证 password="MetaTopSecret88" 且记录裸值 MetaProxySecret99，PR#661 已合并',
+        createdAt: '2026-12-02T08:00:00.000Z',
+        source: 'llm' as const,
+      },
+    ]
+
+    let capturedReq: LlmStreamRequest | undefined
+    const llmRes = await summarizeMetaSpansWithLlm({
+      spans: sensitiveSpans,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async (_route, req) => {
+        capturedReq = req
+        return {
+          text: '阶段里程碑：已完成代理配置，回显 ghp_mock_meta_1234567890abcdef 与 MetaProxySecret99，PR#661 已合并。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 30 },
+        }
+      },
+    })
+    expect(capturedReq?.systemPrefix).toContain('严禁在摘要中保留任何密码')
+    const sentPrompt = capturedReq?.messages[0]?.role === 'user' ? capturedReq.messages[0].content : ''
+    for (const secret of ['MetaProxySecret99', 'ghp_mock_meta_1234567890abcdef', 'MetaTopSecret88']) {
+      expect(sentPrompt).not.toContain(secret)
+      expect(llmRes.summary).not.toContain(secret)
+    }
+    expect(llmRes.summary).toContain('PR#661')
+
+    const fallbackRes = await summarizeMetaSpansWithLlm({
+      spans: sensitiveSpans,
+      route: BASE_ROUTE,
+      proxyEnv,
+      streamImpl: async () => {
+        throw new Error('connect failed http://user:MetaProxySecret99@proxy.internal:8080')
+      },
+    })
+    expect(fallbackRes.source).toBe('deterministic')
+    expect(fallbackRes.fallbackReason).not.toContain('MetaProxySecret99')
+    expect(fallbackRes.summary).not.toContain('MetaProxySecret99')
+    expect(fallbackRes.summary).not.toContain('ghp_mock_meta_1234567890abcdef')
+    expect(buildDeterministicMetaSpanSummary(sensitiveSpans)).not.toContain('ghp_mock_meta_1234567890abcdef')
+
+    // activeSpanStartSeq > 0 时，二级冷摘要跳过冷锚点前的全部冷段，不空跑 LLM
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-28T01:00:00.000Z')
+    for (let i = 1; i <= 140; i += 1) {
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at: '2026-12-28T01:00:00.000Z', kind: 'user', text: `msg ${i}` }
+          : { at: '2026-12-28T01:00:01.000Z', kind: 'assistant', text: `reply ${i}`, origin: 'user' },
+      )
+    }
+    const spans14 = Array.from({ length: 14 }, (_, idx) => ({
+      startSeq: idx * 10 + 1,
+      endSeq: (idx + 1) * 10,
+      summary: `阶段 ${idx + 1}：已完成核心交付。`,
+      createdAt: `2026-12-${String(idx + 1).padStart(2, '0')}T08:00:00.000Z`,
+      source: 'llm' as const,
+    }))
+    store.writeCompressions(DEVICE_HOST_ID, spans14)
+    store.updateMeta({ kind: 'device' }, '2026-12-28T02:00:00.000Z', cur => ({
+      ...cur,
+      activeSpanStartSeq: 91,
+    }))
+
+    let llmCalls = 0
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(store, async () => {
+        llmCalls += 1
+        return { text: 'should not be called', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 10 } }
+      }),
+      {
+        idleAfterMs: 10,
+        minEntries: 100,
+        minTokens: 999_999,
+        maxDeterministicUpgradesPerIdle: 0,
+        dream: { enabled: false },
+      },
+    )
+    try {
+      compressor.schedule()
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(llmCalls).toBe(0)
+      expect(store.readCompressions(DEVICE_HOST_ID)).toHaveLength(14)
     } finally {
       compressor.stop()
     }

@@ -8,6 +8,7 @@ import {
   appendSoftLimitReminder,
   canonicalizeJson,
   computeEffectiveTokens,
+  enforceLoopStepBudget,
   HOST_AGENT_EVENT_MAX_DURATION_MS_ENV,
   HOST_AGENT_EVENT_MAX_EFFECTIVE_TOKENS_ENV,
   HOST_AGENT_EVENT_MAX_STEPS_ENV,
@@ -320,10 +321,11 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(res.usage.steps).toBe(5)
     expect(res.text).toBe('已达上限，以上为前 3 项阶段性总结。')
 
-    // 第 4 步正常带工具探测，第 5 步强制禁用工具并注入收尾指令
+    // 第 4 步正常带工具探测，第 5 步保留 toolSchemas 并设置 toolChoiceNone=true 禁调工具（稳住 Prompt Cache 前缀）
     expect(requests[3]!.tools.map(t => t.name)).toEqual(['check'])
     const finalReq = requests[4]!
-    expect(finalReq.tools).toEqual([])
+    expect(finalReq.tools.map(t => t.name)).toEqual(['check'])
+    expect(finalReq.toolChoiceNone).toBe(true)
     expect(
       finalReq.messages.some(m => m.role === 'user' && m.content.includes('最大工具调用步数上限')),
     ).toBe(true)
@@ -364,7 +366,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
         signal: new AbortController().signal,
         streamImpl: async (_route, req) => {
           step += 1
-          if (req.tools.length > 0) {
+          if (req.tools.length > 0 && req.toolChoiceNone !== true) {
             return toolUseResponse(`c${step}`, step % 2 === 0 ? 'check_a' : 'check_b', { id: step })
           }
           return {
@@ -405,7 +407,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
   it('同参重复调用连续第 2 次拦截提醒，连续拦截 >= 2 次提前熔断并进入无工具收尾步', async () => {
     const exec = vi.fn(async () => ({ text: 'same-data' }))
     let step = 0
-    const seenToolCounts: number[] = []
+    const seenToolChoices: Array<{ count: number; none: boolean }> = []
 
     const res = await runHostAgentLoop({
       hostId: 'device:self',
@@ -418,7 +420,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       signal: new AbortController().signal,
       maxSteps: 8,
       streamImpl: async (_route, req) => {
-        seenToolCounts.push(req.tools.length)
+        seenToolChoices.push({ count: req.tools.length, none: req.toolChoiceNone === true })
         step += 1
         if (step === 1) return toolUseResponse('c1', 'get_status', { a: 1, b: 2 })
         if (step === 2) return toolUseResponse('c2', 'get_status', { b: 2, a: 1 })
@@ -435,7 +437,12 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     expect(exec).toHaveBeenCalledTimes(1)
     expect(res.stopKind).toBe('loop_broken')
     expect(res.steps).toBe(4)
-    expect(seenToolCounts).toEqual([1, 1, 1, 0])
+    expect(seenToolChoices).toEqual([
+      { count: 1, none: false },
+      { count: 1, none: false },
+      { count: 1, none: false },
+      { count: 1, none: true },
+    ])
     expect(res.toolCalls[1]?.isError).toBe(true)
     expect(res.toolCalls[1]?.outputText).toContain('已拦截重复调用')
     expect(res.text).toBe('已停止重复查询并汇总。')
@@ -456,7 +463,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       streamImpl: async (_route, req) => {
         step += 1
         if (step <= 3) return toolUseResponse(`e${step}`, 'probe', { n: step })
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['probe'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '连续报错已终止。',
           toolCalls: [],
@@ -494,7 +502,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
             usage: { inputTokens: 300, outputTokens: 8192 },
           }
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['noop'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '后半段仍被截断',
           toolCalls: [],
@@ -566,7 +575,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
           expect(req.tools.map(t => t.name)).toEqual(['a', 'b'])
           return toolUseResponse('c3', 'a', { i: 3 })
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['a', 'b'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '耗时预算收尾总结。',
           toolCalls: [],
@@ -635,7 +645,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
           expect(req.tools.map(t => t.name)).toEqual(['t1', 't2'])
           return toolUseResponse('c4', 't2', { n: 4 })
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['t1', 't2'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '有效 Token 超限收尾。',
           toolCalls: [],
@@ -800,7 +811,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
           expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
           return toolUseResponse('c7', 'get_task_detail', { offset: 700 })
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '换参同工具停滞已收敛。',
           toolCalls: [],
@@ -897,7 +909,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
           expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
           return toolUseResponse('p13', 'get_task_detail', { chatId: 'chat-long-1', textOffset: 12_000 })
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['get_task_detail'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '已达分页上限并汇总。',
           toolCalls: [],
@@ -1029,7 +1042,8 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
         if (step <= 4) {
           return toolUseResponse(`e${step}`, step % 2 === 0 ? 'search_a' : 'search_b', { q: `k${step}` })
         }
-        expect(req.tools).toEqual([])
+        expect(req.tools.map(t => t.name)).toEqual(['search_a', 'search_b'])
+        expect(req.toolChoiceNone).toBe(true)
         return {
           text: '未检索到匹配结果，已停止。',
           toolCalls: [],
@@ -1048,5 +1062,37 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       step2Result?.role === 'user_tool_results' &&
         step2Result.results[0]?.content.includes('连续 2 步工具查询返回空结果'),
     ).toBe(true)
+  })
+
+  it('enforceLoopStepBudget 优先截断尚未入缓的最新工具输出并同步 newMessages，必要时同步压缩早期步', () => {
+    const earlyToolText = '早期已入缓工具输出：' + '中'.repeat(400)
+    const latestGiantText = '当前步尚未入缓巨型输出：' + '文'.repeat(3_000)
+    const step1Assist = { role: 'assistant' as const, text: '', toolCalls: [{ callId: 'c1', name: 't1', input: {}, rawInputJson: '{}' }] }
+    const step1Res = { role: 'user_tool_results' as const, results: [{ callId: 'c1', name: 't1', content: earlyToolText }] }
+    const step2Assist = { role: 'assistant' as const, text: '', toolCalls: [{ callId: 'c2', name: 't2', input: {}, rawInputJson: '{}' }] }
+    const step2Res = { role: 'user_tool_results' as const, results: [{ callId: 'c2', name: 't2', content: latestGiantText }] }
+
+    const tail = { role: 'user' as const, content: '本轮输入' }
+    const newMessages = [step1Assist, step1Res, step2Assist, step2Res]
+    const workingMessages = [tail, ...newMessages]
+
+    // 场景 1：仅截断最新未入缓步骤即可满足硬水位 -> 早期已入缓步骤字节恒定，且 newMessages 与 workingMessages 同步一致
+    const tailIdx1 = enforceLoopStepBudget(workingMessages, 200, 1_800, 0, newMessages)
+    expect(tailIdx1).toBe(0)
+    expect(workingMessages[2]).toEqual(step1Res)
+    expect(newMessages[1]).toEqual(step1Res)
+    expect(workingMessages[4]).toEqual(newMessages[3])
+    expect(newMessages[3]?.role === 'user_tool_results' && newMessages[3].results[0]?.content).toContain(
+      '工具输出因单轮预算上限已截断',
+    )
+
+    // 场景 2：极严硬水位下不得不压缩早期步 -> newMessages 同步压缩，绝不残留未裁剪巨型结果落盘
+    const newMessages2 = [step1Assist, { ...step1Res }, step2Assist, { ...step2Res }]
+    const workingMessages2 = [tail, ...newMessages2]
+    enforceLoopStepBudget(workingMessages2, 200, 800, 0, newMessages2)
+    expect(workingMessages2.slice(1)).toEqual(newMessages2)
+    expect(newMessages2[1]?.role === 'user_tool_results' && newMessages2[1].results[0]?.content).toContain(
+      '同轮早期工具输出已为单轮预算压缩',
+    )
   })
 })

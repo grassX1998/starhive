@@ -19,7 +19,7 @@ import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import { resolveHostAgentMaxSteps, resolveTurnFallbackText } from './loopGuards.js'
-import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
+import { finalizeTurnCompression, needsAsyncTurnAutoCompression, recordHostCacheUsageAndAlert, type PostTurnCompressionTask } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
 import { composeImmutableTurnPayload, extractCompactLiveBoardSnapshot, extractStaticTopologyFromBoard, type CompactLiveBoardSnapshot } from './stateDelta.js'
 import { buildLayer0SystemPrefix, type HostAgentBotContext } from './stateProjection.js'
@@ -94,6 +94,8 @@ export interface ExecuteHostTurnDeps {
   recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
   clearFailedTurn?: (hostId: string) => void
   toolContractHealth?: ToolContractRouteHealthTracker
+  /** 为 true 时将耗时的自动压缩任务交由调用方在 turnLocks 外可取消异步执行，避免 turn_end 后阻塞新轮次。 */
+  deferPostTurnCompression?: boolean
   logger?: Logger
 }
 
@@ -115,7 +117,7 @@ export async function executeHostTurn(
     isRemoteDelegatedTurn?: boolean
     delegationContext?: DelegatedTurnContext
   },
-): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[] }> {
+): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[]; postTurnCompression?: PostTurnCompressionTask }> {
   const {
     hostId, scope, origin, payloadText, attachments, replyTo,
     triggerEvents, currentSeq, excludeFailedSeqs, parentSignal, resumeFrom, isRemoteDelegatedTurn, delegationContext,
@@ -516,38 +518,37 @@ export async function executeHostTurn(
       ...(aborted ? { aborted: true } : {}),
       ...(replyPreview !== undefined ? { replyPreview } : {}),
     })
+    const compressionBaseInput = {
+      hostId, scope, store: deps.store, memoryStore: deps.memoryStore, now: deps.now,
+      listManagedProjects: deps.listManagedProjects, listCrons: deps.listCrons, latestBoard,
+      route: routeRes.route, pruned, exposedToolSchemas, softBudgetTokens, hardBudgetTokens,
+      priorMemory: memoryProjection,
+      ...(meta.compression.lastCompressedAt !== undefined ? { priorLastCompressedAt: meta.compression.lastCompressedAt } : {}),
+      loopToolCalls: loopRes.toolCalls, aborted,
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+    }
+    if (deps.deferPostTurnCompression === true && needsAsyncTurnAutoCompression({ pruned, loopToolCalls: loopRes.toolCalls, aborted })) {
+      return {
+        ok: !aborted,
+        text: loopRes.text,
+        ...(aborted ? { aborted: true } : {}),
+        ...(createdTasks.length > 0 ? { createdTasks } : {}),
+        postTurnCompression: {
+          input: compressionBaseInput,
+          expectedContextStartSeq: contextStartSeq,
+          emit: deps.emit,
+          buildSummary: deps.buildSummary,
+          ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+        },
+      }
+    }
     let updatedMeta = deps.store.readMeta(hostId) ?? meta
     try {
-      const finalStats = await finalizeTurnCompression({
-        hostId,
-        scope,
-        store: deps.store,
-        memoryStore: deps.memoryStore,
-        now: deps.now,
-        listManagedProjects: deps.listManagedProjects,
-        listCrons: deps.listCrons,
-        latestBoard,
-        route: routeRes.route,
-        pruned,
-        exposedToolSchemas,
-        softBudgetTokens,
-        hardBudgetTokens,
-        priorMemory: memoryProjection,
-        ...(meta.compression.lastCompressedAt !== undefined
-          ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
-          : {}),
-        loopToolCalls: loopRes.toolCalls,
-        aborted,
-        signal: abortController.signal,
-        ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
-        ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-        ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-        ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
-      })
-      updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({
-        ...cur,
-        compression: finalStats,
-      }))
+      const finalStats = await finalizeTurnCompression({ ...compressionBaseInput, signal: abortController.signal })
+      updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({ ...cur, compression: finalStats }))
     } catch (compressionError) {
       deps.logger?.warn?.(`hostAgent post-turn compression failed (${hostId}): ${errorMessageOf(compressionError)}`)
     }
@@ -606,7 +607,10 @@ export async function executeHostTurn(
       message: message.slice(0, 4000),
       ...(sideEffects ? { sideEffects: true } : {}),
     })
-    persistWire(errEntry.seq, nowIso, [], resolveErrorWireFallback(error, latestPartialText))
+    // 仅在尚未执行工具调用时落盘异常 wireTurn；已执行工具调用时跳过残缺 wireTurn，由 partialEntry 自然投影避免写操作失忆
+    if (latestToolCalls.length === 0) {
+      persistWire(errEntry.seq, nowIso, [], resolveErrorWireFallback(error, latestPartialText))
+    }
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.setTurnState(hostId, 'error')
     deps.recordFailedTurn?.(hostId, {
