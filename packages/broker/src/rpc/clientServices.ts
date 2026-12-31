@@ -48,6 +48,7 @@ import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
 import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
 import { WindowsConPtySessionManager } from '../win/conptySessionManager.js'
+import { createWindowsPtyHostRecoveryController } from '../win/ptyHostRecovery.js'
 import { unavailableRuntimeProvider, type BrokerClientOptions, type ClientTimeouts } from './clientTypes.js'
 import { createEngineAuthProbeController, type EngineAuthProbeController } from './helloAndHeartbeat.js'
 
@@ -106,6 +107,7 @@ export interface CreateBrokerServicesParams {
   logger: Logger
   random: () => number
   onChatsChanged?: () => void
+  onTerminalReadyChanged?: (ready: boolean) => void
   scheduleTmuxProbe: () => void
   hasFeature: (feature: BrokerFeature) => boolean
   getNegotiated: () => readonly BrokerFeature[]
@@ -163,7 +165,10 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           ...(options.commands !== undefined ? { commands: options.commands } : {}),
           managedBinDir: join(root, 'engines', 'bin'),
+          recovery: options.ptyHostRecovery ?? createWindowsPtyHostRecoveryController({ root, logger }),
+          ...(params.onTerminalReadyChanged !== undefined ? { onAvailabilityChange: params.onTerminalReadyChanged } : {}),
           resolveEngineEnv: kind => agentConfigRef?.resolveTuiEnv(kind) ?? null,
+          logger,
         })
       : createTmuxManager({
           socket: options.tmuxSocket,

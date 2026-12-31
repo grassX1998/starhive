@@ -1,9 +1,4 @@
-import type {
-  BrokerFeature,
-  BrokerRequestFrame,
-  DeviceSummary,
-  TailnetInfo,
-} from '@starhive/protocol'
+import type { BrokerFeature, BrokerRequestFrame, DeviceSummary, TailnetInfo } from '@starhive/protocol'
 import type { WebSocket } from 'ws'
 
 import type { AgentConfigManager } from './agentConfig/index.js'
@@ -13,14 +8,9 @@ import type { EngineManager } from './engines/index.js'
 import { MetricsSampler } from './metrics.js'
 import { reportDeviceMetricsToFlowEngine } from './metricsReporter.js'
 import {
-  bootstrapBrokerPeerServer,
-  createBrokerMeshEndpoints,
-  createBrokerTailnetPolicy,
-  createBrokerZeroHubServices,
-  dispatchBrokerControlAction,
-  resolveBrokerWorkspaceRuntime,
-  onBrokerZeroHubReady, stopBrokerZeroHubServices,
-  type BrokerZeroHubServices,
+  bootstrapBrokerPeerServer, createBrokerMeshEndpoints, createBrokerTailnetPolicy,
+  createBrokerZeroHubServices, dispatchBrokerControlAction, resolveBrokerWorkspaceRuntime,
+  onBrokerZeroHubReady, stopBrokerZeroHubServices, type BrokerZeroHubServices,
 } from './mesh/clientMeshHelpers.js'
 import { LocalControlServer, type ControlAction } from './mesh/controlSocket.js'
 import { LocalProjectsStore } from './mesh/localProjects.js'
@@ -31,11 +21,8 @@ import type { PeerServer } from './mesh/peerServer.js'
 import type { DeviceRuntime, WebConfigController } from './mesh/peerSession.js'
 import type { TailnetWatcher } from './mesh/tailnetWatcher.js'
 import {
-  createDeviceRuntimeFromServices,
-  dispatchClientRequest,
-  runBrokerHelloHandshake,
-  startBrokerBackgroundServices,
-  stopBrokerRuntime,
+  createDeviceRuntimeFromServices, dispatchClientRequest, runBrokerHelloHandshake,
+  startBrokerBackgroundServices, stopBrokerRuntime,
 } from './rpc/clientLifecycle.js'
 import { createBrokerServices, type BrokerServices } from './rpc/clientServices.js'
 import {
@@ -43,9 +30,8 @@ import {
   type ConfigParams, type NormalizedBrokerClientConfig, type ReadyInfo,
 } from './rpc/clientTypes.js'
 import {
-  HeartbeatController,
-  buildBrokerLocalSummary,
-  buildBrokerRequestedFeatures,
+  HeartbeatController, buildBrokerLocalSummary, buildBrokerRequestedFeatures,
+  createTerminalReadyProbe,
 } from './rpc/helloAndHeartbeat.js'
 import { BrokerRequestError, toProtocolError } from './rpc/router.js'
 import { TmuxProbe } from './rpc/tmuxProbe.js'
@@ -100,6 +86,8 @@ export class BrokerClient {
   private peerRetryAttempt = 0
   private startupAutoUpdateScheduled = false
   private lastTailnet: TailnetInfo | null = null
+  private lastTerminalReady: boolean | undefined
+  private readonly probeTerminalReady: (() => Promise<boolean | undefined>) | undefined
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
   private started = false
@@ -186,6 +174,7 @@ export class BrokerClient {
         cfg.onChatsChanged?.()
         this.localWebService?.notifyLocalChatsChanged()
       },
+      onTerminalReadyChanged: ready => { this.lastTerminalReady = ready },
       scheduleTmuxProbe: () => this.tmuxProbe.schedule(),
       hasFeature: feature => this.hasFeature(feature),
       getNegotiated: () =>
@@ -224,11 +213,16 @@ export class BrokerClient {
       workspace: this.workspace, webController: this.webController,
     })
     runtimeRef = this.runtime
+    this.probeTerminalReady = createTerminalReadyProbe(this.services.tmux, process.platform === 'win32' || cfg.tmuxManaged, ready => { this.lastTerminalReady = ready })
     this.metricsSampler = new MetricsSampler({
       onSampled: metrics => {
-        this.runtime.fanoutMetrics(metrics)
-        this.localWebService?.notifySelfSummaryChanged()
-        reportDeviceMetricsToFlowEngine(this.services.botManager, this.deviceId, metrics)
+        const emit = (): void => {
+          if (this.stopping) return
+          this.runtime.fanoutMetrics(metrics, this.lastTerminalReady); this.localWebService?.notifySelfSummaryChanged()
+          reportDeviceMetricsToFlowEngine(this.services.botManager, this.deviceId, metrics)
+        }
+        if (this.probeTerminalReady !== undefined) void this.probeTerminalReady().finally(emit)
+        else emit()
       },
     })
 
@@ -296,21 +290,14 @@ export class BrokerClient {
     this.services.botManager?.attachRemotePool()
 
     this.tmuxProbe = new TmuxProbe({
-      tmux: this.services.tmux,
-      logger: cfg.logger,
-      managed: cfg.tmuxManaged,
-      minDelayMs: cfg.timeouts.tmuxProbeMinMs,
-      maxDelayMs: cfg.timeouts.tmuxProbeMaxMs,
-      isStopping: () => this.stopping,
+      tmux: this.services.tmux, logger: cfg.logger, managed: cfg.tmuxManaged,
+      minDelayMs: cfg.timeouts.tmuxProbeMinMs, maxDelayMs: cfg.timeouts.tmuxProbeMaxMs, isStopping: () => this.stopping,
     })
     this.heartbeat = new HeartbeatController({
-      intervalMs: cfg.timeouts.heartbeatIntervalMs,
-      isOpen: () => this.transport.connected,
-      isStopping: () => this.stopping,
-      getNegotiated: () => this.transport.negotiatedFeatures,
-      engines: this.services.engines,
-      logger: cfg.logger,
-      sendHeartbeat: body => this.transport.request('heartbeat', body),
+      intervalMs: cfg.timeouts.heartbeatIntervalMs, isOpen: () => this.transport.connected, isStopping: () => this.stopping,
+      getNegotiated: () => this.transport.negotiatedFeatures, engines: this.services.engines,
+      ...(this.probeTerminalReady !== undefined ? { probeTerminalReady: this.probeTerminalReady } : {}),
+      logger: cfg.logger, sendHeartbeat: body => this.transport.request('heartbeat', body),
     })
   }
 
@@ -393,6 +380,7 @@ export class BrokerClient {
       hasTailnetPolicy: this.tailnetPolicy !== null,
       tailnet: this.lastTailnet, engines: this.services.engines, peerPort: this.peerPort,
       ...(metrics !== undefined ? { metrics } : {}),
+      ...(this.lastTerminalReady !== undefined ? { terminalReady: this.lastTerminalReady } : {}),
       ...(web !== undefined ? { web } : {}),
     })
   }
@@ -497,6 +485,7 @@ export class BrokerClient {
       isStopping: () => this.stopping,
       meshOptions: this.cfg.meshOptions,
       ...(this.cfg.tailnetDetector !== undefined ? { tailnetDetector: this.cfg.tailnetDetector } : {}),
+      ...(this.probeTerminalReady !== undefined ? { probeTerminalReady: this.probeTerminalReady } : {}),
       getLastTailnet: () => this.lastTailnet,
       setLastTailnet: info => {
         this.lastTailnet = info
@@ -568,6 +557,7 @@ export class BrokerClient {
       home: this.cfg.home, toolsEnv: this.cfg.toolsEnv, timeouts: this.cfg.timeouts,
       ...(this.cfg.toolsDetector !== undefined ? { toolsDetector: this.cfg.toolsDetector } : {}),
       ...(this.cfg.tailnetDetector !== undefined ? { tailnetDetector: this.cfg.tailnetDetector } : {}),
+      ...(this.probeTerminalReady !== undefined ? { probeTerminalReady: this.probeTerminalReady } : {}),
       pendingUpdateReceipt: this.pendingUpdateReceipt,
       clearPendingUpdateReceipt: () => { const reported = this.pendingUpdateReceipt; this.pendingUpdateReceipt = null; return reported },
       peerPort: this.peerPort, webController: this.webController,

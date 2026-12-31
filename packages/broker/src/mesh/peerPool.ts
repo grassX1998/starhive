@@ -624,7 +624,7 @@ export class MtlsPeerPool {
       case 'bot.event': this.callbacks.onBotEvent?.(link.deviceId, frame.body); this.eventHub.emit('onBotEvent', link.deviceId, frame.body); return
       case 'engines.status': this.callbacks.onEnginesStatus(link.deviceId, frame.body); return
       case 'metrics.update':
-        link.summary = { ...link.summary, metrics: frame.body.metrics, lastSeenAt: frame.body.metrics.sampledAt ?? new Date().toISOString() }
+        link.summary = { ...link.summary, metrics: frame.body.metrics, ...(frame.body.terminalReady !== undefined ? { terminalReady: frame.body.terminalReady } : {}), lastSeenAt: frame.body.metrics.sampledAt ?? new Date().toISOString() }
         this.callbacks.onDeviceChanged(link.summary); this.eventHub.emit('onDeviceChanged', link.summary); return
       case 'projects.changed': this.callbacks.onProjectsChanged(link.deviceId, frame.body); this.eventHub.emit('onProjectsChanged', link.deviceId, frame.body); return
       case 'update.progress': this.callbacks.onUpdateProgress?.(link.deviceId, frame.body); return

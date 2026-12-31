@@ -487,10 +487,11 @@ export class DeviceRuntime {
     }
   }
 
-  fanoutMetrics(metrics: Metrics): void {
+  fanoutMetrics(metrics: Metrics, terminalReady?: boolean): void {
+    const body = terminalReady !== undefined ? { metrics, terminalReady } : { metrics }
     for (const session of this.sessions) {
       if (session.isClosed || session.isLocal || !hasMeshV1(session.negotiated)) continue
-      session.sendEvent('metrics.update', { metrics })
+      session.sendEvent('metrics.update', body)
     }
   }
 

@@ -24,12 +24,12 @@ export class TmuxSessionNotFoundError extends Error {
   }
 }
 
-/** 托管模式下 tmux server 未运行（systemd 负责拉起）；对用户给可读恢复提示。 */
+/** 托管模式下 tmux server / Windows pty-host 未运行；对用户给可读恢复或排障提示。 */
 export class TmuxServerUnavailableError extends Error {
   readonly code = 'BAD_REQUEST' as const
 
-  constructor() {
-    super('终端服务未运行，正在恢复')
+  constructor(message = '终端服务未运行，正在恢复') {
+    super(message)
     this.name = 'TmuxServerUnavailableError'
   }
 }
