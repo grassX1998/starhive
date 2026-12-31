@@ -1019,4 +1019,71 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(store3.readCompressions(DEVICE_HOST_ID)).toEqual([])
     manager.stop()
   })
+
+  it('keeps meta estimatedTokens faithful to active wire-journal in finalizeTurnCompression when pure-event window exceeds soft/hard budgets without persisted compression', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'device' }
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-30T11:00:00.000Z')
+    const emptyBoard = extractCompactLiveBoardSnapshot({
+      generatedAt: '2026-12-30T11:00:00.000Z',
+      scope,
+      activeTasks: [],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    })
+
+    for (let t = 1; t <= 3; t += 1) {
+      const eEntry = store.appendTranscriptEntry(meta, {
+        at: `2026-12-30T11:0${t}:00.000Z`,
+        kind: 'system_event',
+        source: 'task.completed',
+        summary: `纯事件巡检 #${t}`,
+      })
+      const aEntry = store.appendTranscriptEntry(meta, {
+        at: `2026-12-30T11:0${t}:05.000Z`,
+        kind: 'assistant',
+        text: `巡检响应 #${t}`,
+        origin: 'event',
+      })
+      store.appendWireTurn(DEVICE_HOST_ID, {
+        turnSeq: eEntry.seq,
+        endSeq: aEntry.seq,
+        epoch: 1,
+        at: aEntry.at,
+        isBaseline: t === 1,
+        boardSnapshot: emptyBoard,
+        messages: [
+          { role: 'user', content: `【后台事件轮次】纯事件巡检 #${t}` },
+          { role: 'assistant', text: '', toolCalls: [{ callId: `ev-${t}`, name: 'get_task_detail', input: { chatId: `t-${t}` }, rawInputJson: `{"chatId":"t-${t}"}` }] },
+          { role: 'user_tool_results', results: [{ callId: `ev-${t}`, name: 'get_task_detail', content: `事件${t}详情：${'高密度状态板与任务诊断明细'.repeat(280)}` }] },
+          { role: 'assistant', text: `巡检响应 #${t}`, toolCalls: [] },
+        ],
+      })
+    }
+
+    const stats = await finalizeTurnCompression({
+      hostId: DEVICE_HOST_ID,
+      scope,
+      store,
+      memoryStore: new HierarchicalMemoryStore(root),
+      now: () => new Date('2026-12-30T11:10:00.000Z'),
+      listManagedProjects: () => [],
+      listCrons: () => [],
+      latestBoard: { generatedAt: '2026-12-30T11:10:00.000Z', scope, activeTasks: [], pendingDecisions: [], enabledCronsCount: 0 },
+      route: BASE_ROUTE,
+      pruned: { messages: [], stats: meta.compression, shouldAutoCompress: false },
+      exposedToolSchemas: [],
+      softBudgetTokens: 8_000,
+      hardBudgetTokens: 12_000,
+      priorMemory: '',
+      loopToolCalls: [],
+      aborted: true,
+      signal: new AbortController().signal,
+    })
+
+    // 未持久写入 compressions.json，estimatedTokens 必须如实反映全部 3 轮活跃 wireTurns（>18K），绝不因临时折叠或硬水位裁剪骤跌至 <=12K
+    expect(store.readCompressions(DEVICE_HOST_ID)).toEqual([])
+    expect(stats.estimatedTokens).toBeGreaterThan(18_000)
+  })
 })
