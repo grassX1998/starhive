@@ -89,7 +89,7 @@ export interface MissionReconcileResult {
 
 export type MissionArchiveTaskFn = (
   chatId: string,
-) => Promise<{ ok: boolean; reason?: string; projectPath?: string }>
+) => Promise<{ ok: boolean; reason?: string; projectPath?: string; archivedOwnerPlanChatId?: string }>
 
 export interface MissionAutoRecycleDeps {
   brokerRoot: string
@@ -502,13 +502,18 @@ export class MissionAutoRecycler {
       let ownerPlanArchived = false
       let ownerPlanTitle: string | undefined
       if (ownerPlanChatId !== undefined) {
-        const cascaded = await this.tryCascadeArchiveOwnerPlan(chatId, ledger, {
-          missionMeta: { ...meta, archived: true },
-          allMetas,
-          notifyCascade: false,
-        })
-        ownerPlanArchived = cascaded.archived
-        ownerPlanTitle = cascaded.planTitle
+        if (res.archivedOwnerPlanChatId === ownerPlanChatId) {
+          ownerPlanArchived = true
+          ownerPlanTitle = metaById.get(ownerPlanChatId)?.title
+        } else {
+          const cascaded = await this.tryCascadeArchiveOwnerPlan(chatId, ledger, {
+            missionMeta: { ...meta, archived: true },
+            allMetas,
+            notifyCascade: false,
+          })
+          ownerPlanArchived = cascaded.archived
+          ownerPlanTitle = cascaded.planTitle
+        }
       }
 
       const verifyResult = stages.find(s => s.kind === 'verify' && s.artifacts?.verifyResult !== undefined)?.artifacts?.verifyResult

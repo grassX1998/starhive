@@ -183,6 +183,9 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
           ...(remoteStatus !== null ? { remoteStatus } : {}),
           ...(missionProgress !== undefined ? { missionProgress } : {}),
+          ...(missionLedger?.ownerPlanChatId !== undefined
+            ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+            : {}),
         }
         listSummaryCache.set(meta.chatId, cached)
       }
