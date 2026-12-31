@@ -17,6 +17,7 @@ import { isMac } from '../hooks/useHotkeys'
 import { copyTextToClipboard } from '../lib/clipboard'
 import { humanError } from '../lib/errors'
 import { buildQrSvgData } from '../lib/qrSvg'
+import { ROOT_ONLY_APPROVE_HINT } from '../state/workspacePermissions'
 import { Modal } from './Modal'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -278,8 +279,10 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                       type="button"
                       className="btn sm pri"
                       data-testid="add-device-sas-approve"
-                      disabled={joinActionBusy}
+                      disabled={joinActionBusy || props.isRoot === false}
+                      title={props.isRoot === false ? ROOT_ONLY_APPROVE_HINT : undefined}
                       onClick={() => {
+                        if (props.isRoot === false) return
                         setJoinActionBusy(true)
                         void props
                           .onApproveJoinRequest?.(pendingJoinReq.requestId, pendingJoinReq.hostname)
@@ -311,6 +314,11 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                     </button>
                   ) : null}
                 </div>
+                {props.isRoot === false ? (
+                  <p className="muted small" data-testid="add-device-sas-root-only-hint" style={{ marginTop: 8 }}>
+                    {ROOT_ONLY_APPROVE_HINT}
+                  </p>
+                ) : null}
               </div>
             ) : (
               <>

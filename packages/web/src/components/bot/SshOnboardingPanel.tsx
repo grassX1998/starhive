@@ -6,6 +6,7 @@ import type {
 import { useState, type ReactNode } from 'react'
 
 import type { BotsApi } from '../../api/bots'
+import { ROOT_ONLY_SSH_ONBOARD_HINT } from '../../state/workspacePermissions'
 import { Button } from '../../ui'
 
 export function parseSshTargetSpec(raw: string): SshTargetInput | null {
@@ -31,6 +32,7 @@ export function parseSshTargetSpec(raw: string): SshTargetInput | null {
 export interface SshOnboardingPanelProps {
   botsApi: BotsApi
   canWrite: boolean
+  isRoot?: boolean
   onToast: (message: string) => void
   onDiscoverNode?: (deviceId: string, sshTarget?: SshTargetInput & { credentialTicketId?: string }) => void
   onDeployed?: (result: OnboardRemoteNodeResult) => void
@@ -44,6 +46,8 @@ export interface SshOnboardingPanelProps {
  */
 export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
   const { botsApi, canWrite, onToast } = props
+  const isRoot = props.isRoot !== false
+  const canSsh = canWrite && isRoot
   const [sshSpec, setSshSpec] = useState('')
   const [credentialTicketId, setCredentialTicketId] = useState<string | undefined>(undefined)
   const [showCredCard, setShowCredCard] = useState(false)
@@ -59,6 +63,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
   const [deployResult, setDeployResult] = useState<OnboardRemoteNodeResult | null>(null)
 
   const handleSubmitCredential = async (): Promise<void> => {
+    if (!canSsh) return
     setBusy(true)
     try {
       const ticket = await botsApi.submitSshCredential(
@@ -84,6 +89,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
   }
 
   const handleProbe = async (): Promise<void> => {
+    if (!canSsh) return
     const parsed = parseSshTargetSpec(sshSpec)
     if (parsed === null) {
       onToast('请输入有效的 SSH 目标，例如 root@192.168.1.50')
@@ -112,6 +118,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
   }
 
   const handleDeploy = async (): Promise<void> => {
+    if (!canSsh) return
     const parsed = parseSshTargetSpec(sshSpec)
     if (parsed === null || !nodeDeviceId.trim() || !nodeLabel.trim()) return
     setBusy(true)
@@ -144,26 +151,43 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
       data-testid="ssh-onboarding-panel"
       style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}
     >
+      {!isRoot ? (
+        <div
+          role="note"
+          data-testid="ssh-onboarding-root-only-hint"
+          style={{
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            borderRadius: 8,
+            padding: '8px 10px',
+            fontSize: 12,
+            background: 'rgba(245, 158, 11, 0.08)',
+          }}
+        >
+          {ROOT_ONLY_SSH_ONBOARD_HINT}
+        </div>
+      ) : null}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         <input
           type="text"
           value={sshSpec}
           onChange={e => setSshSpec(e.target.value)}
-          disabled={!canWrite || busy}
+          disabled={!canSsh || busy}
           placeholder="输入 SSH 地址，如 ssh root@192.168.1.50 或 ubuntu@hk.example.com -p 2222"
           style={{ flex: 1, minWidth: 220 }}
           data-testid="onboarding-ssh-input"
         />
         <Button
           variant="primary"
-          disabled={!canWrite || busy || !sshSpec.trim()}
+          disabled={!canSsh || busy || !sshSpec.trim()}
+          title={!isRoot ? ROOT_ONLY_SSH_ONBOARD_HINT : undefined}
           onClick={() => void handleProbe()}
           data-testid="onboarding-probe-btn"
         >
           {busy ? '探测中…' : '只读探测'}
         </Button>
         <Button
-          disabled={!canWrite || busy}
+          disabled={!canSsh || busy}
+          title={!isRoot ? ROOT_ONLY_SSH_ONBOARD_HINT : undefined}
           onClick={() => setShowCredCard(v => !v)}
           data-testid="onboarding-toggle-cred-btn"
         >
@@ -236,7 +260,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
             <Button
               variant="primary"
               disabled={
-                !canWrite ||
+                !canSsh ||
                 busy ||
                 (authMode === 'password' ? !passwordInput : !privateKeyInput.trim())
               }
@@ -297,7 +321,8 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
                 <Button
                   variant="primary"
-                  disabled={!canWrite || busy || !nodeDeviceId.trim() || !nodeLabel.trim()}
+                  disabled={!canSsh || busy || !nodeDeviceId.trim() || !nodeLabel.trim()}
+                  title={!isRoot ? ROOT_ONLY_SSH_ONBOARD_HINT : undefined}
                   onClick={() => void handleDeploy()}
                   data-testid="onboarding-confirm-deploy-btn"
                 >

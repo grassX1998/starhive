@@ -23,6 +23,7 @@ import type { UiConnection } from '../conn/UiConnection'
 import type { BootstrapRetryState } from '../hooks/useAppConnection'
 import { useNativeClientUpdate } from '../hooks/useDesktopClientUpdate'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
+import { resolveWorkspacePermissions } from '../state/workspacePermissions'
 import { keyForProject } from '../state/workspaceState'
 import { MobileBackStackProvider } from './mobileBackStack'
 import { MobileBotRail } from './MobileBotRail'
@@ -393,6 +394,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   const activeBot = activeBotId !== undefined ? bots.find(b => b.id === activeBotId) : undefined
   const activeIntent = botIntent !== null && botIntent.botId === activeBotId ? botIntent : null
   const showReconnectBar = useReconnectGracePeriod(props.connectionPhase)
+  const workspacePerms = resolveWorkspacePermissions({ connectionCanWrite: props.canWrite, gatewayWorkspace: props.gatewayInfo?.workspace })
 
   return (
     <MobileBackStackProvider apiRef={backStackApiRef}>
@@ -588,6 +590,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
               : {})}
             confirmationsByAttentionId={confirmationsByAttentionId}
             canWrite={props.canWrite}
+            canApproveJoin={workspacePerms.canApproveJoin}
             now={props.now}
             onClose={() => setUrgentInboxOpen(false)}
             onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
@@ -595,8 +598,8 @@ export function MobileShell(props: MobileShellProps): ReactNode {
             onOpenBot={handleOpenBot}
             onOpenHost={handleOpenHost}
             onConfirmHostRecommended={handleConfirmHostRecommended}
-            onApproveJoinRequest={handleApproveJoinRequest}
-            onRejectJoinRequest={handleRejectJoinRequest}
+            {...(workspacePerms.canApproveJoin ? { onApproveJoinRequest: handleApproveJoinRequest } : {})}
+            {...(workspacePerms.canRejectJoin ? { onRejectJoinRequest: handleRejectJoinRequest } : {})}
             onQuickApproveChat={handleQuickApproveChat}
           />
 

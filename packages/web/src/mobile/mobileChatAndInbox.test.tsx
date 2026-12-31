@@ -1301,4 +1301,146 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     expect(screen.queryByTestId('mobile-user-bubble')).toBeNull()
     expect(screen.getByTestId('mobile-user-msg').querySelector('.cimages')).not.toBeNull()
   })
+
+  it('MobileUrgentInboxSheet：Member 隐藏批准入域、复合 boundMission 精准路由、question 显示等待回答', async () => {
+    const onOpenChat = vi.fn()
+    const onRejectJoinRequest = vi.fn(async () => undefined)
+    const onQuickApproveChat = vi.fn(async () => undefined)
+    const planChat: ChatSummary = {
+      chatId: 'plan-1',
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      title: '发布计划',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      lastSeq: 1,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    }
+    const missionChat: ChatSummary = {
+      chatId: 'miss-1',
+      engine: 'agy',
+      cwd: '/repo',
+      mode: 'default',
+      title: '发布 Mission',
+      taskKind: 'orchestrator',
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 2,
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:01:00Z',
+    }
+    const qChat: ChatSummary = {
+      ...planChat,
+      chatId: 'c-question',
+      title: '等待回答任务',
+      pendingApprovals: 1,
+    }
+    const attentionItems: UnifiedAttentionItem[] = [
+      {
+        kind: 'chat',
+        id: 'chat:dev-1:/repo\u0000plan-1',
+        priority: 0,
+        updatedAtMs: 2000,
+        item: {
+          hotkeyId: 'chat:dev-1:/repo\u0000plan-1',
+          projectKey: 'dev-1:/repo',
+          projectName: 'repo',
+          projectPath: '/repo',
+          duplicateProject: false,
+          device: DEV,
+          offline: false,
+          chat: planChat,
+          boundMission: missionChat,
+          bucket: 'attention',
+          attentionKind: 'waiting',
+          merged: false,
+          unread: false,
+          promotedSession: false,
+        },
+      },
+      {
+        kind: 'chat',
+        id: 'chat:dev-1:/repo\u0000c-question',
+        priority: 0,
+        updatedAtMs: 1900,
+        item: {
+          hotkeyId: 'chat:dev-1:/repo\u0000c-question',
+          projectKey: 'dev-1:/repo',
+          projectName: 'repo',
+          projectPath: '/repo',
+          duplicateProject: false,
+          device: DEV,
+          offline: false,
+          chat: qChat,
+          bucket: 'attention',
+          attentionKind: 'waiting',
+          merged: false,
+          unread: false,
+          promotedSession: false,
+        },
+      },
+      {
+        kind: 'join_request',
+        id: 'join:req-member-1',
+        priority: 1,
+        updatedAtMs: 1800,
+        request: {
+          requestId: 'req-member-1',
+          deviceId: 'd-new',
+          hostname: 'tablet-1',
+          os: 'android',
+          arch: 'arm64',
+          sasCode: '998877',
+          createdAt: 1800,
+        },
+      },
+    ]
+
+    render(
+      <MobileUrgentInboxSheet
+        open={true}
+        devices={[DEV]}
+        chatsByDevice={{ 'dev-1': [planChat, missionChat, qChat] }}
+        attentionItems={attentionItems}
+        chatApprovalPreviews={{
+          'dev-1\u0000miss-1': {
+            requestId: 'req-miss',
+            kind: 'approval',
+            tool: 'Bash',
+            command: 'pnpm deploy',
+            summary: '执行发布',
+          },
+          'dev-1\u0000c-question': {
+            requestId: 'req-q',
+            kind: 'question',
+            summary: '确认灰度比例？',
+          },
+        }}
+        canWrite
+        canApproveJoin={false}
+        now={Date.now()}
+        onClose={vi.fn()}
+        onOpenChat={onOpenChat}
+        onRejectJoinRequest={onRejectJoinRequest}
+        onQuickApproveChat={onQuickApproveChat}
+      />,
+    )
+
+    // 1. Member 隐藏批准入域并展示提示，保留拒绝
+    expect(screen.queryByTestId('mobile-inline-approve-join-req-member-1')).toBeNull()
+    expect(screen.getByTestId('mobile-join-root-only-hint-req-member-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mobile-inline-reject-join-req-member-1'))
+    await waitFor(() => expect(onRejectJoinRequest).toHaveBeenCalledWith('req-member-1', 'tablet-1'))
+
+    // 2. 复合 Plan↔Mission 查到 boundMission 预览并直接审批/打开 boundMission
+    expect(screen.getByTestId('mobile-approval-summary-miss-1')).toHaveTextContent('Bash: pnpm deploy')
+    fireEvent.click(screen.getByTestId('mobile-urgent-chat-miss-1'))
+    expect(onOpenChat).toHaveBeenCalledWith('dev-1', missionChat)
+
+    // 3. question 类型显示「等待回答」与「点击查看详情并回答」
+    const qCard = screen.getByTestId('mobile-urgent-chat-c-question')
+    expect(qCard.textContent).toContain('等待回答 (1) · 点击查看详情并回答')
+  })
 })

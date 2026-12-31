@@ -306,4 +306,72 @@ describe('CommandPalette 快捷入口', () => {
     fireEvent.click(planOptions[0]!)
     expect(onOpenProjectChat).toHaveBeenCalledWith(pKey, 'c-plan-high')
   })
+
+  it('待处理决策按 preview.kind 区分「待回答」与「待审批」', () => {
+    const pKey = keyForProject(PROJECT)
+    const makeWaitChat = (chatId: string, title: string): ChatSummary => ({
+      chatId,
+      engine: 'agy',
+      cwd: PROJECT.path,
+      mode: 'default',
+      kind: 'task',
+      title,
+      turnState: 'idle',
+      pendingApprovals: 1,
+      lastSeq: 1,
+      createdAt: '2026-12-10T08:00:00Z',
+      updatedAt: '2026-12-10T08:00:00Z',
+    })
+    const qChat = makeWaitChat('c-q', '需要确认方案')
+    const aChat = makeWaitChat('c-a', '需要审批命令')
+    const wrap = (chat: ChatSummary) => ({
+      kind: 'chat' as const,
+      id: `chat:${pKey}\u0000${chat.chatId}`,
+      priority: 0,
+      updatedAtMs: 2000,
+      item: {
+        hotkeyId: `chat:${pKey}\u0000${chat.chatId}`,
+        projectKey: pKey,
+        projectName: 'starhive',
+        projectPath: PROJECT.path,
+        duplicateProject: false,
+        device: DEVICE,
+        offline: false,
+        chat,
+        bucket: 'attention' as const,
+        attentionKind: 'waiting' as const,
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    })
+    render(
+      <CommandPalette
+        devices={[DEVICE]}
+        sessions={{}}
+        projects={[PROJECT]}
+        unifiedAttention={[wrap(qChat), wrap(aChat)]}
+        chatApprovalPreviews={{
+          'dev-1\u0000c-q': { requestId: 'r-q', kind: 'question', summary: '选哪个区域？' },
+          'dev-1\u0000c-a': { requestId: 'r-a', kind: 'approval', summary: '运行脚本' },
+        }}
+        connection="open"
+        activeDeviceId="dev-1"
+        onClose={vi.fn()}
+        onOpenProjectChat={vi.fn()}
+        onOpenSession={vi.fn()}
+        onQuickCreate={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onRunPanel={vi.fn()}
+        onAddDevice={vi.fn()}
+        onSettings={vi.fn()}
+        onAgentConfig={vi.fn()}
+        onToggleSidebar={vi.fn()}
+        onLogout={vi.fn()}
+        onDeviceInfo={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('option', { name: /需要确认方案/ })).toHaveTextContent('待回答')
+    expect(screen.getByRole('option', { name: /需要审批命令/ })).toHaveTextContent('待审批')
+  })
 })

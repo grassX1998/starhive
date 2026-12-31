@@ -18,9 +18,11 @@ import {
   type ParentSubtaskRollup,
 } from '../../state/subtaskGraph'
 import {
-  classifyPlanMissionComposite,
-  indexActivePlanMissionPairs,
-  resolveCompositeApprovalChatId,
+  classifyPlanMissionComposite, indexActivePlanMissionPairs, resolveCompositeApprovalChatId,
+} from './planMissionComposite'
+export {
+  formatChatApprovalSummary, resolveAttentionChatTarget, waitingBannerLabel, waitingKindLabel,
+  type AttentionChatTarget, type InboxChatApprovalPreview,
 } from './planMissionComposite'
 import type { TaskQueueScope } from './taskQueueStorage'
 

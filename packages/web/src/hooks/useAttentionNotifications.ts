@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import {
   isBadgeAttentionItem,
+  resolveAttentionChatTarget,
+  type InboxChatApprovalPreview,
   type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
 import {
@@ -42,8 +44,16 @@ export {
   type AttentionNotificationCategory,
 } from './attentionNotificationHelpers'
 
+export interface BotNotificationFocus {
+  reportSeq?: number
+  confirmationId?: string
+  chatId?: string
+}
+
 export interface UseAttentionNotificationsOptions {
   items: readonly UnifiedAttentionItem[]
+  /** 可选：待审批/待回答摘要映射（用于通知标题区分「待回答」与「待审批」）。 */
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   /** 各 Bot 当前摘要（用于监听跨 Bot `turn_end` 新回复提醒）。 */
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   /** 当前正在前台查看的 Bot ID（观看该 Bot 时抑制同 Bot 回复提醒，跨 Bot 时正常提醒）。 */
@@ -65,7 +75,7 @@ export interface UseAttentionNotificationsOptions {
   onOpenProjectChat: (projectKey: string, chatId: string) => void
   onOpenProject: (projectKey: string) => void
   onOpenDevice?: (deviceId: string) => void
-  onOpenBot?: (botId: string) => void
+  onOpenBot?: (botId: string, focus?: BotNotificationFocus) => void
   onOpenWorkspaceSettings: () => void
   onToast: (message: string) => void
   /** 同类通知合并窗口（毫秒，默认 3000ms）。 */
@@ -81,6 +91,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
 } {
   const {
     items,
+    chatApprovalPreviews,
     botSummaries,
     activeBotId = null,
     taskConfirmationsByBotId,
@@ -160,7 +171,19 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
       if (target.kind === 'chat') {
         onOpenProjectChat(target.projectKey, target.chatId)
       } else if (target.kind === 'bot') {
-        onOpenBot?.(target.botId)
+        const hasFocus =
+          target.reportSeq !== undefined ||
+          target.confirmationId !== undefined ||
+          target.chatId !== undefined
+        if (hasFocus) {
+          onOpenBot?.(target.botId, {
+            ...(target.reportSeq !== undefined ? { reportSeq: target.reportSeq } : {}),
+            ...(target.confirmationId !== undefined ? { confirmationId: target.confirmationId } : {}),
+            ...(target.chatId !== undefined ? { chatId: target.chatId } : {}),
+          })
+        } else {
+          onOpenBot?.(target.botId)
+        }
       } else if (target.kind === 'host') {
         if (target.projectKey !== undefined) onOpenProject(target.projectKey)
         else onOpenDevice?.(target.deviceId)
@@ -174,10 +197,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   const navigateItem = useCallback(
     (entry: UnifiedAttentionItem): void => {
       if (entry.kind === 'chat') {
-        const targetChatId =
-          entry.item.attentionKind === 'mission_attention' && entry.item.boundMission !== undefined
-            ? entry.item.boundMission.chatId
-            : entry.item.chat.chatId
+        const { chatId: targetChatId } = resolveAttentionChatTarget(entry.item)
         onOpenProjectChat(entry.item.projectKey, targetChatId)
       } else if (entry.kind === 'host_attention') {
         if (entry.attention.sourceKind === 'bot') onOpenBot?.(entry.attention.targetId)
@@ -249,7 +269,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
         if (notifiedIdsRef.current.has(entry.id)) continue
         notifiedIdsRef.current.add(entry.id)
         const category = notificationCategoryOf(entry)
-        const payload = buildAttentionNotification(entry)
+        const payload = buildAttentionNotification(entry, chatApprovalPreviews)
         if (category === null || payload === null) continue
         enqueueNotification(category, payload)
       }
@@ -285,6 +305,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   }, [
     activeConfirmations,
     bridge,
+    chatApprovalPreviews,
     confirmationsReady,
     enqueueNotification,
     items,
@@ -352,6 +373,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     if (target !== undefined) {
       lastVisitedIdRef.current = target.id
       navigateItem(target)
+    } else {
+      onToast('当前已在唯一待处理事项中')
     }
   }, [activeAttentionId, badgeItems, items.length, navigateItem, onToast])
 

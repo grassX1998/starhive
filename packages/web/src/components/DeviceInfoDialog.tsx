@@ -24,6 +24,7 @@ import { Modal } from './Modal'
 import { ReleaseChangelogBody } from './settings/ReleaseChangelogBody'
 import { metricSeverity } from '../lib/deviceMetrics'
 import { humanError } from '../lib/errors'
+import { ROOT_ONLY_REMOVE_DEVICE_HINT } from '../state/workspacePermissions'
 
 export interface DeviceInfoDialogProps {
   device: DeviceSummary
@@ -36,6 +37,7 @@ export interface DeviceInfoDialogProps {
   now: number
   api?: ApiClient
   canWrite?: boolean
+  canRemoveDevice?: boolean
   onToast?: (message: string) => void
   onClose: () => void
   onUpdate: (version: string) => void
@@ -556,15 +558,24 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
         </details>
       </div>
       <div className="df">
-        <button
-          type="button"
-          className="btn danger"
-          style={{ marginRight: 'auto' }}
-          onClick={props.onRemove}
-        >
-          <Icon name="trash" />
-          移除设备
-        </button>
+        <div style={{ marginRight: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="btn danger"
+            data-testid="device-info-remove-btn"
+            disabled={props.canRemoveDevice === false || props.canWrite === false}
+            title={props.canRemoveDevice === false ? ROOT_ONLY_REMOVE_DEVICE_HINT : undefined}
+            onClick={props.onRemove}
+          >
+            <Icon name="trash" />
+            移除设备
+          </button>
+          {props.canRemoveDevice === false ? (
+            <span className="muted small" data-testid="device-info-remove-root-hint">
+              {ROOT_ONLY_REMOVE_DEVICE_HINT}
+            </span>
+          ) : null}
+        </div>
         <button
           type="button"
           className="btn"

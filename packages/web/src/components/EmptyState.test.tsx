@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
+import { keyForProject } from '../state/workspaceState'
 import { makeDevice } from '../test/fixtures'
 import { EmptyState } from './EmptyState'
 import { CronPanel } from './hostAgent/CronPanel'
@@ -209,5 +210,37 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
     expect(screen.getByLabelText('任务名称')).toHaveValue('CI 失败自动排查与修复')
     expect(screen.getByLabelText('触发类型')).toHaveValue('event')
     expect(screen.getByLabelText('触发事件')).toHaveValue('ci_failed')
+  })
+
+  it('EmptyState 有已就绪项目时点击「发起首个 Task」调用 onCreateTask', () => {
+    const onCreateTask = vi.fn()
+    const onActivateProject = vi.fn()
+    render(
+      <EmptyState
+        devices={[makeDevice({ deviceId: 'd-1', hostname: 'macbook', status: 'online' })]}
+        projects={[{ deviceId: 'd-1', path: '/repo/demo', addedAt: '2026-12-01T00:00:00.000Z' }]}
+        sessions={{}}
+        connection="open"
+        canWrite
+        sidebarVisible
+        creatingKind={null}
+        creatingDeviceId={null}
+        cwdForDevice={() => '/repo/demo'}
+        onSelectDevice={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreate={vi.fn()}
+        onAddDevice={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onActivateProject={onActivateProject}
+        onCreateTask={onCreateTask}
+        onOpenAgentConfig={vi.fn()}
+        onToast={vi.fn()}
+        onShowSidebar={vi.fn()}
+        onMoreOptions={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('empty-hero-start-task'))
+    expect(onCreateTask).toHaveBeenCalledWith(keyForProject({ deviceId: 'd-1', path: '/repo/demo' }))
+    expect(onActivateProject).not.toHaveBeenCalled()
   })
 })

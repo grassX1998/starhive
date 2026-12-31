@@ -52,6 +52,41 @@ function indexDecisionsForDevice(
   return next
 }
 
+/**
+ * 零伪造三层审批归属解析：
+ * 1. 远端决策已显式携带 `decision.deviceId` → 直接采用；
+ * 2. 宿主本机决策（缺 `deviceId`）且宿主设备 `hostDeviceId` 在线 → 归属宿主；
+ * 3. 反查 `chatsByDevice` 中唯一包含 `decision.chatId` 的在线设备；歧义或找不到则返回 `undefined` 不建假索引。
+ */
+export function resolveDecisionDeviceId(params: {
+  decision: Pick<HostAgentPendingDecision, 'deviceId' | 'chatId'>
+  hostDeviceId?: string | undefined
+  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>> | undefined
+  onlineDeviceIds: ReadonlySet<string>
+}): string | undefined {
+  const { decision, hostDeviceId, chatsByDevice, onlineDeviceIds } = params
+  if (decision.deviceId !== undefined && decision.deviceId !== '') {
+    return decision.deviceId
+  }
+  if (hostDeviceId !== undefined && hostDeviceId !== '' && onlineDeviceIds.has(hostDeviceId)) {
+    return hostDeviceId
+  }
+  if (chatsByDevice !== undefined) {
+    let matchedDeviceId: string | undefined
+    for (const [devId, chats] of Object.entries(chatsByDevice)) {
+      if (!onlineDeviceIds.has(devId)) continue
+      if (chats.some(c => c.archived !== true && c.chatId === decision.chatId)) {
+        if (matchedDeviceId !== undefined && matchedDeviceId !== devId) {
+          return undefined
+        }
+        matchedDeviceId = devId
+      }
+    }
+    return matchedDeviceId
+  }
+  return undefined
+}
+
 export interface UseHostAgentInboxOptions {
   api: ApiClient
   auth: AuthState
@@ -59,6 +94,8 @@ export interface UseHostAgentInboxOptions {
   connectionOpen: boolean
   devices: readonly DeviceSummary[]
   chatsByDevice?: Record<string, ChatSummary[]>
+  /** `bot:starhive` 真实宿主机 ID，用于本机缺失 `deviceId` 决策的零伪造归属与离线清理。 */
+  starhiveHostDeviceId?: string
   onRefreshDeviceChats?: (deviceId: string) => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onToast: (message: string) => void
@@ -67,6 +104,7 @@ export interface UseHostAgentInboxOptions {
 export interface UseHostAgentInboxResult {
   pendingJoinRequests: InboxJoinRequestItem[]
   approvalPreviewsByChat: Record<string, InboxChatApprovalPreview>
+  workspaceStatus: WorkspaceStatusResponse | null
   canManageWorkspace: boolean
   isWorkspaceRoot: boolean
   busyIds: ReadonlySet<string>
@@ -93,6 +131,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     connectionOpen,
     devices,
     chatsByDevice,
+    starhiveHostDeviceId,
     onRefreshDeviceChats,
     onOpenProjectChat,
     onToast,
@@ -109,6 +148,14 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   const inflightBotGetRef = useRef<Promise<readonly HostAgentPendingDecision[] | null> | null>(null)
   const approvalPreviewsRef = useRef(approvalPreviewsByChat)
   approvalPreviewsRef.current = approvalPreviewsByChat
+  const chatsByDeviceRef = useRef(chatsByDevice)
+  chatsByDeviceRef.current = chatsByDevice
+  const onlineDeviceIds = useMemo(
+    () => new Set(devices.filter(d => d.status === 'online').map(d => d.deviceId)),
+    [devices],
+  )
+  const onlineDeviceIdsRef = useRef(onlineDeviceIds)
+  onlineDeviceIdsRef.current = onlineDeviceIds
 
   const markBusy = useCallback((id: string, busy: boolean): void => {
     setBusyIds(prev => {
@@ -165,7 +212,12 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     ): void => {
       const byDevice = new Map<string, HostAgentPendingDecision[]>()
       for (const d of decisions) {
-        const targetDev = d.deviceId ?? hostDeviceId
+        const targetDev = resolveDecisionDeviceId({
+          decision: d,
+          hostDeviceId,
+          chatsByDevice: chatsByDeviceRef.current,
+          onlineDeviceIds: onlineDeviceIdsRef.current,
+        })
         if (targetDev === undefined || targetDev === '') continue
         const list = byDevice.get(targetDev)
         if (list !== undefined) list.push(d)
@@ -186,14 +238,22 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   )
 
   const fetchStarhiveBoardDecisions = useCallback(
-    async (fallbackDeviceId?: string): Promise<readonly HostAgentPendingDecision[] | null> => {
+    async (hostDeviceId?: string): Promise<readonly HostAgentPendingDecision[] | null> => {
       if (connection === null || !connectionOpen || connection.bot === undefined) return null
+      if (
+        hostDeviceId !== undefined &&
+        hostDeviceId !== '' &&
+        !onlineDeviceIdsRef.current.has(hostDeviceId)
+      ) {
+        applyBotBoardDecisions(STARHIVE_BOT_ID, hostDeviceId, [])
+        return null
+      }
       if (inflightBotGetRef.current !== null) return inflightBotGetRef.current
       const pending = connection.bot
         .get(STARHIVE_BOT_ID)
         .then(res => {
           const decisions = res.board.pendingDecisions
-          applyBotBoardDecisions(STARHIVE_BOT_ID, fallbackDeviceId, decisions)
+          applyBotBoardDecisions(STARHIVE_BOT_ID, hostDeviceId, decisions)
           return decisions
         })
         .catch(() => null)
@@ -208,22 +268,37 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
 
   const fetchBoardDecisionsForDevice = useCallback(
     async (deviceId: string): Promise<Record<string, InboxChatApprovalPreview>> => {
-      if (connection === null || !connectionOpen) return {}
-      if (connection.bot !== undefined) {
-        const decisions = await fetchStarhiveBoardDecisions(deviceId)
-        return decisions === null ? {} : indexDecisionsForDevice(deviceId, decisions)
-      }
-      return {}
+      if (connection === null || !connectionOpen || connection.bot === undefined) return {}
+      const decisions = await fetchStarhiveBoardDecisions(starhiveHostDeviceId)
+      if (decisions === null) return {}
+      const matched = decisions.filter(
+        d =>
+          resolveDecisionDeviceId({
+            decision: d,
+            hostDeviceId: starhiveHostDeviceId,
+            chatsByDevice: chatsByDeviceRef.current,
+            onlineDeviceIds: onlineDeviceIdsRef.current,
+          }) === deviceId,
+      )
+      return indexDecisionsForDevice(deviceId, matched)
     },
-    [connection, connectionOpen, fetchStarhiveBoardDecisions],
+    [connection, connectionOpen, fetchStarhiveBoardDecisions, starhiveHostDeviceId],
   )
 
   useEffect(() => {
     if (connection === null || !connectionOpen || !connection.bot) return
-    const onlineSet = new Set(devices.filter(d => d.status === 'online').map(d => d.deviceId))
+    const starhiveHostOffline =
+      starhiveHostDeviceId !== undefined &&
+      starhiveHostDeviceId !== '' &&
+      !onlineDeviceIds.has(starhiveHostDeviceId)
+    if (starhiveHostOffline) {
+      fetchedDecisionSigRef.current.clear()
+      applyBotBoardDecisions(STARHIVE_BOT_ID, starhiveHostDeviceId, [])
+      return
+    }
     const activeDevices = new Set<string>()
-    const changedDevices: string[] = []
-    for (const deviceId of onlineSet) {
+    let hasChanges = false
+    for (const deviceId of onlineDeviceIds) {
       const waitingChats = (chatsByDevice?.[deviceId] ?? []).filter(
         c => c.archived !== true && c.pendingApprovals > 0,
       )
@@ -238,17 +313,11 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
       const sig = waitingChats.map(c => `${c.chatId}:${c.pendingApprovals}:${c.lastSeq}`).sort().join(',')
       if (fetchedDecisionSigRef.current.get(deviceId) !== sig) {
         fetchedDecisionSigRef.current.set(deviceId, sig)
-        changedDevices.push(deviceId)
+        hasChanges = true
       }
     }
-    if (changedDevices.length > 0) {
-      if (connection.bot !== undefined) {
-        void fetchStarhiveBoardDecisions(changedDevices[0])
-      } else {
-        for (const deviceId of changedDevices) {
-          void fetchBoardDecisionsForDevice(deviceId)
-        }
-      }
+    if (hasChanges) {
+      void fetchStarhiveBoardDecisions(starhiveHostDeviceId)
     }
     for (const deviceId of fetchedDecisionSigRef.current.keys()) {
       if (!activeDevices.has(deviceId)) {
@@ -258,12 +327,13 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     }
   }, [
     applyBoardDecisions,
+    applyBotBoardDecisions,
     chatsByDevice,
     connection,
     connectionOpen,
-    devices,
-    fetchBoardDecisionsForDevice,
     fetchStarhiveBoardDecisions,
+    onlineDeviceIds,
+    starhiveHostDeviceId,
   ])
 
   const fetchWorkspaceStatus = useCallback(async (): Promise<void> => {
@@ -424,6 +494,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   return {
     pendingJoinRequests,
     approvalPreviewsByChat,
+    workspaceStatus,
     canManageWorkspace: workspaceStatus?.canWrite === true,
     isWorkspaceRoot: workspaceStatus?.isRoot === true,
     busyIds,

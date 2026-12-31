@@ -45,6 +45,7 @@ import type { IdeaImageBridge } from './useIdeaImages'
 
 export interface BotOnboardingBridge {
   api?: ApiClient
+  isRoot?: boolean
   enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   onOpenFolder?: (deviceId: string) => void
   onActivateProject?: (projectKey: string) => void
@@ -220,6 +221,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             ? { enabledEnginesByDevice: onboarding.enabledEnginesByDevice }
             : {})}
           canWrite={canWrite}
+          {...(onboarding.isRoot !== undefined ? { isRoot: onboarding.isRoot } : {})}
           onToast={props.onToast ?? (() => undefined)}
           {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
           {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}

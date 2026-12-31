@@ -7,7 +7,11 @@ import {
   formatChatApprovalSummary,
   type InboxChatApprovalPreview,
 } from '../components/sidebar/SidebarAttentionInbox'
-import type { InboxHostAttentionItem } from '../components/sidebar/taskQueue'
+import {
+  resolveAttentionChatTarget,
+  waitingBannerLabel,
+  type InboxHostAttentionItem,
+} from '../components/sidebar/taskQueue'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import {
@@ -35,6 +39,7 @@ export interface MobileUrgentInboxItemCardProps {
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   confirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   canWrite: boolean
+  canApproveJoin?: boolean
   busyActionId: string | null
   now: number
   onRunInlineAction: (key: string, fn: () => Promise<void>, hideId?: string) => Promise<void>
@@ -106,12 +111,14 @@ export function MobileUrgentInboxItemCard(props: MobileUrgentInboxItemCardProps)
           <span>{chat.engine}</span>
         </div>
         <div className="m-urgent-banner">
-          等待审批 ({Math.max(1, chat.pendingApprovals ?? 0)}) ·{' '}
-          {highRisk
-            ? '高风险命令禁止原地盲批，请进入详情确认'
-            : allowQuickOnce
-              ? '可原地快审或点击查看详情'
-              : '点击查看详情后确认'}
+          {waitingBannerLabel(preview?.kind, Math.max(1, chat.pendingApprovals ?? 0))} ·{' '}
+          {preview?.kind === 'question'
+            ? '点击查看详情并回答'
+            : highRisk
+              ? '高风险命令禁止原地盲批，请进入详情确认'
+              : allowQuickOnce
+                ? '可原地快审或点击查看详情'
+                : '点击查看详情后确认'}
         </div>
         {approvalSummary !== '' ? (
           <div
@@ -191,11 +198,12 @@ export function MobileUrgentInboxItemCard(props: MobileUrgentInboxItemCardProps)
 
   if (entry.kind === 'chat') {
     const { item, attentionKind, autoFixingCi } = entry
+    const { chat: targetChat } = resolveAttentionChatTarget(item)
     if (attentionKind === 'waiting') {
-      return renderApprovalChatCard(entry.id, item.device, item.chat, item.projectName)
+      return renderApprovalChatCard(entry.id, item.device, targetChat, item.projectName)
     }
-    const openAlert = (): void => props.onOpenChat(item.device.deviceId, item.chat)
-    const onLongPressAlert = props.onQuoteTask?.(item.device, item.chat)
+    const openAlert = (): void => props.onOpenChat(item.device.deviceId, targetChat)
+    const onLongPressAlert = props.onQuoteTask?.(item.device, targetChat)
     return (
       <LongPressSurface
         role="button"
@@ -324,6 +332,7 @@ export function MobileUrgentInboxItemCard(props: MobileUrgentInboxItemCardProps)
 
   if (entry.kind === 'join_request') {
     const req = entry.request
+    const allowApprove = props.canApproveJoin !== false && props.onApproveJoinRequest !== undefined
     return (
       <div className="m-card urgent" data-testid={`mobile-attention-join-${req.requestId}`}>
         <div className="m-card-row">
@@ -336,12 +345,20 @@ export function MobileUrgentInboxItemCard(props: MobileUrgentInboxItemCardProps)
             {req.os}/{req.arch}
           </span>
           <span>·</span>
-          <span>核对 6 位确认码后可原地审批</span>
+          <span>{allowApprove ? '核对 6 位确认码后可原地审批' : '需由 Root 节点批准入域'}</span>
         </div>
-        {canWrite &&
-        (props.onApproveJoinRequest !== undefined || props.onRejectJoinRequest !== undefined) ? (
+        {!allowApprove ? (
+          <div
+            className="muted small"
+            data-testid={`mobile-join-root-only-hint-${req.requestId}`}
+            style={{ marginTop: 4 }}
+          >
+            当前为 Member 节点，请前往 Root 节点批准入域
+          </div>
+        ) : null}
+        {canWrite && (allowApprove || props.onRejectJoinRequest !== undefined) ? (
           <div className="m-inline-actions">
-            {props.onApproveJoinRequest !== undefined ? (
+            {allowApprove ? (
               <Button
                 variant="primary"
                 size="sm"

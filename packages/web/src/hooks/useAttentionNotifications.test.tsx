@@ -12,6 +12,7 @@ import {
   taskConfirmationNotificationId,
   useAttentionNotifications,
 } from './useAttentionNotifications'
+import { resolveActiveAttentionId } from './useWorkspaceViewModel'
 
 afterEach(() => {
   cleanup()
@@ -512,6 +513,157 @@ describe('useAttentionNotifications', () => {
     })
     expect(notifyAttention).toHaveBeenCalledTimes(2)
     remount.unmount()
+  })
+
+  it('High-7：复合 waiting 指向 boundMission、question 标题为待回答、plan_approval/boundMission 防自跳、桌面 Bot 通知携带深链上下文', () => {
+    let clickListener: ((target?: DesktopNotificationTarget) => void) | null = null
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'darwin',
+      arch: 'arm64',
+      getBackendInfo: vi.fn(),
+      openExternal: vi.fn(),
+      probeLocalBroker: vi.fn(),
+      attachLocalBroker: vi.fn(),
+      restartHost: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+      setAttentionBadge: vi.fn(async c => c),
+      showNotification: vi.fn(async () => true),
+      onNotificationClick: listener => {
+        clickListener = listener
+        return () => {
+          clickListener = null
+        }
+      },
+    }
+
+    const dev = makeDevice({ deviceId: 'd-1', hostname: 'alpha', status: 'online' })
+    const compositeWaiting: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:d-1::/repo\u0000plan-1',
+      priority: 0,
+      updatedAtMs: 3000,
+      item: {
+        hotkeyId: 'chat:d-1::/repo\u0000plan-1',
+        projectKey: 'd-1::/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'plan-1',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '发布计划',
+          kind: 'task',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:01:00Z',
+          lastSeq: 1,
+        },
+        boundMission: {
+          chatId: 'miss-1',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '发布 Mission',
+          kind: 'task',
+          taskKind: 'orchestrator',
+          turnState: 'idle',
+          pendingApprovals: 1,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:02:00Z',
+          lastSeq: 2,
+        },
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const highPlan: UnifiedAttentionItem = {
+      kind: 'plan_approval',
+      id: 'plan_approval:d-1::/repo\u0000p-high',
+      priority: 2,
+      updatedAtMs: 2500,
+      severity: 'high',
+      item: {
+        ...compositeWaiting.item,
+        hotkeyId: 'chat:d-1::/repo\u0000p-high',
+        chat: { ...compositeWaiting.item.chat, chatId: 'p-high', title: '高危方案', pendingApprovals: 0 },
+        boundMission: undefined,
+      },
+    }
+
+    // 1. 复合 waiting 通知目标落到 boundMission，且 question 预览显示「待回答」
+    const payload = buildAttentionNotification(compositeWaiting, {
+      'd-1\u0000miss-1': { requestId: 'q-1', kind: 'question', summary: '确认继续？' },
+    })
+    expect(payload?.target).toEqual({ kind: 'chat', projectKey: 'd-1::/repo', chatId: 'miss-1' })
+    expect(payload?.title).toBe('待回答 · 发布计划')
+
+    // 2. activeAttentionId 反向匹配 plan_approval 与 boundMission
+    const items = [compositeWaiting, highPlan]
+    expect(
+      resolveActiveAttentionId({
+        active: { type: 'project', key: 'd-1::/repo' },
+        workspaces: { 'd-1::/repo': { activeChatId: 'p-high', openTabs: [], dirty: false } as never },
+        unifiedAttention: items,
+      }),
+    ).toBe('plan_approval:d-1::/repo\u0000p-high')
+    expect(
+      resolveActiveAttentionId({
+        active: { type: 'project', key: 'd-1::/repo' },
+        workspaces: { 'd-1::/repo': { activeChatId: 'miss-1', openTabs: [], dirty: false } as never },
+        unifiedAttention: items,
+      }),
+    ).toBe('chat:d-1::/repo\u0000plan-1')
+
+    // 3. 当前在 plan_approval 时 Alt+A 跳过自身落到复合 waiting 的 boundMission；仅剩自身时不自跳
+    const onOpenProjectChat = vi.fn()
+    const onOpenBot = vi.fn()
+    const onToast = vi.fn()
+    const { result, rerender } = renderHook(
+      (p: { list: readonly UnifiedAttentionItem[]; activeId: string | null }) =>
+        useAttentionNotifications({
+          items: p.list,
+          activeAttentionId: p.activeId,
+          onOpenProjectChat,
+          onOpenProject: vi.fn(),
+          onOpenBot,
+          onOpenWorkspaceSettings: vi.fn(),
+          onToast,
+        }),
+      { initialProps: { list: items as readonly UnifiedAttentionItem[], activeId: highPlan.id } },
+    )
+
+    act(() => result.current.jumpToNextAttention())
+    expect(onOpenProjectChat).toHaveBeenCalledWith('d-1::/repo', 'miss-1')
+
+    rerender({ list: [highPlan], activeId: highPlan.id })
+    act(() => result.current.jumpToNextAttention())
+    expect(onOpenProjectChat).toHaveBeenCalledTimes(1)
+    expect(onToast).toHaveBeenCalledWith('当前已在唯一待处理事项中')
+
+    // 4. 桌面端点击 task_confirmation 通知透传完整深链焦点上下文
+    act(() => {
+      clickListener?.({
+        kind: 'bot',
+        botId: 'bot-a',
+        reportSeq: 12,
+        confirmationId: 'conf-2',
+        chatId: 'task-2',
+      })
+    })
+    expect(onOpenBot).toHaveBeenCalledWith('bot-a', {
+      reportSeq: 12,
+      confirmationId: 'conf-2',
+      chatId: 'task-2',
+    })
   })
 
   it('前台浏览 A Bot 时对 B Bot 的 turn_end 触发 replies 提醒，抑制当前 A Bot 且与同 seq 待确认去重', () => {

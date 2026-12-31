@@ -162,4 +162,50 @@ describe('AddDeviceDialog', () => {
       vi.useRealTimers()
     }
   })
+
+  it('isRoot=false 时禁用 SAS 核对卡「批准入域」并展示提示', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const onApproveJoinRequest = vi.fn(async () => undefined)
+      render(
+        <AddDeviceDialog
+          devices={[]}
+          initialTab="client"
+          isRoot={false}
+          createToken={vi.fn(async () => ({ token: 'tok', expiresAt: EXPIRES }))}
+          createClientInvite={vi.fn(async () => ({
+            workspaceId: 'ws_demo',
+            inviteCode: 'INV-1',
+            inviteHash: 'c'.repeat(64),
+            expiresAt: EXPIRES,
+            pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
+          }))}
+          pollPendingRequests={vi.fn(async () => [
+            {
+              requestId: 'req-m',
+              deviceId: 'dev-p',
+              hostname: 'Pixel-9',
+              os: 'android',
+              arch: 'arm64',
+              deviceKind: 'client' as const,
+              signPubKey: 'pub-sign',
+              boxPubKey: 'pub-box',
+              sasCode: '111222',
+              createdAt: new Date().toISOString(),
+              expiresAt: EXPIRES,
+            },
+          ])}
+          onApproveJoinRequest={onApproveJoinRequest}
+          onClose={vi.fn()}
+          onStartSession={vi.fn()}
+        />,
+      )
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(await screen.findByTestId('add-device-sas-approve')).toBeDisabled()
+      expect(screen.getByTestId('add-device-sas-root-only-hint')).toBeInTheDocument()
+      expect(onApproveJoinRequest).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

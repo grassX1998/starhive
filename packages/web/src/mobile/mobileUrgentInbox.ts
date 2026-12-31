@@ -114,6 +114,9 @@ export function buildMobileUrgentInbox(params: {
       const coord = `${entry.item.device.deviceId}\u0000${entry.item.chat.chatId}`
       if (seenChatCoords.has(coord)) continue
       seenChatCoords.add(coord)
+      if (entry.item.boundMission !== undefined) {
+        seenChatCoords.add(`${entry.item.device.deviceId}\u0000${entry.item.boundMission.chatId}`)
+      }
       const attentionKind = entry.item.attentionKind
       const autoFixingCi = attentionKind === 'ci_failed' && isAutoFixingCi(entry.item.chat)
       items.push({

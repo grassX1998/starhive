@@ -50,6 +50,7 @@ export interface MobileUrgentInboxSheetProps {
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   confirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   canWrite?: boolean
+  canApproveJoin?: boolean
   now: number
   onClose: () => void
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
@@ -153,6 +154,7 @@ export function MobileUrgentInboxSheet(props: MobileUrgentInboxSheetProps): Reac
         ? { confirmationsByAttentionId: props.confirmationsByAttentionId }
         : {})}
       canWrite={canWrite}
+      {...(props.canApproveJoin !== undefined ? { canApproveJoin: props.canApproveJoin } : {})}
       busyActionId={busyActionId}
       now={props.now}
       onRunInlineAction={runInlineAction}
