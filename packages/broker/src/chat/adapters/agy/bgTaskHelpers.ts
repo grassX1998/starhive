@@ -1,9 +1,15 @@
 import { open } from 'node:fs/promises'
 
+import type { ChatToolDetail } from '@starhive/protocol'
+
 import { resolveAgyBrainDir } from '../../shared/planEnv.js'
 import type { ToolState } from '../shared/acp/acpProtocol.js'
 import { isRecord, stringField } from '../shared/parse.js'
-import { resolveSafeAgyFileAsync } from './subagentDisk.js'
+import {
+  evaluateChildTranscriptTerminal,
+  readChildTranscriptTailAsync,
+  resolveSafeAgyFileAsync,
+} from './subagentDisk.js'
 
 export type AgyBgTaskCategory =
   | 'oneshot_timer'
@@ -12,6 +18,21 @@ export type AgyBgTaskCategory =
   | 'bg_command'
   | 'workflow'
   | 'swarm'
+
+export interface AgyBgTaskRecord {
+  toolId: string
+  name: string
+  summary: string
+  kind?: string
+  detail?: ChatToolDetail
+  input?: string
+  bgTaskId?: string
+  swarmName?: string
+  category: AgyBgTaskCategory
+  expectedFireAt?: number
+  startedAt: number
+  seenTurnFinish?: boolean
+}
 
 export const AGY_BG_OUTPUT_RE =
   /running in the background|running as a background task|command is still running|backgrounded|已转入后台运行/i
@@ -278,7 +299,170 @@ export function resolveControlToolBgSettlements(
   return []
 }
 
+export function findLatestActiveWorkflow(
+  bgTasks: Iterable<AgyBgTaskRecord>,
+  tools: Iterable<[string, ToolState]>,
+): { toolId: string; startedAt: number } | undefined {
+  let best: { toolId: string; startedAt: number } | undefined
+  for (const record of bgTasks) {
+    if (record.category !== 'workflow') continue
+    if (best === undefined || record.startedAt > best.startedAt) {
+      best = { toolId: record.toolId, startedAt: record.startedAt }
+    }
+  }
+  for (const [toolId, state] of tools) {
+    if (state.parentId !== undefined || state.name.toLowerCase() !== 'run_workflow') continue
+    if (best === undefined || state.startedAt > best.startedAt) {
+      best = { toolId, startedAt: state.startedAt }
+    }
+  }
+  return best
+}
+
+/** 检查 workflow 名下所有已观测子会话是否全部终态；任一仍在运行或无法确认时返回 undefined。 */
+export async function evaluateWorkflowChildrenTerminal(
+  children: ReadonlySet<string> | undefined,
+  hasActiveChildTools: (childId: string) => boolean,
+): Promise<'succeeded' | 'failed' | undefined> {
+  if (children === undefined || children.size === 0) return undefined
+  let anyFailed = false
+  for (const childId of children) {
+    if (hasActiveChildTools(childId)) return undefined
+    const tailRes = await readChildTranscriptTailAsync(childId)
+    if (tailRes.kind !== 'read' || tailRes.tail === undefined) return undefined
+    const terminal = evaluateChildTranscriptTerminal(tailRes.tail)
+    if (terminal === undefined) return undefined
+    if (terminal.status === 'failed') anyFailed = true
+  }
+  return anyFailed ? 'failed' : 'succeeded'
+}
+
+export function buildAgyBgTaskRecord(
+  toolId: string,
+  state: ToolState,
+  presentation: { summary: string; kind?: string; detail?: ChatToolDetail },
+  inputText: string | undefined,
+  rawOutput: unknown,
+  output: string | undefined,
+): AgyBgTaskRecord {
+  const bgTaskId = extractAgyBgTaskId(rawOutput, output)
+  const swarmName = state.name.toLowerCase() === 'swarm' ? stringField(state.rawInput.name) : undefined
+  const { category, expectedFireAt } = classifyAgyBgTask(state)
+  return {
+    toolId,
+    name: state.name,
+    summary: presentation.summary,
+    ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+    ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+    ...(inputText !== undefined ? { input: inputText } : {}),
+    ...(bgTaskId !== undefined ? { bgTaskId } : {}),
+    ...(swarmName !== undefined ? { swarmName } : {}),
+    category,
+    ...(expectedFireAt !== undefined ? { expectedFireAt } : {}),
+    startedAt: state.startedAt,
+  }
+}
+
+export function extractTopLevelSubagentRoleAndType(
+  rawInput: Record<string, unknown>,
+  title: string,
+  extractFallbackTitle: (text: string | undefined) => string | undefined,
+): { role: string; typeName?: string } {
+  const role =
+    stringField(rawInput.Role) ??
+    stringField(rawInput.role) ??
+    stringField(rawInput.description) ??
+    extractFallbackTitle(stringField(rawInput.Prompt) ?? stringField(rawInput.prompt)) ??
+    (title.length > 0 ? title : '子代理任务')
+  const typeName =
+    stringField(rawInput.TypeName) ??
+    stringField(rawInput.typeName) ??
+    stringField(rawInput.type_name) ??
+    stringField(rawInput.subagent_type)
+  return { role, ...(typeName !== undefined ? { typeName } : {}) }
+}
+
+/** 解析 `manage_subagents(kill / kill_all)` 参数，返回待结算目标（`'all'` 或指定 childConvId 列表）。 */
+export function parseManageSubagentsKillAction(
+  rawInput: Record<string, unknown>,
+): 'all' | string[] | undefined {
+  const action = (stringField(rawInput.Action) ?? stringField(rawInput.action) ?? '').toLowerCase()
+  if (action === 'kill_all') return 'all'
+  if (action !== 'kill') return undefined
+  const rawIds = rawInput.ConversationIds ?? rawInput.conversationIds ?? rawInput.conversation_ids
+  if (!Array.isArray(rawIds)) return undefined
+  const ids = rawIds
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.trim())
+    .filter(item => item.length > 0)
+  return ids.length > 0 ? ids : undefined
+}
+
+export function formatAgyBgRunningOutput(output: string | undefined): string {
+  if (output === undefined || output.trim().length === 0) return '已转入后台运行'
+  if (
+    output.includes('running in the background') ||
+    output.includes('running as a background task') ||
+    output.includes('已转入后台运行')
+  ) {
+    return output
+  }
+  return `${output}\n已转入后台运行`
+}
+
 const ONESHOT_TRANSCRIPT_TAIL_BYTES = 64 * 1024
+const WORKFLOW_COMPLETED_MARKER_RE =
+  /\b(?:completed|finished|succeeded|done|exited|failed|error|workflow)\b|已完成|执行完成|执行失败/i
+const WORKFLOW_FAILED_MARKER_RE = /\b(?:failed|error|exception|crashed)\b|失败/i
+
+/** 只读核查 agy 主会话 transcript 尾部是否已收到后台 workflow 完成唤醒通知。 */
+export async function hasAgyWorkflowCompletedInTranscript(
+  sessionId: string | undefined,
+  bgTaskId: string | undefined,
+  startedAt: number,
+): Promise<'succeeded' | 'failed' | undefined> {
+  if (sessionId === undefined || bgTaskId === undefined || bgTaskId.length === 0) return undefined
+  const brainDir = resolveAgyBrainDir(sessionId)
+  if (brainDir === undefined) return undefined
+  const file = await resolveSafeAgyFileAsync(brainDir, [
+    '.system_generated',
+    'logs',
+    'transcript_full.jsonl',
+  ])
+  if (file === undefined || file.size === 0 || file.mtimeMs < startedAt - 5_000) return undefined
+  let handle
+  try {
+    handle = await open(file.path, 'r')
+    const len = Math.min(file.size, ONESHOT_TRANSCRIPT_TAIL_BYTES)
+    const buf = Buffer.allocUnsafe(len)
+    const { bytesRead } = await handle.read(buf, 0, len, file.size - len)
+    const tail = buf.subarray(0, bytesRead).toString('utf8')
+    const lines = tail.split(/\r?\n/)
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]?.trim() ?? ''
+      if (!line.includes(bgTaskId)) continue
+      if (AGY_BG_OUTPUT_RE.test(line)) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (!isRecord(parsed)) continue
+      const type = typeof parsed.type === 'string' ? parsed.type.toUpperCase() : ''
+      if (type === 'PLANNER_RESPONSE') continue
+      const text =
+        stringField(parsed.content) ?? stringField(parsed.message) ?? stringField(parsed.output) ?? line
+      if (!WORKFLOW_COMPLETED_MARKER_RE.test(text)) continue
+      return WORKFLOW_FAILED_MARKER_RE.test(text) ? 'failed' : 'succeeded'
+    }
+    return undefined
+  } catch {
+    return undefined
+  } finally {
+    await handle?.close().catch(() => undefined)
+  }
+}
 
 /** 只读核查 agy 会话 transcript 尾部是否已出现超期一次性定时器的触发记录（保守兜底，异常返回 false）。 */
 export async function hasAgyOneshotTimerFiredInTranscript(

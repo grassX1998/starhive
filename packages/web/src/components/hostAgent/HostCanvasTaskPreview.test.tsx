@@ -951,4 +951,111 @@ describe('HostCanvasTaskPreview', () => {
     )
     expect(screen.getByTestId('bot-modal-tab-plan')).toHaveAttribute('aria-selected', 'true')
   })
+
+  it('分叉 2A：BotSubtaskModal 解耦主 Turn 与后台子任务，主 Turn 空闲时显示「发送指令」并隐藏主 Turn 停止按钮', async () => {
+    const mock = makeMockConnection()
+    const idleWithBgTask: HostAgentTaskDigest = {
+      chatId: 'taskbgonly01',
+      title: '后台子任务运行中的空闲主会话',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      turnState: 'idle',
+      runningSubagents: 2,
+      updatedAt: '2026-12-30T08:00:00.000Z',
+    }
+    const idleSummary: ChatSummary = {
+      ...LIVE_SUMMARY_A,
+      chatId: 'taskbgonly01',
+      title: idleWithBgTask.title,
+      turnState: 'idle',
+      runningSubagents: 2,
+      runningBgTasks: 0,
+    }
+
+    render(
+      <BotSubtaskModal
+        connection={mock.connection}
+        connectionOpen
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        task={idleWithBgTask}
+        liveSummary={idleSummary}
+        decisions={[]}
+        confirmation={undefined}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(mock.subscribeChat).toHaveBeenCalledWith('dev-1', 'taskbgonly01', 0)
+    })
+
+    act(() => {
+      mock.emit({
+        type: 'chat-subscribed',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        subscriptionId: 'sub-bg-1',
+        summary: idleSummary,
+        replayTo: 2,
+      })
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 1,
+        event: {
+          type: 'tool_call',
+          id: 'sub-1',
+          name: 'invoke_subagent',
+          kind: 'task',
+          status: 'running',
+          summary: '排查日志 A',
+          childRef: 'ref-a',
+        },
+      })
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 2,
+        event: {
+          type: 'tool_call',
+          id: 'sub-2',
+          name: 'invoke_subagent',
+          kind: 'task',
+          status: 'running',
+          summary: '排查日志 B',
+          childRef: 'ref-b',
+        },
+      })
+      mock.emit({ type: 'chat-live', deviceId: 'dev-1', chatId: 'taskbgonly01' })
+    })
+
+    // 主 Turn 空闲但后台有 2 个子任务运行中：显示「发送指令」、隐藏「停止」主 Turn、placeholder 温和提示
+    expect(screen.getByTestId('bot-subtask-send-btn').textContent).toBe('发送指令')
+    expect(screen.queryByTestId('bot-subtask-stop-btn')).toBeNull()
+    expect(screen.getByLabelText('向子任务发送补充指令')).toHaveAttribute(
+      'placeholder',
+      '后台仍有 2 个子任务运行中，可直接发送新指令（Enter 发送，Shift+Enter 换行）…',
+    )
+
+    // 当主 Turn 切为 running 时：切换为「插话发送」并显示「停止」按钮
+    act(() => {
+      mock.emit({
+        type: 'chat-event',
+        deviceId: 'dev-1',
+        chatId: 'taskbgonly01',
+        seq: 3,
+        event: { type: 'turn_state', state: 'running', turnId: 'turn-live-1' },
+      })
+    })
+    expect(screen.getByTestId('bot-subtask-send-btn').textContent).toBe('插话发送')
+    expect(screen.getByTestId('bot-subtask-stop-btn')).toBeTruthy()
+  })
 })

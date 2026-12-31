@@ -3,13 +3,19 @@ import type { ChatQuestion, ChatTodoItem, ChatToolDetail } from '@starhive/proto
 import type { AdapterEvent } from '../../contracts.js'
 import { isRecord, safeJson, stringField, truncate } from '../shared/parse.js'
 import {
+  buildAgyBgTaskRecord,
   classifyAgyBgTask,
-  extractAgyBgTaskId,
+  evaluateWorkflowChildrenTerminal,
+  extractTopLevelSubagentRoleAndType,
+  findLatestActiveWorkflow,
+  formatAgyBgRunningOutput,
   hasAgyOneshotTimerFiredInTranscript,
+  hasAgyWorkflowCompletedInTranscript,
   isAgyAsyncBgLaunch,
   isAgyPotentialCrossTurnBgTool,
+  parseManageSubagentsKillAction,
   resolveControlToolBgSettlements,
-  type AgyBgTaskCategory,
+  type AgyBgTaskRecord,
 } from './bgTaskHelpers.js'
 import {
   SUMMARY_LIMIT,
@@ -26,6 +32,7 @@ import {
   toolPresentation,
   toolStatus,
 } from './protocol.js'
+import { extractShortPromptTitle } from './subagentHelpers.js'
 import {
   AgySubagentTracker,
   parseAgyChildToolCallId,
@@ -51,26 +58,17 @@ export interface AgyToolTrackerOptions extends AgySubagentTrackerOptions {
     startedAt: number,
     expectedFireAt: number,
   ) => Promise<boolean>
+  checkWorkflowTranscriptCompleted?: (
+    sessionId: string | undefined,
+    bgTaskId: string | undefined,
+    startedAt: number,
+  ) => Promise<'succeeded' | 'failed' | undefined>
 }
 
 export type AgyToolReconcileCallbacks = Pick<
   AgyToolUpdateCallbacks,
   'sessionId' | 'redact' | 'redactDetail' | 'emit'
 >
-
-interface AgyBgTaskRecord {
-  toolId: string
-  name: string
-  summary: string
-  kind?: string
-  detail?: ChatToolDetail
-  input?: string
-  bgTaskId?: string
-  swarmName?: string
-  category: AgyBgTaskCategory
-  expectedFireAt?: number
-  startedAt: number
-}
 
 export const AGY_ONESHOT_TIMER_GRACE_MS = 30_000
 export const AGY_ONESHOT_TOOL_STALE_GRACE_MS = 120_000
@@ -80,6 +78,8 @@ const MAX_SAFE_TIMER_MS = 2_147_483_647
 export class AgyToolTracker {
   private readonly tools = new Map<string, ToolState>()
   private readonly bgTasks = new Map<string, AgyBgTaskRecord>()
+  private readonly workflowToolIdByChildId = new Map<string, string>()
+  private readonly workflowChildren = new Map<string, Set<string>>()
   private readonly bgTimers = new Map<string, NodeJS.Timeout>()
   private readonly oneshotToolTimers = new Map<string, NodeJS.Timeout>()
   private readonly subagents: AgySubagentTracker
@@ -91,31 +91,28 @@ export class AgyToolTracker {
     startedAt: number,
     expectedFireAt: number,
   ) => Promise<boolean>
+  private readonly checkWorkflowTranscriptCompleted: (
+    sessionId: string | undefined,
+    bgTaskId: string | undefined,
+    startedAt: number,
+  ) => Promise<'succeeded' | 'failed' | undefined>
 
   constructor(options?: number | AgyToolTrackerOptions) {
     this.subagents = new AgySubagentTracker(options)
     const opts = typeof options === 'object' && options !== null ? options : undefined
     this.oneshotTimerGraceMs = Math.max(0, opts?.oneshotTimerGraceMs ?? AGY_ONESHOT_TIMER_GRACE_MS)
-    this.oneshotToolStaleGraceMs = Math.max(
-      0,
-      opts?.oneshotToolStaleGraceMs ?? AGY_ONESHOT_TOOL_STALE_GRACE_MS,
-    )
+    this.oneshotToolStaleGraceMs = Math.max(0, opts?.oneshotToolStaleGraceMs ?? AGY_ONESHOT_TOOL_STALE_GRACE_MS)
     this.now = opts?.now ?? (() => Date.now())
-    this.checkOneshotTranscriptFired =
-      opts?.checkOneshotTranscriptFired ?? hasAgyOneshotTimerFiredInTranscript
+    this.checkOneshotTranscriptFired = opts?.checkOneshotTranscriptFired ?? hasAgyOneshotTimerFiredInTranscript
+    this.checkWorkflowTranscriptCompleted = opts?.checkWorkflowTranscriptCompleted ?? hasAgyWorkflowCompletedInTranscript
   }
 
-  pathOf(toolCallId: string): string | undefined {
-    return this.tools.get(toolCallId)?.path
-  }
-
-  isTrackedSubagent(toolId: string): boolean {
-    return this.subagents.isTracked(toolId)
-  }
-
-  isTrackedBgTask(toolId: string): boolean {
-    return this.bgTasks.has(toolId)
-  }
+  pathOf(toolCallId: string): string | undefined { return this.tools.get(toolCallId)?.path }
+  isTrackedSubagent(toolId: string): boolean { return this.subagents.isTracked(toolId) }
+  isTrackedBgTask(toolId: string): boolean { return this.bgTasks.has(toolId) }
+  seedExistingSubagents(parentSessionId: string | undefined): void { this.subagents.seedExistingSubagents(parentSessionId) }
+  pollSubagentsOnce(): Promise<void> { return this.subagents.pollOnce() }
+  dispose(): void { this.clearAllTimers(); this.subagents.dispose() }
 
   hasActiveTopLevelTool(): boolean {
     for (const state of this.tools.values()) {
@@ -148,19 +145,6 @@ export class AgyToolTracker {
     return false
   }
 
-  seedExistingSubagents(parentSessionId: string | undefined): void {
-    this.subagents.seedExistingSubagents(parentSessionId)
-  }
-
-  pollSubagentsOnce(): Promise<void> {
-    return this.subagents.pollOnce()
-  }
-
-  dispose(): void {
-    this.clearAllTimers()
-    this.subagents.dispose()
-  }
-
   /** Turn 结束时执行有界兜底自愈：仅收口普通同步残留工具与已超期一次性定时器，严禁误伤 daemon/cron/子代理/合法跨 turn 后台原语。 */
   reconcileOnTurnFinished(
     turnState: 'completed' | 'interrupted' | 'failed',
@@ -188,6 +172,9 @@ export class AgyToolTracker {
       this.emitSettledToolState(id, state, terminalStatus, '本轮已结束，未收到工具完成回执', cb)
     }
     this.reconcileExpiredOneshotTimers(cb)
+    if (turnState === 'completed') {
+      this.reconcileCompletedWorkflows(cb)
+    }
   }
 
   /** 结算 `bgTasks` 中已超过 `expectedFireAt + oneshotTimerGraceMs` 的一次性定时器（不影响 cron/daemon 等其他类别）。 */
@@ -208,15 +195,25 @@ export class AgyToolTracker {
     if (rawId.length === 0) return
     const id = rawId.slice(0, 128)
     const previous = this.tools.get(id)
+    const status = toolStatus(update.status)
     const wasTrackedSubagent = this.subagents.isTracked(id)
     const childPrefix =
       previous?.childConvId !== undefined
         ? { childConvId: previous.childConvId }
         : parseAgyChildToolCallId(rawId, cb.sessionId)
+    const activeWorkflow =
+      childPrefix !== undefined
+        ? findLatestActiveWorkflow(this.bgTasks.values(), this.tools.entries())
+        : undefined
     const parentId =
       previous?.parentId ??
       (childPrefix !== undefined
-        ? this.subagents.resolveParentToolId(childPrefix.childConvId, cb)
+        ? (this.workflowToolIdByChildId.get(childPrefix.childConvId) ??
+          this.subagents.resolveParentToolId(childPrefix.childConvId, cb, {
+            childStatus: status,
+            ...(activeWorkflow !== undefined ? { activeWorkflow } : {}),
+            onAttachWorkflowChild: (wfId, cid) => this.attachWorkflowChild(wfId, cid),
+          }))
         : undefined)
 
     // 仅主会话工具首次出现时冲刷主思考块，避免子代理工具或已接管子代理的重复更新把主思考块切碎。
@@ -261,7 +258,6 @@ export class AgyToolTracker {
       }
     }
 
-    const status = toolStatus(update.status)
     if (childPrefix !== undefined) {
       this.subagents.noteChildToolStatus(childPrefix.childConvId, id, status)
     }
@@ -284,31 +280,24 @@ export class AgyToolTracker {
     state.reported = status
 
     if (isTopLevelSubagent) {
-      const role =
-        stringField(rawInput.Role) ??
-        stringField(rawInput.role) ??
-        stringField(rawInput.description) ??
-        (state.title.length > 0 ? state.title : '子代理任务')
-      const typeName =
-        stringField(rawInput.TypeName) ??
-        stringField(rawInput.typeName) ??
-        stringField(rawInput.type_name) ??
-        stringField(rawInput.subagent_type)
+      const { role, typeName } = extractTopLevelSubagentRoleAndType(
+        rawInput,
+        state.title,
+        extractShortPromptTitle,
+      )
+      const spawnPayload = {
+        toolId: id,
+        name: state.name,
+        role,
+        ...(typeName !== undefined ? { typeName } : {}),
+        summary: presentation.summary,
+        ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
+        ...(inputText !== undefined ? { input: inputText } : {}),
+        ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
+        startedAt: state.startedAt,
+      }
       if (status === 'running') {
-        const { record: tracked, metadataChanged } = this.subagents.registerSpawn(
-          {
-            toolId: id,
-            name: state.name,
-            role,
-            ...(typeName !== undefined ? { typeName } : {}),
-            summary: presentation.summary,
-            ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-            ...(inputText !== undefined ? { input: inputText } : {}),
-            ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
-            startedAt: state.startedAt,
-          },
-          cb,
-        )
+        const { record: tracked, metadataChanged } = this.subagents.registerSpawn(spawnPayload, cb)
         if (sameReportedStatus && !metadataChanged) return
         const childRef = tracked.childRef ?? extractedChildRef
         cb.emit({
@@ -330,28 +319,8 @@ export class AgyToolTracker {
           return
         }
         const isDirectCompleted = previous === undefined && !wasTrackedSubagent
-        const { metadataChanged } = this.subagents.registerSpawn(
-          {
-            toolId: id,
-            name: state.name,
-            role,
-            ...(typeName !== undefined ? { typeName } : {}),
-            summary: presentation.summary,
-            ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-            ...(inputText !== undefined ? { input: inputText } : {}),
-            ...(extractedChildRef !== undefined ? { childRef: extractedChildRef } : {}),
-            startedAt: state.startedAt,
-          },
-          cb,
-        )
-        if (
-          this.subagents.handleLaunchCompleted(
-            id,
-            extractedChildRef,
-            cb,
-            metadataChanged || isDirectCompleted,
-          )
-        ) {
+        const { metadataChanged } = this.subagents.registerSpawn(spawnPayload, cb)
+        if (this.subagents.handleLaunchCompleted(id, extractedChildRef, cb, metadataChanged || isDirectCompleted)) {
           this.tools.delete(id)
           return
         }
@@ -361,6 +330,10 @@ export class AgyToolTracker {
     }
 
     if (parentId === undefined && status === 'succeeded') {
+      if (state.name.toLowerCase() === 'manage_subagents') {
+        const killTarget = parseManageSubagentsKillAction(rawInput)
+        if (killTarget !== undefined) this.subagents.settleKilledSubagents(killTarget, cb)
+      }
       this.maybeSettleBgTasksFromControlTool(state, rawInput, update.rawOutput, output, cb)
       if (isAgyAsyncBgLaunch(state, update.rawOutput, output)) {
         this.clearOneshotToolTimer(id)
@@ -417,35 +390,11 @@ export class AgyToolTracker {
     output: string | undefined,
     cb: AgyToolUpdateCallbacks,
   ): void {
-    const bgTaskId = extractAgyBgTaskId(rawOutput, output)
-    const swarmName =
-      state.name.toLowerCase() === 'swarm' ? stringField(state.rawInput.name) : undefined
-    const { category, expectedFireAt } = classifyAgyBgTask(state)
-    const record: AgyBgTaskRecord = {
-      toolId,
-      name: state.name,
-      summary: presentation.summary,
-      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
-      ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
-      ...(inputText !== undefined ? { input: inputText } : {}),
-      ...(bgTaskId !== undefined ? { bgTaskId } : {}),
-      ...(swarmName !== undefined ? { swarmName } : {}),
-      category,
-      ...(expectedFireAt !== undefined ? { expectedFireAt } : {}),
-      startedAt: state.startedAt,
-    }
+    const record = buildAgyBgTaskRecord(toolId, state, presentation, inputText, rawOutput, output)
     this.bgTasks.set(toolId, record)
-    if (category === 'oneshot_timer' && expectedFireAt !== undefined) {
+    if (record.category === 'oneshot_timer' && record.expectedFireAt !== undefined) {
       this.armOneshotBgTimer(record, cb)
     }
-    const bgOutput =
-      output !== undefined && output.trim().length > 0
-        ? output.includes('running in the background') ||
-          output.includes('running as a background task') ||
-          output.includes('已转入后台运行')
-          ? output
-          : `${output}\n已转入后台运行`
-        : '已转入后台运行'
     cb.emit({
       type: 'tool_call',
       id: toolId,
@@ -453,10 +402,41 @@ export class AgyToolTracker {
       status: 'running',
       summary: cb.redact(truncate(presentation.summary, SUMMARY_LIMIT)),
       ...(inputText !== undefined ? { input: inputText } : {}),
-      output: cb.redact(bgOutput),
+      output: cb.redact(formatAgyBgRunningOutput(output)),
       ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
       ...(presentation.detail !== undefined ? { detail: cb.redactDetail(presentation.detail) } : {}),
     })
+  }
+
+  private attachWorkflowChild(workflowToolId: string, childConvId: string): void {
+    this.workflowToolIdByChildId.set(childConvId, workflowToolId)
+    const children = this.workflowChildren.get(workflowToolId) ?? new Set<string>()
+    children.add(childConvId)
+    this.workflowChildren.set(workflowToolId, children)
+  }
+
+  private reconcileCompletedWorkflows(cb: AgyToolReconcileCallbacks): void {
+    for (const record of [...this.bgTasks.values()]) {
+      if (record.category !== 'workflow') continue
+      const alreadySawTurnFinish = record.seenTurnFinish === true
+      record.seenTurnFinish = true
+      void this.checkAndSettleCompletedWorkflow(record, alreadySawTurnFinish, cb)
+    }
+  }
+
+  private async checkAndSettleCompletedWorkflow(
+    record: AgyBgTaskRecord,
+    alreadySawTurnFinish: boolean,
+    cb: AgyToolReconcileCallbacks,
+  ): Promise<void> {
+    const children = this.workflowChildren.get(record.toolId)
+    if (children !== undefined && [...children].some(id => this.subagents.hasActiveChildTools(id))) return
+    const transcriptOutcome = await this.checkWorkflowTranscriptCompleted(cb.sessionId, record.bgTaskId, record.startedAt).catch(() => undefined)
+    const outcome =
+      transcriptOutcome ??
+      (alreadySawTurnFinish ? await evaluateWorkflowChildrenTerminal(children, id => this.subagents.hasActiveChildTools(id)) : undefined)
+    if (outcome === undefined || this.bgTasks.get(record.toolId) !== record) return
+    this.settleBgTask(record, outcome, outcome === 'failed' ? '后台工作流执行失败' : '后台工作流已完成', cb)
   }
 
   private maybeSettleBgTasksFromControlTool(
@@ -625,6 +605,8 @@ export class AgyToolTracker {
       this.settleBgTask(record, 'failed', '引擎已退出，任务未完成', { redact, redactDetail, emit })
     }
     this.bgTasks.clear()
+    this.workflowToolIdByChildId.clear()
+    this.workflowChildren.clear()
     this.subagents.failAllRunning(redact, redactDetail, event => {
       if (event.type === 'tool_call' && failedIds.has(event.id)) return
       emit(event)

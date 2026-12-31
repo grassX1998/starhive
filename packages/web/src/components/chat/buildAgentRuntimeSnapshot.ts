@@ -55,6 +55,7 @@ export function buildAgentRuntimeSnapshot({
   const subagents: ChatToolItem[] = []
   const bgTasks: ChatToolItem[] = []
   const childrenByParent = new Map<string, ChatToolItem[]>()
+  const seenRunningSubagentRefs = new Set<string>()
   let runningSubagents = 0
   let runningBgTasks = 0
 
@@ -72,7 +73,12 @@ export function buildAgentRuntimeSnapshot({
     const isRunning = item.status === 'running' || item.status === 'started'
     if (isSubagentTool(item, v3Ready)) {
       subagents.push(item)
-      if (isRunning) runningSubagents += 1
+      if (isRunning) {
+        if (item.childRef === undefined || !seenRunningSubagentRefs.has(item.childRef)) {
+          if (item.childRef !== undefined) seenRunningSubagentRefs.add(item.childRef)
+          runningSubagents += 1
+        }
+      }
     } else if (isExplicitBackgroundTool(item) || (isRunning && state.turnState !== 'running')) {
       bgTasks.push(item)
       if (isRunning) runningBgTasks += 1

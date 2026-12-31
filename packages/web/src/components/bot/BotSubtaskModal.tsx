@@ -406,7 +406,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           : {})}
         {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
         onToast={onToast}
-        extraHeaderActions={({ isRunning }) => (
+        extraHeaderActions={({ isTurnRunning }) => (
           <>
             {effectiveDualControl !== undefined && props.onBackToMission === undefined ? (
               <BotSubtaskDualTabs
@@ -427,7 +427,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                 ← 返回 Mission
               </button>
             ) : null}
-            {!isReadOnly && !mission && isRunning ? (
+            {!isReadOnly && !mission && isTurnRunning ? (
               <button
                 type="button"
                 className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnDanger}`}
@@ -450,7 +450,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         )}
         {...(!isReadOnly && !mission
           ? {
-              customFooter: ({ isRunning }: { isRunning: boolean; disabled: boolean }) => (
+              customFooter: ({ isTurnRunning, hasRunningBgTasks, runningBgCount }) => (
                 <div className={styles.composer} data-testid="bot-subtask-composer">
                   <textarea
                     className={styles.input}
@@ -461,9 +461,11 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                     placeholder={
                       actionDisabled
                         ? '当前离线或无写权限，暂不可发送指令'
-                        : isRunning
+                        : isTurnRunning
                           ? '任务运行中，输入补充指令（Enter 发送，Shift+Enter 换行）…'
-                          : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
+                          : hasRunningBgTasks
+                            ? `后台仍有 ${runningBgCount} 个子任务运行中，可直接发送新指令（Enter 发送，Shift+Enter 换行）…`
+                            : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
                     }
                     onChange={event => setDraft(event.target.value)}
                     onKeyDown={event => {
@@ -481,7 +483,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                       data-testid="bot-subtask-send-btn"
                       onClick={() => void handleSendInstruction()}
                     >
-                      {sending ? '发送中…' : isRunning ? '插话发送' : '发送指令'}
+                      {sending ? '发送中…' : isTurnRunning ? '插话发送' : '发送指令'}
                     </Button>
                   </div>
                 </div>

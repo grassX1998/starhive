@@ -15,7 +15,7 @@ import {
 } from './delegationTool'
 import { MessageList, computeVisualBlockStarts } from './MessageList'
 import type { BlobLoader } from './ToolBlobOutput'
-import { inferToolKind, summarizeSubagentChildren } from './toolKind'
+import { inferToolKind, subagentDisplayTitle, summarizeSubagentChildren } from './toolKind'
 
 function tool(overrides: Partial<ChatToolItem> = {}): ChatToolItem {
   return {
@@ -368,5 +368,94 @@ describe('消息流分组拆分与独立委派卡片渲染', () => {
     // 4. BackgroundTasksBar
     render(<BackgroundTasksBar tasks={[runningSub]} allItems={[runningSub]} v3 />)
     expect(screen.getByText(CHAT_UI.bgTaskSteps(9))).toBeInTheDocument()
+  })
+
+  it('消除「委派子任务 子代理任务」三重重复，且 buildAgentRuntimeSnapshot 按 childRef 去重 runningSubagents', () => {
+    // 1. 无 subagentType 时也剥离「委派子任务 / 子代理：」前缀；占位文案优雅回退
+    expect(
+      subagentDisplayTitle({ summary: '委派子任务 代码审查', detail: undefined, input: undefined }),
+    ).toEqual({ description: '代码审查', fullTitle: '代码审查' })
+    expect(
+      subagentDisplayTitle({
+        summary: '委派子任务 子代理任务',
+        detail: { description: '子代理任务' },
+        input: JSON.stringify({ Prompt: '# 排查超时原因\n详情' }),
+      }),
+    ).toEqual({ description: '排查超时原因', fullTitle: '排查超时原因' })
+    expect(
+      subagentDisplayTitle({
+        summary: '委派子任务 子代理任务',
+        detail: { description: '子代理任务' },
+        input: undefined,
+        childRef: '9f86db8f-a5f3-4884-bb0f-97f5e0165b48',
+      }),
+    ).toEqual({ description: '子会话 9f86db8f', fullTitle: '子会话 9f86db8f' })
+
+    // 2. DelegationToolCard 对脏历史数据不渲染「委派子任务 子代理任务」
+    render(
+      <DelegationToolCard
+        item={tool({
+          id: 'dirty-sub',
+          toolId: 'dirty-sub',
+          name: 'invoke_subagent',
+          toolKind: 'task',
+          status: 'succeeded',
+          summary: '委派子任务 子代理任务',
+          detail: { description: '子代理任务' },
+          childRef: '9f86db8f-a5f3-4884-bb0f-97f5e0165b48',
+        })}
+        v3
+      />,
+    )
+    expect(screen.queryByText(/委派子任务\s+子代理任务/)).toBeNull()
+    expect(screen.getByText('子会话 9f86db8f')).toBeInTheDocument()
+
+    // 3. buildAgentRuntimeSnapshot 同一 childRef 两条 running 子代理只计为 1
+    const dupA = tool({
+      id: 'agy-subagent-dup1',
+      toolId: 'agy-subagent-dup1',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'running',
+      summary: '子会话 dup1',
+      childRef: 'dup-child-ref-1',
+    })
+    const dupB = tool({
+      id: 'call_real_dup1',
+      toolId: 'call_real_dup1',
+      name: 'invoke_subagent',
+      toolKind: 'task',
+      status: 'running',
+      summary: '架构调研',
+      childRef: 'dup-child-ref-1',
+    })
+    const snap = buildAgentRuntimeSnapshot({
+      deviceId: 'dev-1',
+      chatId: 'chat-dedup',
+      engine: 'agy',
+      summary: {
+        chatId: 'chat-dedup',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        turnState: 'idle',
+        pendingApprovals: 0,
+        createdAt: '2026-12-30T00:00:00Z',
+        updatedAt: '2026-12-30T00:00:00Z',
+        lastSeq: 2,
+      },
+      state: {
+        items: [dupA, dupB],
+        approvals: [],
+        turnState: 'idle',
+        lastSeq: 2,
+      } as unknown as ChatState,
+      catalog: null,
+      v3Ready: true,
+      synced: true,
+      connectionOpen: true,
+      deviceOnline: true,
+    })
+    expect(snap.runningSubagents).toBe(1)
   })
 })

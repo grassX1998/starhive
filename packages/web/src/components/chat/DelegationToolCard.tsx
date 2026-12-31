@@ -15,7 +15,12 @@ import {
 } from './delegationTool'
 import { MarkdownView } from './MarkdownView'
 import { ToolBlobOutput, type BlobLoader } from './ToolBlobOutput'
-import { effectiveToolDurationMs, subagentDisplayTitle } from './toolKind'
+import {
+  effectiveToolDurationMs,
+  isGenericSubagentTitle,
+  stripSubagentTitlePrefix,
+  subagentDisplayTitle,
+} from './toolKind'
 import { useLazyBlob } from './useLazyBlob'
 
 export interface DelegationTaskTarget {
@@ -194,11 +199,19 @@ export function DelegationToolCard({
   const displayTitle = (() => {
     if (category === 'subagent') {
       if (subagentTitle.subagentType !== undefined) return subagentTitle.fullTitle
-      if (payload.title !== undefined && isRawToolNameSummary(item.summary, item.name)) {
-        return payload.title
+      const cleanPayloadTitle =
+        payload.title !== undefined ? stripSubagentTitlePrefix(payload.title) : undefined
+      if (!isGenericSubagentTitle(subagentTitle.fullTitle) && !isRawToolNameSummary(subagentTitle.fullTitle, item.name)) {
+        return subagentTitle.fullTitle
       }
-      if (!isRawToolNameSummary(item.summary, item.name)) return item.summary
-      return payload.title ?? instructionExcerpt ?? item.name
+      if (cleanPayloadTitle !== undefined && !isGenericSubagentTitle(cleanPayloadTitle)) {
+        return cleanPayloadTitle
+      }
+      if (instructionExcerpt !== undefined && !isGenericSubagentTitle(instructionExcerpt)) {
+        return instructionExcerpt
+      }
+      if (item.childRef !== undefined) return `子会话 ${formatCompactId(item.childRef)}`
+      return subagentTitle.fullTitle || item.name
     }
     if (payload.title !== undefined) return payload.title
     if (!isRawToolNameSummary(item.summary, item.name)) return item.summary

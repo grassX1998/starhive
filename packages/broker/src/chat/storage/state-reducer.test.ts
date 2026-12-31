@@ -200,4 +200,39 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
     const summary = buildChatSummary(BASE_META, state, { hostAlive: true })
     expect(summary.runningBgTasks).toBe(4)
   })
+
+  it('countRunningTasks 按 childRef 对运行中子代理去重，防止 synthetic 与真实卡片双重计数', () => {
+    const state = reconstructChat(BASE_META, [])
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'agy-subagent-child-1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '子会话 child-1',
+      childRef: 'child-1',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'call_real_1',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '委派子任务 Researcher',
+      childRef: 'child-1',
+    })
+    applyChatStateEvent(state, {
+      type: 'tool_call',
+      id: 'call_real_2',
+      name: 'invoke_subagent',
+      kind: 'task',
+      status: 'running',
+      summary: '委派子任务 Reviewer',
+      childRef: 'child-2',
+    })
+    expect(countRunningTasks(state.runningTools, 'idle')).toEqual({
+      runningSubagents: 2,
+      runningBgTasks: 0,
+    })
+  })
 })

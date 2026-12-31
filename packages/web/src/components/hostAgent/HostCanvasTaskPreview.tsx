@@ -17,8 +17,11 @@ import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import {
   HostCanvasMissionPreview,
   isMissionTask,
+  type HostCanvasTaskActionContext,
   type MissionStageTarget,
 } from './HostCanvasMissionPreview'
+
+export type { HostCanvasTaskActionContext }
 import previewStyles from './HostTaskPreview.module.css'
 import { HostTaskStatusSidebar } from './HostTaskStatusSidebar'
 import styles from './HostWorkspace.module.css'
@@ -64,9 +67,9 @@ export interface HostCanvasTaskPreviewProps {
   /** 可选：开启可交互模式（用于 Scenario 子 Task 弹窗，允许发指令与停止/归档）。 */
   interactive?: boolean
   /** 可选：注入额外头部操作（如停止、关闭弹窗）。 */
-  extraHeaderActions?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  extraHeaderActions?: (ctx: HostCanvasTaskActionContext) => ReactNode
   /** 可选：替换底部只读条为自定义可交互输入区。 */
-  customFooter?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  customFooter?: (ctx: HostCanvasTaskActionContext) => ReactNode
 }
 
 function pillClassForStatus(
@@ -159,14 +162,15 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
     session.effectiveSummary.worktree?.path ?? session.effectiveSummary.cwd ?? task.projectPath
 
   const streamItems = session.state.items
-  const isLiveRunning =
-    session.state.turnState === 'running' ||
-    task.turnState === 'running' ||
-    session.runtimeSnapshot.runningSubagents > 0 ||
-    session.runtimeSnapshot.runningBgTasks > 0
+  const isTurnRunning = session.synced
+    ? session.state.turnState === 'running'
+    : session.state.turnState === 'running' || task.turnState === 'running'
+  const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
+  const hasRunningBgTasks = runningSubCount > 0
+  const isLiveRunning = isTurnRunning || hasRunningBgTasks
+  const actionCtx: HostCanvasTaskActionContext = { isRunning: isTurnRunning, isTurnRunning, hasRunningBgTasks, runningBgCount: runningSubCount, disabled }
   const activeTool = session.activePrimaryTools[0]
   const planTasksCount = session.runtimeSnapshot.planState?.tasks?.length ?? session.runtimeSnapshot.todo?.items.length ?? session.runtimeSnapshot.latestPlan?.stepItems?.length ?? 0
-  const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
 
   const handleQuickReply = (): void => {
     props.onQuickReplyTask?.(buildTaskReplyContext(task, confirmation))
@@ -322,7 +326,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             进入任务会话 ↗
           </button>
         ) : null}
-        {props.extraHeaderActions?.({ isRunning: isLiveRunning, disabled })}
+        {props.extraHeaderActions?.(actionCtx)}
       </div>
     </header>
   )
@@ -507,7 +511,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
 
   const footerNode = showStreamPane ? (
     props.customFooter !== undefined ? (
-      props.customFooter({ isRunning: isLiveRunning, disabled })
+      props.customFooter(actionCtx)
     ) : (
       <ReadOnlyChatFooter
         className={previewStyles.streamFooter}

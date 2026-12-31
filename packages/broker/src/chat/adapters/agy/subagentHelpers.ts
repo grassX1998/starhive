@@ -20,6 +20,8 @@ export interface AgyTranscriptTail {
   fileSize: number
   lastLineRaw: string
   last: Record<string, unknown>
+  /** 尾部最近 1~3 条完整 JSON 记录（时间升序，末项即 `last`）。 */
+  recent: Record<string, unknown>[]
 }
 
 const AGY_CHILD_TOOL_PREFIX_RE =
@@ -112,14 +114,65 @@ export function pickClosestByTime<T>(
   return best
 }
 
+const PLACEHOLDER_SUBAGENT_ROLES = new Set([
+  '',
+  '子代理',
+  '子代理任务',
+  '委派子任务',
+  'invoke_subagent',
+  'subagent',
+  'agent',
+  'task',
+])
+const SHORT_CHILD_SESSION_TITLE_RE = /^子会话\s+[0-9a-f]{6,12}…?$/i
+
+export function isPlaceholderSubagentRole(role: string | undefined): boolean {
+  if (role === undefined) return true
+  const cleaned = role
+    .trim()
+    .replace(/^(?:子代理\s*[:：]\s*|委派子任务\s*[:：]?\s*)+/, '')
+    .trim()
+  if (PLACEHOLDER_SUBAGENT_ROLES.has(cleaned.toLowerCase())) return true
+  return SHORT_CHILD_SESSION_TITLE_RE.test(cleaned)
+}
+
+/** 从多行 prompt / system message 中提取首条有语义的短标题（≤60 字）。 */
+export function extractShortPromptTitle(
+  text: string | undefined,
+  maxLen = 60,
+): string | undefined {
+  if (text === undefined) return undefined
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (trimmed.length === 0) continue
+    if (/^(?:<!--|-->|```|<\/?[a-z_][a-z0-9_-]*>)/i.test(trimmed)) continue
+    const cleaned = trimmed
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^[-*•]\s+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned.length < 2 || isPlaceholderSubagentRole(cleaned)) continue
+    return cleaned.length > maxLen ? `${cleaned.slice(0, Math.max(1, maxLen - 1))}…` : cleaned
+  }
+  return undefined
+}
+
 export function createSyntheticSubagentRecord(
   childConvId: string,
   desc: AgySubagentDescriptor | undefined,
   nowMs: number,
   baselineTail?: Pick<AgyTranscriptTail, 'fileSize' | 'lastLineRaw'>,
+  fallbackTitle?: string,
 ): AgySubagentRecord {
   const syntheticId = `agy-subagent-${childConvId}`.slice(0, 128)
-  const role = desc?.role ?? '子代理任务'
+  const descRole =
+    desc?.role !== undefined && !isPlaceholderSubagentRole(desc.role) ? desc.role.trim() : undefined
+  const cleanFallback =
+    fallbackTitle !== undefined && !isPlaceholderSubagentRole(fallbackTitle)
+      ? fallbackTitle.trim()
+      : undefined
+  const shortFallback = `子会话 ${childConvId.slice(0, 8)}`
+  const role = descRole ?? cleanFallback ?? shortFallback
   const typeName = desc?.typeName
   const detail: ChatToolDetail = {
     description: role.slice(0, MAX_CHAT_TEXT_CHARS),
@@ -130,7 +183,7 @@ export function createSyntheticSubagentRecord(
     name: 'invoke_subagent',
     role,
     ...(typeName !== undefined ? { typeName } : {}),
-    summary: `委派子任务 ${role}`,
+    summary: role,
     detail,
     childRef: childConvId,
     synthetic: true,
@@ -145,6 +198,164 @@ export function createSyntheticSubagentRecord(
         }
       : {}),
   }
+}
+
+/** 读到落盘 descriptor 或子会话首行标题后，惰性回填占位记录的 role / typeName / summary / detail。 */
+export function applySubagentMetadataBackfill(
+  record: AgySubagentRecord,
+  desc: AgySubagentDescriptor | undefined,
+  fallbackTitle?: string,
+): boolean {
+  let changed = false
+  const nextRole =
+    desc?.role !== undefined && !isPlaceholderSubagentRole(desc.role)
+      ? desc.role.trim()
+      : fallbackTitle !== undefined && !isPlaceholderSubagentRole(fallbackTitle)
+        ? fallbackTitle.trim()
+        : undefined
+  if (
+    nextRole !== undefined &&
+    (isPlaceholderSubagentRole(record.role) ||
+      (record.synthetic === true && desc?.role !== undefined && record.role !== nextRole))
+  ) {
+    record.role = nextRole
+    record.summary = nextRole
+    changed = true
+  }
+  if (desc?.typeName !== undefined && desc.typeName.trim().length > 0 && record.typeName === undefined) {
+    record.typeName = desc.typeName.trim()
+    changed = true
+  }
+  if (changed) {
+    const existingSteps =
+      record.detail !== undefined && 'stepCount' in record.detail ? record.detail.stepCount : undefined
+    record.detail = {
+      description: record.role.slice(0, MAX_CHAT_TEXT_CHARS),
+      ...(record.typeName !== undefined && record.typeName.length <= 128
+        ? { subagentType: record.typeName }
+        : {}),
+      ...(existingSteps !== undefined ? { stepCount: existingSteps } : {}),
+    }
+  }
+  return changed
+}
+
+export function mergeSubagentSpawnMetadata(
+  record: AgySubagentRecord,
+  input: {
+    role: string
+    typeName?: string
+    summary: string
+    detail?: ChatToolDetail
+    input?: string
+  },
+): boolean {
+  let metadataChanged = false
+  if (input.role.length > 0 && input.role !== record.role) {
+    record.role = input.role
+    metadataChanged = true
+  }
+  if (input.typeName !== undefined && input.typeName !== record.typeName) {
+    record.typeName = input.typeName
+    metadataChanged = true
+  }
+  if (input.summary !== record.summary) {
+    record.summary = input.summary
+    metadataChanged = true
+  }
+  if (input.detail !== undefined && !sameDetail(input.detail, record.detail)) {
+    record.detail = input.detail
+    metadataChanged = true
+  }
+  if (input.input !== undefined && input.input !== record.input) {
+    record.input = input.input
+    metadataChanged = true
+  }
+  return metadataChanged
+}
+
+export function matchUnboundSubagentRecord(
+  unbound: readonly AgySubagentRecord[],
+  desc: AgySubagentDescriptor | undefined,
+): AgySubagentRecord | undefined {
+  if (unbound.length === 0) return undefined
+  if (desc?.role !== undefined) {
+    const exact = unbound.filter(
+      item =>
+        item.role === desc.role &&
+        (item.typeName === undefined ||
+          desc.typeName === undefined ||
+          item.typeName === desc.typeName),
+    )
+    const pool = exact.length > 0 ? exact : unbound.filter(item => item.role === desc.role)
+    const matched = pickClosestByTime(pool, desc.mtimeMs, item => item.startedAt)
+    if (matched !== undefined) return matched
+  }
+  return unbound.length === 1 ? unbound[0] : undefined
+}
+
+export function inheritSyntheticSubagentState(
+  record: AgySubagentRecord,
+  prevRecord: AgySubagentRecord,
+): void {
+  if (record.completedAtFileSize === undefined && prevRecord.completedAtFileSize !== undefined) {
+    record.completedAtFileSize = prevRecord.completedAtFileSize
+  }
+  if (record.completedAtLineRaw === undefined && prevRecord.completedAtLineRaw !== undefined) {
+    record.completedAtLineRaw = prevRecord.completedAtLineRaw
+  }
+  if (prevRecord.stepCount !== undefined && (record.stepCount ?? 0) < prevRecord.stepCount) {
+    record.stepCount = prevRecord.stepCount
+    record.stepScanOffset = prevRecord.stepScanOffset
+    record.stepScanMtimeMs = prevRecord.stepScanMtimeMs
+    record.stepScanSize = prevRecord.stepScanSize
+  }
+  record.lastProgressAt = Math.max(record.lastProgressAt, prevRecord.lastProgressAt)
+}
+
+export function matchDescriptorsForUnbound(
+  unbound: readonly AgySubagentRecord[],
+  descriptors: readonly AgySubagentDescriptor[],
+): Array<{ record: AgySubagentRecord; desc: AgySubagentDescriptor }> {
+  const matches: Array<{ record: AgySubagentRecord; desc: AgySubagentDescriptor }> = []
+  const used = new Set<string>()
+  for (const record of unbound) {
+    const fresh = descriptors.filter(
+      desc => !used.has(desc.conversationId) && desc.mtimeMs >= record.startedAt - DESCRIPTOR_FRESH_WINDOW_MS,
+    )
+    if (fresh.length === 0) continue
+    const exactPool = fresh.filter(
+      desc =>
+        desc.role === record.role &&
+        (record.typeName === undefined || desc.typeName === record.typeName),
+    )
+    const byRolePool = exactPool.length > 0 ? exactPool : fresh.filter(desc => desc.role === record.role)
+    const matched =
+      pickClosestByTime(byRolePool, record.startedAt, item => item.mtimeMs) ??
+      (unbound.length === 1 && fresh.length === 1 ? fresh[0] : undefined)
+    if (matched === undefined) continue
+    used.add(matched.conversationId)
+    matches.push({ record, desc: matched })
+  }
+  return matches
+}
+
+export function pruneAndCheckActiveChildTools(
+  activeChildTools: Map<string, Map<string, number>>,
+  childId: string,
+  nowMs: number,
+  staleMs: number,
+): boolean {
+  const activeMap = activeChildTools.get(childId)
+  if (activeMap === undefined) return false
+  for (const [toolCallId, updatedAt] of activeMap) {
+    if (nowMs - updatedAt > staleMs) activeMap.delete(toolCallId)
+  }
+  if (activeMap.size === 0) {
+    activeChildTools.delete(childId)
+    return false
+  }
+  return true
 }
 
 export function buildSubagentToolCallEvent(
