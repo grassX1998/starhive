@@ -29,7 +29,7 @@ import { buildLayer0SystemPrefix } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, computeContiguousCompressedEndSeq, resolveAdaptiveSoftBudgetTokens } from './storeHelpers.js'
 import type { CompressDeviceHostDeps } from './turnCompression.js'
-import { estimateStoredWireTurnTokens, materializeWireTurns, type HostWireTurnRecord } from './wireJournal.js'
+import { buildWireTurnSeqOwnership, estimateStoredWireTurnTokens, materializeWireTurns, type HostWireTurnRecord } from './wireJournal.js'
 
 /** 主流模型 Prompt Cache TTL 多为 5 分钟；空闲 6 分钟后压缩留出 1 分钟安全余量，避免破坏热缓存。 */
 export const DEFAULT_IDLE_COMPRESS_AFTER_MS = 6 * 60_000
@@ -152,27 +152,32 @@ export function selectIdleCompressionRanges(
     options?.wireTurns !== undefined && options.wireTurns.length > 0
       ? [...options.wireTurns].sort((a, b) => a.turnSeq - b.turnSeq)
       : []
-  const countedWireTurns = new Set<number>()
-  let wireIdx = 0
-  let uncoveredEntries = 0
-  let estimatedTokens = 0
+  const rangedEntries: HostAgentTranscriptEntry[] = []
   let rangeIdx = 0
   for (const entry of entries) {
     while (rangeIdx < ranges.length && ranges[rangeIdx]!.endSeq < entry.seq) rangeIdx += 1
     const range = ranges[rangeIdx]
     if (range === undefined) break
     if (entry.seq >= range.startSeq && entry.seq <= range.endSeq) {
-      uncoveredEntries += 1
-      while (wireIdx < sortedWireTurns.length && sortedWireTurns[wireIdx]!.endSeq < entry.seq) wireIdx += 1
-      const wt = sortedWireTurns[wireIdx]
-      if (wt !== undefined && entry.seq >= wt.turnSeq && entry.seq <= wt.endSeq) {
-        if (!countedWireTurns.has(wt.turnSeq)) {
-          countedWireTurns.add(wt.turnSeq)
-          estimatedTokens += estimateStoredWireTurnTokens(wt)
-        }
-      } else {
-        estimatedTokens += estimateEntryHistoryTokens(entry)
+      rangedEntries.push(entry)
+    }
+  }
+  const { ownerBySeq } = buildWireTurnSeqOwnership(
+    rangedEntries.map(e => e.seq),
+    sortedWireTurns,
+  )
+  const countedWireTurns = new Set<number>()
+  const uncoveredEntries = rangedEntries.length
+  let estimatedTokens = 0
+  for (const entry of rangedEntries) {
+    const wt = ownerBySeq.get(entry.seq)
+    if (wt !== undefined) {
+      if (!countedWireTurns.has(wt.turnSeq)) {
+        countedWireTurns.add(wt.turnSeq)
+        estimatedTokens += estimateStoredWireTurnTokens(wt)
       }
+    } else {
+      estimatedTokens += estimateEntryHistoryTokens(entry)
     }
   }
 

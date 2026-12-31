@@ -60,6 +60,10 @@ export interface HostWireTurnRecord {
   turnSeq: number
   /** 本轮落盘的最大 seq（assistantEntry.seq，或异常无回复时为 errEntry.seq / turnSeq）。 */
   endSeq: number
+  /** 本轮真正消费的精确 transcript seq 集合（turnSeq、Steer 分段/插话 seq、最终 assistant/error seq）。 */
+  coveredSeqs?: number[]
+  /** 本轮写入前确定性剪枝（Ingestion-time DCP）命中的工具结果/大入参裁剪次数。 */
+  prunedToolResults?: number
   /** 单调 Wire Epoch（清空/压缩推进时可区分世代）。 */
   epoch: number
   at: string
@@ -74,10 +78,75 @@ export interface HostWireTurnRecord {
 export interface MaterializedWireTurn {
   turnSeq: number
   endSeq: number
+  coveredSeqs?: number[]
+  prunedToolResults?: number
   epoch: number
   isBaseline: boolean
   messages: LlmMessage[]
   boardSnapshot: CompactLiveBoardSnapshot
+}
+
+/** 归一化精确覆盖序号列表（去重、升序、过滤非法值）。 */
+export function normalizeCoveredSeqs(seqs: readonly number[] | undefined): number[] | undefined {
+  if (seqs === undefined || seqs.length === 0) return undefined
+  const unique = new Set<number>()
+  for (const seq of seqs) {
+    if (typeof seq === 'number' && Number.isInteger(seq) && seq > 0) unique.add(seq)
+  }
+  if (unique.size === 0) return undefined
+  return [...unique].sort((a, b) => a - b)
+}
+
+/**
+ * 为有序 transcript 序号建立「每个 seq 至多归属一个 wireTurn」的精确归属表：
+ * - 优先按 `coveredSeqs` 精确匹配，确保并发穿插的独立 system_event 绝不被 [turnSeq..endSeq] 吞噬；
+ * - 仅对无 `coveredSeqs` 的 3 天滚动过渡旧记录按 [turnSeq..endSeq] 向后兼容兜底；
+ * - 同一 seq 绝不重复归属两个重叠 wireTurn，杜绝 entryCount 虚高。
+ */
+export function buildWireTurnSeqOwnership<
+  T extends Pick<HostWireTurnRecord, 'turnSeq' | 'endSeq' | 'coveredSeqs'>,
+>(
+  seqs: readonly number[],
+  sortedWireTurns: readonly T[],
+): {
+  ownerBySeq: Map<number, T>
+  ownedCountByTurnSeq: Map<number, number>
+} {
+  const ownerBySeq = new Map<number, T>()
+  const ownedCountByTurnSeq = new Map<number, number>()
+  if (seqs.length === 0 || sortedWireTurns.length === 0) {
+    return { ownerBySeq, ownedCountByTurnSeq }
+  }
+
+  const explicitBySeq = new Map<number, T>()
+  const legacyTurns: T[] = []
+  for (const wt of sortedWireTurns) {
+    if (wt.coveredSeqs !== undefined && wt.coveredSeqs.length > 0) {
+      for (const seq of wt.coveredSeqs) {
+        if (!explicitBySeq.has(seq)) explicitBySeq.set(seq, wt)
+      }
+    } else {
+      legacyTurns.push(wt)
+    }
+  }
+
+  for (const seq of seqs) {
+    let owner = explicitBySeq.get(seq)
+    if (owner === undefined && legacyTurns.length > 0) {
+      for (const wt of legacyTurns) {
+        if (wt.turnSeq > seq) break
+        if (seq >= wt.turnSeq && seq <= wt.endSeq) {
+          owner = wt
+          break
+        }
+      }
+    }
+    if (owner !== undefined) {
+      ownerBySeq.set(seq, owner)
+      ownedCountByTurnSeq.set(owner.turnSeq, (ownedCountByTurnSeq.get(owner.turnSeq) ?? 0) + 1)
+    }
+  }
+  return { ownerBySeq, ownedCountByTurnSeq }
 }
 
 /** 同步估算单条落盘 Wire Turn 记录的真实上下文 Token 占用（与 estimateLlmMessageTokens 口径一致，零文件 I/O）。 */
@@ -153,9 +222,20 @@ function parseWireTurnRecord(value: unknown): HostWireTurnRecord | null {
     if (!isStoredWireMessage(m)) return null
     validMessages.push(m)
   }
+  const coveredSeqs = Array.isArray(r.coveredSeqs)
+    ? normalizeCoveredSeqs(r.coveredSeqs.filter((s): s is number => typeof s === 'number'))
+    : undefined
+  const prunedToolResults =
+    typeof r.prunedToolResults === 'number' &&
+    Number.isInteger(r.prunedToolResults) &&
+    r.prunedToolResults > 0
+      ? r.prunedToolResults
+      : undefined
   return {
     turnSeq: r.turnSeq,
     endSeq: r.endSeq,
+    ...(coveredSeqs !== undefined ? { coveredSeqs } : {}),
+    ...(prunedToolResults !== undefined ? { prunedToolResults } : {}),
     epoch: r.epoch,
     at: r.at,
     isBaseline: r.isBaseline,
@@ -232,6 +312,9 @@ export function pruneWireJournalForCompressionsInFile(
       : 0
   const kept = existing.filter(rec => {
     if (coldEndSeq > 0 && rec.endSeq <= coldEndSeq) return false
+    if (rec.coveredSeqs !== undefined && rec.coveredSeqs.length > 0) {
+      return !rec.coveredSeqs.every(seq => isSeqRangeFullyCoveredBySpans(seq, seq, sortedSpans))
+    }
     return !isSeqRangeFullyCoveredBySpans(rec.turnSeq, rec.endSeq, sortedSpans)
   })
   const removed = existing.length - kept.length
@@ -407,6 +490,12 @@ export async function materializeWireTurns(
     turns.push({
       turnSeq: rec.turnSeq,
       endSeq: rec.endSeq,
+      ...(rec.coveredSeqs !== undefined && rec.coveredSeqs.length > 0
+        ? { coveredSeqs: [...rec.coveredSeqs] }
+        : {}),
+      ...(rec.prunedToolResults !== undefined && rec.prunedToolResults > 0
+        ? { prunedToolResults: rec.prunedToolResults }
+        : {}),
       epoch: rec.epoch,
       isBaseline: rec.isBaseline,
       messages,

@@ -57,6 +57,8 @@ export interface HostSteerDrainResult {
   imagesByIndex?: ReadonlyMap<number, readonly LlmImageBlock[]>
   documentsByIndex?: ReadonlyMap<number, readonly LlmDocumentBlock[]>
   attachmentRefsByIndex?: ReadonlyMap<number, readonly WireAttachmentRef[]>
+  /** 本次插话排水落盘的 transcript seq 列表（分段 assistant seq 与各条插话 user seq），用于 wireTurn 精确覆盖。 */
+  consumedSeqs?: number[]
   segmented: boolean
 }
 
@@ -257,5 +259,7 @@ export interface HostAgentLoopResult {
   /** 可选：非 normal 收尾细分原因（透传至落盘与前端 Banner 展示）。 */
   stopDetail?: string
   hasExecutedMutation: boolean
+  /** 本轮写入前确定性剪枝（Ingestion-time DCP）命中的工具结果/大入参裁剪次数。 */
+  prunedToolResults?: number
   newMessages: LlmMessage[]
 }

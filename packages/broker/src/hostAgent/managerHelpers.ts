@@ -471,7 +471,7 @@ export function appendDeviceAssistantSegment(
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   },
   segment: HostSteerSegment,
-): void {
+): number {
   const meta = deps.ensureMeta()
   const entry = deps.store.appendTranscriptEntry(meta, {
     at: deps.now().toISOString(),
@@ -484,19 +484,23 @@ export function appendDeviceAssistantSegment(
     origin: 'user',
   })
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+  return entry.seq
 }
 
 /** 把排水出的插话条目组装为可注入 LLM 的文本、多模态块与轻量附件引用。 */
 export async function buildDrainedSteerResult(
-  drained: { entries: readonly DrainedSteerEntry[]; segmented: boolean },
+  drained: { entries: readonly DrainedSteerEntry[]; segmented: boolean; segmentSeq?: number },
   routeProtocol: SupportedHostLlmProtocol = 'openai-chat',
 ): Promise<HostSteerDrainResult> {
   const texts: string[] = []
+  const consumedSeqs: number[] = []
+  if (drained.segmentSeq !== undefined) consumedSeqs.push(drained.segmentSeq)
   let imagesByIndex: Map<number, readonly LlmImageBlock[]> | undefined
   let documentsByIndex: Map<number, readonly import('./types.js').LlmDocumentBlock[]> | undefined
   let attachmentRefsByIndex: Map<number, readonly import('./types.js').WireAttachmentRef[]> | undefined
   for (let i = 0; i < drained.entries.length; i += 1) {
     const entry = drained.entries[i]!
+    if (entry.seq !== undefined) consumedSeqs.push(entry.seq)
     const parts: string[] = []
     if (entry.replyTo !== undefined) {
       const refPart = entry.replyTo.taskRef !== undefined ? `（关联任务 chatId=${entry.replyTo.taskRef.chatId}「${entry.replyTo.taskRef.title}」）` : ''
@@ -521,6 +525,7 @@ export async function buildDrainedSteerResult(
     ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
     ...(documentsByIndex !== undefined ? { documentsByIndex } : {}),
     ...(attachmentRefsByIndex !== undefined ? { attachmentRefsByIndex } : {}),
+    ...(consumedSeqs.length > 0 ? { consumedSeqs } : {}),
     segmented: drained.segmented,
   }
 }

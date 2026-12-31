@@ -4,7 +4,7 @@ import { extractKeyToolArgs } from './historyRecall.js'
 import { safeSliceChars, type CompressionSpan } from './store.js'
 import type { LlmMessage } from './types.js'
 
-const SNAPSHOT_TOOL_NAMES = new Set([
+export const SNAPSHOT_TOOL_NAMES = new Set([
   'get_state_snapshot',
   'list_devices',
   'list_projects',
@@ -14,12 +14,20 @@ const SNAPSHOT_TOOL_NAMES = new Set([
   'list_missions',
   'list_flows',
   'list_bots',
+  'list_ideas',
+  'list_task_triggers',
+  'list_skill_sources',
+  'bot_ui_list',
+  'bot_ui_read',
+  'bot_ui_history',
 ])
 
-const DETAIL_TOOL_NAMES = new Set([
+export const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
+  'get_task_diff',
   'get_flow',
   'list_flow_runs',
+  'draft_flow',
   'memory_list',
   'memory_read',
   'get_mission',
