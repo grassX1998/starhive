@@ -4,8 +4,10 @@ import { join } from 'node:path'
 
 import {
   isHighPriorityTaskConfirmation,
+  type ChatStreamEvent,
   type DevicePushEndpoint,
   type HostAgentStreamEvent,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
@@ -117,6 +119,7 @@ export interface FcmWakeupDispatchSummary {
   sent: string[]
   skippedActiveUi: string[]
   skippedCooldown: string[]
+  scheduledTrailing: string[]
   failed: string[]
   disabled: boolean
 }
@@ -258,21 +261,64 @@ function createDefaultFcmFetch(
 
 /**
  * 判断一条 `bot.event` 是否包含需要唤醒后台 Android 设备的高优待办或 Bot 回复完成事件
- *（pending 高优任务确认、pending 决策/审批请求、或非中止且带非空 replyPreview 的 `turn_end`）。
+ *（pending 高优任务确认、pending 决策/审批请求、Mission 暂停/待决策/阶段失败、或非中止且带非空 replyPreview 的 `turn_end`）。
  */
 export function isHighPriorityBotEventForWakeup(event: HostAgentStreamEvent): boolean {
   if (event.type === 'state_board') {
     const board = event.board
     if (board.pendingDecisions.length > 0) return true
     const confirmations = board.pendingTaskConfirmations ?? []
-    return confirmations.some(
-      item => item.state === 'pending' && isHighPriorityTaskConfirmation(item),
-    )
+    if (confirmations.some(item => item.state === 'pending' && isHighPriorityTaskConfirmation(item))) {
+      return true
+    }
+    return board.activeTasks.some(task => {
+      const mp = task.missionProgress
+      if (mp === undefined) return false
+      return mp.phase === 'paused' || mp.phase === 'waiting_decision' || (mp.failedStages ?? 0) > 0
+    })
   }
   if (event.type === 'turn_end') {
     if (event.aborted === true) return false
     const preview = event.replyPreview
     return preview !== undefined && preview.seq > 0 && preview.text.trim().length > 0
+  }
+  return false
+}
+
+/**
+ * 判断一条普通项目 `chat.event` 是否需要即时唤醒后台 Android 设备
+ *（待审批、交互提问、工作区晋升确认、含未决审批/提问的快照、Mission 异常提示、或执行错误）。
+ */
+export function isHighPriorityChatEventForWakeup(event: ChatStreamEvent): boolean {
+  if (
+    event.type === 'approval_req' ||
+    event.type === 'question_req' ||
+    event.type === 'workspace_promotion_req' ||
+    event.type === 'error'
+  ) {
+    return true
+  }
+  if (event.type === 'snapshot') {
+    return (event.pending?.length ?? 0) > 0 || ('questions' in event && (event.questions?.length ?? 0) > 0)
+  }
+  if (event.type === 'notice') {
+    return event.level !== 'info' && event.code.toLowerCase().includes('mission')
+  }
+  return false
+}
+
+/**
+ * 判断一条 `task.remoteStatus` 是否需要即时唤醒后台 Android 设备
+ *（非自动修复中的 CI 失败、交付托管暂停、或命中高危路径降级 Draft）。
+ */
+export function isHighPriorityTaskRemoteStatusForWakeup(status: TaskRemoteStatus): boolean {
+  if (status.delivery?.phase === 'paused' || status.delivery?.downgradeReason !== undefined) {
+    return true
+  }
+  const autoFixingCi =
+    status.delivery?.phase === 'fixing_ci' && status.delivery.policy.autoFixCi === true
+  if ((status.ci.state === 'failed' || status.ci.failed > 0) && !autoFixingCi) {
+    return true
   }
   return false
 }
@@ -295,8 +341,10 @@ export class FcmWakeupSender {
   private readonly logger: Logger
   private readonly serviceAccount: FcmServiceAccount | null
   private readonly lastSentAt = new Map<string, number>()
+  private readonly pendingTrailingTimers = new Map<string, NodeJS.Timeout>()
   private cachedAccessToken: { token: string; expiresAtMs: number } | null = null
   private wakeSeq = 0
+  private closed = false
 
   constructor(options: FcmWakeupSenderOptions) {
     this.credentialPath = join(options.root, FCM_SERVICE_ACCOUNT_REL_PATH)
@@ -341,6 +389,13 @@ export class FcmWakeupSender {
     return this.serviceAccount !== null
   }
 
+  /** 清理尚未触发的冷却尾随补发定时器，避免进程退出或关闭时残留悬空句柄。 */
+  close(): void {
+    this.closed = true
+    for (const timer of this.pendingTrailingTimers.values()) clearTimeout(timer)
+    this.pendingTrailingTimers.clear()
+  }
+
   private loadServiceAccountOnce(): FcmServiceAccount | null {
     if (!existsSync(this.credentialPath)) {
       this.logger.info(
@@ -367,16 +422,17 @@ export class FcmWakeupSender {
     }
   }
 
-  /** 向当前无活跃 `/ws/ui` 连接且已过冷却期的已注册设备发送零明文唤醒指针。 */
+  /** 向当前无活跃前台 `/ws/ui` 连接的已注册设备发送零明文唤醒指针（冷却期内自动安排尾随合并补发）。 */
   async notifyHighPriorityAttention(seqOverride?: string): Promise<FcmWakeupDispatchSummary> {
     const summary: FcmWakeupDispatchSummary = {
       sent: [],
       skippedActiveUi: [],
       skippedCooldown: [],
+      scheduledTrailing: [],
       failed: [],
       disabled: this.serviceAccount === null,
     }
-    if (this.serviceAccount === null) return summary
+    if (this.serviceAccount === null || this.closed) return summary
 
     const targets = this.listEndpoints().filter(t => t.endpoint.kind === 'fcm')
     if (targets.length === 0) return summary
@@ -391,12 +447,30 @@ export class FcmWakeupSender {
       const prev = this.lastSentAt.get(target.deviceId)
       if (prev !== undefined && nowMs - prev < this.cooldownMs) {
         summary.skippedCooldown.push(target.deviceId)
+        if (!this.pendingTrailingTimers.has(target.deviceId)) {
+          const remainingMs = Math.max(1, this.cooldownMs - (nowMs - prev))
+          const timer = setTimeout(() => {
+            this.pendingTrailingTimers.delete(target.deviceId)
+            if (!this.closed) void this.notifyHighPriorityAttention()
+          }, remainingMs)
+          timer.unref?.()
+          this.pendingTrailingTimers.set(target.deviceId, timer)
+          summary.scheduledTrailing.push(target.deviceId)
+        }
         continue
+      }
+      const pendingTimer = this.pendingTrailingTimers.get(target.deviceId)
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer)
+        this.pendingTrailingTimers.delete(target.deviceId)
       }
       this.lastSentAt.set(target.deviceId, nowMs)
       eligible.push(target)
     }
-    if (eligible.length === 0) return summary
+    if (eligible.length === 0) {
+      this.logDispatchSummary(summary)
+      return summary
+    }
 
     let accessToken: string
     try {
@@ -406,6 +480,7 @@ export class FcmWakeupSender {
         `FCM OAuth2 token exchange failed: ${error instanceof Error ? error.message : 'unknown_error'}`,
       )
       for (const target of eligible) summary.failed.push(target.deviceId)
+      this.logDispatchSummary(summary)
       return summary
     }
 
@@ -454,7 +529,16 @@ export class FcmWakeupSender {
       }),
     )
 
+    this.logDispatchSummary(summary)
     return summary
+  }
+
+  private logDispatchSummary(summary: FcmWakeupDispatchSummary): void {
+    const fmt = (ids: readonly string[]): string =>
+      ids.length === 0 ? '0' : `${ids.length}[${ids.join(',')}]`
+    this.logger.info(
+      `FCM wakeup dispatch: sent=${fmt(summary.sent)} skippedActiveUi=${fmt(summary.skippedActiveUi)} skippedCooldown=${fmt(summary.skippedCooldown)} scheduledTrailing=${fmt(summary.scheduledTrailing)} failed=${fmt(summary.failed)}`,
+    )
   }
 
   private async getAccessToken(account: FcmServiceAccount): Promise<string> {

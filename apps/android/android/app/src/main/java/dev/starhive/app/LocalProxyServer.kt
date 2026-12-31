@@ -150,6 +150,28 @@ class LocalProxyServer(
         }
 
         /**
+         * Sends a standard WebSocket Close frame (1000) to all active upstream WebView sockets
+         * before falling back to `cancel()`, allowing Broker `MeshUiHub` to drop the foreground
+         * session immediately instead of waiting for TCP/ping timeout.
+         */
+        internal fun closeWebSocketsGracefully(
+            active: MutableSet<WebSocket>,
+            reason: String = "app_backgrounded",
+        ): Int {
+            val wsSnapshot = active.toList()
+            active.clear()
+            var closed = 0
+            for (ws in wsSnapshot) {
+                val ok = runCatching { ws.close(1000, reason) }.getOrDefault(false)
+                if (!ok) {
+                    runCatching { ws.cancel() }
+                }
+                closed += 1
+            }
+            return closed
+        }
+
+        /**
          * Orders candidate upstream nodes for multi-node failover:
          * 1. Currently healthy active endpoint first (avoids unnecessary switching);
          * 2. Persisted last-connected endpoint on the same network (cold-start optimistic direct);
@@ -275,6 +297,13 @@ class LocalProxyServer(
      * unblock immediately and WebView can re-establish `/ws/ui` on the fresh route.
      */
     fun cancelActiveWebSockets(): Int = cancelWebSockets(activeUpstreamWs)
+
+    /**
+     * Gracefully closes all active upstream WebView `/ws/ui` tunnels (Close 1000) so Broker
+     * immediately drops the foreground connection and stops suppressing FCM wakeups.
+     */
+    fun closeActiveWebSocketsGracefully(reason: String = "app_backgrounded"): Int =
+        closeWebSocketsGracefully(activeUpstreamWs, reason)
 
     fun stop() {
         running.set(false)

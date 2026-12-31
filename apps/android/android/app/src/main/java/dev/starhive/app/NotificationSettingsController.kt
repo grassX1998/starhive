@@ -79,9 +79,9 @@ object NotificationSettingsController {
         dedupeStore: ConfirmationDedupeStore,
         base: JSONObject,
     ): JSONObject {
-        val fcmHealthy = runCatching {
-            StarhiveApplication.from(context.applicationContext).fcmPushRegistrar.isHealthyRegistered()
-        }.getOrDefault(false)
+        val app = runCatching { StarhiveApplication.from(context.applicationContext) }.getOrNull()
+        val fcmHealthy = runCatching { app?.fcmPushRegistrar?.isHealthyRegistered() == true }.getOrDefault(false)
+        val fcmSnap = runCatching { app?.fcmPushRegistrar?.snapshotDiagnostics() }.getOrNull()
         val diag = LocalNotificationHelper.getUrgentChannelDiagnostics(context)
         base.put("notificationsEnabled", diag.notificationsEnabled)
         base.put("urgentChannelId", diag.channelId)
@@ -97,6 +97,9 @@ object NotificationSettingsController {
             target = base,
             fallbackLastSyncAtMs = dedupeStore.lastReconciledAtMs(),
             wakeupChannelMode = if (fcmHealthy) "fcm" else "local_live",
+            fcmStatusFallback = fcmSnap?.status,
+            fcmLastErrorFallback = fcmSnap?.lastError,
+            fcmLastRegisteredAtMsFallback = fcmSnap?.lastRegisteredAtMs ?: 0L,
         )
     }
 

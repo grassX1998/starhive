@@ -216,4 +216,129 @@ class FcmWakeupAndFallbackTest {
             ),
         )
     }
+
+    @Test
+    fun `registrar distinguishes token fetch failure, performs 24h idempotent renewal, and exposes diagnostics`() {
+        NotificationDiagnostics.reset()
+        var now = 1_700_000_000_000L
+        var currentToken: String? = null
+        val uploadCount = AtomicInteger(0)
+        var outcome: FcmPushRegistrar.RegistrationOutcome? = null
+
+        val registrar = FcmPushRegistrar(
+            context = null,
+            isGmsAvailableProvider = { true },
+            isFirebaseConfiguredProvider = { true },
+            fetchTokenAsync = { cb -> cb(currentToken) },
+            nowMs = { now },
+        )
+
+        // 1. Null token -> TOKEN_FETCH_FAILED (distinct from upload_failed)
+        registrar.evaluateAndSync(
+            isPaired = true,
+            workspaceId = "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            uploadToken = {
+                uploadCount.incrementAndGet()
+                true
+            },
+            onComplete = { outcome = it },
+        )
+        assertEquals(FcmPushRegistrar.RegistrationOutcome.TOKEN_FETCH_FAILED, outcome)
+        assertEquals("token_fetch_failed", registrar.snapshotDiagnostics().status)
+        assertEquals("token_fetch_empty", registrar.snapshotDiagnostics().lastError)
+        assertEquals(0, uploadCount.get())
+
+        // 2. Valid token -> REGISTERED, records timestamp
+        currentToken = "fcm_tok_renew_01"
+        registrar.evaluateAndSync(
+            isPaired = true,
+            workspaceId = "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            uploadToken = {
+                uploadCount.incrementAndGet()
+                true
+            },
+            onComplete = { outcome = it },
+        )
+        assertEquals(FcmPushRegistrar.RegistrationOutcome.REGISTERED, outcome)
+        assertEquals(1, uploadCount.get())
+        assertFalse(registrar.isRenewalDue(now))
+        assertEquals("registered", NotificationDiagnostics.getFcmStatus())
+        assertEquals(now, NotificationDiagnostics.getFcmLastRegisteredAtMs())
+
+        // 3. After 24h with identical token -> renewal is due and re-uploads idempotently
+        now += FcmPushRegistrar.TOKEN_RENEWAL_INTERVAL_MS
+        assertTrue(registrar.isRenewalDue(now))
+        registrar.evaluateAndSync(
+            isPaired = true,
+            workspaceId = "ws_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            uploadToken = {
+                uploadCount.incrementAndGet()
+                true
+            },
+            onComplete = { outcome = it },
+        )
+        assertEquals(FcmPushRegistrar.RegistrationOutcome.REGISTERED, outcome)
+        assertEquals(2, uploadCount.get())
+        assertEquals(now, registrar.snapshotDiagnostics().lastRegisteredAtMs)
+    }
+
+    @Test
+    fun `StarhiveFcmService rolls back debounce timestamp and enqueues compensation on burst failure`() {
+        val wsId = "ws_dddddddddddddddddddddddddd"
+        val wsHash = FcmPushRegistrar.computeWorkspaceWakeHash(wsId)
+        val lastAccepted = AtomicLong(50_000L)
+        val compCount = AtomicInteger(0)
+        val outcomes = ArrayList<String>()
+
+        val (decision, prev) = StarhiveFcmService.evaluateWakeupMessageWithPrevious(
+            data = mapOf("t" to "wake", "ws" to wsHash, "seq" to "10", "ts" to "1"),
+            currentWorkspaceId = wsId,
+            isPaired = true,
+            backgroundSyncEnabled = true,
+            isAppInForeground = false,
+            nowElapsedMs = 100_000L,
+            lastAcceptedRef = lastAccepted,
+        )
+        assertEquals(StarhiveFcmService.Companion.WakeupDecision.PROCEED, decision)
+        assertEquals(50_000L, prev)
+        assertEquals(100_000L, lastAccepted.get())
+
+        // Burst fails -> rolls back lastAccepted to 50_000L and schedules WorkManager compensation
+        val failed = StarhiveFcmService.executeWakeupWithCompensation(
+            nowElapsedMs = 100_000L,
+            prevAcceptedElapsedMs = prev,
+            lastAcceptedRef = lastAccepted,
+            runBurstReconcile = { false },
+            enqueueCompensation = { compCount.incrementAndGet() },
+            onOutcome = { outcomes.add(it) },
+        )
+        assertFalse(failed)
+        assertEquals(50_000L, lastAccepted.get())
+        assertEquals(1, compCount.get())
+        assertEquals(listOf("failed_queued_compensation"), outcomes)
+
+        // Immediate retry 2s later is NOT blocked by debounce because timestamp rolled back!
+        val (retryDecision, retryPrev) = StarhiveFcmService.evaluateWakeupMessageWithPrevious(
+            data = mapOf("t" to "wake", "ws" to wsHash, "seq" to "11", "ts" to "2"),
+            currentWorkspaceId = wsId,
+            isPaired = true,
+            backgroundSyncEnabled = true,
+            isAppInForeground = false,
+            nowElapsedMs = 102_000L,
+            lastAcceptedRef = lastAccepted,
+        )
+        assertEquals(StarhiveFcmService.Companion.WakeupDecision.PROCEED, retryDecision)
+        val ok = StarhiveFcmService.executeWakeupWithCompensation(
+            nowElapsedMs = 102_000L,
+            prevAcceptedElapsedMs = retryPrev,
+            lastAcceptedRef = lastAccepted,
+            runBurstReconcile = { true },
+            enqueueCompensation = { compCount.incrementAndGet() },
+            onOutcome = { outcomes.add(it) },
+        )
+        assertTrue(ok)
+        assertEquals(102_000L, lastAccepted.get())
+        assertEquals(1, compCount.get())
+        assertEquals(listOf("failed_queued_compensation", "reconciled"), outcomes)
+    }
 }

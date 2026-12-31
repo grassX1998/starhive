@@ -149,8 +149,11 @@ class PowerModeController(
             PowerMode.EXTREME -> false
             PowerMode.REALTIME -> true
             PowerMode.SMART -> {
-                if (!hasHealthyWakeupChannelProvider()) return true
+                // Explicit L0 degradation (e.g. Android 12+ background FGS start restriction via
+                // onForegroundServiceUnavailable()) MUST take precedence over missing FCM so
+                // NotificationWatchdogWorker can fall back to L0 burst reconciliation instead of deadlocking.
                 if (tier == PowerTier.L0_DEEP_SLEEP) return false
+                if (!hasHealthyWakeupChannelProvider()) return true
                 runningTasksCount > 0 || isChargingProvider()
             }
         }

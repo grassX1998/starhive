@@ -21,6 +21,11 @@ object NotificationDiagnostics {
     private val lastError = AtomicReference<String?>(null)
     private val lastErrorAtMs = AtomicLong(0L)
     private val bgPingIntervalSec = AtomicLong(CryptoUtils.WS_PING_INTERVAL_BG_SEC)
+    private val fcmStatus = AtomicReference<String?>(null)
+    private val fcmLastError = AtomicReference<String?>(null)
+    private val fcmLastRegisteredAtMs = AtomicLong(0L)
+    private val fcmLastWakeAtMs = AtomicLong(0L)
+    private val fcmLastWakeOutcome = AtomicReference<String?>(null)
 
     fun markConnecting(pingIntervalSec: Long = bgPingIntervalSec.get()) {
         wsState.set(WS_STATE_CONNECTING)
@@ -65,6 +70,30 @@ object NotificationDiagnostics {
         lastErrorAtMs.set(nowMs)
     }
 
+    fun updateFcmRegistration(
+        status: String,
+        lastError: String? = null,
+        lastRegisteredAtMs: Long = 0L,
+    ) {
+        fcmStatus.set(status.trim().takeIf { it.isNotEmpty() })
+        fcmLastError.set(sanitizeError(lastError))
+        if (lastRegisteredAtMs > 0L) {
+            fcmLastRegisteredAtMs.set(lastRegisteredAtMs)
+        } else if (status == "unpaired") {
+            fcmLastRegisteredAtMs.set(0L)
+        }
+    }
+
+    fun recordFcmWake(
+        outcome: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        fcmLastWakeOutcome.set(sanitizeError(outcome))
+        if (nowMs > 0L) {
+            fcmLastWakeAtMs.set(nowMs)
+        }
+    }
+
     fun getWsState(): String = wsState.get()
 
     fun getActiveNodeLabel(): String? = activeNodeLabel.get()
@@ -77,6 +106,16 @@ object NotificationDiagnostics {
 
     fun getBgPingIntervalSec(): Long = bgPingIntervalSec.get()
 
+    fun getFcmStatus(): String? = fcmStatus.get()
+
+    fun getFcmLastError(): String? = fcmLastError.get()
+
+    fun getFcmLastRegisteredAtMs(): Long = fcmLastRegisteredAtMs.get()
+
+    fun getFcmLastWakeAtMs(): Long = fcmLastWakeAtMs.get()
+
+    fun getFcmLastWakeOutcome(): String? = fcmLastWakeOutcome.get()
+
     fun reset() {
         wsState.set(WS_STATE_DISCONNECTED)
         activeNodeLabel.set(null)
@@ -84,6 +123,11 @@ object NotificationDiagnostics {
         lastError.set(null)
         lastErrorAtMs.set(0L)
         bgPingIntervalSec.set(CryptoUtils.WS_PING_INTERVAL_BG_SEC)
+        fcmStatus.set(null)
+        fcmLastError.set(null)
+        fcmLastRegisteredAtMs.set(0L)
+        fcmLastWakeAtMs.set(0L)
+        fcmLastWakeOutcome.set(null)
     }
 
     internal fun sanitizeError(raw: String?): String? {
@@ -102,6 +146,9 @@ object NotificationDiagnostics {
         target: JSONObject,
         fallbackLastSyncAtMs: Long = 0L,
         wakeupChannelMode: String = "local_live",
+        fcmStatusFallback: String? = null,
+        fcmLastErrorFallback: String? = null,
+        fcmLastRegisteredAtMsFallback: Long = 0L,
     ): JSONObject {
         val effectiveSyncAt = maxOf(lastSyncAtMs.get(), fallbackLastSyncAtMs)
         target.put("wsState", wsState.get())
@@ -112,6 +159,23 @@ object NotificationDiagnostics {
         if (errAt > 0L) target.put("lastErrorAtMs", errAt)
         target.put("wakeupChannelMode", wakeupChannelMode)
         target.put("bgPingIntervalSec", bgPingIntervalSec.get())
+        val effectiveFcmStatus = fcmStatus.get() ?: fcmStatusFallback
+        if (!effectiveFcmStatus.isNullOrBlank()) {
+            target.put("fcmStatus", effectiveFcmStatus)
+        }
+        val effectiveFcmError = fcmLastError.get() ?: sanitizeError(fcmLastErrorFallback)
+        if (!effectiveFcmError.isNullOrBlank()) {
+            target.put("fcmLastError", effectiveFcmError)
+        }
+        val effectiveFcmRegAt = maxOf(fcmLastRegisteredAtMs.get(), fcmLastRegisteredAtMsFallback)
+        if (effectiveFcmRegAt > 0L) {
+            target.put("fcmLastRegisteredAtMs", effectiveFcmRegAt)
+        }
+        val wakeAt = fcmLastWakeAtMs.get()
+        if (wakeAt > 0L) {
+            target.put("fcmLastWakeAtMs", wakeAt)
+        }
+        fcmLastWakeOutcome.get()?.let { target.put("fcmLastWakeOutcome", it) }
         return target
     }
 }

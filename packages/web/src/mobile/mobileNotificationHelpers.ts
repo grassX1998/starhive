@@ -103,14 +103,84 @@ export function formatUrgentChannelSummary(settings: NativeNotificationSettings)
 export function formatOemGuidance(settings: NativeNotificationSettings): string | null {
   switch (settings.oemRomFamily) {
     case 'hyperos':
-      return '小米 HyperOS 提示：Android 系统 API 无法检测小米独立的悬浮通知开关，即使显示 importance=4 仍需在应用总通知页与『高优待办与消息提醒』类别中两级手动勾选悬浮通知与振动，并可点「延迟 3 秒测试」切回桌面验证。'
+      return '小米 HyperOS 提示：Android 系统 API 无法检测小米独立的悬浮通知开关，即使显示 importance=4 仍需在应用总通知页与『高优待办与消息提醒』类别中两级手动勾选悬浮通知与振动；为确保关闭 App 后仍能收到后台提醒，请同时开启应用「自启动」、「省电策略 → 无限制」及系统「Google 基础服务」，并可点「延迟 3 秒测试」切回桌面验证。'
     case 'coloros':
     case 'originos':
     case 'harmonyos':
-      return '系统提示：若通知仅出现在下拉栏而无顶部横幅或震动，请分别打开「应用通知总设置」与「高优渠道设置」确认横幅/悬浮通知与振动已开启，并可用「延迟 3 秒测试」切回桌面验证。'
+      return '系统提示：若通知仅出现在下拉栏而无顶部横幅或震动，请分别打开「应用通知总设置」与「高优渠道设置」确认横幅/悬浮通知与振动已开启，并开启自启动/关闭省电限制后用「延迟 3 秒测试」验证。'
     default:
       return null
   }
+}
+
+export function formatFcmStatusSummary(settings: NativeNotificationSettings): {
+  text: string
+  warn: boolean
+  guidance?: string
+} {
+  const errSuffix = settings.fcmLastError ? `（${settings.fcmLastError}）` : ''
+  switch (settings.fcmStatus) {
+    case 'registered': {
+      const regTime = settings.fcmLastRegisteredAtMs
+        ? ` · 续期于 ${formatSyncTimeLabel(settings.fcmLastRegisteredAtMs)}`
+        : ''
+      return { text: `已注册（GMS/FCM 正常）${regTime}`, warn: false }
+    }
+    case 'degraded_no_gms':
+      return {
+        text: '未检测到 GMS 服务（降级本地/定时对账）',
+        warn: true,
+        guidance:
+          settings.oemRomFamily === 'hyperos'
+            ? '请在系统设置 → 更多设置 / 账号与同步中开启「Google 基础服务」，并确保应用已允许「自启动」与「无限制」省电策略。'
+            : '当前设备未启用 Google Play 服务（GMS），已自动降级为本地轻量长连与定时短连兜底对账。',
+      }
+    case 'degraded_not_configured':
+      return {
+        text: '当前安装包未内置 Firebase 推送配置（请覆盖安装最新 APK）',
+        warn: true,
+      }
+    case 'token_fetch_failed':
+      return {
+        text: `获取 FCM 令牌失败${errSuffix}`,
+        warn: true,
+        guidance: '请检查手机网络是否可连接 Google/FCM 推送通道，并确认 Google Play 服务正常运行。',
+      }
+    case 'upload_failed':
+      return {
+        text: `令牌上报集群失败${errSuffix}（将随网络恢复自动重试）`,
+        warn: true,
+      }
+    case 'unpaired':
+      return { text: '未配对入域', warn: false }
+    default:
+      return settings.wakeupChannelMode === 'fcm'
+        ? { text: '已注册（GMS/FCM 正常）', warn: false }
+        : { text: '未启用云推送（当前走本地防失联长连/定时对账）', warn: false }
+  }
+}
+
+export function formatFcmWakeSummary(settings: NativeNotificationSettings): string {
+  const outcomeMap: Record<string, string> = {
+    reconciled: '已唤醒并完成同步',
+    failed_queued_compensation: '直连失败，已派发后台补偿',
+    compensation_ok: '后台补偿同步成功',
+    compensation_failed: '后台补偿同步失败',
+    ignored_foreground: '前台运行已忽略',
+    dropped_debounce: '防抖窗口内已合并',
+  }
+  const label = settings.fcmLastWakeOutcome
+    ? (outcomeMap[settings.fcmLastWakeOutcome] ?? settings.fcmLastWakeOutcome)
+    : null
+  if (!label && (!settings.fcmLastWakeAtMs || settings.fcmLastWakeAtMs <= 0)) {
+    return '暂无云唤醒记录'
+  }
+  const timePart =
+    settings.fcmLastWakeAtMs && settings.fcmLastWakeAtMs > 0
+      ? formatSyncTimeLabel(settings.fcmLastWakeAtMs)
+      : ''
+  if (label && timePart) return `${label}（${timePart}）`
+  return label ?? timePart
 }
 
 export function formatTestNotificationToast(

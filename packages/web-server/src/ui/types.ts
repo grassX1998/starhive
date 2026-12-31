@@ -15,6 +15,8 @@ import type { PeerRouter, WebLogger, WorkspaceRuntimeInfo } from '../types.js'
 export const WS_OPEN = 1
 export const MAX_CHANNEL_ID = 0xffffffff
 export const MAX_CHANNEL_SCAN = 100_000
+/** 前台 `/ws/ui` 连接的活跃判定窗口（超过该时长无消息/pong 视为僵尸或已冻结连接，不再抑制 FCM 唤醒）。 */
+export const DEFAULT_ACTIVE_FG_STALE_MS = 60_000
 
 export type UiConnectionMode = 'fg' | 'bg'
 
@@ -27,6 +29,8 @@ export interface MeshUiHubOptions {
   maxBufferedBytes?: () => number
   pingIntervalMs?: number
   backgroundPingIntervalMs?: number
+  activeFgStaleMs?: number
+  now?: () => number
   onActivityChange?: (activeClients: number) => void
   logger: WebLogger
 }
@@ -51,6 +55,7 @@ export interface UiConnection {
   ws: WebSocket
   closed: boolean
   alive: boolean
+  lastActivityAtMs?: number
   mode?: UiConnectionMode
   subscribedAll: boolean
   features: ReadonlySet<string>
@@ -74,6 +79,24 @@ export function isReadOnlyUiConnection(conn: UiConnection): boolean {
   return conn.requireWorkspaceWrite === true
     ? wsInfo?.canWrite !== true
     : wsInfo !== undefined && !wsInfo.canWrite
+}
+
+/**
+ * 判定连接是否为可抑制 FCM 唤醒的“活跃前台设备连接”：
+ * 仅当连接未关闭、底层 socket OPEN、归属 device 主体、mode=fg、心跳 alive 且近期有活性时返回 true。
+ * `mode=bg` 连接、未回 pong 的僵尸连接或已冻结 WebView 一律返回 false，避免误抑制后台 FCM 唤醒。
+ */
+export function isActiveForegroundDeviceConnection(
+  conn: UiConnection,
+  nowMs: number,
+  staleMs: number,
+): boolean {
+  if (conn.closed || conn.ws.readyState !== WS_OPEN) return false
+  if (conn.principal?.kind !== 'device') return false
+  if ((conn.mode ?? 'fg') !== 'fg') return false
+  if (!conn.alive) return false
+  if (conn.lastActivityAtMs !== undefined && nowMs - conn.lastActivityAtMs > staleMs) return false
+  return true
 }
 
 export interface WatchEntry extends WatchedFile {

@@ -11,7 +11,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
-import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
+import {
+  getClientBridge,
+  type DesktopNotificationTarget,
+  type NativeNotificationSettings,
+  type RawAndroidBridge,
+} from '../lib/clientBridge'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileSettingsView } from './MobileSettingsView'
 import { MobileShell } from './MobileShell'
@@ -632,6 +637,8 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     expect(screen.getByTestId('mobile-notif-diagnostics')).toBeTruthy()
     expect(screen.getByTestId('diag-ws-status').textContent).toContain('MacBook-Pro')
     expect(screen.getByTestId('diag-ws-status').textContent).toContain('50s 心跳')
+    expect(screen.getByTestId('diag-fcm-status').textContent).toContain('云推送（FCM）')
+    expect(screen.getByTestId('diag-fcm-wake').textContent).toContain('暂无云唤醒记录')
     expect(screen.getByTestId('diag-last-error').textContent).toContain('无异常')
     fireEvent.click(screen.getByTestId('btn-send-test-notif'))
     await waitFor(() => {
@@ -982,6 +989,86 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板
     fireEvent.click(screen.getByTestId('btn-send-test-notif'))
     await waitFor(() => {
       expect(onToast).toHaveBeenCalledWith('测试通知已发出，但高优渠道提示音已静音，请在「高优渠道设置」开启提示音')
+    })
+  })
+
+  it('通知链路诊断卡准确展示 GMS/FCM 细粒度注册状态、HyperOS 指引与最近云唤醒结果', async () => {
+    const win = window as unknown as { __STARHIVE_ANDROID__?: RawAndroidBridge }
+    let currentSettings: NativeNotificationSettings = {
+      backgroundSyncEnabled: true,
+      confirmationsEnabled: true,
+      decisionsEnabled: true,
+      repliesEnabled: true,
+      permissionGranted: true,
+      notificationsEnabled: true,
+      urgentChannelId: 'starhive_urgent_v3',
+      urgentChannelImportance: 4,
+      urgentChannelCanHeadsUp: true,
+      urgentChannelMuted: false,
+      urgentChannelVibrationEnabled: true,
+      urgentChannelSoundEnabled: true,
+      oemRomFamily: 'hyperos',
+      batteryOptimizationIgnored: true,
+      serviceRunning: true,
+      wsState: 'connected',
+      wakeupChannelMode: 'local_live',
+      fcmStatus: 'degraded_no_gms',
+      fcmLastError: 'gms_unavailable',
+      fcmLastWakeAtMs: Date.now() - 12_000,
+      fcmLastWakeOutcome: 'failed_queued_compensation',
+    }
+    win.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.206.4', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet: async () => ({ checked: true, reachable: true }),
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle', currentVersion: '0.206.4' }),
+      installUpdate: async () => {},
+      getNotificationSettings: async () => currentSettings,
+      setNotificationSettings: async () => currentSettings,
+      sendTestNotification: async () => ({ sent: true }),
+      getPowerMode: async () => ({
+        mode: 'smart',
+        tier: 'L2_FOREGROUND',
+        runningTasksCount: 0,
+        isCharging: false,
+        lanBypassActive: false,
+      }),
+    }
+    const fakeApi = {
+      workspace: { getStatus: vi.fn(async () => ({ enabled: false, members: [], joinRequests: [] })) },
+    } as unknown as ApiClient
+
+    render(
+      <MobileSettingsView
+        api={fakeApi}
+        gatewayInfo={undefined}
+        canWrite={false}
+        now={NOW_MS}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    expect((await screen.findByTestId('diag-fcm-status')).textContent).toContain('未检测到 GMS 服务')
+    expect(screen.getByTestId('diag-fcm-guidance').textContent).toContain('Google 基础服务')
+    expect(screen.getByTestId('diag-fcm-wake').textContent).toContain('直连失败，已派发后台补偿')
+
+    // 切换为已注册 + 已唤醒并完成同步，点击刷新实时更新
+    currentSettings = {
+      ...currentSettings,
+      wakeupChannelMode: 'fcm',
+      fcmStatus: 'registered',
+      fcmLastError: undefined,
+      fcmLastRegisteredAtMs: Date.now() - 30_000,
+      fcmLastWakeAtMs: Date.now() - 5_000,
+      fcmLastWakeOutcome: 'reconciled',
+    }
+    fireEvent.click(screen.getByTestId('btn-refresh-notif-diag'))
+    await waitFor(() => {
+      expect(screen.getByTestId('diag-fcm-status').textContent).toContain('已注册（GMS/FCM 正常）')
+      expect(screen.getByTestId('diag-fcm-wake').textContent).toContain('已唤醒并完成同步')
     })
   })
 })

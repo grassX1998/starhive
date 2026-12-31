@@ -10,9 +10,11 @@ import {
   devicePushTokenPutRequestSchema,
   devicePushTokenPutResponseSchema,
   memberRecordSchema,
+  type ChatStreamEvent,
   type HostAgentStreamEvent,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { Logger } from '../log.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
@@ -30,6 +32,8 @@ import {
   buildFcmWakeupPayload,
   computeWorkspaceWakeHash,
   isHighPriorityBotEventForWakeup,
+  isHighPriorityChatEventForWakeup,
+  isHighPriorityTaskRemoteStatusForWakeup,
   resolveFcmProxyUrl,
   type FcmFetchLike,
 } from './fcmWakeupSender.js'
@@ -275,11 +279,12 @@ describe('Phase 3: FCM zero-plaintext wakeup protocol, NS2 storage & sender', ()
       'ws',
     ])
 
-    // 2. Within 15s cooldown -> skippedCooldown
+    // 2. Within 15s cooldown -> skippedCooldown + scheduledTrailing
     nowMs += 10_000
     const second = await sender.notifyHighPriorityAttention('43')
     expect(second.sent).toEqual([])
     expect(second.skippedCooldown).toEqual(['dev_sleeping'])
+    expect(second.scheduledTrailing).toEqual(['dev_sleeping'])
     expect(fcmRequests).toHaveLength(1)
 
     // 3. After 15s cooldown -> sent again, reusing cached OAuth2 access token
@@ -288,13 +293,199 @@ describe('Phase 3: FCM zero-plaintext wakeup protocol, NS2 storage & sender', ()
     expect(third.sent).toEqual(['dev_sleeping'])
     expect(oauthCalls).toBe(1)
     expect(fcmRequests).toHaveLength(2)
+    sender.close()
 
-    // 4. Verify zero secret leakage in logs
+    // 4. Verify structured dispatch logs and zero secret leakage in logs
     const joinedLogs = logs.join('\n')
+    expect(joinedLogs).toContain('FCM wakeup dispatch: sent=1[dev_sleeping]')
     expect(joinedLogs).not.toContain(secretFcmToken)
     expect(joinedLogs).not.toContain(fakeAccessToken)
     expect(joinedLogs).not.toContain(privateKeyPem.slice(0, 40))
     expect(joinedLogs).not.toContain(workspaceId)
+  })
+
+  it('coalesces events during cooldown and dispatches one trailing wakeup when cooldown expires', async () => {
+    vi.useFakeTimers()
+    try {
+      const root = makeTempRoot()
+      makeTestServiceAccount(root)
+      let nowMs = 1_700_000_000_000
+      let sendCount = 0
+      const fetchImpl: FcmFetchLike = async url => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ access_token: 'ya29.trailing', expires_in: 3600 }),
+          }
+        }
+        sendCount += 1
+        return { ok: true, status: 200, text: async () => '{"name":"ok"}' }
+      }
+      const sender = new FcmWakeupSender({
+        root,
+        workspaceId: 'ws_eeeeeeeeeeeeeeeeeeeeeeeeee',
+        listEndpoints: () => [
+          {
+            deviceId: 'dev_trailing',
+            endpoint: { kind: 'fcm', token: 'tok_trailing', updatedAt: '2026-12-31T00:00:00.000Z' },
+          },
+        ],
+        isDeviceActiveOnUi: () => false,
+        cooldownMs: 15_000,
+        now: () => nowMs,
+        fetchImpl,
+      })
+
+      await sender.notifyHighPriorityAttention('t1')
+      expect(sendCount).toBe(1)
+
+      // Burst 2 events inside cooldown -> only 1 trailing timer scheduled
+      nowMs += 4_000
+      const s2 = await sender.notifyHighPriorityAttention('t2')
+      expect(s2.scheduledTrailing).toEqual(['dev_trailing'])
+      nowMs += 2_000
+      const s3 = await sender.notifyHighPriorityAttention('t3')
+      expect(s3.skippedCooldown).toEqual(['dev_trailing'])
+      expect(s3.scheduledTrailing).toEqual([])
+      expect(sendCount).toBe(1)
+
+      // Advance time past remaining 11_000ms -> trailing wakeup fires exactly once
+      nowMs += 9_500
+      await vi.advanceTimersByTimeAsync(11_500)
+      expect(sendCount).toBe(2)
+      sender.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('detects high-priority chat, mission and non-autofixing CI failure events for wakeup', () => {
+    const approvalReq: ChatStreamEvent = {
+      type: 'approval_req',
+      requestId: 'req_1',
+      kind: 'command',
+      tool: 'bash',
+      summary: 'Run deploy',
+      choices: ['once', 'reject'],
+    }
+    const questionReq: ChatStreamEvent = {
+      type: 'question_req',
+      requestId: 'q_1',
+      ownerRef: 'sess_1',
+      questions: [
+        {
+          key: 'mode',
+          question: 'Proceed?',
+          multiSelect: false,
+          allowOther: false,
+          required: true,
+          options: [{ value: 'yes', label: 'Yes' }],
+        },
+      ],
+    }
+    expect(isHighPriorityChatEventForWakeup(approvalReq)).toBe(true)
+    expect(isHighPriorityChatEventForWakeup(questionReq)).toBe(true)
+    expect(isHighPriorityChatEventForWakeup({ type: 'error', kind: 'engine', message: 'crash' })).toBe(true)
+    expect(isHighPriorityChatEventForWakeup({ type: 'text_delta', text: 'hello' })).toBe(false)
+    expect(
+      isHighPriorityChatEventForWakeup({
+        type: 'notice',
+        level: 'warn',
+        code: 'mission_paused',
+        message: 'paused',
+      }),
+    ).toBe(true)
+
+    const baseStatus: TaskRemoteStatus = {
+      provider: 'github',
+      host: 'github.com',
+      ownerRepo: 'org/repo',
+      branch: 'feat/x',
+      baseBranch: 'master',
+      ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+      mergedIntoBase: false,
+      syncedAt: '2026-12-31T00:00:00.000Z',
+    }
+    expect(isHighPriorityTaskRemoteStatusForWakeup(baseStatus)).toBe(true)
+    // Auto-fixing CI is suppressed
+    expect(
+      isHighPriorityTaskRemoteStatusForWakeup({
+        ...baseStatus,
+        delivery: {
+          phase: 'fixing_ci',
+          policy: {
+            autoMerge: true,
+            mergeMethod: 'squash',
+            autoFixCi: true,
+            autoResolveConflict: true,
+            conflictStrategy: 'merge',
+            maxCiFixRounds: 3,
+            maxConflictRounds: 2,
+          },
+          ciFixRounds: 1,
+          conflictRounds: 0,
+          updatedAt: '2026-12-31T00:00:00.000Z',
+        },
+      }),
+    ).toBe(false)
+    // Delivery paused always wakes
+    expect(
+      isHighPriorityTaskRemoteStatusForWakeup({
+        ...baseStatus,
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        delivery: {
+          phase: 'paused',
+          policy: {
+            autoMerge: true,
+            mergeMethod: 'squash',
+            autoFixCi: true,
+            autoResolveConflict: true,
+            conflictStrategy: 'merge',
+            maxCiFixRounds: 3,
+            maxConflictRounds: 2,
+          },
+          ciFixRounds: 0,
+          conflictRounds: 0,
+          pausedReason: 'high risk conflict',
+          updatedAt: '2026-12-31T00:00:00.000Z',
+        },
+      }),
+    ).toBe(true)
+
+    // Mission paused / failedStages in Bot state_board wakes
+    expect(
+      isHighPriorityBotEventForWakeup({
+        type: 'state_board',
+        board: {
+          generatedAt: '2026-12-31T00:00:00.000Z',
+          scope: { kind: 'device' },
+          activeTasks: [
+            {
+              chatId: 'm_1',
+              projectPath: '/repo',
+              title: 'Mission 1',
+              engine: 'codex',
+              turnState: 'idle',
+              missionProgress: {
+                phase: 'waiting_decision',
+                autoAdvanceEnabled: true,
+                doneMilestones: 0,
+                totalMilestones: 0,
+                activeChildCount: 0,
+                totalStages: 3,
+                doneStages: 1,
+                runningStages: 0,
+                failedStages: 0,
+              },
+              updatedAt: '2026-12-31T00:00:00.000Z',
+            },
+          ],
+          pendingDecisions: [],
+          enabledCronsCount: 0,
+        },
+      }),
+    ).toBe(true)
   })
 
   it('detects high-priority bot state_board events accurately', () => {

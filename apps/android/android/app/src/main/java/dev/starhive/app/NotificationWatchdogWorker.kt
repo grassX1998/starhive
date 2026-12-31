@@ -2,8 +2,12 @@ package dev.starhive.app
 
 import android.content.Context
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
@@ -41,6 +45,8 @@ class NotificationWatchdogWorker(
 
     companion object {
         const val UNIQUE_WORK_NAME = "starhive_notification_watchdog"
+        const val UNIQUE_FCM_COMPENSATION_WORK_NAME = "starhive_fcm_wakeup_compensation"
+        const val KEY_FORCE_BURST = "force_burst_reconcile"
         const val REPEAT_INTERVAL_MINUTES = 15L
         const val REPEAT_INTERVAL_FCM_HEALTHY_MINUTES = 60L
         const val L0_BURST_TSNET_TIMEOUT_MS = 10_000L
@@ -48,6 +54,79 @@ class NotificationWatchdogWorker(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         @Volatile
         private var lastScheduledIntervalMinutes: Long = 0L
+
+        internal enum class WatchdogExecutionOutcome {
+            SKIPPED_FGS_ALREADY_RUNNING,
+            STARTED_FGS,
+            DEGRADED_FGS_START_FAILED_BURST_OK,
+            DEGRADED_FGS_START_FAILED_BURST_FAILED,
+            L0_BURST_OK,
+            L0_BURST_FAILED,
+        }
+
+        /**
+         * Pure JVM-testable decision coordinator for [NotificationWatchdogWorker.doWork]:
+         * if reviving [NotificationSyncService] in background fails (e.g. Android 12+
+         * `ForegroundServiceStartNotAllowedException`), immediately degrades power tier and
+         * falls back to one-shot L0 burst reconciliation instead of skipping reconciliation.
+         */
+        internal fun executeWatchdogDecision(
+            shouldKeepFgs: Boolean,
+            isServiceRunning: Boolean,
+            ensureNetworkReady: () -> Unit,
+            startFgs: () -> Boolean,
+            onFgsStartFailed: () -> Unit,
+            runL0BurstReconcile: () -> Boolean,
+        ): WatchdogExecutionOutcome {
+            if (isServiceRunning) {
+                return WatchdogExecutionOutcome.SKIPPED_FGS_ALREADY_RUNNING
+            }
+            if (shouldKeepFgs) {
+                runCatching { ensureNetworkReady() }
+                val started = runCatching { startFgs() }.getOrDefault(false)
+                if (started) {
+                    return WatchdogExecutionOutcome.STARTED_FGS
+                }
+                runCatching { onFgsStartFailed() }
+                val reconciled = runCatching { runL0BurstReconcile() }.getOrDefault(false)
+                return if (reconciled) {
+                    WatchdogExecutionOutcome.DEGRADED_FGS_START_FAILED_BURST_OK
+                } else {
+                    WatchdogExecutionOutcome.DEGRADED_FGS_START_FAILED_BURST_FAILED
+                }
+            }
+            val reconciled = runCatching { runL0BurstReconcile() }.getOrDefault(false)
+            return if (reconciled) {
+                WatchdogExecutionOutcome.L0_BURST_OK
+            } else {
+                WatchdogExecutionOutcome.L0_BURST_FAILED
+            }
+        }
+
+        /**
+         * Enqueues a deduplicated one-shot WorkManager compensation job when an inline FCM
+         * wakeup burst fails (e.g. transient network drop or Doze socket reset).
+         */
+        fun enqueueImmediateBurstReconcile(context: Context) {
+            runCatching {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+                val input = Data.Builder()
+                    .putBoolean(KEY_FORCE_BURST, true)
+                    .build()
+                val request = OneTimeWorkRequestBuilder<NotificationWatchdogWorker>()
+                    .setConstraints(constraints)
+                    .setInputData(input)
+                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    .build()
+                WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                    UNIQUE_FCM_COMPENSATION_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    request,
+                )
+            }
+        }
 
         /**
          * Returns the WorkManager periodic interval in minutes:
@@ -245,21 +324,23 @@ class NotificationWatchdogWorker(
             return Result.success()
         }
 
-        val shouldKeepFgs = app.powerModeController.shouldKeepForegroundServiceInBackground()
-        if (shouldKeepFgs) {
-            // L1 / Realtime mode: revive Foreground Service if OEM killed it while backgrounded
-            if (!NotificationSyncService.isRunning()) {
-                runCatching { app.ensureNetworkReadyPreferringLan() }
-                runCatching { NotificationSyncService.start(applicationContext) }
-            }
+        if (inputData.getBoolean(KEY_FORCE_BURST, false)) {
+            val ok = runL0BurstReconcileNow(applicationContext)
+            NotificationDiagnostics.recordFcmWake(
+                outcome = if (ok) "compensation_ok" else "compensation_failed",
+            )
             return Result.success()
         }
 
-        // L0 Deep-Sleep mode: perform one-shot Burst Short-Poll (LAN bypass or 10s temp tsnet)
-        // and immediately hibernate tsnet without starting Foreground Service.
-        if (!NotificationSyncService.isRunning()) {
-            runL0BurstReconcileNow(applicationContext)
-        }
+        val shouldKeepFgs = app.powerModeController.shouldKeepForegroundServiceInBackground()
+        executeWatchdogDecision(
+            shouldKeepFgs = shouldKeepFgs,
+            isServiceRunning = NotificationSyncService.isRunning(),
+            ensureNetworkReady = { app.ensureNetworkReadyPreferringLan() },
+            startFgs = { NotificationSyncService.start(applicationContext) },
+            onFgsStartFailed = { app.powerModeController.onForegroundServiceUnavailable() },
+            runL0BurstReconcile = { runL0BurstReconcileNow(applicationContext) },
+        )
         return Result.success()
     }
 }
@@ -346,7 +427,7 @@ private fun reconcileNodeBurst(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 stateMachine.onTextFrame(text)
-                if (stateMachine.baselineCompleted) {
+                if (stateMachine.fullReconcileCompleted) {
                     NotificationDiagnostics.markSynced()
                     reconciled.set(true)
                     doneLatch.countDown()
@@ -365,6 +446,10 @@ private fun reconcileNodeBurst(
     wsRef.set(ws)
     try {
         doneLatch.await(8_000L, TimeUnit.MILLISECONDS)
+        if (!reconciled.get() && stateMachine.baselineCompleted) {
+            NotificationDiagnostics.markSynced()
+            reconciled.set(true)
+        }
     } finally {
         runCatching { ws.close(1000, "l0_burst_done") }
     }

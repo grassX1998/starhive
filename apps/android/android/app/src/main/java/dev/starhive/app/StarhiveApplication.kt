@@ -29,6 +29,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class StarhiveApplication : Application() {
     companion object {
+        internal const val L0_HIBERNATE_CLOSE_FLUSH_MS = 250L
+
         fun from(context: Context): StarhiveApplication {
             return context.applicationContext as StarhiveApplication
         }
@@ -65,6 +67,7 @@ class StarhiveApplication : Application() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var powerReceiver: BroadcastReceiver? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingL0HibernateTask: Runnable? = null
     private val networkChangeFilter = NetworkChangeFilter()
     private val foregroundActivities = AtomicInteger(0)
     private val lastNetworkChangeElapsedMs = AtomicLong(0L)
@@ -96,12 +99,14 @@ class StarhiveApplication : Application() {
             isLanBypassActiveProvider = { tsnetController.isLanBypassActive() },
             hasHealthyWakeupChannelProvider = { fcmPushRegistrar.isHealthyRegistered() },
             onEnterL2 = {
+                cancelPendingL0Hibernate()
                 if (vault.isPaired()) {
                     ensureNetworkReadyPreferringLan()
                     ensureForegroundSyncServiceInL2()
                 }
             },
             onEnterL1 = {
+                cancelPendingL0Hibernate()
                 if (vault.isPaired() && dedupeStore.getSettings().backgroundSyncEnabled) {
                     ensureNetworkReadyPreferringLan()
                     when (
@@ -121,11 +126,17 @@ class StarhiveApplication : Application() {
                 }
             },
             onEnterL0 = {
-                tsnetController.hibernate()
+                // Stop FGS first so its upstream WS can flush a clean Close frame before tsnet hibernates.
                 NotificationSyncService.stop(applicationContext)
+                scheduleL0TsnetHibernate()
             },
         )
         registerPowerReceiver()
+        addNetworkAvailableListener {
+            if (vault.isPaired() && (!fcmPushRegistrar.isHealthyRegistered() || fcmPushRegistrar.isRenewalDue())) {
+                fcmPushRegistrar.syncRegistrationAsync(this)
+            }
+        }
         registerNetworkRoamingCallback()
         if (vault.isPaired()) {
             ensureNetworkReadyPreferringLan()
@@ -133,12 +144,40 @@ class StarhiveApplication : Application() {
         }
     }
 
+    private fun cancelPendingL0Hibernate() {
+        val task = pendingL0HibernateTask
+        pendingL0HibernateTask = null
+        if (task != null) {
+            mainHandler.removeCallbacks(task)
+        }
+    }
+
+    private fun scheduleL0TsnetHibernate() {
+        cancelPendingL0Hibernate()
+        val task = Runnable {
+            pendingL0HibernateTask = null
+            if (!isAppInForeground() && powerModeController.getTier() == PowerTier.L0_DEEP_SLEEP) {
+                tsnetController.hibernate()
+            }
+        }
+        pendingL0HibernateTask = task
+        mainHandler.postDelayed(task, L0_HIBERNATE_CLOSE_FLUSH_MS)
+    }
+
     fun ensureNetworkReadyPreferringLan() {
         if (!vault.isPaired()) return
         tsnetController.ensureStartedPreferringLanAsync(
             nodesProvider = { vault.listOnlineWebNodes() },
             isCellularNetwork = isCellularNetworkActive(),
-            onReady = { prewarmUpstreamSessionAsync() },
+            onReady = {
+                prewarmUpstreamSessionAsync()
+                if (::fcmPushRegistrar.isInitialized &&
+                    vault.isPaired() &&
+                    (!fcmPushRegistrar.isHealthyRegistered() || fcmPushRegistrar.isRenewalDue())
+                ) {
+                    fcmPushRegistrar.syncRegistrationAsync(this)
+                }
+            },
         )
     }
 
@@ -250,7 +289,10 @@ class StarhiveApplication : Application() {
             powerModeController.onForeground()
             ensureForegroundSyncServiceInL2()
         }
-        if (::fcmPushRegistrar.isInitialized && vault.isPaired() && !fcmPushRegistrar.isHealthyRegistered()) {
+        if (::fcmPushRegistrar.isInitialized &&
+            vault.isPaired() &&
+            (!fcmPushRegistrar.isHealthyRegistered() || fcmPushRegistrar.isRenewalDue())
+        ) {
             fcmPushRegistrar.syncRegistrationAsync(this)
         }
     }
