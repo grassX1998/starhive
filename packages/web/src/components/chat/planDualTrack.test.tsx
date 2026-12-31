@@ -549,6 +549,85 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     expect(onApproveStartMission).toHaveBeenCalledTimes(1)
   })
 
+  it('folds workspace_promotion_req / res / promoted in chatStore and renders inline WorkspacePromotionCard in MessageList', async () => {
+    const reqEvents: ChatStreamEvent[] = [
+      {
+        type: 'workspace_promotion_req',
+        requestId: 'prom_inline1',
+        targetMode: 'worktree',
+        reason: '方案定稿，申请创建隔离 Worktree',
+        baseRef: 'master',
+        branch: 'fix/inline-card',
+        requestedAt: NOW,
+      },
+    ]
+    const pendingItems = foldChatStreamEvents(reqEvents)
+    expect(pendingItems).toHaveLength(1)
+    expect(pendingItems[0]?.kind).toBe('workspace_promotion_req')
+
+    const onApprove = vi.fn(async () => ({ ok: true }))
+    const onRespond = vi.fn(async () => true)
+    render(
+      <MessageList
+        items={pendingItems}
+        engine="agy"
+        onOpenDiff={vi.fn()}
+        promotionActions={{ onApprove, onRespond }}
+      />,
+    )
+    const card = screen.getByTestId('workspace-promotion-req-card-prom_inline1')
+    expect(card).toHaveAttribute('data-promotion-status', 'pending')
+    expect(card).toHaveTextContent('fix/inline-card')
+    fireEvent.click(screen.getByTestId('inline-promotion-approve-btn-prom_inline1'))
+    await waitFor(() =>
+      expect(onApprove).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestId: 'prom_inline1',
+          targetMode: 'worktree',
+          branch: 'fix/inline-card',
+        }),
+        undefined,
+      ),
+    )
+
+    cleanup()
+    const rejectedItems = foldChatStreamEvents([
+      ...reqEvents,
+      {
+        type: 'workspace_promotion_res',
+        requestId: 'prom_inline1',
+        action: 'reject',
+        note: '先补充测试清单',
+        by: 'user',
+        respondedAt: NOW,
+      },
+    ])
+    expect(rejectedItems[0]).toMatchObject({
+      kind: 'workspace_promotion_req',
+      status: 'rejected',
+      responseNote: '先补充测试清单',
+    })
+
+    const promotedItems = foldChatStreamEvents([
+      ...reqEvents,
+      {
+        type: 'workspace_promoted',
+        requestId: 'prom_inline1',
+        fromMode: 'inplace',
+        toMode: 'worktree',
+        previousIntent: 'plan',
+        taskIntent: 'execute',
+        cwd: '/tmp/wt',
+        branch: 'fix/inline-card',
+        baseBranch: 'master',
+        deliveryMode: 'pr',
+        promotedAt: NOW,
+      },
+    ])
+    expect(promotedItems[0]).toMatchObject({ kind: 'workspace_promotion_req', status: 'promoted' })
+    expect(promotedItems[1]?.kind).toBe('workspace_promoted')
+  })
+
   it('live-refreshes managed Mission capsule via useMissionLiveRefresh, deduplicates PlanCard planning button, and degrades archived Mission to read-only summary', async () => {
     const subscribers = new Set<(event: unknown) => void>()
     let phase: 'planning' | 'running' = 'planning'

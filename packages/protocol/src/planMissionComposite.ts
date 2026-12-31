@@ -19,7 +19,7 @@ export interface PlanMissionFoldableTask {
   runningSubagents?: number | undefined
   runningBgTasks?: number | undefined
   pendingApprovals?: number | undefined
-  blockedKind?: 'question' | 'approval' | undefined
+  blockedKind?: 'question' | 'approval' | 'promotion' | undefined
   blockedSummary?: string | undefined
   managedMissionId?: string | undefined
   ownerPlanChatId?: string | undefined
@@ -122,7 +122,7 @@ export interface FoldedPlanMissionItem<T extends PlanMissionFoldableTask> {
   /** 聚合阻塞态（Plan / Mission / 任意阶段子任务存在 `blockedKind`）。 */
   isBlocked: boolean
   /** 首个阻塞类型（优先级：Plan > Mission > 阶段子任务）。 */
-  blockedKind?: 'question' | 'approval'
+  blockedKind?: 'question' | 'approval' | 'promotion'
   /** 首个阻塞摘要（优先级：Plan > Mission > 阶段子任务）。 */
   blockedSummary?: string
   /** 首个阻塞任务引用（优先级：Plan > Mission > 阶段子任务）。 */

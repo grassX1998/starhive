@@ -80,6 +80,7 @@ class AgentHostRuntime {
   private socket: Socket | null = null
   private writeChain: Promise<void> = Promise.resolve()
   private opChain: Promise<void> = Promise.resolve()
+  private pendingRecoveryEntries: LoggedChatEvent[] = []
   private readonly cancelledOpIds = new Set<string>()
   private closed = false
   private hardStopped = false
@@ -101,7 +102,7 @@ class AgentHostRuntime {
       getAdapter: () => this.adapter,
       getUnavailableReason,
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
-      record: event => this.record(event),
+      record: event => this.recordVoid(event),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
       resolveSafeReadAutoApprove: projectPath =>
         resolveSafeReadAutoApproveForRoot(options.root, projectPath),
@@ -117,7 +118,7 @@ class AgentHostRuntime {
       getRuntime: () => this.runtime,
       touchMeta: () => this.touchMeta(),
       persistMetaInBarrier: opts => this.persistMetaInBarrier(opts),
-      record: event => this.record(event),
+      record: event => this.recordVoid(event),
       runInWriteBarrier: action => this.runInWriteBarrier(action),
       maybeCompact: () => this.maybeCompact(),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
@@ -141,7 +142,7 @@ class AgentHostRuntime {
       getAdapter: () => this.adapter,
       getUnavailableReason,
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
-      record: event => this.record(event),
+      record: event => this.recordVoid(event),
     })
 
     this.sessionOps = new HostSessionOps({
@@ -154,7 +155,7 @@ class AgentHostRuntime {
       getUnavailableReason,
       touchMeta: () => this.touchMeta(),
       persistMetaInBarrier: opts => this.persistMetaInBarrier(opts),
-      record: event => this.record(event),
+      record: event => this.recordVoid(event),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
     })
   }
@@ -203,7 +204,7 @@ class AgentHostRuntime {
     )
 
     // 仅在持有 host.lock 后才允许执行尾部坏行原子修复并加载权威状态。
-    const loaded = await loadChatState(this.options.root, meta, { repair: true })
+    const loaded = await loadChatState(this.options.root, meta, { repair: true, logger: this.logger })
     this.state = loaded.state
     this.lastSeq = loaded.state.lastSeq
     const loadedAnchors = await readChatAnchors(this.options.root, meta.chatId)
@@ -223,7 +224,8 @@ class AgentHostRuntime {
     if (recovery.entries.length > 0) {
       await appendChatEvents(this.options.root, meta.chatId, recovery.entries)
       for (const entry of recovery.entries) this.applyEvent(entry.seq, entry.event)
-      this.publishMany(recovery.entries)
+      // 延迟至与 broker 建立连接并收到 welcome 后再发布，避免 connectOnce 前静默丢包。
+      this.pendingRecoveryEntries = [...recovery.entries]
     }
 
     meta.pendingNativeConfirms = recovery.pendingNativeConfirms
@@ -288,27 +290,30 @@ class AgentHostRuntime {
     }
   }
 
-  private record(event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)): Promise<void> {
+  private recordVoid(event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)): Promise<void> {
+    return this.record(event).then(() => undefined)
+  }
+
+  private record(event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)): Promise<number> {
     return this.runInWriteBarrier(async () => {
-      if (this.state === null || this.meta === null) return
+      if (this.state === null || this.meta === null) return this.lastSeq
       const seq = this.lastSeq + 1
       const resolved = typeof event === 'function' ? event(seq) : event
       await appendChatEvent(this.options.root, this.options.chatId, seq, resolved)
       this.applyEvent(seq, resolved)
       if (resolved.type === 'message' && resolved.message.role === 'user') this.lastStartFailure = null
       if (
-        resolved.type === 'turn_state' ||
-        resolved.type === 'message' ||
-        resolved.type === 'mode_changed' ||
-        resolved.type === 'approval_req' ||
-        resolved.type === 'approval_res' ||
-        resolved.type === 'question_req' ||
-        resolved.type === 'question_res'
+        resolved.type === 'turn_state' || resolved.type === 'message' || resolved.type === 'mode_changed' ||
+        resolved.type === 'approval_req' || resolved.type === 'approval_res' ||
+        resolved.type === 'question_req' || resolved.type === 'question_res' ||
+        resolved.type === 'workspace_promotion_req' || resolved.type === 'workspace_promotion_res' ||
+        resolved.type === 'workspace_promoted'
       ) {
         this.touchMeta()
         await this.persistMeta()
       }
       this.publish({ t: 'event', seq, event: resolved })
+      return seq
     })
   }
 
@@ -392,6 +397,12 @@ class AgentHostRuntime {
       if (value.hostProto !== HOST_PROTO) {
         this.logger.warn(`broker hostProto ${String(value.hostProto)} is incompatible`)
         this.socket?.destroy()
+        return
+      }
+      if (this.pendingRecoveryEntries.length > 0) {
+        const pending = this.pendingRecoveryEntries
+        this.pendingRecoveryEntries = []
+        this.publishMany(pending)
       }
       return
     }
@@ -536,16 +547,7 @@ class AgentHostRuntime {
   }
 
   private async handleEngineExit(code: number | null, error?: unknown): Promise<void> {
-    await executeHostEngineExit(
-      {
-        getState: () => this.state,
-        takeAdapter: () => this.takeActiveAdapter(),
-        interactions: this.interactions,
-        record: event => this.record(event),
-      },
-      code,
-      error,
-    )
+    await executeHostEngineExit({ getState: () => this.state, takeAdapter: () => this.takeActiveAdapter(), interactions: this.interactions, record: event => this.recordVoid(event) }, code, error)
   }
 
   private takeActiveAdapter(): EngineAdapter | null {
@@ -571,6 +573,7 @@ class AgentHostRuntime {
         getLastSeq: () => this.lastSeq,
         ensureAdapterReady: allowRestart => this.ensureAdapterReady(allowRestart),
         runInWriteBarrier: action => this.runInWriteBarrier(action),
+        recordEvent: event => this.record(event),
         summary: hostAlive => this.summary(hostAlive),
         opClose: () => this.opClose(),
         endSocket: () => this.socket?.end(),
@@ -587,18 +590,13 @@ class AgentHostRuntime {
 
   private async opClose(): Promise<void> {
     await executeHostClose({
-      getMeta: () => this.meta,
-      getState: () => this.state,
-      isClosed: () => this.closed,
+      getMeta: () => this.meta, getState: () => this.state, isClosed: () => this.closed,
       setClosed: closed => { this.closed = closed },
       abortAdapterStart: () => { this.adapterAbort?.abort(); this.adapterAbort = null },
       closePlanWatcher: () => { this.planWatcher?.close(); this.planWatcher = null },
-      takeAdapter: () => this.takeActiveAdapter(),
-      interactions: this.interactions,
-      record: event => this.record(event),
-      persistMetaInBarrier: () => this.persistMetaInBarrier(),
-      nowIso,
-      onClosed: this.options.onClosed,
+      takeAdapter: () => this.takeActiveAdapter(), interactions: this.interactions,
+      record: event => this.recordVoid(event), persistMetaInBarrier: () => this.persistMetaInBarrier(),
+      nowIso, onClosed: this.options.onClosed,
     })
   }
 

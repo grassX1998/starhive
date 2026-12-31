@@ -17,6 +17,7 @@ import {
   chatToolCallEventSchema,
   chatTurnStateSchema,
   chatUsageSnapshotSchema,
+  chatWorkspacePromotionRequestEventSchema,
   defaultChatModeFor,
   deriveTaskDeliveryMode,
   isChatModeFor,
@@ -36,6 +37,7 @@ import {
   type ChatMeta,
   type ChatQuestionRequestEvent,
   type ChatSnapshotEvent,
+  type ChatWorkspacePromotionRequestLogEvent,
 } from './paths.js'
 import { countRunningTasks, reconstructChat, type ReconstructedChat } from './state-reducer.js'
 
@@ -115,6 +117,19 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     }
   }
 
+  const promotions: ChatWorkspacePromotionRequestLogEvent[] = []
+  if (Array.isArray(record.promotions)) {
+    for (const item of record.promotions) {
+      const parsed = chatWorkspacePromotionRequestEventSchema.safeParse(item)
+      if (parsed.success) {
+        if (promotions.length < MAX_PENDING_APPROVALS) promotions.push(parsed.data)
+        else filtered = true
+      } else {
+        filtered = true
+      }
+    }
+  }
+
   const turnState = chatTurnStateSchema.safeParse(record.turnState)
   const mode = chatModeSchema.safeParse(record.mode)
   const snapshot: ChatSnapshotEvent = {
@@ -127,6 +142,7 @@ function parseSnapshotLoose(value: unknown): ChatSnapshotEvent | null {
     truncated: typeof record.truncated === 'boolean' ? record.truncated || filtered : filtered,
   }
   if (questions.length > 0) snapshot.questions = questions
+  if (promotions.length > 0) snapshot.promotions = promotions
   const draft = parseDraftLoose(record.draft)
   if (draft !== undefined) snapshot.draft = draft
   const todo = chatTodoSnapshotSchema.safeParse(record.todo)
@@ -295,6 +311,7 @@ export function buildChatSnapshot(
     ...(state.revert !== undefined ? { revert: state.revert } : {}),
     ...(state.plan !== undefined ? { plan: state.plan } : {}),
     ...(state.questions.size > 0 ? { questions: [...state.questions.values()] } : {}),
+    ...(state.promotions.size > 0 ? { promotions: [...state.promotions.values()] } : {}),
     ...(runningTools.length > 0 ? { runningTools } : {}),
   })
   if (!result.ok) throw new Error(`build chat snapshot failed: ${result.error.message}`)

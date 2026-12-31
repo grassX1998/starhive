@@ -2,6 +2,7 @@ import { connect, type Socket } from 'node:net'
 
 import {
   HOST_PROTO,
+  chatStreamEventSchema,
   isSubagentToolCall,
   type ChatStreamEvent,
   type ChatSummary,
@@ -18,6 +19,7 @@ import type { ChatMeta, ReconstructedChat } from '../log.js'
 import { isNamedPipePath, readChatPipeEndpointFile } from '../socket-path.js'
 import {
   decodeHostLines,
+  isRecord,
   type ChatHostOp,
   type HostToBrokerMessage,
 } from '../wire.js'
@@ -134,6 +136,7 @@ export interface HostOpDispatchContext {
   getLastSeq: () => number
   ensureAdapterReady: (allowRestart: boolean) => Promise<void>
   runInWriteBarrier: <T>(action: () => Promise<T>) => Promise<T>
+  recordEvent?: (event: ChatStreamEvent) => Promise<number>
   summary: (hostAlive: boolean) => ChatSummary
   opClose: () => Promise<void>
   endSocket: () => void
@@ -142,7 +145,7 @@ export interface HostOpDispatchContext {
   isCancelled?: () => boolean
 }
 
-const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close', 'approvalBatch'])
+const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close', 'approvalBatch', 'appendEvent'])
 
 /** 判断操作是否应绕过 opChain 排队与 adapterReady 等待（只读查询与关闭操作）。 */
 export function isImmediateHostOp(op: ChatHostOp): boolean {
@@ -252,6 +255,19 @@ export async function dispatchHostOp(
       case 'stopTask':
         ctx.respond(id, await ctx.sendAndControl.opStopTask(body))
         return
+      case 'appendEvent': {
+        if (ctx.recordEvent === undefined) {
+          throw new ChatOpError('INTERNAL', 'chat host does not support appendEvent')
+        }
+        const rawEvent = isRecord(body) ? body.event : undefined
+        const parsed = chatStreamEventSchema.safeParse(rawEvent)
+        if (!parsed.success) {
+          throw new ChatOpError('BAD_REQUEST', 'invalid appendEvent body')
+        }
+        const seq = await ctx.recordEvent(parsed.data)
+        ctx.respond(id, { seq })
+        return
+      }
       case 'close':
         await ctx.opClose()
         ctx.respond(id, {})
@@ -348,6 +364,16 @@ export async function executeHostClose(ctx: HostCloseContext): Promise<void> {
       status: 'expired',
       by: 'host',
       summary: '对话已关闭',
+    })
+  }
+  for (const requestId of [...(state?.promotions.keys() ?? [])]) {
+    await ctx.record({
+      type: 'workspace_promotion_res',
+      requestId,
+      action: 'dismiss',
+      by: 'host',
+      note: '对话已关闭',
+      respondedAt: ctx.nowIso(),
     })
   }
   for (const tool of [...(state?.runningTools.values() ?? [])]) {

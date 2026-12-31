@@ -47,6 +47,7 @@ export const CHAT_SNAPSHOT_MAX_MESSAGES = 200
 export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approval_req' }>
 export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
 export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'question_req' }>
+export type ChatWorkspacePromotionRequestLogEvent = Extract<ChatStreamEvent, { type: 'workspace_promotion_req' }>
 
 /** 子任务完成/合入时的控制面 Bot 唤醒策略。 */
 export type TaskNotifyPolicy = 'terminal' | 'every_turn' | 'silent'

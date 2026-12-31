@@ -9,6 +9,7 @@ import type { ChatItem } from '../../state/chatStore'
 import { Button, EmptyState, Notice, Spinner } from '../../ui'
 import { MessageList } from '../chat/MessageList'
 import type { BlobLoader } from '../chat/ToolBlobOutput'
+import type { InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 import styles from './UnifiedChatSurface.module.css'
 
 export interface StandardChatTimelineProps {
@@ -25,6 +26,7 @@ export interface StandardChatTimelineProps {
   onOpenFile?: (path: string, line?: number) => void
   onOpenChildSession?: (childRef: string, title: string) => void
   focusTarget?: { toolId: string; seq: number }
+  promotionActions?: InlinePromotionActions
   /** ScrollPane 粘底键与初始粘底策略。 */
   scrollKey: string
   initialPinned?: boolean
@@ -78,6 +80,7 @@ export function StandardChatTimeline({
   onOpenFile,
   onOpenChildSession,
   focusTarget,
+  promotionActions,
   scrollKey,
   initialPinned = true,
   ariaLabel = '会话记录',
@@ -188,6 +191,7 @@ export function StandardChatTimeline({
         {...(onOpenFile === undefined ? {} : { onOpenFile })}
         {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
         {...(focusTarget === undefined ? {} : { focusTarget })}
+        {...(promotionActions === undefined ? {} : { promotionActions })}
       />
       {showLiveFoot ? (
         <div className="cthinking ed-child-live-foot" role="status">

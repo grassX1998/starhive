@@ -7,6 +7,7 @@ import {
   type ChatStreamEvent,
 } from '@starhive/protocol'
 
+import type { Logger } from '../../log.js'
 import { chatPaths, ensureChatDir, type LoggedChatEvent } from './paths.js'
 import { compactLoggedEventsForLazy } from './lazy-compact.js'
 
@@ -17,6 +18,8 @@ export interface ChatLogReadResult {
   /** 未来格式事件（schema 校验失败）的 seq；保留在文件里，但不应用到状态。 */
   unknownSeqs: number[]
   unknownCount: number
+  /** 检测到的非单调递增（重复或倒退）seq 列表（用于诊断双写撞号异常）。 */
+  nonMonotonicSeqs?: number[]
 }
 
 type ParsedLogLine =
@@ -331,6 +334,8 @@ export interface ReadChatLogOptions {
   repair?: boolean
   /** `repair` 的兼容别名（与 `repair` 等价）。 */
   repairTail?: boolean
+  /** 可选结构化告警日志器（检测到非递增/撞号 seq 时输出告警）。 */
+  logger?: Logger
 }
 
 /**
@@ -356,6 +361,7 @@ export async function readChatLog(
   }
   const events: LoggedChatEvent[] = []
   const unknownSeqs: number[] = []
+  const nonMonotonicSeqs: number[] = []
   const keptLines: string[] = []
   const lines = buffer.toString('utf8').split('\n')
   let previousSeq = 0
@@ -366,6 +372,19 @@ export async function readChatLog(
     const parsed = parseLoggedLine(line)
     const seq = parsed.kind === 'bad' ? null : parsed.kind === 'event' ? parsed.entry.seq : parsed.seq
     if (seq === null || seq <= previousSeq) {
+      if (seq !== null && seq <= previousSeq) {
+        nonMonotonicSeqs.push(seq)
+        options.logger?.warn(
+          JSON.stringify({
+            event: 'chat_log_non_monotonic_seq',
+            chatId,
+            lineNumber: index + 1,
+            seq,
+            previousSeq,
+            eventType: parsed.kind === 'event' ? parsed.entry.event.type : parsed.kind,
+          }),
+        )
+      }
       lastBad = index
       continue
     }
@@ -410,6 +429,7 @@ export async function readChatLog(
     truncated,
     unknownSeqs,
     unknownCount: unknownSeqs.length,
+    ...(nonMonotonicSeqs.length > 0 ? { nonMonotonicSeqs } : {}),
   }
 }
 

@@ -312,10 +312,10 @@ export function collectTaskPendingDecisions(
   state: ReconstructedChat | null,
 ): {
   taskDecisions: HostAgentPendingDecision[]
-  blockedKind?: 'question' | 'approval'
+  blockedKind?: 'question' | 'approval' | 'promotion'
   blockedSummary?: string
 } {
-  let blockedKind: 'question' | 'approval' | undefined
+  let blockedKind: 'question' | 'approval' | 'promotion' | undefined
   let blockedSummary: string | undefined
   const taskDecisions: HostAgentPendingDecision[] = []
   if (state === null) return { taskDecisions }
@@ -380,6 +380,41 @@ export function collectTaskPendingDecisions(
         ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
         : {}),
       createdAt: meta.updatedAt,
+    })
+  }
+  for (const [reqId, prom] of state.promotions ?? []) {
+    const modeLabel =
+      prom.targetMode === 'worktree'
+        ? '隔离 Worktree'
+        : prom.targetMode === 'copy'
+          ? '副本工作区'
+          : '原地可写'
+    const summary = `申请晋升至${modeLabel}：${prom.reason}`
+    if (blockedKind === undefined) {
+      blockedKind = 'promotion'
+      blockedSummary = summary.slice(0, 500)
+    }
+    taskDecisions.push({
+      chatId: meta.chatId,
+      taskTitle: safeSliceChars(meta.title ?? meta.chatId, 200),
+      projectPath: proj,
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      kind: 'promotion',
+      requestId: reqId,
+      summary: summary.slice(0, 2000),
+      promotionTargetMode: prom.targetMode,
+      ...(prom.baseRef !== undefined ? { promotionBaseRef: prom.baseRef } : {}),
+      ...(prom.branch !== undefined ? { promotionBranch: prom.branch } : {}),
+      ...(prom.suggestedMessage !== undefined
+        ? { promotionSuggestedMessage: prom.suggestedMessage }
+        : {}),
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
+      createdAt: prom.requestedAt,
     })
   }
   return {

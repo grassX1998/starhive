@@ -151,12 +151,20 @@ export function applySnapshotEvent(
     nextItemId += 1
   }
 
-  // v3 快照携带 todo/usage/model/queue/questions/revert/plan/runningTools；v2 快照没有这些字段，按全量状态清空。
+  // v3 快照携带 todo/usage/model/queue/questions/promotions/revert/plan/runningTools；v2 快照没有这些字段，按全量状态清空。
   const v3 = event as typeof event &
     Partial<
       Pick<
         ChatSnapshotEventV3,
-        'todo' | 'usage' | 'model' | 'questions' | 'queue' | 'revert' | 'plan' | 'runningTools'
+        | 'todo'
+        | 'usage'
+        | 'model'
+        | 'questions'
+        | 'promotions'
+        | 'queue'
+        | 'revert'
+        | 'plan'
+        | 'runningTools'
       >
     >
   const nowMs = Date.now()
@@ -190,6 +198,21 @@ export function applySnapshotEvent(
     items.push({ ...item, id: `answered-${nextItemId}` })
     nextItemId += 1
   }
+  for (const promo of v3.promotions ?? []) {
+    items.push({
+      kind: 'workspace_promotion_req',
+      id: `ws-promo-req-${nextItemId}`,
+      requestId: promo.requestId,
+      targetMode: promo.targetMode,
+      reason: promo.reason,
+      ...(promo.baseRef === undefined ? {} : { baseRef: promo.baseRef }),
+      ...(promo.branch === undefined ? {} : { branch: promo.branch }),
+      ...(promo.suggestedMessage === undefined ? {} : { suggestedMessage: promo.suggestedMessage }),
+      requestedAt: promo.requestedAt,
+      status: 'pending',
+    })
+    nextItemId += 1
+  }
   // 尾部渐进回放边界快照：baseSeq > 0、messages 为空且未截断，说明更早历史留在磁盘日志里，
   // 可经 chat.history(beforeSeq = baseSeq + 1) 向上按页补拉。
   const historyBeforeSeq =
@@ -211,6 +234,7 @@ export function applySnapshotEvent(
     model: v3.model,
     queue: v3.queue?.items,
     questions: v3.questions?.map(request => ({ request, status: 'pending' })),
+    promotions: v3.promotions,
     revert: v3.revert,
     plan: v3.plan,
     historyBeforeSeq,

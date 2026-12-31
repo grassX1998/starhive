@@ -49,6 +49,7 @@ import {
 import type { DelegationTaskTarget } from './DelegationToolCard'
 import type { FileAttachmentCardTarget } from './FileAttachmentCard'
 import { MessageList } from './MessageList'
+import type { InlinePromotionActions } from '../hostAgent/promotionDecisionActions'
 import type { PlanDecision } from './PlanCard'
 import type { ProposalDecision } from './ProposalCard'
 import type { BlobLoader } from './ToolBlobOutput'
@@ -108,6 +109,7 @@ export interface ChatViewProps {
   onDecideProposal?: (requestId: string, decision: ProposalDecision) => void
   /** chat.v3 第三批：计划审阅。 */
   onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  promotionActions?: InlinePromotionActions
   /** chat.v3 第三批：用户消息锚点操作（fork / rewindFiles / forkAndRewind / revert）。 */
   onUserAction?: (item: ChatUserItem, action: ChatMessageAction) => void
   /** chat.v3 第三批：撤销 OpenCode 暂存回退。 */
@@ -426,7 +428,9 @@ export function ChatView(props: ChatViewProps): ReactNode {
                 loadImage={props.loadImage} imageCacheScope={state.deviceId}
                 {...(props.onDownloadAttachment !== undefined ? { onDownloadAttachment: props.onDownloadAttachment } : {})}
                 {...(listV3 && props.loadBlob !== undefined ? { loadBlob: props.loadBlob } : {})}
-                {...(focusTarget === undefined ? {} : { focusTarget })} v3={listV3} features={listFeatures} />
+                {...(focusTarget === undefined ? {} : { focusTarget })}
+                {...(!inChildView && props.promotionActions !== undefined ? { promotionActions: props.promotionActions } : {})}
+                v3={listV3} features={listFeatures} />
             </>
           )}
           {unsupportedPlan ? (

@@ -30,7 +30,10 @@ export interface TrackedRemoteTask {
   reportedDecisionKeys?: string[]
 }
 
-export function decisionKey(kind: 'question' | 'approval', requestId: string): string {
+export function decisionKey(
+  kind: 'question' | 'approval' | 'promotion',
+  requestId: string,
+): string {
   return `${kind}:${requestId}`
 }
 
@@ -279,15 +282,42 @@ export function translateRemoteChatControlEvent(
   at: string,
 ): { event?: HostControlEvent; shouldSave: boolean; invalidateOwnerBoard?: boolean } {
   const ev = body.event
-  if (ev.type === 'question_res' || ev.type === 'approval_res') {
-    const key = decisionKey(ev.type === 'approval_res' ? 'approval' : 'question', ev.requestId)
+  if (
+    ev.type === 'question_res' ||
+    ev.type === 'approval_res' ||
+    ev.type === 'workspace_promotion_res'
+  ) {
+    const kind =
+      ev.type === 'approval_res'
+        ? 'approval'
+        : ev.type === 'workspace_promotion_res'
+          ? 'promotion'
+          : 'question'
+    const key = decisionKey(kind, ev.requestId)
     if (clearDecisionReported(entry, key)) {
       entry.updatedAt = at
-      return { shouldSave: true }
+      return { shouldSave: true, invalidateOwnerBoard: entry.relation === 'owner' }
     }
-    return { shouldSave: false }
+    return { shouldSave: false, invalidateOwnerBoard: entry.relation === 'owner' }
   }
-  if (ev.type !== 'turn_state' && ev.type !== 'error' && ev.type !== 'question_req' && ev.type !== 'approval_req') {
+  if (ev.type === 'workspace_promoted') {
+    const prev = entry.reportedDecisionKeys ?? []
+    const next = prev.filter(k => !k.startsWith('promotion:'))
+    const changed = next.length !== prev.length
+    if (changed) {
+      if (next.length === 0) delete entry.reportedDecisionKeys
+      else entry.reportedDecisionKeys = next
+      entry.updatedAt = at
+    }
+    return { shouldSave: changed, invalidateOwnerBoard: entry.relation === 'owner' }
+  }
+  if (
+    ev.type !== 'turn_state' &&
+    ev.type !== 'error' &&
+    ev.type !== 'question_req' &&
+    ev.type !== 'approval_req' &&
+    ev.type !== 'workspace_promotion_req'
+  ) {
     return { shouldSave: false }
   }
   if (ev.type === 'turn_state' && ev.state !== 'idle' && ev.state !== 'interrupted') {
@@ -340,6 +370,22 @@ export function translateRemoteChatControlEvent(
       },
     }
   }
+  if (ev.type === 'workspace_promotion_req') {
+    if (!markDecisionReported(entry, decisionKey('promotion', ev.requestId))) {
+      return { shouldSave: false }
+    }
+    return {
+      shouldSave: true,
+      invalidateOwnerBoard: entry.relation === 'owner',
+      event: {
+        ...base,
+        source: 'task.decision_needed',
+        requestId: ev.requestId,
+        summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 申请晋升工作区（promotion:${ev.requestId}）：${ev.reason.slice(0, 220)}`,
+        dedupeKey: `rem-prom:${deviceId}:${entry.chatId}:${ev.requestId}`,
+      },
+    }
+  }
   if (ev.type === 'error') {
     entry.lastError = ev.message.slice(0, 220)
     return {
@@ -354,6 +400,9 @@ export function translateRemoteChatControlEvent(
   }
   entry.lastTurnState = ev.state
   if (ev.state === 'idle') delete entry.lastError
+  if (ev.state === 'idle' && entry.reportedDecisionKeys?.some(k => k.startsWith('promotion:')) === true) {
+    return { shouldSave: true, invalidateOwnerBoard: entry.relation === 'owner' }
+  }
   return {
     shouldSave: true,
     event: {
@@ -486,7 +535,7 @@ export function buildReconcileDecisionControlEvent(
     source: 'task.decision_needed',
     requestId: dec.requestId,
     summary: `[${hostLabel}|${deviceId}] 任务「${dec.taskTitle}」(${dec.chatId}) 等待决策（${dec.kind}:${dec.requestId}）：${dec.summary.slice(0, 200)}`,
-    dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`,
+    dedupeKey: `rem-${dec.kind === 'approval' ? 'ap' : dec.kind === 'promotion' ? 'prom' : 'q'}:${deviceId}:${dec.chatId}:${dec.requestId}`,
     at: nowIso,
   }
 }

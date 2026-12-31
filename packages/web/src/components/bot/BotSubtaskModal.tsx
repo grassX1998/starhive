@@ -17,6 +17,7 @@ import { Button } from '../../ui'
 import { CenteredModal } from '../hostAgent/CenteredModal'
 import { isMissionTask, type MissionStageTarget } from '../hostAgent/HostCanvasMissionPreview'
 import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
+import { invokePromoteWorkspaceFromDecision, type PromotionApproveOptions, type PromotionApproveResult } from '../hostAgent/promotionDecisionActions'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
 import {
   BotSubtaskDualTabs,
@@ -278,6 +279,59 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
   )
 
+  const handleApprovePromotion = useCallback(
+    async (
+      item: HostAgentPendingDecision,
+      options?: PromotionApproveOptions,
+    ): Promise<PromotionApproveResult> => {
+      if (connection === null || !connectionOpen) return { ok: false }
+      try {
+        const res = await invokePromoteWorkspaceFromDecision(
+          connection,
+          item.deviceId ?? targetDeviceId,
+          item,
+          options,
+        )
+        if (res.ok) {
+          await onReloadBoard()
+          onToast(`已为「${item.taskTitle}」晋升隔离工作区`)
+        }
+        return res
+      } catch (error) {
+        onToast(humanError(error))
+        return { ok: false }
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleRespondPromotion = useCallback(
+    async (
+      chatId: string,
+      requestId: string,
+      action: 'dismiss' | 'reject',
+      note?: string,
+      overrideDeviceId?: string,
+    ): Promise<boolean> => {
+      if (connection === null || !connectionOpen) return false
+      try {
+        await connection.respondTaskPromotion(overrideDeviceId ?? targetDeviceId, {
+          chatId,
+          requestId,
+          action,
+          ...(note !== undefined ? { note } : {}),
+        })
+        await onReloadBoard()
+        onToast(action === 'reject' ? '已退回修改意见至子任务' : '已关闭晋升确认卡')
+        return true
+      } catch (error) {
+        onToast(humanError(error))
+        return false
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
   const handleSendInstruction = useCallback(async (): Promise<void> => {
     const text = draft.trim()
     if (text === '' || connection === null || actionDisabled || sending) return
@@ -360,6 +414,8 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         onAnswerApproval={handleAnswerApproval}
         onAnswerQuestion={handleAnswerQuestion}
         onCancelQuestion={handleCancelQuestion}
+        onApprovePromotion={handleApprovePromotion}
+        onRespondPromotion={handleRespondPromotion}
         {...(props.onLocateReport !== undefined
           ? {
               onLocateReport: seq => {

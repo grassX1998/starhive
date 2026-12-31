@@ -13,6 +13,7 @@ import { basename, KIND_LABEL } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { ReadOnlyChatFooter, StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
+import type { PromotionApproveOptions, PromotionApproveResult } from './promotionDecisionActions'
 import { buildTaskReplyContext } from './HostAgentConfirmationActions'
 import {
   HostCanvasMissionPreview,
@@ -48,6 +49,8 @@ export interface HostCanvasTaskPreviewProps {
   onAnswerApproval?: (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string) => Promise<boolean>
   onAnswerQuestion?: (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string) => Promise<boolean>
   onCancelQuestion?: (chatId: string, requestId: string, targetDeviceId?: string) => Promise<boolean>
+  onApprovePromotion?: (item: HostAgentPendingDecision, options?: PromotionApproveOptions) => Promise<PromotionApproveResult>
+  onRespondPromotion?: (chatId: string, requestId: string, action: 'dismiss' | 'reject', note?: string, targetDeviceId?: string) => Promise<boolean>
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
@@ -437,6 +440,8 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
                     setBusyDecisionKey(null)
                   }
                 }}
+                {...(props.onApprovePromotion !== undefined ? { onApprovePromotion: async options => { setBusyDecisionKey(dKey); try { const res = await props.onApprovePromotion!(dec, options); if (res.ok) setResolvedFeedback(`已为「${dec.taskTitle}」晋升工作区`); return res } finally { setBusyDecisionKey(null) } } } : {})}
+                {...(props.onRespondPromotion !== undefined ? { onRespondPromotion: async (action, note) => { setBusyDecisionKey(dKey); try { const ok = await props.onRespondPromotion!(dec.chatId, dec.requestId, action, note, dec.deviceId ?? task.deviceId); if (ok) setResolvedFeedback(action === 'reject' ? `已将修改意见退回至「${dec.taskTitle}」` : `已关闭「${dec.taskTitle}」的晋升申请`); return ok } finally { setBusyDecisionKey(null) } } } : {})}
               />
             )
           })}
@@ -444,7 +449,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
       ) : task.blockedSummary ? (
         <div className={previewStyles.decisionDock}>
           <div className={styles.blockedBox}>
-            {task.blockedKind === 'approval' ? '等待审批：' : '等待提问作答：'}
+            {task.blockedKind === 'approval' ? '等待审批：' : task.blockedKind === 'promotion' ? '等待晋升确认：' : '等待提问作答：'}
             {task.blockedSummary}
           </div>
         </div>

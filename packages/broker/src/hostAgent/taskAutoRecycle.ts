@@ -500,7 +500,7 @@ export class TaskAutoRecycler {
       if (loaded.state.turnState !== 'idle') return { archived: false, reason: 'not_idle' }
       const bg = countRunningTasks(loaded.state.runningTools, loaded.state.turnState)
       if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) return { archived: false, reason: 'actively_running' }
-      if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0) return { archived: false, reason: 'pending_decision' }
+      if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0 || loaded.state.promotions.size > 0) return { archived: false, reason: 'pending_decision' }
       const health = inspectLatestTurnHealth(loaded)
       if (!health.ok) return { archived: false, reason: health.reason }
 

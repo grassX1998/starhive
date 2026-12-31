@@ -88,8 +88,16 @@ export class TaskBridgeEventTranslator {
     if (this.deps.isIgnoredChat?.(body.chatId) === true) return null
 
     const ev = body.event
-    if (ev.type === 'question_res' || ev.type === 'approval_res') {
+    if (
+      ev.type === 'question_res' ||
+      ev.type === 'approval_res' ||
+      ev.type === 'workspace_promotion_res'
+    ) {
       this.clearDecisionPending(body.chatId, ev.requestId)
+      return null
+    }
+    if (ev.type === 'workspace_promoted') {
+      this.clearDecisionPending(body.chatId)
       return null
     }
     const isTerminalToolCall =
@@ -100,6 +108,7 @@ export class TaskBridgeEventTranslator {
       ev.type !== 'error' &&
       ev.type !== 'question_req' &&
       ev.type !== 'approval_req' &&
+      ev.type !== 'workspace_promotion_req' &&
       !isTerminalToolCall
     ) {
       return null
@@ -157,6 +166,22 @@ export class TaskBridgeEventTranslator {
         dedupeKey: `ap:${meta.chatId}:${ev.requestId}`,
       }
     }
+    if (ev.type === 'workspace_promotion_req') {
+      this.markDecisionPending(body.chatId, ev.requestId)
+      const modeLabel =
+        ev.targetMode === 'worktree'
+          ? '隔离 Worktree'
+          : ev.targetMode === 'copy'
+            ? '副本工作区'
+            : '原地可写'
+      return {
+        ...base,
+        source: 'task.decision_needed',
+        requestId: ev.requestId,
+        summary: `任务「${title}」(${meta.chatId}) 申请晋升至${modeLabel}：${ev.reason.slice(0, 220)}`,
+        dedupeKey: `prom:${meta.chatId}:${ev.requestId}`,
+      }
+    }
     if (ev.type === 'error') {
       return {
         ...base,
@@ -173,7 +198,12 @@ export class TaskBridgeEventTranslator {
       if (isTerminalToolCall && (loaded === null || loaded.state.turnState !== 'idle')) {
         return null
       }
-      if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
+      if (
+        loaded !== null &&
+        (loaded.state.questions.size > 0 ||
+          loaded.state.pending.size > 0 ||
+          loaded.state.promotions.size > 0)
+      ) {
         return null
       }
       const hostAlive = this.deps.isHostAlive?.(body.chatId) ?? true

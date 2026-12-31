@@ -20,6 +20,7 @@ import type {
   ChatTurnReason,
   ChatTurnState,
   ChatUsageState,
+  ChatWorkspacePromotionRequestEvent,
   TaskDeliveryMode,
   TaskIntent,
   TaskWorkspaceMode,
@@ -176,6 +177,22 @@ export type ChatWorkspacePromotedItem = {
   promotedAt: string
 }
 
+/** chat.v3：Task 工作区晋升申请内联交互卡片（单一真相源为 events.jsonl）。 */
+export type ChatWorkspacePromotionRequestItem = {
+  kind: 'workspace_promotion_req'
+  id: string
+  requestId: string
+  targetMode: 'worktree' | 'copy' | 'inplace-write'
+  reason: string
+  baseRef?: string
+  branch?: string
+  suggestedMessage?: string
+  requestedAt: string
+  status: 'pending' | 'promoted' | 'dismissed' | 'rejected'
+  responseNote?: string
+  respondedAt?: string
+}
+
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -186,6 +203,7 @@ export type ChatItem =
   | ChatCompactionItem
   | ChatAnsweredItem
   | ChatWorkspacePromotedItem
+  | ChatWorkspacePromotionRequestItem
 
 export interface ChatState {
   deviceId: string
@@ -209,6 +227,8 @@ export interface ChatState {
   model?: ChatModelState
   /** chat.v3：待回答的问题请求；回答后保留结果摘要。 */
   questions?: ChatQuestionState[]
+  /** chat.v3：待确认的工作区晋升申请（用于快照重连同步）。 */
+  promotions?: ChatWorkspacePromotionRequestEvent[]
   /** chat.v3：待发送队列；每次 queue 事件全量替换。 */
   queue?: ChatQueueItem[]
   /** chat.v3 第三批：OpenCode 暂存回退状态。 */

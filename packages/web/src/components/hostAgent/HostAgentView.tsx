@@ -3,6 +3,7 @@ import type {
   DeviceSummary,
   HostAgentDelivery,
   HostAgentModelSelection,
+  HostAgentPendingDecision,
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentSendOutcome,
@@ -22,6 +23,7 @@ import type { FileAttachmentCardTarget } from '../chat/FileAttachmentCard'
 import { UnifiedChatSurface } from '../chatSurface'
 import { ClearContextConfirmModal, isClearCommand } from './ClearContextConfirmModal'
 import { DecisionDeck } from './DecisionDeck'
+import { invokePromoteWorkspaceFromDecision, type PromotionApproveOptions, type PromotionApproveResult } from './promotionDecisionActions'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import type { BotDefaultEnginePickerProps } from './BotDefaultEnginePicker'
@@ -391,6 +393,17 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     state.runAction(async isStillCurrent => { if (!conn) return; await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers }); if (isStillCurrent()) await state.reloadAll() })
   const handleCancelQuestion = (chatId: string, requestId: string, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async isStillCurrent => { if (!conn) return; await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true }); if (isStillCurrent()) await state.reloadAll() })
+  const handleApprovePromotion = async (item: HostAgentPendingDecision, options?: PromotionApproveOptions): Promise<PromotionApproveResult> => {
+    if (!conn) return { ok: false }
+    let outcome: PromotionApproveResult = { ok: false }
+    const ran = await state.runAction(async isStillCurrent => {
+      outcome = await invokePromoteWorkspaceFromDecision(conn, item.deviceId ?? props.deviceId, item, options)
+      if (outcome.ok && isStillCurrent()) await state.reloadAll()
+    })
+    return ran ? outcome : { ok: false }
+  }
+  const handleRespondPromotion = (chatId: string, requestId: string, action: 'dismiss' | 'reject', note?: string, targetDeviceId?: string): Promise<boolean> =>
+    state.runAction(async isStillCurrent => { if (!conn) return; await conn.respondTaskPromotion(targetDeviceId ?? props.deviceId, { chatId, requestId, action, ...(note !== undefined ? { note } : {}) }); if (isStillCurrent()) await state.reloadAll() })
 
   const baseDir =
     props.scope.kind === 'project'
@@ -548,6 +561,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onAnswerApproval={handleAnswerApproval}
               onAnswerQuestion={handleAnswerQuestion}
               onCancelQuestion={handleCancelQuestion}
+              onApprovePromotion={handleApprovePromotion}
+              onRespondPromotion={handleRespondPromotion}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
               onAskHostAdvice={prefill => {

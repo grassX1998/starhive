@@ -269,6 +269,7 @@ describe('Subtask concurrency lock, idempotent deduplication, zombie interrupt r
       unknownFormat: false,
       pending: new Map(),
       questions: new Map(),
+      promotions: new Map(),
       runningTools: new Map(),
       approvalPrefixes: new Set(),
     }

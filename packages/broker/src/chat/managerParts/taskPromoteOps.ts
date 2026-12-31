@@ -493,8 +493,11 @@ export async function handleTaskPromoteWorkspaceOp(
         // Step 5: 在 meta 互斥锁内重读复核归档态，原子更新 ChatMeta（清空 resumeId）并写入里程碑事件
         const promotedAt = ctx.now().toISOString()
         const nextSeq = loadedBefore.state.lastSeq + 1
+        const resolvedRequestId =
+          input.requestId ?? [...loadedBefore.state.promotions.keys()].at(-1)
         const promotedEvent: ChatWorkspacePromotedEvent = {
           type: 'workspace_promoted',
+          ...(resolvedRequestId !== undefined ? { requestId: resolvedRequestId } : {}),
           fromMode: isDetachedReadonly ? 'worktree' : 'inplace',
           toMode: nextWorkspace.mode,
           previousIntent,

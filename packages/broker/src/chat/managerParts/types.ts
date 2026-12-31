@@ -358,6 +358,7 @@ export interface ChatManagerOpsContext {
   recoverAfterHostDeath: (runtime: ChatRuntime) => Promise<void>
   ensureHost: (chatId: string) => Promise<ChatMeta>
   recycleIfStale: (runtime: ChatRuntime) => Promise<void>
+  appendAndEmitEvent?: (chatId: string, event: ChatStreamEvent) => Promise<number>
   requestHost: (
     runtime: ChatRuntime,
     op: ChatHostOp,

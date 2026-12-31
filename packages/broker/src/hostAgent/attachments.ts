@@ -70,7 +70,12 @@ export function buildHostPreviewText(
 ): string | undefined {
   const decision = board.pendingDecisions[0]
   if (decision !== undefined) {
-    const prefix = decision.kind === 'approval' ? '待审批' : '待回答'
+    const prefix =
+    decision.kind === 'approval'
+      ? '待审批'
+      : decision.kind === 'promotion'
+        ? '待晋升工作区'
+        : '待回答'
     const detail = decision.command ?? decision.target ?? decision.summary
     return compactLine(`${prefix}（${decision.taskTitle}）：${detail}`)
   }

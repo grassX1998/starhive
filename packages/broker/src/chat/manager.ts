@@ -211,6 +211,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     recoverAfterHostDeath: hostPool.recoverAfterHostDeath,
     ensureHost: hostPool.ensureHost,
     recycleIfStale: hostPool.recycleIfStale,
+    appendAndEmitEvent: (chatId, event) => appendAndEmitEvent(chatId, event),
     requestHost: hostPool.requestHost,
     emit: hostPool.emit,
     handleLiveEvent: hostPool.handleLiveEvent,
@@ -264,9 +265,29 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   }
 
   async function appendAndEmitEvent(chatId: string, event: ChatStreamEvent): Promise<number> {
+    const runtime = runtimes.get(chatId)
+    if (runtime?.starting !== null && runtime?.starting !== undefined) {
+      await runtime.starting.catch(() => undefined)
+    }
+    if (runtime?.connected === true) {
+      try {
+        const res = (await hostPool.requestHost(runtime, 'appendEvent', { event })) as { seq?: number }
+        if (typeof res?.seq === 'number' && Number.isSafeInteger(res.seq) && res.seq > 0) {
+          invalidateSummaryAndNotify({ listSummaryCache, notifyChatsChanged }, chatId)
+          return res.seq
+        }
+      } catch (error) {
+        const code = error instanceof ChatOpError ? error.code : undefined
+        const canFallback =
+          code === 'SERVICE_UNAVAILABLE' ||
+          (code === 'BAD_REQUEST' && (error as Error).message.includes('unknown chat host op'))
+        if (!canFallback) throw error
+        logger.warn(`appendAndEmitEvent fallback to direct disk write (${chatId}): ${(error as Error).message}`)
+      }
+    }
     const seq = await withChatMetaLock(root, chatId, async () => {
       const meta = await requireMeta(chatId)
-      const loaded = await loadChatState(root, meta)
+      const loaded = await loadChatState(root, meta, { logger })
       const nextSeq = loaded.state.lastSeq + 1
       await appendChatEvent(root, chatId, nextSeq, event)
       return nextSeq

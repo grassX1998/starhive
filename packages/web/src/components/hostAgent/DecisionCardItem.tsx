@@ -14,17 +14,19 @@ import {
 } from '../chat/ApprovalBar'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './DecisionDeck.module.css'
+import { DecisionPromotionCardBody } from './DecisionPromotionCard'
 import {
   DecisionQuestionForm,
   resolveDecisionQuestions,
   useAlignedScrollBody,
 } from './DecisionQuestionForm'
+import type { PromotionApproveOptions, PromotionApproveResult } from './promotionDecisionActions'
 
 export type ResolvedDecisionSource = 'host' | 'subtask'
 
 export interface ResolvedConfirmationItem {
   id: string
-  kind: 'approval' | 'question'
+  kind: 'approval' | 'question' | 'promotion'
   title: string
   summary: string
   chatId?: string
@@ -62,6 +64,9 @@ function buildAdvicePrompt(
     const detail = item.command ?? item.target ?? item.summary
     return `帮我评估任务「${item.taskTitle}」的审批请求是否安全、是否建议放行：${detail}`
   }
+  if (item.kind === 'promotion') {
+    return `帮我评估任务「${item.taskTitle}」的工作区晋升申请是否方案完备、是否建议现在晋升：${item.summary}`
+  }
   const qs = questions !== null ? questions.map(q => q.question).join(' / ') : item.summary
   return `帮我结合最新改动与进度，分析任务「${item.taskTitle}」的提问该怎么选：${qs}`
 }
@@ -97,6 +102,8 @@ export interface DecisionCardProps {
   onAnswerApproval: (decision: ChatApprovalDecision, message?: string) => Promise<void>
   onAnswerQuestion: (answers: Record<string, string[]>) => Promise<void>
   onCancelQuestion: () => Promise<void>
+  onApprovePromotion?: (options?: PromotionApproveOptions) => Promise<PromotionApproveResult>
+  onRespondPromotion?: (action: 'dismiss' | 'reject', note?: string) => Promise<boolean>
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onInspectTask?: (chatId: string) => void
   onAskHostAdvice?: (prefillText: string) => void
@@ -136,7 +143,7 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       <span
         className={`${styles.kindBadge} ${item.kind === 'approval' ? styles.kindApproval : styles.kindQuestion}`}
       >
-        {item.kind === 'approval' ? '审批' : '选择卡'}
+        {item.kind === 'approval' ? '审批' : item.kind === 'promotion' ? '晋升工作区' : '选择卡'}
       </span>
       {risk !== null ? (
         <span
@@ -360,6 +367,23 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
     )
   }
 
+  if (item.kind === 'promotion') {
+    return (
+      <div
+        className={`${styles.cardItem} ${props.highlighted ? styles.cardItemFlash : ''}`}
+        data-testid={`decision-card-${decisionKeyOf(item)}`}
+      >
+        {metaBar}
+        <DecisionPromotionCardBody
+          item={item}
+          isBusy={isBusy}
+          {...(props.onApprovePromotion !== undefined ? { onApprovePromotion: props.onApprovePromotion } : {})}
+          {...(props.onRespondPromotion !== undefined ? { onRespondPromotion: props.onRespondPromotion } : {})}
+        />
+      </div>
+    )
+  }
+
   return (
     <div
       className={`${styles.cardItem} ${props.highlighted ? styles.cardItemFlash : ''}`}
@@ -391,7 +415,8 @@ export function ResolvedCardItem({
   item: ResolvedConfirmationItem
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }): ReactNode {
-  const kindLabel = item.kind === 'approval' ? '审批' : '提问'
+  const kindLabel =
+    item.kind === 'approval' ? '审批' : item.kind === 'promotion' ? '晋升' : '提问'
   return (
     <div className={`${styles.cardItem} ${styles.cardResolved}`} data-testid={`resolved-card-${item.id}`}>
       <div className={styles.resolvedRow}>

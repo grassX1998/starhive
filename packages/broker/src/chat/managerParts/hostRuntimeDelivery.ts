@@ -171,9 +171,9 @@ export async function deliverHelloHandshake(
     try {
       const meta = await readChatMeta(deps.options.root, runtime.chatId)
       if (meta === null) {
-        lastSeq = (await readChatLog(deps.options.root, runtime.chatId)).lastSeq
+        lastSeq = (await readChatLog(deps.options.root, runtime.chatId, { logger: deps.logger })).lastSeq
       } else {
-        const { state } = await loadChatState(deps.options.root, meta)
+        const { state } = await loadChatState(deps.options.root, meta, { logger: deps.logger })
         lastSeq = state.lastSeq
         if (runtime.socket === socket && runtime.connected) {
           deps.knownTurnStates?.set(runtime.chatId, state.turnState)

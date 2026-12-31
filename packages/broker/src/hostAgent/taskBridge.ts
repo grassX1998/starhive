@@ -111,7 +111,7 @@ export class HostTaskBridge {
     const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
     const state = loaded?.state ?? null
     if (state === null) return false
-    if (state.questions.size > 0 || state.pending.size > 0) return false
+    if (state.questions.size > 0 || state.pending.size > 0 || state.promotions.size > 0) return false
     if (state.turnState === 'running') return true
     const bg = countRunningTasks(state.runningTools, state.turnState)
     return bg.runningSubagents > 0 || bg.runningBgTasks > 0
@@ -359,6 +359,7 @@ export class HostTaskBridge {
       remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
+      ...(state && state.promotions.size > 0 ? { pendingPromotions: [...state.promotions.values()] } : {}),
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
       ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
       ...(meta.cronScout === true ? { cronScout: true } : {}),
