@@ -517,4 +517,97 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
       expect(approveChat).toHaveBeenCalledWith('dev-2', 'chat-dev2', 'req-2', 'once')
     })
   })
+
+  it('High-8：缺失 d.deviceId 的宿主本机决策严格归属真实 starhiveHostDeviceId 而非 changedDevices[0]，宿主离线自动清空旧预览', async () => {
+    const devRoot: DeviceSummary = { ...DEVICE, deviceId: 'dev-root', hostname: 'root-box', status: 'online' }
+    const devGpu: DeviceSummary = { ...DEVICE, deviceId: 'dev-gpu', hostname: 'gpu-box', status: 'online' }
+    const botGet = vi.fn(async () => ({
+      board: {
+        activeTasks: [],
+        pendingDecisions: [
+          {
+            chatId: 'chat-root-local',
+            taskTitle: '宿主本机任务',
+            projectPath: '/repo/root',
+            kind: 'approval' as const,
+            requestId: 'req-root',
+            summary: '执行本机命令',
+            tool: 'Bash',
+            command: 'pnpm build',
+          },
+          {
+            chatId: 'chat-gpu-remote',
+            deviceId: 'dev-gpu',
+            taskTitle: '远端 GPU 任务',
+            projectPath: '/repo/gpu',
+            kind: 'question' as const,
+            requestId: 'req-gpu',
+            summary: '确认批次大小？',
+          },
+        ],
+        pendingTaskConfirmations: [],
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+    }))
+    const connection = {
+      subscribe: vi.fn(() => () => undefined),
+      approveChat: vi.fn(async () => undefined),
+      bot: { get: botGet },
+    } as unknown as UiConnection
+    const api = {
+      getWorkspaceStatus: vi.fn(async () => ({ canWrite: true, isRoot: true, pendingRequests: [] })),
+    } as unknown as ApiClient
+    const makeWaitChat = (chatId: string) => ({
+      chatId,
+      engine: 'agy' as const,
+      cwd: '/repo',
+      mode: 'default' as const,
+      turnState: 'idle' as const,
+      pendingApprovals: 1,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:00:00.000Z',
+      lastSeq: 1,
+    })
+
+    function HostAttributionHarness({ devices }: { devices: DeviceSummary[] }) {
+      const inbox = useHostAgentInbox({
+        api,
+        auth: 'authed',
+        connection,
+        connectionOpen: true,
+        devices,
+        starhiveHostDeviceId: 'dev-root',
+        // 故意让 dev-gpu 排在最前触发变更，dev-root 也有待审批
+        chatsByDevice: {
+          'dev-gpu': [makeWaitChat('chat-gpu-remote')],
+          'dev-root': [makeWaitChat('chat-root-local')],
+        },
+        onToast: vi.fn(),
+      })
+      return (
+        <div>
+          <span data-testid="root-preview">{inbox.approvalPreviewsByChat['dev-root\u0000chat-root-local']?.command ?? ''}</span>
+          <span data-testid="wrong-gpu-preview">{inbox.approvalPreviewsByChat['dev-gpu\u0000chat-root-local']?.command ?? ''}</span>
+          <span data-testid="gpu-preview">{inbox.approvalPreviewsByChat['dev-gpu\u0000chat-gpu-remote']?.summary ?? ''}</span>
+        </div>
+      )
+    }
+
+    const { rerender } = render(<HostAttributionHarness devices={[devGpu, devRoot]} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('root-preview').textContent).toBe('pnpm build')
+      expect(screen.getByTestId('gpu-preview').textContent).toBe('确认批次大小？')
+    })
+    // 缺失 d.deviceId 的本机决策绝不会错归 changedDevices[0] (dev-gpu)
+    expect(screen.getByTestId('wrong-gpu-preview').textContent).toBe('')
+    expect(botGet).toHaveBeenCalledTimes(1)
+
+    // Starhive 宿主 dev-root 离线后自动清空旧预览，不再发起无意义 bot.get
+    rerender(<HostAttributionHarness devices={[devGpu, { ...devRoot, status: 'offline' }]} />)
+    await waitFor(() => {
+      expect(screen.getByTestId('root-preview').textContent).toBe('')
+      expect(screen.getByTestId('gpu-preview').textContent).toBe('')
+    })
+    expect(botGet).toHaveBeenCalledTimes(1)
+  })
 })

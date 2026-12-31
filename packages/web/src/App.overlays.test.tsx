@@ -255,4 +255,66 @@ describe('快捷键与浮层', () => {
     expect(await screen.findByRole('heading', { name: 'Agent 配置' })).toBeInTheDocument()
     expect(window.localStorage.getItem('starhive.agentConfigSection')).toBe('skills')
   })
+
+  it('Alt+1/Alt+2 对齐当前可见侧栏页签：助手 Tab 切 Bot，设备/节点 Tab 切项目', async () => {
+    const api = createFakeApi({
+      devices: [DEVICE],
+      sessions: { 'd-1': [] },
+      projects: [
+        { deviceId: 'd-1', path: '/home/alpha/projects/app-a', addedAt: '2026-11-20T00:00:00.000Z' },
+        { deviceId: 'd-1', path: '/home/alpha/projects/app-b', addedAt: '2026-11-20T00:01:00.000Z' },
+      ],
+    })
+    const { bots } = api as unknown as {
+      bots: { listBots: ReturnType<typeof import('vitest').vi.fn> }
+    }
+    bots.listBots.mockResolvedValue({
+      bots: [
+        {
+          id: 'bot:starhive',
+          kind: 'starhive',
+          name: 'Starhive',
+          avatar: '✦',
+          description: '总控',
+          personaPrompt: '',
+          hostDeviceId: 'd-1',
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+        {
+          id: 'bot:scn-ops',
+          kind: 'scenario',
+          name: '运维管家',
+          avatar: '🧭',
+          description: '运维',
+          personaPrompt: '',
+          hostDeviceId: 'd-1',
+          createdAt: 1000,
+          updatedAt: 3000,
+        },
+      ],
+    })
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [DEVICE])
+
+    // 切换到「助手」Tab：Alt+2 切换到第二个可见 Bot（运维管家）
+    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /助手/ }))
+    expect(within(sidebar).getByRole('tab', { name: /助手/ })).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(within(sidebar).getByTestId('bot-queue-item-bot:scn-ops')).toBeInTheDocument())
+
+    press(document.body, '2', 'Digit2', { altKey: true })
+    await waitFor(() =>
+      expect(screen.getByTestId('bot-workspace')).toHaveAttribute('data-bot-id', 'bot:scn-ops'),
+    )
+
+    // 切到「设备 / 节点」Tab：Alt+2 切换到第二个可见项目（app-b）
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /设备 \/ 节点/ }))
+    press(document.body, '2', 'Digit2', { altKey: true })
+    await waitFor(() => {
+      expect(screen.queryByTestId('bot-workspace')).toBeNull()
+      expect(screen.getByRole('contentinfo', { name: '状态栏' }).textContent).toContain('~/projects/app-b')
+    })
+  })
 })

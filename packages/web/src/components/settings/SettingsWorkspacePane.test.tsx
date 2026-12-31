@@ -135,7 +135,7 @@ describe('SettingsWorkspacePane', () => {
     })
   })
 
-  it('renders member role with full peer management except revoking Root', async () => {
+  it('restricts member role from approving join requests or revoking any member (list, QR modal, and compact view)', async () => {
     const status = makeStatus({
       deviceId: 'dev-trusted',
       role: 'member',
@@ -143,8 +143,15 @@ describe('SettingsWorkspacePane', () => {
       isRoot: false,
     })
     const api = makeMockApi(status)
+    ;(api.createWorkspaceInvite as ReturnType<typeof vi.fn>).mockResolvedValue({
+      workspaceId: status.workspaceId,
+      inviteCode: 'INV-MEMBER-1',
+      inviteHash: 'b'.repeat(64),
+      expiresAt: '2026-11-27T06:00:00.000Z',
+      pairingToken: 'starhive-pair-v2:eyJ2IjoyfQ',
+    })
 
-    render(
+    const { rerender } = render(
       <SettingsWorkspacePane
         api={api}
         canWrite={true}
@@ -157,14 +164,37 @@ describe('SettingsWorkspacePane', () => {
     })
 
     expect(screen.getByRole('button', { name: '生成入域邀请码' })).not.toBeDisabled()
-    expect(screen.getByRole('button', { name: '批准入域' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: '拒绝' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: '批准入域' })).toBeDisabled()
+    expect(screen.getByTestId('workspace-pending-root-only-hint')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '批准为 Trusted' })).not.toBeInTheDocument()
 
-    // 列表中非本机成员为 dev-root (root) 与 dev-worker (member)
+    // 列表中非本机成员为 dev-root (root) 与 dev-worker (member)，Member 角色一律禁止吊销
     const revokeButtons = screen.getAllByRole('button', { name: '吊销' })
     expect(revokeButtons).toHaveLength(2)
-    expect(revokeButtons[0]).toBeDisabled() // 不能吊销 Root
-    expect(revokeButtons[1]).not.toBeDisabled()
+    expect(revokeButtons[0]).toBeDisabled()
+    expect(revokeButtons[1]).toBeDisabled()
+
+    // 扫码弹窗内 SAS 核对卡同样禁用「批准入域」并展示提示，「拒绝」可用
+    fireEvent.click(screen.getByRole('button', { name: '生成入域邀请码' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '展示扫码二维码' })).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: '展示扫码二维码' }))
+    expect(screen.getByTestId('pairing-modal-approve-btn')).toBeDisabled()
+    expect(screen.getByTestId('pairing-modal-reject-btn')).not.toBeDisabled()
+    expect(screen.getByTestId('pairing-modal-root-only-hint')).toBeInTheDocument()
+
+    // compact 移动端模式下所有「吊销」按钮同样禁用
+    rerender(
+      <SettingsWorkspacePane
+        api={api}
+        canWrite={true}
+        compact
+        now={Date.parse('2026-11-27T04:10:00.000Z')}
+      />,
+    )
+    const compactRevokes = screen.getAllByRole('button', { name: '吊销' })
+    expect(compactRevokes).toHaveLength(2)
+    for (const btn of compactRevokes) expect(btn).toBeDisabled()
   })
 
   it('disables all mutations when canWrite is false without legacy untrusted read-only banner', async () => {

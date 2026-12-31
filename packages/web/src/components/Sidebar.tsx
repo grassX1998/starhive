@@ -77,7 +77,6 @@ export interface SidebarProps {
   loadedChatDevices?: ReadonlySet<string>
   workspaces?: Record<string, WorkspaceState>
   projectOrder?: string[]
-  sessionOrder?: readonly string[]
   projectOpen?: Record<string, boolean>
   onProjectOpenChange?: (next: Record<string, boolean>) => void
   sidebarTab?: SidebarTab
@@ -117,6 +116,8 @@ export interface SidebarProps {
   /** 同屏 BotWorkspace DecisionDeck 可见时，侧栏收件箱与角标降噪为中性态。 */
   deemphasizeAlerts?: boolean
   canManageWorkspace?: boolean
+  canApproveJoin?: boolean
+  canRejectJoin?: boolean
   inboxBusyIds?: ReadonlySet<string>
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   onCreateTask?: () => void
@@ -444,6 +445,8 @@ export function Sidebar(props: SidebarProps): ReactNode {
           {...(props.canManageWorkspace !== undefined
             ? { canManageWorkspace: props.canManageWorkspace }
             : {})}
+          {...(props.canApproveJoin !== undefined ? { canApproveJoin: props.canApproveJoin } : {})}
+          {...(props.canRejectJoin !== undefined ? { canRejectJoin: props.canRejectJoin } : {})}
           {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
           {...(props.chatApprovalPreviews !== undefined
             ? { chatApprovalPreviews: props.chatApprovalPreviews }

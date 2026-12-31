@@ -20,14 +20,20 @@ import {
   MAX_ATTENTION_INBOX_RATIO,
   MIN_ATTENTION_INBOX_RATIO,
   clampAttentionInboxRatio,
+  formatChatApprovalSummary,
   isBadgeAttentionItem,
   readAttentionInboxCollapsed,
   readAttentionInboxRatio,
   resolveApprovalChatId,
+  resolveAttentionChatTarget,
+  waitingKindLabel,
   writeAttentionInboxCollapsed,
   writeAttentionInboxRatio,
+  type InboxChatApprovalPreview,
   type UnifiedAttentionItem,
 } from './taskQueue'
+
+export { formatChatApprovalSummary, type InboxChatApprovalPreview }
 
 const ALT = isMac() ? '⌥' : 'Alt+'
 
@@ -38,27 +44,12 @@ const FINDING_SEVERITY_LABEL: Record<TaskFindingSeverity, string> = {
   low: '低',
 }
 
-export interface InboxChatApprovalPreview {
-  requestId: string
-  kind: 'approval' | 'question'
-  summary: string
-  tool?: string
-  command?: string
-  target?: string
-}
-
-export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): string {
-  const detail = preview.command?.trim() || preview.target?.trim() || preview.summary.trim()
-  if (preview.tool && !detail.startsWith(preview.tool)) {
-    return `${preview.tool}: ${detail}`
-  }
-  return detail
-}
-
 export interface SidebarAttentionInboxProps {
   items: readonly UnifiedAttentionItem[]
   canWrite: boolean
   canManageWorkspace?: boolean
+  canApproveJoin?: boolean
+  canRejectJoin?: boolean
   /** 同屏已有 DecisionDeck 承担高饱和橙色阻塞告警时，降噪为中性态以避免重复告警。 */
   deemphasizeAlerts?: boolean
   busyIds?: ReadonlySet<string>
@@ -84,6 +75,8 @@ export function SidebarAttentionInbox({
   items,
   canWrite,
   canManageWorkspace = false,
+  canApproveJoin,
+  canRejectJoin,
   deemphasizeAlerts = false,
   busyIds,
   chatApprovalPreviews,
@@ -192,9 +185,16 @@ export function SidebarAttentionInbox({
           ? formatMissionBadge(effectiveMissionProgress)
           : null
       const showMissionBadge = item.attentionKind !== 'waiting' && missionBadge !== null
+      const approvalChatId =
+        item.attentionKind === 'waiting' ? resolveApprovalChatId(item) : undefined
+      const { chatId: targetChatId } = resolveAttentionChatTarget(item)
+      const approvalPreview =
+        approvalChatId !== undefined
+          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${approvalChatId}`]
+          : undefined
       const pillText =
         item.attentionKind === 'waiting'
-          ? '待审批'
+          ? waitingKindLabel(approvalPreview?.kind)
           : showMissionBadge
             ? missionBadge.label
             : item.attentionKind === 'mission_attention'
@@ -206,12 +206,6 @@ export function SidebarAttentionInbox({
                   : item.attentionKind === 'recycle_stalled'
                     ? '滞留>24h'
                     : '子任务待处理'
-      const approvalChatId =
-        item.attentionKind === 'waiting' ? resolveApprovalChatId(item) : undefined
-      const targetChatId =
-        item.attentionKind === 'mission_attention' && item.boundMission !== undefined
-          ? item.boundMission.chatId
-          : approvalChatId ?? item.chat.chatId
       const activate = (): void => {
         if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
         if (
@@ -227,10 +221,6 @@ export function SidebarAttentionInbox({
           onActivateProject(item.projectKey)
         }
       }
-      const approvalPreview =
-        approvalChatId !== undefined
-          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${approvalChatId}`]
-          : undefined
       const approvalSummary =
         approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
       const approvalRisk =
@@ -424,35 +414,45 @@ export function SidebarAttentionInbox({
               <div className="ainbox-detail-text">
                 请确认对方设备屏幕上的 6 位确认码与 <strong>{request.sasCode}</strong> 一致。批准后将作为入域成员（Member）加入集群。
               </div>
-              {canWrite && canManageWorkspace ? (
-                <div className="ainbox-acts">
-                  <button
-                    type="button"
-                    className="btn xs pri"
-                    disabled={busy}
-                    onClick={() =>
-                      onApproveJoinRequest?.(request.requestId, request.hostname)
-                    }
-                  >
-                    批准入域
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs"
-                    disabled={busy}
-                    onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
-                  >
-                    拒绝
-                  </button>
-                  <button
-                    type="button"
-                    className="btn xs"
-                    onClick={openSettings}
-                  >
-                    完整设置
-                  </button>
-                </div>
-              ) : null}
+              {(() => {
+                const allowApprove = canApproveJoin ?? canManageWorkspace
+                const allowReject = canRejectJoin ?? canManageWorkspace
+                if (!canWrite || (!allowApprove && !allowReject)) return null
+                return (
+                  <>
+                    {!allowApprove ? (
+                      <div className="muted small" data-testid="attention-join-member-hint">
+                        当前为 Member 节点，请前往 Root 节点批准入域
+                      </div>
+                    ) : null}
+                    <div className="ainbox-acts">
+                      {allowApprove ? (
+                        <button
+                          type="button"
+                          className="btn xs pri"
+                          disabled={busy}
+                          onClick={() => onApproveJoinRequest?.(request.requestId, request.hostname)}
+                        >
+                          批准入域
+                        </button>
+                      ) : null}
+                      {allowReject ? (
+                        <button
+                          type="button"
+                          className="btn xs"
+                          disabled={busy}
+                          onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
+                        >
+                          拒绝
+                        </button>
+                      ) : null}
+                      <button type="button" className="btn xs" onClick={openSettings}>
+                        完整设置
+                      </button>
+                    </div>
+                  </>
+                )
+              })()}
             </div>
           ) : (
             <div className="ainbox-acts">

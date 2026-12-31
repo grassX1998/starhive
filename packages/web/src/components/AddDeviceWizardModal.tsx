@@ -13,6 +13,7 @@ export interface AddDeviceWizardModalProps {
   api: ApiClient
   canWrite: boolean
   workspaceCanWrite: boolean
+  isRoot?: boolean
   now: number
   initialTab?: AddDeviceWizardTab
   onClose: () => void
@@ -22,11 +23,14 @@ export interface AddDeviceWizardModalProps {
 
 /**
  * 统一「添加设备」双 Tab 向导：
- * - Tab 1: SSH 一键纳管（只读探测 + 内存态一次性凭据 + 自动签发 Member Bundle）
+ * - Tab 1: SSH 一键纳管（只读探测 + 内存态一次性凭据 + 自动签发 Member Bundle，仅 Root 可用）
  * - Tab 2: 配对码与成员包接入（一次性邀请码 / 扫码配对 / 6 位 SAS 审批 / 离线成员包 CLI）
  */
 export function AddDeviceWizardModal(props: AddDeviceWizardModalProps): ReactNode {
-  const [tab, setTab] = useState<AddDeviceWizardTab>(props.initialTab ?? 'ssh')
+  const isRoot = props.isRoot !== false
+  const [tab, setTab] = useState<AddDeviceWizardTab>(
+    props.initialTab ?? (isRoot ? 'ssh' : 'pairing'),
+  )
 
   return (
     <Modal label="添加设备" onClose={props.onClose}>
@@ -80,6 +84,7 @@ export function AddDeviceWizardModal(props: AddDeviceWizardModalProps): ReactNod
             <SshOnboardingPanel
               botsApi={props.api.bots}
               canWrite={props.canWrite && props.workspaceCanWrite}
+              isRoot={isRoot}
               onToast={props.onToast ?? (() => undefined)}
               onDeployed={() => {
                 props.onDevicesChanged?.()

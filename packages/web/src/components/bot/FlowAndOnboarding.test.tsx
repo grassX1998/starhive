@@ -486,4 +486,44 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     expect(screen.getByTestId('add-device-pairing-panel')).toBeInTheDocument()
     expect(await screen.findByText(/export-member/)).toBeInTheDocument()
   })
+
+  it('Member 节点下 AddDeviceWizardModal 默认落配对码页签且 SSH 面板禁操作并提示', async () => {
+    const api = {
+      bots: {
+        submitSshCredential: vi.fn(),
+        probeOnboardingNode: vi.fn(),
+        deployOnboardingNode: vi.fn(),
+      },
+      getWorkspaceStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws_demo',
+        deviceId: 'member-node',
+        role: 'member',
+        isRoot: false,
+        canWrite: true,
+        configEpoch: 1,
+        pendingRequests: [],
+        members: [],
+        revokedCount: 0,
+      }),
+    } as unknown as ApiClient
+
+    render(
+      <AddDeviceWizardModal
+        api={api}
+        canWrite={true}
+        workspaceCanWrite={true}
+        isRoot={false}
+        now={Date.now()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    // Member 默认进入配对码 Tab
+    expect(screen.getByTestId('add-device-pairing-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('add-device-tab-ssh'))
+    expect(screen.getByTestId('ssh-onboarding-root-only-hint')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-ssh-input')).toBeDisabled()
+    expect(screen.getByTestId('onboarding-probe-btn')).toBeDisabled()
+    expect(screen.getByTestId('onboarding-toggle-cred-btn')).toBeDisabled()
+  })
 })

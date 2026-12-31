@@ -7,6 +7,10 @@ import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { humanError } from '../../lib/errors'
 import { buildQrSvgData } from '../../lib/qrSvg'
+import {
+  resolveWorkspacePermissions,
+  ROOT_ONLY_APPROVE_HINT,
+} from '../../state/workspacePermissions'
 import { Button } from '../../ui'
 import { WorkspaceMemberList } from './WorkspaceMemberList'
 
@@ -120,8 +124,14 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
     return fresh ?? status.pendingRequests[0] ?? null
   }, [qrBaselineIds, qrForceCodeView, showQrModal, status])
 
-  const canManage = props.canWrite && status?.canWrite === true
-  const isRoot = props.canWrite && status?.isRoot === true
+  const perms = resolveWorkspacePermissions({
+    connectionCanWrite: props.canWrite,
+    workspaceStatus: status,
+  })
+  const canManage = perms.canWriteWorkspace
+  const isRoot = perms.isRoot
+  const canApproveJoin = perms.canApproveJoin
+  const canRejectJoin = perms.canRejectJoin
 
   const handleGenerateInvite = async (): Promise<void> => {
     if (props.api === undefined || !canManage) return
@@ -322,7 +332,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         size="sm"
                         data-testid="pairing-modal-approve-btn"
                         loading={busyKey === `approve:${modalPendingRequest.requestId}`}
-                        disabled={!canManage || busyKey !== null}
+                        disabled={!canApproveJoin || busyKey !== null}
+                        title={!canApproveJoin ? ROOT_ONLY_APPROVE_HINT : undefined}
                         onClick={() => {
                           void handleApprove(
                             modalPendingRequest.requestId,
@@ -336,7 +347,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         size="sm"
                         data-testid="pairing-modal-reject-btn"
                         loading={busyKey === `reject:${modalPendingRequest.requestId}`}
-                        disabled={!canManage || busyKey !== null}
+                        disabled={!canRejectJoin || busyKey !== null}
                         onClick={() => {
                           void handleReject(
                             modalPendingRequest.requestId,
@@ -347,6 +358,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                         拒绝
                       </Button>
                     </div>
+                    {!canApproveJoin && canManage ? (
+                      <div
+                        className="muted small"
+                        data-testid="pairing-modal-root-only-hint"
+                        style={{ marginBottom: 8 }}
+                      >
+                        {ROOT_ONLY_APPROVE_HINT}，请前往 Root 节点完成批准。
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       className="linkbtn small muted"
@@ -409,6 +429,15 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
           <div style={{ display: 'flex', alignItems: 'center', marginTop: 18 }}>
             <b style={{ flex: 1 }}>待审批入域申请（{status.pendingRequests.length}）</b>
           </div>
+          {status.role === 'member' && status.pendingRequests.length > 0 ? (
+            <p
+              className="muted small"
+              data-testid="workspace-pending-root-only-hint"
+              style={{ margin: '6px 0 8px' }}
+            >
+              当前为 Member 节点，可拒绝无效申请；{ROOT_ONLY_APPROVE_HINT}。
+            </p>
+          ) : null}
           <div className="grp">
             {status.pendingRequests.length === 0 ? (
               <div className="gi">
@@ -432,7 +461,8 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       variant="primary"
                       size="sm"
                       loading={busyKey === `approve:${req.requestId}`}
-                      disabled={!canManage || busyKey !== null}
+                      disabled={!canApproveJoin || busyKey !== null}
+                      title={!canApproveJoin ? ROOT_ONLY_APPROVE_HINT : undefined}
                       onClick={() => void handleApprove(req.requestId, req.hostname)}
                     >
                       批准入域
@@ -440,7 +470,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                     <Button
                       size="sm"
                       loading={busyKey === `reject:${req.requestId}`}
-                      disabled={!canManage || busyKey !== null}
+                      disabled={!canRejectJoin || busyKey !== null}
                       onClick={() => void handleReject(req.requestId, req.hostname)}
                     >
                       拒绝

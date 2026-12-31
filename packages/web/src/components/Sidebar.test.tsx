@@ -1189,4 +1189,81 @@ describe('Sidebar：Scenario | 设备 / 节点导航', () => {
     expect(screen.getByTestId('attention-inbox-count')).toHaveClass('muted')
     expect(screen.getByTestId('attention-inbox-count')).not.toHaveClass('warn')
   })
+
+  it('Member 侧栏收件箱隐藏「批准入域」并展示提示，question 预览显示「待回答」', () => {
+    window.localStorage.clear()
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'member-node', status: 'online' })
+    const onRejectJoinRequest = vi.fn()
+    const qEntry: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:dev-1:/repo\u0000c-q',
+      priority: 0,
+      updatedAtMs: 2100,
+      item: {
+        hotkeyId: 'chat:dev-1:/repo\u0000c-q',
+        projectKey: 'dev-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'c-q',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '待回答需求',
+          kind: 'task',
+          turnState: 'idle',
+          pendingApprovals: 1,
+          createdAt: '2026-12-28T00:00:00Z',
+          updatedAt: '2026-12-28T00:01:00Z',
+          lastSeq: 1,
+        },
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const joinEntry: UnifiedAttentionItem = {
+      kind: 'join_request',
+      id: 'join:req-m1',
+      priority: 1,
+      updatedAtMs: 2000,
+      request: {
+        requestId: 'req-m1',
+        deviceId: 'dev-new',
+        hostname: 'new-mac',
+        os: 'darwin',
+        arch: 'arm64',
+        sasCode: '123456',
+        createdAt: 2000,
+      },
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [qEntry, joinEntry],
+          canApproveJoin: false,
+          canRejectJoin: true,
+          onRejectJoinRequest,
+          chatApprovalPreviews: {
+            'dev-1\u0000c-q': { requestId: 'q-1', kind: 'question', summary: '确认发布环境？' },
+          },
+        })}
+      />,
+    )
+
+    expect(within(screen.getByTestId('attention-item-chat-c-q')).getByText('待回答')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('attention-expand-join:req-m1'))
+    const detail = screen.getByTestId('attention-detail-join:req-m1')
+    expect(within(detail).queryByRole('button', { name: '批准入域' })).toBeNull()
+    expect(within(detail).getByTestId('attention-join-member-hint')).toBeInTheDocument()
+    fireEvent.click(within(detail).getByRole('button', { name: '拒绝' }))
+    expect(onRejectJoinRequest).toHaveBeenCalledWith('req-m1', 'new-mac')
+  })
 })

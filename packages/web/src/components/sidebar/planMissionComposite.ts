@@ -11,6 +11,37 @@ export type CompositeAttentionKind =
   | 'pr_closed_unmerged'
   | 'recycle_stalled'
 
+export interface InboxChatApprovalPreview {
+  requestId: string
+  kind: 'approval' | 'question'
+  summary: string
+  tool?: string
+  command?: string
+  target?: string
+}
+
+export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): string {
+  const detail = preview.command?.trim() || preview.target?.trim() || preview.summary.trim()
+  if (preview.tool && !detail.startsWith(preview.tool)) {
+    return `${preview.tool}: ${detail}`
+  }
+  return detail
+}
+
+export function waitingKindLabel(kind?: 'approval' | 'question'): string {
+  return kind === 'question' ? '待回答' : '待审批'
+}
+
+export function waitingBannerLabel(kind: 'approval' | 'question' | undefined, count: number): string {
+  return kind === 'question' ? `等待回答 (${count})` : `等待审批 (${count})`
+}
+
+export interface AttentionChatTarget {
+  chatId: string
+  chat: ChatSummary
+  preferredFace?: 'plan' | 'mission'
+}
+
 export interface SidebarPlanMissionIndex {
   /** missionChatId -> active owner Plan ChatSummary */
   ownerPlanByMissionId: ReadonlyMap<string, ChatSummary>
@@ -30,6 +61,34 @@ export function resolveCompositeApprovalChatId(item: {
     return item.boundMission.chatId
   }
   return undefined
+}
+
+/**
+ * 统一解析注意力条目对应的目标会话与默认视图面（Plan / Mission），供五端入口共享：
+ * - `waiting`：优先落到真正待审批的 chat（Plan 或 boundMission）；
+ * - `mission_attention`：落到 boundMission；
+ * - 其余（含 `plan_approval`）：落到主 chat（Plan）。
+ */
+export function resolveAttentionChatTarget(item: {
+  chat: ChatSummary
+  boundMission?: ChatSummary
+  attentionKind?: CompositeAttentionKind
+}): AttentionChatTarget {
+  if (item.attentionKind === 'waiting') {
+    const approvalChatId = resolveCompositeApprovalChatId(item)
+    if (
+      approvalChatId !== undefined &&
+      item.boundMission !== undefined &&
+      approvalChatId === item.boundMission.chatId
+    ) {
+      return { chatId: item.boundMission.chatId, chat: item.boundMission, preferredFace: 'mission' }
+    }
+    return { chatId: item.chat.chatId, chat: item.chat, preferredFace: 'plan' }
+  }
+  if (item.attentionKind === 'mission_attention' && item.boundMission !== undefined) {
+    return { chatId: item.boundMission.chatId, chat: item.boundMission, preferredFace: 'mission' }
+  }
+  return { chatId: item.chat.chatId, chat: item.chat, preferredFace: 'plan' }
 }
 
 export function indexActivePlanMissionPairs(

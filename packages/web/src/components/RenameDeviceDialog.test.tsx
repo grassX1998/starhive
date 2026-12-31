@@ -206,4 +206,53 @@ describe('设备重命名交互', () => {
     expect(screen.getByText('CPU 负载')).toBeInTheDocument()
     expect(screen.getByText('1.45')).toBeInTheDocument()
   })
+
+  it('DeviceInfoDialog 非 Root 时禁用移除设备并展示原因提示，Root 时正常可用', () => {
+    const onRemove = vi.fn()
+    const { rerender } = render(
+      <DeviceInfoDialog
+        device={sampleDevice}
+        connection="open"
+        config={undefined}
+        updates={[]}
+        ackedUpdates={[]}
+        availableVersion={undefined}
+        gatewayUpdating={false}
+        canWrite={true}
+        canRemoveDevice={false}
+        now={Date.now()}
+        onClose={() => {}}
+        onUpdate={() => {}}
+        onAck={() => {}}
+        onNewSession={() => {}}
+        onRunCommand={() => {}}
+        onRemove={onRemove}
+      />,
+    )
+    expect(screen.getByTestId('device-info-remove-btn')).toBeDisabled()
+    expect(screen.getByTestId('device-info-remove-root-hint')).toBeInTheDocument()
+
+    rerender(
+      <DeviceInfoDialog
+        device={sampleDevice}
+        connection="open"
+        config={undefined}
+        updates={[]}
+        ackedUpdates={[]}
+        availableVersion={undefined}
+        gatewayUpdating={false}
+        canWrite={true}
+        canRemoveDevice={true}
+        now={Date.now()}
+        onClose={() => {}}
+        onUpdate={() => {}}
+        onAck={() => {}}
+        onNewSession={() => {}}
+        onRunCommand={() => {}}
+        onRemove={onRemove}
+      />,
+    )
+    expect(screen.getByTestId('device-info-remove-btn')).not.toBeDisabled()
+    expect(screen.queryByTestId('device-info-remove-root-hint')).toBeNull()
+  })
 })

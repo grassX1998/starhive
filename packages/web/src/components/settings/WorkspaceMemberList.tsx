@@ -2,6 +2,7 @@ import type { WorkspaceStatusResponse } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { relativeTime } from '../../copy'
+import { ROOT_ONLY_REVOKE_HINT } from '../../state/workspacePermissions'
 import { Button, StatusDot } from '../../ui'
 
 type WorkspaceMember = WorkspaceStatusResponse['members'][number]
@@ -33,7 +34,7 @@ function compactKindTag(deviceKind?: 'node' | 'client'): string {
 }
 
 export function WorkspaceMemberList(props: WorkspaceMemberListProps): ReactNode {
-  const { status, compact, canManage, isRoot, busyKey, now, onRevoke } = props
+  const { status, compact, isRoot, busyKey, now, onRevoke } = props
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null)
   const [revokedExpanded, setRevokedExpanded] = useState(false)
   const [kindFilter, setKindFilter] = useState<MemberKindFilter>('all')
@@ -86,9 +87,7 @@ export function WorkspaceMemberList(props: WorkspaceMemberListProps): ReactNode 
         <div className="grp">
           {status.members.map(member => {
             const isSelf = member.deviceId === status.deviceId
-            const isPrivilegedTarget = member.role === 'root'
-            const canRevoke =
-              !member.revoked && !isSelf && (isPrivilegedTarget ? isRoot : canManage)
+            const canRevoke = !member.revoked && !isSelf && isRoot
             return (
               <div className="gi" key={member.deviceId}>
                 <StatusDot tone={member.revoked ? 'off' : 'ok'} />
@@ -119,9 +118,7 @@ export function WorkspaceMemberList(props: WorkspaceMemberListProps): ReactNode 
                     disabled={!canRevoke || busyKey !== null}
                     title={
                       !canRevoke
-                        ? isPrivilegedTarget
-                          ? '仅集群根（Root）可吊销 Root 节点'
-                          : '当前无法吊销此成员'
+                        ? ROOT_ONLY_REVOKE_HINT
                         : '吊销设备凭据并自动轮换受影响密钥'
                     }
                     onClick={() => onRevoke(member.deviceId, member.label)}
@@ -143,8 +140,7 @@ export function WorkspaceMemberList(props: WorkspaceMemberListProps): ReactNode 
 
   const renderCompactRow = (member: WorkspaceMember): ReactNode => {
     const isSelf = member.deviceId === status.deviceId
-    const isPrivilegedTarget = member.role === 'root'
-    const canRevoke = !member.revoked && !isSelf && (isPrivilegedTarget ? isRoot : canManage)
+    const canRevoke = !member.revoked && !isSelf && isRoot
     const detailOpen = expandedDetailIds[member.deviceId] === true
     return (
       <div
@@ -192,9 +188,7 @@ export function WorkspaceMemberList(props: WorkspaceMemberListProps): ReactNode 
                 disabled={!canRevoke || busyKey !== null}
                 title={
                   !canRevoke
-                    ? isPrivilegedTarget
-                      ? '仅集群根（Root）可吊销 Root 节点'
-                      : '当前无法吊销此成员'
+                    ? ROOT_ONLY_REVOKE_HINT
                     : '吊销设备凭据并自动轮换受影响密钥'
                 }
                 onClick={() => onRevoke(member.deviceId, member.label)}

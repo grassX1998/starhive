@@ -1,4 +1,4 @@
-import type { SessionKind } from '@starhive/protocol'
+import { STARHIVE_BOT_ID, type SessionKind } from '@starhive/protocol'
 import { Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 
 import { ApiClient } from './api/client'
@@ -51,6 +51,7 @@ import {
 import { initialAppState, reducer, type ToastTone } from './state/appState'
 import { readAckedUpdates, readProjectHints, writeAckedUpdates } from './state/persistence'
 import { collectWorktreePaths, stripWorktreeSessionsFromGroups } from './state/projects'
+import { resolveWorkspacePermissions } from './state/workspacePermissions'
 import { initialWorkspaceV2State, selectAllGroups, selectOrphanWorkspaces, workspaceV2Reducer } from './state/workspaceState'
 
 export interface AppProps {
@@ -286,18 +287,20 @@ export function App(props: AppProps): ReactNode {
     refreshSessions,
     showToast,
   })
-  const inbox = useHostAgentInbox({
-    api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
-    devices: ws.devices, chatsByDevice,
-    onRefreshDeviceChats: refreshDeviceChats,
-    onOpenProjectChat: chatActions.openProjectChat,
-    onToast: showToast,
-  })
-
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
+  const starhiveHostDeviceId = useMemo(() => botShell.bots.find(b => b.archived !== true && (b.id === STARHIVE_BOT_ID || b.kind === 'starhive'))?.hostDeviceId, [botShell.bots])
+  const inbox = useHostAgentInbox({
+    api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
+    devices: ws.devices, chatsByDevice,
+    ...(starhiveHostDeviceId !== undefined ? { starhiveHostDeviceId } : {}),
+    onRefreshDeviceChats: refreshDeviceChats,
+    onOpenProjectChat: chatActions.openProjectChat,
+    onToast: showToast,
+  })
+  const workspacePerms = resolveWorkspacePermissions({ connectionCanWrite: canWrite, gatewayWorkspace: state.gatewayInfo?.workspace, workspaceStatus: inbox.workspaceStatus })
   const botForward = useBotForwardController({ bots: botShell.bots, offlineBotIds: botShell.offlineBotIds, activateBot: botShell.activateBot, onToast: showToast })
   useWorkspaceBootstrap({
     auth: state.auth,
@@ -319,10 +322,11 @@ export function App(props: AppProps): ReactNode {
   )
   const {
     showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
-    sessionLabels, sessionsMap, projectMarksByKey, projectOrder, sessionEntries, sessionOrder,
+    sessionLabels, sessionsMap, projectMarksByKey, projectOrder, botOrder,
     unifiedAttention, activeAttentionId, mountedKeys,
   } = useWorkspaceViewModel({
     state, ws, groupsCache, projectChatsByKey, chatsByDevice, loadedChatDevices,
+    bots: botShell.bots, botSummaries: botShell.summaries, offlineBotIds: botShell.offlineBotIds,
     sidebarTab, taskQueueScope, pendingHostAttention,
     pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
@@ -332,7 +336,7 @@ export function App(props: AppProps): ReactNode {
     [botShell.bots],
   )
   const { jumpToNextAttention } = useAttentionNotifications({
-    items: unifiedAttention, activeAttentionId,
+    items: unifiedAttention, activeAttentionId, chatApprovalPreviews: inbox.approvalPreviewsByChat,
     taskConfirmationsByBotId: botShell.confirmationsByBotId, botLabelsById,
     offlineBotIds: botShell.offlineBotIds, confirmationsReady: botShell.confirmationsReady,
     handleNotificationClicks: viewportMode !== 'mobile',
@@ -341,8 +345,8 @@ export function App(props: AppProps): ReactNode {
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
   })
   const { deviceMenu, projectMenu, shellMenu } = useAppHotkeysAndMenus({
-    state, projectOrder, sessionEntries, menu, setMenu, canWrite, stateRef, wsRef, dispatch,
-    availableVersionFor, getActiveHandle, activateProject, onActivateProjectChat: chatActions.openProjectChat,
+    state, sidebarTab, botOrder, projectOrder, menu, setMenu, canWrite, stateRef, wsRef, dispatch,
+    availableVersionFor, getActiveHandle, activateProject, onActivateBot: botShell.activateBot,
     onNextAttention: jumpToNextAttention, closeLayers, openPalette, openSettings, openFolderDialog,
     togglePanel, copyText, requestRemoveProject, onNewSession: ops.newSession,
     onCreateProjectShell: ops.createProjectShell, onDeviceUpdate: ops.deviceUpdate,
@@ -411,7 +415,6 @@ export function App(props: AppProps): ReactNode {
           onEditBot={botShell.openEditModal}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
-          sessionOrder={sessionOrder}
           sidebarTab={sidebarTab}
           onSidebarTabChange={setSidebarTab}
           taskQueueScope={taskQueueScope}
@@ -437,11 +440,9 @@ export function App(props: AppProps): ReactNode {
           onNetworkPolicy={openNetworkDefault}
           onPalette={openPalette}
           onUnsupported={showToast}
-          unifiedAttention={unifiedAttention}
-          deemphasizeAlerts={activeBotDecisionDeckVisible}
-          canManageWorkspace={inbox.canManageWorkspace}
-          inboxBusyIds={inbox.busyIds}
-          chatApprovalPreviews={inbox.approvalPreviewsByChat}
+          unifiedAttention={unifiedAttention} deemphasizeAlerts={activeBotDecisionDeckVisible}
+          canManageWorkspace={workspacePerms.canWriteWorkspace} canApproveJoin={workspacePerms.canApproveJoin} canRejectJoin={workspacePerms.canRejectJoin}
+          inboxBusyIds={inbox.busyIds} chatApprovalPreviews={inbox.approvalPreviewsByChat}
           onOpenWorkspaceSettings={openWorkspaceSettings}
           onQuickApproveChat={(item, decision) => void inbox.quickApproveChat(item, decision)}
           onApproveJoinRequest={(id, host) => void inbox.approveJoinRequest(id, host)}
@@ -452,11 +453,8 @@ export function App(props: AppProps): ReactNode {
           api={api}
           ws={ws}
           state={state}
-          connection={connection}
-          connectionPhase={connectionPhase}
-          canWrite={canWrite}
-          showAgentConfig={showAgentConfig}
-          showNetworkPolicy={showNetworkPolicy}
+          connection={connection} connectionPhase={connectionPhase} canWrite={canWrite} isWorkspaceRoot={workspacePerms.isRoot}
+          showAgentConfig={showAgentConfig} showNetworkPolicy={showNetworkPolicy}
           {...(networkPolicyDeviceId !== undefined ? { networkPolicyDeviceId } : {})}
           looseSession={looseSession}
           looseDevice={looseDevice}
@@ -520,9 +518,7 @@ export function App(props: AppProps): ReactNode {
           onExecDeviceChange={deviceId => dispatch({ type: 'exec-device', deviceId })}
           onRunExec={ops.runExec}
           onKillExec={ops.killExec}
-          bots={botShell.bots}
-          returnToBot={botShell.returnToBot}
-          onActivateBot={botShell.activateBot}
+          bots={botShell.bots} returnToBot={botShell.returnToBot} botFocusIntent={botShell.botFocusIntent} onActivateBot={botShell.activateBot}
           onCreateBot={botShell.openCreateModal}
           onEditBot={botShell.openEditModal}
           onOpenBotProjectChat={botShell.openBotProjectChat}
@@ -560,6 +556,7 @@ export function App(props: AppProps): ReactNode {
               devices={ws.devices} sessions={sessionsMap} projects={ws.projects} projectChats={projectChatsByKey}
               bots={botShell.bots} offlineBotIds={botShell.offlineBotIds}
               unifiedAttention={unifiedAttention}
+              chatApprovalPreviews={inbox.approvalPreviewsByChat}
               pendingHostAttention={pendingHostAttention}
               pendingJoinRequests={inbox.pendingJoinRequests}
               connection={connectionPhase} activeDeviceId={activeDeviceId}
@@ -591,6 +588,7 @@ export function App(props: AppProps): ReactNode {
         connectionPhase={connectionPhase}
         uiConnection={connection}
         canWrite={canWrite}
+        workspacePerms={workspacePerms}
         clock={fixedClock ?? now()}
         sessionLabels={sessionLabels}
         editorGuards={editorGuards}

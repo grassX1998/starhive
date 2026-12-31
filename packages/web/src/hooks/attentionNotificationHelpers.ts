@@ -5,6 +5,9 @@ import {
 
 import {
   isAutoFixingCi,
+  resolveAttentionChatTarget,
+  waitingKindLabel,
+  type InboxChatApprovalPreview,
   type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
 import { KIND_LABEL } from '../copy'
@@ -143,6 +146,7 @@ export function mergeCategoryNotifications(
 /** 仅针对 waiting / mission_attention / 非自动修复中的 ci_failed / 高危 plan_approval / 入域审批生成桌面原生通知负载。 */
 export function buildAttentionNotification(
   entry: UnifiedAttentionItem,
+  approvalPreviewsByChat?: Readonly<Record<string, InboxChatApprovalPreview>>,
 ): DesktopAttentionNotificationPayload | null {
   if (entry.kind === 'chat') {
     const { item } = entry
@@ -155,15 +159,16 @@ export function buildAttentionNotification(
       return null
     }
     const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
-    const targetChatId =
-      item.attentionKind === 'mission_attention' && item.boundMission !== undefined
-        ? item.boundMission.chatId
-        : item.chat.chatId
+    const { chatId: targetChatId } = resolveAttentionChatTarget(item)
+    const preview =
+      item.attentionKind === 'waiting'
+        ? approvalPreviewsByChat?.[`${item.device.deviceId}\u0000${targetChatId}`]
+        : undefined
     return {
       id: entry.id,
       title:
         item.attentionKind === 'waiting'
-          ? `待审批 · ${title}`
+          ? `${waitingKindLabel(preview?.kind)} · ${title}`
           : item.attentionKind === 'mission_attention'
             ? `Mission 待决策/异常 · ${title}`
             : `CI 失败 · ${title}`,
@@ -226,7 +231,10 @@ export function pickNextAttentionItem(
   activeId?: string | null,
 ): UnifiedAttentionItem | undefined {
   if (items.length === 0) return undefined
-  if (items.length === 1) return items[0]
+  if (items.length === 1) {
+    if (activeId != null && items[0]!.id === activeId) return undefined
+    return items[0]
+  }
   if (lastVisitedId !== null) {
     const lastIdx = items.findIndex(item => item.id === lastVisitedId)
     if (lastIdx >= 0) {

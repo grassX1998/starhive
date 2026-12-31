@@ -20,6 +20,7 @@ import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batc
 import { formatHostCompressToast } from '../hostAgent/hostAgentQuickSend'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
+import { resolveLatestTaskReportSeq } from '../hostAgent/useHostAgentReply'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
 import type { BotInspectedTaskRef } from './BotSubtaskModal'
@@ -49,6 +50,11 @@ export interface BotWorkspaceProps {
   connection: UiConnection | null
   connectionOpen: boolean
   canWrite: boolean
+  isWorkspaceRoot?: boolean
+  focusReportSeq?: number
+  focusConfirmationId?: string
+  focusChatId?: string
+  focusNonce?: number
   sidebarVisible: boolean
   onShowSidebar: () => void
   onOpenUpdates: () => void
@@ -84,6 +90,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(null)
   const [externalPrefill, setExternalPrefill] = useState<{ text: string; seq: number } | null>(null)
   const seqRef = useRef(0)
+  const handledFocusNonceRef = useRef(0)
 
   useEffect(() => {
     setActiveDisplayTab('overview')
@@ -333,6 +340,22 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     triggerPrefill(pending.text)
     props.onConsumeForwardPrefill?.(pending.seq)
   }, [bot.id, props.onConsumeForwardPrefill, props.pendingForwardPrefill, triggerPrefill])
+  useEffect(() => {
+    const nonce = props.focusNonce
+    if (nonce === undefined || nonce === handledFocusNonceRef.current) return
+    setChatCollapsed(false)
+    if (narrow) setMobilePane('chat')
+    let targetSeq = props.focusReportSeq
+    if (targetSeq === undefined && props.focusConfirmationId !== undefined) {
+      const matched = session.board?.pendingTaskConfirmations?.find(c => c.id === props.focusConfirmationId)
+      if (matched !== undefined) targetSeq = matched.reportSeq ?? resolveLatestTaskReportSeq(session.entries, matched.taskRef.chatId)
+    }
+    if (targetSeq === undefined && props.focusChatId !== undefined) targetSeq = resolveLatestTaskReportSeq(session.entries, props.focusChatId)
+    if (props.focusReportSeq === undefined && props.focusConfirmationId === undefined && props.focusChatId === undefined) { handledFocusNonceRef.current = nonce; return }
+    if (session.loading || targetSeq === undefined || session.entries.length === 0) return
+    handledFocusNonceRef.current = nonce
+    triggerLocateReport(targetSeq)
+  }, [narrow, props.focusChatId, props.focusConfirmationId, props.focusNonce, props.focusReportSeq, session.board?.pendingTaskConfirmations, session.entries, session.loading, triggerLocateReport])
   const handleRequestNewPage = useCallback(() => {
     triggerPrefill(buildNewCustomPagePrompt(bot.name))
   }, [bot.name, triggerPrefill])
@@ -560,6 +583,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
               onboarding={{
                 ...(props.api !== undefined ? { api: props.api } : {}),
+                ...(props.isWorkspaceRoot !== undefined ? { isRoot: props.isWorkspaceRoot } : {}),
                 ...(props.enabledEnginesByDevice !== undefined
                   ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
                   : {}),
