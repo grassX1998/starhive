@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   BROKER_FEATURES,
   STARHIVE_BOT_ID,
+  parseBrokerFrame,
+  taskCreateBodySchema,
   type BrokerEvtBody,
   type BrokerFeature,
   type BrokerReqBody,
@@ -19,6 +21,7 @@ import {
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { readChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { resolveTaskCreateGovernance } from '../chat/managerParts/taskGovernance.js'
 import { silentLogger } from '../log.js'
 import { PeerPoolEventHub, type PeerPoolEventListener } from '../mesh/peerPoolEvents.js'
 import { UNTRUSTED_DATA_NOTICE } from '../shared/untrustedFence.js'
@@ -515,6 +518,127 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
         { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
       ),
     ).rejects.toThrow(/托管项目白名单/)
+
+    managerB.stop()
+  })
+
+  it('parses and forwards sourceTrust/taintSources across hostAgent.remote.taskCreate and triggers untrusted fence', async () => {
+    const rootB = makeRoot('starhive-ha-taint-b-')
+    const opsB: Array<{ op: string; body: unknown }> = []
+    const chatB = makeFakeChat(rootB, opsB)
+    const managerB = new HostAgentManager({
+      brokerRoot: rootB,
+      hostname: 'Node-B',
+      getChat: () => chatB,
+      listManagedProjects: () => ['/srv/app'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      logger: silentLogger,
+      remote: {
+        selfDeviceId: 'dev-b',
+        getSelfHostname: () => 'Node-B',
+      },
+      streamImpl: async () => ({
+        text: 'OK',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 1, outputTokens: 1 },
+      }),
+    })
+
+    const createSpy = vi.spyOn(managerB.getTaskBridge(), 'createTask')
+
+    // 1. untrusted + taintSources 经 parseBrokerFrame -> HostRemoteRpcHandler -> taskBridge.createTask -> task.create 全链路闭环
+    const untrustedFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-taint-1',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/srv/app',
+          title: '外部 Webhook 告警分析',
+          prompt: '请分析外部告警',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          sourceTrust: 'untrusted',
+          taintSources: ['webhook'],
+        },
+      }),
+    )
+    expect(untrustedFrame.ok).toBe(true)
+    if (!untrustedFrame.ok || untrustedFrame.frame.t !== 'req') {
+      throw new Error('expected valid hostAgent.remote.taskCreate frame')
+    }
+
+    await managerB.remote.rpcHandler.dispatch(
+      untrustedFrame.frame.op,
+      untrustedFrame.frame.body as Record<string, unknown>,
+      { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: '/srv/app',
+        sourceTrust: 'untrusted',
+        taintSources: ['webhook'],
+      }),
+    )
+
+    const untrustedTaskCreateCall = opsB.find(o => o.op === 'task.create')
+    expect(untrustedTaskCreateCall).toBeDefined()
+    const parsedUntrustedBody = taskCreateBodySchema.parse(untrustedTaskCreateCall!.body)
+    expect(parsedUntrustedBody.sourceTrust).toBe('untrusted')
+    expect(parsedUntrustedBody.taintSources).toEqual(['webhook'])
+
+    const untrustedGov = resolveTaskCreateGovernance(parsedUntrustedBody)
+    expect(untrustedGov.isTainted).toBe(true)
+    expect(untrustedGov.effectiveIntent).toBe('plan')
+    expect(untrustedGov.effectiveReadonly).toBe(true)
+    expect(untrustedGov.requestedMode).toBe('inplace')
+    expect(untrustedGov.triggerOrigin).toBe('external')
+    expect(untrustedGov.allowAutoMergeLocal).toBe(false)
+    expect(untrustedGov.governanceMeta.sourceTrust).toBe('untrusted')
+    expect(untrustedGov.governanceMeta.taintSources).toEqual(['webhook'])
+
+    // 2. trusted 来源正常透传且不误触发 untrusted 围栏
+    const trustedFrame = parseBrokerFrame(
+      JSON.stringify({
+        t: 'req',
+        id: 'rem-taint-2',
+        op: 'hostAgent.remote.taskCreate',
+        body: {
+          projectPath: '/srv/app',
+          title: '受信任巡检修复',
+          prompt: '执行修复',
+          workspaceMode: 'worktree',
+          taskIntent: 'execute',
+          sourceTrust: 'trusted',
+        },
+      }),
+    )
+    expect(trustedFrame.ok).toBe(true)
+    if (!trustedFrame.ok || trustedFrame.frame.t !== 'req') {
+      throw new Error('expected valid trusted hostAgent.remote.taskCreate frame')
+    }
+
+    await managerB.remote.rpcHandler.dispatch(
+      trustedFrame.frame.op,
+      trustedFrame.frame.body as Record<string, unknown>,
+      { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+
+    const taskCreateCalls = opsB.filter(o => o.op === 'task.create')
+    expect(taskCreateCalls).toHaveLength(2)
+    const parsedTrustedBody = taskCreateBodySchema.parse(taskCreateCalls[1]!.body)
+    expect(parsedTrustedBody.sourceTrust).toBe('trusted')
+    expect(parsedTrustedBody.taintSources).toBeUndefined()
+
+    const trustedGov = resolveTaskCreateGovernance(parsedTrustedBody)
+    expect(trustedGov.isTainted).toBe(false)
+    expect(trustedGov.effectiveIntent).toBe('execute')
+    expect(trustedGov.effectiveReadonly).toBe(false)
+    expect(trustedGov.requestedMode).toBe('worktree')
 
     managerB.stop()
   })

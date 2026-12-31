@@ -271,6 +271,16 @@ export class HostRemoteRpcHandler {
         body.workspaceMode === 'copy'
           ? body.workspaceMode
           : undefined
+      const sourceTrust =
+        body.sourceTrust === 'trusted' || body.sourceTrust === 'untrusted'
+          ? body.sourceTrust
+          : undefined
+      const taintSources = Array.isArray(body.taintSources)
+        ? body.taintSources
+            .filter((item): item is string => typeof item === 'string')
+            .map(item => item.trim())
+            .filter(item => item.length > 0)
+        : undefined
       const attachments = parseRemoteRpcAttachments(body.attachments)
       const orchestrator = {
         deviceId: peerDeviceId,
@@ -307,6 +317,8 @@ export class HostRemoteRpcHandler {
         ...(body.triggerOrigin === 'external' || body.triggerOrigin === 'local'
           ? { triggerOrigin: body.triggerOrigin }
           : {}),
+        ...(sourceTrust !== undefined ? { sourceTrust } : {}),
+        ...(taintSources !== undefined && taintSources.length > 0 ? { taintSources } : {}),
         ...(body.taskIntent === 'execute' ||
         body.taskIntent === 'plan' ||
         body.taskIntent === 'explore' ||
