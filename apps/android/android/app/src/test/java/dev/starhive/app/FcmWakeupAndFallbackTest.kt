@@ -279,7 +279,7 @@ class FcmWakeupAndFallbackTest {
         )
         assertEquals(FcmPushRegistrar.RegistrationOutcome.REGISTERED, outcome)
         assertEquals(2, uploadCount.get())
-        assertEquals(now, registrar.snapshotDiagnostics().lastRegisteredAtMs())
+        assertEquals(now, registrar.snapshotDiagnostics().lastRegisteredAtMs)
     }
 
     @Test
