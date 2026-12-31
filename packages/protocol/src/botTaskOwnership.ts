@@ -8,12 +8,12 @@ import {
   type HostAgentTaskConfirmation,
 } from './hostAgentConfirmations.js'
 import {
-  isHostAgentTaskRunning,
   type HostAgentPendingDecision,
   type HostAgentStateBoard,
   type HostAgentTaskDigest,
 } from './hostAgentCore.js'
 import type { TaskOrchestratorRef } from './hostAgentShared.js'
+import { foldPlanMissionTasks } from './planMissionComposite.js'
 
 export interface BotTaskOwnershipFilter {
   botId: string
@@ -181,65 +181,13 @@ export function summarizeBotBoardCounts(slice: BotScopedSubtasks): BotBoardTaskC
       !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)) &&
       isHighPriorityTaskConfirmation(c),
   ).length
-  const missionById = new Map<string, HostAgentTaskDigest>()
-  const taskById = new Map<string, HostAgentTaskDigest>()
-  for (const t of slice.tasks) {
-    taskById.set(t.chatId, t)
-    if (t.taskKind === 'orchestrator' || t.missionProgress !== undefined) {
-      missionById.set(t.chatId, t)
-    }
-  }
-  const boundMissionByPlanId = new Map<string, HostAgentTaskDigest>()
-  const mergedMissionIds = new Set<string>()
-  for (const t of slice.tasks) {
-    if (t.managedMissionId !== undefined && t.managedMissionId !== t.chatId) {
-      const m = missionById.get(t.managedMissionId)
-      if (m !== undefined) {
-        boundMissionByPlanId.set(t.chatId, m)
-        mergedMissionIds.add(m.chatId)
-      }
-    }
-  }
-  for (const m of missionById.values()) {
-    if (mergedMissionIds.has(m.chatId)) continue
-    const planId = m.ownerPlanChatId
-    if (planId !== undefined && planId !== m.chatId) {
-      const plan = taskById.get(planId)
-      if (
-        plan !== undefined &&
-        !missionById.has(planId) &&
-        !boundMissionByPlanId.has(planId)
-      ) {
-        boundMissionByPlanId.set(planId, m)
-        mergedMissionIds.add(m.chatId)
-      }
-    }
-  }
-  let activeTasksCount = 0
+  const folded = foldPlanMissionTasks(slice.tasks)
   let runningTasksCount = 0
-  for (const t of slice.tasks) {
-    if (mergedMissionIds.has(t.chatId)) continue
-    const parentId = t.orchestrator?.parentTaskId
-    if (parentId !== undefined && parentId !== t.chatId && missionById.has(parentId)) continue
-    activeTasksCount += 1
-    const bound = boundMissionByPlanId.get(t.chatId)
-    if (bound !== undefined) {
-      const blocked = t.blockedKind !== undefined || bound.blockedKind !== undefined
-      if (!blocked) {
-        const pausedOrFailed =
-          bound.missionProgress?.phase === 'paused' ||
-          bound.missionProgress?.phase === 'waiting_decision' ||
-          (bound.missionProgress?.failedStages ?? 0) > 0
-        if (!pausedOrFailed && (isHostAgentTaskRunning(bound) || isHostAgentTaskRunning(t))) {
-          runningTasksCount += 1
-        }
-      }
-    } else if (isHostAgentTaskRunning(t)) {
-      runningTasksCount += 1
-    }
+  for (const item of folded.items) {
+    if (item.isRunning) runningTasksCount += 1
   }
   return {
-    activeTasksCount,
+    activeTasksCount: folded.items.length,
     runningTasksCount,
     pendingDecisionsCount: slice.decisions.length,
     unconfirmedTasksCount,

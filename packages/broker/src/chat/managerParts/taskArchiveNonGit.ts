@@ -20,7 +20,9 @@ import {
   rollbackNonGitInplaceChanges,
 } from '../storage/nonGitSnapshot.js'
 import { releaseInplaceLease } from '../storage/workspaceLease.js'
+import { checkActiveManagedMissionArchiveBlock } from './taskArchiveOrchestrator.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
+import { runWithCwdLock } from './taskLifecycleGuard.js'
 import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -74,7 +76,7 @@ export async function archiveNonWorktreeTask(
   const wsMode = initialMeta.workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.cwd
 
-  return ctx.withCwdLock(lockPath, async (): Promise<TaskArchiveResponse> => {
+  return runWithCwdLock(ctx, lockPath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
     const projectPath = latest.projectPath ?? latest.cwd
 
@@ -94,6 +96,10 @@ export async function archiveNonWorktreeTask(
 
     // 1. 非强制归档门禁
     if (input.force !== true) {
+      const missionBlocked = await checkActiveManagedMissionArchiveBlock(root, latest)
+      if (missionBlocked !== null) {
+        return { archived: false, blocked: missionBlocked }
+      }
       const loaded = await loadChatState(root, latest)
       const pendingApprovals = loaded.state.pending.size + loaded.state.questions.size
       if (loaded.state.turnState === 'running' || pendingApprovals > 0) {

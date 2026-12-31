@@ -187,9 +187,29 @@ export class HostRemoteRpcHandler {
     }
     const scope: HostAgentScope = projectPath !== undefined ? { kind: 'project', projectPath } : { kind: 'device' }
     const rawBoard = await this.deps.taskBridge.buildStateBoard(scope, undefined, { includeAllBots: true })
+    let effectiveChatIds = chatIds
+    if (chatIds !== undefined) {
+      const expanded = new Set(chatIds)
+      for (const task of rawBoard.activeTasks) {
+        if (
+          !chatIds.has(task.chatId) ||
+          isBotUiWorkspacePath(task.projectPath, this.deps.brokerRoot) ||
+          !isProjectAllowed(task.projectPath)
+        ) {
+          continue
+        }
+        if (task.managedMissionId !== undefined && task.managedMissionId.length > 0) {
+          expanded.add(task.managedMissionId)
+        }
+        if (task.ownerPlanChatId !== undefined && task.ownerPlanChatId.length > 0) {
+          expanded.add(task.ownerPlanChatId)
+        }
+      }
+      effectiveChatIds = expanded
+    }
     const isEntryAllowed = (chatId: string, projPath: string): boolean => {
       if (isBotUiWorkspacePath(projPath, this.deps.brokerRoot)) return false
-      if (chatIds !== undefined && !chatIds.has(chatId)) return false
+      if (effectiveChatIds !== undefined && !effectiveChatIds.has(chatId)) return false
       return isProjectAllowed(projPath)
     }
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath).filter(isProjectAllowed)

@@ -212,6 +212,7 @@ export async function finalizeTurnCompression(
     ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
     liveTailMessage: latestBoardText,
     tools: exposedToolSchemas,
+    skipEphemeralPrune: true,
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: latestDigests.length,
@@ -431,6 +432,7 @@ export async function compressDeviceHostContextImpl(
         ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board))
         : '',
     ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
+    skipEphemeralPrune: true,
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: digests.length,

@@ -19,6 +19,7 @@ import {
   chatPaths,
   loadChatState,
   readChatLogPage,
+  readMissionLedger,
   unsupportedEventGap,
   type ChatLogReadResult,
   type ChatMeta,
@@ -131,6 +132,7 @@ export function buildSummaryFromCached(
   if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
+  if (cached.ownerPlanChatId !== undefined) summary.ownerPlanChatId = cached.ownerPlanChatId
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
   if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
@@ -202,9 +204,20 @@ export async function collectSnapshot(
         result.summary = { ...result.summary, ...brokerSummaryPatch }
       }
       if (meta.kind === 'task') {
-        const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
-        if (remoteStatus !== null) {
-          result.summary = { ...result.summary, remoteStatus }
+        const [remoteStatus, missionLedger] = await Promise.all([
+          readTaskRemoteStatus(deps.root, meta.chatId),
+          meta.taskKind === 'orchestrator'
+            ? readMissionLedger(deps.root, meta.chatId).catch(() => null)
+            : Promise.resolve(null),
+        ])
+        if (remoteStatus !== null || missionLedger?.ownerPlanChatId !== undefined) {
+          result.summary = {
+            ...result.summary,
+            ...(remoteStatus !== null ? { remoteStatus } : {}),
+            ...(missionLedger?.ownerPlanChatId !== undefined
+              ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+              : {}),
+          }
         }
       }
       applyRuntimeActivityToSummary(result.summary, runtime, Date.now())
@@ -213,13 +226,21 @@ export async function collectSnapshot(
       deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
     }
   }
-  const loaded = await loadChatState(deps.root, meta)
+  const [loaded, remoteStatus, missionLedger] = await Promise.all([
+    loadChatState(deps.root, meta),
+    meta.kind === 'task' ? readTaskRemoteStatus(deps.root, meta.chatId) : Promise.resolve(null),
+    meta.taskKind === 'orchestrator'
+      ? readMissionLedger(deps.root, meta.chatId).catch(() => null)
+      : Promise.resolve(null),
+  ])
   const state = loaded.state
-  const summary = buildChatSummary(meta, state, { hostAlive: false })
-  if (meta.kind === 'task') {
-    const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
-    if (remoteStatus !== null) summary.remoteStatus = remoteStatus
-  }
+  const summary = buildChatSummary(meta, state, {
+    hostAlive: false,
+    ...(missionLedger?.ownerPlanChatId !== undefined
+      ? { ownerPlanChatId: missionLedger.ownerPlanChatId }
+      : {}),
+  })
+  if (remoteStatus !== null) summary.remoteStatus = remoteStatus
   const replayTo = state.lastSeq
   if (fromSeq < loaded.baseSeq) {
     const stored =

@@ -74,6 +74,8 @@ export interface PruneContextInput {
   wireTurns?: readonly MaterializedWireTurn[]
   /** 可选：活跃窗口图片数超出上限（>4）时触发受控软压缩以推进 epoch。 */
   wireImageLimitExceeded?: boolean
+  /** 可选：跳过仅用于发往 LLM 的内存临时折叠与硬水位裁剪，按真实持久态重算 estimatedTokens（用于 meta.json 统计）。 */
+  skipEphemeralPrune?: boolean
   softBudgetTokens?: number
   hardBudgetTokens?: number
   archiveDigestCount: number
@@ -173,16 +175,20 @@ function foldOverflowRunsInPlace(
     run = []
   }
 
-  for (const chunk of chunks) {
-    const chunkTurn = userTurnBySeq.get(chunk.endSeq) ?? totalUserTurns
-    if (!chunk.isCompressed && chunkTurn <= activeCutoffUserTurn) {
-      run.push(chunk)
-    } else {
-      flushRun(true)
-      folded.push(chunk)
+  if (activeCutoffUserTurn > 0) {
+    for (const chunk of chunks) {
+      const chunkTurn = userTurnBySeq.get(chunk.endSeq) ?? totalUserTurns
+      if (!chunk.isCompressed && chunkTurn <= activeCutoffUserTurn) {
+        run.push(chunk)
+      } else {
+        flushRun(true)
+        folded.push(chunk)
+      }
     }
+    flushRun(true)
+  } else {
+    folded.push(...chunks)
   }
-  flushRun(true)
 
   // 高频后台 event Turn 折叠护栏：未压缩区超过 32 条时，保留尾部 8 条，折叠更早批次
   const uncompressedIndices: number[] = []
@@ -494,7 +500,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   // 以 Token 软水位（或活跃窗口图片超限）为主触发自动压缩与窗口折叠；低水位保持前缀 append-only 稳定
   let activeChunks: RenderedChunk[] = normalizedChunks
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
-  if (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true) {
+  if (
+    input.skipEphemeralPrune !== true &&
+    (rawEstimatedTokens >= softBudget || input.wireImageLimitExceeded === true)
+  ) {
     const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
     const { folded, suggestedRange } = foldOverflowRunsInPlace(
       normalizedChunks,
@@ -507,32 +516,34 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
       suggestedRange ?? findFallbackSoftRange(activeChunks, userTurnBySeq, totalUserTurns)
   }
 
-  let historyTokens = activeChunks.reduce((sum, c) => sum + c.tokens, 0)
-  const budgetForHistory = Math.max(
-    0,
-    hardBudget - systemTokens - toolsTokens - tailTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
-  )
+  if (input.skipEphemeralPrune !== true) {
+    let historyTokens = activeChunks.reduce((sum, c) => sum + c.tokens, 0)
+    const budgetForHistory = Math.max(
+      0,
+      hardBudget - systemTokens - toolsTokens - tailTokens - HARD_DROP_NOTICE_TOKENS_RESERVE,
+    )
 
-  let droppedHardCount = 0
-  while (activeChunks.length > 0 && historyTokens > budgetForHistory) {
-    const removed = activeChunks.shift()!
-    historyTokens -= removed.tokens
-    droppedHardCount += 1
-    while (activeChunks.length > 0 && activeChunks[0]!.messages[0]?.role !== 'user') {
-      const orphan = activeChunks.shift()!
-      historyTokens -= orphan.tokens
+    let droppedHardCount = 0
+    while (activeChunks.length > 0 && historyTokens > budgetForHistory) {
+      const removed = activeChunks.shift()!
+      historyTokens -= removed.tokens
       droppedHardCount += 1
+      while (activeChunks.length > 0 && activeChunks[0]!.messages[0]?.role !== 'user') {
+        const orphan = activeChunks.shift()!
+        historyTokens -= orphan.tokens
+        droppedHardCount += 1
+      }
     }
-  }
 
-  if (
-    droppedHardCount > 0 &&
-    systemTokens + toolsTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget
-  ) {
-    activeChunks.unshift(makeChunk(0, 0, [
-      { role: 'user', content: `[硬水位自动裁剪：已移出 ${droppedHardCount} 段更早记录]` },
-      { role: 'assistant', text: '已记录。', toolCalls: [] },
-    ], true))
+    if (
+      droppedHardCount > 0 &&
+      systemTokens + toolsTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget
+    ) {
+      activeChunks.unshift(makeChunk(0, 0, [
+        { role: 'user', content: `[硬水位自动裁剪：已移出 ${droppedHardCount} 段更早记录]` },
+        { role: 'assistant', text: '已记录。', toolCalls: [] },
+      ], true))
+    }
   }
 
   // 在最后一个压缩段末尾标注缓存断点，供 Anthropic 协议放置 cache_control

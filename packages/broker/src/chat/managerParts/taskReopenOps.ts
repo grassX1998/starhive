@@ -21,6 +21,7 @@ import {
 } from '../storage/archivedBackup.js'
 import { captureNonGitBaseline } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
+import { runWithChatLifecycleLock, runWithCwdLock } from './taskLifecycleGuard.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 async function assertDirectoryExists(dirPath: string): Promise<void> {
@@ -93,27 +94,28 @@ export async function handleTaskReopenOp(
     throw new ChatOpError('BAD_REQUEST', 'invalid task.reopen body')
   }
   const input = parsed.data
-  const initialMeta = await readChatMeta(ctx.root, input.chatId)
-  if (initialMeta === null) {
-    throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
-  }
-  if (initialMeta.kind !== 'task') {
-    throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持恢复续聊')
-  }
-  if (initialMeta.archived !== true && initialMeta.closedAt === undefined) {
-    return {
-      reopened: true,
-      chatId: input.chatId,
-      recyclePolicy: initialMeta.recyclePolicy ?? 'manual',
-      alreadyActive: true,
+  return runWithChatLifecycleLock(ctx, input.chatId, async (): Promise<TaskReopenResponse> => {
+    const initialMeta = await readChatMeta(ctx.root, input.chatId)
+    if (initialMeta === null) {
+      throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
     }
-  }
+    if (initialMeta.kind !== 'task') {
+      throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持恢复续聊')
+    }
+    if (initialMeta.archived !== true && initialMeta.closedAt === undefined) {
+      return {
+        reopened: true,
+        chatId: input.chatId,
+        recyclePolicy: initialMeta.recyclePolicy ?? 'manual',
+        alreadyActive: true,
+      }
+    }
 
-  assertReopenableWorkspace(initialMeta)
+    assertReopenableWorkspace(initialMeta)
 
-  const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.projectPath ?? initialMeta.cwd
+    const lockPath = initialMeta.workspace?.rootPath ?? initialMeta.projectPath ?? initialMeta.cwd
 
-  return ctx.withCwdLock(lockPath, async (): Promise<TaskReopenResponse> => {
+    return runWithCwdLock(ctx, lockPath, async (): Promise<TaskReopenResponse> => {
     const latest = await readChatMeta(ctx.root, input.chatId)
     if (latest === null) {
       throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
@@ -245,5 +247,6 @@ export async function handleTaskReopenOp(
       chatId: input.chatId,
       recyclePolicy: nextRecyclePolicy,
     }
+  })
   })
 }

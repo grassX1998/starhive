@@ -302,6 +302,7 @@ export interface CachedListSummary {
   fallbackTitle?: string
   remoteStatus?: TaskRemoteStatus
   missionProgress?: MissionProgress
+  ownerPlanChatId?: string
 }
 
 export interface ChatManagerOpsContext {
@@ -353,6 +354,8 @@ export interface ChatManagerOpsContext {
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>
+  withChatLifecycleLock?: <T>(chatId: string, action: () => Promise<T>) => Promise<T>
+  inFlightTaskMutations?: Set<string>
   withCwdLock: <T>(cwd: string, action: () => Promise<T>) => Promise<T>
   runtimeFor: (chatId: string) => ChatRuntime
   resolveChatCwd: (cwd: string) => Promise<string>

@@ -593,6 +593,7 @@ export class HostIdleCompressor {
         ...(effectiveActiveSpanStartSeq > 0 ? { activeSpanStartSeq: effectiveActiveSpanStartSeq } : {}),
         liveTailMessage: latestWireTurns.length === 0 ? renderCompactLiveBoardBaseline(extractCompactLiveBoardSnapshot(board)) : '',
         ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
+        skipEphemeralPrune: true,
         softBudgetTokens, hardBudgetTokens,
         archiveDigestCount: digests.length, memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
         ...(nextLastCompressedAt !== undefined ? { lastCompressedAt: nextLastCompressedAt } : {}),

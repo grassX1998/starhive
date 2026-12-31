@@ -28,6 +28,7 @@ import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js
 import { pruneEmptyChatDirs, pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
 import { buildChatActivitySnapshot, createStallWatchdog } from './managerParts/stallWatchdog.js'
+import { createReentrantKeyedLock } from './managerParts/taskLifecycleGuard.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
   CachedListSummary,
@@ -54,6 +55,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   const archiveRemoteCheckTimeoutMs = options.archiveRemoteCheckTimeoutMs ?? 3_000
   const env = options.env ?? process.env
   const runtimes = new Map<string, ChatRuntime>()
+  const chatLifecycleLock = createReentrantKeyedLock()
+  const inFlightTaskMutations = new Set<string>()
   const cwdLock = new KeyedLock()
   let stopping = false
   const knownTurnStates = new Map<string, ChatTurnState>()
@@ -68,6 +71,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     resolve(root, 'state', DEVICE_WORKSPACE_DIR_NAME),
     ...(options.allowedRoots ?? []),
   ])
+
+  function withChatLifecycleLock<T>(chatId: string, action: () => Promise<T>): Promise<T> {
+    return chatLifecycleLock(chatId, action)
+  }
 
   function withCwdLock<T>(cwd: string, action: () => Promise<T>): Promise<T> {
     return cwdLock.run(cwd, action)
@@ -192,6 +199,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged,
     runtimes,
     listSummaryCache,
+    withChatLifecycleLock,
+    inFlightTaskMutations,
     withCwdLock,
     runtimeFor: hostPool.runtimeFor,
     resolveChatCwd,
