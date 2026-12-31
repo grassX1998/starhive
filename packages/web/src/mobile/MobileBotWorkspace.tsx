@@ -104,6 +104,7 @@ export interface MobileBotWorkspaceProps {
   onBack?: () => void
   onSwitchBot?: (botId: string) => void
   onOpenChat?: (deviceId: string, chat: ChatSummary) => void
+  onOpenMission?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
   onCreateChat?: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
   onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
@@ -572,6 +573,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                     {...(props.ideaRefreshNonce !== undefined ? { ideaRefreshNonce: props.ideaRefreshNonce } : {})}
                     onPrefillChat={handlePrefillFromChild}
                     onOpenChat={(deviceId, chat) => (props.onOpenChat !== undefined ? props.onOpenChat(deviceId, chat) : props.onOpenTask(chat.chatId, chat.projectPath ?? chat.cwd, deviceId))}
+                    {...(props.onOpenMission !== undefined ? { onOpenMission: props.onOpenMission } : {})}
                     onOpenTask={props.onOpenTask} onQuoteTask={handleQuoteTask}
                     {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}
                     {...(props.onQuickApproveChat !== undefined ? { onQuickApproveChat: props.onQuickApproveChat } : {})}

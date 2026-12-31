@@ -17,7 +17,11 @@ import type { UiConnection } from '../conn/UiConnection'
 import { MobileBotArchivedSection } from './MobileBotArchivedSection'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { MobileChatPage } from './MobileChatPage'
-import { summarizeMobileBotTasks } from './mobileShellHelpers'
+import { MobileProjectDetail } from './MobileProjectDetail'
+import {
+  mergeBotBoardTasksIntoMobileChats,
+  summarizeMobileBotTasks,
+} from './mobileShellHelpers'
 import { partitionMobileTasks } from './mobileTaskPartition'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -634,5 +638,201 @@ describe('MobileChatPage 归档只读保护与恢复入口', () => {
       expect(screen.getByTestId('mobile-chat-composer-input')).toBeInTheDocument()
     })
     expect(onReopened).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Stage 3 统一折叠器：MobileProjectDetail 单卡折叠、ownerPlanChatId 零反写与 archiveOwnerPlan 联动归档', () => {
+  it('MobileProjectDetail 复用 Protocol 唯一折叠器折叠 Plan↔Mission 与阶段子任务，且区分点击卡片与查看推进图', () => {
+    const plan = makeChat('proj-plan-1', {
+      title: '[规划] 移动端双 Tab 融合方案',
+      taskIntent: 'plan',
+    })
+    const mission = makeChat('proj-mission-1', {
+      title: '移动端双 Tab 融合 Mission',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'proj-plan-1',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 3,
+        runningStages: 1,
+      },
+    })
+    const stageChild = makeChat('proj-stage-1', {
+      title: 'Stage 1 协议折叠器',
+      turnState: 'running',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'bot:starhive',
+        boundAt: '2026-12-28T10:00:00Z',
+        parentTaskId: 'proj-mission-1',
+      },
+    })
+    const onOpenChat = vi.fn()
+    const onOpenMission = vi.fn()
+
+    render(
+      <MobileProjectDetail
+        project={PROJ}
+        device={DEV}
+        chats={[plan, mission, stageChild]}
+        sessions={[]}
+        connection={null}
+        now={NOW}
+        onBack={vi.fn()}
+        onOpenChat={onOpenChat}
+        onOpenMission={onOpenMission}
+        onOpenTerminal={vi.fn()}
+        onCreateShell={vi.fn()}
+      />,
+    )
+
+    // 3 条原始会话折叠为 1 张复合卡
+    expect(screen.getByTestId('mobile-project-tab-chats')).toHaveTextContent('对话 (1)')
+    expect(screen.getByTestId('mobile-project-chat-proj-plan-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-project-chat-proj-mission-1')).toBeNull()
+    expect(screen.queryByTestId('mobile-project-chat-proj-stage-1')).toBeNull()
+    expect(screen.getByTestId('mobile-project-composite-badge-proj-plan-1')).toHaveTextContent('方案+监护')
+    expect(screen.getByTestId('mobile-project-mission-badge-proj-plan-1')).toHaveTextContent('Mission 1/3')
+
+    // 点击卡片主体打开 Plan 复合条目，点击「查看推进图 ↗」显式打开 Mission
+    fireEvent.click(screen.getByTestId('mobile-project-chat-proj-plan-1'))
+    expect(onOpenChat).toHaveBeenCalledWith(plan)
+
+    fireEvent.click(screen.getByTestId('mobile-project-open-mission-proj-plan-1'))
+    expect(onOpenMission).toHaveBeenCalledWith(mission)
+
+    // 展开折叠阶段子任务并点击进入
+    fireEvent.click(screen.getByTestId('mobile-project-mission-toggle-proj-plan-1'))
+    expect(screen.getByTestId('mobile-project-stage-child-proj-stage-1')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mobile-project-stage-child-proj-stage-1'))
+    expect(onOpenChat).toHaveBeenCalledWith(stageChild)
+  })
+
+  it('mergeBotBoardTasksIntoMobileChats 不再单向反写 plan.managedMissionId，summarizeMobileBotTasks 与 partitionMobileTasks 均凭 ownerPlanChatId 双向折叠', () => {
+    const remoteDev: DeviceSummary = { ...DEV, deviceId: 'dev-remote', hostname: 'gpu-node' }
+    const planWithoutBacklink = makeChat('plan-x', { title: '跨机规划', taskIntent: 'plan' })
+    const missionDigest = makeDigest('mission-x', {
+      deviceId: 'dev-remote',
+      deviceHostname: 'gpu-node',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-x',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 2,
+        runningStages: 1,
+      },
+    })
+
+    const merged = mergeBotBoardTasksIntoMobileChats(
+      { 'dev-1': [planWithoutBacklink] },
+      [missionDigest],
+      BOT,
+      [BOT],
+    )
+    // 验证未污染 planChat.managedMissionId，且 mission 保留 ownerPlanChatId
+    expect(merged['dev-1']?.[0]?.managedMissionId).toBeUndefined()
+    expect(merged['dev-remote']?.[0]?.ownerPlanChatId).toBe('plan-x')
+
+    // 唯一折叠器跨设备完成单卡折叠与统计
+    expect(summarizeMobileBotTasks(merged)).toEqual({
+      total: 1,
+      activeCount: 1,
+      runningCount: 1,
+      pendingApprovalCount: 0,
+    })
+    const part = partitionMobileTasks({
+      devices: [DEV, remoteDev],
+      chatsByDevice: merged,
+      filter: 'all',
+    })
+    expect(part.counts.all).toBe(1)
+    expect(part.allItems[0]?.boundMission?.chatId).toBe('mission-x')
+    expect(part.allItems[0]?.defaultFace).toBe('mission')
+  })
+
+  it('MobileBotDisplayPane 归档已完成复合卡时透传 archiveOwnerPlan: true 并按 archivedOwnerPlanChatId 刷新双端列表', async () => {
+    const completedProgress = {
+      phase: 'completed' as const,
+      doneMilestones: 0,
+      totalMilestones: 0,
+      activeChildCount: 0,
+      autoAdvanceEnabled: true,
+      doneStages: 2,
+      totalStages: 2,
+    }
+    const plan = makeChat('plan-done-1', { title: '已完成方案', taskIntent: 'plan', managedMissionId: 'mission-done-1' })
+    const mission = makeChat('mission-done-1', {
+      title: '已完成 Mission',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan-done-1',
+      missionProgress: completedProgress,
+    })
+    const archiveTask = vi.fn(async () => ({
+      archived: true as const,
+      reason: 'completed' as const,
+      cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+      archivedOwnerPlanChatId: 'plan-done-1',
+    }))
+    const conn = {
+      state: 'open',
+      subscribe: vi.fn(() => () => undefined),
+      archiveTask,
+      listChats: vi.fn(async () => ({ chats: [] })),
+      bot: {
+        ideas: { list: vi.fn(async () => ({ ideas: [], updatedAt: 1 })) },
+        ui: { listPages: vi.fn(async () => ({ schemaVersion: 1, rev: 'r1', lastKnownGoodCommit: null, pages: [] })) },
+      },
+    } as unknown as UiConnection
+    const onRefreshChats = vi.fn()
+    const onToast = vi.fn()
+
+    render(
+      <MobileBotDisplayPane
+        bot={BOT}
+        allBots={[BOT]}
+        devices={[DEV]}
+        projects={[PROJ]}
+        chatsByDevice={{ 'dev-1': [plan, mission] }}
+        connection={conn}
+        connectionOpen
+        online
+        canWrite
+        board={{
+          generatedAt: '2026-12-28T12:00:00Z',
+          scope: { kind: 'device' },
+          activeTasks: [
+            makeDigest('plan-done-1', { taskIntent: 'plan', managedMissionId: 'mission-done-1' }),
+            makeDigest('mission-done-1', { taskKind: 'orchestrator', ownerPlanChatId: 'plan-done-1', missionProgress: completedProgress }),
+          ],
+          pendingDecisions: [],
+          enabledCronsCount: 0,
+        }}
+        busyAction={false}
+        onPrefillChat={vi.fn()}
+        onOpenTask={vi.fn()}
+        onOpenQuickIdea={vi.fn()}
+        onRefreshChats={onRefreshChats}
+        onToast={onToast}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('mobile-task-archive-plan-done-1'))
+    await waitFor(() =>
+      expect(archiveTask).toHaveBeenCalledWith('dev-1', 'mission-done-1', false, {
+        archiveOwnerPlan: true,
+      }),
+    )
+    expect(onRefreshChats).toHaveBeenCalledWith('dev-1')
+    expect(onToast).toHaveBeenCalledWith('已归档 Mission 与来源 Plan')
   })
 })

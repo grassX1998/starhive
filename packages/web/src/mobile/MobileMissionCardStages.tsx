@@ -19,6 +19,7 @@ import { Button, StatusDot } from '../ui'
 import type { MobileMissionEntry } from './MobileMissionTimeline'
 import type { MobileTaskEntry } from './mobileTaskPartition'
 import { LongPressSurface } from './useLongPress'
+import type { MobileArchiveTarget } from './useMobileBotTaskActions'
 
 export function mobileTaskDotTone(entry: MobileTaskEntry): 'ok' | 'warn' | 'off' {
   if (
@@ -61,6 +62,7 @@ export function buildBoundMissionChat(
   const progress = boundMission.missionProgress ?? fallbackProgress
   const { managedMissionId: _ignoredManagedMissionId, ...basePlan } = planChat
   const resolvedProjectPath = boundMission.projectPath || planChat.projectPath || planChat.cwd
+  const ownerPlanChatId = boundMission.ownerPlanChatId ?? planChat.chatId
   return {
     ...basePlan,
     chatId: boundMission.chatId,
@@ -68,7 +70,28 @@ export function buildBoundMissionChat(
     cwd: resolvedProjectPath,
     projectPath: resolvedProjectPath,
     taskKind: 'orchestrator',
+    ownerPlanChatId,
     ...(progress !== undefined ? { missionProgress: progress } : {}),
+  }
+}
+
+/** 构造移动端单卡快捷归档参数（复合卡指向绑定 Mission 并透传 archiveOwnerPlan 联动归档开关）。 */
+export function buildMobileArchiveTarget(entry: MobileTaskEntry): MobileArchiveTarget {
+  const { device, chat, boundMission } = entry
+  if (boundMission !== undefined) {
+    return {
+      chatId: boundMission.chatId,
+      deviceId: boundMission.deviceId ?? device.deviceId,
+      kind: 'task',
+      archiveOwnerPlan: (chat.pendingApprovals ?? 0) === 0,
+      ownerPlanChatId: chat.chatId,
+      ownerPlanDeviceId: device.deviceId,
+    }
+  }
+  return {
+    chatId: chat.chatId,
+    deviceId: device.deviceId,
+    ...(chat.kind !== undefined ? { kind: chat.kind } : {}),
   }
 }
 

@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { PlanDecision } from '../components/chat/PlanCard'
 import type { AgentPlanArtifact } from '../state/chat/agentPlan'
 import type { ChatApprovalState } from '../state/chat/types'
+import { CopyTaskIdButton } from '../components/CopyTaskIdButton'
 import { Button } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -306,3 +307,85 @@ export function MobilePlanSheet(props: MobilePlanSheetProps): ReactNode {
     </MobileBottomSheet>
   )
 }
+
+export interface MobileChatMoreSheetProps {
+  open: boolean
+  chatId: string
+  readOnlySubtask: boolean
+  isArchived: boolean
+  online: boolean
+  restarting: boolean
+  reopening: boolean
+  archiving: boolean
+  planCount: number
+  onClose: () => void
+  onQuickUnstuck: () => void
+  onOpenPlan: () => void
+  onOpenTerminal: () => void
+  onReopen: () => void
+  onArchive: () => void
+}
+
+/** 移动端对话页「⋯」更多操作 Bottom Sheet。 */
+export function MobileChatMoreSheet(props: MobileChatMoreSheetProps): ReactNode {
+  return (
+    <MobileBottomSheet open={props.open} title="任务操作" onClose={props.onClose}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div
+          className="m-card-row"
+          style={{
+            justifyContent: 'space-between',
+            padding: '8px 10px',
+            borderRadius: 10,
+            background: 'var(--bg, #0f1115)',
+            border: '1px solid var(--line, rgba(255,255,255,0.1))',
+          }}
+        >
+          <span className="muted small">Task ID</span>
+          <CopyTaskIdButton taskId={props.chatId} testId="mobile-chat-copy-task-id" />
+        </div>
+        {!props.readOnlySubtask && !props.isArchived ? (
+          <Button
+            style={{ minHeight: 44 }}
+            data-testid="mobile-chat-more-unstuck"
+            loading={props.restarting}
+            disabled={!props.online || props.restarting}
+            onClick={props.onQuickUnstuck}
+          >
+            ⚡ 快捷解卡（重启引擎续跑）
+          </Button>
+        ) : null}
+        <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-plan" onClick={props.onOpenPlan}>
+          📋 查看方案与进度 (Plan){props.planCount > 0 ? ` · ${props.planCount}` : ''}
+        </Button>
+        <Button style={{ minHeight: 44 }} data-testid="mobile-chat-more-terminal" onClick={props.onOpenTerminal}>
+          ⌨️ 打开关联项目终端
+        </Button>
+        {props.isArchived ? (
+          <Button
+            variant="primary"
+            style={{ minHeight: 44 }}
+            data-testid="mobile-chat-more-reopen"
+            loading={props.reopening}
+            disabled={!props.online || props.reopening}
+            onClick={props.onReopen}
+          >
+            ♻️ 恢复任务继续对话
+          </Button>
+        ) : (
+          <Button
+            variant="danger"
+            style={{ minHeight: 44 }}
+            data-testid="mobile-chat-more-archive"
+            loading={props.archiving}
+            disabled={!props.online || props.archiving}
+            onClick={props.onArchive}
+          >
+            📦 归档任务
+          </Button>
+        )}
+      </div>
+    </MobileBottomSheet>
+  )
+}
+

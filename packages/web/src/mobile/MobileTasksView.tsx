@@ -32,6 +32,7 @@ import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import {
   buildBoundMissionChat,
+  buildMobileArchiveTarget,
   collectMobileMissionTimelineEntries,
   MobileMissionCardStages,
   mobileTaskDotTone,
@@ -418,17 +419,7 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                   data-testid={`mobile-task-archive-${chat.chatId}`}
                   loading={archivingThis}
                   disabled={props.archivingChatId != null || props.batchArchiveProgress != null}
-                  onClick={() =>
-                    void props.onArchiveTask!({
-                      chatId: archiveTargetId,
-                      deviceId: entry.boundMission?.deviceId ?? device.deviceId,
-                      ...(entry.boundMission !== undefined
-                        ? { kind: 'task' as const }
-                        : chat.kind !== undefined
-                          ? { kind: chat.kind }
-                          : {}),
-                    })
-                  }
+                  onClick={() => void props.onArchiveTask!(buildMobileArchiveTarget(entry))}
                 >
                   归档
                 </Button>

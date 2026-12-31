@@ -47,6 +47,7 @@ export interface MobileBotDisplayPaneProps {
   ideaRefreshNonce?: number
   onPrefillChat: (text: string) => void
   onOpenChat?: (deviceId: string, chat: ChatSummary) => void
+  onOpenMission?: (deviceId: string, chat: ChatSummary) => void
   onOpenTask: (chatId: string, projectPath?: string, deviceId?: string) => void
   onQuoteTask?: (replyTo: HostAgentReplyContext) => void
   onCreateChat?: (
@@ -183,6 +184,7 @@ export const MobileBotDisplayPane = memo(function MobileBotDisplayPane(
             ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
             : {})}
           onOpenChat={handleOpenChat}
+          {...(props.onOpenMission !== undefined ? { onOpenMission: props.onOpenMission } : {})}
           onOpenTask={props.onOpenTask}
           {...(props.onQuoteTask !== undefined ? { onQuoteTask: props.onQuoteTask } : {})}
           {...(props.onCreateChat !== undefined ? { onCreateChat: props.onCreateChat } : {})}

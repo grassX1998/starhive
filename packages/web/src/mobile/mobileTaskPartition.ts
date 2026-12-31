@@ -4,6 +4,7 @@ import type {
   DeviceSummary,
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
+  PlanMissionFace,
 } from '@starhive/protocol'
 
 import {
@@ -47,6 +48,8 @@ export interface MobileTaskEntry {
   canQuickArchive: boolean
   /** 若为 Plan↔Mission 复合条目，保存合并进来的 Mission 摘要（供归档/跳转）。 */
   boundMission?: HostAgentTaskDigest
+  /** 若为 Plan↔Mission 复合条目，保存 Protocol 计算的智能默认落面。 */
+  defaultFace?: PlanMissionFace
   /** 若为 Mission 顶层条目，保存被折叠的阶段子任务列表。 */
   missionChildren: MobileTaskEntry[]
 }
@@ -82,11 +85,15 @@ function buildDigestFromChat(
   if (boardDigest !== undefined) {
     const blockedKind =
       boardDigest.blockedKind ?? ((chat.pendingApprovals ?? 0) > 0 ? 'approval' : undefined)
+    const managedMissionId = boardDigest.managedMissionId ?? chat.managedMissionId
+    const ownerPlanChatId = boardDigest.ownerPlanChatId ?? chat.ownerPlanChatId
     return {
       ...boardDigest,
       deviceId: boardDigest.deviceId ?? device.deviceId,
       deviceHostname: boardDigest.deviceHostname ?? device.hostname,
       ...(blockedKind !== undefined ? { blockedKind } : {}),
+      ...(managedMissionId !== undefined ? { managedMissionId } : {}),
+      ...(ownerPlanChatId !== undefined ? { ownerPlanChatId } : {}),
     }
   }
   const title = chat.title?.trim() || `${chat.engine} 对话`
@@ -109,6 +116,7 @@ function buildDigestFromChat(
   if (chat.autoRecycleAt !== undefined) digest.autoRecycleAt = chat.autoRecycleAt
   if (chat.recycleStalled !== undefined) digest.recycleStalled = chat.recycleStalled
   if (chat.managedMissionId !== undefined) digest.managedMissionId = chat.managedMissionId
+  if (chat.ownerPlanChatId !== undefined) digest.ownerPlanChatId = chat.ownerPlanChatId
   if (chat.missionProgress !== undefined) digest.missionProgress = chat.missionProgress
   if (chat.stallLevel !== undefined) digest.stallLevel = chat.stallLevel
   if (chat.stalledSince !== undefined) digest.stalledSince = chat.stalledSince
@@ -126,9 +134,11 @@ function decorateEntry(params: {
   sourceByChatId: ReadonlyMap<string, { device: DeviceSummary; chat: ChatSummary }>
   confByChatId: ReadonlyMap<string, HostAgentTaskConfirmation>
   boundMission?: HostAgentTaskDigest
+  defaultFace?: PlanMissionFace
   missionChildren?: MobileTaskEntry[]
 }): MobileTaskEntry | null {
-  const { digest, sourceByChatId, confByChatId, boundMission, missionChildren = [] } = params
+  const { digest, sourceByChatId, confByChatId, boundMission, defaultFace, missionChildren = [] } =
+    params
   const source = sourceByChatId.get(digest.chatId)
   if (source === undefined) return null
   const directConf = confByChatId.get(digest.chatId)
@@ -171,6 +181,7 @@ function decorateEntry(params: {
     awaitingReview,
     canQuickArchive,
     ...(boundMission !== undefined ? { boundMission } : {}),
+    ...(defaultFace !== undefined ? { defaultFace } : {}),
     missionChildren,
   }
 }
@@ -262,11 +273,13 @@ export function partitionMobileTasks(params: {
       }
     }
     const boundMission = grouped.boundMissionByPlanId.get(digest.chatId)
+    const defaultFace = grouped.defaultFaceByPlanId.get(digest.chatId)
     const entry = decorateEntry({
       digest,
       sourceByChatId,
       confByChatId,
       ...(boundMission !== undefined ? { boundMission } : {}),
+      ...(defaultFace !== undefined ? { defaultFace } : {}),
       missionChildren: childrenEntries,
     })
     if (entry !== null) {

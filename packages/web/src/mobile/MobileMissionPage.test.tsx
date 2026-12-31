@@ -8,9 +8,9 @@ import { MobileBackStackProvider } from './mobileBackStack'
 import {
   formatMobileChatSubtitle,
   isMobileMissionChat,
-  MobileChatOrMissionRoute,
   MobileMissionPage,
 } from './MobileMissionPage'
+import { MobileChatOrMissionRoute } from './MobilePlanMissionRoute'
 import { resolveMobileTaskRoute } from './mobileShellHelpers'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -256,47 +256,28 @@ describe('MobileMissionPage 与移动端 Mission 路由分流', () => {
     await waitFor(() => expect(screen.getByTestId('mission-btn-resume')).toBeInTheDocument())
   })
 
-  it('MobileChatOrMissionRoute 支持跨节点 Plan ↔ Mission 双面无缝切换，且对非 Git 工作区隐藏 Diff 按钮', async () => {
-    const missionSummary = makeMissionSummary()
+  it('MobileChatOrMissionRoute 以保状态双 Tab 融合容器原地切换跨节点 Plan ↔ Mission（零重建、保草稿、非 Git 隐藏 Diff）', async () => {
+    const missionSummary = makeMissionSummary({ ownerPlanChatId: 'plan00000001' })
     const planSummary = makePlanSummary({
+      managedMissionId: undefined,
       workspace: { mode: 'none', rootPath: '/Users/dev/gluttonous', vcsKind: 'non-git', readonly: true },
     })
     const chatsByDevice: Record<string, readonly ChatSummary[]> = {
       'dev-glu': [missionSummary],
       'dev-local': [planSummary],
     }
+    const missionGet = vi.fn(async () => makeMissionResponse())
+    const subscribeChat = vi.fn(() => () => undefined)
     const conn = {
       state: 'open',
       subscribe: vi.fn(() => () => undefined),
-      subscribeChat: vi.fn(() => () => undefined),
+      subscribeChat,
       getChatCatalog: vi.fn(async () => ({ features: [] })),
-      scm: { missionGet: vi.fn(async () => makeMissionResponse()) },
+      scm: { missionGet },
     } as unknown as UiConnection
 
     const onReplaceChatRoute = vi.fn()
-    const { rerender } = render(
-      <MobileChatOrMissionRoute
-        connection={conn}
-        connectionOpen
-        devices={[LOCAL_DEV, REMOTE_DEV]}
-        chatsByDevice={chatsByDevice}
-        routeDeviceId="dev-glu"
-        routeChat={missionSummary}
-        onBack={vi.fn()}
-        onOpenTerminal={vi.fn()}
-        onOpenTaskById={vi.fn()}
-        onReplaceChatRoute={onReplaceChatRoute}
-        onRefreshChats={vi.fn()}
-        onToast={vi.fn()}
-      />,
-    )
-
-    expect(screen.getByTestId('mobile-mission-page')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('dual-face-tab-plan'))
-    expect(onReplaceChatRoute).toHaveBeenCalledWith('dev-local', planSummary)
-
-    // 切到来源 Plan 后展示 MobileChatPage，带双面切换栏且隐藏非 Git Diff 按钮
-    rerender(
+    render(
       <MobileChatOrMissionRoute
         connection={conn}
         connectionOpen
@@ -313,10 +294,154 @@ describe('MobileMissionPage 与移动端 Mission 路由分流', () => {
       />,
     )
 
-    expect(screen.getByTestId('mobile-chat-page')).toBeInTheDocument()
+    // 通过 ownerPlanChatId 跨节点反向配对成功，Mission running 态首帧智能落到 mission 面
+    const container = screen.getByTestId('mobile-plan-mission-container')
+    expect(container.getAttribute('data-active-face')).toBe('mission')
+    await waitFor(() => expect(missionGet).toHaveBeenCalledWith('dev-glu', '82i4mgvpfuli'))
+    expect(screen.getByTestId('mobile-dual-face-pane-mission').getAttribute('data-face-active')).toBe('true')
+    expect(screen.queryByTestId('mobile-dual-face-pane-plan')).toBeNull()
     expect(screen.queryByTestId('mobile-chat-diff-btn')).toBeNull()
+
+    // 切到方案对话面：原地切换不调用 onReplaceChatRoute，非 Git 仍隐藏 Diff
+    fireEvent.click(screen.getByTestId('dual-face-tab-plan'))
+    expect(onReplaceChatRoute).not.toHaveBeenCalled()
+    expect(container.getAttribute('data-active-face')).toBe('plan')
+    expect(screen.getByTestId('mobile-dual-face-pane-plan').getAttribute('data-face-active')).toBe('true')
+    expect(screen.getByTestId('mobile-dual-face-pane-mission').getAttribute('data-face-active')).toBe('false')
+    expect(screen.queryByTestId('mobile-chat-diff-btn')).toBeNull()
+
+    // 在方案对话输入框写入草稿，来回切换推进图与方案对话后草稿与订阅均保活不重建
+    const composer = screen.getByTestId('mobile-chat-composer-input') as HTMLTextAreaElement
+    fireEvent.change(composer, { target: { value: '保留未发送的方案评审草稿' } })
+    expect(composer.value).toBe('保留未发送的方案评审草稿')
+
     fireEvent.click(screen.getByTestId('dual-face-tab-mission'))
-    expect(onReplaceChatRoute).toHaveBeenCalledWith('dev-glu', missionSummary)
+    expect(container.getAttribute('data-active-face')).toBe('mission')
+    expect(missionGet).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('dual-face-tab-plan'))
+    expect(container.getAttribute('data-active-face')).toBe('plan')
+    expect((screen.getByTestId('mobile-chat-composer-input') as HTMLTextAreaElement).value).toBe(
+      '保留未发送的方案评审草稿',
+    )
+    expect(onReplaceChatRoute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { label: 'Mission 运行中', phase: 'running' as const, pending: 0, failed: 0, initialFace: undefined, expected: 'mission' },
+    { label: 'Mission 暂停', phase: 'paused' as const, pending: 0, failed: 0, initialFace: undefined, expected: 'mission' },
+    { label: 'Mission 等待触发', phase: 'waiting_trigger' as const, pending: 0, failed: 0, initialFace: undefined, expected: 'mission' },
+    { label: 'Mission 含失败阶段', phase: 'paused' as const, pending: 0, failed: 1, initialFace: undefined, expected: 'mission' },
+    { label: 'Plan 存在待审批阻塞', phase: 'running' as const, pending: 1, failed: 0, initialFace: undefined, expected: 'plan' },
+    { label: 'Mission planning 草案态', phase: 'planning' as const, pending: 0, failed: 0, initialFace: undefined, expected: 'plan' },
+    { label: '显式查看推进图强制落 mission', phase: 'planning' as const, pending: 1, failed: 0, initialFace: 'mission' as const, expected: 'mission' },
+  ])('智能默认落面：$label -> $expected', ({ phase, pending, failed, initialFace, expected }) => {
+    const missionSummary = makeMissionSummary({
+      ownerPlanChatId: 'plan00000001',
+      missionProgress: {
+        phase,
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 3,
+        failedStages: failed,
+      },
+    })
+    const planSummary = makePlanSummary({ pendingApprovals: pending })
+    const conn = {
+      state: 'open',
+      subscribe: vi.fn(() => () => undefined),
+      subscribeChat: vi.fn(() => () => undefined),
+      getChatCatalog: vi.fn(async () => ({ features: [] })),
+      scm: { missionGet: vi.fn(async () => makeMissionResponse()) },
+    } as unknown as UiConnection
+
+    render(
+      <MobileChatOrMissionRoute
+        connection={conn}
+        connectionOpen
+        devices={[LOCAL_DEV, REMOTE_DEV]}
+        chatsByDevice={{ 'dev-glu': [missionSummary], 'dev-local': [planSummary] }}
+        routeDeviceId="dev-local"
+        routeChat={planSummary}
+        {...(initialFace !== undefined ? { initialFace } : {})}
+        onBack={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenTaskById={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('mobile-plan-mission-container').getAttribute('data-active-face')).toBe(
+      expected,
+    )
+    expect(screen.getByTestId('plan-mission-dual-face-bar')).toBeInTheDocument()
+  })
+
+  it('独立 Mission 隐藏方案 Tab，且归档 Mission 透传 archiveOwnerPlan 并同步刷新双端列表', async () => {
+    const standalone = makeMissionSummary({ chatId: 'solo-m1', title: '独立编排' })
+    const archiveTask = vi.fn(async () => ({
+      archived: true as const,
+      reason: 'completed' as const,
+      cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+      archivedOwnerPlanChatId: 'plan00000001',
+    }))
+    const conn = {
+      state: 'open',
+      subscribe: vi.fn(() => () => undefined),
+      archiveTask,
+      scm: { missionGet: vi.fn(async () => makeMissionResponse()) },
+    } as unknown as UiConnection
+
+    const { unmount } = render(
+      <MobileChatOrMissionRoute
+        connection={conn}
+        connectionOpen
+        devices={[REMOTE_DEV]}
+        chatsByDevice={{ 'dev-glu': [standalone] }}
+        routeDeviceId="dev-glu"
+        routeChat={standalone}
+        onBack={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenTaskById={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('plan-mission-dual-face-bar')).toBeNull()
+    unmount()
+
+    // 配对 Mission 归档时透传 archiveOwnerPlan: true 并同时刷新 Mission 与 Plan 所属设备
+    const onRefreshChats = vi.fn()
+    const onToast = vi.fn()
+    render(
+      <MobileChatOrMissionRoute
+        connection={conn}
+        connectionOpen
+        devices={[LOCAL_DEV, REMOTE_DEV]}
+        chatsByDevice={{ 'dev-glu': [makeMissionSummary({ ownerPlanChatId: 'plan00000001' })], 'dev-local': [makePlanSummary()] }}
+        routeDeviceId="dev-glu"
+        routeChat={makeMissionSummary({ ownerPlanChatId: 'plan00000001' })}
+        onBack={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenTaskById={vi.fn()}
+        onRefreshChats={onRefreshChats}
+        onToast={onToast}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('mobile-mission-more-btn'))
+    fireEvent.click(screen.getByTestId('mobile-mission-more-archive'))
+    await waitFor(() =>
+      expect(archiveTask).toHaveBeenCalledWith('dev-glu', '82i4mgvpfuli', false, {
+        archiveOwnerPlan: true,
+      }),
+    )
+    expect(onRefreshChats).toHaveBeenCalledWith('dev-glu')
+    expect(onRefreshChats).toHaveBeenCalledWith('dev-local')
+    expect(onToast).toHaveBeenCalledWith('已归档 Mission 与来源 Plan')
   })
 
   it('跨机未入 chatsByDevice 缓存时 resolveMobileTaskRoute 保留 Mission hint，且独立 Mission 卡片展开区展示查看推进图入口', () => {
