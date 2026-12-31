@@ -595,7 +595,7 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
                 <div className="m-bot-pane" data-testid="mobile-bot-pane-custom">
                   {bot !== undefined ? (
                     <MobileBotCustomPagesPane
-                      bot={bot} allBots={allBots} devices={props.devices} projects={props.projects} connection={connection} online={online}
+                      bot={bot} allBots={allBots} devices={props.devices} projects={props.projects} connection={connection} online={online} canWrite={props.canWrite}
                       board={session.board} flows={flows}
                       triggers={session.triggers} memorySummary={session.memoryDraft}
                       uiPages={customPane.uiPages} activePageId={customPane.resolvedCustomPage?.id ?? null}

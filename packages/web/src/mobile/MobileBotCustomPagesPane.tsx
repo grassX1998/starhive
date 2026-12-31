@@ -10,6 +10,7 @@ import type {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { filterBotDispatchedSubtasks } from '../components/bot/BotWorkspaceRightPane'
+import { BotProxyEmbedView } from '../components/bot/display/BotProxyEmbedView'
 import {
   BotPageErrorBoundary,
   BotPageSandbox,
@@ -219,6 +220,7 @@ export interface MobileBotCustomPagesPaneProps {
   projects: readonly Project[]
   connection: UiConnection | null
   online: boolean
+  canWrite?: boolean
   board: HostAgentStateBoard | null
   flows?: readonly ScenarioFlow[]
   triggers?: readonly TaskTriggerRecord[]
@@ -431,6 +433,7 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
   if (activePage === null) return null
 
   const activeIsProxy = activePage.kind === 'proxy-embed'
+  const isAndroidShell = typeof window !== 'undefined' && window.__STARHIVE_ANDROID__ !== undefined
   const activeBundle = bundles[activePage.id]
   const activeLoading = bundleLoading[activePage.id] === true && activeBundle === undefined
   const activeError = bundleErrors[activePage.id]
@@ -509,23 +512,35 @@ export function MobileBotCustomPagesPane(props: MobileBotCustomPagesPaneProps): 
         </div>
 
         {activeIsProxy ? (
-          <div
-            className="m-card"
-            style={{ cursor: 'default', margin: 12, width: 'auto' }}
-            data-testid={`mobile-bot-proxy-embed-unsupported-${activePage.id}`}
-          >
-            <strong style={{ fontSize: 14, display: 'block', marginBottom: 6 }}>
-              暂不支持在移动端内嵌反代页面
-            </strong>
-            <div className="muted small" style={{ lineHeight: 1.5 }}>
-              「{activePage.title}」为服务端白名单反代嵌入页（proxy-embed），当前移动端暂未开放本地反代透传，请在桌面端查看。
+          isAndroidShell ? (
+            <div
+              className="m-card"
+              style={{ cursor: 'default', margin: 12, width: 'auto' }}
+              data-testid={`mobile-bot-proxy-embed-unsupported-${activePage.id}`}
+            >
+              <strong style={{ fontSize: 14, display: 'block', marginBottom: 6 }}>
+                Android 客户端暂未开放内嵌反代页面
+              </strong>
+              <div className="muted small" style={{ lineHeight: 1.5 }}>
+                「{activePage.title}」为服务端白名单反代嵌入页（proxy-embed），Android 原生壳暂未开放本地反代转发，请使用移动浏览器或桌面端查看。
+              </div>
+              <div className="m-inline-actions" style={{ marginTop: 10 }}>
+                <Button size="sm" onClick={props.onBackToOverview}>
+                  返回概览
+                </Button>
+              </div>
             </div>
-            <div className="m-inline-actions" style={{ marginTop: 10 }}>
-              <Button size="sm" onClick={props.onBackToOverview}>
-                返回概览
-              </Button>
-            </div>
-          </div>
+          ) : (
+            <BotProxyEmbedView
+              botId={bot.id}
+              page={activePage}
+              hidden={hidden}
+              canWrite={props.canWrite ?? false}
+              devices={devices}
+              compact
+              onBackToOverview={props.onBackToOverview}
+            />
+          )
         ) : activeLoading ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 32, padding: '0 12px' }}>
             正在加载自定义页面「{activePage.title}」…

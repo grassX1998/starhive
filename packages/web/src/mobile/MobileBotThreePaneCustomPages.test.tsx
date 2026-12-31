@@ -569,4 +569,86 @@ describe('MobileBotWorkspace 方案 D 三段固定主轨与自定义页容器', 
       ).toBe(true),
     )
   })
+
+  it('proxy-embed 在移动浏览器渲染紧凑版 BotProxyEmbedView，在 Android 原生壳保留暂未开放提示', async () => {
+    const proxyPage = makePage('services', '集群服务', {
+      kind: 'proxy-embed',
+      icon: '🌐',
+      proxyTargets: ['svc-web'],
+    })
+    const fetchMock = vi.fn<typeof fetch>(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/api/proxy/targets') {
+        return new Response(
+          JSON.stringify({
+            targets: [
+              { id: 'svc-web', label: '内网面板', kind: 'generic', mountPath: '/proxy/svc-web/', resolved: true },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/health') {
+        return new Response(
+          JSON.stringify({
+            checkedAt: '2026-12-31T08:00:00.000Z',
+            results: [
+              { id: 'svc-web', online: true, statusCode: 200, latencyMs: 8, checkedAt: '2026-12-31T08:00:00.000Z' },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/svc-web/health') {
+        return new Response(
+          JSON.stringify({
+            id: 'svc-web',
+            online: true,
+            statusCode: 200,
+            latencyMs: 8,
+            checkedAt: '2026-12-31T08:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      // 1) 移动浏览器（无 window.__STARHIVE_ANDROID__）：放开渲染紧凑版 BotProxyEmbedView
+      delete window.__STARHIVE_ANDROID__
+      const { conn } = createWorkspaceConn({ pages: [proxyPage] })
+      const { unmount } = renderWorkspace(conn)
+
+      fireEvent.click(await screen.findByTestId('mobile-bot-custom-pane-btn'))
+      const embedView = await screen.findByTestId('bot-proxy-embed-services')
+      expect(embedView).toHaveAttribute('data-compact', 'true')
+      expect(screen.getByTestId('proxy-embed-toolbar')).toHaveAttribute('data-starhive-no-swipe', 'true')
+      expect(screen.getByTestId('proxy-embed-same-origin-notice')).toBeInTheDocument()
+      expect(await screen.findByTestId('proxy-embed-iframe')).toHaveAttribute('src', '/proxy/svc-web/')
+      expect(screen.queryByTestId('mobile-bot-proxy-embed-unsupported-services')).toBeNull()
+      unmount()
+
+      // 2) Android 原生壳（存在 window.__STARHIVE_ANDROID__）：保留暂未开放提示
+      window.__STARHIVE_ANDROID__ = {
+        platform: 'android',
+        getBackendInfo: vi.fn().mockResolvedValue({ version: '0.1.0', wsBaseUrl: null, mode: 'paired' }),
+        scanQrCode: vi.fn().mockResolvedValue(null),
+        probeTailnet: vi.fn().mockResolvedValue({ checked: true, reachable: true }),
+        openExternal: vi.fn().mockResolvedValue(true),
+        checkForUpdates: vi.fn().mockResolvedValue({ status: 'idle' }),
+        installUpdate: vi.fn().mockResolvedValue(undefined),
+      }
+      const { conn: conn2 } = createWorkspaceConn({ pages: [proxyPage] })
+      renderWorkspace(conn2)
+
+      fireEvent.click(await screen.findByTestId('mobile-bot-custom-pane-btn'))
+      expect(await screen.findByTestId('mobile-bot-proxy-embed-unsupported-services')).toBeInTheDocument()
+      expect(screen.queryByTestId('bot-proxy-embed-services')).toBeNull()
+    } finally {
+      delete window.__STARHIVE_ANDROID__
+      vi.unstubAllGlobals()
+    }
+  })
 })
