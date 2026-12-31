@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { Socket } from 'node:net'
 
 import {
   missionAcceptanceCriterionSchema,
@@ -12,6 +13,7 @@ import {
   type MissionStageInput,
   type MissionVerificationPolicy,
   type TaskDeliveryOverride,
+  type TaskIntent,
 } from '@starhive/protocol'
 
 import {
@@ -22,18 +24,18 @@ import {
 } from '../mission/ownerPlanBinding.js'
 import type { MissionService } from '../mission/missionService.js'
 import { ChatOpError } from './errors.js'
-import type { ChatMeta } from './log.js'
+import { readChatMeta, type ChatMeta } from './log.js'
 import { isReadonlyDetachedWorktree } from './managerParts/readonlyWorktree.js'
 import { evaluateCopyEligibility } from './storage/copyWorkspace.js'
 
-function asNonEmptyString(value: unknown, field: string): string {
+export function asNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
     throw new ChatOpError('BAD_REQUEST', `缺少必填参数 ${field}`)
   }
   return value.trim()
 }
 
-function asOptionalString(value: unknown): string | undefined {
+export function asOptionalString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : undefined
@@ -554,5 +556,58 @@ export async function handleRequestWorkspacePromotion(options: {
     targetMode: rawTargetMode,
     message:
       '已向用户发送工作区晋升确认卡。当前工作区仍保持只读，等待用户显式确认后才会创建隔离工作区。',
+  }
+}
+
+export interface IntentSubscriberRegistry {
+  subscribe(chatId: string, socket: Socket): Promise<void>
+  notify(chatId: string, taskIntent: TaskIntent): void
+  revoke(chatId: string): void
+  clear(): void
+}
+
+/** 管理 `starhive-tasks` MCP 进程的实时任务意图订阅连接与推送。 */
+export function createIntentSubscriberRegistry(root: string): IntentSubscriberRegistry {
+  const subscribers = new Map<string, Set<Socket>>()
+  return {
+    async subscribe(chatId, socket) {
+      let subs = subscribers.get(chatId)
+      if (subs === undefined) {
+        subs = new Set()
+        subscribers.set(chatId, subs)
+      }
+      if (!subs.has(socket)) {
+        subs.add(socket)
+        socket.once('close', () => {
+          const set = subscribers.get(chatId)
+          if (set === undefined) return
+          set.delete(socket)
+          if (set.size === 0) subscribers.delete(chatId)
+        })
+      }
+      const meta = await readChatMeta(root, chatId).catch(() => null)
+      if (meta !== null && !socket.destroyed && socket.writable) {
+        socket.write(`${JSON.stringify({ type: 'intent_changed', taskIntent: meta.taskIntent ?? 'execute' })}\n`)
+      }
+    },
+    notify(chatId, taskIntent) {
+      const subs = subscribers.get(chatId)
+      if (subs === undefined || subs.size === 0) return
+      const payload = `${JSON.stringify({ type: 'intent_changed', taskIntent })}\n`
+      for (const sock of subs) {
+        if (!sock.destroyed && sock.writable) sock.write(payload)
+      }
+    },
+    revoke(chatId) {
+      const subs = subscribers.get(chatId)
+      if (subs === undefined) return
+      subscribers.delete(chatId)
+      for (const sock of subs) {
+        if (!sock.destroyed) sock.destroy()
+      }
+    },
+    clear() {
+      subscribers.clear()
+    },
   }
 }

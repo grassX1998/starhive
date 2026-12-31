@@ -329,4 +329,134 @@ describe('control plane tool schemas slimming & steady-state pruning', () => {
     expect(snapRes.text.length).toBeLessThanOrEqual(6_000)
     expect(snapRes.text).toContain('…[快照已截断，总长度')
   })
+
+  it('compacts clusterDevices in get_state_snapshot("overview") for 12+ multi-disk nodes without hitting 6KB truncation and preserves all tail fields', async () => {
+    const multiDiskDevices = Array.from({ length: 14 }, (_, idx) => ({
+      deviceId: `dev-node-${String(idx + 1).padStart(2, '0')}-abcd`,
+      hostname: `vm-prod-node-${String(idx + 1).padStart(2, '0')}`,
+      isSelf: idx === 0,
+      online: idx !== 13,
+      role: (idx === 0 ? 'root' : 'member') as 'root' | 'member',
+      os: 'linux',
+      arch: 'x64',
+      engines: ['agy', 'codex', 'dsh'] as const,
+      tailnet: {
+        ip: `100.64.0.${idx + 10}`,
+        name: `vm-prod-node-${String(idx + 1).padStart(2, '0')}.starhive.internal`,
+      },
+      supportsRemoteHost: true,
+      canDispatch: idx !== 13,
+      managedProjectsCount: 2,
+      activeTasksCount: idx % 3,
+      blockedDecisionsCount: idx === 2 ? 1 : 0,
+      ...(idx !== 13
+        ? {
+            metrics: {
+              cpuLoad: { load1: 1.15 + idx * 0.1, load5: 1.0, load15: 0.8 },
+              mem: { totalBytes: 32_000_000_000, usedBytes: 16_000_000_000 },
+              disk: { totalBytes: 500_000_000_000, usedBytes: 250_000_000_000 },
+              uptimeSec: 86_400 * (idx + 1),
+              cpuPercent: 18.6 + idx,
+              cpuCores: 16,
+              sampledAt: '2026-12-31T01:00:00.000Z',
+              disks: Array.from({ length: 6 }, (_, dIdx) => ({
+                mount: dIdx === 0 ? '/' : `/mnt/data-${dIdx}`,
+                fs: 'ext4',
+                totalBytes: 500_000_000_000,
+                usedBytes: 200_000_000_000 + dIdx * 10_000_000_000,
+              })),
+            },
+          }
+        : {}),
+    }))
+
+    const store = {
+      readArchiveDigests: () => [
+        { at: '2026-12-31T00:30:00.000Z', kind: 'task', refId: 'chat-done-1', line: '已完成巡检修复 PR#644' },
+      ],
+    } as unknown as HostAgentStore
+
+    const backend = createFullMockBackend({
+      getStateBoard: async () =>
+        ({
+          generatedAt: '2026-12-31T01:00:00.000Z',
+          scope: { kind: 'device' },
+          projectOverviews: [
+            { projectPath: '/srv/starhive', hostId: 'device:self', activeTasks: 2, blockedDecisions: 1, enabledCrons: 1 },
+          ],
+          clusterDevices: multiDiskDevices,
+          activeTasks: [
+            { chatId: 't-1', title: 'Task 1', engine: 'agy', projectPath: '/srv/starhive', turnState: 'running', updatedAt: '2026-12-31T01:00:00.000Z' },
+            { chatId: 't-2', title: 'Task 2', engine: 'codex', projectPath: '/srv/starhive', turnState: 'idle', updatedAt: '2026-12-31T01:00:00.000Z' },
+          ],
+          pendingDecisions: [
+            { chatId: 't-2', taskTitle: 'Task 2', projectPath: '/srv/starhive', kind: 'question', requestId: 'q-1', summary: '确认？', createdAt: '2026-12-31T01:00:00.000Z' },
+          ],
+          pendingTaskConfirmations: [
+            {
+              id: 'conf-1',
+              state: 'pending',
+              category: 'review_result',
+              summary: '待用户验收修复结果',
+              taskRef: { chatId: 't-2', title: 'Task 2', projectPath: '/srv/starhive' },
+              createdAt: '2026-12-31T01:00:00.000Z',
+              updatedAt: '2026-12-31T01:00:00.000Z',
+            },
+          ],
+          recentAutoArchived: [
+            { chatId: 't-arch', title: 'Archived', projectPath: '/srv/starhive', archivedAt: '2026-12-31T00:50:00.000Z', summary: '自动回收' },
+          ],
+          enabledCronsCount: 1,
+        }) as never,
+      triggers: {
+        upsertTrigger: async () => ({ trigger: {} as never }),
+        listTriggers: () => ({
+          triggers: [{ id: 'trg-1', name: 'Wait PR', status: 'active' }] as never,
+          recentRuns: [],
+        }),
+        cancelTriggers: () => [],
+      },
+      getDeviceWorkspaceView: () => ({ allowedRoots: ['/srv'], deviceWorkspaceReady: true }),
+    })
+
+    const tools = buildHostControlTools({ kind: 'device' }, store, backend)
+    const snapshotTool = tools.find(t => t.name === 'get_state_snapshot')!
+    const ctx = {
+      hostId: 'device:self',
+      scope: { kind: 'device' as const },
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+
+    const res = await snapshotTool.execute({ section: 'overview' }, ctx)
+    expect(res.text.length).toBeLessThan(6_000)
+    expect(res.text).not.toContain('…[快照已截断')
+
+    const parsed = JSON.parse(res.text) as {
+      clusterDevices: Array<Record<string, unknown>>
+      activeTasksCount: number
+      pendingDecisionsCount: number
+      pendingTaskConfirmations: unknown[]
+      recentAutoArchived: unknown[]
+      archiveDigests: unknown[]
+      pendingTriggers: unknown[]
+      deviceWorkspace: { allowedRoots: string[]; deviceWorkspaceReady: boolean }
+    }
+    expect(parsed.clusterDevices).toHaveLength(14)
+    for (const dev of parsed.clusterDevices) {
+      expect(dev.metrics).toBeUndefined()
+      expect(dev.tailnet).toBeUndefined()
+      expect(dev.engines).toBeUndefined()
+    }
+    expect(parsed.clusterDevices[0]?.isSelf).toBe(true)
+    expect(parsed.clusterDevices[0]?.metricsSummary).toEqual({ cpuPct: 19, load1: 1.15, memPct: 50, diskPct: 50 })
+    expect(parsed.clusterDevices[13]?.metricsSummary).toBeUndefined()
+    expect(parsed.activeTasksCount).toBe(2)
+    expect(parsed.pendingDecisionsCount).toBe(1)
+    expect(parsed.pendingTaskConfirmations).toHaveLength(1)
+    expect(parsed.recentAutoArchived).toHaveLength(1)
+    expect(parsed.archiveDigests).toHaveLength(1)
+    expect(parsed.pendingTriggers).toHaveLength(1)
+    expect(parsed.deviceWorkspace).toEqual({ allowedRoots: ['/srv'], deviceWorkspaceReady: true })
+  })
 })

@@ -322,7 +322,25 @@ export function useBots(
           setSummaries(prev => {
             const cur = prev[botId]
             if (cur === undefined) return prev
-            return { ...prev, [botId]: { ...cur, turnState: 'idle' } }
+            const preview = streamEv.aborted !== true ? streamEv.replyPreview : undefined
+            return {
+              ...prev,
+              [botId]: {
+                ...cur,
+                turnState: 'idle',
+                ...(preview !== undefined
+                  ? {
+                      lastSeq: Math.max(cur.lastSeq, preview.seq),
+                      lastAssistantReply: {
+                        seq: preview.seq,
+                        origin: preview.origin,
+                        preview: preview.text,
+                      },
+                      ...(preview.text.trim().length > 0 ? { previewText: preview.text } : {}),
+                    }
+                  : {}),
+              },
+            }
           })
           return
         }

@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { connect } from 'node:net'
+import { connect, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 
 import { ENGINE_NAMES } from '@starhive/protocol'
 
 import type { SubtaskIpcRequest, SubtaskIpcResponse } from './subtaskIpc.js'
-import { PLAN_MISSION_TOOLS } from './taskMcpPlanTools.js'
+import { PLAN_MISSION_TOOLS, PLAN_TOOL_NAMES } from './taskMcpPlanTools.js'
+
+export { PLAN_MISSION_TOOLS }
 
 const PROTOCOL_VERSION = '2024-11-05'
+const INTENT_RECONNECT_DELAY_MS = 1_000
 
-const TOOLS = [
+export const BASE_TASK_MCP_TOOLS = [
   {
     name: 'list_projects',
     description: '列出集群已托管项目。',
@@ -197,8 +200,7 @@ const TOOLS = [
   },
 ] as const
 
-const ALL_TOOLS = [...TOOLS, ...PLAN_MISSION_TOOLS] as const
-const PLAN_TOOL_NAMES: ReadonlySet<string> = new Set(PLAN_MISSION_TOOLS.map(tool => tool.name))
+const ALL_TOOLS = [...BASE_TASK_MCP_TOOLS, ...PLAN_MISSION_TOOLS] as const
 const TOOL_NAMES: ReadonlySet<SubtaskIpcRequest['tool']> = new Set(ALL_TOOLS.map(tool => tool.name))
 
 /** 判断当前 MCP 进程是否运行在跨项目 Subtask 上下文中。 */
@@ -222,11 +224,8 @@ export function isOrchestratorContext(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * 判断当前 MCP 进程是否运行在支持 `task.setIntent` 热切换为 `plan` 的顶层 Task 上下文中：
- * - 排除永不可成为顶层 Plan Task 的受限上下文（Subtask / Cron Scout / Mission Stage / Orchestrator）及普通非 Task 会话；
- * - 对所有顶层 Task（`explore` / `plan` / `execute` / `ops`）启动时即开放 `PLAN_MISSION_TOOLS`，
- *   避免 `explore → plan` 热切换后因静态环境变量或第三方引擎缓存 `tools/list` 丢失 Plan 工具集；
- *   实时 `taskIntent === 'plan'` 鉴权统一交由 Broker IPC 侧基于最新 `ChatMeta` 强制执行。
+ * 判断当前 MCP 进程是否运行在支持 `task.setIntent` 热切换的顶层 Task 上下文中：
+ * 排除永不可成为顶层 Plan Task 的受限上下文（Subtask / Cron Scout / Mission Stage / Orchestrator）及普通非 Task 会话。
  */
 export function isTopLevelTaskContext(env: NodeJS.ProcessEnv): boolean {
   const hasTaskMarker =
@@ -241,15 +240,31 @@ export function isTopLevelTaskContext(env: NodeJS.ProcessEnv): boolean {
   )
 }
 
+/** 判断给定任务意图是否需要暴露 `PLAN_MISSION_TOOLS`（仅 `explore` 与 `plan`）。 */
+export function isPlanToolsVisibleIntent(intent: string | undefined): boolean {
+  return intent === 'explore' || intent === 'plan'
+}
+
 /** 判断当前 MCP 进程启动期环境变量是否标记为顶层 Plan Task 上下文。 */
 export function isPlanTaskContext(env: NodeJS.ProcessEnv): boolean {
   return env.STARHIVE_TASK_INTENT === 'plan' && isTopLevelTaskContext(env)
 }
 
-/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 与 Cron Scout 隐藏全部工具；支持热切换的顶层 Task 暴露 Plan 工具集（实时意图鉴权由 Broker 执行）。 */
-export function visibleTaskMcpTools(env: NodeJS.ProcessEnv): readonly (typeof ALL_TOOLS)[number][] {
+/**
+ * 根据会话上下文与实时意图过滤暴露给模型的 MCP 工具列表：
+ * - Subtask 与 Cron Scout 隐藏全部工具；
+ * - 顶层 Task 仅在 `explore` / `plan` 意图下暴露 5 个 `PLAN_MISSION_TOOLS`，`execute` / `ops` 编码与运维任务条件隐藏以节省 Prompt Token；
+ * - 热切意图时经 IPC 推送实时刷新并通过 `notifications/tools/list_changed` 通知客户端。
+ */
+export function visibleTaskMcpTools(
+  env: NodeJS.ProcessEnv,
+  currentIntent?: string,
+): readonly (typeof ALL_TOOLS)[number][] {
   if (isSubtaskContext(env) || isCronScoutContext(env)) return []
-  return isTopLevelTaskContext(env) ? ALL_TOOLS : TOOLS
+  const effectiveIntent = currentIntent ?? env.STARHIVE_TASK_INTENT
+  return isTopLevelTaskContext(env) && isPlanToolsVisibleIntent(effectiveIntent)
+    ? ALL_TOOLS
+    : BASE_TASK_MCP_TOOLS
 }
 
 function isSubtaskIpcTool(name: string): name is SubtaskIpcRequest['tool'] {
@@ -315,7 +330,8 @@ interface JsonRpcRequest {
 
 /**
  * 极简无外部依赖的 stdio MCP Server（JSON-RPC 2.0 newline-delimited），
- * 由 broker 的 `task-mcp` 子命令启动，通过受限本机 IPC 转发跨项目 Subtask 工具调用。
+ * 由 broker 的 `task-mcp` 子命令启动，通过受限本机 IPC 转发跨项目 Subtask 与 Plan Mission 工具调用，
+ * 并订阅 Broker 意图变更推送以按需发射 `notifications/tools/list_changed`。
  */
 export async function runTaskMcpServer(
   env: NodeJS.ProcessEnv = process.env,
@@ -328,11 +344,88 @@ export async function runTaskMcpServer(
   const stdout = io.stdout ?? process.stdout
   const subtaskContext = isSubtaskContext(env)
   const cronScoutContext = isCronScoutContext(env)
-  const visibleTools = visibleTaskMcpTools(env)
+  let currentIntent = env.STARHIVE_TASK_INTENT
+  let closed = false
 
-  const writeResponse = (msg: Record<string, unknown>): void => {
+  const writeMessage = (msg: Record<string, unknown>): void => {
+    if (closed) return
     stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`)
   }
+
+  const applyIntentUpdate = (nextIntent: string): void => {
+    const prevPlanVisible = isPlanToolsVisibleIntent(currentIntent)
+    const nextPlanVisible = isPlanToolsVisibleIntent(nextIntent)
+    currentIntent = nextIntent
+    if (prevPlanVisible !== nextPlanVisible) {
+      writeMessage({ method: 'notifications/tools/list_changed' })
+    }
+  }
+
+  const intentState: { socket: Socket | null; reconnectTimer: NodeJS.Timeout | null } = {
+    socket: null,
+    reconnectTimer: null,
+  }
+
+  const connectIntentSubscription = (): void => {
+    const socketPath = env.STARHIVE_TASK_IPC
+    const token = env.STARHIVE_TASK_TOKEN
+    if (
+      closed ||
+      subtaskContext ||
+      cronScoutContext ||
+      !isTopLevelTaskContext(env) ||
+      socketPath === undefined ||
+      socketPath.length === 0 ||
+      token === undefined ||
+      token.length === 0
+    ) {
+      return
+    }
+    const sock = connect(socketPath)
+    sock.unref?.()
+    intentState.socket = sock
+    let buf = ''
+    const scheduleReconnect = (): void => {
+      if (intentState.socket === sock) intentState.socket = null
+      if (closed || intentState.reconnectTimer !== null) return
+      intentState.reconnectTimer = setTimeout(() => {
+        intentState.reconnectTimer = null
+        connectIntentSubscription()
+      }, INTENT_RECONNECT_DELAY_MS)
+      intentState.reconnectTimer.unref?.()
+    }
+    sock.on('connect', () => {
+      if (closed) {
+        sock.destroy()
+        return
+      }
+      sock.write(`${JSON.stringify({ op: 'subscribe_intent', token })}\n`)
+    })
+    sock.on('data', chunk => {
+      buf += chunk.toString('utf8')
+      let idx = buf.indexOf('\n')
+      while (idx >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        idx = buf.indexOf('\n')
+        if (line.length === 0) continue
+        try {
+          const msg = JSON.parse(line) as { type?: unknown; taskIntent?: unknown }
+          if (msg.type === 'intent_changed' && typeof msg.taskIntent === 'string') {
+            applyIntentUpdate(msg.taskIntent)
+          }
+        } catch {
+          // 忽略非 JSON 推送行
+        }
+      }
+    })
+    sock.on('error', () => {
+      if (!sock.destroyed) sock.destroy()
+    })
+    sock.on('close', scheduleReconnect)
+  }
+
+  connectIntentSubscription()
 
   const rl = createInterface({ input: stdin, crlfDelay: Infinity })
 
@@ -345,11 +438,11 @@ export async function runTaskMcpServer(
     }
 
     if (method === 'initialize') {
-      writeResponse({
+      writeMessage({
         id: req.id,
         result: {
           protocolVersion: PROTOCOL_VERSION,
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: 'starhive-tasks', version: '1.0.0' },
         },
       })
@@ -357,18 +450,18 @@ export async function runTaskMcpServer(
     }
 
     if (method === 'ping') {
-      writeResponse({ id: req.id, result: {} })
+      writeMessage({ id: req.id, result: {} })
       return
     }
 
     if (method === 'tools/list') {
-      writeResponse({ id: req.id, result: { tools: visibleTools } })
+      writeMessage({ id: req.id, result: { tools: visibleTaskMcpTools(env, currentIntent) } })
       return
     }
 
     if (method === 'tools/call') {
       if (subtaskContext || cronScoutContext) {
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             isError: true,
@@ -387,7 +480,7 @@ export async function runTaskMcpServer(
       const socketPath = env.STARHIVE_TASK_IPC
       const token = env.STARHIVE_TASK_TOKEN
       if (socketPath === undefined || socketPath.length === 0 || token === undefined || token.length === 0) {
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             isError: true,
@@ -402,7 +495,7 @@ export async function runTaskMcpServer(
           ? (req.params.arguments as Record<string, unknown>)
           : {}
       if (!isSubtaskIpcTool(name)) {
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             isError: true,
@@ -412,7 +505,7 @@ export async function runTaskMcpServer(
         return
       }
       if (PLAN_TOOL_NAMES.has(name) && !isTopLevelTaskContext(env)) {
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             isError: true,
@@ -428,14 +521,14 @@ export async function runTaskMcpServer(
       }
       try {
         const result = await callSubtaskIpc(socketPath, token, name, args)
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
           },
         })
       } catch (error) {
-        writeResponse({
+        writeMessage({
           id: req.id,
           result: {
             isError: true,
@@ -446,20 +539,32 @@ export async function runTaskMcpServer(
       return
     }
 
-    writeResponse({
+    writeMessage({
       id: req.id,
       error: { code: -32601, message: `Method not found: ${method}` },
     })
   }
 
-  for await (const rawLine of rl) {
-    const line = rawLine.trim()
-    if (line.length === 0) continue
-    try {
-      const parsed = JSON.parse(line) as JsonRpcRequest
-      await handleMessage(parsed)
-    } catch {
-      // 忽略非 JSON 行
+  try {
+    for await (const rawLine of rl) {
+      const line = rawLine.trim()
+      if (line.length === 0) continue
+      try {
+        const parsed = JSON.parse(line) as JsonRpcRequest
+        await handleMessage(parsed)
+      } catch {
+        // 忽略非 JSON 行
+      }
+    }
+  } finally {
+    closed = true
+    if (intentState.reconnectTimer !== null) {
+      clearTimeout(intentState.reconnectTimer)
+      intentState.reconnectTimer = null
+    }
+    if (intentState.socket !== null) {
+      intentState.socket.destroy()
+      intentState.socket = null
     }
   }
   return 0

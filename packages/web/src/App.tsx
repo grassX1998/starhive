@@ -335,8 +335,11 @@ export function App(props: AppProps): ReactNode {
     () => Object.fromEntries(botShell.bots.map(b => [b.id, b.name])),
     [botShell.bots],
   )
+  const [mobileActiveBotId, setMobileActiveBotId] = useState<string | null>(null)
   const { jumpToNextAttention } = useAttentionNotifications({
     items: unifiedAttention, activeAttentionId, chatApprovalPreviews: inbox.approvalPreviewsByChat,
+    botSummaries: botShell.summaries,
+    activeBotId: viewportMode === 'mobile' ? mobileActiveBotId : (ws.active?.type === 'bot' ? ws.active.botId : null),
     taskConfirmationsByBotId: botShell.confirmationsByBotId, botLabelsById,
     offlineBotIds: botShell.offlineBotIds, confirmationsReady: botShell.confirmationsReady,
     handleNotificationClicks: viewportMode !== 'mobile',
@@ -367,7 +370,7 @@ export function App(props: AppProps): ReactNode {
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
     bots: botShell.bots, botSummaries: botShell.summaries,
-    offlineBotIds: botShell.offlineBotIds,
+    offlineBotIds: botShell.offlineBotIds, onActiveBotChange: setMobileActiveBotId,
     unifiedAttention,
     chatApprovalPreviews: inbox.approvalPreviewsByChat,
     ...(enabledEnginesByDevice === undefined ? {} : { enabledEnginesByDevice }),

@@ -588,6 +588,7 @@ export function createTaskOpHandlers(
       ...(parsed.data.forceSubtasks !== undefined ? { forceSubtasks: parsed.data.forceSubtasks } : {}),
       ...(parsed.data.archiveChildren !== undefined ? { archiveChildren: parsed.data.archiveChildren } : {}),
       ...(parsed.data.forceChildren !== undefined ? { forceChildren: parsed.data.forceChildren } : {}),
+      ...(parsed.data.archiveOwnerPlan !== undefined ? { archiveOwnerPlan: parsed.data.archiveOwnerPlan } : {}),
       ...(parsed.data.keepBranch !== undefined ? { keepBranch: parsed.data.keepBranch } : {}),
       ...(parsed.data.rollbackChanges !== undefined ? { rollbackChanges: parsed.data.rollbackChanges } : {}),
       ...(parsed.data.dismissFindingPermanently !== undefined ? { dismissFindingPermanently: parsed.data.dismissFindingPermanently } : {}),

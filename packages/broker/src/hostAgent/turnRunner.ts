@@ -498,38 +498,7 @@ export async function executeHostTurn(
     deps.taskBridge.invalidateStateBoardCache()
     const latestBoard = await fetchBoard()
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
-    const finalStats = await finalizeTurnCompression({
-      hostId,
-      scope,
-      store: deps.store,
-      memoryStore: deps.memoryStore,
-      now: deps.now,
-      listManagedProjects: deps.listManagedProjects,
-      listCrons: deps.listCrons,
-      latestBoard,
-      route: routeRes.route,
-      pruned,
-      exposedToolSchemas,
-      softBudgetTokens,
-      hardBudgetTokens,
-      priorMemory: memoryProjection,
-      ...(meta.compression.lastCompressedAt !== undefined
-        ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
-        : {}),
-      loopToolCalls: loopRes.toolCalls,
-      aborted,
-      signal: abortController.signal,
-      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
-      ...(proxyEnv !== undefined ? { proxyEnv } : {}),
-      ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
-      ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
-    })
-
-    const updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({
-      ...cur,
-      compression: finalStats,
-    }))
-
+    // 立即发布 turn_end（含 replyPreview）与空闲态，避免长会话语义压缩阻塞前台/后台通知与 FCM 唤醒
     deps.setTurnState(hostId, 'idle')
     deps.clearPendingSeq?.(hostId, currentSeq)
     const replyPreview = !aborted
@@ -541,6 +510,41 @@ export async function executeHostTurn(
       ...(aborted ? { aborted: true } : {}),
       ...(replyPreview !== undefined ? { replyPreview } : {}),
     })
+    let updatedMeta = deps.store.readMeta(hostId) ?? meta
+    try {
+      const finalStats = await finalizeTurnCompression({
+        hostId,
+        scope,
+        store: deps.store,
+        memoryStore: deps.memoryStore,
+        now: deps.now,
+        listManagedProjects: deps.listManagedProjects,
+        listCrons: deps.listCrons,
+        latestBoard,
+        route: routeRes.route,
+        pruned,
+        exposedToolSchemas,
+        softBudgetTokens,
+        hardBudgetTokens,
+        priorMemory: memoryProjection,
+        ...(meta.compression.lastCompressedAt !== undefined
+          ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
+          : {}),
+        loopToolCalls: loopRes.toolCalls,
+        aborted,
+        signal: abortController.signal,
+        ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+        ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+        ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
+        ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      })
+      updatedMeta = deps.store.updateMeta(scope, deps.now().toISOString(), cur => ({
+        ...cur,
+        compression: finalStats,
+      }))
+    } catch (compressionError) {
+      deps.logger?.warn?.(`hostAgent post-turn compression failed (${hostId}): ${errorMessageOf(compressionError)}`)
+    }
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
     return {
       ok: !aborted,

@@ -380,7 +380,10 @@ class BackgroundFreezeAndWakeupTest {
 
     @Test
     fun notificationSyncServiceSuspendsOfflineAndUsesBgModePath() {
-        assertEquals("/ws/ui?features=bot.v1,chat.v2&mode=bg", NotificationSyncService.buildWsPathWithFeatures())
+        assertEquals(
+            "/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg",
+            NotificationSyncService.buildWsPathWithFeatures(),
+        )
 
         assertEquals(
             NotificationSyncService.ConnectPrecondition.SUSPEND_OFFLINE,

@@ -191,6 +191,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.onUserChatSend !== undefined ? { onUserChatSend: options.onUserChatSend } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     ...(options.onChatArchived !== undefined ? { onChatArchived: options.onChatArchived } : {}),
+    ...(options.onTaskIntentChanged !== undefined ? { onTaskIntentChanged: options.onTaskIntentChanged } : {}),
     ...(options.onTaskRecyclePolicyChanged !== undefined ? { onTaskRecyclePolicyChanged: options.onTaskRecyclePolicyChanged } : {}),
     ...(options.onTaskWorkspacePromoted !== undefined ? { onTaskWorkspacePromoted: options.onTaskWorkspacePromoted } : {}),
     ...(options.onTaskCopyApplied !== undefined ? { onTaskCopyApplied: options.onTaskCopyApplied } : {}),

@@ -6,8 +6,7 @@ import {
 
 const TIME_GATE_SCHEMA = {
   type: 'object',
-  description:
-    '可选：时间门禁配置（仅 kind="time_gate" 必填；notBefore 与 allowedWindow 至少提供其一）',
+  description: '时间门禁配置（kind="time_gate" 必填；notBefore 与 allowedWindow 至少提供其一）',
   properties: {
     notBefore: { type: 'string', description: '不早于指定 ISO 时间戳放行' },
     allowedWindow: {
@@ -15,12 +14,12 @@ const TIME_GATE_SCHEMA = {
       required: ['startHour', 'endHour'],
       properties: {
         startHour: { type: 'number', description: '允许开始小时（0..23）' },
-        endHour: { type: 'number', description: '允许结束小时（0..23，支持跨午夜如 22..6）' },
-        timezone: { type: 'string', description: '可选 IANA 时区名称（默认 UTC）' },
+        endHour: { type: 'number', description: '允许结束小时（0..23，支持跨午夜）' },
+        timezone: { type: 'string', description: 'IANA 时区名称（默认 UTC）' },
         daysOfWeek: {
           type: 'array',
           items: { type: 'number' },
-          description: '可选允许的星期几列表（0=周日..6=周六）',
+          description: '允许星期几列表（0=周日..6=周六）',
         },
       },
       additionalProperties: false,
@@ -30,26 +29,56 @@ const TIME_GATE_SCHEMA = {
   additionalProperties: false,
 } as const
 
+const COMPACT_TIME_GATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    notBefore: { type: 'string' },
+    allowedWindow: {
+      type: 'object',
+      required: ['startHour', 'endHour'],
+      properties: {
+        startHour: { type: 'number' },
+        endHour: { type: 'number' },
+        timezone: { type: 'string' },
+        daysOfWeek: { type: 'array', items: { type: 'number' } },
+      },
+      additionalProperties: false,
+    },
+    reason: { type: 'string' },
+  },
+  additionalProperties: false,
+} as const
+
 const ACCEPTANCE_CRITERIA_SCHEMA = {
   type: 'array',
   description:
-    '可选：需求追踪矩阵（RTM，1..50 项；≥3 个实施阶段强烈建议填写）。非空时建单/改图 100% 强制静态认领校验，并在 __verify__ 启用 0-Token Fail-Closed 门禁。',
+    '可选需求追踪矩阵（RTM，1..50 项；≥3 个实施阶段建议填写），建单/改图强制认领校验并在 __verify__ 启用 Fail-Closed 门禁。',
   items: {
     type: 'object',
     required: ['id', 'summary', 'ownerStageId', 'verifyKind'],
     properties: {
-      id: { type: 'string', description: '唯一验收条目 ID（如 AC-1）' },
-      summary: { type: 'string', description: '简洁明确的可验证验收标准描述（≤500字）' },
-      ownerStageId: { type: 'string', description: '认领该验收项的非 verify 实施阶段 ID' },
-      verifyKind: {
-        type: 'string',
-        enum: [...MISSION_AC_VERIFY_KINDS],
-        description: '验收手段分类（unit / runtime_e2e / cutover / ui_e2e）',
-      },
-      mandatory: {
-        type: 'boolean',
-        description: '是否为必达项（默认 true；mandatory=true 禁止自动豁免放行）',
-      },
+      id: { type: 'string', description: '验收条目 ID（如 AC-1）' },
+      summary: { type: 'string', description: '可验证验收标准描述（≤500字）' },
+      ownerStageId: { type: 'string', description: '认领该项的非 verify 实施阶段 ID' },
+      verifyKind: { type: 'string', enum: [...MISSION_AC_VERIFY_KINDS], description: '验收手段分类' },
+      mandatory: { type: 'boolean', description: '是否必达（默认 true；mandatory=true 禁自动豁免）' },
+    },
+    additionalProperties: false,
+  },
+} as const
+
+const COMPACT_ACCEPTANCE_CRITERIA_SCHEMA = {
+  type: 'array',
+  description: '可选需求追踪矩阵（字段同 propose_mission.acceptanceCriteria）',
+  items: {
+    type: 'object',
+    required: ['id', 'summary', 'ownerStageId', 'verifyKind'],
+    properties: {
+      id: { type: 'string' },
+      summary: { type: 'string' },
+      ownerStageId: { type: 'string' },
+      verifyKind: { type: 'string', enum: [...MISSION_AC_VERIFY_KINDS] },
+      mandatory: { type: 'boolean' },
     },
     additionalProperties: false,
   },
@@ -63,7 +92,7 @@ const MISSION_STAGE_ITEM_SCHEMA = {
     kind: {
       type: 'string',
       enum: [...MISSION_STAGE_KINDS],
-      description: 'execute（默认）| verify（终态只读验收）| time_gate（持久化时间门禁）',
+      description: 'execute（默认）| verify（终态只读验收）| time_gate（时间门禁）',
     },
     title: { type: 'string' },
     description: { type: 'string', description: '阶段目标说明（≤300字）' },
@@ -71,18 +100,11 @@ const MISSION_STAGE_ITEM_SCHEMA = {
     workspaceTarget: {
       type: 'string',
       enum: [...MISSION_STAGE_WORKSPACE_TARGETS],
-      description:
-        'project（默认，必填 projectPath）| device_workspace | bot_ui（后两者严禁传 projectPath）',
+      description: 'project（默认，必填 projectPath）| device_workspace | bot_ui（后两者禁传 projectPath）',
     },
-    projectPath: {
-      type: 'string',
-      description: '目标项目路径（仅 workspaceTarget 为 project/缺省时必填）',
-    },
+    projectPath: { type: 'string', description: '目标项目路径（workspaceTarget 为 project/缺省时必填）' },
     dependsOn: { type: 'array', items: { type: 'string' } },
-    allowParallelRoot: {
-      type: 'boolean',
-      description: '显式允许非首阶段作为无依赖并行根阶段',
-    },
+    allowParallelRoot: { type: 'boolean', description: '允许非首阶段作为无依赖并行根阶段' },
     advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
     timeGate: TIME_GATE_SCHEMA,
     deliveryOverride: { type: 'object' },
@@ -95,7 +117,32 @@ const MISSION_STAGE_ITEM_SCHEMA = {
   },
 } as const
 
-/** 顶层 Task（explore / plan / execute / ops）开放的 Plan Mission 与工作区晋升 MCP 工具定义。 */
+const COMPACT_STAGE_ITEM_SCHEMA = {
+  type: 'object',
+  required: ['id', 'title'],
+  properties: {
+    id: { type: 'string' },
+    kind: { type: 'string', enum: [...MISSION_STAGE_KINDS] },
+    title: { type: 'string' },
+    description: { type: 'string' },
+    prompt: { type: 'string' },
+    workspaceTarget: { type: 'string', enum: [...MISSION_STAGE_WORKSPACE_TARGETS] },
+    projectPath: { type: 'string' },
+    dependsOn: { type: 'array', items: { type: 'string' } },
+    allowParallelRoot: { type: 'boolean' },
+    advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+    timeGate: COMPACT_TIME_GATE_SCHEMA,
+    deliveryOverride: { type: 'object' },
+    baseRef: { type: 'string' },
+    branch: { type: 'string' },
+    engine: { type: 'string' },
+    model: { type: 'string' },
+    workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
+    deviceId: { type: 'string' },
+  },
+} as const
+
+/** 仅对顶层 explore / plan Task 条件暴露的 Plan Mission 与工作区晋升 MCP 工具定义。 */
 export const PLAN_MISSION_TOOLS = [
   {
     name: 'propose_mission',
@@ -110,15 +157,14 @@ export const PLAN_MISSION_TOOLS = [
         projectPath: { type: 'string', description: '主项目路径（默认当前项目）' },
         stages: {
           type: 'array',
-          description: 'DAG 阶段数组（1..32 项，支持串行与并行扇出/扇入）',
+          description: 'DAG 阶段数组（1..32 项）',
           items: MISSION_STAGE_ITEM_SCHEMA,
         },
         acceptanceCriteria: ACCEPTANCE_CRITERIA_SCHEMA,
         deliveryOverride: { type: 'object', description: 'Mission 级默认 PR 交付策略覆盖' },
         verificationPolicy: {
           type: 'object',
-          description:
-            '自动验收策略（mode="skip" 必填 skipReason，且跳过验收禁止短宽限期自动归档）',
+          description: '自动验收策略（mode="skip" 必填 skipReason，且禁用短宽限期自动归档）',
           properties: {
             mode: { type: 'string', enum: ['auto', 'skip'] },
             skipReason: { type: 'string' },
@@ -139,7 +185,7 @@ export const PLAN_MISSION_TOOLS = [
   },
   {
     name: 'get_managed_mission',
-    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与关联触发器（仅 plan 意图可用）。',
+    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与触发器（仅 plan 意图可用）。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -149,22 +195,19 @@ export const PLAN_MISSION_TOOLS = [
   {
     name: 'update_mission_stages',
     description:
-      '动态修订绑定 Mission 阶段拓扑（仅 plan 意图且 planning/paused 态可用；非 pending/failed 阶段必须原样保留；paused 态禁删/降级 mandatory AC）。',
+      '动态修订绑定 Mission 阶段拓扑（仅 plan 意图且 planning/paused 态可用；非 pending/failed 阶段原样保留；paused 态禁删/降级 mandatory AC）。',
     inputSchema: {
       type: 'object',
       required: ['stages'],
       properties: {
-        missionChatId: {
-          type: 'string',
-          description: '可选目标 Mission ID（默认当前绑定 Mission）',
-        },
+        missionChatId: { type: 'string', description: '目标 Mission ID（默认当前绑定 Mission）' },
         reason: { type: 'string', description: '改图原因' },
         stages: {
           type: 'array',
-          description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段原样保留）',
-          items: MISSION_STAGE_ITEM_SCHEMA,
+          description: '完整目标 DAG（1..32 项，字段同 propose_mission.stages；非 pending/failed 阶段须原样保留）',
+          items: COMPACT_STAGE_ITEM_SCHEMA,
         },
-        acceptanceCriteria: ACCEPTANCE_CRITERIA_SCHEMA,
+        acceptanceCriteria: COMPACT_ACCEPTANCE_CRITERIA_SCHEMA,
       },
       additionalProperties: false,
     },
@@ -172,30 +215,21 @@ export const PLAN_MISSION_TOOLS = [
   {
     name: 'control_mission',
     description:
-      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（仅当任务当前意图为 plan 时可调用；支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / rerun_verify[原子跳过未完成 verify-fix-* 并重跑验收] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
+      '受控监护绑定 Mission（仅 plan 意图可用；支持 pause / resume[paused] / skip_stage[paused] / rerun_verify / escalate；禁 start/cancel）。',
     inputSchema: {
       type: 'object',
       required: ['action'],
       properties: {
-        missionChatId: {
-          type: 'string',
-          description: '可选：目标 Mission ID（默认取当前绑定 Mission，不匹配将越权拒绝）',
-        },
+        missionChatId: { type: 'string', description: '目标 Mission ID（默认当前绑定 Mission）' },
         action: {
           type: 'string',
           enum: ['pause', 'resume', 'skip_stage', 'rerun_verify', 'escalate'],
-          description: '受控控制动作',
+          description: '受控动作',
         },
-        reason: { type: 'string', description: '暂停/跳过/上报人工决策的原因说明（escalate 必填）' },
-        stageId: { type: 'string', description: 'skip_stage 必填；resume / escalate 可选指定阶段 ID' },
-        retryFailedStages: {
-          type: 'boolean',
-          description: 'resume 时是否重置并重试失败阶段（默认 true）',
-        },
-        recommendation: {
-          type: 'string',
-          description: 'escalate 时附带的建议方案（如建议跳过/取消/修改高危路径）',
-        },
+        reason: { type: 'string', description: '操作原因（escalate 必填）' },
+        stageId: { type: 'string', description: 'skip_stage 必填；resume/escalate 可选' },
+        retryFailedStages: { type: 'boolean', description: 'resume 时是否重试失败阶段（默认 true）' },
+        recommendation: { type: 'string', description: 'escalate 附带建议方案' },
       },
       additionalProperties: false,
     },
@@ -203,7 +237,7 @@ export const PLAN_MISSION_TOOLS = [
   {
     name: 'request_workspace_promotion',
     description:
-      '向用户发送工作区晋升确认卡（仅当任务当前意图为 explore 或 plan 时可调用；申请 inplace → worktree/copy/inplace-write；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',
+      '发送工作区晋升确认卡（仅 explore/plan 意图可用；申请 inplace → worktree/copy/inplace-write，未经用户确认不修改工作区）。',
     inputSchema: {
       type: 'object',
       required: ['reason'],
@@ -211,14 +245,16 @@ export const PLAN_MISSION_TOOLS = [
         targetMode: {
           type: 'string',
           enum: ['worktree', 'copy', 'inplace-write'],
-          description: '目标工作区模式（缺省按项目 VCS 与副本阈值自动推导）',
+          description: '目标模式（缺省按项目 VCS 自动推导）',
         },
-        reason: { type: 'string', description: '向用户说明为何需要晋升为可写隔离工作区' },
-        baseRef: { type: 'string', description: '建议的基准分支' },
-        branch: { type: 'string', description: '建议的新分支名' },
-        suggestedMessage: { type: 'string', description: '晋升后建议立即执行的交接说明' },
+        reason: { type: 'string', description: '晋升原因' },
+        baseRef: { type: 'string', description: '建议基准分支' },
+        branch: { type: 'string', description: '建议新分支名' },
+        suggestedMessage: { type: 'string', description: '晋升后交接说明' },
       },
       additionalProperties: false,
     },
   },
 ] as const
+
+export const PLAN_TOOL_NAMES: ReadonlySet<string> = new Set(PLAN_MISSION_TOOLS.map(tool => tool.name))

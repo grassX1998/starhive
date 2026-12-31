@@ -302,7 +302,11 @@ class NotificationSyncTest {
         assertEquals(4_000L, NotificationSyncService.computeBackoffMs(2))
         assertEquals(8_000L, NotificationSyncService.computeBackoffMs(3))
         assertEquals(60_000L, NotificationSyncService.computeBackoffMs(10))
-        assertEquals("/ws/ui?features=bot.v1,chat.v2&mode=bg", NotificationSyncService.buildWsPathWithFeatures())
+        val wsPath = NotificationSyncService.buildWsPathWithFeatures()
+        assertEquals("/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg", wsPath)
+        val features = wsPath.substringAfter("features=").substringBefore("&").split(",").toSet()
+        assertTrue(features.containsAll(setOf("chat.v2", "chat.v3", "tasks.v1", "hostAgent.v1", "bot.v1")))
+        assertTrue(wsPath.contains("mode=bg"))
 
         // Notification ID never collides with FGS persistent notification ID
         assertNotEquals(

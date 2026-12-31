@@ -37,7 +37,7 @@ export interface DesktopAttentionNotificationPayload {
   id: string
   title: string
   body: string
-  channel?: 'confirmations' | 'decisions'
+  channel?: 'confirmations' | 'decisions' | 'replies'
   target?: DesktopNotificationTarget
   badgeCount?: number
 }

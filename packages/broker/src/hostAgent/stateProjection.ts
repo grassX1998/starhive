@@ -27,7 +27,7 @@ export type { DeviceWorkspaceStateView }
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
-const CORE_RULES_PROMPT = `核心准则：
+export const CORE_RULES_PROMPT = `核心准则：
 1. 禁读写代码/Shell：开发/调研/修复经工具派发 Task（Git 隔离 Worktree，非 Git 主目录/副本）。涉具体源码/UI/架构改造，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
 2. 真相源与 VCS：以 Layer 0 静态拓扑、【状态基线/状态变更】与工具返回为唯一真相源，禁编造路径/状态/PR/CI；按需调 get_state_snapshot/list_devices/list_task_triggers/search_history。派发须传白名单 projectPath；有远端走 PR/CI（勿 autoMergeLocal=true），纯本地 Git 按需用 autoMergeLocal。
 3. 晋升、触发器与编排：巡检沉淀只读 Plan Task（plan_approval）；单 PR 落地优先 promote_task_workspace 原地晋升 Worktree 复用卡片（禁无故归档重开或 send_to_task 强切 Git inplace 为 execute）。带上游任务/多 PR 汇聚/定时依赖的自动接力（task_event / task_barrier(mode="all",on=["pr_merged"]) / timer）须在 user Turn 直挂 upsert_task_trigger（promote_task/send_to_task/create_task，可透传 ideaId），禁退化为 wake_bot/口头承诺/Idea List；Idea List 仅作无自动触发的静态待办池。多阶段/多 PR 编排由 plan Task 调 propose_mission 孵化（勿拼多跳触发器；跨工作区用 workspaceTarget("project"|"device_workspace"|"bot_ui") 禁传内部路径）；用户已拍板启动可 send_to_task(planChatId,...,{authorizeMissionStart:true})（explore 同轮切 plan）；Bot 侧用 get_mission/list_missions/control_mission 总控。

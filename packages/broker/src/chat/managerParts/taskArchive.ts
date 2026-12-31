@@ -14,7 +14,10 @@ import {
   type ChatMeta,
 } from '../log.js'
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
-import { archiveOrchestratorTask } from './taskArchiveOrchestrator.js'
+import {
+  archiveOrchestratorTask,
+  checkActiveManagedMissionArchiveBlock,
+} from './taskArchiveOrchestrator.js'
 import { recordArchivedFindingDismissal } from './taskGovernance.js'
 import { runWithChatLifecycleLock, runWithCwdLock } from './taskLifecycleGuard.js'
 import { cleanupWorktreeOrphans } from './worktreeCleanup.js'
@@ -29,6 +32,7 @@ export interface TaskArchiveInternalInput {
   forceSubtasks?: boolean
   archiveChildren?: boolean
   forceChildren?: boolean
+  archiveOwnerPlan?: boolean
   keepBranch?: boolean
   rollbackChanges?: boolean
   dismissFindingPermanently?: boolean
@@ -329,6 +333,13 @@ export async function archiveTaskInternal(
       if (refreshed?.worktree !== undefined) {
         activeLatest = refreshed
         activeWt = refreshed.worktree
+      }
+    }
+
+    if (input.force !== true) {
+      const missionBlocked = await checkActiveManagedMissionArchiveBlock(root, activeLatest)
+      if (missionBlocked !== null) {
+        return { archived: false, blocked: missionBlocked }
       }
     }
 

@@ -20,6 +20,8 @@ import {
   desktopStatusResponseSchema,
   deviceLoginVerifyRequestSchema,
   gatewayInfoResponseSchema,
+  hasBotV1,
+  parseFeatureHeader,
   spkiPinSchema,
   workspacePairSubmitRequestSchema,
 } from '@starhive/protocol'
@@ -470,7 +472,12 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
 
     const syncSvcKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
     expect(syncSvcKt).toContain('FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING')
-    expect(syncSvcKt).toContain('/ws/ui?features=bot.v1,chat.v2&mode=bg')
+    expect(syncSvcKt).toContain('/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg')
+    const wsPathMatch = syncSvcKt.match(/\/ws\/ui\?features=([^"&]+)&mode=bg/)
+    expect(wsPathMatch).not.toBeNull()
+    const parsedBgFeatures = parseFeatureHeader(wsPathMatch?.[1])
+    expect(hasBotV1(parsedBgFeatures)).toBe(true)
+    expect(parsedBgFeatures).toContain('chat.v2')
     expect(syncSvcKt).toContain('bot.listSummaries')
     expect(syncSvcKt).toContain('state_board')
     expect(syncSvcKt).toContain('device.status')
@@ -928,7 +935,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
     expect(classifierKt).toContain('LAN_PROBE_TIMEOUT_MS = 500L')
 
     const syncSvcBgKt = readFileSync(join(kotlinDir, 'NotificationSyncService.kt'), 'utf8')
-    expect(syncSvcBgKt).toContain('/ws/ui?features=bot.v1,chat.v2&mode=bg')
+    expect(syncSvcBgKt).toContain('/ws/ui?features=chat.v2,chat.v3,tasks.v1,hostAgent.v1,bot.v1&mode=bg')
     expect(syncSvcBgKt).toContain('resolveBgWsPingIntervalSec(')
     expect(syncSvcBgKt).toContain('shouldForceReconnectOnNetworkChange(')
     expect(syncSvcBgKt).toContain('NotificationDiagnostics.')
