@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import type { BotUiPageDefinition } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -470,5 +474,74 @@ describe('BotProxyEmbedView', () => {
     rerender(<BotProxyEmbedView botId="bot:cluster" page={ALL_PAGE} canWrite />)
     expect(screen.getByTestId('proxy-embed-manage-btn')).toBeInTheDocument()
     openSpy.mockRestore()
+  })
+
+  it('keeps compact and narrow-viewport toolbar wrappable with shrinkable selects and swipe guard', async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === '/api/proxy/targets') {
+        return new Response(
+          JSON.stringify({
+            targets: [
+              {
+                id: 'svc-long',
+                label: '超长集群内部监控控制台实例-prod-east-01',
+                kind: 'dsh',
+                group: '生产监控集群分组',
+                mountPath: '/proxy/svc-long/',
+                resolved: true,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/health') {
+        return new Response(
+          JSON.stringify({
+            checkedAt: '2026-12-31T08:00:00.000Z',
+            results: [{ id: 'svc-long', online: true, statusCode: 200, latencyMs: 11, checkedAt: '2026-12-31T08:00:00.000Z' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (url === '/api/proxy/targets/svc-long/health') {
+        return new Response(
+          JSON.stringify({ id: 'svc-long', online: true, statusCode: 200, latencyMs: 11, checkedAt: '2026-12-31T08:00:00.000Z' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const COMPACT_PAGE: BotUiPageDefinition = {
+      id: 'compact-services',
+      title: '集群服务',
+      icon: '🌐',
+      kind: 'proxy-embed',
+      entry: 'index.html',
+      order: 0,
+      pinned: true,
+    }
+
+    render(<BotProxyEmbedView botId="bot:compact" page={COMPACT_PAGE} canWrite compact />)
+
+    const root = await screen.findByTestId('bot-proxy-embed-compact-services')
+    expect(root).toHaveAttribute('data-compact', 'true')
+    const toolbar = screen.getByTestId('proxy-embed-toolbar')
+    expect(toolbar).toHaveAttribute('data-starhive-no-swipe', 'true')
+    expect(toolbar).toHaveAttribute('data-swipe-ignore', 'true')
+    expect(screen.getByTestId('proxy-embed-toolbar-left')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-embed-toolbar-right')).toBeInTheDocument()
+    expect(await screen.findByTestId('proxy-embed-group-select')).toBeInTheDocument()
+    expect(screen.getByTestId('proxy-embed-target-select')).toBeInTheDocument()
+
+    // CSS 契约：紧凑模式与窄屏视口允许工具栏分组折行，且下拉框支持 min-width: 0 / max-width: 100% 自适应伸缩
+    const cssPath = resolve(dirname(fileURLToPath(import.meta.url)), 'BotProxyEmbedView.module.css')
+    const css = readFileSync(cssPath, 'utf8')
+    expect(css).toMatch(/\.compact \.toolbarLeft,\s*\.compact \.toolbarRight\s*\{[^}]*flex-wrap:\s*wrap;/s)
+    expect(css).not.toMatch(/\.compact \.toolbarLeft,\s*\.compact \.toolbarRight\s*\{[^}]*overflow-x:\s*auto;/s)
+    expect(css).toMatch(/\.compact \.select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
+    expect(css).toMatch(/@media \(max-width: 640px\)\s*\{[\s\S]*\.select\s*\{[^}]*min-width:\s*0;[^}]*max-width:\s*100%;/s)
   })
 })
